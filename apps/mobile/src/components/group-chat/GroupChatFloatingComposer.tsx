@@ -19,6 +19,7 @@ import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { MobileComposerMentionStrip } from '../MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../MobileMentionPalette';
 import { Reicon } from '../Reicon';
+import type { PostSendClearGuard } from '../../features/bots/postSendClearGuard';
 import {
   resolveComposerMentionSegmentColors,
   type ComposerInputMetrics,
@@ -46,6 +47,7 @@ export interface GroupChatFloatingComposerProps {
   sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
   showGroupShortcutStrip: boolean;
   inputRef: React.RefObject<TextInput | null>;
+  postSendGuard?: PostSendClearGuard;
   composerInputMetrics: ComposerInputMetrics;
   composerKit: ReturnType<typeof useMobileComposerKit>;
   onClearReply: () => void;
@@ -76,6 +78,7 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
     replyTo,
     showGroupShortcutStrip,
     inputRef,
+    postSendGuard,
     composerInputMetrics,
     composerKit,
   } = props;
@@ -274,9 +277,19 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
             ref={inputRef}
             value={composerKit.trackedMentions.length === 0 ? draft : undefined}
             style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
-            onFocus={() => props.onComposerFocusChange(true)}
+            onFocus={() => {
+              postSendGuard?.disarm();
+              props.onComposerFocusChange(true);
+            }}
             onBlur={() => props.onComposerFocusChange(false)}
-            onChangeText={composerKit.onChangeText}
+            onChangeText={(nextText) => {
+              if (Platform.OS === 'ios' && postSendGuard?.shouldSuppressChange(nextText)) {
+                inputRef.current?.clear?.();
+                inputRef.current?.setNativeProps?.({ text: '' });
+                return;
+              }
+              composerKit.onChangeText(nextText);
+            }}
             onSelectionChange={(e) => {
               const { start, end } = e.nativeEvent.selection;
               composerKit.onSelectionChange(start, end);

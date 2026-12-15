@@ -32,7 +32,7 @@ import {
 } from '../media/pickerClient';
 import { fetchMostRecentScreenshotAsset, useScreenshotQuickAttachEnabled } from '../media/screenshotQuickAttach';
 import { stopMobileSpeechTts } from '../media/mobileSpeechTts';
-import { startSystemVoiceDictation, type VoiceDictationSession } from '../media/voiceInput';
+import { createVoiceDictationController, type VoiceDictationController } from '../media/voiceInput';
 import { canCreateBotSession, canUploadBotAttachment } from '../security/aclPermissions';
 import {
   consumeIncomingShareForBot,
@@ -88,8 +88,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
 
   const screenshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const screenshotCapturedAtRef = useRef<number>(0);
-  const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
-  const voiceStartingRef = useRef(false);
+  const voiceCtrlRef = useRef<VoiceDictationController | null>(null);
   const mountedRef = useRef(true);
   const activeBotIdRef = useRef<string | undefined>(botId);
   const attachmentsRef = useRef<ComposerAttachmentItem[]>(attachments);
@@ -110,6 +109,12 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
 
   useEffect(() => {
     mountedRef.current = true;
+    voiceCtrlRef.current = createVoiceDictationController({
+      onListeningChange: (listening) => {
+        if (mountedRef.current) setVoiceListening(listening);
+      },
+      onBeforeStart: stopMobileSpeechTts,
+    });
     return () => {
       mountedRef.current = false;
       for (const item of attachmentsRef.current) {
@@ -118,8 +123,8 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           void cleanupPastedTempUri(item.uri);
         }
       }
-      voiceSessionRef.current?.stop();
-      voiceSessionRef.current = null;
+      voiceCtrlRef.current?.dispose();
+      voiceCtrlRef.current = null;
       if (screenshotTimerRef.current) {
         clearTimeout(screenshotTimerRef.current);
         screenshotTimerRef.current = null;
@@ -139,9 +144,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     activeBotIdRef.current = botId;
     setAttachments([]);
     setAttachedLocation(null);
-    voiceSessionRef.current?.stop();
-    voiceSessionRef.current = null;
-    setVoiceListening(false);
+    voiceCtrlRef.current?.stop();
   }, [botId]);
 
   const uploadAssetForItem = useCallback(
@@ -581,57 +584,36 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     });
   }, []);
 
+  const stopVoiceDictation = useCallback(() => {
+    voiceCtrlRef.current?.stop();
+  }, []);
+
   const handleVoiceToggle = useCallback(async () => {
-    if (voiceListening) {
-      voiceSessionRef.current?.stop();
-      voiceSessionRef.current = null;
-      setVoiceListening(false);
-      return;
-    }
-    if (voiceStartingRef.current) return;
-    stopMobileSpeechTts();
-    voiceStartingRef.current = true;
+    const ctrl = voiceCtrlRef.current;
+    if (!ctrl) return;
     const targetBotId = activeBotIdRef.current;
-    try {
-      const session = await startSystemVoiceDictation({
-        language,
-        onTranscript: (text) => {
-          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
-          setDraft(text);
-        },
-        onEnd: () => {
-          voiceSessionRef.current = null;
-          if (mountedRef.current) setVoiceListening(false);
-        },
-        onError: (err) => {
-          voiceSessionRef.current = null;
-          if (mountedRef.current) {
-            setVoiceListening(false);
-            if (err.error !== 'aborted' && err.error !== 'no-speech') {
-              flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
-            }
-          }
-        },
-      });
-      if (!mountedRef.current || activeBotIdRef.current !== targetBotId) {
-        session.stop();
-        return;
-      }
-      if (session.mode === 'keyboard_fallback') {
+    await ctrl.toggle({
+      language,
+      onTranscript: (text) => {
+        if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
+        setDraft(text);
+      },
+      onKeyboardFallback: () => {
         inputRef.current?.focus();
         flashNotice(translateMobile(language, 'chatVoiceKeyboardHint'));
-        return;
-      }
-      voiceSessionRef.current = session;
-      setVoiceListening(true);
-    } catch (err) {
-      if (mountedRef.current) {
-        flashNotice(err instanceof Error ? err.message : translateMobile(language, 'chatVoiceKeyboardHint'));
-      }
-    } finally {
-      voiceStartingRef.current = false;
-    }
-  }, [flashNotice, inputRef, language, setDraft, voiceListening]);
+      },
+      onError: (err) => {
+        if (!mountedRef.current) return;
+        if (err instanceof Error) {
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          return;
+        }
+        if (err.error !== 'aborted' && err.error !== 'no-speech') {
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+        }
+      },
+    });
+  }, [flashNotice, inputRef, language, setDraft]);
 
   const stagedMentionAttachments = useMemo(
     () =>
@@ -676,5 +658,6 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     retryAttachment,
     removeAttachment,
     handleVoiceToggle,
+    stopVoiceDictation,
   };
 }

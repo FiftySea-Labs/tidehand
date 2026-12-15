@@ -131,3 +131,117 @@ export async function startSystemVoiceDictation(options: {
     },
   };
 }
+
+export interface VoiceDictationController {
+  isListening(): boolean;
+  toggle(params: {
+    language: 'en' | 'zh-CN';
+    onTranscript: (text: string) => void;
+    onKeyboardFallback?: () => void;
+    onError?: (err: VoiceDictationErrorEvent | Error) => void;
+  }): Promise<void>;
+  stop(): void;
+  dispose(): void;
+}
+
+/**
+ * Generation-fenced controller wrapping `startSystemVoiceDictation` for mobile composers.
+ * Ensures calling `stop()` (e.g. synchronously on Send or conversation switch) immediately
+ * invalidates any in-flight permission prompt and drops late native interim/final transcripts
+ * so a cleared composer can never be repopulated after submission.
+ */
+export function createVoiceDictationController(options: {
+  onListeningChange: (listening: boolean) => void;
+  startDictation?: typeof startSystemVoiceDictation;
+  onBeforeStart?: () => void;
+}): VoiceDictationController {
+  const startDictation = options.startDictation ?? startSystemVoiceDictation;
+  let activeSession: VoiceDictationSession | null = null;
+  let listening = false;
+  let starting = false;
+  let disposed = false;
+  let generation = 0;
+
+  const setListeningState = (next: boolean) => {
+    if (listening === next) return;
+    listening = next;
+    if (!disposed) {
+      options.onListeningChange(next);
+    }
+  };
+
+  const stopInternal = () => {
+    generation += 1;
+    starting = false;
+    const prev = activeSession;
+    activeSession = null;
+    prev?.stop();
+    setListeningState(false);
+  };
+
+  return {
+    isListening() {
+      return listening;
+    },
+
+    stop() {
+      stopInternal();
+    },
+
+    dispose() {
+      disposed = true;
+      stopInternal();
+    },
+
+    async toggle(params) {
+      if (disposed) return;
+      if (listening || activeSession) {
+        stopInternal();
+        return;
+      }
+      if (starting) return;
+
+      options.onBeforeStart?.();
+      starting = true;
+      const myGen = ++generation;
+      try {
+        const session = await startDictation({
+          language: params.language,
+          onTranscript: (text) => {
+            if (disposed || generation !== myGen) return;
+            params.onTranscript(text);
+          },
+          onEnd: () => {
+            if (generation !== myGen) return;
+            activeSession = null;
+            setListeningState(false);
+          },
+          onError: (err) => {
+            if (generation !== myGen) return;
+            activeSession = null;
+            setListeningState(false);
+            params.onError?.(err);
+          },
+        });
+        if (disposed || generation !== myGen) {
+          session.stop();
+          return;
+        }
+        if (session.mode === 'keyboard_fallback') {
+          params.onKeyboardFallback?.();
+          return;
+        }
+        activeSession = session;
+        setListeningState(true);
+      } catch (err) {
+        if (disposed || generation !== myGen) return;
+        setListeningState(false);
+        params.onError?.(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        if (generation === myGen) {
+          starting = false;
+        }
+      }
+    },
+  };
+}

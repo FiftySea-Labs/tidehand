@@ -4,21 +4,52 @@ export interface PostSendClearGuard {
   shouldSuppressChange(nextText: string): boolean;
 }
 
+const MAX_POST_SEND_PREFIX_TAIL_CHARS = 16;
+const CJK_PREFIX_WITH_ASCII_TAIL_RE = /^([\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af][^\n]*?)[a-z']+$/i;
+
 function normalizeWords(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 /**
- * Checks whether `candidate` looks like a delayed iOS autocorrect/IME echo of
- * `justSent` rather than genuinely new user typing.
+ * Checks whether `candidate` looks like a delayed iOS autocorrect, system dictation,
+ * or CJK Pinyin IME echo of `justSent` rather than genuinely new user typing.
  */
-function isLikelyAutocorrectEcho(justSent: string, candidate: string): boolean {
+export function isLikelyPostSendEcho(justSent: string, candidate: string): boolean {
   const sentNorm = normalizeWords(justSent);
   const nextNorm = normalizeWords(candidate);
   if (!sentNorm || !nextNorm) return false;
   if (nextNorm === sentNorm) return true;
-  if (nextNorm.startsWith(sentNorm) && nextNorm.length - sentNorm.length <= 4) return true;
-  if (sentNorm.startsWith(nextNorm) && sentNorm.length - nextNorm.length <= 4) return true;
+
+  // Guard 1-character messages conservatively so typing a new sentence starting with the
+  // same character (e.g. "好" -> "好的，谢谢") is never suppressed.
+  if (sentNorm.length === 1) {
+    return nextNorm.startsWith(sentNorm) && nextNorm.length - sentNorm.length <= 1;
+  }
+
+  // Late dictation / IME tail commit extending the just-sent prefix (e.g. "帮我看看最新" -> "帮我看看最新的新闻").
+  if (nextNorm.startsWith(sentNorm) && nextNorm.length - sentNorm.length <= MAX_POST_SEND_PREFIX_TAIL_CHARS) {
+    return true;
+  }
+
+  // Partial truncation echo from native text buffer reset.
+  if (sentNorm.startsWith(nextNorm) && sentNorm.length - nextNorm.length <= 4) {
+    return true;
+  }
+
+  // CJK draft with trailing unconfirmed ASCII Pinyin marked text committed on Send
+  // (e.g. "帮我看看zuixin" -> "帮我看看最新").
+  const pinyinMatch = CJK_PREFIX_WITH_ASCII_TAIL_RE.exec(sentNorm);
+  if (pinyinMatch?.[1]) {
+    const cjkPrefix = pinyinMatch[1].trimEnd();
+    if (
+      cjkPrefix.length >= 2 &&
+      nextNorm.startsWith(cjkPrefix) &&
+      nextNorm.length - cjkPrefix.length <= MAX_POST_SEND_PREFIX_TAIL_CHARS
+    ) {
+      return true;
+    }
+  }
 
   // Compare multi-word prefixes when iOS autocorrects only the final word upon Send.
   const sentWords = sentNorm.split(' ');
@@ -42,8 +73,8 @@ function isLikelyAutocorrectEcho(justSent: string, candidate: string): boolean {
 }
 
 /**
- * Guards against late iOS `UITextInput` autocorrect commits firing `onChangeText`
- * right after a message is sent and the composer draft has cleared to `""`.
+ * Guards against late iOS `UITextInput` autocorrect, system dictation, and IME commits
+ * firing `onChangeText` right after a message is sent and the composer draft has cleared to `""`.
  */
 export function createPostSendClearGuard(options?: { windowMs?: number; now?: () => number }): PostSendClearGuard {
   const windowMs = options?.windowMs ?? 400;
@@ -79,13 +110,99 @@ export function createPostSendClearGuard(options?: { windowMs?: number; now?: ()
         // Confirming clear keeps guard armed for the remainder of the short window.
         return false;
       }
-      if (isLikelyAutocorrectEcho(armedText, nextText)) {
+      if (isLikelyPostSendEcho(armedText, nextText)) {
         return true;
       }
       // Genuine new user input disarms immediately.
       armedText = '';
       armedAt = 0;
       return false;
+    },
+  };
+}
+
+export type SendSubmissionBlockReason = 'cooldown' | 'echo';
+
+export interface SendSubmissionGate {
+  /** Acquires the synchronous pre-clear commit lock to prevent same-frame re-entrancy. */
+  beginCommit(): boolean;
+  /** Validates cooldown / echo rules and records a committed send; returns a rollback token. */
+  commitPayload(params: {
+    text: string;
+    hasPayloadExtras?: boolean;
+  }): { allowed: true; token: number } | { allowed: false; reason: SendSubmissionBlockReason };
+  /** Releases the synchronous commit lock once composer clearing and dispatch handoff start. */
+  finishCommit(): void;
+  /** Clears cooldown & echo memory if the committed send fails and rolls back into the composer. */
+  rollback(token: number): void;
+  /** Resets all state (used when switching BOT/Group/Session). */
+  reset(): void;
+}
+
+/**
+ * Prevents accidental double-sends from touch bounce, rapid duplicate taps, or late
+ * voice/dictation/IME text echoes right after a message is committed on mobile.
+ */
+export function createSendSubmissionGate(options?: {
+  cooldownMs?: number;
+  echoWindowMs?: number;
+  now?: () => number;
+}): SendSubmissionGate {
+  const cooldownMs = options?.cooldownMs ?? 350;
+  const echoWindowMs = options?.echoWindowMs ?? 1200;
+  const now = options?.now ?? Date.now;
+
+  let committing = false;
+  let seq = 0;
+  let lastCommittedToken = 0;
+  let lastCommittedAt = 0;
+  let lastCommittedText = '';
+
+  return {
+    beginCommit(): boolean {
+      if (committing) return false;
+      committing = true;
+      return true;
+    },
+
+    commitPayload({ text, hasPayloadExtras = false }) {
+      const currentMs = now();
+      const elapsed = lastCommittedAt > 0 ? currentMs - lastCommittedAt : Number.POSITIVE_INFINITY;
+      const trimmed = text.trim();
+
+      if (elapsed < cooldownMs) {
+        return { allowed: false, reason: 'cooldown' };
+      }
+      if (!hasPayloadExtras && elapsed < echoWindowMs && trimmed && lastCommittedText) {
+        if (isLikelyPostSendEcho(lastCommittedText, trimmed)) {
+          return { allowed: false, reason: 'echo' };
+        }
+      }
+
+      seq += 1;
+      lastCommittedToken = seq;
+      lastCommittedAt = currentMs;
+      lastCommittedText = trimmed;
+      return { allowed: true, token: seq };
+    },
+
+    finishCommit(): void {
+      committing = false;
+    },
+
+    rollback(token: number): void {
+      if (token > 0 && token === lastCommittedToken) {
+        lastCommittedToken = 0;
+        lastCommittedAt = 0;
+        lastCommittedText = '';
+      }
+    },
+
+    reset(): void {
+      committing = false;
+      lastCommittedToken = 0;
+      lastCommittedAt = 0;
+      lastCommittedText = '';
     },
   };
 }

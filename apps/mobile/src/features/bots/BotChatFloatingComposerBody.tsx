@@ -27,7 +27,7 @@ import type { MobileAsyncBotTask } from './botChatStore';
 import { botChatScreenStyles as styles, type ComposerAttachmentItem } from './botChatScreenStyles';
 import type { MobileSessionContextSnapshot } from './controlAndInsightsStore';
 import { formatCompactTokens } from './modelSelection';
-import { applySendCommitToClearGuard, createPostSendClearGuard } from './postSendClearGuard';
+import { applySendCommitToClearGuard, createPostSendClearGuard, type PostSendClearGuard } from './postSendClearGuard';
 
 export interface BotChatFloatingComposerBodyProps {
   maxWidth: number | undefined;
@@ -38,6 +38,8 @@ export interface BotChatFloatingComposerBodyProps {
   canSwitchModel: boolean;
   isStreaming: boolean;
   draft: string;
+  /** Optional synchronously-armed post-send clear guard shared with `handleSend`. */
+  postSendGuard?: PostSendClearGuard;
   /** Monotonic sequence bumped only when `onSend` commits and clears a real send (or disarms on rollback). */
   sendCommitSeq?: number;
   /** Draft text cleared by the latest committed send; empty string disarms the guard on rollback. */
@@ -92,6 +94,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     canSwitchModel,
     isStreaming,
     draft,
+    postSendGuard,
     sendCommitSeq = 0,
     lastSentText = '',
     inputRef,
@@ -113,25 +116,31 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     composerCtxPct,
   } = props;
 
-  const postSendGuardRef = useRef<ReturnType<typeof createPostSendClearGuard> | null>(null);
-  if (!postSendGuardRef.current) {
-    postSendGuardRef.current = createPostSendClearGuard({ windowMs: 400 });
+  const internalPostSendGuardRef = useRef<PostSendClearGuard | null>(null);
+  if (!postSendGuard && !internalPostSendGuardRef.current) {
+    internalPostSendGuardRef.current = createPostSendClearGuard({ windowMs: 600 });
   }
+  const activePostSendGuard = postSendGuard ?? internalPostSendGuardRef.current!;
   const lastHandledSendSeqRef = useRef(0);
 
   useEffect(() => {
+    if (postSendGuard) {
+      // Shared guard is armed/cleared/disarmed synchronously inside handleSend.
+      lastHandledSendSeqRef.current = sendCommitSeq;
+      return;
+    }
     lastHandledSendSeqRef.current = applySendCommitToClearGuard({
       platformOs: Platform.OS,
       sendCommitSeq,
       lastHandledSeq: lastHandledSendSeqRef.current,
       sentText: lastSentText,
-      guard: postSendGuardRef.current!,
+      guard: activePostSendGuard,
       clearNativeInput: () => {
         inputRef.current?.clear?.();
         inputRef.current?.setNativeProps?.({ text: '' });
       },
     });
-  }, [inputRef, lastSentText, sendCommitSeq]);
+  }, [activePostSendGuard, inputRef, lastSentText, postSendGuard, sendCommitSeq]);
 
   return (
     <View style={{ width: '100%', maxWidth, gap: 8 }}>
@@ -443,7 +452,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
               ref={inputRef}
               value={composerKit.trackedMentions.length === 0 ? draft : undefined}
               onChangeText={(nextText) => {
-                if (Platform.OS === 'ios' && postSendGuardRef.current!.shouldSuppressChange(nextText)) {
+                if (Platform.OS === 'ios' && activePostSendGuard.shouldSuppressChange(nextText)) {
                   inputRef.current?.clear?.();
                   inputRef.current?.setNativeProps?.({ text: '' });
                   return;
@@ -455,7 +464,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                 composerKit.onSelectionChange(start, end);
               }}
               onFocus={() => {
-                postSendGuardRef.current!.disarm();
+                activePostSendGuard.disarm();
                 props.onComposerFocusChange(true);
               }}
               onBlur={() => props.onComposerFocusChange(false)}
