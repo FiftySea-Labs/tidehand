@@ -1,4 +1,5 @@
 import { createSignal, Show } from 'solid-js';
+import { EXTENDED_CONTEXT_SOFT_CAP } from '../../../shared/context';
 import { createHostAction, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
@@ -146,8 +147,8 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
                 onInput={setMaxOutput}
               />
             </div>
-            <Show when={(Number(contextWindow()) || props.model.contextWindow || 0) > 200_000}>
-              <p class="muted model-detail-hint">{t('desktop.settingsModels.softCap200kHint')}</p>
+            <Show when={(Number(contextWindow()) || props.model.contextWindow || 0) > EXTENDED_CONTEXT_SOFT_CAP}>
+              <p class="muted model-detail-hint">{t('desktop.settingsModels.softCapDefaultHint')}</p>
             </Show>
             <Show when={props.model.efforts?.length}>
               <div class="field">

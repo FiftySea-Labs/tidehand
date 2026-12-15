@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
+import { EXTENDED_CONTEXT_SOFT_CAP } from '../../shared/context';
 import {
   HostError,
   type Data,
@@ -36,15 +37,14 @@ import { isShellAllowed } from './shell-tool';
 import { discoverWorkspaceSkills } from './skill-files';
 import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 
-export { estimateTokens };
+export { estimateTokens, EXTENDED_CONTEXT_SOFT_CAP };
 
 const DEFAULT_CONTEXT_WINDOW = DEFAULT_MODEL_CONTEXT_WINDOW;
-export const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
 const OUTPUT_HEADROOM_RATIO = 0.2;
 
 /**
- * Caps automatic compaction window calculation at 200K tokens for ultra-long-window models
- * unless the BOT explicitly opts into extended context pricing via `allowExtendedContextWindow`.
+ * Caps automatic compaction window calculation at 500K tokens for ultra-long-window models
+ * unless the BOT explicitly opts into the full physical window via `allowExtendedContextWindow`.
  */
 export function resolveEffectiveAutoCompactWindow(windowTokens: number, allowExtendedContextWindow?: boolean): number {
   if (windowTokens > EXTENDED_CONTEXT_SOFT_CAP && allowExtendedContextWindow !== true) {
@@ -79,11 +79,11 @@ export type SessionCompaction = Item & {
 export type ContextBreakdown = {
   usedTokens: number;
   windowTokens: number;
-  /** Auto-compaction window ceiling after applying the 200K extended-context soft cap (unless opted in). */
+  /** Auto-compaction window ceiling after applying the 500K extended-context soft cap (unless opted in). */
   effectiveAutoCompactWindow?: number;
   /** Token watermark at which automatic compaction triggers for this BOT. */
   autoCompactAtTokens?: number;
-  /** True when the BOT explicitly opted out of the 200K extended-context soft cap. */
+  /** True when the BOT explicitly opted out of the 500K extended-context soft cap. */
   allowExtendedContextWindow?: boolean;
   estimated: boolean;
   /** Identifies whether a reported `usedTokens` figure comes from the active run or the last completed run. */

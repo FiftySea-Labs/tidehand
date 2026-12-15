@@ -83,6 +83,8 @@ export function computeContextMeter(percent?: number | null): { percent: number;
   return { percent: clamped, tone };
 }
 
+export const EXTENDED_CONTEXT_SOFT_CAP = 500_000;
+
 export interface MobileContextGaugeDisplay {
   meterWindowTokens: number;
   percent: number;
@@ -90,6 +92,7 @@ export interface MobileContextGaugeDisplay {
   thresholdTokens: number | null;
   thresholdPercent: number | null;
   isSoftCapped: boolean;
+  supportsExtendedContext: boolean;
 }
 
 /**
@@ -113,6 +116,7 @@ export function resolveMobileContextGauge(
       thresholdTokens: null,
       thresholdPercent: null,
       isSoftCapped: false,
+      supportsExtendedContext: false,
     };
   }
   const meterWindowTokens =
@@ -139,6 +143,7 @@ export function resolveMobileContextGauge(
     thresholdTokens,
     thresholdPercent,
     isSoftCapped: snap.windowTokens > meterWindowTokens,
+    supportsExtendedContext: snap.windowTokens > EXTENDED_CONTEXT_SOFT_CAP || snap.windowTokens > meterWindowTokens,
   };
 }
 

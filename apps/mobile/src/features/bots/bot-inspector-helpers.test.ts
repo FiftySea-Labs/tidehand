@@ -22,44 +22,67 @@ describe('bot-inspector-helpers', () => {
 
   it('resolves mobile context gauge against the effective auto-compact window and computes threshold mark', () => {
     const softCapped = resolveMobileContextGauge({
-      usedTokens: 152_000,
+      usedTokens: 380_000,
       windowTokens: 1_048_576,
-      effectiveAutoCompactWindow: 200_000,
-      autoCompactAtTokens: 160_000,
-      percent: 14,
+      effectiveAutoCompactWindow: 500_000,
+      autoCompactAtTokens: 400_000,
+      percent: 36,
     });
-    assert.equal(softCapped.meterWindowTokens, 200_000);
+    assert.equal(softCapped.meterWindowTokens, 500_000);
     assert.equal(softCapped.percent, 76);
     assert.equal(softCapped.tone, 'warning');
-    assert.equal(softCapped.thresholdTokens, 160_000);
+    assert.equal(softCapped.thresholdTokens, 400_000);
     assert.equal(softCapped.thresholdPercent, 80);
     assert.equal(softCapped.isSoftCapped, true);
+    assert.equal(softCapped.supportsExtendedContext, true);
 
     const extended = resolveMobileContextGauge({
-      usedTokens: 152_000,
+      usedTokens: 380_000,
       windowTokens: 1_048_576,
       effectiveAutoCompactWindow: 1_048_576,
       autoCompactAtTokens: 838_860,
     });
     assert.equal(extended.meterWindowTokens, 1_048_576);
-    assert.equal(extended.percent, 14);
+    assert.equal(extended.percent, 36);
     assert.equal(extended.tone, 'accent');
     assert.equal(extended.thresholdTokens, 838_860);
     assert.ok(extended.thresholdPercent !== null && Math.abs(extended.thresholdPercent - 80) < 0.01);
     assert.equal(extended.isSoftCapped, false);
+    assert.equal(extended.supportsExtendedContext, true);
 
-    // Over-cap scenario (350K used after disabling extended context): clamps cleanly to 100% danger.
-    const overCap = resolveMobileContextGauge({
-      usedTokens: 350_000,
-      windowTokens: 1_048_576,
+    // Models <= 500K (e.g. 400K) do not show extended-context toggle unless host soft-capped them.
+    const standard400k = resolveMobileContextGauge({
+      usedTokens: 200_000,
+      windowTokens: 400_000,
+      effectiveAutoCompactWindow: 400_000,
+      autoCompactAtTokens: 320_000,
+    });
+    assert.equal(standard400k.isSoftCapped, false);
+    assert.equal(standard400k.supportsExtendedContext, false);
+
+    // Mixed-version backward compatibility: older host soft-capping a 400K model at 200K still surfaces toggle.
+    const legacySoftCapped400k = resolveMobileContextGauge({
+      usedTokens: 150_000,
+      windowTokens: 400_000,
       effectiveAutoCompactWindow: 200_000,
       autoCompactAtTokens: 160_000,
-      percent: 33,
+    });
+    assert.equal(legacySoftCapped400k.isSoftCapped, true);
+    assert.equal(legacySoftCapped400k.supportsExtendedContext, true);
+
+    // Over-cap scenario (700K used after disabling extended context): clamps cleanly to 100% danger.
+    const overCap = resolveMobileContextGauge({
+      usedTokens: 700_000,
+      windowTokens: 1_048_576,
+      effectiveAutoCompactWindow: 500_000,
+      autoCompactAtTokens: 400_000,
+      percent: 67,
     });
     assert.equal(overCap.percent, 100);
     assert.equal(overCap.tone, 'danger');
     assert.equal(overCap.thresholdPercent, 80);
     assert.equal(overCap.isSoftCapped, true);
+    assert.equal(overCap.supportsExtendedContext, true);
   });
 
   it('builds deduplicated model metadata parts including ACP, step-committed, fast, and workspace default tags', () => {

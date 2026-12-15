@@ -13,7 +13,11 @@ import { START_BOT_TASK_SPEC } from './bot-collab-tools';
 import type { Bot } from './bots';
 import { readCompactionGuard } from './compaction-guard';
 import { buildCompactionPrompt, buildCompactionSummary, type ContextMessage } from './context';
-import { createGroupAutoCompactor, groupCompactionGuardKey } from './group-chat-compaction';
+import {
+  createGroupAutoCompactor,
+  GROUP_COMPACTION_SOFT_CAP_TOKENS,
+  groupCompactionGuardKey,
+} from './group-chat-compaction';
 import type { GroupMessage, GroupSession } from './group-chats';
 import { createDomains } from './index';
 import { DELEGATE_TO_BOT_SPEC } from './object-calls';
@@ -111,6 +115,7 @@ test('Item 1-2 (A2): rolling Group Chat compaction preserves priorCompaction.sum
     };
 
     // --- Part A: Deterministic fallback path (no semantic summarizer) ---
+    assert.equal(GROUP_COMPACTION_SOFT_CAP_TOKENS, 500_000);
     const fallbackCompactor = createGroupAutoCompactor(store);
     const runCompact = (compactor: ReturnType<typeof createGroupAutoCompactor>, priorSummary?: string) =>
       compactor.maybeCompactBeforeTurn({

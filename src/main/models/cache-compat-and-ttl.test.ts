@@ -305,9 +305,10 @@ test('PR 3: normalizeAnthropicUsage parses 5m/1h cache_creation tokens and Cache
   assert.equal(usage5m?.cacheWrite5mTokens, 10_000);
   assert.equal(resolveObservedCacheTtlMs(usage5m), 5 * 60_000);
 
-  // Threshold scales cleanly for 200k window vs 1M window
+  // Threshold scales cleanly for 200k, 500k soft-cap, and 1M extended windows
   assert.equal(cacheExpiryMinTokens(200_000), 130_000);
-  assert.equal(cacheExpiryMinTokens(1_000_000), 200_000);
+  assert.equal(cacheExpiryMinTokens(500_000), 325_000);
+  assert.equal(cacheExpiryMinTokens(1_000_000), 500_000);
 
   // Fake clock & timer driver
   let now = 1_700_000_000_000;

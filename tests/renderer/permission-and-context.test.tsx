@@ -215,12 +215,12 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('scales soft-capped 1M models to 200K, draws the auto-compact threshold mark, and toggles extended context in popover and inspector', async () => {
+  it('scales soft-capped 1M models to 500K, draws the auto-compact threshold mark, and toggles extended context in popover and inspector', async () => {
     const softCappedData: ContextBreakdown = {
-      usedTokens: 152_000,
+      usedTokens: 380_000,
       windowTokens: 1_048_576,
-      effectiveAutoCompactWindow: 200_000,
-      autoCompactAtTokens: 160_000,
+      effectiveAutoCompactWindow: 500_000,
+      autoCompactAtTokens: 400_000,
       allowExtendedContextWindow: false,
       estimated: false,
       messageCount: 12,
@@ -230,11 +230,11 @@ describe('PermissionPolicyPill and ContextGauge', () => {
         memory: 4_000,
         tools: 20_000,
         skills: 2_000,
-        messages: 118_000,
+        messages: 346_000,
       },
     };
     const m = resolveContextGaugeMetrics(softCappedData);
-    expect(m.meterWindowTokens).toBe(200_000);
+    expect(m.meterWindowTokens).toBe(500_000);
     expect(m.percent).toBe(76);
     expect(m.tone).toBe('warning');
     expect(m.thresholdPct).toBe(80);
@@ -258,8 +258,8 @@ describe('PermissionPolicyPill and ContextGauge', () => {
 
     const dialog = view.container.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog.textContent).toContain('76%');
-    expect(dialog.textContent).toContain('152K / 200K');
-    expect(dialog.textContent).toContain('Auto-compact 160K');
+    expect(dialog.textContent).toContain('380K / 500K');
+    expect(dialog.textContent).toContain('Auto-compact 400K');
 
     const thresholdMark = dialog.querySelector('[data-testid="context-auto-compact-threshold"]') as HTMLElement;
     expect(thresholdMark).not.toBeNull();
@@ -281,17 +281,17 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     });
     view.unmount();
 
-    // Standard 128K model hides the popover extended-context row while preserving the threshold mark.
+    // Standard <=500K model (e.g. 400K) hides the popover extended-context row while preserving the threshold mark.
     const standardData: ContextBreakdown = {
-      usedTokens: 64_000,
-      windowTokens: 128_000,
-      effectiveAutoCompactWindow: 128_000,
-      autoCompactAtTokens: 102_400,
+      usedTokens: 200_000,
+      windowTokens: 400_000,
+      effectiveAutoCompactWindow: 400_000,
+      autoCompactAtTokens: 320_000,
       allowExtendedContextWindow: false,
       estimated: false,
       messageCount: 6,
       compactedCount: 0,
-      categories: { system: 4_000, memory: 2_000, tools: 8_000, skills: 1_000, messages: 49_000 },
+      categories: { system: 4_000, memory: 2_000, tools: 8_000, skills: 1_000, messages: 185_000 },
     };
     view = renderWithProviders(() => <ContextGauge botId={bot.id} sessionId="sess-1" onNewConversation={() => {}} />, {
       handlers: { 'conversations.context': () => standardData },
@@ -343,12 +343,12 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     });
   });
 
-  it('preserves stacked bar proportions above 200K soft cap, omits redacted role in remote mode, and hides toggle for non-managers', async () => {
+  it('preserves stacked bar proportions above 500K soft cap, omits redacted role in remote mode, and hides toggle for non-managers', async () => {
     const overCapData: ContextBreakdown = {
-      usedTokens: 350_000,
+      usedTokens: 700_000,
       windowTokens: 1_048_576,
-      effectiveAutoCompactWindow: 200_000,
-      autoCompactAtTokens: 160_000,
+      effectiveAutoCompactWindow: 500_000,
+      autoCompactAtTokens: 400_000,
       allowExtendedContextWindow: false,
       estimated: false,
       messageCount: 18,
@@ -358,7 +358,7 @@ describe('PermissionPolicyPill and ContextGauge', () => {
         memory: 5_000,
         tools: 20_000,
         skills: 5_000,
-        messages: 310_000,
+        messages: 660_000,
       },
     };
     const now = Date.now();
@@ -394,8 +394,8 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     const dialog = view.container.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog.textContent).toContain('100%');
     const msgSeg = dialog.querySelector('.ctx-seg.ctx-messages') as HTMLElement;
-    // 310K / 350K = 88.57% (not distorted by clamping individual categories to 100% against 200K).
-    expect(Number.parseFloat(msgSeg.style.width)).toBeCloseTo(88.57, 1);
+    // 660K / 700K = 94.29% (not distorted by clamping individual categories to 100% against 500K).
+    expect(Number.parseFloat(msgSeg.style.width)).toBeCloseTo(94.29, 1);
 
     const toggle = dialog.querySelector(
       '[data-testid="context-popover-extended-toggle"] button[role="switch"]',

@@ -570,8 +570,8 @@ test('T4-CACHE-01: 80% regular auto-compaction without preExpiry reuses byte-ide
   }
 });
 
-test('Warm compaction enforces route affinity, 200K soft cap for 1M windows, <6 message compaction, and bot invalidation', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'th-warm-route-200k-'));
+test('Warm compaction enforces route affinity, 500K soft cap for 1M windows, <6 message compaction, and bot invalidation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-warm-route-500k-'));
   const store = openWorkspace(join(dir, 'state.sqlite'));
   try {
     store.put('model_connections', { id: 'conn-a', kind: 'pi', name: 'Conn A', enabled: true, version: 1 });
@@ -624,7 +624,7 @@ test('Warm compaction enforces route affinity, 200K soft cap for 1M windows, <6 
       handle: 'h-1m',
     });
 
-    // Only 4 messages (< 6!), yet 170K tokens exceeds 80% of the 200K soft cap (160K).
+    // Only 4 messages (< 6!), yet 410K tokens exceeds 80% of the 500K soft cap (400K).
     const shortHeavyMessages: Message[] = [
       {
         id: 'm1',
@@ -674,7 +674,7 @@ test('Warm compaction enforces route affinity, 200K soft cap for 1M windows, <6 
       store,
       memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
       sessionMessages: () => shortHeavyMessages,
-      latestSessionReportedTokens: () => 170_000,
+      latestSessionReportedTokens: () => 410_000,
       writeMessage: (sess, role, body) => ({
         id: `sys-${sess.id}-${captured.length}`,
         botId: bot.id,
@@ -718,14 +718,14 @@ test('Warm compaction enforces route affinity, 200K soft cap for 1M windows, <6 
     });
 
     await compactor.runAutoCompactAsync(bot.id, session.id);
-    assert.equal(captured.length, 1, '4-message 170K turn on 1M window must auto-compact under 200K soft cap');
+    assert.equal(captured.length, 1, '4-message 410K turn on 1M window must auto-compact under 500K soft cap');
     assert.equal(
       captured[0]!.warmPrefix,
       undefined,
       'stale routeVersion mismatch must fall back to bounded 48KB cold summary without warmPrefix',
     );
 
-    // 2. Opting in with `allowExtendedContextWindow: true` skips compaction at 170K on 1M window.
+    // 2. Opting in with `allowExtendedContextWindow: true` skips compaction at 410K on 1M window.
     store.put('bots', { ...bot, allowExtendedContextWindow: true });
     const session2: Session = { ...session, id: 'sess-1m-optin' };
     store.put('bot_sessions', session2);
@@ -735,7 +735,7 @@ test('Warm compaction enforces route affinity, 200K soft cap for 1M windows, <6 
       store,
       memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
       sessionMessages: () => shortHeavy2,
-      latestSessionReportedTokens: () => 170_000,
+      latestSessionReportedTokens: () => 410_000,
       writeMessage: (sess, role, body) => ({
         id: `sys-${sess.id}`,
         botId: bot.id,
@@ -751,7 +751,7 @@ test('Warm compaction enforces route affinity, 200K soft cap for 1M windows, <6 
       },
     });
     await compactorOptIn.runAutoCompactAsync(bot.id, session2.id);
-    assert.equal(capturedOptIn.length, 0, 'allowExtendedContextWindow: true should defer compaction past 170K');
+    assert.equal(capturedOptIn.length, 0, 'allowExtendedContextWindow: true should defer compaction past 410K');
 
     // 3. invalidateBotWarmPrefixes clears cached warm snapshots and armed timers for that BOT.
     compactor.recordWarmPrefixSnapshot(session.id, {

@@ -500,9 +500,9 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.hideAll': '全部隐藏',
   'desktop.settingsModels.reasoning': '推理',
   'desktop.settingsModels.fast': '极速',
-  'desktop.settingsModels.softCap200k': '默认 200K 上限',
-  'desktop.settingsModels.softCap200kHint':
-    '大于 200K 上下文的模型默认在 200K 触发自动压缩；如需使用完整窗口，请在 BOT 右侧「运行」面板中开启扩展上下文。',
+  'desktop.settingsModels.softCapDefault': '默认 500K 上限',
+  'desktop.settingsModels.softCapDefaultHint':
+    '大于 500K 上下文的模型默认按 500K 软上限触发自动压缩；如需使用完整窗口，请在 BOT 右侧「运行」面板中开启扩展上下文。',
   'desktop.settingsModels.manageAllDefaults': '更多默认设置',
   'desktop.settingsModels.deepseekHarnessTitle': 'DeepSeek Harness (ACP)',
   'desktop.settingsModels.deepseekHarnessSubtitle': '试验性 · 本机 dsh CLI 经由 ACP v1 接入',

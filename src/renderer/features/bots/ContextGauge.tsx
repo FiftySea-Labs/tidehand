@@ -1,5 +1,6 @@
 import { formatCompactTokens as formatSharedCompactTokens } from '@tidehand/i18n';
 import { createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { EXTENDED_CONTEXT_SOFT_CAP } from '../../../shared/context';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -7,8 +8,6 @@ import { Action } from '../../ui/components';
 import { ErrorNotice, SwitchControl } from '../../ui/live';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Bot, ContextBreakdown } from './live-types';
-
-const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
 
 export function formatCompactTokens(tokens: number): string {
   return formatSharedCompactTokens(tokens, { thousandDecimals: 'adaptive', millionDecimals: 2 });
@@ -27,7 +26,7 @@ export interface ContextGaugeMetrics {
 
 /**
  * Resolves display metrics against the effective auto-compaction window so soft-capped 1M models
- * reflect real proximity to the 160K compaction line instead of appearing stuck at 15%-16%.
+ * reflect real proximity to the 400K compaction line instead of appearing stuck at 38%-40%.
  */
 export function resolveContextGaugeMetrics(data: ContextBreakdown | undefined): ContextGaugeMetrics {
   if (!data || !Number.isFinite(data.windowTokens) || data.windowTokens <= 0) {
@@ -65,7 +64,7 @@ export function resolveContextGaugeMetrics(data: ContextBreakdown | undefined): 
     thresholdTokens,
     thresholdPct,
     isSoftCapped: data.windowTokens > meterWindowTokens,
-    supportsExtendedContext: data.windowTokens > EXTENDED_CONTEXT_SOFT_CAP,
+    supportsExtendedContext: data.windowTokens > EXTENDED_CONTEXT_SOFT_CAP || data.windowTokens > meterWindowTokens,
   };
 }
 
