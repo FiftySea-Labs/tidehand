@@ -6,6 +6,7 @@ import {
   type PreparedRun,
   type Run,
   type Store,
+  type ToolAnnotations,
   type ToolDefinition,
 } from '../../../shared/host';
 import { evaluateRunCapabilities } from '../../capabilities/evaluate-run';
@@ -282,9 +283,19 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     );
   };
 
-  const registerSpec = (spec: BuiltinToolSpec) => {
+  const registerSpec = (spec: BuiltinToolSpec, mcpTool?: { name: string; annotations?: ToolAnnotations }) => {
     if (!isReadOnlySpecAllowed(spec)) return;
-    if (subagentPolicy && !isSubagentToolAllowed({ policy: subagentPolicy, toolName: spec.name, spec })) return;
+    if (
+      subagentPolicy &&
+      !isSubagentToolAllowed({
+        policy: subagentPolicy,
+        toolName: spec.name,
+        spec,
+        ...(mcpTool ? { mcpTool } : {}),
+      })
+    ) {
+      return;
+    }
     allBuiltinSpecs.push(spec);
     if (spec.exposure === 'deferred') {
       deferredSpecs.push(spec);
@@ -639,7 +650,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           spillEligible: true,
         };
         if (shouldDefer) {
-          registerSpec(mcpSpec);
+          registerSpec(mcpSpec, item.tool);
         } else {
           eagerMcpServerIds.add(item.server.id);
           allBuiltinSpecs.push(mcpSpec);

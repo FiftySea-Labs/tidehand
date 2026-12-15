@@ -344,6 +344,24 @@ export function RunDetailCanvas(props: {
     formatCompactDuration(props.run.startedAt ?? props.run.createdAt, props.run.endedAt, props.run.timing?.durationMs);
   const modelCompact = () => formatModelCompact(props.run.actualModel);
   const totalTokens = () => getRunTotalTokens(props.run);
+  const subagentMetaSummary = createMemo(() => {
+    const origin = props.run.request.origin;
+    if (!origin || origin.ephemeralSubagent !== true) return [] as string[];
+    const parts: string[] = [];
+    const role = typeof origin.subagentRole === 'string' ? origin.subagentRole.trim() : '';
+    if (role) parts.push(role);
+    const preset = typeof origin.subagentPreset === 'string' ? origin.subagentPreset.trim() : '';
+    if (preset) parts.push(preset);
+    const cfg = origin.subagentConfig as Record<string, unknown> | undefined;
+    const toolProfile = typeof cfg?.toolProfile === 'string' ? cfg.toolProfile.trim() : '';
+    if (toolProfile) parts.push(toolProfile);
+    const maxSteps = typeof origin.subagentMaxSteps === 'number' ? origin.subagentMaxSteps : undefined;
+    if (maxSteps !== undefined) {
+      const usedSteps = props.run.totalStepCount ?? props.run.steps?.length ?? 0;
+      parts.push(t('desktop.execution.subagent.stepsRatio', { steps: usedSteps, max: maxSteps }));
+    }
+    return parts;
+  });
 
   const sessionUrl = () => {
     const target = props.run.request.target;
@@ -670,6 +688,9 @@ export function RunDetailCanvas(props: {
                 <span class="muted">v{defVersion()}</span>
               </Show>
               <span class="muted">· {formatRunTriggerLabel(props.run.request.trigger, t)}</span>
+              <Show when={subagentMetaSummary().length > 0}>
+                <span class="muted run-tabular">· {subagentMetaSummary().join(' · ')}</span>
+              </Show>
               <span class="muted">· {timestamp(props.run.startedAt ?? props.run.createdAt, language())}</span>
               <Show when={durationText()}>{(dur) => <span class="muted run-tabular">· {dur()}</span>}</Show>
               <Show when={modelCompact()}>

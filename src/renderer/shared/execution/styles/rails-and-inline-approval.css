@@ -268,9 +268,8 @@
 }
 .subagent-group-list {
   list-style: none;
-  margin: 0 0 0 6px;
-  padding: 2px 0 2px 12px;
-  border-left: 1.5px solid var(--line);
+  margin: 0;
+  padding: 2px 0 2px 14px;
   display: grid;
   gap: 8px;
 }

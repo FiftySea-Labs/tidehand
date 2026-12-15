@@ -1,12 +1,128 @@
+import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { formatSemanticStepError } from '@tidehand/i18n';
+import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileSubagentSheetItem } from '../features/bots/subagentStepMeta';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { SafeModal } from './SafeModal';
+
+export function SubagentStepsList(props: {
+  language: MobileLanguage;
+  items: readonly MobileSubagentSheetItem[];
+  onBeforeNavigate?: () => void;
+}) {
+  const { theme } = useMobileTheme();
+  const router = useRouter();
+  const { cancelRun } = useRemoteActions();
+  const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
+
+  async function handleStop(childRunId: string) {
+    if (!childRunId || stoppingIds[childRunId]) return;
+    setStoppingIds((prev) => ({ ...prev, [childRunId]: true }));
+    try {
+      await cancelRun(childRunId);
+    } catch {
+      // Child run may already have settled before the cancel RPC arrived.
+    } finally {
+      setStoppingIds((prev) => {
+        const next = { ...prev };
+        delete next[childRunId];
+        return next;
+      });
+    }
+  }
+
+  return (
+    <>
+      {props.items.map((item, idx) => {
+        const meta = item.subagent;
+        const done = item.status === 'confirmed' || item.status === 'succeeded' || item.status === 'completed';
+        const failed = item.status === 'failed' || item.status === 'error';
+        const running = !done && !failed;
+        const warn = meta.stepLimitReached || meta.timedOut;
+        const dotColor = failed
+          ? theme.colors.danger
+          : warn
+            ? theme.colors.warning
+            : done
+              ? theme.colors.success
+              : theme.colors.accent;
+        const parts: string[] = [];
+        if (meta.mode === 'async') parts.push(tMobile(props.language, 'mobile.bots.subagent.background'));
+        if (meta.readOnly) parts.push(tMobile(props.language, 'mobile.bots.subagent.readOnly'));
+        if (typeof meta.stepsCount === 'number' && typeof meta.maxSteps === 'number' && meta.stepsCount > 0) {
+          parts.push(
+            tMobile(props.language, 'mobile.bots.subagent.stepsRatio', {
+              steps: meta.stepsCount,
+              max: meta.maxSteps,
+            }),
+          );
+        }
+        if (meta.modelId) parts.push(meta.modelId);
+        if (meta.stepLimitReached) parts.push(tMobile(props.language, 'mobile.bots.subagent.partialBudget'));
+        if (meta.timedOut) parts.push(tMobile(props.language, 'mobile.bots.subagent.timedOut'));
+        const activity = meta.latestActivity || item.summary;
+
+        return (
+          <View
+            key={item.id}
+            style={[
+              styles.row,
+              idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border } : null,
+            ]}
+          >
+            <View style={[styles.dot, { backgroundColor: dotColor }]} />
+            <Pressable
+              onPress={() => {
+                props.onBeforeNavigate?.();
+                router.push(`/runs/${encodeURIComponent(meta.childRunId)}` as Href);
+              }}
+              style={styles.rowBody}
+            >
+              <View style={styles.rowTitleLine}>
+                <Text style={[styles.roleText, { color: theme.colors.text }]} numberOfLines={1}>
+                  {meta.role}
+                </Text>
+                <Reicon name="chevronRight" color={theme.colors.muted} size={13} boxSize={16} />
+              </View>
+              {parts.length > 0 ? (
+                <Text style={[styles.metaText, { color: theme.colors.muted }]} numberOfLines={1}>
+                  {parts.join(' · ')}
+                </Text>
+              ) : null}
+              {activity ? (
+                <Text style={[styles.activityText, { color: theme.colors.muted }]} numberOfLines={2}>
+                  {activity}
+                </Text>
+              ) : null}
+              {item.error && !done ? (
+                <Text style={[styles.errorText, { color: theme.colors.danger }]} numberOfLines={2}>
+                  {formatSemanticStepError(item.error, item.errorDetail, props.language)}
+                </Text>
+              ) : null}
+            </Pressable>
+            {running && meta.childRunId ? (
+              <Pressable
+                onPress={() => void handleStop(meta.childRunId)}
+                disabled={Boolean(stoppingIds[meta.childRunId])}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={tMobile(props.language, 'mobile.bots.subagent.stop')}
+                style={styles.stopBtn}
+              >
+                <Reicon name="x" color={theme.colors.dangerFg} size={14} boxSize={16} />
+              </Pressable>
+            ) : null}
+          </View>
+        );
+      })}
+    </>
+  );
+}
 
 export function SubagentStepsSheet(props: {
   visible: boolean;
@@ -15,7 +131,6 @@ export function SubagentStepsSheet(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const router = useRouter();
 
   return (
     <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
@@ -40,72 +155,7 @@ export function SubagentStepsSheet(props: {
             </Pressable>
           </View>
           <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
-            {props.items.map((item, idx) => {
-              const meta = item.subagent;
-              const done = item.status === 'confirmed' || item.status === 'succeeded' || item.status === 'completed';
-              const failed = item.status === 'failed' || item.status === 'error';
-              const warn = meta.stepLimitReached || meta.timedOut;
-              const dotColor = failed
-                ? theme.colors.danger
-                : warn
-                  ? theme.colors.warning
-                  : done
-                    ? theme.colors.success
-                    : theme.colors.accent;
-              const parts: string[] = [];
-              if (meta.readOnly) parts.push(tMobile(props.language, 'mobile.bots.subagent.readOnly'));
-              if (typeof meta.stepsCount === 'number' && typeof meta.maxSteps === 'number' && meta.stepsCount > 0) {
-                parts.push(
-                  tMobile(props.language, 'mobile.bots.subagent.stepsRatio', {
-                    steps: meta.stepsCount,
-                    max: meta.maxSteps,
-                  }),
-                );
-              }
-              if (meta.modelId) parts.push(meta.modelId);
-              if (meta.stepLimitReached) parts.push(tMobile(props.language, 'mobile.bots.subagent.partialBudget'));
-              if (meta.timedOut) parts.push(tMobile(props.language, 'mobile.bots.subagent.timedOut'));
-              const activity = meta.latestActivity || item.summary;
-
-              return (
-                <Pressable
-                  key={item.id}
-                  onPress={() => {
-                    props.onClose();
-                    router.push(`/runs/${encodeURIComponent(meta.childRunId)}` as Href);
-                  }}
-                  style={[
-                    styles.row,
-                    idx > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border } : null,
-                  ]}
-                >
-                  <View style={[styles.dot, { backgroundColor: dotColor }]} />
-                  <View style={styles.rowBody}>
-                    <View style={styles.rowTitleLine}>
-                      <Text style={[styles.roleText, { color: theme.colors.text }]} numberOfLines={1}>
-                        {meta.role}
-                      </Text>
-                      <Reicon name="chevronRight" color={theme.colors.muted} size={13} boxSize={16} />
-                    </View>
-                    {parts.length > 0 ? (
-                      <Text style={[styles.metaText, { color: theme.colors.muted }]} numberOfLines={1}>
-                        {parts.join(' · ')}
-                      </Text>
-                    ) : null}
-                    {activity ? (
-                      <Text style={[styles.activityText, { color: theme.colors.muted }]} numberOfLines={2}>
-                        {activity}
-                      </Text>
-                    ) : null}
-                    {item.error && !done ? (
-                      <Text style={[styles.errorText, { color: theme.colors.danger }]} numberOfLines={2}>
-                        {formatSemanticStepError(item.error, item.errorDetail, props.language)}
-                      </Text>
-                    ) : null}
-                  </View>
-                </Pressable>
-              );
-            })}
+            <SubagentStepsList language={props.language} items={props.items} onBeforeNavigate={props.onClose} />
           </ScrollView>
         </Pressable>
       </Pressable>
@@ -187,5 +237,9 @@ const styles = StyleSheet.create({
   errorText: {
     fontSize: 12,
     lineHeight: 17,
+  },
+  stopBtn: {
+    paddingTop: 2,
+    paddingLeft: 4,
   },
 });

@@ -30,10 +30,14 @@ export function SubagentStepsGroup(props: SubagentStepsGroupProps) {
   const runningCount = () => props.steps.filter((s) => s.status === 'running').length;
   const groupTitle = () => {
     const running = runningCount();
+    const total = props.steps.length;
     if (running > 0) {
+      if (total > running) {
+        return t('desktop.execution.subagent.runningOfTotal', { running, total });
+      }
       return t('desktop.execution.subagent.running', { count: running });
     }
-    return t('desktop.execution.subagent.completed', { count: props.steps.length });
+    return t('desktop.execution.subagent.completed', { count: total });
   };
 
   async function handleStop(childRunId: string) {
@@ -67,6 +71,7 @@ export function SubagentStepsGroup(props: SubagentStepsGroupProps) {
               const m = meta();
               if (!m) return [] as string[];
               const parts: string[] = [];
+              if (m.mode === 'async') parts.push(t('desktop.execution.subagent.background'));
               if (m.readOnly) parts.push(t('desktop.execution.subagent.readOnly'));
               if (typeof m.stepsCount === 'number' && typeof m.maxSteps === 'number' && m.stepsCount > 0) {
                 parts.push(t('desktop.execution.subagent.stepsRatio', { steps: m.stepsCount, max: m.maxSteps }));

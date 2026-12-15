@@ -19,8 +19,18 @@ export function settleEphemeralSubagentRun(params: {
   readonly patchRun: (patch: Partial<Run>) => void;
 }): void {
   const { store, run, stagedAttachments, patchRun } = params;
+  const nextResult: Record<string, unknown> = { ...(run.result ?? {}) };
+  let shouldPatchResult = false;
   if (stagedAttachments.length > 0) {
-    patchRun({ result: { ...(run.result ?? {}), deliverableAttachments: [...stagedAttachments] } });
+    nextResult.deliverableAttachments = [...stagedAttachments];
+    shouldPatchResult = true;
+  }
+  if (run.result?.subagentStepLimitReached === true) {
+    nextResult.subagentStepLimitReached = true;
+    shouldPatchResult = true;
+  }
+  if (shouldPatchResult) {
+    patchRun({ result: nextResult });
   }
   syncSubagentExecutionOnSettle(store, run);
 }
@@ -120,7 +130,7 @@ export function prepareEphemeralSubagentRun(input: PrepareEphemeralSubagentInput
   const allowShell =
     !policy.readOnlyOnly &&
     policy.mountWorkspace &&
-    bot.allowShell === true &&
+    bot.allowShell !== false &&
     (policy.toolProfile === 'workspace_write' || policy.toolProfile === 'inherit');
 
   return {

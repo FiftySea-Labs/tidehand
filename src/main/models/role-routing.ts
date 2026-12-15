@@ -129,5 +129,16 @@ export function resolveHostedRoleSelection(
 ): { hostedRole: Route | undefined; selection: ModelSelection } {
   const baseSelection = parseSelection(configured);
   const hostedRole = roleRoute(store, baseSelection, execution);
-  return { hostedRole, selection: selectionForHostedRole(hostedRole, baseSelection) };
+  if (hostedRole) {
+    return { hostedRole, selection: selectionForHostedRole(hostedRole, baseSelection) };
+  }
+  const explicitSubagentEffort =
+    typeof execution.run.request.origin?.subagentEffort === 'string' &&
+    execution.run.request.origin.subagentEffort.trim().length > 0
+      ? execution.run.request.origin.subagentEffort.trim()
+      : undefined;
+  return {
+    hostedRole,
+    selection: explicitSubagentEffort ? { ...baseSelection, effort: explicitSubagentEffort } : baseSelection,
+  };
 }

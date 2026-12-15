@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   HostError,
@@ -12,8 +15,15 @@ import {
   type Store,
 } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { roleRoute, selectionForHostedRole } from '../../models/role-routing';
+import { resolveExecutionProfile } from '../../models/execution-profile';
+import { resolveHostedRoleSelection, roleRoute, selectionForHostedRole } from '../../models/role-routing';
+import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
+import { projectRunDetail } from '../../remote/projector';
 import { resolveAttentionRunLineage } from '../../runtime/attention-lineage';
+import { createRuntime } from '../../runtime/runs';
+import { openWorkspace } from '../../storage/sqlite';
+import { ALL_BUILTIN_TOOL_NAMES } from '../tools/builtin-catalog';
+import { assembleRunTools } from '../tools/register-tools';
 import {
   assembleSubagentSystemContext,
   buildSanitizedParentSummary,
@@ -24,9 +34,17 @@ import {
   isSubagentToolAllowed,
   listUnifiedChildRuns,
   normalizeRunSubagentInput,
+  normalizeSubagentTerminalStatus,
+  prepareEphemeralSubagentRun,
+  RESEARCH_ALLOWED_TOOLS,
   runSubagentSchema,
   SUBAGENT_HARD_DENYLIST,
   SubagentStepLimiter,
+  syncSubagentExecutionOnSettle,
+  WEB_ONLY_ALLOWED_TOOLS,
+  WORKSPACE_READ_ALLOWED_TOOLS,
+  WORKSPACE_WRITE_ALLOWED_TOOLS,
+  WORKSPACE_WRITE_EXTRA_TOOLS,
 } from './index';
 
 function createMemoryStore(): Store {
@@ -593,4 +611,580 @@ test('roleRoute preserves configured effort and honors subagentModelTier and res
   assert.equal(lineage.delegationChain?.length, 2);
   assert.equal(lineage.delegationChain?.[1]?.name, 'Security Auditor');
   assert.equal(lineage.delegationChain?.[1]?.subagentRole, 'Security Auditor');
+});
+
+test('SUBAGENT_HARD_DENYLIST and profile allowlists match ALL_BUILTIN_TOOL_NAMES and block real high-risk tools', () => {
+  for (const name of SUBAGENT_HARD_DENYLIST) {
+    assert.equal(ALL_BUILTIN_TOOL_NAMES.has(name), true, `Unknown tool in SUBAGENT_HARD_DENYLIST: ${name}`);
+  }
+  for (const set of [
+    WEB_ONLY_ALLOWED_TOOLS,
+    WORKSPACE_READ_ALLOWED_TOOLS,
+    RESEARCH_ALLOWED_TOOLS,
+    WORKSPACE_WRITE_EXTRA_TOOLS,
+    WORKSPACE_WRITE_ALLOWED_TOOLS,
+  ]) {
+    for (const name of set) {
+      assert.equal(ALL_BUILTIN_TOOL_NAMES.has(name), true, `Unknown tool in subagent profile allowlist: ${name}`);
+    }
+  }
+
+  const inheritPolicy = buildSubagentRuntimePolicy({ toolProfile: 'inherit' });
+  for (const dangerous of [
+    'browser_fill_secret',
+    'vault_list',
+    'capture_screen',
+    'ssh_manage_host',
+    'app_settings_update',
+    'app_settings_reset',
+    'session_start_new',
+    'webhook_create',
+    'watcher_create',
+    'invoke_flow_tool',
+    'render_html_preview',
+    'html_preview',
+  ]) {
+    assert.equal(isSubagentToolAllowed({ policy: inheritPolicy, toolName: dangerous }), false, dangerous);
+  }
+});
+
+test('web_only subagent blocks attach_file and resolves zero workspace path via resolveExecutorWorkspace', () => {
+  const store = createMemoryStore();
+  store.put(STORE_TABLES.bots, {
+    id: 'bot-secret',
+    name: 'Secret BOT',
+    workspacePath: '/tmp/secret-parent-ws',
+    permissionPolicy: 'workspace_auto',
+  });
+  const policy = buildSubagentRuntimePolicy({ toolProfile: 'web_only' });
+  assert.equal(policy.mountWorkspace, false);
+  assert.equal(isSubagentToolAllowed({ policy, toolName: 'attach_file' }), false);
+
+  const webOnlyRun = makeParentRun({
+    id: 'run-sub-web-only',
+    request: {
+      requestId: 'req-web-only',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-secret' },
+      target: {},
+      origin: {
+        kind: 'desktop',
+        principalId: 'owner',
+        isOwner: true,
+        ephemeralSubagent: true,
+        mountWorkspace: false,
+        subagentPolicy: policy as unknown as Data,
+      },
+    },
+  });
+  const ws = resolveExecutorWorkspace(store, webOnlyRun);
+  assert.equal(ws.workspacePath, undefined);
+  assert.equal(ws.policy, 'ask');
+  assert.equal(ws.allowWorkspaceWrite, false);
+});
+
+test('assembleRunTools preserves deferred read-only MCP tools for research subagents and blocks high-risk tools under inherit', () => {
+  const store = createMemoryStore();
+  store.put(STORE_TABLES.bots, {
+    id: 'bot-mcp',
+    name: 'MCP BOT',
+    workspacePath: '/tmp/ws-mcp',
+    permissionPolicy: 'workspace_auto',
+  });
+  const mockMcp = {
+    listTools: () => [
+      {
+        server: { id: 'srv-docs', name: 'Docs', progressiveDiscovery: 'always' as const, trustReadOnlyHint: true },
+        tool: {
+          name: 'search_docs',
+          qualifiedName: 'mcp_docs__search_docs',
+          description: 'Search docs',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+        },
+      },
+      {
+        server: { id: 'srv-docs', name: 'Docs', progressiveDiscovery: 'always' as const, trustReadOnlyHint: true },
+        tool: {
+          name: 'delete_docs',
+          qualifiedName: 'mcp_docs__delete_docs',
+          description: 'Delete docs',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+        },
+      },
+    ],
+  };
+
+  const researchPolicy = buildSubagentRuntimePolicy({ toolProfile: 'research' });
+  const researchRun = makeParentRun({
+    id: 'run-sub-mcp-research',
+    request: {
+      requestId: 'req-mcp-research',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-mcp' },
+      target: {},
+      origin: {
+        kind: 'desktop',
+        principalId: 'owner',
+        isOwner: true,
+        ephemeralSubagent: true,
+        mountWorkspace: true,
+        readOnlyOnly: true,
+        subagentPolicy: researchPolicy as unknown as Data,
+      },
+    },
+  });
+  const preparedResearch: { messages: []; tools?: unknown[]; metadata?: Data; sessionMode: 'new_ephemeral' } = {
+    messages: [],
+    sessionMode: 'new_ephemeral',
+    metadata: { workspacePath: '/tmp/ws-mcp', readOnlyOnly: true },
+  };
+  const indices = new WeakMap();
+  assembleRunTools(
+    {
+      store,
+      mcp: mockMcp as never,
+      preparedIndices: indices as never,
+      resolveRunPolicy: () => undefined,
+      grants: () => [],
+      isMcpServerOptedOut: () => false,
+      isComputerUseOptedOut: () => true,
+      buildAuthorizationMetadata: () => ({
+        authorizationStamp: 's',
+        nonMcpGrantsSnapshot: {},
+        capabilityStamps: { browserProfileDigest: '' } as never,
+      }),
+      mcpServerSecurityStamp: () => 'stamp',
+    },
+    researchRun,
+    preparedResearch as never,
+  );
+  const deferredNames = (preparedResearch.metadata?.deferredToolNames as string[]) ?? [];
+  assert.ok(deferredNames.includes('mcp_docs__search_docs'), 'deferred read-only MCP tool must stay visible');
+  assert.ok(!deferredNames.includes('mcp_docs__delete_docs'), 'destructive MCP tool must be excluded');
+
+  // Verify `inherit` subagent still excludes `vault_list` and `browser_fill_secret`.
+  const inheritPolicy = buildSubagentRuntimePolicy({ toolProfile: 'inherit' });
+  const inheritRun = makeParentRun({
+    id: 'run-sub-inherit',
+    request: {
+      requestId: 'req-inherit',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-mcp' },
+      target: {},
+      origin: {
+        kind: 'desktop',
+        principalId: 'owner',
+        isOwner: true,
+        ephemeralSubagent: true,
+        mountWorkspace: true,
+        subagentPolicy: inheritPolicy as unknown as Data,
+      },
+    },
+  });
+  const preparedInherit: {
+    messages: [];
+    tools?: Array<{ name: string }>;
+    metadata?: Data;
+    sessionMode: 'new_ephemeral';
+  } = {
+    messages: [],
+    sessionMode: 'new_ephemeral',
+    metadata: { workspacePath: '/tmp/ws-mcp' },
+  };
+  assembleRunTools(
+    {
+      store,
+      mcp: { listTools: () => [] } as never,
+      extras: { vault: {} as never, stageRunAttachment: (() => {}) as never },
+      preparedIndices: indices as never,
+      resolveRunPolicy: () => undefined,
+      grants: () => [],
+      isMcpServerOptedOut: () => false,
+      isComputerUseOptedOut: () => true,
+      buildAuthorizationMetadata: () => ({
+        authorizationStamp: 's',
+        nonMcpGrantsSnapshot: {},
+        capabilityStamps: { browserProfileDigest: '' } as never,
+      }),
+      mcpServerSecurityStamp: () => 'stamp',
+    },
+    inheritRun,
+    preparedInherit as never,
+  );
+  const allInheritNames = [
+    ...(preparedInherit.tools ?? []).map((t) => t.name),
+    ...((preparedInherit.metadata?.deferredToolNames as string[]) ?? []),
+  ];
+  assert.ok(!allInheritNames.includes('vault_list'));
+  assert.ok(!allInheritNames.includes('browser_fill_secret'));
+});
+
+test('worker preset inherits default allowShell, uses native_confined_workspace, and sync strict subagents preserve approval bubbling', () => {
+  const store = createMemoryStore();
+  const defaultBot = {
+    id: 'bot-worker',
+    name: 'Default Local BOT',
+    role: 'Coder',
+    workspacePath: '/tmp/ws-worker',
+    permissionPolicy: 'workspace_auto' as const,
+    version: 1,
+    // allowShell intentionally omitted (opt-out default = enabled)
+  };
+  store.put(STORE_TABLES.bots, defaultBot);
+
+  const workerPolicy = buildSubagentRuntimePolicy({ toolProfile: 'workspace_write' });
+  assert.equal(workerPolicy.hasCustomToolFilter, false);
+
+  const workerRun = makeParentRun({
+    id: 'run-sub-worker',
+    request: {
+      requestId: 'req-worker',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: defaultBot.id },
+      target: {},
+      origin: {
+        kind: 'desktop',
+        principalId: 'owner',
+        isOwner: true,
+        ephemeralSubagent: true,
+        mountWorkspace: true,
+        subagentPolicy: workerPolicy as unknown as Data,
+        subagentConfig: {
+          subagentId: 'sub_w',
+          batchId: 'b_w',
+          role: 'Worker',
+          preset: 'worker',
+          toolProfile: 'workspace_write',
+          contextMode: 'isolated',
+          includeWorkspaceDocs: true,
+          modelTier: 'subagent_default',
+          maxSteps: 12,
+          maxOutputChars: 4000,
+          timeoutSeconds: 180,
+          mode: 'sync',
+        } as unknown as Data,
+      },
+    },
+  });
+  const preparedWorker = prepareEphemeralSubagentRun({ store, run: workerRun, bot: defaultBot as never });
+  assert.equal(preparedWorker.metadata?.allowShell, true);
+  const workerExecProfile = resolveExecutionProfile({ run: workerRun, prepared: preparedWorker, nonOwner: false });
+  assert.equal(workerExecProfile.mode, 'native_confined_workspace');
+  assert.equal(workerExecProfile.failClosedOnApproval, false);
+
+  // Sync owner 1:1 research subagent uses host_controlled_strict but still allows approval bubbling.
+  const researchPolicy = buildSubagentRuntimePolicy({ toolProfile: 'research' });
+  const researchRun = makeParentRun({
+    id: 'run-sub-research-strict',
+    request: {
+      requestId: 'req-research-strict',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: defaultBot.id },
+      target: {},
+      origin: {
+        kind: 'desktop',
+        principalId: 'owner',
+        isOwner: true,
+        ephemeralSubagent: true,
+        mountWorkspace: true,
+        readOnlyOnly: true,
+        subagentHasCustomToolFilter: true,
+        subagentPolicy: researchPolicy as unknown as Data,
+        subagentConfig: {
+          subagentId: 'sub_r',
+          batchId: 'b_r',
+          role: 'Researcher',
+          preset: 'researcher',
+          toolProfile: 'research',
+          contextMode: 'isolated',
+          includeWorkspaceDocs: false,
+          modelTier: 'subagent_default',
+          maxSteps: 10,
+          maxOutputChars: 4000,
+          timeoutSeconds: 180,
+          mode: 'sync',
+        } as unknown as Data,
+      },
+    },
+  });
+  const preparedResearch = prepareEphemeralSubagentRun({ store, run: researchRun, bot: defaultBot as never });
+  const syncStrictProfile = resolveExecutionProfile({
+    run: researchRun,
+    prepared: preparedResearch,
+    nonOwner: false,
+  });
+  assert.equal(syncStrictProfile.mode, 'host_controlled_strict');
+  assert.equal(syncStrictProfile.failClosedOnApproval, false);
+
+  // Async subagent still fails closed on approval.
+  const asyncRun = makeParentRun({
+    ...researchRun,
+    id: 'run-sub-async-strict',
+    request: {
+      ...researchRun.request,
+      origin: { ...(researchRun.request.origin ?? {}), asyncTask: true },
+    },
+  });
+  const asyncStrictProfile = resolveExecutionProfile({ run: asyncRun, prepared: preparedResearch, nonOwner: false });
+  assert.equal(asyncStrictProfile.failClosedOnApproval, true);
+
+  // When role-defaults.subagent is NOT configured, resolveHostedRoleSelection still preserves task.effort.
+  const noSlotStore = createMemoryStore();
+  const baseSel = { kind: 'direct' as const, connectionId: 'conn-1', modelId: 'gpt-5' };
+  const resolved = resolveHostedRoleSelection(noSlotStore, baseSel, {
+    run: makeParentRun({
+      id: 'run-sub-effort-fallback',
+      request: {
+        requestId: 'req-ef',
+        trigger: 'object_call',
+        executor: { kind: 'bot', id: defaultBot.id },
+        target: {},
+        origin: { ephemeralSubagent: true, subagentModelTier: 'subagent_default', subagentEffort: 'low' },
+      },
+    }),
+    prepared: preparedResearch,
+    signal: new AbortController().signal,
+    attempt: () => 'a',
+    phase: () => {
+      // No-op
+    },
+    delta: () => {
+      // No-op
+    },
+    callTool: async () => ({}),
+    ask: async () => ({}),
+  });
+  assert.equal(resolved.hostedRole, undefined);
+  assert.equal(resolved.selection.effort, 'low');
+});
+
+test('executeRunSubagentTool enforces trigger/readOnly guards, settles async parent step, and fails empty sync timeouts', async () => {
+  const store = createMemoryStore();
+  store.put(STORE_TABLES.bots, { id: 'bot-g', name: 'Guard BOT', role: 'Helper', archived: false });
+  const stubRuns: Runs = {
+    start: (req) => ({
+      id: `child-${req.requestId}`,
+      request: req,
+      status: 'running',
+      lastSeq: 1,
+      createdAt: Date.now(),
+      startedAt: Date.now(),
+      text: '',
+    }),
+    get: () => undefined,
+    events: () => [],
+    wait: async () => {
+      throw new Error('not expected');
+    },
+    cancel: () => {
+      throw new Error('not expected');
+    },
+  };
+  const makeExecFor = (run: Run, recorded: RunStep[] = []): Execution => ({
+    run,
+    prepared: { messages: [], sessionMode: 'resume_owned', metadata: {} },
+    signal: new AbortController().signal,
+    attempt: () => 'a1',
+    phase: () => {
+      // No-op
+    },
+    delta: () => {
+      // No-op
+    },
+    recordStep: (s) => recorded.push(s),
+    callTool: async () => ({}),
+    ask: async () => ({}),
+  });
+
+  // Non-bot_message trigger blocked.
+  await assert.rejects(
+    () =>
+      executeRunSubagentTool({
+        store,
+        runs: stubRuns,
+        bots: () => ({ active: () => store.get(STORE_TABLES.bots, 'bot-g') }) as never,
+        execution: makeExecFor(
+          makeParentRun({
+            request: { ...makeParentRun().request, trigger: 'schedule' },
+          }),
+        ),
+        key: 'k-sched',
+        input: { preset: 'researcher', task: 'Do work' },
+        intent: () => {
+          // No-op
+        },
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+  );
+
+  // readOnlyOnly parent blocked.
+  await assert.rejects(
+    () =>
+      executeRunSubagentTool({
+        store,
+        runs: stubRuns,
+        bots: () => ({ active: () => store.get(STORE_TABLES.bots, 'bot-g') }) as never,
+        execution: makeExecFor(
+          makeParentRun({
+            request: {
+              ...makeParentRun().request,
+              origin: { kind: 'desktop', principalId: 'owner', isOwner: true, readOnlyOnly: true },
+            },
+          }),
+        ),
+        key: 'k-ro',
+        input: { preset: 'researcher', task: 'Do work' },
+        intent: () => {
+          // No-op
+        },
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+  );
+
+  // Async mode marks parent step confirmed immediately (not stuck running) and syncSubagentExecutionOnSettle marks stepLimitReached -> partial.
+  const asyncSteps: RunStep[] = [];
+  const asyncRes = await executeRunSubagentTool({
+    store,
+    runs: stubRuns,
+    bots: () => ({ active: () => store.get(STORE_TABLES.bots, 'bot-g') }) as never,
+    execution: makeExecFor(makeParentRun(), asyncSteps),
+    key: 'k-async-step',
+    input: { preset: 'researcher', task: 'Background audit', mode: 'async' },
+    intent: () => {
+      // No-op
+    },
+  });
+  assert.equal(asyncRes.mode, 'async');
+  assert.equal(asyncSteps.length, 1);
+  assert.equal(asyncSteps[0]?.status, 'confirmed');
+  const childRunId = (asyncRes.tasks as Array<{ childRunId: string }>)[0]!.childRunId;
+  syncSubagentExecutionOnSettle(
+    store,
+    makeParentRun({
+      id: childRunId,
+      status: 'succeeded',
+      text: 'Partial background audit',
+      result: { subagentStepLimitReached: true },
+      request: {
+        ...makeParentRun().request,
+        trigger: 'object_call',
+        origin: { ephemeralSubagent: true },
+      },
+    }),
+  );
+  const settledRow = store
+    .list<Item & { childRunId: string; status: string; stepLimitReached?: boolean }>(STORE_TABLES.subagent_executions)
+    .find((r) => r.childRunId === childRunId);
+  assert.equal(settledRow?.status, 'partial');
+  assert.equal(settledRow?.stepLimitReached, true);
+
+  // Timeout status normalization: empty output fails with SUBAGENT_TIMEOUT; non-empty output settles partial.
+  assert.equal(normalizeSubagentTerminalStatus('cancelled', false, true, false), 'failed');
+  assert.equal(normalizeSubagentTerminalStatus('cancelled', false, true, true), 'partial');
+  assert.equal(normalizeSubagentTerminalStatus('succeeded', true, false, true), 'partial');
+  assert.equal(normalizeSubagentTerminalStatus('succeeded', false, false, true), 'succeeded');
+});
+
+test('real runtime recordStep emits step.subagent in tool_start/tool_end events and projector preserves subagent metadata', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'th-subagent-rt-'));
+  const wsStore = openWorkspace(tmpDir);
+  const runtime = createRuntime(wsStore);
+  try {
+    const emitted: Array<{ seq: number; type: string; payload: Data }> = [];
+    runtime.onEvent((ev) => {
+      emitted.push({ seq: ev.seq, type: ev.type, payload: ev.payload });
+    });
+    runtime.configure(
+      {
+        prepare: () => ({ messages: [{ role: 'user', content: 'hi' }], sessionMode: 'new_ephemeral' }),
+        settle: () => undefined,
+        callTool: async () => ({}),
+      } as never,
+      {
+        execute: async (exec: Execution) => {
+          exec.recordStep?.({
+            id: 'subagent:child-e2e-1',
+            kind: 'child_run',
+            name: 'run_subagent',
+            label: 'Security Auditor',
+            status: 'running',
+            startedAt: 1000,
+            summary: 'Scanning auth middleware',
+            subagent: {
+              subagentId: 'sub_e2e_1',
+              batchId: 'batch_e2e_1',
+              childRunId: 'child-e2e-1',
+              role: 'Security Auditor',
+              preset: 'reviewer',
+              toolProfile: 'workspace_read',
+              mode: 'sync',
+              readOnly: true,
+              stepsCount: 2,
+              maxSteps: 8,
+              latestActivity: 'Scanning auth middleware',
+            },
+          });
+          exec.recordStep?.({
+            id: 'subagent:child-e2e-1',
+            kind: 'child_run',
+            name: 'run_subagent',
+            label: 'Security Auditor',
+            status: 'confirmed',
+            startedAt: 1000,
+            endedAt: 2000,
+            summary: 'No auth bypass found.',
+            subagent: {
+              subagentId: 'sub_e2e_1',
+              batchId: 'batch_e2e_1',
+              childRunId: 'child-e2e-1',
+              role: 'Security Auditor',
+              preset: 'reviewer',
+              toolProfile: 'workspace_read',
+              mode: 'sync',
+              readOnly: true,
+              stepsCount: 3,
+              maxSteps: 8,
+              latestActivity: 'No auth bypass found.',
+            },
+          });
+          return { text: 'Done', usage: {} };
+        },
+      } as never,
+    );
+    runtime.resume();
+
+    const started = runtime.runs.start({
+      requestId: 'req-e2e-sub-event',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-e2e' },
+      target: { sessionId: 'sess-e2e' },
+      input: { text: 'audit' },
+    });
+    const done = await runtime.runs.wait(started.id);
+    assert.equal(done.status, 'succeeded');
+    const startEv = emitted.find((e) => e.type === 'tool_start');
+    const endEv = emitted.find((e) => e.type === 'tool_end');
+    assert.ok(startEv);
+    assert.ok(endEv);
+    assert.equal((startEv.payload.subagent as Data | undefined)?.childRunId, 'child-e2e-1');
+    assert.equal((startEv.payload.subagent as Data | undefined)?.role, 'Security Auditor');
+    assert.equal((startEv.payload.subagent as Data | undefined)?.stepsCount, 2);
+    assert.equal((endEv.payload.subagent as Data | undefined)?.stepsCount, 3);
+    assert.equal(endEv.payload.status, 'confirmed');
+
+    // Even when a huge run forces `projectRunDetail` into metadata-only step trimming, `subagent` survives.
+    const hugeRun = {
+      ...done,
+      reasoning: 'X'.repeat(600 * 1024),
+    };
+    const projected = projectRunDetail(hugeRun) as Run;
+    assert.equal(projected.steps?.[0]?.subagent?.childRunId, 'child-e2e-1');
+    assert.equal(projected.steps?.[0]?.subagent?.role, 'Security Auditor');
+  } finally {
+    await runtime.shutdown();
+    wsStore.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

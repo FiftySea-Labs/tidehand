@@ -1107,6 +1107,7 @@ export function createTools(
     toolResultCache.clearRun(run.id);
     primedBrowserRuns.delete(run.id);
     clearRunMemoryReads(run.id);
+    subagentStepLimiter.clear(run.id);
     if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);
     if (store.get(SCHEDULE_FAILURE_STAGE_TABLE, run.id)) store.remove(SCHEDULE_FAILURE_STAGE_TABLE, run.id);
     const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>(
@@ -1129,6 +1130,10 @@ export function createTools(
     return toolResultCache.cacheRawText(runId, toolName, rawText);
   }
 
+  function consumeSubagentStepLimitFlag(runId: string): boolean {
+    return subagentStepLimiter.consumeReachedFlag(runId);
+  }
+
   return {
     handlers,
     decorate,
@@ -1136,6 +1141,7 @@ export function createTools(
     spillToolOutput,
     callTool,
     approveNativeTool: approvalService.approveNativeTool,
+    consumeSubagentStepLimitFlag,
     settle,
     disposeTerminalsForSession: (sessionId: string) => terminalManager.disposeForSession(sessionId),
     disposeTerminalsForBot: (botId: string) => terminalManager.disposeForBot(botId),

@@ -16,7 +16,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { StreamingIndicator } from './StreamingIndicator';
 import type { MobileStepSubagentMeta, MobileSubagentSheetItem } from '../features/bots/subagentStepMeta';
-import { SubagentStepsSheet } from './SubagentStepsSheet';
+import { SubagentStepsList, SubagentStepsSheet } from './SubagentStepsSheet';
 
 export interface RunActivityStep {
   id: string;
@@ -84,10 +84,13 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   active?: boolean;
   hasFinalText?: boolean;
   runId?: string;
+  /** Render subagent detail rows inline instead of opening a nested SafeModal sheet (prevents iOS double-Modal stacking). */
+  inModal?: boolean;
 }) {
   const { theme } = useMobileTheme();
   const [userOverride, setUserOverride] = useState<'auto' | 'expanded' | 'collapsed'>('auto');
   const [subagentSheetOpen, setSubagentSheetOpen] = useState(false);
+  const [subagentInlineOpen, setSubagentInlineOpen] = useState(false);
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [hasOverflow, setHasOverflow] = useState(false);
   const scrollRef = useRef<ScrollView | null>(null);
@@ -284,15 +287,45 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
           ) : null}
 
           {subagentItems.length > 0 ? (
-            <Pressable onPress={() => setSubagentSheetOpen(true)} style={styles.subagentRow} accessibilityRole="button">
-              <Reicon name="sparkles" color={theme.colors.muted} size={13} boxSize={16} />
-              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', flex: 1 }} numberOfLines={1}>
-                {subagentRunningCount > 0
-                  ? tMobile(props.language, 'mobile.bots.subagent.running', { count: subagentRunningCount })
-                  : tMobile(props.language, 'mobile.bots.subagent.completed', { count: subagentItems.length })}
-              </Text>
-              <Reicon name="chevronRight" color={theme.colors.muted} size={12} boxSize={14} />
-            </Pressable>
+            <>
+              <Pressable
+                onPress={() => {
+                  if (props.inModal) {
+                    setSubagentInlineOpen((v) => !v);
+                  } else {
+                    setSubagentSheetOpen(true);
+                  }
+                }}
+                style={styles.subagentRow}
+                accessibilityRole="button"
+              >
+                <Reicon name="sparkles" color={theme.colors.muted} size={13} boxSize={16} />
+                <Text
+                  style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', flex: 1 }}
+                  numberOfLines={1}
+                >
+                  {subagentRunningCount > 0
+                    ? subagentItems.length > subagentRunningCount
+                      ? tMobile(props.language, 'mobile.bots.subagent.runningOfTotal', {
+                          running: subagentRunningCount,
+                          total: subagentItems.length,
+                        })
+                      : tMobile(props.language, 'mobile.bots.subagent.running', { count: subagentRunningCount })
+                    : tMobile(props.language, 'mobile.bots.subagent.completed', { count: subagentItems.length })}
+                </Text>
+                <Reicon
+                  name={props.inModal && subagentInlineOpen ? 'chevronDown' : 'chevronRight'}
+                  color={theme.colors.muted}
+                  size={12}
+                  boxSize={14}
+                />
+              </Pressable>
+              {props.inModal && subagentInlineOpen ? (
+                <View style={{ paddingLeft: 12 }}>
+                  <SubagentStepsList language={props.language} items={subagentItems} />
+                </View>
+              ) : null}
+            </>
           ) : null}
 
           {timeline.map((entry) => {
@@ -337,9 +370,9 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
           })}
         </View>
       ) : null}
-      {subagentItems.length > 0 ? (
+      {!props.inModal ? (
         <SubagentStepsSheet
-          visible={subagentSheetOpen}
+          visible={subagentSheetOpen && subagentItems.length > 0}
           language={props.language}
           items={subagentItems}
           onClose={() => setSubagentSheetOpen(false)}

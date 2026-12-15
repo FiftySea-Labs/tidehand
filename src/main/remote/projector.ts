@@ -572,9 +572,36 @@ const RUN_DETAIL_STEP_NOTES_TIER1_MAX_CHARS = 600;
 const RUN_DETAIL_STEP_NOTES_TIER2_MAX_ITEMS = 20;
 const RUN_DETAIL_STEP_NOTES_TIER2_MAX_CHARS = 240;
 
+function projectSubagentMeta(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.subagentId !== 'string' || typeof rec.childRunId !== 'string' || typeof rec.role !== 'string') {
+    return undefined;
+  }
+  return {
+    subagentId: rec.subagentId,
+    ...(typeof rec.batchId === 'string' ? { batchId: rec.batchId } : {}),
+    childRunId: rec.childRunId,
+    role: truncateSanitizedText(rec.role, 80),
+    ...(typeof rec.preset === 'string' ? { preset: rec.preset } : {}),
+    ...(typeof rec.toolProfile === 'string' ? { toolProfile: rec.toolProfile } : {}),
+    ...(typeof rec.mode === 'string' ? { mode: rec.mode } : {}),
+    ...(typeof rec.readOnly === 'boolean' ? { readOnly: rec.readOnly } : {}),
+    ...(typeof rec.maxSteps === 'number' ? { maxSteps: rec.maxSteps } : {}),
+    ...(typeof rec.stepsCount === 'number' ? { stepsCount: rec.stepsCount } : {}),
+    ...(typeof rec.modelId === 'string' ? { modelId: truncateSanitizedText(rec.modelId, 120) } : {}),
+    ...(typeof rec.latestActivity === 'string'
+      ? { latestActivity: truncateSanitizedText(rec.latestActivity, 240) }
+      : {}),
+    ...(rec.stepLimitReached === true ? { stepLimitReached: true } : {}),
+    ...(rec.timedOut === true ? { timedOut: true } : {}),
+  };
+}
+
 function projectRunStepMetadataOnly(step: unknown): unknown {
   if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
   const raw = step as Record<string, unknown>;
+  const subagent = projectSubagentMeta(raw.subagent);
   return {
     ...(raw.id !== undefined ? { id: raw.id } : {}),
     ...(raw.kind !== undefined ? { kind: raw.kind } : {}),
@@ -585,6 +612,7 @@ function projectRunStepMetadataOnly(step: unknown): unknown {
     ...(typeof raw.summary === 'string' ? { summary: truncateSanitizedText(raw.summary, 240) } : {}),
     ...(raw.startedAt !== undefined ? { startedAt: raw.startedAt } : {}),
     ...(raw.endedAt !== undefined ? { endedAt: raw.endedAt } : {}),
+    ...(subagent ? { subagent } : {}),
   };
 }
 

@@ -49,13 +49,15 @@ import {
 } from './schema';
 import {
   countActiveEphemeralChildren,
+  markSubagentExecutionTimedOut,
   MAX_ACTIVE_EPHEMERAL_CHILDREN,
   putSubagentExecution,
+  registerAsyncSubagentTimeout,
   resolveRunModelId,
 } from './store';
 import { buildSubagentRuntimePolicy } from './tool-filter';
 
-const LIVE_MIRROR_POLL_MS = 300;
+const LIVE_MIRROR_POLL_MS = 500;
 
 export interface ExecuteRunSubagentDeps {
   readonly store: Store;
@@ -113,12 +115,13 @@ function buildInheritedModelOverride(
   return effort ? { ...base, effort } : base;
 }
 
-function normalizeTerminalStatus(
+export function normalizeSubagentTerminalStatus(
   runStatus: string,
   stepLimitReached: boolean,
   timedOut: boolean,
+  hasOutput: boolean,
 ): 'succeeded' | 'partial' | 'failed' | 'cancelled' {
-  if (timedOut) return 'partial';
+  if (timedOut) return hasOutput ? 'partial' : 'failed';
   if (runStatus === 'succeeded') return stepLimitReached ? 'partial' : 'succeeded';
   if (runStatus === 'partial') return 'partial';
   if (runStatus === 'cancelled' || runStatus === 'interrupted') return 'cancelled';
@@ -130,12 +133,21 @@ export async function executeRunSubagentTool(deps: ExecuteRunSubagentDeps): Prom
     deps;
   const run = execution.run;
 
-  if (run.request.executor.kind !== 'bot') {
-    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SUBAGENT_SPEC.name });
-  }
   if (run.request.origin?.ephemeralSubagent === true || run.request.origin?.sideThread === true) {
     throw new HostError('SUBAGENT_NESTING_FORBIDDEN', {
       reason: 'Ephemeral subagents and side threads cannot spawn nested subagents.',
+    });
+  }
+  if (run.request.executor.kind !== 'bot' || run.request.trigger !== 'bot_message') {
+    throw new HostError('TOOL_NOT_AVAILABLE', {
+      toolName: RUN_SUBAGENT_SPEC.name,
+      reason: 'Interactive bot messages only.',
+    });
+  }
+  if (run.request.origin?.readOnlyOnly === true) {
+    throw new HostError('TOOL_NOT_AVAILABLE', {
+      toolName: RUN_SUBAGENT_SPEC.name,
+      reason: 'Read-only runs cannot spawn subagents.',
     });
   }
   const isGroupChannel = isExternalGroupChannel(run);
@@ -321,13 +333,16 @@ export async function executeRunSubagentTool(deps: ExecuteRunSubagentDeps): Prom
       maxSteps: task.maxSteps,
       stepsCount: 0,
     };
+    const asyncSummary = isAsync ? compactSummaryLine(task.task, 140) : undefined;
     execution.recordStep?.({
       id: `subagent:${childRun.id}`,
       kind: 'child_run',
       name: RUN_SUBAGENT_SPEC.name,
       label: task.role,
-      status: 'running',
+      status: isAsync ? 'confirmed' : 'running',
       startedAt,
+      ...(isAsync ? { endedAt: startedAt } : {}),
+      ...(asyncSummary ? { summary: asyncSummary } : {}),
       inputPreview: task.task.slice(0, 180),
       subagent: baseMeta,
     });
@@ -368,14 +383,14 @@ export async function executeRunSubagentTool(deps: ExecuteRunSubagentDeps): Prom
       };
       store.put<AsyncBotTaskRecord>(STORE_TABLES.async_bot_tasks, record);
 
-      // Guard async subagents with a best-effort hard timeout that cancels stalled runs.
-      const timeoutHandle = setTimeout(() => {
+      // Guard async subagents with a best-effort hard timeout that records timedOut and cancels stalled runs.
+      registerAsyncSubagentTimeout(childRun.id, task.timeoutSeconds, () => {
+        markSubagentExecutionTimedOut(store, childRun.id);
         const live = runs.get(childRun.id);
         if (live && !terminal.has(live.status)) {
           runs.cancel(childRun.id);
         }
-      }, task.timeoutSeconds * 1000);
-      timeoutHandle.unref?.();
+      });
 
       launchedTasks.push({
         taskId: asyncTaskId,
@@ -474,8 +489,8 @@ export async function executeRunSubagentTool(deps: ExecuteRunSubagentDeps): Prom
       deps.consumeStepLimitFlag?.(childRun.id) === true ||
       finalRun.result?.subagentStepLimitReached === true ||
       finalRun.error === 'SUBAGENT_STEP_LIMIT_EXCEEDED';
-    const status = normalizeTerminalStatus(finalRun.status, stepLimitReached, timedOut);
     const rawOutput = finalRun.text?.trim() ?? '';
+    const status = normalizeSubagentTerminalStatus(finalRun.status, stepLimitReached, timedOut, rawOutput.length > 0);
     const error = timedOut
       ? 'SUBAGENT_TIMEOUT'
       : typeof finalRun.error === 'string' && finalRun.error.trim()

@@ -13,7 +13,11 @@ export {
   SUBAGENT_PRESETS,
   type SubagentPresetDefinition,
 } from './presets';
-export { executeRunSubagentTool, type ExecuteRunSubagentDeps } from './runner';
+export {
+  executeRunSubagentTool,
+  normalizeSubagentTerminalStatus,
+  type ExecuteRunSubagentDeps,
+} from './runner';
 export {
   DEFAULT_ASYNC_TIMEOUT_SECONDS,
   DEFAULT_SUBAGENT_MAX_OUTPUT_CHARS,
@@ -45,7 +49,12 @@ export {
   buildSubagentRuntimePolicy,
   isSubagentToolAllowed,
   readSubagentRuntimePolicy,
+  RESEARCH_ALLOWED_TOOLS,
   SUBAGENT_HARD_DENYLIST,
+  WEB_ONLY_ALLOWED_TOOLS,
+  WORKSPACE_READ_ALLOWED_TOOLS,
+  WORKSPACE_WRITE_ALLOWED_TOOLS,
+  WORKSPACE_WRITE_EXTRA_TOOLS,
 } from './tool-filter';
 export { listUnifiedChildRuns } from './children-projection';
 export {

@@ -18,42 +18,52 @@ export const SUBAGENT_HARD_DENYLIST: ReadonlySet<string> = new Set([
   'create_flow',
   'update_flow',
   'delete_flow',
-  // App & host settings control
+  // App & host settings, secrets, and host-level control
   'open_settings_link',
   'app_capabilities',
-  'app_help',
-  'update_app_settings',
-  'reset_app_settings',
-  'update_bot_settings',
-  'update_mcp_settings',
-  'update_skill_settings',
-  'update_proactive_config',
+  'app_settings_update',
+  'app_settings_reset',
   'request_mcp_setup',
   'request_secret_handoff',
-  // Persistent memory, user profile, schedules, and proactive engines
+  'vault_list',
+  'browser_fill_secret',
+  'capture_screen',
+  'ssh_manage_host',
+  // Persistent memory, sessions, skills, schedules, watchers, webhooks, and proactive engines
   'propose_memory',
   'forget_memory',
-  'update_user_profile',
+  'session_start_new',
+  'session_manage',
   'schedule_create',
   'schedule_update',
+  'schedule_set_enabled',
   'schedule_delete',
   'schedule_run_now',
   'schedule_report_no_update',
   'schedule_report_failure',
+  'schedule_set_open_item',
   'proactive_emit_feedback',
   'proactive_queue_briefing',
   'proactive_stay_silent',
+  'proactive_checklist_manage',
+  'await_event',
+  'close_wait',
+  'watcher_create',
+  'watcher_set_enabled',
+  'webhook_create',
+  'webhook_set_enabled',
   'propose_skill_learning',
   'create_skill',
   'update_skill',
   'install_skill',
   'bind_skill',
-  'session_manage',
-  // Direct user interaction preemption
+  // Direct user interaction preemption & rich presentation takeover
   'ask_user',
   'withdraw_ask_user',
   'offer_mobile_actions',
   'render_interactive_card',
+  'render_html_preview',
+  'html_preview',
   'request_user_location',
   'browser_handoff',
   'channel_send_message',
@@ -68,18 +78,14 @@ export const SUBAGENT_HARD_DENYLIST: ReadonlySet<string> = new Set([
   'delegate_to_bot',
   'invoke_bot',
   'invoke_flow',
+  'invoke_flow_tool',
   'flow_request_approval',
   'flow_report_no_update',
 ]);
 
-const WEB_ONLY_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
-  'web_search',
-  'web_fetch',
-  'read_tool_result',
-  'attach_file',
-]);
+export const WEB_ONLY_ALLOWED_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_fetch', 'read_tool_result']);
 
-const WORKSPACE_READ_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
+export const WORKSPACE_READ_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   'list_files',
   'search_files',
   'read_file',
@@ -100,15 +106,14 @@ const WORKSPACE_READ_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   'get_flow',
 ]);
 
-const RESEARCH_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
+export const RESEARCH_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   ...WORKSPACE_READ_ALLOWED_TOOLS,
   ...WEB_ONLY_ALLOWED_TOOLS,
 ]);
 
-const WORKSPACE_WRITE_EXTRA_TOOLS: ReadonlySet<string> = new Set([
+export const WORKSPACE_WRITE_EXTRA_TOOLS: ReadonlySet<string> = new Set([
   'write_file',
   'edit_file',
-  'delete_file',
   'docs_make_xlsx',
   'docs_make_docx',
   'docs_make_pptx',
@@ -122,7 +127,7 @@ const WORKSPACE_WRITE_EXTRA_TOOLS: ReadonlySet<string> = new Set([
   'generate_image',
 ]);
 
-const WORKSPACE_WRITE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
+export const WORKSPACE_WRITE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   ...RESEARCH_ALLOWED_TOOLS,
   ...WORKSPACE_WRITE_EXTRA_TOOLS,
 ]);
@@ -139,10 +144,12 @@ export function buildSubagentRuntimePolicy(params: {
   const mountWorkspace = mountsWorkspaceForProfile(effectiveProfile);
   const allowedTools = params.allowedTools?.length ? [...new Set(params.allowedTools)] : undefined;
   const disallowedTools = params.disallowedTools?.length ? [...new Set(params.disallowedTools)] : undefined;
+  // `workspace_write` and `inherit` without custom allow/deny lists may use `native_confined_workspace`;
+  // read-only / unmounted profiles or explicit caller allow/deny filters force `host_controlled_strict`.
   const hasCustomToolFilter = Boolean(
     (allowedTools && allowedTools.length > 0) ||
       (disallowedTools && disallowedTools.length > 0) ||
-      effectiveProfile !== 'inherit',
+      (effectiveProfile !== 'workspace_write' && effectiveProfile !== 'inherit'),
   );
   return {
     toolProfile: effectiveProfile,

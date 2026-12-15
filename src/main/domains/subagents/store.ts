@@ -7,6 +7,37 @@ import { terminal } from '../common';
 export const SUBAGENT_EXECUTIONS_TABLE = STORE_TABLES.subagent_executions;
 export const MAX_ACTIVE_EPHEMERAL_CHILDREN = 4;
 
+const asyncSubagentTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function registerAsyncSubagentTimeout(childRunId: string, timeoutSeconds: number, onTimeout: () => void): void {
+  clearAsyncSubagentTimeout(childRunId);
+  const handle = setTimeout(() => {
+    asyncSubagentTimers.delete(childRunId);
+    onTimeout();
+  }, timeoutSeconds * 1000);
+  handle.unref?.();
+  asyncSubagentTimers.set(childRunId, handle);
+}
+
+export function clearAsyncSubagentTimeout(childRunId: string): void {
+  const existing = asyncSubagentTimers.get(childRunId);
+  if (existing) {
+    clearTimeout(existing);
+    asyncSubagentTimers.delete(childRunId);
+  }
+}
+
+export function markSubagentExecutionTimedOut(store: Store, childRunId: string): void {
+  const existing = getSubagentExecutionByChildRunId(store, childRunId);
+  if (!existing) return;
+  putSubagentExecution(store, {
+    ...existing,
+    timedOut: true,
+    error: existing.error ?? 'SUBAGENT_TIMEOUT',
+    updatedAt: Date.now(),
+  });
+}
+
 type AsyncTaskLike = Item & {
   parentBotId?: string;
   parentSessionId?: string;
@@ -67,6 +98,7 @@ export function resolveRunModelId(run: Run | undefined): string | undefined {
 
 export function syncSubagentExecutionOnSettle(store: Store, run: Run): void {
   if (run.request.origin?.ephemeralSubagent !== true) return;
+  clearAsyncSubagentTimeout(run.id);
   const existing = getSubagentExecutionByChildRunId(store, run.id);
   if (!existing) return;
   const now = Date.now();
@@ -80,8 +112,18 @@ export function syncSubagentExecutionOnSettle(store: Store, run: Run): void {
   const modelId = resolveRunModelId(run) ?? existing.modelId;
   const stepLimitReached = run.result?.subagentStepLimitReached === true || existing.stepLimitReached === true;
   const timedOut = run.result?.subagentTimedOut === true || existing.timedOut === true;
-  const effectiveStatus = stepLimitReached && run.status === 'succeeded' ? 'partial' : run.status;
-  const error = typeof run.error === 'string' && run.error.trim() ? redactOutboundText(run.error.trim()) : undefined;
+  const effectiveStatus = timedOut
+    ? trimmedText.length > 0
+      ? 'partial'
+      : 'failed'
+    : stepLimitReached && run.status === 'succeeded'
+      ? 'partial'
+      : run.status;
+  const error = timedOut
+    ? 'SUBAGENT_TIMEOUT'
+    : typeof run.error === 'string' && run.error.trim()
+      ? redactOutboundText(run.error.trim())
+      : undefined;
 
   putSubagentExecution(store, {
     ...existing,

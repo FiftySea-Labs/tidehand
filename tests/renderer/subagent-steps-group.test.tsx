@@ -87,6 +87,7 @@ describe('MessageSteps L1 SubagentStepsGroup & BotDelegationsStrip', () => {
 
     const group = view.container.querySelector('.subagent-group');
     expect(group).not.toBeNull();
+    expect(group?.textContent).toContain('1/2');
     expect(group?.textContent).toContain('Security Auditor');
     expect(group?.textContent).toContain('Perf Analyst');
     expect(group?.textContent).toContain('deepseek-chat');

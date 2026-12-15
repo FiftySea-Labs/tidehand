@@ -179,6 +179,7 @@ export function RunDetailInspectModal(props: {
                 stepNotes={props.detail.stepNotes}
                 stepOffset={currentFrontOffset}
                 runId={runId}
+                inModal
               />
             ) : (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
