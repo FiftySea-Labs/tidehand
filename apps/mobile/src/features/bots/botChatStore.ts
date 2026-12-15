@@ -661,6 +661,7 @@ export function createBotChatController(
       text: string;
       attachmentIds?: string[];
       contextRefs?: StructuredContextRef[];
+      cardAction?: MessageCardActionMeta;
       requestId: string;
     }
   >();
@@ -1109,6 +1110,7 @@ export function createBotChatController(
           text: params.text,
           attachmentIds: params.attachmentIds,
           contextRefs: params.contextRefs,
+          ...(params.cardAction ? { cardAction: params.cardAction } : {}),
           requestId: params.requestId ?? makeId(),
         };
         outbox.set(key, entry);
@@ -1127,7 +1129,7 @@ export function createBotChatController(
           ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
           ...(includeClientContext ? { clientContext: params.clientContext } : {}),
           ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
-          ...(params.cardAction ? { cardAction: params.cardAction } : {}),
+          ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
         },
       );
 

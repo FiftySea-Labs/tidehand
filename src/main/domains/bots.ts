@@ -111,7 +111,12 @@ import {
 import { createScheduleDigestStore } from './bots/schedule-digests';
 import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from './bots/session-context-usage';
 import { formatDelegationSystemErrorSummary } from './delegation-error-format';
-import { hydrateLegacyMessageTriggers, readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
+import {
+  hydrateLegacyMessageTriggers,
+  readBotSessionHistory,
+  searchBotConversationMessages,
+  searchBotSessionHistory,
+} from './bots/session-history';
 import {
   normalizeAutoCompactThreshold,
   normalizeAvatarColor,
@@ -1006,12 +1011,9 @@ export function createBots(
       const titles = lookupText<Session>(store, 'bot_sessions', botId, query, 'title')
         .filter((row) => scope.has(row.id))
         .map((session) => ({ session }));
-      const messages = lookupText<Message>(store, 'messages', botId, query, 'text')
-        .filter((row) => scope.has(row.sessionId) && row.botId === botId)
-        .map((message) => ({
-          session: scope.get(message.sessionId),
-          message: messageLocation.stripSharedSessionLocation(scope.get(message.sessionId)!, message),
-        }));
+      const messages = searchBotConversationMessages(store, botId, query, scope, (session, message) =>
+        messageLocation.stripSharedSessionLocation(session, message),
+      );
       return [...titles, ...messages].slice(0, 100);
     },
     'conversations.deletePreview': (input) => previewBotConversationDeletion(conversationOpsDeps, input),

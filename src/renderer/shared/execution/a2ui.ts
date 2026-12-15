@@ -1,6 +1,8 @@
 export {
   buildA2uiSurface,
+  buildA2uiSurfaceMap,
   collectA2uiBlocksFromMessages,
+  ensureCardActionMeta,
   extractBindingPath,
   formatA2uiActionMessage,
   formatCardActionDisplayText,

@@ -17,6 +17,7 @@ import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, Loading } from '../../ui/live';
 import {
   collectA2uiBlocksFromMessages,
+  ensureCardActionMeta,
   formatCardActionDisplayText,
   type A2uiUserAction,
   type MessageCardActionMeta,
@@ -422,7 +423,10 @@ export function SecondarySessionPane(props: {
 
   const sessionA2uiBlocks = createMemo(() =>
     collectA2uiBlocksFromMessages(
-      unifiedItems().map((entry) => ({ uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks })),
+      unifiedItems().map((entry) => ({
+        text: entry.message.text,
+        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+      })),
     ),
   );
 
@@ -436,16 +440,7 @@ export function SecondarySessionPane(props: {
   ) {
     if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
     if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
-    const effectiveCardAction: MessageCardActionMeta = cardAction ?? {
-      version: 1,
-      kind: 'a2ui',
-      surfaceId: act.surfaceId,
-      sourceComponentId: act.sourceComponentId,
-      actionName: act.name,
-      actionLabel: summary || act.name,
-      ...(Object.keys(act.context ?? {}).length > 0 ? { context: act.context } : {}),
-      submittedAt: act.timestamp,
-    };
+    const effectiveCardAction = ensureCardActionMeta(act, summary, cardAction);
     const payloadText = displayText?.trim() || formatCardActionDisplayText(effectiveCardAction);
     await invoke('conversations.send', {
       botId: props.bot.id,
@@ -693,6 +688,7 @@ export function SecondarySessionPane(props: {
           });
         }}
         replyTo={replyTo()}
+        surfaceBlocks={sessionA2uiBlocks()}
         onClearReply={() => setReplyTo(undefined)}
         onSend={send}
         onSteer={steer}

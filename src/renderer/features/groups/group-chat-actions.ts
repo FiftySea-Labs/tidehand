@@ -1,4 +1,5 @@
 import {
+  ensureCardActionMeta,
   formatCardActionDisplayText,
   type A2uiUserAction,
   type MessageCardActionMeta,
@@ -23,16 +24,7 @@ export async function dispatchGroupA2uiAction(params: {
   requestId: string;
   invoke: HostInvoker;
 }): Promise<{ groupSessionId: string }> {
-  const effectiveCardAction: MessageCardActionMeta = params.cardAction ?? {
-    version: 1,
-    kind: 'a2ui',
-    surfaceId: params.act.surfaceId,
-    sourceComponentId: params.act.sourceComponentId,
-    actionName: params.act.name,
-    actionLabel: params.summary || params.act.name,
-    ...(Object.keys(params.act.context ?? {}).length > 0 ? { context: params.act.context } : {}),
-    submittedAt: params.act.timestamp,
-  };
+  const effectiveCardAction = ensureCardActionMeta(params.act, params.summary, params.cardAction);
   const payloadText =
     params.displayText?.trim() || formatCardActionDisplayText(effectiveCardAction, { locale: params.locale });
   const res = await params.invoke<{ groupSessionId: string }>('groupChats.send', {

@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import type React from 'react';
 import type { TextInput } from 'react-native';
-import { formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
+import { createCardActionDisplayOptions, formatLocalizedSystemNotice, type SystemNoticePayload } from '@tidehand/i18n';
 import {
   collectA2uiBlocksFromMessages,
   formatCardActionSingleLineSummary,
@@ -77,6 +77,11 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
     onNotice: flashNotice,
   });
 
+  const cardDisplayOpts = useMemo(
+    () => ({ ...createCardActionDisplayOptions(language), surfaceBlocks: sessionA2uiBlocks }),
+    [language, sessionA2uiBlocks],
+  );
+
   const handleShareMessage = useCallback(
     (msg: MobileChatMessage) => {
       const displayText =
@@ -86,14 +91,14 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
               (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
               language,
             )
-          : resolveUserMessagePlainDisplayText(msg, { surfaceBlocks: sessionA2uiBlocks, locale: language });
+          : resolveUserMessagePlainDisplayText(msg, cardDisplayOpts);
       share.openShareChoice({
         id: msg.id,
         text: displayText,
         shareTitle: botName,
       });
     },
-    [botName, language, sessionA2uiBlocks, share],
+    [botName, cardDisplayOpts, language, share],
   );
 
   const handleQuoteMessage = useCallback(
@@ -102,12 +107,9 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
       const cachedImgUri = firstImg
         ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id, activeHostId))
         : undefined;
-      const cardMeta =
-        msg.role === 'user'
-          ? resolveUserMessageCardActionView(msg, { surfaceBlocks: sessionA2uiBlocks, locale: language })
-          : null;
+      const cardMeta = msg.role === 'user' ? resolveUserMessageCardActionView(msg, cardDisplayOpts) : null;
       const quoteText = cardMeta
-        ? formatCardActionSingleLineSummary(cardMeta, { locale: language, includeCardTitle: true })
+        ? formatCardActionSingleLineSummary(cardMeta, { ...cardDisplayOpts, includeCardTitle: true })
         : msg.text.trim()
           ? msg.text
           : (msg.location?.label ?? '');
@@ -120,21 +122,18 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
       });
       inputRef.current?.focus();
     },
-    [activeHostId, inputRef, language, sessionA2uiBlocks, setEditingMessageId, setQuotedMessage],
+    [activeHostId, cardDisplayOpts, inputRef, setEditingMessageId, setQuotedMessage],
   );
 
   const handleEditMessage = useCallback(
     (msg: MobileChatMessage) => {
-      const editableText =
-        msg.role === 'user'
-          ? resolveUserMessagePlainDisplayText(msg, { surfaceBlocks: sessionA2uiBlocks, locale: language })
-          : msg.text;
+      const editableText = msg.role === 'user' ? resolveUserMessagePlainDisplayText(msg, cardDisplayOpts) : msg.text;
       setQuotedMessage(null);
       setEditingMessageId(msg.id);
       restoreComposerState(editableText, [], []);
       inputRef.current?.focus();
     },
-    [inputRef, language, restoreComposerState, sessionA2uiBlocks, setEditingMessageId, setQuotedMessage],
+    [cardDisplayOpts, inputRef, restoreComposerState, setEditingMessageId, setQuotedMessage],
   );
 
   const handleRegenerateMessage = useCallback(

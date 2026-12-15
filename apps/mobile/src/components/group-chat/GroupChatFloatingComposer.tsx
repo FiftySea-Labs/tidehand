@@ -2,6 +2,12 @@ import type React from 'react';
 import { Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { SlashCommandSpec } from '@tidehand/composer-kit';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import {
+  formatCardActionSingleLineSummary,
+  resolveUserMessageCardActionView,
+  type A2uiSurfaceLookupBlock,
+} from '@tidehand/remote-protocol';
 import {
   AttachSheetGrabber,
   AttachSheetSectionLabel,
@@ -37,6 +43,7 @@ export interface GroupChatFloatingComposerProps {
   activeRoundId: string | undefined;
   voiceListening: boolean;
   replyTo: MobileGroupMessage | null;
+  sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
   showGroupShortcutStrip: boolean;
   inputRef: React.RefObject<TextInput | null>;
   composerInputMetrics: ComposerInputMetrics;
@@ -149,7 +156,14 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
         >
           <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
             {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
-            {renderMobileMentionText(replyTo.text)}
+            {(() => {
+              const cardOpts = { ...createCardActionDisplayOptions(language), surfaceBlocks: props.sessionA2uiBlocks };
+              const cardMeta =
+                replyTo.sender.kind === 'user' ? resolveUserMessageCardActionView(replyTo, cardOpts) : null;
+              return cardMeta
+                ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
+                : renderMobileMentionText(replyTo.text);
+            })()}
           </Text>
           <Pressable onPress={props.onClearReply} hitSlop={6}>
             <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />

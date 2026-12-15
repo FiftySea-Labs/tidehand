@@ -1,4 +1,9 @@
-import { formatCardActionSingleLineSummary, resolveUserMessageCardActionView } from '@tidehand/remote-protocol';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import {
+  formatCardActionSingleLineSummary,
+  resolveUserMessageCardActionView,
+  type A2uiSurfaceLookupBlock,
+} from '@tidehand/remote-protocol';
 import {
   detectComposerTrigger,
   filterSlashCommands,
@@ -48,6 +53,7 @@ export function GroupComposer(props: {
   members: readonly Bot[];
   activeRuns: readonly Run[];
   replyTo?: GroupMessage;
+  surfaceBlocks?: readonly A2uiSurfaceLookupBlock[];
   readOnly?: boolean;
   sending?: boolean;
   onClearReply: () => void;
@@ -57,7 +63,7 @@ export function GroupComposer(props: {
   onCancelMemberRun: (runId: string) => void;
   onCancelRound: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const [draft, setDraft] = createSignal('');
   const [caretPos, setCaretPos] = createSignal(0);
   const [selEndPos, setSelEndPos] = createSignal(0);
@@ -540,9 +546,14 @@ export function GroupComposer(props: {
               <Icon name="chat" />
               <span>
                 {t('desktop.nav.replyingTo')} <strong>{reply().sender.displayName}</strong>: {(() => {
-                  const cardMeta = reply().sender.kind === 'user' ? resolveUserMessageCardActionView(reply()) : null;
+                  const cardOpts = {
+                    ...createCardActionDisplayOptions(language()),
+                    surfaceBlocks: props.surfaceBlocks,
+                  };
+                  const cardMeta =
+                    reply().sender.kind === 'user' ? resolveUserMessageCardActionView(reply(), cardOpts) : null;
                   const text = cardMeta
-                    ? formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true })
+                    ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
                     : renderMentionDisplayText(reply().text);
                   return text.slice(0, 100);
                 })()}

@@ -233,6 +233,41 @@ test('A2UI cardAction separates clean user display from structured LLM context a
     assert.ok(quoteLegacyMsg?.replyPreview && !quoteLegacyMsg.replyPreview.includes('{'));
     assert.equal(quoteLegacyMsg.replyPreview, 'Skip');
 
+    // 6b. Search endpoints (`conversations.search`, `search.global`) must never false-match
+    // legacy `[A2UI Action]` JSON keys (`surfaceId` / `sourceComponentId`) and must sanitize snippets.
+    const convSearchFalsePos = harness.domains.handlers['conversations.search']({
+      botId: bot2.id,
+      query: 'surfaceId',
+    }) as Array<{ message?: Message }>;
+    assert.equal(
+      convSearchFalsePos.some((hit) => hit.message?.id === legacySent.messageId),
+      false,
+      'conversations.search must not false-match legacy JSON key surfaceId',
+    );
+    const convSearchValid = harness.domains.handlers['conversations.search']({
+      botId: bot2.id,
+      query: 'Skip',
+    }) as Array<{ message?: Message }>;
+    const legacyHit = convSearchValid.find((hit) => hit.message?.id === legacySent.messageId);
+    assert.ok(legacyHit?.message);
+    assert.equal(legacyHit.message.text, 'Skip');
+    assert.ok(!legacyHit.message.text.includes('{'));
+
+    const globalSearchFalsePos = harness.domains.handlers['search.global']({
+      query: 'surfaceId',
+    }) as { items: Array<{ messageId?: string; snippet: string }> };
+    assert.equal(
+      globalSearchFalsePos.items.some((hit) => hit.messageId === legacySent.messageId),
+      false,
+      'search.global must not false-match legacy JSON key surfaceId',
+    );
+    const globalSearchValid = harness.domains.handlers['search.global']({
+      query: 'Skip',
+    }) as { items: Array<{ messageId?: string; snippet: string }> };
+    const globalLegacyHit = globalSearchValid.items.find((hit) => hit.messageId === legacySent.messageId);
+    assert.ok(globalLegacyHit);
+    assert.ok(!globalLegacyHit.snippet.includes('{') && !globalLegacyHit.snippet.includes('[A2UI Action]'));
+
     // 7. Group Chat supports `cardAction` persistence, prompt formatting, and clean list preview.
     const gc = harness.domains.handlers['groupChats.save']({
       name: 'Ops Room',

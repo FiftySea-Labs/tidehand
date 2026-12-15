@@ -72,7 +72,9 @@ export function CardActionUserBubble(props: { meta: MessageCardActionMeta; force
             <span>
               {isExpanded()
                 ? t('common.longMsg.collapse')
-                : t('common.cardAction.expandItems', { count: fields().length })}
+                : fields().length > DEFAULT_VISIBLE_FIELDS
+                  ? t('common.cardAction.expandItems', { count: fields().length })
+                  : t('common.cardAction.expandMore')}
             </span>
             <Icon name={isExpanded() ? 'up' : 'down'} size="xs" />
           </button>

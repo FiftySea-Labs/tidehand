@@ -26,7 +26,11 @@ import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { toast, type ToastTone } from '../../ui/toast';
 import type { ModelDirectory } from '../settings/model-types';
-import type { A2uiUserAction, MessageCardActionMeta } from '../../shared/execution/a2ui';
+import {
+  collectA2uiBlocksFromMessages,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../../shared/execution/a2ui';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { createVirtualConversationNavAdapter } from '../../shared/execution/conversation-nav-adapter';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
@@ -992,6 +996,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onAnnotateAttachment={(att) => setPreviewTarget({ attachment: att, annotate: true })}
         onRemoveAttachment={removeStagedAttachment}
         replyTo={replyTo()}
+        surfaceBlocks={collectA2uiBlocksFromMessages(transcript())}
         onClearReply={() => setReplyTo(undefined)}
         onSend={send}
         onSteer={steer}

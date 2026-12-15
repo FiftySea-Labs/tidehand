@@ -4,7 +4,8 @@ import {
   type ConversationRuntimeState,
   type SessionFilterTab,
 } from '@tidehand/composer-kit';
-import { formatEntitySessionSubtitle } from '@tidehand/remote-protocol';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import { formatEntitySessionSubtitle, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -39,7 +40,7 @@ export function SessionPopover(props: {
   onExport?: (sessionId: string) => void;
   onPromoteToFlow?: (sessionId: string) => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   let wrapRef: HTMLDivElement | undefined;
   let triggerBtnRef: HTMLButtonElement | undefined;
   let popoverRef: HTMLDivElement | undefined;
@@ -583,7 +584,13 @@ export function SessionPopover(props: {
                           </small>
                         </span>
                         <Show when={hit.message}>
-                          {(msg) => <small class="session-search-hit-snippet">{msg().text}</small>}
+                          {(msg) => (
+                            <small class="session-search-hit-snippet">
+                              {msg().role === 'user'
+                                ? resolveUserMessagePlainDisplayText(msg(), createCardActionDisplayOptions(language()))
+                                : msg().text}
+                            </small>
+                          )}
                         </Show>
                       </button>
                     )}
@@ -694,7 +701,7 @@ function SessionRow(props: {
   onRename: () => void;
   onDelete: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const rowAction = createHostAction();
   let moreBtnRef: HTMLButtonElement | undefined;
   const [contextPoint, setContextPoint] = createSignal<AnchorPoint | undefined>(undefined);
@@ -978,7 +985,7 @@ function DeleteSessionModal(props: {
   onCancel: () => void;
   onDelete: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const [deleteError, setDeleteError] = createSignal<unknown>();
   const impact = createHostQuery<{ version: number; messages: number; memoryIds: string[]; scheduleIds: string[] }>(
     'conversations.deletePreview',

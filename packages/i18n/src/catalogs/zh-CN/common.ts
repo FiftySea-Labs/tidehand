@@ -473,6 +473,7 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.media.artifactHtmlOmitted': '该 HTML 预览超出精简同步体积上限，请在桌面端打开此运行查看完整内容。',
   'common.media.loadRemoteImage': '加载图片',
   'common.cardAction.expandItems': '展开全部（共 {count} 项）',
+  'common.cardAction.expandMore': '展开全部',
   'common.cardAction.skip': '跳过',
   'common.cardAction.approve': '同意',
   'common.cardAction.reject': '拒绝',

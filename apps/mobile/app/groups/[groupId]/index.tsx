@@ -936,6 +936,7 @@ export default function GroupChatScreen() {
               activeRoundId={activeRoundId}
               voiceListening={voiceListening}
               replyTo={replyTo}
+              sessionA2uiBlocks={sessionA2uiBlocks}
               showGroupShortcutStrip={showGroupShortcutStrip}
               inputRef={inputRef}
               composerInputMetrics={composerInputMetrics}

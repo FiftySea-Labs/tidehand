@@ -529,16 +529,20 @@ export function GroupChatPage(props: {
 
   const sessionA2uiBlocks = createMemo(() =>
     collectA2uiBlocksFromMessages(
-      unifiedTranscript().map((entry) => ({ uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks })),
+      unifiedTranscript().map((entry) => ({
+        text: entry.message.text,
+        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+      })),
     ),
   );
+  const cardDisplayOpts = createMemo(() => ({
+    ...createCardActionDisplayOptions(language()),
+    surfaceBlocks: sessionA2uiBlocks(),
+  }));
 
   async function copyMessage(msg: GroupMessage) {
     try {
-      const text =
-        msg.sender.kind === 'user'
-          ? resolveUserMessagePlainDisplayText(msg, { surfaceBlocks: sessionA2uiBlocks(), locale: language() })
-          : msg.text;
+      const text = msg.sender.kind === 'user' ? resolveUserMessagePlainDisplayText(msg, cardDisplayOpts()) : msg.text;
       await navigator.clipboard.writeText(renderMentionDisplayText(text));
       setCopiedId(msg.id);
       setTimeout(() => setCopiedId((cur) => (cur === msg.id ? undefined : cur)), 1500);
@@ -552,8 +556,7 @@ export function GroupChatPage(props: {
 
   const shareableMessages = createMemo<DesktopShareableMessage[]>(() => {
     const userLabel = t('common.turnNav.you');
-    const blocks = sessionA2uiBlocks();
-    const lang = language();
+    const opts = cardDisplayOpts();
     const out: DesktopShareableMessage[] = [];
     for (const msg of transcript()) {
       if (msg.sender.kind !== 'user' && msg.sender.kind !== 'bot') continue;
@@ -563,7 +566,7 @@ export function GroupChatPage(props: {
         id: msg.id,
         role: isUser ? 'user' : 'assistant',
         senderName: isUser ? userLabel : msg.sender.displayName,
-        text: isUser ? resolveUserMessagePlainDisplayText(msg, { surfaceBlocks: blocks, locale: lang }) : msg.text,
+        text: isUser ? resolveUserMessagePlainDisplayText(msg, opts) : msg.text,
         createdAt: msg.createdAt,
         attachments: msg.attachments,
         attachmentOwner: !isUser && msg.sender.botId ? { kind: 'bot', id: msg.sender.botId } : undefined,
@@ -718,12 +721,7 @@ export function GroupChatPage(props: {
                       setShareMenuMsgId((prev) => (open ? msg().id : prev === msg().id ? undefined : prev))
                     }
                     onShareText={() =>
-                      groupShare.shareText(
-                        resolveUserMessagePlainDisplayText(msg(), {
-                          surfaceBlocks: sessionA2uiBlocks(),
-                          locale: language(),
-                        }),
-                      )
+                      groupShare.shareText(resolveUserMessagePlainDisplayText(msg(), cardDisplayOpts()))
                     }
                     onShareLongImage={() => groupShare.startLongImage(msg().id)}
                   />
@@ -1096,6 +1094,7 @@ export function GroupChatPage(props: {
             members={memberBots()}
             activeRuns={activeRuns()}
             replyTo={replyTo()}
+            surfaceBlocks={sessionA2uiBlocks()}
             readOnly={readOnly()}
             sending={action.pending()}
             onClearReply={() => setReplyTo(undefined)}

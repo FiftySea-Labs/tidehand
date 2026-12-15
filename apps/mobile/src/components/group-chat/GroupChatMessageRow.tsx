@@ -3,8 +3,8 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import {
+  formatCardActionDisplayText,
   resolveUserMessageCardActionView,
-  resolveUserMessagePlainDisplayText,
   type A2uiSurfaceLookupBlock,
 } from '@tidehand/remote-protocol';
 import {
@@ -133,6 +133,21 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     }
   }, [effectiveText, msg.id, msg.sender.displayName, onReadAloudUnavailable, props.groupChatId, props.groupSessionId]);
 
+  const { cardActionMeta, resolvedPlainText } = useMemo(() => {
+    if (msg.sender.kind !== 'user') return { cardActionMeta: null, resolvedPlainText: msg.text };
+    const cardDisplayOpts = {
+      ...createCardActionDisplayOptions(language),
+      surfaceBlocks: props.sessionA2uiBlocks,
+    };
+    const meta = resolveUserMessageCardActionView(msg, cardDisplayOpts);
+    if (!meta) return { cardActionMeta: null, resolvedPlainText: msg.text };
+    const plain =
+      msg.cardAction && msg.text.trim() && !msg.text.startsWith('[A2UI Action] ')
+        ? msg.text
+        : formatCardActionDisplayText(meta, cardDisplayOpts);
+    return { cardActionMeta: meta, resolvedPlainText: plain };
+  }, [language, msg, props.sessionA2uiBlocks]);
+
   const isShareSelecting = Boolean(props.shareSelection?.active);
   if (msg.sender.kind === 'system') {
     return (
@@ -146,12 +161,6 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     );
   }
   if (msg.sender.kind === 'user') {
-    const cardDisplayOpts = {
-      ...createCardActionDisplayOptions(language),
-      surfaceBlocks: props.sessionA2uiBlocks,
-    };
-    const cardActionMeta = resolveUserMessageCardActionView(msg, cardDisplayOpts);
-    const resolvedPlainText = resolveUserMessagePlainDisplayText(msg, cardDisplayOpts);
     const plainUserText = renderMobileMentionText(resolvedPlainText);
     const foldInfo = cardActionMeta
       ? {

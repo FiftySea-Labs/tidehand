@@ -666,6 +666,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             attachmentIds: entry.attachmentIds,
             ...(clientContext ? { clientContext } : {}),
             contextRefs: entry.contextRefs,
+            ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
             requestId: entry.clientRequestId,
           });
           // Skip run registration / refresh if the entry was cancelled or host cleared mid-flight.
@@ -733,6 +734,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           attachmentPreviews,
           ...(location ? { location } : {}),
           contextRefs,
+          ...(cardAction ? { cardAction } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         return;
@@ -749,6 +751,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           attachmentPreviews,
           ...(location ? { location } : {}),
           contextRefs,
+          ...(cardAction ? { cardAction } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         void flushHostOutbox(hostId);
@@ -813,6 +816,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             attachmentPreviews,
             ...(location ? { location } : {}),
             contextRefs,
+            ...(cardAction ? { cardAction } : {}),
             createdAt: optimistic.createdAt,
           });
           setMessagesBySession((prev) => ({

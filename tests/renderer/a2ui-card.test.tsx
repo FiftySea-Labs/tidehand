@@ -1,5 +1,6 @@
-import type { A2uiUserAction, MessageCardActionMeta } from '@tidehand/remote-protocol';
+import { formatA2uiActionMessage, type A2uiUserAction, type MessageCardActionMeta } from '@tidehand/remote-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findBotTranscriptMatches } from '../../src/renderer/features/bots/page/bot-page-actions';
 import { A2uiCard } from '../../src/renderer/shared/execution/A2uiCard';
 import { CardActionUserBubble } from '../../src/renderer/shared/execution/CardActionUserBubble';
 import type { A2uiSurfaceBlock } from '../../src/shared/host';
@@ -315,5 +316,52 @@ describe('A2uiCard', () => {
 
     expect(view.container.querySelectorAll('.card-action-reply-field').length).toBe(5);
     expect(view.container.textContent).toContain('Owner');
+  });
+
+  it('renders bare-button check pill, forceExpanded, single-long-field expandMore, and localized zh-CN transcript search', async () => {
+    const bareMeta: MessageCardActionMeta = {
+      version: 1,
+      kind: 'a2ui',
+      surfaceId: 'bare-1',
+      sourceComponentId: 'btn-continue',
+      actionName: 'continue',
+      actionLabel: 'Continue',
+    };
+    view = renderWithProviders(() => <CardActionUserBubble meta={bareMeta} />);
+    await flushUi();
+    expect(view.container.querySelector('.card-action-reply-eyebrow')).toBeNull();
+    expect(view.container.querySelector('.card-action-reply-check')).not.toBeNull();
+    view.unmount();
+
+    const longSingleFieldMeta: MessageCardActionMeta = {
+      version: 1,
+      kind: 'a2ui',
+      surfaceId: 'long-1',
+      sourceComponentId: 'btn-save',
+      actionName: 'save',
+      actionLabel: 'Save note',
+      fields: [{ id: 'note', label: 'Note', valueText: 'A'.repeat(160) }],
+    };
+    view = renderWithProviders(() => <CardActionUserBubble meta={longSingleFieldMeta} />);
+    await flushUi();
+    const foldBtn = view.container.querySelector('.card-action-reply-fold-btn');
+    expect(foldBtn?.textContent).toContain('Show more');
+    expect(foldBtn?.textContent).not.toContain('(1)');
+    view.unmount();
+
+    view = renderWithProviders(() => <CardActionUserBubble meta={longSingleFieldMeta} forceExpanded />);
+    await flushUi();
+    expect(view.container.querySelector('.card-action-reply-fold-btn')).toBeNull();
+
+    const legacySkip = formatA2uiActionMessage('skip', {
+      name: 'skip',
+      surfaceId: 'card-missing',
+      sourceComponentId: 'btn-skip',
+      timestamp: '2026-12-15T05:00:00.000Z',
+      context: {},
+    });
+    expect(findBotTranscriptMatches([{ id: 'm-legacy', role: 'user', text: legacySkip }], '跳过', 'zh-CN')).toEqual([
+      'm-legacy',
+    ]);
   });
 });

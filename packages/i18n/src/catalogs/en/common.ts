@@ -474,6 +474,7 @@ export const enCommon = defineMessages('common', {
     'HTML preview exceeded the compact sync limit. Open this run on Desktop to inspect the full artifact.',
   'common.media.loadRemoteImage': 'Load image',
   'common.cardAction.expandItems': 'Show all ({count})',
+  'common.cardAction.expandMore': 'Show more',
   'common.cardAction.skip': 'Skip',
   'common.cardAction.approve': 'Approve',
   'common.cardAction.reject': 'Reject',

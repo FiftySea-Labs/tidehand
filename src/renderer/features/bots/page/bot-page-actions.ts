@@ -1,7 +1,9 @@
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import type { ModelSelection } from '../../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../../shared/image-annotation';
 import {
   collectA2uiBlocksFromMessages,
+  ensureCardActionMeta,
   formatCardActionDisplayText,
   resolveUserMessagePlainDisplayText,
   type A2uiUserAction,
@@ -102,16 +104,7 @@ export async function dispatchBotA2uiAction(params: {
   requestId: string;
   invoke: HostInvoker;
 }): Promise<{ sessionId: string; runId: string }> {
-  const effectiveCardAction: MessageCardActionMeta = params.cardAction ?? {
-    version: 1,
-    kind: 'a2ui',
-    surfaceId: params.act.surfaceId,
-    sourceComponentId: params.act.sourceComponentId,
-    actionName: params.act.name,
-    actionLabel: params.summary || params.act.name,
-    ...(Object.keys(params.act.context ?? {}).length > 0 ? { context: params.act.context } : {}),
-    submittedAt: params.act.timestamp,
-  };
+  const effectiveCardAction = ensureCardActionMeta(params.act, params.summary, params.cardAction);
   const payloadText = params.displayText?.trim() || formatCardActionDisplayText(effectiveCardAction);
   const result = await params.invoke<{ sessionId: string; runId: string }>('conversations.send', {
     botId: params.botId,
@@ -198,10 +191,11 @@ export function extractBotUserHistory(
   locale?: string,
 ): string[] {
   const blocks = collectA2uiBlocksFromMessages(transcript);
+  const displayOpts = { ...createCardActionDisplayOptions(locale), surfaceBlocks: blocks };
   return [...transcript]
     .reverse()
     .filter((item) => item.role === 'user' && item.text.trim())
-    .map((item) => resolveUserMessagePlainDisplayText(item, { surfaceBlocks: blocks, locale }))
+    .map((item) => resolveUserMessagePlainDisplayText(item, displayOpts))
     .filter(Boolean);
 }
 
@@ -223,10 +217,10 @@ export function findBotTranscriptMatches(
   const q = rawQuery.trim().toLowerCase();
   if (!q) return [];
   const blocks = collectA2uiBlocksFromMessages(transcript);
+  const displayOpts = { ...createCardActionDisplayOptions(locale), surfaceBlocks: blocks };
   return transcript
     .filter((msg) => {
-      const display =
-        msg.role === 'user' ? resolveUserMessagePlainDisplayText(msg, { surfaceBlocks: blocks, locale }) : msg.text;
+      const display = msg.role === 'user' ? resolveUserMessagePlainDisplayText(msg, displayOpts) : msg.text;
       return display.toLowerCase().includes(q);
     })
     .map((msg) => msg.id);

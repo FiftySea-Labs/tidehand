@@ -1,4 +1,5 @@
 import { renderMentionDisplayText, stripMarkdownForSpeech } from '@tidehand/composer-kit';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import type { MobileChatMessage } from './botChatStore';
 import { canRegenerateMobileAssistantMessage } from './failedTurnRecovery';
@@ -43,9 +44,11 @@ export interface GroupMessageActionsPlan {
  * Formats message text into clean, human-readable text suitable for clipboard copy
  * or OS Share Sheet handoff by resolving structured `@[Label](kind:id)` mention tokens.
  */
-export function formatMobileMessageShareText(rawText: string | null | undefined): string {
+export function formatMobileMessageShareText(rawText: string | null | undefined, locale?: string): string {
   if (!rawText) return '';
-  return renderMentionDisplayText(resolveUserMessagePlainDisplayText({ text: rawText })).trim();
+  return renderMentionDisplayText(
+    resolveUserMessagePlainDisplayText({ text: rawText }, createCardActionDisplayOptions(locale)),
+  ).trim();
 }
 
 /**

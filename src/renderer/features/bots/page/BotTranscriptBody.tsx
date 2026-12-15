@@ -299,7 +299,10 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
 
   const sessionA2uiBlocks = createMemo(() =>
     collectA2uiBlocksFromMessages(
-      unifiedItems().map((entry) => ({ uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks })),
+      unifiedItems().map((entry) => ({
+        text: entry.message.text,
+        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+      })),
     ),
   );
 

@@ -3,6 +3,7 @@ import { Keyboard, Platform, Share } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { isFileSharingAvailable, shareFileSafely } from '../media/safeSharing';
 import { buildConversationShareHtml, type ShareCardAttachment, type ShareCardMessage } from '@tidehand/composer-kit';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import { collectA2uiBlocksFromMessages, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { isImageAttachment } from '../../components/ChatAttachmentGallery';
 import type { ConversationShareSvgHandle } from '../../components/bot-chat/ConversationShareSvg';
@@ -187,7 +188,7 @@ export function useMobileConversationShare(
   const handleShareText = useCallback(() => {
     const target = choiceTarget;
     if (!target) return;
-    const clean = formatMobileMessageShareText(target.text);
+    const clean = formatMobileMessageShareText(target.text, language);
     if (!clean) return;
     const payload = target.shareTitle ? { message: clean, title: target.shareTitle } : { message: clean };
     // On iOS, wait for SafeModal/KeyboardAwareBottomSheet native `onDismiss` before presenting
@@ -396,11 +397,15 @@ export function useMobileGroupConversationShare(options: {
     resetKey: `${groupId ?? ''}:${sessionId ?? ''}`,
     onNotice,
   });
+  const cardDisplayOpts = useMemo(
+    () => ({ ...createCardActionDisplayOptions(language), surfaceBlocks: sessionA2uiBlocks }),
+    [language, sessionA2uiBlocks],
+  );
   const handleShareMessage = useCallback(
     (targetMsg: MobileGroupMessage) => {
       const text =
         targetMsg.sender.kind === 'user'
-          ? resolveUserMessagePlainDisplayText(targetMsg, { surfaceBlocks: sessionA2uiBlocks, locale: language })
+          ? resolveUserMessagePlainDisplayText(targetMsg, cardDisplayOpts)
           : targetMsg.text;
       controller.openShareChoice({
         id: targetMsg.id,
@@ -408,7 +413,7 @@ export function useMobileGroupConversationShare(options: {
         shareTitle: targetMsg.sender.displayName,
       });
     },
-    [controller, language, sessionA2uiBlocks],
+    [cardDisplayOpts, controller],
   );
   return { controller, handleShareMessage };
 }

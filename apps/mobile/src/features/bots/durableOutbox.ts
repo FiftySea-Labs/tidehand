@@ -1,7 +1,9 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import {
+  normalizeMessageCardActionMeta,
   normalizeMobileLocationSnapshot,
   type KeyValueStorage,
+  type MessageCardActionMeta,
   type MobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -25,6 +27,7 @@ export interface DurableOutboxEntry {
   attachmentPreviews?: MobileChatAttachment[];
   location?: MobileLocationSnapshot;
   contextRefs?: StructuredContextRef[];
+  cardAction?: MessageCardActionMeta;
   createdAt: number;
   seq: number;
   status: DurableOutboxStatus;
@@ -47,6 +50,7 @@ export interface EnqueueOutboxInput {
   attachmentPreviews?: MobileChatAttachment[];
   location?: MobileLocationSnapshot;
   contextRefs?: StructuredContextRef[];
+  cardAction?: MessageCardActionMeta;
   clientRequestId?: string;
   createdAt?: number;
 }
@@ -222,6 +226,7 @@ export function outboxEntryToChatMessage(entry: DurableOutboxEntry): MobileChatM
     ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
     ...(entry.attachmentPreviews?.length ? { attachments: entry.attachmentPreviews } : {}),
     ...(entry.location ? { location: entry.location } : {}),
+    ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
     outboxEntryId: entry.id,
     outboxStatus: entry.status,
     ...(entry.lastError ? { outboxError: entry.lastError } : {}),
@@ -336,6 +341,8 @@ function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtl
       const recoveredStatus: DurableOutboxStatus =
         item.status === 'sending' && item.deliveryAcceptedAt === undefined ? 'queued_offline' : item.status;
       const normalizedLocation = item.location !== undefined ? normalizeMobileLocationSnapshot(item.location) : null;
+      const normalizedCardAction =
+        item.cardAction !== undefined ? normalizeMessageCardActionMeta(item.cardAction) : null;
       const recoveredEntry: DurableOutboxEntry = {
         ...item,
         status: recoveredStatus,
@@ -343,6 +350,8 @@ function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtl
       };
       if (normalizedLocation) recoveredEntry.location = normalizedLocation;
       else delete recoveredEntry.location;
+      if (normalizedCardAction) recoveredEntry.cardAction = normalizedCardAction;
+      else delete recoveredEntry.cardAction;
       entries.push(recoveredEntry);
     }
     entries.sort((a, b) => a.seq - b.seq);
@@ -508,6 +517,8 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     await loadHost(input.hostId);
     const state = ensureHostState(input.hostId);
     const normalizedLocation = input.location !== undefined ? normalizeMobileLocationSnapshot(input.location) : null;
+    const normalizedCardAction =
+      input.cardAction !== undefined ? normalizeMessageCardActionMeta(input.cardAction) : null;
     const entry: DurableOutboxEntry = {
       id: makeEntryId(),
       hostId: input.hostId,
@@ -520,6 +531,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
       ...(input.attachmentPreviews?.length ? { attachmentPreviews: [...input.attachmentPreviews] } : {}),
       ...(normalizedLocation ? { location: normalizedLocation } : {}),
       ...(input.contextRefs?.length ? { contextRefs: [...input.contextRefs] } : {}),
+      ...(normalizedCardAction ? { cardAction: normalizedCardAction } : {}),
       createdAt: input.createdAt ?? now(),
       seq: state.nextSeq,
       status: 'queued_offline',

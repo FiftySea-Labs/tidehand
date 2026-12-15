@@ -1,6 +1,11 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import type { Run } from '../../../../shared/host';
-import { formatCardActionDisplayText, type A2uiUserAction, type MessageCardActionMeta } from '../a2ui';
+import {
+  ensureCardActionMeta,
+  formatCardActionDisplayText,
+  type A2uiUserAction,
+  type MessageCardActionMeta,
+} from '../a2ui';
 
 export type RunDetailInvoker = <T = unknown>(action: string, input?: Record<string, unknown>) => Promise<T>;
 
@@ -98,16 +103,7 @@ export async function dispatchRunA2uiAction(params: {
   invoke: RunDetailInvoker;
 }): Promise<{ kind: 'group' | 'bot'; receipt: DispatchedRunA2uiReceipt } | { kind: 'recorded' }> {
   const { run, executorName, targetNamesById, act, summary, blockId, requestId, invoke } = params;
-  const effectiveCardAction: MessageCardActionMeta = params.cardAction ?? {
-    version: 1,
-    kind: 'a2ui',
-    surfaceId: act.surfaceId,
-    sourceComponentId: act.sourceComponentId,
-    actionName: act.name,
-    actionLabel: summary || act.name,
-    ...(Object.keys(act.context ?? {}).length > 0 ? { context: act.context } : {}),
-    submittedAt: act.timestamp,
-  };
+  const effectiveCardAction = ensureCardActionMeta(act, summary, params.cardAction);
   const payloadText = params.displayText?.trim() || formatCardActionDisplayText(effectiveCardAction);
   const req = run.request;
 

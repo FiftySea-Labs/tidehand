@@ -93,7 +93,9 @@ export const MobileCardActionUserBubble = React.memo(function MobileCardActionUs
           <Text style={[styles.foldText, { color: theme.colors.textSecondary }]} numberOfLines={1}>
             {expanded
               ? tMobile(language, 'common.longMsg.collapse')
-              : tMobile(language, 'common.cardAction.expandItems', { count: fields.length })}
+              : fields.length > DEFAULT_VISIBLE_FIELDS
+                ? tMobile(language, 'common.cardAction.expandItems', { count: fields.length })
+                : tMobile(language, 'common.cardAction.expandMore')}
           </Text>
           <Reicon
             name={expanded ? 'chevronUp' : 'chevronDown'}

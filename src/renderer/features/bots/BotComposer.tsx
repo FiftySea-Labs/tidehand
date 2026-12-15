@@ -1,4 +1,9 @@
-import { formatCardActionSingleLineSummary, resolveUserMessageCardActionView } from '@tidehand/remote-protocol';
+import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import {
+  formatCardActionSingleLineSummary,
+  resolveUserMessageCardActionView,
+  type A2uiSurfaceLookupBlock,
+} from '@tidehand/remote-protocol';
 import {
   detectComposerTrigger,
   filterSlashCommands,
@@ -90,6 +95,7 @@ export function BotComposer(props: {
   onAnnotateAttachment?: (attachment: AttachmentMeta) => void;
   onRemoveAttachment?: (attachmentId: string) => void;
   replyTo?: ConversationMessage;
+  surfaceBlocks?: readonly A2uiSurfaceLookupBlock[];
   onClearReply: () => void;
   onSend: (
     text: string,
@@ -113,7 +119,7 @@ export function BotComposer(props: {
   pending: boolean;
   error?: unknown;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const [historyIndex, setHistoryIndex] = createSignal(-1);
   const [savedDraftBeforeHistory, setSavedDraftBeforeHistory] = createSignal('');
   const [savedTrackedBeforeHistory, setSavedTrackedBeforeHistory] = createSignal<TrackedDraftMention[]>([]);
@@ -1016,9 +1022,14 @@ export function BotComposer(props: {
                 <Icon name="reply" size="sm" />
                 <span class="reply-quote-text">
                   <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong> {(() => {
-                    const cardMeta = reply().role === 'user' ? resolveUserMessageCardActionView(reply()) : null;
+                    const cardOpts = {
+                      ...createCardActionDisplayOptions(language()),
+                      surfaceBlocks: props.surfaceBlocks,
+                    };
+                    const cardMeta =
+                      reply().role === 'user' ? resolveUserMessageCardActionView(reply(), cardOpts) : null;
                     const text = cardMeta
-                      ? formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true })
+                      ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
                       : renderMentionDisplayText(reply().text).trim() || reply().location?.label || '';
                     return text.slice(0, 140);
                   })()}

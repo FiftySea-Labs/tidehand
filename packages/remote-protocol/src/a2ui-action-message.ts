@@ -7,6 +7,7 @@
 import {
   buildA2uiSurface,
   extractBindingPath,
+  getPointer,
   orderedSurfaceComponents,
   parseA2uiText,
   resolveActionPayload,
@@ -88,8 +89,14 @@ export const MAX_CARD_ACTION_CONTEXT_BYTES = 16_000;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SECRET_KEY_RE =
-  /(?:^|[_-])(password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key|cvv|pin)(?:$|[_-])/i;
+  /(?:^|[_-])(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|cvv|pin)(?:$|[_-])/i;
 const DEFAULT_GENERIC_CARD_TITLES = new Set(['interactive card', '\u4ea4\u4e92\u5361\u7247']);
+const INLINE_A2UI_FENCE_RE = /```a2ui[ \t]*\r?\n([\s\S]*?)```/gi;
+
+function isSecretCardActionKey(key: string): boolean {
+  const snake = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+  return SECRET_KEY_RE.test(snake);
+}
 
 const LEGACY_A2UI_PREFIX = '[A2UI Action] ';
 const LEGACY_A2UI_MESSAGE_RE = /^\[A2UI Action\] ([^\r\n]*)\r?\n```json\r?\n([\s\S]*?)\r?\n```\s*$/;
@@ -156,7 +163,7 @@ function sanitizeJsonValue(value: unknown, depth = 0, budget: { nodes: number } 
   if (isPlainRecord(value)) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      if (!k || k.length > 160 || FORBIDDEN_KEYS.has(k)) continue;
+      if (!k || k.length > 160 || FORBIDDEN_KEYS.has(k) || isSecretCardActionKey(k)) continue;
       const clean = sanitizeJsonValue(v, depth + 1, budget);
       if (clean !== undefined) out[k] = clean;
     }
@@ -171,7 +178,7 @@ function sanitizeContextRecord(raw: unknown): Record<string, unknown> | undefine
   if (!isPlainRecord(sanitized)) return undefined;
   try {
     const encoded = JSON.stringify(sanitized);
-    if (!encoded || encoded.length > MAX_CARD_ACTION_CONTEXT_BYTES) return undefined;
+    if (!encoded || utf8ByteLength(encoded) > MAX_CARD_ACTION_CONTEXT_BYTES) return undefined;
   } catch {
     return undefined;
   }
@@ -215,17 +222,14 @@ export function normalizeMessageCardActionMeta(raw: unknown): MessageCardActionM
       const label = cleanText(entry.label, MAX_CARD_ACTION_LABEL_CHARS);
       const valueText = cleanText(entry.valueText, MAX_CARD_ACTION_FIELD_VALUE_CHARS);
       if (!id || !label || !valueText) continue;
-      if (FORBIDDEN_KEYS.has(id) || SECRET_KEY_RE.test(id) || seenIds.has(id)) continue;
+      if (FORBIDDEN_KEYS.has(id) || isSecretCardActionKey(id) || seenIds.has(id)) continue;
       seenIds.add(id);
       cleanedFields.push({ id, label, valueText });
     }
     if (cleanedFields.length > 0) fields = cleanedFields;
   }
 
-  let context = sanitizeContextRecord(raw.context);
-  if (context && utf8ByteLength(JSON.stringify(context)) > MAX_CARD_ACTION_CONTEXT_BYTES) {
-    context = undefined;
-  }
+  const context = sanitizeContextRecord(raw.context);
   const submittedAt = cleanText(raw.submittedAt, 64);
 
   return {
@@ -437,6 +441,7 @@ function formatVisibleFieldsFromContext(
   descriptors: readonly SurfaceFieldDescriptor[],
   actionContextSpec: unknown,
   options?: CardActionDisplayOptions,
+  hasKnownSurface = false,
 ): MessageCardActionField[] {
   const byPath = new Map<string, SurfaceFieldDescriptor>();
   const byId = new Map<string, SurfaceFieldDescriptor>();
@@ -446,6 +451,36 @@ function formatVisibleFieldsFromContext(
     byId.set(desc.id, desc);
     orderById.set(desc.id, idx);
   });
+
+  const hasVisibleDescriptors = descriptors.length > 0;
+  const allFieldsAreToggles = hasVisibleDescriptors && descriptors.every((d) => d.kind === 'toggle');
+
+  // When the originating card surface is known and declares zero visible input components
+  // (e.g. a pure-button confirmation card with hidden technical `action.context` keys),
+  // keep technical metadata in `cardAction.context` without exposing it in the user bubble.
+  if (hasKnownSurface && !hasVisibleDescriptors) {
+    return [];
+  }
+
+  // When the surface is known and the button omitted `action.context` (copying the whole
+  // data model into `context`, e.g. `{ fields: { note: '...' } }`), extract each visible
+  // descriptor directly by its JSON Pointer binding path (falling back to top-level key).
+  if (hasKnownSurface && actionContextSpec === undefined) {
+    const extracted: MessageCardActionField[] = [];
+    for (const desc of descriptors) {
+      if (!desc.id || FORBIDDEN_KEYS.has(desc.id) || isSecretCardActionKey(desc.id)) continue;
+      const rawVal =
+        (desc.bindingPath ? getPointer(context, desc.bindingPath) : undefined) ??
+        (Object.hasOwn(context, desc.id) ? context[desc.id] : undefined);
+      const valueText = formatFieldValueForDisplay(rawVal, desc, allFieldsAreToggles, options);
+      if (!valueText) continue;
+      const label = cleanText(desc.label, MAX_CARD_ACTION_LABEL_CHARS) ?? desc.id;
+      const id = cleanText(desc.id, MAX_CARD_ACTION_ID_CHARS) ?? desc.id;
+      extracted.push({ id, label, valueText });
+      if (extracted.length >= MAX_CARD_ACTION_FIELDS) break;
+    }
+    return extracted;
+  }
 
   // Map context key -> binding path declared on the button's action.context spec (if any).
   const specPathByKey = new Map<string, string>();
@@ -464,20 +499,17 @@ function formatVisibleFieldsFromContext(
     }
   }
 
-  const hasVisibleDescriptors = descriptors.length > 0;
-  const allFieldsAreToggles = hasVisibleDescriptors && descriptors.every((d) => d.kind === 'toggle');
-
   const collected: Array<{ order: number; field: MessageCardActionField }> = [];
   let fallbackOrder = descriptors.length;
 
   for (const [key, rawVal] of Object.entries(context)) {
-    if (!key || FORBIDDEN_KEYS.has(key) || SECRET_KEY_RE.test(key)) continue;
+    if (!key || FORBIDDEN_KEYS.has(key) || isSecretCardActionKey(key)) continue;
     const specPath = specPathByKey.get(key);
     const descriptor = (specPath ? byPath.get(specPath) : undefined) ?? byId.get(key);
 
-    // When the surface declares visible form inputs, skip hidden technical context keys
-    // (such as MCP record IDs) from the user bubble while keeping them in `cardAction.context`.
-    if (hasVisibleDescriptors && !descriptor) continue;
+    // When the originating surface is known, hide any technical context key that does not
+    // correspond to a visible form control while keeping it in `cardAction.context`.
+    if (hasKnownSurface && !descriptor) continue;
 
     const valueText = formatFieldValueForDisplay(rawVal, descriptor, allFieldsAreToggles, options);
     if (!valueText) continue;
@@ -561,7 +593,7 @@ export function formatCardActionPromptContent(displayText: string, meta: Message
   }
   let serialized = '{}';
   try {
-    serialized = JSON.stringify(meta.context);
+    serialized = JSON.stringify(meta.context).replace(/<\//g, '<\\/');
   } catch {
     serialized = '{}';
   }
@@ -586,7 +618,7 @@ export function resolveA2uiSurfaceSubmission(params: {
   const actionLabel = resolveA2uiButtonLabel(surface, buttonNode, model, fallbackActionLabel || action.name);
   const cardTitle = cleanCardTitle(surface.title);
   const descriptors = extractSurfaceFieldDescriptors(surface, model);
-  const fields = formatVisibleFieldsFromContext(action.context, descriptors, actionSpec.context, options);
+  const fields = formatVisibleFieldsFromContext(action.context, descriptors, actionSpec.context, options, true);
   const sanitizedContext = sanitizeContextRecord(action.context);
 
   const cardAction: MessageCardActionMeta = {
@@ -650,7 +682,7 @@ export function resolveExplicitCardSubmission(params: {
     initialValue: f.initialValue,
   }));
 
-  const visibleFields = formatVisibleFieldsFromContext(context, descriptors, undefined, options);
+  const visibleFields = formatVisibleFieldsFromContext(context, descriptors, undefined, options, true);
   const sanitizedContext = sanitizeContextRecord(context);
   const cleanTitle = cleanCardTitle(cardTitle);
 
@@ -681,11 +713,15 @@ function humanizeFallbackActionName(actionName: string, options?: CardActionDisp
   return actionName.trim();
 }
 
-function findMatchingSurfaceState(
-  surfaceId: string,
-  surfaceBlocks?: readonly A2uiSurfaceLookupBlock[],
-): A2uiSurfaceState | null {
-  if (!surfaceBlocks?.length) return null;
+const surfaceMapCache = new WeakMap<readonly A2uiSurfaceLookupBlock[], Map<string, A2uiSurfaceState>>();
+
+/**
+ * Indexes A2UI surface blocks into a `Map<surfaceId, A2uiSurfaceState>` keeping the
+ * latest definition for duplicate surface IDs (e.g. multiple default `surface-1` cards).
+ */
+export function buildA2uiSurfaceMap(surfaceBlocks?: readonly A2uiSurfaceLookupBlock[]): Map<string, A2uiSurfaceState> {
+  const map = new Map<string, A2uiSurfaceState>();
+  if (!surfaceBlocks?.length) return map;
   for (const block of surfaceBlocks) {
     if (!block || block.kind !== 'a2ui') continue;
     const rawMessages = Array.isArray(block.messages)
@@ -699,14 +735,28 @@ function findMatchingSurfaceState(
     const fallbackId =
       typeof block.surfaceId === 'string' && block.surfaceId.trim() ? block.surfaceId.trim() : 'surface-1';
     const surface = buildA2uiSurface(rawMessages, fallbackId);
-    if (surface.surfaceId === surfaceId || fallbackId === surfaceId) {
-      if (!surface.title && typeof block.title === 'string' && block.title.trim()) {
-        surface.title = block.title.trim();
-      }
-      return surface;
+    if (!surface.title && typeof block.title === 'string' && block.title.trim()) {
+      surface.title = block.title.trim();
+    }
+    map.set(surface.surfaceId, surface);
+    if (fallbackId !== surface.surfaceId) {
+      map.set(fallbackId, surface);
     }
   }
-  return null;
+  return map;
+}
+
+function findMatchingSurfaceState(
+  surfaceId: string,
+  surfaceBlocks?: readonly A2uiSurfaceLookupBlock[],
+): A2uiSurfaceState | null {
+  if (!surfaceBlocks?.length) return null;
+  let cached = surfaceMapCache.get(surfaceBlocks);
+  if (!cached) {
+    cached = buildA2uiSurfaceMap(surfaceBlocks);
+    surfaceMapCache.set(surfaceBlocks, cached);
+  }
+  return cached.get(surfaceId) ?? null;
 }
 
 function findMatchingButtonNode(
@@ -775,7 +825,7 @@ export function parseLegacyA2uiActionMessage(
     );
     const cardTitle = cleanCardTitle(matchedSurface.title, options?.genericTitles);
     const descriptors = extractSurfaceFieldDescriptors(matchedSurface, matchedSurface.dataModel);
-    const fields = formatVisibleFieldsFromContext(context, descriptors, rawActionSpec?.context, options);
+    const fields = formatVisibleFieldsFromContext(context, descriptors, rawActionSpec?.context, options, true);
 
     return {
       version: 1,
@@ -793,13 +843,13 @@ export function parseLegacyA2uiActionMessage(
 
   // Fallback when source card is no longer present in the loaded transcript window:
   // prefer human-readable summary headline if it differs from raw `actionName` (e.g. Mobile legacy pure-button summary),
-  // otherwise humanize well-known built-in action IDs (`skip` -> '跳过' / 'Skip').
+  // otherwise humanize well-known built-in action IDs (`skip` -> localized 'Skip').
   const hasContextEntries = Object.keys(context).length > 0;
   const derivedLabel =
     !hasContextEntries && summaryLine && summaryLine !== actionName && !summaryLine.includes('(')
       ? summaryLine
       : humanizeFallbackActionName(actionName, options);
-  const fields = formatVisibleFieldsFromContext(context, [], undefined, options);
+  const fields = formatVisibleFieldsFromContext(context, [], undefined, options, false);
 
   return {
     version: 1,
@@ -853,21 +903,60 @@ export function resolveUserMessagePlainDisplayText(
 }
 
 /**
- * Collects all A2UI surface blocks from a conversation's message list so legacy
+ * Collects all A2UI surface blocks from a conversation's message list (both structured
+ * `uiBlocks` and inline fenced ```` ```a2ui ```` blocks in message text) so legacy
  * `[A2UI Action]` replies can hydrate their original card titles, button labels,
  * field labels, and option labels via `surfaceId`.
  */
 export function collectA2uiBlocksFromMessages(
-  messages: ReadonlyArray<{ uiBlocks?: ReadonlyArray<unknown> | null }>,
+  messages: ReadonlyArray<{ text?: string | null; uiBlocks?: ReadonlyArray<unknown> | null }>,
 ): A2uiSurfaceLookupBlock[] {
   const blocks: A2uiSurfaceLookupBlock[] = [];
   for (const msg of messages) {
-    if (!Array.isArray(msg.uiBlocks)) continue;
-    for (const block of msg.uiBlocks) {
-      if (block && typeof block === 'object' && (block as A2uiSurfaceLookupBlock).kind === 'a2ui') {
-        blocks.push(block as A2uiSurfaceLookupBlock);
+    if (Array.isArray(msg.uiBlocks)) {
+      for (const block of msg.uiBlocks) {
+        if (block && typeof block === 'object' && (block as A2uiSurfaceLookupBlock).kind === 'a2ui') {
+          blocks.push(block as A2uiSurfaceLookupBlock);
+        }
+      }
+    }
+    if (typeof msg.text === 'string' && msg.text.includes('```a2ui')) {
+      INLINE_A2UI_FENCE_RE.lastIndex = 0;
+      let match: RegExpExecArray | null = INLINE_A2UI_FENCE_RE.exec(msg.text);
+      while (match !== null) {
+        const body = (match[1] ?? '').trim();
+        if (body) {
+          const parsed = parseA2uiText(body);
+          if (parsed.length > 0) {
+            blocks.push({ kind: 'a2ui', messages: parsed });
+          }
+        }
+        match = INLINE_A2UI_FENCE_RE.exec(msg.text);
       }
     }
   }
   return blocks;
+}
+
+/**
+ * Ensures a normalized `MessageCardActionMeta` exists for an A2UI user action,
+ * falling back to constructing one from the raw `A2uiUserAction` and summary text.
+ */
+export function ensureCardActionMeta(
+  act: A2uiUserAction,
+  summary: string,
+  cardAction?: MessageCardActionMeta,
+): MessageCardActionMeta {
+  if (cardAction) return cardAction;
+  const sanitizedContext = sanitizeContextRecord(act.context);
+  return {
+    version: 1,
+    kind: 'a2ui',
+    surfaceId: act.surfaceId,
+    sourceComponentId: act.sourceComponentId,
+    actionName: act.name,
+    actionLabel: cleanText(summary, MAX_CARD_ACTION_LABEL_CHARS) ?? act.name,
+    ...(sanitizedContext && Object.keys(sanitizedContext).length > 0 ? { context: sanitizedContext } : {}),
+    submittedAt: act.timestamp,
+  };
 }
