@@ -69,6 +69,23 @@ test('resolveCollapsedIslandViewModel prioritizes high-risk attention, then acti
   assert.equal(vmHigh.attentionBadge, 2);
   assert.equal(vmHigh.extraCount, 2);
 
+  // Single actionable item omits redundant "1" badge.
+  const singleAttentionState = baseSnapshot({
+    actionableCount: 1,
+    actionableItems: [
+      {
+        id: 'att:only',
+        kind: 'attention_approval',
+        title: '请求修改工作区文件',
+        riskLevel: 'low',
+        route: 'bots/b2/s2',
+      },
+    ],
+  });
+  const vmSingle = resolveCollapsedIslandViewModel(singleAttentionState, '空闲');
+  assert.equal(vmSingle.mode, 'attention');
+  assert.equal(vmSingle.attentionBadge, undefined);
+
   const flowRunState = baseSnapshot({
     activeRunCount: 1,
     activeRunSummaries: [

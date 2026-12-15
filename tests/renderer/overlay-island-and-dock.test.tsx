@@ -260,6 +260,38 @@ describe('OverlayStatusIsland', () => {
     setState(makeOverlayState({ activeRunCount: 1, quietSuppressed: true }));
     await flushUi(2);
     expect(shell.dataset.islandVisible).toBe('false');
+
+    // When a completion receipt expires back to idle, hide immediately without flashing gray Idle for 3s.
+    setState(
+      makeOverlayState({
+        activeRunCount: 0,
+        activeRunSummaries: [],
+        recentCompletion: {
+          runId: 'run-done-2',
+          status: 'completed',
+          identity: { kind: 'bot', id: 'bot-1', name: 'Researcher' },
+          detail: 'Reply ready',
+          route: 'bots/bot-1/sess-1',
+          endedAt: 1_700_000_009_000,
+        },
+        updatedAt: 201,
+      }),
+    );
+    await flushUi(2);
+    expect(shell.dataset.islandVisible).toBe('true');
+    expect(shell.dataset.islandMode).toBe('completion');
+
+    setState(
+      makeOverlayState({
+        activeRunCount: 0,
+        activeRunSummaries: [],
+        recentCompletion: undefined,
+        updatedAt: 202,
+      }),
+    );
+    await flushUi(2);
+    expect(shell.dataset.islandVisible).toBe('false');
+    expect(shell.dataset.islandMode).toBe('completion');
   });
 });
 

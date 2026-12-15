@@ -511,6 +511,11 @@ html[data-overlay] #root {
   pointer-events: auto;
 }
 
+.island-run-item:hover .island-row-meta,
+.island-run-item:focus-within .island-row-meta {
+  opacity: 0;
+}
+
 .island-micro-btn {
   width: 22px;
   height: 22px;

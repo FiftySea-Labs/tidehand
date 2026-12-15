@@ -108,3 +108,47 @@ test('PointerForwardingGate stays click-through without forward when idle and ad
   assert.equal(scheduler.timers.size, 0);
   assert.equal(gate.getState().running, false);
 });
+
+test('PointerForwardingGate captureOnHover enables clicks inside collapsed pill without stealing focus and notifies on leave', () => {
+  const scheduler = createFakeScheduler();
+  let cursor: ScreenPoint = { x: 900, y: 900 };
+  const bounds: ScreenRect = { x: 540, y: 8, width: 200, height: 34 };
+  const calls: Array<{ ignore: boolean; forward?: boolean }> = [];
+  const focusCalls: boolean[] = [];
+  const hoverTransitions: boolean[] = [];
+
+  const gate = new PointerForwardingGate({
+    getCursorScreenPoint: () => cursor,
+    getBounds: () => bounds,
+    captureOnHover: true,
+    onHoverInsideChange: (inside) => hoverTransitions.push(inside),
+    setIgnoreMouseEvents: (ignore, opts) => calls.push({ ignore, forward: opts?.forward }),
+    setFocusable: (focusable) => focusCalls.push(focusable),
+    nearIntervalMs: 50,
+    farIntervalMs: 250,
+    proximityMarginPx: 12,
+    nearThresholdPx: 160,
+    setTimeoutFn: scheduler.setTimeoutFn,
+    clearTimeoutFn: scheduler.clearTimeoutFn,
+  });
+
+  gate.start();
+  assert.deepEqual(calls, [{ ignore: true, forward: undefined }]);
+
+  // Move cursor inside collapsed pill rect (dist === 0): accepts clicks WITHOUT setFocusable(true).
+  cursor = { x: 640, y: 24 };
+  scheduler.runNext();
+  assert.deepEqual(calls[calls.length - 1], { ignore: false, forward: undefined });
+  assert.equal(gate.getState().hoverCapturing, true);
+  assert.deepEqual(focusCalls, []);
+  assert.deepEqual(hoverTransitions, [true]);
+
+  // Move cursor into transparent margin outside pill (dist === 6 <= 12): restores click-through + notifies leave.
+  cursor = { x: 640, y: 48 };
+  scheduler.runNext();
+  assert.deepEqual(calls[calls.length - 1], { ignore: true, forward: true });
+  assert.equal(gate.getState().hoverCapturing, false);
+  assert.deepEqual(hoverTransitions, [true, false]);
+
+  gate.dispose();
+});

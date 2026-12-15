@@ -72,18 +72,27 @@ function IslandEntityAvatar(props: {
           <Show
             when={entity().kind !== 'group'}
             fallback={
-              <span class="island-group-mosaic">
-                <For each={(entity().groupMemberAvatars ?? []).slice(0, 4)}>
-                  {(member) => (
-                    <EntityAvatar
-                      entity="bot"
-                      config={resolveBotAvatar({ id: member.id, avatar: member.avatar })}
-                      name={member.name}
-                      size="mini"
-                    />
-                  )}
-                </For>
-              </span>
+              <Show
+                when={(entity().groupMemberAvatars ?? []).length > 0}
+                fallback={
+                  <span class="island-avatar-brand">
+                    <ClaspTideMiniMark size={props.size === 'pill' ? 14 : 16} />
+                  </span>
+                }
+              >
+                <span class="island-group-mosaic">
+                  <For each={(entity().groupMemberAvatars ?? []).slice(0, 4)}>
+                    {(member) => (
+                      <EntityAvatar
+                        entity="bot"
+                        config={resolveBotAvatar({ id: member.id, avatar: member.avatar })}
+                        name={member.name}
+                        size="mini"
+                      />
+                    )}
+                  </For>
+                </span>
+              </Show>
             }
           >
             <span class={`island-avatar-box${entity().kind === 'flow' ? ' is-flow' : ''}`}>
@@ -123,6 +132,7 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
   let shellEl: HTMLDivElement | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let visibleFlag = false;
+  let hadRecentCompletion = false;
   let interactiveReqSeq = 0;
   let pendingInteractive = false;
   const idleDelayMs = () => props.idleHideDelayMs ?? 3_000;
@@ -180,19 +190,31 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
       enabled: props.state.statusIslandEnabled,
       quietSuppressed: Boolean(props.state.quietSuppressed),
       pinned: props.state.islandPinned,
+      hasCompletion: Boolean(props.state.recentCompletion),
       active: hasActivity(),
       isOpen: expanded(),
     }),
-    ({ enabled, quietSuppressed, pinned, active, isOpen }) => {
+    ({ enabled, quietSuppressed, pinned, hasCompletion, active, isOpen }) => {
       if ((!enabled && !pinned) || (quietSuppressed && !pinned && !isOpen)) {
+        hadRecentCompletion = false;
         clearIdleTimer();
         applyVisible(false);
         return;
       }
 
       if (active || isOpen) {
+        hadRecentCompletion = hasCompletion;
         clearIdleTimer();
         applyVisible(true);
+        return;
+      }
+
+      // After a 3.5s terminal completion receipt expires cleanly, fade out immediately
+      // instead of falling back to a 3-second cold gray "Idle" pill.
+      if (hadRecentCompletion) {
+        hadRecentCompletion = false;
+        clearIdleTimer();
+        applyVisible(false);
         return;
       }
 
@@ -238,7 +260,15 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
       reportRect();
       const observer = new ResizeObserver(reportRect);
       observer.observe(shellEl);
-      return () => observer.disconnect();
+      if (typeof window !== 'undefined') {
+        window.addEventListener('resize', reportRect);
+      }
+      return () => {
+        observer.disconnect();
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('resize', reportRect);
+        }
+      };
     },
   );
 
@@ -305,7 +335,19 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
     }
   }
 
-  const collapsed = createMemo(() => resolveCollapsedIslandViewModel(props.state, t('desktop.overlay.idleLabel')));
+  const rawCollapsed = createMemo(() => resolveCollapsedIslandViewModel(props.state, t('desktop.overlay.idleLabel')));
+  let lastNonIdleVm: ReturnType<typeof resolveCollapsedIslandViewModel> | undefined;
+  const collapsed = createMemo(() => {
+    const next = rawCollapsed();
+    if (next.mode !== 'idle') {
+      lastNonIdleVm = next;
+      return next;
+    }
+    if (!visible() && lastNonIdleVm) {
+      return lastNonIdleVm;
+    }
+    return next;
+  });
 
   const collapsedElapsed = createMemo(() => {
     const start = collapsed().startedAt;

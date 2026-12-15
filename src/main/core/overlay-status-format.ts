@@ -15,7 +15,7 @@ import { extractAttentionPresentation } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, RunStep } from '../../shared/host';
 import type { OverlayEntityIdentity, OverlayProgressMode, OverlayRunPhase } from '../../shared/overlay';
 
-const COMPLETED_STEP_STATUSES = new Set(['succeeded', 'completed', 'confirmed', 'skipped']);
+const COMPLETED_STEP_STATUSES = new Set(['succeeded', 'completed', 'confirmed', 'skipped', 'cached']);
 const SHELL_TOOL_NAMES = new Set(['run_shell', 'ssh_exec', 'bash', 'Bash', 'exec', 'shell']);
 const FILE_TOOL_NAMES = new Set(['write_file', 'edit_file', 'delete_file', 'apply_patch']);
 
@@ -39,6 +39,7 @@ export interface OverlayEntityMetadata {
   avatar?: EntityAvatarConfig;
   avatarColor?: string;
   stepCount?: number;
+  stepTitles?: ReadonlyMap<string, string>;
   memberBotIds?: string[];
 }
 
@@ -114,18 +115,23 @@ export function resolveOverlayEntityIdentity(
 function extractFlowDagProgress(
   run: OverlayFormatRun,
   flowStepTotal: number,
+  flowStepTitles?: ReadonlyMap<string, string>,
 ): { completed: number; activeStepTitle?: string } {
   const rawStepResults = run.result?.stepResults;
-  const entries = Array.isArray(rawStepResults)
-    ? rawStepResults
+  const keyedEntries: Array<[string | undefined, unknown]> = Array.isArray(rawStepResults)
+    ? rawStepResults.map((item) => {
+        const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : undefined;
+        const stepId = typeof rec?.id === 'string' ? rec.id : typeof rec?.stepId === 'string' ? rec.stepId : undefined;
+        return [stepId, item];
+      })
     : rawStepResults && typeof rawStepResults === 'object'
-      ? Object.values(rawStepResults as Record<string, unknown>)
+      ? Object.entries(rawStepResults as Record<string, unknown>)
       : [];
 
   let completed = 0;
   let activeStepTitle: string | undefined;
 
-  for (const item of entries) {
+  for (const [stepId, item] of keyedEntries) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const status = typeof rec.status === 'string' ? rec.status : '';
@@ -136,6 +142,7 @@ function extractFlowDagProgress(
         (typeof rec.title === 'string' && rec.title) ||
         (typeof rec.label === 'string' && rec.label) ||
         (typeof rec.name === 'string' && rec.name) ||
+        (stepId ? flowStepTitles?.get(stepId) : undefined) ||
         undefined;
       if (candidate) activeStepTitle = candidate;
     }
@@ -154,7 +161,7 @@ function extractFlowDagProgress(
  */
 export function deriveOverlayRunPresentation(
   run: OverlayFormatRun,
-  options: { flowStepTotal?: number; locale: SupportedLocale },
+  options: { flowStepTotal?: number; flowStepTitles?: ReadonlyMap<string, string>; locale: SupportedLocale },
 ): OverlayRunPresentation {
   const { locale } = options;
   const t = translateForMain(locale);
@@ -166,7 +173,7 @@ export function deriveOverlayRunPresentation(
   let stepCompleted = 0;
   let activeFlowStepTitle: string | undefined;
   if (flowStepTotal > 0) {
-    const dag = extractFlowDagProgress(run, flowStepTotal);
+    const dag = extractFlowDagProgress(run, flowStepTotal, options.flowStepTitles);
     stepCompleted = dag.completed;
     activeFlowStepTitle = dag.activeStepTitle;
   }
@@ -332,13 +339,25 @@ export function resolveOverlayAttentionPresentation(
     };
   }
 
-  const toolName = typeof details.toolName === 'string' ? details.toolName.trim() : '';
+  const toolName =
+    (typeof details.toolName === 'string' && details.toolName.trim()) ||
+    (typeof pres?.technical?.toolName === 'string' && pres.technical.toolName.trim()) ||
+    '';
+  const previewShellCommand =
+    pres?.preview?.kind === 'shell' && typeof pres.preview.command === 'string'
+      ? pres.preview.command.trim()
+      : pres?.preview?.kind === 'remote_exec' &&
+          pres.preview.protocol === 'ssh' &&
+          typeof pres.preview.commandOrAction === 'string'
+        ? pres.preview.commandOrAction.trim()
+        : '';
   const rawCommand =
     (typeof details.command === 'string' && details.command.trim()) ||
+    previewShellCommand ||
     tryExtractShellCommandFromRawJson(typeof details.summary === 'string' ? details.summary : undefined) ||
     '';
-  const isShell = SHELL_TOOL_NAMES.has(toolName) || Boolean(rawCommand);
-  const isFile = FILE_TOOL_NAMES.has(toolName);
+  const isShell = SHELL_TOOL_NAMES.has(toolName) || pres?.preview?.kind === 'shell' || Boolean(rawCommand);
+  const isFile = FILE_TOOL_NAMES.has(toolName) || pres?.preview?.kind === 'file';
 
   if (isShell) {
     const intent = summarizeShellCommandIntent(rawCommand, locale);
@@ -351,8 +370,11 @@ export function resolveOverlayAttentionPresentation(
   }
 
   if (isFile) {
+    const previewFilePath =
+      pres?.preview?.kind === 'file' && typeof pres.preview.path === 'string' ? pres.preview.path : '';
     const rawTarget =
       (typeof pres?.targetLabel === 'string' && pres.targetLabel) ||
+      previewFilePath ||
       (typeof details.path === 'string' && details.path) ||
       (typeof details.target === 'string' && details.target) ||
       '';

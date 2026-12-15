@@ -18,6 +18,7 @@ import {
 import { openWorkspace } from '../storage/sqlite';
 import { PointerForwardingGate } from './pointer-forwarding-gate';
 import {
+  computeCollapsedIslandHitBounds,
   computeMiniDockBounds,
   computeStatusIslandBounds,
   CrashRebuildLimiter,
@@ -756,7 +757,6 @@ test('T1-CR2-P1-7: createOverlayHostBridge schedules trailing refresh on rapid r
   bridge.dispose();
 });
 
-<<<<<<< HEAD
 test('buildOverlayStatusProjection uses SQLite indexed queries without scanning runs or attention_requests', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-overlay-idx-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1152,6 +1152,246 @@ test('Top Status Island redesign: Smart Quiet Mode suppresses sole active run on
   controller.syncStatus();
   assert.equal(controller.getState().recentCompletion?.status, 'completed');
   assert.equal(controller.getState().recentCompletion?.detail, '回复已就绪');
+
+  controller.dispose();
+});
+
+test('Top Status Island CR regressions: centered hit bounds, immediate post-receipt hide, real Flow DAG dict + cached count, v1 presentation shell & switchOffer sanitization, and multi-window quiet routing', async () => {
+  // P0-2: Collapsed hit bounds stay centered across 368px -> 284px shrink without 42px horizontal drift.
+  const staleHitReportedAt368 = { x: 84, y: 6, width: 200, height: 34 };
+  const expandedWinBounds = { x: 500, y: 4, width: 368, height: 408 };
+  const shrunkWinBounds = { x: 542, y: 4, width: 284, height: 48 };
+  assert.deepEqual(computeCollapsedIslandHitBounds(expandedWinBounds, staleHitReportedAt368), {
+    x: 584,
+    y: 10,
+    width: 200,
+    height: 34,
+  });
+  assert.deepEqual(computeCollapsedIslandHitBounds(shrunkWinBounds, staleHitReportedAt368), {
+    x: 584,
+    y: 10,
+    width: 200,
+    height: 34,
+  });
+
+  // P0-4 & P1-4: Real Record<stepId, FlowStepExecutionState> with cached step + switchOffer sanitization + v1 AttentionPresentation shell.
+  const realDagFlowRun: StoredRunWithSteps = {
+    id: 'run-flow-dict',
+    status: 'running',
+    lastSeq: 5,
+    text: '',
+    request: {
+      requestId: 'req-dag',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: 'flow-ci' },
+      target: {},
+      origin: { kind: 'desktop' },
+    },
+    result: {
+      stepResults: {
+        s1: { status: 'succeeded', required: true },
+        s2: { status: 'cached', required: true },
+        s3: { status: 'running', required: true },
+        s4: { status: 'pending', required: true },
+      },
+    },
+    createdAt: 2_000,
+    startedAt: 2_000,
+    updatedAt: 2_500,
+  };
+  const leakySwitchRun: StoredRunWithSteps = {
+    id: 'run-switch-leaky',
+    status: 'failed',
+    lastSeq: 2,
+    text: '',
+    switchOffer: {
+      routeId: 'route-backup',
+      routeName: 'Backup Route',
+      candidate: {
+        connectionId: 'conn-backup',
+        connectionName: 'Backup',
+        modelId: 'backup-model',
+        modelName: 'Backup Model',
+        harness: 'openai',
+        selection: { kind: 'direct', connectionId: 'conn-backup', modelId: 'backup-model' },
+        crossConnection: true,
+        requiresHandoff: false,
+      },
+      reason: 'Auth failed for /Users/alice/secret with sk-1234567890abcdefghijklmnop',
+    },
+    request: {
+      requestId: 'req-sw',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-a' },
+      target: { sessionId: 'sess-sw' },
+      origin: { kind: 'desktop' },
+    },
+    createdAt: 1_500,
+    endedAt: 1_600,
+  };
+  const v1ShellAttention: StoredAttentionRow = {
+    id: 'att-v1-shell',
+    runId: 'run-flow-dict',
+    kind: 'approval',
+    status: 'pending',
+    createdAt: 3_000,
+    details: {
+      presentation: {
+        schemaVersion: 1,
+        category: 'shell',
+        icon: 'terminal',
+        intentTitle: { key: 'x', fallback: 'Run script' },
+        risk: { level: 'high', destructive: false, reasons: [] },
+        preview: { kind: 'shell', command: 'git status --short', allowNetwork: false },
+        technical: { toolName: 'run_shell', truncated: false },
+        capabilities: { requireStrongConfirm: true },
+        notification: {
+          title: { key: 'a', fallback: 'Approval' },
+          body: { key: 'b', fallback: 'Run script' },
+          canQuickApprove: false,
+        },
+      },
+    },
+  };
+
+  const projected = projectOverlayStatusFromRecords(
+    {
+      runs: [realDagFlowRun, leakySwitchRun],
+      attentions: [v1ShellAttention],
+      flows: new Map([
+        [
+          'flow-ci',
+          {
+            id: 'flow-ci',
+            name: '构建发布',
+            stepCount: 4,
+            stepTitles: new Map([
+              ['s1', '拉取代码'],
+              ['s2', '安装依赖'],
+              ['s3', '执行端到端测试'],
+              ['s4', '上传产物'],
+            ]),
+          },
+        ],
+      ]),
+    },
+    { locale: 'zh-CN', nowMs: 4_000 },
+  );
+
+  const flowItem = projected.activeRunSummaries.find((r) => r.runId === 'run-flow-dict');
+  assert.ok(flowItem);
+  assert.equal(flowItem.stepCompleted, 2);
+  assert.equal(flowItem.stepTotal, 4);
+  assert.equal(flowItem.detail, '执行端到端测试');
+
+  const v1Att = projected.actionableItems.find((item) => item.id === 'att:att-v1-shell');
+  assert.ok(v1Att);
+  assert.equal(v1Att.title, '请求执行终端命令');
+  assert.match(v1Att.subtitle ?? '', /Git/);
+
+  const swItem = projected.actionableItems.find((item) => item.id === 'switch:run-switch-leaky');
+  assert.ok(swItem);
+  assert.ok(!swItem.subtitle?.includes('/Users/alice'), `must redact user path: ${swItem.subtitle}`);
+  assert.ok(!swItem.subtitle?.includes('sk-1234567890'), `must redact secret: ${swItem.subtitle}`);
+
+  // P0-3, P1-2 & P1-5: Multi-window route isolation, receipt preserved across cancelling, and immediate hide after receipt expiry (zero 3s idle flash).
+  let focusedWindowId: number | undefined = 10;
+  let activeRunCount = 1;
+  let activeRuns = [
+    {
+      runId: 'run-c1',
+      executorKind: 'bot' as const,
+      executorId: 'bot-1',
+      executorName: '阿斗',
+      identity: { kind: 'bot' as const, id: 'bot-1', name: '阿斗' },
+      sessionId: 'sess-1',
+      route: 'bots/bot-1/sess-1',
+      phase: 'tool' as const,
+      phaseLabel: '执行中',
+      detail: '正在检查代码',
+      progressMode: 'indeterminate' as const,
+      stepCompleted: 0,
+      stepTotal: 0,
+      startedAt: 1_000,
+    },
+  ];
+  let settledRuns = new Map<
+    string,
+    {
+      runId: string;
+      status: 'completed' | 'failed';
+      identity: { kind: 'bot'; id: string; name: string };
+      detail: string;
+      route: string;
+      endedAt: number;
+    }
+  >();
+
+  const controller = new OverlayWindowsController({
+    rendererFile: '/tmp/index.html',
+    preloadPath: '/tmp/preload.cjs',
+    completionReceiptMs: 20,
+    readStatus: () => ({
+      statusIslandEnabled: true,
+      statusIslandQuietOnFocusedRoute: true,
+      activeHostId: 'local',
+      activeRunCount,
+      activeRunSummaries: activeRuns,
+      actionableItems: [],
+      settledRunsById: settledRuns,
+    }),
+    invokeActiveHost: async () => ({ ok: true, value: {} }),
+    focusMainWindow: () => {},
+    hasFocusedPrimaryWindow: () => focusedWindowId !== undefined,
+    getFocusedPrimaryWindowWebContentsId: () => focusedWindowId,
+    sanitizeRoute: (raw) => (typeof raw === 'string' ? raw : undefined),
+    isQuitting: () => false,
+  });
+
+  // Focused window 10 views a different BOT while background window 20 views the active BOT -> must NOT quiet-suppress!
+  controller.reportMainRoute('bots/bot-other/sess-9', 10);
+  controller.reportMainRoute('bots/bot-1/sess-1', 20);
+  assert.equal(controller.getState().quietSuppressed, false);
+
+  // Focusing window 20 suppresses; closing window 20 clears its route.
+  focusedWindowId = 20;
+  controller.syncStatus();
+  assert.equal(controller.getState().quietSuppressed, true);
+  controller.clearMainWindowRoute(20);
+  focusedWindowId = undefined;
+  controller.syncStatus();
+  assert.equal(controller.getState().quietSuppressed, false);
+  assert.equal(controller.isIslandVisible(), true);
+
+  // P1-2: Entering `cancelling` where legacy activeRunCount drops to 0 while activeRunSummaries still holds run-c1 preserves prevActiveRunIds.
+  activeRunCount = 0;
+  controller.syncStatus();
+  assert.equal(controller.getState().activeRunCount, 1);
+
+  // Settling to failed/interrupted emits completion receipt; after receipt expires (20ms), hides immediately with NO 3s idle timer!
+  activeRuns = [];
+  settledRuns = new Map([
+    [
+      'run-c1',
+      {
+        runId: 'run-c1',
+        status: 'failed',
+        identity: { kind: 'bot', id: 'bot-1', name: '阿斗' },
+        detail: '任务已中断',
+        route: 'bots/bot-1/sess-1',
+        endedAt: 5_000,
+      },
+    ],
+  ]);
+  controller.syncStatus();
+  assert.equal(controller.getState().recentCompletion?.status, 'failed');
+  assert.equal(controller.isIslandVisible(), true);
+
+  // Wait for the 20ms completion receipt expiry timer in test harness.
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(controller.getState().recentCompletion, undefined);
+  assert.equal(controller.isIslandVisible(), false);
+  assert.equal(controller.hasPendingIdleHide(), false);
 
   controller.dispose();
 });

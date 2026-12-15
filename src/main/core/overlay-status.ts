@@ -1,5 +1,5 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { resolveLocale, type SupportedLocale } from '@tidehand/i18n';
+import { resolveLocale, sanitizeLiveActivityCopy, type SupportedLocale } from '@tidehand/i18n';
 import { translateForMain } from '@tidehand/i18n/main';
 import {
   ACTIVE_RUN_STATUSES,
@@ -235,13 +235,22 @@ export function projectOverlayStatusFromRecords(
     flows?: ReadonlyMap<string, OverlayEntityMetadata>;
     groups?: ReadonlyMap<string, OverlayEntityMetadata>;
   },
-  options: { maxRuns?: number; maxActionable?: number; nowMs?: number; locale?: SupportedLocale } = {},
+  options: {
+    maxRuns?: number;
+    maxActionable?: number;
+    nowMs?: number;
+    locale?: SupportedLocale;
+    settledRunIds?: readonly string[];
+  } = {},
 ): OverlayStatusProjection & { activeRunCount: number } {
   const maxRuns = options.maxRuns ?? DEFAULT_MAX_ACTIVE_RUNS;
   const maxActionable = options.maxActionable ?? DEFAULT_MAX_ACTIONABLE;
   const nowMs = options.nowMs ?? Date.now();
   const locale = options.locale ?? 'en';
   const meta = buildMetadataMaps(records);
+  const settledRunIdSet =
+    options.settledRunIds && options.settledRunIds.length > 0 ? new Set(options.settledRunIds) : undefined;
+  const RECENT_SETTLED_WINDOW_MS = 60_000;
 
   const runsById = new Map<string, StoredRunWithSteps>();
   const activeRuns: StoredRunWithSteps[] = [];
@@ -259,23 +268,29 @@ export function projectOverlayStatusFromRecords(
       run.status === 'interrupted' ||
       run.status === 'partial'
     ) {
-      const target = resolveRunEntityTarget(run);
-      if (target) {
-        const identity = resolveOverlayEntityIdentity(target.kind, target.id, meta);
-        const receiptStatus: 'completed' | 'failed' = run.status === 'succeeded' ? 'completed' : 'failed';
-        const stepTotal = target.kind === 'flow' ? meta.flows.get(target.id)?.stepCount : undefined;
-        settledRunsById.set(run.id, {
-          runId: run.id,
-          status: receiptStatus,
-          identity,
-          detail: formatOverlayCompletionDetail(receiptStatus, locale, {
-            isFlow: target.kind === 'flow',
-            stepTotal,
-          }),
-          route: resolveRunRoute(run),
-          endedAt:
-            typeof run.endedAt === 'number' ? run.endedAt : typeof run.updatedAt === 'number' ? run.updatedAt : nowMs,
-        });
+      const endedAt =
+        typeof run.endedAt === 'number' ? run.endedAt : typeof run.updatedAt === 'number' ? run.updatedAt : nowMs;
+      const shouldIncludeReceipt = settledRunIdSet
+        ? settledRunIdSet.has(run.id)
+        : Math.abs(nowMs - endedAt) <= RECENT_SETTLED_WINDOW_MS;
+      if (shouldIncludeReceipt) {
+        const target = resolveRunEntityTarget(run);
+        if (target) {
+          const identity = resolveOverlayEntityIdentity(target.kind, target.id, meta);
+          const receiptStatus: 'completed' | 'failed' = run.status === 'succeeded' ? 'completed' : 'failed';
+          const stepTotal = target.kind === 'flow' ? meta.flows.get(target.id)?.stepCount : undefined;
+          settledRunsById.set(run.id, {
+            runId: run.id,
+            status: receiptStatus,
+            identity,
+            detail: formatOverlayCompletionDetail(receiptStatus, locale, {
+              isFlow: target.kind === 'flow',
+              stepTotal,
+            }),
+            route: resolveRunRoute(run),
+            endedAt,
+          });
+        }
       }
     }
     const scopeKey = resolveOverlayRunScopeKey(run);
@@ -293,8 +308,12 @@ export function projectOverlayStatusFromRecords(
     const kind: 'bot' | 'flow' | 'group' = isGroup ? 'group' : run.request?.executor?.kind === 'flow' ? 'flow' : 'bot';
     const executorId = isGroup ? (run.request?.target?.groupChatId ?? run.id) : (run.request?.executor?.id ?? run.id);
     const identity = resolveOverlayEntityIdentity(kind, executorId, meta);
-    const flowStepTotal = kind === 'flow' ? meta.flows.get(executorId)?.stepCount : undefined;
-    const presentation = deriveOverlayRunPresentation(run, { flowStepTotal, locale });
+    const flowMeta = kind === 'flow' ? meta.flows.get(executorId) : undefined;
+    const presentation = deriveOverlayRunPresentation(run, {
+      flowStepTotal: flowMeta?.stepCount,
+      flowStepTitles: flowMeta?.stepTitles,
+      locale,
+    });
     const sessionId = isGroup ? run.request?.target?.groupSessionId : run.request?.target?.sessionId;
     const route = resolveRunRoute(run);
     return {
@@ -335,14 +354,14 @@ export function projectOverlayStatusFromRecords(
     if (actionableItems.length >= maxActionable) break;
     const offer = run.switchOffer!;
     const candidateLabel =
-      clipOverlayText(offer.candidate?.modelName, 40) ??
-      clipOverlayText(offer.candidate?.modelId, 40) ??
-      clipOverlayText(offer.routeName, 40);
+      sanitizeLiveActivityCopy(offer.candidate?.modelName ?? '', 40) ||
+      sanitizeLiveActivityCopy(offer.candidate?.modelId ?? '', 40) ||
+      sanitizeLiveActivityCopy(offer.routeName ?? '', 40);
     const t = translateForMain(locale);
     const title = candidateLabel
       ? t('main.overlay.switchToModel', { model: candidateLabel })
       : t('main.overlay.switchSuggested');
-    const subtitle = clipOverlayText(offer.reason ?? offer.routeName, 56);
+    const subtitle = sanitizeLiveActivityCopy(offer.reason ?? offer.routeName ?? '', 56);
     const executorKind = run.request?.executor?.kind;
     const executorId = run.request?.executor?.id;
     const target = resolveRunEntityTarget(run);
@@ -375,14 +394,40 @@ function readEntityAvatar(rec: Item): { avatar?: EntityAvatarConfig; avatarColor
   return { ...(avatar ? { avatar } : {}), ...(avatarColor ? { avatarColor } : {}) };
 }
 
+function extractFlowStepMetadata(rawSteps: unknown): {
+  stepCount?: number;
+  stepTitles?: Map<string, string>;
+} {
+  if (!Array.isArray(rawSteps)) return {};
+  const stepTitles = new Map<string, string>();
+  for (const step of rawSteps) {
+    if (!step || typeof step !== 'object') continue;
+    const s = step as Record<string, unknown>;
+    const id = typeof s.id === 'string' ? s.id.trim() : '';
+    if (!id) continue;
+    const label = clipOverlayText(s.title, 44) ?? clipOverlayText(s.name, 44) ?? clipOverlayText(s.instruction, 44);
+    if (label) stepTitles.set(id, label);
+  }
+  return {
+    stepCount: rawSteps.length,
+    ...(stepTitles.size > 0 ? { stepTitles } : {}),
+  };
+}
+
 /**
  * Builds lightweight bounded projections for the Top Status Island and Tray
  * directly from indexed SQLite store queries with zero full-table `runs` scans.
  */
 export function buildOverlayStatusProjection(
   store: Store,
-  options: { maxRuns?: number; maxActionable?: number; nowMs?: number; locale?: SupportedLocale } = {},
-): OverlayStatusProjection {
+  options: {
+    maxRuns?: number;
+    maxActionable?: number;
+    nowMs?: number;
+    locale?: SupportedLocale;
+    settledRunIds?: readonly string[];
+  } = {},
+): OverlayStatusProjection & { activeRunCount: number } {
   const bots = new Map<string, OverlayEntityMetadata>();
   for (const bot of store.list(STORE_TABLES.bots)) {
     bots.set(bot.id, {
@@ -393,12 +438,12 @@ export function buildOverlayStatusProjection(
   }
   const flows = new Map<string, OverlayEntityMetadata>();
   for (const flow of store.list(STORE_TABLES.flows)) {
-    const steps = Array.isArray(flow.steps) ? flow.steps.length : undefined;
+    const stepMeta = extractFlowStepMetadata(flow.steps);
     flows.set(flow.id, {
       id: flow.id,
       name: clipOverlayText(flow.name, 32) ?? flow.id,
       ...readEntityAvatar(flow),
-      ...(steps !== undefined ? { stepCount: steps } : {}),
+      ...stepMeta,
     });
   }
   const groups = new Map<string, OverlayEntityMetadata>();
@@ -442,6 +487,14 @@ export function buildOverlayStatusProjection(
       if (linked) runsById.set(linked.id, linked);
     }
   }
+  if (options.settledRunIds) {
+    for (const runId of options.settledRunIds) {
+      if (runId && !runsById.has(runId)) {
+        const settled = store.get<StoredRunWithSteps>(STORE_TABLES.runs, runId);
+        if (settled) runsById.set(settled.id, settled);
+      }
+    }
+  }
 
   const { activeRunCount, activeRunSummaries, actionableItems, settledRunsById } = projectOverlayStatusFromRecords(
     { runs: [...runsById.values()], attentions: pendingAttentions, bots, flows, groups },
@@ -468,6 +521,12 @@ export interface OverlayHostBridgeDeps {
         invoke: (action: string, input?: Record<string, unknown>) => Promise<HostResponse>;
         getLanguage?: () => string;
         getBehavior: () => { statusIslandEnabled?: boolean; statusIslandQuietOnFocusedRoute?: boolean };
+        getOverlayStatus?: (settledRunIds?: readonly string[]) => {
+          activeRunCount: number;
+          activeRunSummaries: OverlayActiveRunSummary[];
+          actionableItems: OverlayActionableItem[];
+          settledRunsById?: ReadonlyMap<string, OverlayRecentCompletion>;
+        };
         getTrayStatus: () => {
           activeRunCount: number;
           activeRunSummaries?: OverlayActiveRunSummary[];
@@ -613,12 +672,12 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     if (flowsRes.ok && Array.isArray(flowsRes.value)) {
       for (const f of flowsRes.value as Array<Item & { name?: unknown; steps?: unknown }>) {
         if (typeof f?.id === 'string') {
-          const stepCount = Array.isArray(f.steps) ? f.steps.length : undefined;
+          const stepMeta = extractFlowStepMetadata(f.steps);
           flows.set(f.id, {
             id: f.id,
             name: clipOverlayText(f.name, 32) ?? f.id,
             ...readEntityAvatar(f),
-            ...(stepCount !== undefined ? { stepCount } : {}),
+            ...stepMeta,
           });
         }
       }
@@ -706,7 +765,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     return task;
   }
 
-  function readStatus(): OverlayHostStatusSnapshot {
+  function readStatus(settledRunIds?: readonly string[]): OverlayHostStatusSnapshot {
     const host = deps.getHost();
     const { activeHostId, activeHostName } = activeHostInfo();
     const behavior = host?.getBehavior();
@@ -749,15 +808,15 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
       };
     }
 
-    const trayStatus = host.getTrayStatus();
+    const overlayStatus = host.getOverlayStatus ? host.getOverlayStatus(settledRunIds) : host.getTrayStatus();
     return {
       statusIslandEnabled,
       statusIslandQuietOnFocusedRoute,
       activeHostId,
-      activeRunCount: trayStatus.activeRunCount,
-      activeRunSummaries: trayStatus.activeRunSummaries ?? [],
-      actionableItems: trayStatus.actionableItems ?? [],
-      ...(trayStatus.settledRunsById ? { settledRunsById: trayStatus.settledRunsById } : {}),
+      activeRunCount: overlayStatus.activeRunCount,
+      activeRunSummaries: overlayStatus.activeRunSummaries ?? [],
+      actionableItems: overlayStatus.actionableItems ?? [],
+      ...(overlayStatus.settledRunsById ? { settledRunsById: overlayStatus.settledRunsById } : {}),
     };
   }
 

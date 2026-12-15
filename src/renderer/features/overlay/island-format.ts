@@ -68,7 +68,7 @@ export function resolveCollapsedIslandViewModel(
       entityName: primaryAction.entity?.name,
       detail: primaryAction.title,
       route: primaryAction.route,
-      attentionBadge: state.actionableCount > 0 ? state.actionableCount : undefined,
+      attentionBadge: state.actionableCount > 1 ? state.actionableCount : undefined,
       extraCount: extraRuns,
     };
   }

@@ -301,10 +301,7 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
   const scopes = extra?.scopes;
   const shouldSyncTray =
     extra?.hostContextChanged || !scopes || scopes.length === 0 || scopes.some((s) => TRAY_RELEVANT_SCOPES.has(s));
-  if (shouldSyncTray && !extra?.remoteOnly) {
-    // Remote topic events only affect the active remote host overlay, never the local host tray.
-    syncTrayState(false);
-  }
+  if (shouldSyncTray && !extra?.remoteOnly) syncTrayState(false);
   workbench.syncOverlayForScopes(extra);
   const primary = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
   const navPayload = {
@@ -640,6 +637,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
   window.webContents.on('unresponsive', () => {
     processLog.warn('Window became unresponsive', undefined, { errRef: 'renderer/UNRESPONSIVE' });
   });
+  const windowWebContentsId = window.webContents.id;
   const syncOverlayUrgent = () => workbench.syncOverlayStatus({ urgent: true });
   window.on('focus', syncOverlayUrgent);
   window.on('blur', syncOverlayUrgent);
@@ -649,7 +647,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
       mainWindow = windows.values().next().value ?? null;
       workbench.syncDockHostWindow(mainWindow);
     }
-    if (windows.size === 0) workbench.onAllPrimaryWindowsClosed();
+    workbench.onPrimaryWindowClosed(windowWebContentsId);
   });
 
   loadWindowContent(route);
@@ -991,6 +989,7 @@ async function startDesktopApp() {
       const dispatch = mapRemoteTopicEventToRendererDispatch(hostId, event);
       if (dispatch.runtime) {
         broadcastToWindows({ runtime: dispatch.runtime });
+        workbench.onRemoteRuntimeEvent(dispatch.runtime.type);
       }
       if (dispatch.scopes && dispatch.scopes.length > 0) {
         notifyRenderer({ scopes: dispatch.scopes, remoteOnly: true });

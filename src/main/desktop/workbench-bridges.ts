@@ -18,6 +18,7 @@ const OVERLAY_RELEVANT_SCOPES = new Set([
   'attention_requests',
 ]);
 const OVERLAY_URGENT_SCOPES = new Set(['runs', 'settings', 'connections', 'attention_requests']);
+const REMOTE_RUNTIME_STEP_EVENTS = new Set(['run.step', 'run.stepNote', 'run.dagSteps']);
 
 export function sanitizeWindowRoute(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -34,6 +35,11 @@ export interface DesktopWorkbenchBridgesDeps {
         getLanguage?: () => string;
         getBehavior: () => DesktopBehavior;
         getShortcuts?: () => ShortcutOverrides;
+        getOverlayStatus?: (settledRunIds?: readonly string[]) => {
+          activeRunCount: number;
+          activeRunSummaries: OverlayActiveRunSummary[];
+          actionableItems: OverlayActionableItem[];
+        };
         getTrayStatus: () => {
           activeRunCount: number;
           activeRunSummaries?: OverlayActiveRunSummary[];
@@ -101,6 +107,12 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     invokeForHost: overlayHostBridge.invokeForHost,
     focusMainWindow: (route) => deps.focusMainRoute(route),
     hasFocusedPrimaryWindow: () => [...deps.getWindows()].some((w) => !w.isDestroyed() && w.isFocused()),
+    getFocusedPrimaryWindowWebContentsId: () => {
+      for (const w of deps.getWindows()) {
+        if (!w.isDestroyed() && w.isFocused()) return w.webContents.id;
+      }
+      return undefined;
+    },
     hasVisiblePrimaryWindow: () => [...deps.getWindows()].some((w) => !w.isDestroyed() && w.isVisible()),
     sanitizeRoute: deps.sanitizeRoute,
     isQuitting: deps.isQuitting,
@@ -143,12 +155,18 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     syncDockHostWindow(win: BrowserWindow | null) {
       deps.getHost()?.setBrowserDockHostWindow?.(win);
     },
-    onAllPrimaryWindowsClosed() {
+    onPrimaryWindowClosed(webContentsId: number) {
+      overlayController.clearMainWindowRoute(webContentsId);
       if (deps.getWindows().size > 0) return;
       const keepInBackground = deps.getHost()?.getBehavior().keepRunningInBackground ?? false;
       if (!keepInBackground) {
         overlayController.dispose();
         app.quit();
+      }
+    },
+    onRemoteRuntimeEvent(eventType: string) {
+      if (REMOTE_RUNTIME_STEP_EVENTS.has(eventType)) {
+        this.syncOverlayForScopes({ scopes: ['runs:step'] });
       }
     },
     startOverlays() {
@@ -248,7 +266,7 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
         return { ok: true, value: globalShortcuts.getStatus() };
       }
       if (typeof action === 'string' && action.startsWith('overlay.')) {
-        return overlayController.handleIpcAction(action, input);
+        return overlayController.handleIpcAction(action, input, sender.id);
       }
       if (typeof action !== 'string' || !action.startsWith('pty.')) return undefined;
       const activeHostId = deps.getRemoteClients()?.activeHostId ?? 'local';
