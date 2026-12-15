@@ -172,6 +172,7 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     startOverlays() {
       const shortcuts = deps.getHost()?.getShortcuts?.() ?? {};
       globalShortcuts.reconcile(shortcuts);
+      overlayController.start();
       overlayController.syncStatus();
     },
     onShortcutsChange(shortcuts: ShortcutOverrides) {
