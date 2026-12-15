@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
 import { timestamp } from '../../../ui/live';
@@ -6,6 +6,8 @@ import type { Memory, MemoryTier } from '../live-types';
 import { filterVisibleMemorySourceRefs, formatMemoryTimestamp, formatMemoryUntil } from './memory-format';
 
 export type MemoryFilter = 'active' | 'essential' | 'searchable' | 'retired';
+
+const BODY_CLICK_EXPAND_DELAY_MS = 180;
 
 function hasTextSelection(): boolean {
   if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
@@ -18,6 +20,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 
 export function MemoryListItem(props: {
   memory: Memory;
+  filter: MemoryFilter;
   today: string;
   lifecycleSupported: boolean;
   expanded: boolean;
@@ -32,11 +35,23 @@ export function MemoryListItem(props: {
   const { t, language } = usePreferences();
   const [overflowing, setOverflowing] = createSignal(false);
   const [textEl, setTextEl] = createSignal<HTMLParagraphElement>();
+  let clickExpandTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearClickExpandTimer = () => {
+    if (clickExpandTimer !== undefined) {
+      clearTimeout(clickExpandTimer);
+      clickExpandTimer = undefined;
+    }
+  };
+
+  onCleanup(clearClickExpandTimer);
 
   const tier = (): MemoryTier => (props.memory.tier === 'searchable' ? 'searchable' : 'essential');
   const isRetired = () => props.memory.status === 'retired';
   const isPaused = () => !isRetired() && !props.memory.enabled;
   const isExpired = () => Boolean(props.memory.until && props.today > props.memory.until);
+  const showTierLabel = () => props.filter === 'active';
+  const tierLabel = () => (tier() === 'essential' ? t('desktop.bots.alwaysOn2') : t('desktop.bots.onDemand2'));
   const visibleRefs = () => filterVisibleMemorySourceRefs(props.memory.sourceRefs);
   const showExpandToggle = () => overflowing() || props.expanded;
 
@@ -89,17 +104,31 @@ export function MemoryListItem(props: {
 
   function handleBodyClick(event: MouseEvent) {
     if (isInteractiveTarget(event.target) || hasTextSelection()) return;
-    if (showExpandToggle()) {
-      props.onToggleExpand();
+    if (event.detail > 1) {
+      clearClickExpandTimer();
+      return;
     }
+    if (!showExpandToggle()) return;
+    // Retired rows do not open the editor on double-click, so toggle immediately.
+    if (isRetired()) {
+      props.onToggleExpand();
+      return;
+    }
+    clearClickExpandTimer();
+    clickExpandTimer = setTimeout(() => {
+      clickExpandTimer = undefined;
+      if (!hasTextSelection()) props.onToggleExpand();
+    }, BODY_CLICK_EXPAND_DELAY_MS);
   }
 
   function handleDoubleClick(event: MouseEvent) {
+    clearClickExpandTimer();
     if (isRetired() || isInteractiveTarget(event.target)) return;
     props.onEdit();
   }
 
   function handleContextMenu(event: MouseEvent) {
+    clearClickExpandTimer();
     event.preventDefault();
     props.onContextMenu({ x: event.clientX, y: event.clientY });
   }
@@ -128,6 +157,7 @@ export function MemoryListItem(props: {
             aria-expanded={props.expanded ? 'true' : 'false'}
             onClick={(event) => {
               event.stopPropagation();
+              clearClickExpandTimer();
               props.onToggleExpand();
             }}
           >
@@ -153,19 +183,23 @@ export function MemoryListItem(props: {
               </span>
             }
           >
-            <span class="memory-meta-tier">
+            <span class="memory-meta-tier" title={!showTierLabel() ? tierLabel() : undefined}>
               <span
                 class={['memory-dot', tier() === 'essential' ? 'is-essential' : 'is-searchable']}
                 aria-hidden="true"
               />
-              <span>{tier() === 'essential' ? t('desktop.bots.alwaysOn2') : t('desktop.bots.onDemand2')}</span>
+              <Show when={showTierLabel()}>
+                <span>{tierLabel()}</span>
+              </Show>
             </span>
           </Show>
 
           <Show when={!isRetired() && props.memory.pinned && !isExpired()}>
-            <span class="memory-meta-sep" aria-hidden="true">
-              ·
-            </span>
+            <Show when={showTierLabel()}>
+              <span class="memory-meta-sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
             <span
               class="memory-meta-pinned"
               title={t('desktop.bots.memoryPinned')}
@@ -176,16 +210,20 @@ export function MemoryListItem(props: {
           </Show>
 
           <Show when={!isRetired() && isExpired() && props.memory.pinned}>
-            <span class="memory-meta-sep" aria-hidden="true">
-              ·
-            </span>
+            <Show when={showTierLabel()}>
+              <span class="memory-meta-sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
             <span class="memory-meta-warning">{t('desktop.bots.memoryExpiredPinned')}</span>
           </Show>
 
           <Show when={!isRetired() && props.memory.until && (!isExpired() || !props.memory.pinned)}>
-            <span class="memory-meta-sep" aria-hidden="true">
-              ·
-            </span>
+            <Show when={showTierLabel() || props.memory.pinned}>
+              <span class="memory-meta-sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
             <span class={['memory-meta-item', { 'is-warning': isExpired() }]}>
               {isExpired()
                 ? t('desktop.bots.memoryExpiredTag')
@@ -194,9 +232,11 @@ export function MemoryListItem(props: {
           </Show>
 
           <Show when={isPaused()}>
-            <span class="memory-meta-sep" aria-hidden="true">
-              ·
-            </span>
+            <Show when={showTierLabel() || props.memory.pinned || Boolean(props.memory.until)}>
+              <span class="memory-meta-sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
             <span class="memory-meta-item">{t('desktop.base.paused')}</span>
           </Show>
         </div>

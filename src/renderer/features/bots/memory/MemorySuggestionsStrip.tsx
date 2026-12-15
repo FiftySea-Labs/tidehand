@@ -1,7 +1,8 @@
 import { createSignal, For, Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
-import { CommandButton, ErrorNotice, Status } from '../../../ui/live';
+import { CommandButton, ErrorNotice } from '../../../ui/live';
+import { createKeyedEffect } from '../../../ui/reactivity';
 import type { MemorySuggestion } from '../live-types';
 import { filterVisibleMemorySourceRefs } from './memory-format';
 
@@ -15,6 +16,13 @@ export function MemorySuggestionsStrip(props: {
   const { t } = usePreferences();
   const [userToggled, setUserToggled] = createSignal<boolean | undefined>(undefined);
   const expanded = () => userToggled() ?? props.suggestions.length <= 3;
+
+  createKeyedEffect(
+    () => props.botId,
+    () => {
+      setUserToggled(undefined);
+    },
+  );
 
   return (
     <Show when={props.suggestions.length > 0 || Boolean(props.error)}>
@@ -52,25 +60,16 @@ export function MemorySuggestionsStrip(props: {
                       <Show when={visibleRefs().length > 0}>
                         <small class="memory-row-refs">{visibleRefs().join(', ')}</small>
                       </Show>
-                      <Show
-                        when={item.status === 'pending'}
-                        fallback={
-                          <div class="memory-suggestion-status">
-                            <Status value={item.status} />
-                          </div>
-                        }
-                      >
-                        <div class="memory-suggestion-actions">
-                          <button type="button" class="memory-suggestion-accept" onClick={() => props.onReview(item)}>
-                            {t('desktop.bots.reviewSuggestion')}
-                          </button>
-                          <CommandButton
-                            action="memory.rejectCandidate"
-                            label={t('desktop.base.deny')}
-                            input={() => ({ botId: props.botId, candidateId: item.id, expectedVersion: item.version })}
-                          />
-                        </div>
-                      </Show>
+                      <div class="memory-suggestion-actions">
+                        <button type="button" class="memory-suggestion-accept" onClick={() => props.onReview(item)}>
+                          {t('desktop.bots.reviewSuggestion')}
+                        </button>
+                        <CommandButton
+                          action="memory.rejectCandidate"
+                          label={t('desktop.base.deny')}
+                          input={() => ({ botId: props.botId, candidateId: item.id, expectedVersion: item.version })}
+                        />
+                      </div>
                     </li>
                   );
                 }}

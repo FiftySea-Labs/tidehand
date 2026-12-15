@@ -1,14 +1,16 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MemoryPanel } from '../../src/renderer/features/bots/MemoryPanel';
 import type { Bot, Memory, MemoryBudget, MemorySuggestion } from '../../src/renderer/features/bots/live-types';
 import { toast } from '../../src/renderer/ui/toast';
+import { useActiveToasts } from '../../src/renderer/ui/toast/toast-store';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
-function makeBot(): Bot {
+function makeBot(id = 'bot-mem-1', name = 'Harbor'): Bot {
   return {
-    id: 'bot-mem-1',
+    id,
     version: 1,
-    name: 'Harbor',
+    name,
     role: 'Assist with workspace design and memory.',
     archived: false,
     updatedAt: Date.now(),
@@ -68,6 +70,7 @@ describe('MemoryPanel desktop layout & interaction', () => {
   let view: RenderedView | undefined;
 
   afterEach(() => {
+    delete document.documentElement.dataset.motion;
     toast.reset();
     view?.unmount();
     view = undefined;
@@ -96,6 +99,7 @@ describe('MemoryPanel desktop layout & interaction', () => {
     const first = items[0]!;
     expect(first.querySelector('.memory-row-body .memory-row-text')?.textContent).toContain('assets/');
     expect(first.querySelector('.memory-row-footer .memory-dot.is-essential')).not.toBeNull();
+    expect(first.querySelector('.memory-row-footer .memory-meta-tier')?.textContent?.trim()).toBe('常驻');
     expect(first.querySelector('.memory-row-footer .memory-meta-pinned')).not.toBeNull();
     expect(first.querySelector('.memory-row-tail .memory-meta-time')?.textContent).toContain('今天');
     expect(first.querySelector('.memory-row-tail .memory-row-actions')).not.toBeNull();
@@ -104,12 +108,38 @@ describe('MemoryPanel desktop layout & interaction', () => {
     const tabs = [...view.container.querySelectorAll<HTMLButtonElement>('.memory-filter-chip')];
     expect(tabs.map((el) => el.textContent?.trim())).toEqual(['活跃3', '常驻2', '按需1', '已归档1']);
 
+    // Switching to Always-on tab omits redundant tier label while keeping the 6px dot
+    tabs[1]!.click();
+    await flushUi();
+    const essentialItems = view.container.querySelectorAll<HTMLLIElement>('.memory-list > .memory-item');
+    expect(essentialItems.length).toBe(2);
+    expect(essentialItems[0]!.querySelector('.memory-meta-tier .memory-dot.is-essential')).not.toBeNull();
+    expect(essentialItems[0]!.querySelector('.memory-meta-tier')?.textContent?.trim()).toBe('');
+
     // Empty suggestions section is completely hidden (no "暂无建议")
     expect(view.container.querySelector('.memory-suggestions-strip')).toBeNull();
     expect(view.container.textContent).not.toContain('暂无建议');
   });
 
-  it('renders collapsible suggestions strip above the memory list when pending suggestions exist', async () => {
+  it('hides suggestions strip when candidates only contain accepted or rejected history', async () => {
+    const historySuggestions: MemorySuggestion[] = [
+      { id: 'cand-acc', version: 2, text: 'Already applied preference.', status: 'accepted' },
+      { id: 'cand-rej', version: 2, text: 'Already dismissed preference.', status: 'rejected' },
+    ];
+    view = renderWithProviders(() => <MemoryPanel bot={makeBot()} />, {
+      language: 'zh-CN',
+      handlers: {
+        'memory.list': () => makeMemories(),
+        'memory.budget': () => makeBudget(),
+        'memory.candidates': () => historySuggestions,
+      },
+    });
+    await flushUi();
+
+    expect(view.container.querySelector('.memory-suggestions-strip')).toBeNull();
+  });
+
+  it('renders collapsible suggestions strip above the memory list for pending suggestions only', async () => {
     const suggestions: MemorySuggestion[] = [
       {
         id: 'cand-1',
@@ -117,6 +147,7 @@ describe('MemoryPanel desktop layout & interaction', () => {
         text: 'Prefer concise Chinese responses for architecture reviews.',
         status: 'pending',
       },
+      { id: 'cand-old', version: 2, text: 'Old accepted suggestion should not show.', status: 'accepted' },
     ];
     view = renderWithProviders(() => <MemoryPanel bot={makeBot()} />, {
       language: 'zh-CN',
@@ -132,9 +163,11 @@ describe('MemoryPanel desktop layout & interaction', () => {
     const list = view.container.querySelector('.memory-list');
     expect(strip).not.toBeNull();
     expect(list).not.toBeNull();
-    // Suggestions strip precedes memory list in DOM order
+    // Suggestions strip precedes memory list in DOM order and counts only pending items
     expect(strip!.compareDocumentPosition(list!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(strip!.querySelector('.memory-suggestions-count')?.textContent?.trim()).toBe('1');
     expect(strip!.textContent).toContain('Prefer concise Chinese responses');
+    expect(strip!.textContent).not.toContain('Old accepted suggestion');
 
     // Clicking the strip header collapses it
     const toggleBtn = strip!.querySelector<HTMLButtonElement>('.memory-suggestions-toggle')!;
@@ -182,12 +215,21 @@ describe('MemoryPanel desktop layout & interaction', () => {
     expect(view.bridge.calls.some((call) => call.action === 'memory.delete')).toBe(false);
   });
 
-  it('commits memory.delete when the undo toast is dismissed', async () => {
+  it('commits memory.delete without flash-back while awaiting memory.list refresh', async () => {
     const memories = makeMemories();
+    let resolveRefreshedList: ((rows: Memory[]) => void) | undefined;
+    let listCalls = 0;
+
     view = renderWithProviders(() => <MemoryPanel bot={makeBot()} />, {
       language: 'zh-CN',
       handlers: {
-        'memory.list': () => memories,
+        'memory.list': () => {
+          listCalls += 1;
+          if (listCalls === 1) return memories;
+          return new Promise<Memory[]>((resolve) => {
+            resolveRefreshedList = resolve;
+          });
+        },
         'memory.budget': () => makeBudget(),
         'memory.candidates': () => [],
         'memory.delete': () => ({ ok: true }),
@@ -206,10 +248,9 @@ describe('MemoryPanel desktop layout & interaction', () => {
 
     expect(view.container.querySelectorAll('.memory-item').length).toBe(2);
 
-    // Dismissing the toast immediately triggers commit (reduced motion skips exit delay)
+    // Dismissing the toast commits deletion; item must stay hidden before list refresh resolves
     document.documentElement.dataset.motion = 'reduce';
     toast.dismissAll();
-    delete document.documentElement.dataset.motion;
     await flushUi();
 
     const deleteCalls = view.bridge.calls.filter((call) => call.action === 'memory.delete');
@@ -219,9 +260,136 @@ describe('MemoryPanel desktop layout & interaction', () => {
       id: 'mem-2',
       expectedVersion: 1,
     });
+    // Zero flash-back while refreshed list is still in flight
+    expect(view.container.querySelectorAll('.memory-item').length).toBe(2);
+
+    resolveRefreshedList?.(memories.filter((item) => item.id !== 'mem-2'));
+    await flushUi();
+    expect(view.container.querySelectorAll('.memory-item').length).toBe(2);
   });
 
-  it('opens MemoryEditorModal from footer edit button and row double-click', async () => {
+  it('dismisses the Undo toast and resets local UI state when switching BOTs during the undo window', async () => {
+    const [activeBot, setActiveBot] = createSignal(makeBot('bot-a', 'Alpha'));
+    const botAMemories = makeMemories();
+    const botBMemories: Memory[] = [
+      {
+        id: 'mem-b1',
+        version: 1,
+        text: 'Beta BOT memory.',
+        tier: 'essential',
+        enabled: true,
+        status: 'active',
+        updatedAt: Date.now(),
+      },
+    ];
+    const suggestions: MemorySuggestion[] = [
+      { id: 'cand-a', version: 1, text: 'Pending suggestion for Alpha.', status: 'pending' },
+    ];
+
+    document.documentElement.dataset.motion = 'reduce';
+    view = renderWithProviders(() => <MemoryPanel bot={activeBot()} />, {
+      language: 'zh-CN',
+      handlers: {
+        'memory.list': (input) => (input?.botId === 'bot-b' ? botBMemories : botAMemories),
+        'memory.budget': () => makeBudget(),
+        'memory.candidates': () => suggestions,
+        'memory.delete': () => ({ ok: true }),
+      },
+    });
+    await flushUi();
+
+    // Collapse suggestions strip and switch to Always-on tab on bot-a
+    view.container.querySelector<HTMLButtonElement>('.memory-suggestions-toggle')!.click();
+    view.container.querySelectorAll<HTMLButtonElement>('.memory-filter-chip')[1]!.click();
+    await flushUi();
+    expect(view.container.querySelector('.memory-suggestions-toggle')?.getAttribute('aria-expanded')).toBe('false');
+
+    // Trigger pending delete on bot-a
+    const row = view.container.querySelectorAll<HTMLLIElement>('.memory-item')[0]!;
+    row.querySelector<HTMLButtonElement>('.memory-row-more-btn')!.click();
+    await flushUi();
+    document.body.querySelector<HTMLButtonElement>('.anchored-menu-portal .nav-link.danger')!.click();
+    await flushUi();
+    expect(useActiveToasts()().filter((item) => !item.exiting).length).toBe(1);
+
+    // Switch to bot-b: delete commits, Undo toast is dismissed, filter & suggestion collapse reset
+    setActiveBot(makeBot('bot-b', 'Beta'));
+    await flushUi();
+
+    expect(view.bridge.calls.filter((call) => call.action === 'memory.delete').length).toBe(1);
+    expect(useActiveToasts()().filter((item) => !item.exiting).length).toBe(0);
+    expect(view.container.querySelector('.memory-filter-chip.is-active')?.textContent).toContain('活跃');
+    expect(view.container.querySelector('.memory-suggestions-toggle')?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('does not over-decrement active/tier filter counts when deleting a paused memory', async () => {
+    const now = Date.now();
+    const memories: Memory[] = [
+      {
+        id: 'mem-active-1',
+        version: 1,
+        text: 'Active essential memory 1.',
+        tier: 'essential',
+        enabled: true,
+        status: 'active',
+        updatedAt: now - 10_000,
+      },
+      {
+        id: 'mem-active-2',
+        version: 1,
+        text: 'Active essential memory 2.',
+        tier: 'essential',
+        enabled: true,
+        status: 'active',
+        updatedAt: now - 20_000,
+      },
+      {
+        id: 'mem-paused-1',
+        version: 1,
+        text: 'Paused essential memory.',
+        tier: 'essential',
+        enabled: false,
+        status: 'paused',
+        updatedAt: now - 30_000,
+      },
+    ];
+    // Backend memory.budget excludes paused entries from totalActiveCount and essentialCount
+    const budget: MemoryBudget = {
+      essentialBytes: 512,
+      essentialLimit: 8_192,
+      essentialCount: 2,
+      pinnedBytes: 0,
+      pinnedLimit: 6_144,
+      pinnedCount: 0,
+      retiredCount: 0,
+      searchableCount: 0,
+      totalActiveCount: 2,
+      latestUndoableBatch: null,
+    };
+
+    view = renderWithProviders(() => <MemoryPanel bot={makeBot()} />, {
+      language: 'zh-CN',
+      handlers: {
+        'memory.list': () => memories,
+        'memory.budget': () => budget,
+        'memory.candidates': () => [],
+        'memory.delete': () => ({ ok: true }),
+      },
+    });
+    await flushUi();
+
+    const pausedRow = view.container.querySelectorAll<HTMLLIElement>('.memory-item')[2]!;
+    pausedRow.querySelector<HTMLButtonElement>('.memory-row-more-btn')!.click();
+    await flushUi();
+    document.body.querySelector<HTMLButtonElement>('.anchored-menu-portal .nav-link.danger')!.click();
+    await flushUi();
+
+    const tabs = [...view.container.querySelectorAll<HTMLButtonElement>('.memory-filter-chip')];
+    expect(tabs[0]?.textContent?.trim()).toBe('活跃2');
+    expect(tabs[1]?.textContent?.trim()).toBe('常驻2');
+  });
+
+  it('opens MemoryEditorModal from row double-click', async () => {
     view = renderWithProviders(() => <MemoryPanel bot={makeBot()} />, {
       language: 'zh-CN',
       handlers: {

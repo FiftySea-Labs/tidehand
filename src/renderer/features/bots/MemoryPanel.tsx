@@ -79,9 +79,14 @@ export function MemoryPanel(props: { bot: Bot }) {
   const [rowMenu, setRowMenu] = createSignal<RowMenuState>();
   const [expandedIds, setExpandedIds] = createSignal<ReadonlySet<string>>(new Set());
   const [hiddenDeleteIds, setHiddenDeleteIds] = createSignal<ReadonlyMap<string, Memory>>(new Map());
+  const [pendingUndoCount, setPendingUndoCount] = createSignal(0);
   let toolbarMoreRef: HTMLButtonElement | undefined;
 
   const pendingDeletes = new Map<string, PendingDeleteEntry>();
+
+  function syncPendingUndoCount() {
+    setPendingUndoCount(pendingDeletes.size);
+  }
 
   function flushPendingDeletes() {
     for (const entry of [...pendingDeletes.values()]) {
@@ -97,13 +102,18 @@ export function MemoryPanel(props: { bot: Bot }) {
     () => props.bot.id,
     () => {
       setRowMenu(undefined);
+      setExpandedIds(new Set<string>());
+      setQuery('');
+      setDebouncedQuery('');
+      setFilter('active');
       flushPendingDeletes();
+      setHiddenDeleteIds(new Map<string, Memory>());
     },
   );
 
-  // Support Cmd+Z / Ctrl+Z to undo the most recent pending memory deletion.
+  // Support Cmd+Z / Ctrl+Z only while at least one undoable delete toast is active.
   createEffect(
-    () => hiddenDeleteIds().size > 0,
+    () => pendingUndoCount() > 0,
     (hasPending) => {
       if (!hasPending || typeof window === 'undefined') return;
       const onKeyDown = (event: KeyboardEvent) => {
@@ -167,6 +177,7 @@ export function MemoryPanel(props: { bot: Bot }) {
       if (settled) return false;
       settled = true;
       pendingDeletes.delete(memory.id);
+      syncPendingUndoCount();
       return true;
     }
 
@@ -178,16 +189,21 @@ export function MemoryPanel(props: { bot: Bot }) {
 
     async function commit() {
       if (!settle()) return;
+      // Immediately dismiss the Undo toast once an irreversible delete is committed
+      // (for example on tab switch, inspector close, or BOT switch).
+      toast.dismiss(toastId);
       try {
         await invoke('memory.delete', {
           botId: targetBotId,
           id: memory.id,
           expectedVersion: memory.version,
         });
-        setPendingHidden(memory, false);
+        // Keep the item hidden until `list.data()` refreshes without it to avoid a flash-back.
         refreshHostViews();
       } catch (err) {
-        setPendingHidden(memory, false);
+        if (props.bot.id === targetBotId) {
+          setPendingHidden(memory, false);
+        }
         toast.error(formatError(err).message);
       }
     }
@@ -197,6 +213,7 @@ export function MemoryPanel(props: { bot: Bot }) {
       commit: () => void commit(),
       undo,
     });
+    syncPendingUndoCount();
 
     toast.info(t('desktop.bots.memoryDeletedToast'), {
       id: toastId,
@@ -225,6 +242,28 @@ export function MemoryPanel(props: { bot: Bot }) {
   const budget = createHostQuery<MemoryBudget>('memory.budget', () => ({ botId: props.bot.id }), true);
   const suggestions = createHostQuery<MemorySuggestion[]>('memory.candidates', () => ({ botId: props.bot.id }), true);
 
+  // Prune committed delete IDs once the refreshed server snapshot no longer contains them.
+  createEffect(
+    () => list.data(),
+    (rows) => {
+      if (!rows) return;
+      const hidden = hiddenDeleteIds();
+      if (hidden.size === 0) return;
+      const liveIds = new Set(rows.map((row) => row.id));
+      let changed = false;
+      const next = new Map(hidden);
+      for (const id of hidden.keys()) {
+        if (!pendingDeletes.has(id) && !liveIds.has(id)) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      if (changed) setHiddenDeleteIds(next);
+    },
+  );
+
+  const pendingSuggestions = createMemo(() => (suggestions.data() ?? []).filter((item) => item.status === 'pending'));
+
   const filteredItems = createMemo(() => {
     const hidden = hiddenDeleteIds();
     const rows = (list.data() ?? []).filter((row) => !hidden.has(row.id));
@@ -244,7 +283,8 @@ export function MemoryPanel(props: { bot: Bot }) {
     for (const mem of hiddenDeleteIds().values()) {
       if (mem.status === 'retired') {
         hiddenRetired += 1;
-      } else {
+      } else if (mem.status !== 'paused' && mem.enabled) {
+        // Backend memory.budget only counts active (non-paused) entries in these buckets.
         hiddenActive += 1;
         if (mem.tier === 'searchable') hiddenSearchable += 1;
         else hiddenEssential += 1;
@@ -312,7 +352,10 @@ export function MemoryPanel(props: { bot: Bot }) {
     }
   }
 
-  const today = localTodayIso();
+  const today = createMemo(() => {
+    list.data();
+    return localTodayIso();
+  });
 
   return (
     <>
@@ -482,7 +525,7 @@ export function MemoryPanel(props: { bot: Bot }) {
 
         <MemorySuggestionsStrip
           botId={props.bot.id}
-          suggestions={suggestions.data() ?? []}
+          suggestions={pendingSuggestions()}
           error={suggestions.error()}
           onRetry={suggestions.refresh}
           onReview={setCandidate}
@@ -503,7 +546,8 @@ export function MemoryPanel(props: { bot: Bot }) {
               {(memory) => (
                 <MemoryListItem
                   memory={memory}
-                  today={today}
+                  filter={filter()}
+                  today={today()}
                   lifecycleSupported={lifecycleSupported()}
                   expanded={expandedIds().has(memory.id)}
                   menuOpen={rowMenu()?.memory.id === memory.id}
