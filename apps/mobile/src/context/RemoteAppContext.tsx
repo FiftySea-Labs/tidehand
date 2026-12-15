@@ -998,17 +998,21 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const targetRoute = interceptIncomingDeepLink(deepLink);
       if (!targetRoute) return;
       try {
-        if (isTabRouteHref(targetRoute)) {
+        const effectiveRoute =
+          targetRoute === '/' ? (activeHostRef.current || demoModeRef.current ? '/(tabs)/bots' : '/pair') : targetRoute;
+        if (isTabRouteHref(effectiveRoute)) {
           const navAction = resolveTabReturnAction(pathnameRef.current, router.canDismiss());
           if (navAction === 'dismissTo') {
-            router.dismissTo(targetRoute as never);
+            router.dismissTo(effectiveRoute as never);
           } else if (navAction === 'replace') {
-            router.replace(targetRoute as never);
+            router.replace(effectiveRoute as never);
           } else {
-            router.navigate(targetRoute as never);
+            router.navigate(effectiveRoute as never);
           }
+        } else if (targetRoute === '/') {
+          router.replace(effectiveRoute as never);
         } else {
-          router.push(targetRoute as never);
+          router.push(effectiveRoute as never);
         }
       } catch {
         // Router may not be mounted yet; pairIntentStore retains host switch.

@@ -86,7 +86,15 @@ function safeDecodeSegment(raw: string): string {
   }
 }
 
-function encodeSegment(raw: string): string {
+function isValidRouteSegment(raw: string): boolean {
+  const decoded = safeDecodeSegment(raw).trim();
+  if (!decoded || decoded === '.' || decoded === '..') return false;
+  if (decoded.includes('/') || decoded.includes('\\')) return false;
+  return true;
+}
+
+function encodeSafeSegment(raw: string): string | null {
+  if (!isValidRouteSegment(raw)) return null;
   return encodeURIComponent(safeDecodeSegment(raw));
 }
 
@@ -105,7 +113,8 @@ function resolveMobileEntityRoute(subPath: string, query: string): string | null
 
   const attMatch = /^attention\/([^/]+)$/i.exec(normalized);
   if (attMatch) {
-    return appendExtraQuery(`/(tabs)/inbox?attentionId=${encodeSegment(attMatch[1]!)}`, query);
+    const attId = encodeSafeSegment(attMatch[1]!);
+    return attId ? appendExtraQuery(`/(tabs)/inbox?attentionId=${attId}`, query) : null;
   }
   if (/^(?:attention|inbox)$/i.test(normalized)) {
     return `/(tabs)/inbox${query}`;
@@ -113,38 +122,47 @@ function resolveMobileEntityRoute(subPath: string, query: string): string | null
 
   const botSessionMatch = /^bots?\/([^/]+)\/sessions\/([^/]+)$/i.exec(normalized);
   if (botSessionMatch) {
-    return appendExtraQuery(
-      `/bots/${encodeSegment(botSessionMatch[1]!)}?sessionId=${encodeSegment(botSessionMatch[2]!)}`,
-      query,
-    );
+    const botId = encodeSafeSegment(botSessionMatch[1]!);
+    const sessionId = encodeSafeSegment(botSessionMatch[2]!);
+    return botId && sessionId ? appendExtraQuery(`/bots/${botId}?sessionId=${sessionId}`, query) : null;
   }
-  const botMatch = /^bots?\/([^/]+)$/i.exec(normalized);
+  const botMatch = /^bots?\/([^/]+)(?:\/sessions)?$/i.exec(normalized);
   if (botMatch) {
-    return `/bots/${encodeSegment(botMatch[1]!)}${query}`;
+    const botId = encodeSafeSegment(botMatch[1]!);
+    return botId ? `/bots/${botId}${query}` : null;
   }
   if (/^bots?$/i.test(normalized)) {
     return `/(tabs)/bots${query}`;
   }
 
-  const groupSessionMatch = /^groups?\/([^/]+)(?:\/sessions)?\/([^/]+)$/i.exec(normalized);
-  if (groupSessionMatch) {
-    return appendExtraQuery(
-      `/groups/${encodeSegment(groupSessionMatch[1]!)}?sessionId=${encodeSegment(groupSessionMatch[2]!)}`,
-      query,
-    );
+  const groupExplicitSessionMatch = /^groups?\/([^/]+)\/sessions\/([^/]+)$/i.exec(normalized);
+  if (groupExplicitSessionMatch) {
+    const groupId = encodeSafeSegment(groupExplicitSessionMatch[1]!);
+    const sessionId = encodeSafeSegment(groupExplicitSessionMatch[2]!);
+    return groupId && sessionId ? appendExtraQuery(`/groups/${groupId}?sessionId=${sessionId}`, query) : null;
   }
-  const groupMatch = /^groups?\/([^/]+)$/i.exec(normalized);
+  const groupShortSessionMatch = /^groups?\/([^/]+)\/(?!sessions$)([^/]+)$/i.exec(normalized);
+  if (groupShortSessionMatch) {
+    const groupId = encodeSafeSegment(groupShortSessionMatch[1]!);
+    const sessionId = encodeSafeSegment(groupShortSessionMatch[2]!);
+    return groupId && sessionId ? appendExtraQuery(`/groups/${groupId}?sessionId=${sessionId}`, query) : null;
+  }
+  const groupMatch = /^groups?\/([^/]+)(?:\/sessions)?$/i.exec(normalized);
   if (groupMatch) {
-    return `/groups/${encodeSegment(groupMatch[1]!)}${query}`;
+    const groupId = encodeSafeSegment(groupMatch[1]!);
+    return groupId ? `/groups/${groupId}${query}` : null;
   }
 
   const flowRunMatch = /^(?:flows?|tasks?)\/([^/]+)\/runs\/([^/]+)$/i.exec(normalized);
   if (flowRunMatch) {
-    return `/flows/${encodeSegment(flowRunMatch[1]!)}/runs/${encodeSegment(flowRunMatch[2]!)}${query}`;
+    const flowId = encodeSafeSegment(flowRunMatch[1]!);
+    const runId = encodeSafeSegment(flowRunMatch[2]!);
+    return flowId && runId ? `/flows/${flowId}/runs/${runId}${query}` : null;
   }
   const flowMatch = /^(?:flows?|tasks?)\/([^/]+)$/i.exec(normalized);
   if (flowMatch) {
-    return `/flows/${encodeSegment(flowMatch[1]!)}${query}`;
+    const flowId = encodeSafeSegment(flowMatch[1]!);
+    return flowId ? `/flows/${flowId}${query}` : null;
   }
   if (/^(?:flows?|tasks?)$/i.test(normalized)) {
     return `/(tabs)/flows${query}`;
@@ -152,7 +170,8 @@ function resolveMobileEntityRoute(subPath: string, query: string): string | null
 
   const runMatch = /^runs?\/([^/]+)$/i.exec(normalized);
   if (runMatch) {
-    return `/runs/${encodeSegment(runMatch[1]!)}${query}`;
+    const runId = encodeSafeSegment(runMatch[1]!);
+    return runId ? `/runs/${runId}${query}` : null;
   }
   if (/^runs?$/i.test(normalized)) {
     return `/runs${query}`;
@@ -160,7 +179,8 @@ function resolveMobileEntityRoute(subPath: string, query: string): string | null
 
   const scheduleMatch = /^schedules?\/([^/]+)$/i.exec(normalized);
   if (scheduleMatch) {
-    return `/schedules/${encodeSegment(scheduleMatch[1]!)}${query}`;
+    const scheduleId = encodeSafeSegment(scheduleMatch[1]!);
+    return scheduleId ? `/schedules/${scheduleId}${query}` : null;
   }
   if (/^schedules?$/i.test(normalized)) {
     return `/schedules${query}`;
@@ -200,20 +220,21 @@ export function interceptIncomingDeepLink(path: string): string {
   const trimmed = path.trim();
   if (!trimmed) return '/';
 
-  if (/^tidehand:\/\/pair(?:\?|$)/i.test(trimmed)) {
-    setPendingPairUri(trimmed);
+  if (/^tidehand:\/\/\/?pair(?:\?|$)/i.test(trimmed)) {
+    setPendingPairUri(trimmed.replace(/^tidehand:\/\/\//i, 'tidehand://'));
     return '/pair';
   }
-  if (/^tidehand:\/\/share(?:\?|$)/i.test(trimmed)) {
-    ingestIncomingShareUri(trimmed);
+  if (/^tidehand:\/\/\/?share(?:\?|$)/i.test(trimmed)) {
+    ingestIncomingShareUri(trimmed.replace(/^tidehand:\/\/\//i, 'tidehand://'));
     return '/incoming-share';
   }
-  if (/^tidehand:\/\/dataUrl=/i.test(trimmed)) {
+  if (/^tidehand:\/\/\/?dataUrl=/i.test(trimmed)) {
     return '/incoming-share';
   }
 
   const hostScoped = /^tidehand:\/\/\/?host\/([^/?#]+)(?:\/([^?#]*))?(\?[^#]*)?(?:#.*)?$/i.exec(trimmed);
   if (hostScoped) {
+    if (!isValidRouteSegment(hostScoped[1]!)) return '/';
     const targetHostId = safeDecodeSegment(hostScoped[1]!);
     const subPath = (hostScoped[2] ?? '').replace(/^\/+|\/+$/g, '');
     const query = hostScoped[3] ?? '';

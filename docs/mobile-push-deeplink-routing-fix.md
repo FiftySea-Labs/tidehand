@@ -38,9 +38,9 @@ Root-cause forensics traced the failure end-to-end across both Android and iOS:
   - `attention/<id>` -> `/(tabs)/inbox?attentionId=<id>[&...]`
   - `attention` / `inbox` -> `/(tabs)/inbox[?...]`
   - `bots/<botId>/sessions/<sessionId>` (and singular `bot`) -> `/bots/<botId>?sessionId=<sessionId>[&...]`
-  - `bots/<botId>` / `bots` -> `/bots/<botId>[?...]` / `/(tabs)/bots[?...]`
-  - `groups/<groupId>/sessions/<sessionId>` and `groups/<groupId>/<sessionId>` (and singular `group`) -> `/groups/<groupId>?sessionId=<sessionId>[&...]`
-  - `groups/<groupId>` -> `/groups/<groupId>[?...]`
+  - `bots/<botId>` / `bots/<botId>/sessions` / `bots` -> `/bots/<botId>[?...]` / `/(tabs)/bots[?...]`
+  - `groups/<groupId>/sessions/<sessionId>` and `groups/<groupId>/<sessionId>` (excluding literal `sessions` without a session ID, and supporting singular `group`) -> `/groups/<groupId>?sessionId=<sessionId>[&...]`
+  - `groups/<groupId>` / `groups/<groupId>/sessions` -> `/groups/<groupId>[?...]`
   - `flows/<flowId>/runs/<runId>` (and `flow`/`tasks`/`task`) -> `/flows/<flowId>/runs/<runId>[?...]`
   - `flows/<flowId>` / `flows` -> `/flows/<flowId>[?...]` / `/(tabs)/flows[?...]`
   - `runs/<runId>` / `runs` (and `run`) -> `/runs/<runId>[?...]` / `/runs[?...]`
@@ -48,14 +48,17 @@ Root-cause forensics traced the failure end-to-end across both Android and iOS:
   - `settings/mcp` and `settings/capabilities` -> `/settings/capabilities?tab=mcp` (preserving extra query parameters when present)
   - `settings/notifications`, `settings/host`, `settings/diagnostics`, `settings/usage`, `settings/appearance`, `settings/privacy`, `settings/updates`, `settings/app-lock`, `settings/device-capabilities` -> `/settings/<section>[?...]`
   - `settings` (or unknown settings section) -> `/(tabs)/settings[?...]`
-- Safe fallback for all `tidehand://` URIs:
+- Safe fallback & segment hygiene for all `tidehand://` URIs:
+  - Normalize optional triple-slash `tidehand:///` across `pair`, `share`, `dataUrl`, and `host` routes.
+  - Reject path-traversal segments (`.`, `..`, or decoded `/` / `\`) in host and entity segments so invalid segments safely fall back rather than emitting malformed paths.
   - Bare root links (`tidehand://`, `tidehand:///`) and any unrecognized `tidehand://...` URI return `'/'` so `apps/mobile/app/index.tsx` (`EntryIndex`) routes paired users to `/(tabs)/bots` and unpaired users to `/pair` without ever exposing Expo Router's `Unmatched Route` screen.
   - Non-`tidehand://` internal router paths (e.g., `/(tabs)/bots`, `/bots/bot-1`) continue to pass through unchanged.
 - Preserve all pairing security invariants (`tidehand://pair?...` secrets remain strictly in-memory and redirect to `/pair`).
 
-### 3. Catch-All Fallback Route (`apps/mobile/app/+not-found.tsx`)
+### 3. Warm-Start Stack Safety & Catch-All Fallback (`apps/mobile/app/+not-found.tsx`, `RemoteAppContext.tsx`)
 
-- Add a minimal `apps/mobile/app/+not-found.tsx` screen that redirects to `'/'` (`<Redirect href="/" />`) as a last-resort guard if any unknown path reaches Expo Router directly.
+- In `RemoteAppContext.tsx` (`onOpenDeepLink`), resolve `targetRoute === '/'` directly to `/(tabs)/bots` via `resolveTabReturnAction` when paired/demo (or `router.replace('/pair')` when unpaired) so warm-start fallbacks never `router.push('/')` on top of an existing `(tabs)` stack.
+- In `apps/mobile/app/+not-found.tsx`, redirect to `'/'` on cold start (`!router.canDismiss()`), and unwind cleanly back to `/(tabs)/bots` via `resolveTabReturnAction` (or `router.replace('/pair')` when unpaired) on warm start (`router.canDismiss()`), preventing duplicate `(tabs)` stacking.
 
 ## Failure Handling & Impact
 

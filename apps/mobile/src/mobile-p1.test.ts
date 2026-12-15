@@ -58,30 +58,66 @@ test('M14 P1: interceptIncomingDeepLink parses multi-host push deep links and se
 });
 
 test('M14 P1 regression: bare host test push, notification settings, host-less sessions/groups, and unknown tidehand:// links never hit Unmatched Route', () => {
+  const hostId = '00000000-0000-4000-8000-000000000001';
+
   // Legacy / bare host test push URLs (with or without trailing slash, query, or triple slash).
-  assert.equal(interceptIncomingDeepLink('tidehand://host/4ef2664f-1f1b-4a4e-a362-0ba938307753'), '/(tabs)/bots');
-  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+  assert.equal(interceptIncomingDeepLink(`tidehand://host/${hostId}`), '/(tabs)/bots');
+  assert.equal(consumePendingHostSwitchId(), hostId);
 
-  assert.equal(interceptIncomingDeepLink('tidehand://host/4ef2664f-1f1b-4a4e-a362-0ba938307753/'), '/(tabs)/bots');
-  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+  assert.equal(interceptIncomingDeepLink(`tidehand://host/${hostId}/`), '/(tabs)/bots');
+  assert.equal(consumePendingHostSwitchId(), hostId);
 
-  assert.equal(interceptIncomingDeepLink('tidehand:///host/4ef2664f-1f1b-4a4e-a362-0ba938307753'), '/(tabs)/bots');
-  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+  assert.equal(interceptIncomingDeepLink(`tidehand:///host/${hostId}`), '/(tabs)/bots');
+  assert.equal(consumePendingHostSwitchId(), hostId);
 
   // Updated test push target routes straight to Notification Settings after host switch.
   assert.equal(
-    interceptIncomingDeepLink('tidehand://host/4ef2664f-1f1b-4a4e-a362-0ba938307753/settings/notifications'),
+    interceptIncomingDeepLink(`tidehand://host/${hostId}/settings/notifications`),
     '/settings/notifications',
   );
-  assert.equal(consumePendingHostSwitchId(), '4ef2664f-1f1b-4a4e-a362-0ba938307753');
+  assert.equal(consumePendingHostSwitchId(), hostId);
+
+  // Android lock-screen quick action query, MCP extra query, unknown settings subroute, and #fragment stripping.
+  assert.equal(
+    interceptIncomingDeepLink(`tidehand://host/${hostId}/attention/att-1?quickAction=allow_once`),
+    '/(tabs)/inbox?attentionId=att-1&quickAction=allow_once',
+  );
+  assert.equal(consumePendingHostSwitchId(), hostId);
+  assert.equal(
+    interceptIncomingDeepLink(`tidehand://host/${hostId}/settings/mcp?foo=1`),
+    '/settings/capabilities?tab=mcp&foo=1',
+  );
+  assert.equal(consumePendingHostSwitchId(), hostId);
+  assert.equal(interceptIncomingDeepLink(`tidehand://host/${hostId}/settings/unknown`), '/(tabs)/settings');
+  assert.equal(consumePendingHostSwitchId(), hostId);
+  assert.equal(
+    interceptIncomingDeepLink(`tidehand://host/${hostId}/settings/notifications?from=push#section`),
+    '/settings/notifications?from=push',
+  );
+  assert.equal(consumePendingHostSwitchId(), hostId);
 
   // Host-less Live Activity / fallback links resolve groups, bot sessions, flow runs, and schedules cleanly.
   assert.equal(interceptIncomingDeepLink('tidehand://groups/grp-1/sess-2'), '/groups/grp-1?sessionId=sess-2');
   assert.equal(interceptIncomingDeepLink('tidehand://groups/grp-1/sessions/sess-2'), '/groups/grp-1?sessionId=sess-2');
+  assert.equal(interceptIncomingDeepLink('tidehand://groups/grp-1/sessions'), '/groups/grp-1');
+  assert.equal(interceptIncomingDeepLink(`tidehand://host/${hostId}/groups/grp-1/sessions`), '/groups/grp-1');
+  assert.equal(consumePendingHostSwitchId(), hostId);
   assert.equal(interceptIncomingDeepLink('tidehand://groups/grp-1'), '/groups/grp-1');
   assert.equal(interceptIncomingDeepLink('tidehand://bots/bot-9/sessions/sess-3'), '/bots/bot-9?sessionId=sess-3');
+  assert.equal(interceptIncomingDeepLink('tidehand://bots/bot-9/sessions'), '/bots/bot-9');
   assert.equal(interceptIncomingDeepLink('tidehand://flows/flow-9/runs/run-7'), '/flows/flow-9/runs/run-7');
   assert.equal(interceptIncomingDeepLink('tidehand://schedules/sch-1'), '/schedules/sch-1');
+
+  // Triple-slash pair & share links align with triple-slash host links.
+  assert.equal(interceptIncomingDeepLink('tidehand:///pair?v=1'), '/pair');
+  assert.equal(interceptIncomingDeepLink('tidehand:///share?text=hello'), '/incoming-share');
+
+  // Dot / path traversal segments are rejected safely.
+  assert.equal(interceptIncomingDeepLink(`tidehand://host/${hostId}/bots/..`), '/(tabs)/bots');
+  assert.equal(consumePendingHostSwitchId(), hostId);
+  assert.equal(interceptIncomingDeepLink('tidehand://bots/..'), '/');
+  assert.equal(interceptIncomingDeepLink('tidehand://host/../bots/b1'), '/');
+  assert.equal(consumePendingHostSwitchId(), null);
 
   // Bare scheme root and unknown tidehand:// links fall back safely to EntryIndex (`/`), never raw `tidehand://...`.
   assert.equal(interceptIncomingDeepLink('tidehand:///'), '/');
