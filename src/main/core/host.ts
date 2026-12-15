@@ -1,4 +1,4 @@
-import { normalizeLocale } from '@tidehand/i18n';
+import { normalizeLocale, resolveLocale } from '@tidehand/i18n';
 import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1164,7 +1164,7 @@ export function createCoreHost(
         todayTokens,
         todayApiCostUsd,
         ...(lowestQuotaRemainingPercent !== undefined ? { lowestQuotaRemainingPercent } : {}),
-        ...buildOverlayStatusProjection(store),
+        ...buildOverlayStatusProjection(store, { locale: resolveLocale(settings.getLanguage()) }),
       };
     },
     isAwake: () => awake,

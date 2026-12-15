@@ -138,6 +138,12 @@ export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
   'desktop.overlay.pasteAttachment': '已粘贴图片',
   'desktop.overlay.removeAttachment': '移除附件',
   'desktop.overlay.remoteHostTag': '远端 · {name}',
+  'desktop.overlay.summaryRunningAndWaiting': '{running} 项进行中 · {waiting} 项待确认',
+  'desktop.overlay.stopRun': '停止运行',
+  'desktop.overlay.openConversation': '前往主窗口查看',
+  'desktop.overlay.collapse': '收起',
+  'desktop.overlay.highRiskBadge': '高风险',
+  'desktop.overlay.noActiveTasks': '当前无活跃任务',
 });
 
 export const zhCNDesktop = {

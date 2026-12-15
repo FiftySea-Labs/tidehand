@@ -1,3 +1,5 @@
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+
 /**
  * Shared contracts for Desktop Global Shortcuts, Top Status Island, and Floating Mini Dock.
  * Pure TypeScript (zero Electron or DOM dependencies) so main, preload, and renderer share one source of truth.
@@ -9,19 +11,57 @@ export type OverlayRiskLevel = 'low' | 'medium' | 'high';
 
 export type OverlayActionableKind = 'attention_approval' | 'attention_input' | 'browser_handoff' | 'model_switch_offer';
 
+export type OverlayRunPhase = 'preparing' | 'thinking' | 'tool' | 'responding' | 'attention' | 'completed' | 'failed';
+
+export type OverlayProgressMode = 'none' | 'indeterminate' | 'determinate';
+
+export interface OverlayEntityIdentity {
+  kind: 'bot' | 'flow' | 'group';
+  id: string;
+  name: string;
+  avatar?: EntityAvatarConfig;
+  groupMemberAvatars?: Array<{ id: string; name?: string; avatar?: EntityAvatarConfig }>;
+}
+
 export interface OverlayActiveRunSummary {
   runId: string;
-  executorKind: 'bot' | 'flow';
+  executorKind: 'bot' | 'flow' | 'group';
   executorId: string;
   executorName: string;
+  identity?: OverlayEntityIdentity;
   sessionId?: string;
+  route?: string;
   stepSummary?: string;
+  phase?: OverlayRunPhase;
+  phaseLabel?: string;
+  detail?: string;
+  progressMode?: OverlayProgressMode;
+  stepCompleted?: number;
+  stepTotal?: number;
   startedAt: number;
+}
+
+export interface OverlayRecentCompletion {
+  runId: string;
+  status: 'completed' | 'failed';
+  identity: OverlayEntityIdentity;
+  detail: string;
+  route: string;
+  endedAt: number;
+}
+
+export interface OverlayHitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface OverlayActionableItem {
   id: string;
   kind: OverlayActionableKind;
+  entity?: OverlayEntityIdentity;
+  phaseLabel?: string;
   title: string;
   subtitle?: string;
   riskLevel: OverlayRiskLevel;
@@ -36,6 +76,8 @@ export interface OverlayActionableItem {
 
 export interface OverlayStateSnapshot {
   statusIslandEnabled: boolean;
+  statusIslandQuietOnFocusedRoute?: boolean;
+  quietSuppressed?: boolean;
   islandPinned: boolean;
   islandExpanded: boolean;
   miniDockOpen: boolean;
@@ -45,7 +87,56 @@ export interface OverlayStateSnapshot {
   actionableCount: number;
   activeRunSummaries: OverlayActiveRunSummary[];
   actionableItems: OverlayActionableItem[];
+  recentCompletion?: OverlayRecentCompletion;
   updatedAt: number;
+}
+
+/**
+ * Returns true when the currently focused primary window route is already viewing
+ * the same conversation or Flow run targeted by an active Status Island summary.
+ */
+export function routesMatchForQuietSuppression(
+  mainRoute: string | undefined,
+  targetRoute: string | undefined,
+): boolean {
+  const normMain =
+    typeof mainRoute === 'string'
+      ? mainRoute
+          .trim()
+          .replace(/^#\/?/, '')
+          .replace(/^\/+|\/+$/g, '')
+      : '';
+  const normTarget =
+    typeof targetRoute === 'string'
+      ? targetRoute
+          .trim()
+          .replace(/^#\/?/, '')
+          .replace(/^\/+|\/+$/g, '')
+      : '';
+  if (!normMain || !normTarget) return false;
+  if (normMain === normTarget) return true;
+
+  const mainParts = normMain.split('/');
+  const targetParts = normTarget.split('/');
+
+  // Viewing `bots/<id>` (latest session root) matches `bots/<id>/<sessionId>`.
+  if (mainParts[0] === 'bots' && targetParts[0] === 'bots' && mainParts[1] && mainParts[1] === targetParts[1]) {
+    if (mainParts.length === 2 || targetParts.length === 2) return true;
+    return mainParts[2] === targetParts[2];
+  }
+
+  // Viewing `groups/<id>` matches `groups/<id>/<sessionId>`.
+  if (mainParts[0] === 'groups' && targetParts[0] === 'groups' && mainParts[1] && mainParts[1] === targetParts[1]) {
+    if (mainParts.length === 2 || targetParts.length === 2) return true;
+    return mainParts[2] === targetParts[2];
+  }
+
+  // Viewing `flows/<id>` or `flows/<id>/runs/<runId>` matches any run of that Flow.
+  if (mainParts[0] === 'flows' && targetParts[0] === 'flows' && mainParts[1] && mainParts[1] === targetParts[1]) {
+    return true;
+  }
+
+  return false;
 }
 
 export type GlobalShortcutId = 'summonQuickDock' | 'toggleStatusIsland';

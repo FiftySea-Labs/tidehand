@@ -24,75 +24,166 @@ html[data-overlay] #root {
   pointer-events: auto;
 }
 
-/* ── Top Status Island ─────────────────────────────────────────────── */
+/* ── Top Status Island (Warm Glass Adaptive Pill) ──────────────────── */
 
 .island-shell {
   pointer-events: auto;
-  width: 100%;
-  max-width: 368px;
-  background: var(--surface-l3);
+  width: fit-content;
+  min-width: 156px;
+  max-width: min(268px, calc(100vw - 16px));
+  background: var(--island-glass-bg);
+  -webkit-backdrop-filter: var(--island-backdrop);
+  backdrop-filter: var(--island-backdrop);
   color: var(--text);
-  border: 1px solid var(--field-line);
+  border: 1px solid var(--island-glass-border);
   border-radius: 999px;
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--island-glass-inner-rim), var(--island-glass-shadow);
   overflow: hidden;
   transition:
+    background-color var(--motion-fast) var(--ease-out),
     border-radius var(--motion-base) var(--ease-move),
+    max-width var(--motion-base) var(--ease-out),
     max-height var(--motion-enter) var(--ease-out),
-    opacity var(--motion-fast) var(--ease-out);
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
+}
+
+.island-shell:not(.island-shell--expanded):hover {
+  background: var(--island-glass-bg-hover);
 }
 
 .island-shell--expanded {
+  width: min(352px, calc(100vw - 16px));
+  min-width: 280px;
+  max-width: min(352px, calc(100vw - 16px));
+  max-height: 392px;
   border-radius: 18px;
-  max-height: 324px;
+  background: var(--island-glass-panel-bg);
+  box-shadow: var(--island-glass-inner-rim), var(--island-glass-panel-shadow);
   display: flex;
   flex-direction: column;
 }
 
 .island-shell--hidden {
   opacity: 0;
+  transform: translateY(-4px) scale(0.98);
   pointer-events: none;
 }
 
 .island-pill-trigger {
+  position: relative;
   width: 100%;
-  min-height: 36px;
-  padding: 6px 12px;
+  height: 34px;
+  padding: 0 11px 0 7px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   text-align: left;
   color: var(--text);
-  font-size: 13px;
-  line-height: 1.3;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
 }
 
-.island-pill-trigger:hover {
-  background: var(--hover);
+.island-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
 }
 
-.island-dot {
+.island-avatar-wrap--pill {
+  width: 20px;
+  height: 20px;
+}
+
+.island-avatar-wrap--row {
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+}
+
+.island-avatar-box {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.island-avatar-box.is-flow {
+  border-radius: 6px;
+}
+
+.island-avatar-box .entity-avatar {
+  width: 100%;
+  height: 100%;
+}
+
+.island-avatar-brand {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--quiet);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.island-brand-mark {
+  display: block;
+  flex: none;
+}
+
+.island-group-mosaic {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: 1px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.island-group-mosaic .entity-avatar {
+  width: 100%;
+  height: 100%;
+}
+
+.island-avatar-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  flex: none;
-  background: var(--accent);
-}
-
-.island-dot--actionable {
-  background: var(--status-warning);
-}
-
-.island-dot--high {
-  background: var(--status-danger);
-}
-
-.island-dot--idle {
+  border: 1.5px solid var(--island-cutout);
   background: var(--muted);
 }
 
-.island-dot--pulsing {
+.island-avatar-dot--running {
+  background: var(--action);
   animation: island-pulse 1.8s var(--ease-move) infinite;
+}
+
+.island-avatar-dot--warning {
+  background: var(--status-warning);
+}
+
+.island-avatar-dot--danger {
+  background: var(--status-danger);
+}
+
+.island-avatar-dot--success {
+  background: var(--status-success);
+}
+
+.island-avatar-dot--idle {
+  background: var(--muted);
 }
 
 @keyframes island-pulse {
@@ -107,25 +198,152 @@ html[data-overlay] #root {
   }
 }
 
-.island-count {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+.island-copy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
   white-space: nowrap;
+  overflow: hidden;
+}
+
+.island-entity-name {
+  font-weight: 600;
+  color: var(--text);
+  max-width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex: none;
 }
 
 .island-sep {
   color: var(--muted);
+  opacity: 0.6;
   flex: none;
 }
 
-.island-summary {
-  color: var(--muted);
+.island-detail {
+  color: var(--text-secondary);
+  font-weight: 400;
   min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.island-metric {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+  margin-left: 2px;
+}
+
+.island-metric--strong {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.island-count-badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.island-count-badge--danger {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
+}
+
+.island-extra-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.island-remote-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.island-pill-rail {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--island-progress-track);
+  overflow: hidden;
+}
+
+.island-pill-rail-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--action);
+  transition: width var(--motion-base) var(--ease-out);
+}
+
+.island-panel-header {
+  height: 38px;
+  padding: 0 8px 0 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.island-panel-header-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.island-panel-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.island-panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.island-header-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
 }
 
 .island-host-tag {
@@ -136,12 +354,18 @@ html[data-overlay] #root {
 }
 
 .island-panel {
-  border-top: 1px solid var(--line);
-  padding: 8px 10px 10px;
+  padding: 10px 10px 12px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.island-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 .island-section {
@@ -150,23 +374,31 @@ html[data-overlay] #root {
   gap: 4px;
 }
 
+.island-section + .island-section {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
 .island-section-title {
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
-  padding: 0 4px;
-  letter-spacing: 0.01em;
+  padding: 0 6px 2px;
+  letter-spacing: 0.02em;
 }
 
 .island-row {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 10px;
+  gap: 9px;
+  padding: 7px 8px;
+  border-radius: 11px;
   text-align: left;
   width: 100%;
+}
+
+.island-row--clickable {
+  cursor: pointer;
 }
 
 .island-row--clickable:hover {
@@ -175,7 +407,7 @@ html[data-overlay] #root {
 
 .island-row--high {
   border-left: 2px solid var(--status-danger);
-  border-radius: 0 10px 10px 0;
+  border-radius: 0 11px 11px 0;
   padding-left: 8px;
 }
 
@@ -187,18 +419,38 @@ html[data-overlay] #root {
   gap: 2px;
 }
 
+.island-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .island-row-title {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.island-row-meta {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.island-row-meta--danger {
+  color: var(--status-danger);
+  font-weight: 500;
+}
+
 .island-row-sub {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -208,7 +460,73 @@ html[data-overlay] #root {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: none;
+  margin-top: 6px;
+}
+
+.island-row-progress {
+  margin-top: 6px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--island-progress-track);
+  overflow: hidden;
+}
+
+.island-row-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--action);
+  transition: width var(--motion-base) var(--ease-out);
+}
+
+.island-run-item {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border-radius: 11px;
+}
+
+.island-run-item:hover .island-row--clickable,
+.island-run-item:focus-within .island-row--clickable {
+  background: var(--hover);
+}
+
+.island-run-hover-actions {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--hover);
+  padding-left: 6px;
+  border-radius: 6px;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.island-run-item:hover .island-run-hover-actions,
+.island-run-item:focus-within .island-run-hover-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.island-micro-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.island-micro-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--field-line);
 }
 
 .overlay-btn {
@@ -430,15 +748,26 @@ html[data-overlay] #root {
 }
 
 /* Collapse all transitions and pulse animations under Reduce Motion. */
+:root[data-motion="reduce"] .island-shell,
+:root[data-motion="reduce"] .island-avatar-dot--running,
+:root[data-motion="reduce"] .island-pill-rail-fill,
+:root[data-motion="reduce"] .island-row-progress-fill,
+:root[data-motion="reduce"] .island-run-hover-actions,
 [data-reduce-motion="true"] .island-shell,
-[data-reduce-motion="true"] .island-dot--pulsing {
+[data-reduce-motion="true"] .island-avatar-dot--running,
+[data-reduce-motion="true"] .island-pill-rail-fill,
+[data-reduce-motion="true"] .island-row-progress-fill,
+[data-reduce-motion="true"] .island-run-hover-actions {
   transition: none;
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .island-shell,
-  .island-dot--pulsing {
+  .island-avatar-dot--running,
+  .island-pill-rail-fill,
+  .island-row-progress-fill,
+  .island-run-hover-actions {
     transition: none;
     animation: none;
   }

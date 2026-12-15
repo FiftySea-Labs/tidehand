@@ -9,6 +9,16 @@ import { GlobalShortcutManager } from './global-shortcuts';
 import { OverlayWindowsController } from './overlay-windows';
 import { detectPlatformCapabilities } from './platform-capabilities';
 
+const OVERLAY_RELEVANT_SCOPES = new Set([
+  'runs',
+  'runs:step',
+  'schedules',
+  'settings',
+  'connections',
+  'attention_requests',
+]);
+const OVERLAY_URGENT_SCOPES = new Set(['runs', 'settings', 'connections', 'attention_requests']);
+
 export function sanitizeWindowRoute(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const cleaned = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
@@ -21,6 +31,7 @@ export interface DesktopWorkbenchBridgesDeps {
     | {
         store: Store;
         invoke: (action: string, input?: Record<string, unknown>) => Promise<HostResponse>;
+        getLanguage?: () => string;
         getBehavior: () => DesktopBehavior;
         getShortcuts?: () => ShortcutOverrides;
         getTrayStatus: () => {
@@ -107,6 +118,20 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     },
   });
 
+  const OVERLAY_STEP_THROTTLE_MS = 200;
+  let lastOverlaySyncAt = 0;
+  let overlaySyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function flushOverlaySyncNow(): void {
+    if (overlaySyncTimer !== null) {
+      clearTimeout(overlaySyncTimer);
+      overlaySyncTimer = null;
+    }
+    lastOverlaySyncAt = Date.now();
+    overlayHostBridge.onSyncRequested();
+    overlayController.syncStatus();
+  }
+
   function resolveBotWorkspaceCwd(botId: string): string | undefined {
     const store = deps.getHost()?.store;
     if (!store || !botId) return undefined;
@@ -137,9 +162,38 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     onStatusIslandChange(enabled: boolean) {
       overlayController.setStatusIslandEnabled(enabled);
     },
-    syncOverlayStatus() {
-      overlayHostBridge.onSyncRequested();
-      overlayController.syncStatus();
+    syncOverlayStatus(options: { urgent?: boolean } = {}) {
+      const nowMs = Date.now();
+      const elapsed = nowMs - lastOverlaySyncAt;
+      if (options.urgent || elapsed >= OVERLAY_STEP_THROTTLE_MS) {
+        flushOverlaySyncNow();
+        return;
+      }
+      if (overlaySyncTimer === null) {
+        overlaySyncTimer = setTimeout(
+          () => {
+            overlaySyncTimer = null;
+            flushOverlaySyncNow();
+          },
+          Math.max(0, OVERLAY_STEP_THROTTLE_MS - elapsed),
+        );
+        overlaySyncTimer.unref?.();
+      }
+    },
+    syncOverlayForScopes(extra?: { hostContextChanged?: boolean; scopes?: string[] }) {
+      const scopes = extra?.scopes;
+      const relevant =
+        Boolean(extra?.hostContextChanged) ||
+        !scopes ||
+        scopes.length === 0 ||
+        scopes.some((s) => OVERLAY_RELEVANT_SCOPES.has(s));
+      if (!relevant) return;
+      const urgent =
+        Boolean(extra?.hostContextChanged) ||
+        !scopes ||
+        scopes.length === 0 ||
+        scopes.some((s) => OVERLAY_URGENT_SCOPES.has(s));
+      this.syncOverlayStatus({ urgent });
     },
     isAuxiliaryWebContents(contents: WebContents): boolean {
       return overlayController.isAuxiliaryWebContents(contents);
@@ -204,6 +258,10 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
       return ptyManager.handleIpcAction(action, input, resolveBotWorkspaceCwd);
     },
     dispose() {
+      if (overlaySyncTimer !== null) {
+        clearTimeout(overlaySyncTimer);
+        overlaySyncTimer = null;
+      }
       globalShortcuts.dispose();
       overlayHostBridge.dispose();
       overlayController.dispose();

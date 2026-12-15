@@ -4,16 +4,19 @@ import type { HostResponse } from '../../shared/host';
 import type {
   OverlayActionableItem,
   OverlayActiveRunSummary,
+  OverlayHitRect,
   OverlayKind,
+  OverlayRecentCompletion,
   OverlayStateSnapshot,
 } from '../../shared/overlay';
+import { routesMatchForQuietSuppression } from '../../shared/overlay';
 import { getDisplayNotchMetrics } from '../platform/system-permissions/macos-native-bridge';
 import { PointerForwardingGate, type ScreenRect } from './pointer-forwarding-gate';
 
-export const ISLAND_COLLAPSED_WIDTH = 340;
+export const ISLAND_COLLAPSED_WIDTH = 284;
 export const ISLAND_COLLAPSED_HEIGHT = 48;
-export const ISLAND_EXPANDED_WIDTH = 384;
-export const ISLAND_EXPANDED_HEIGHT = 340;
+export const ISLAND_EXPANDED_WIDTH = 368;
+export const ISLAND_EXPANDED_HEIGHT = 408;
 
 export const MINI_DOCK_WIDTH = 480;
 export const MINI_DOCK_HEIGHT = 520;
@@ -21,6 +24,9 @@ export const MINI_DOCK_HEIGHT = 520;
 const CRASH_REBUILD_MAX_COUNT = 3;
 const CRASH_REBUILD_WINDOW_MS = 60_000;
 const ISLAND_IDLE_HIDE_DELAY_MS = 3_000;
+const ISLAND_COLLAPSE_SETTLE_MS = 240;
+const ISLAND_COMPLETION_RECEIPT_MS = 3_500;
+const ISLAND_COMPLETION_HOVER_LEAVE_MS = 1_500;
 const WINDOWS_TOPMOST_HEAL_INTERVAL_MS = 2_000;
 
 /**
@@ -66,6 +72,8 @@ export interface IslandVisibilityInput {
   expanded: boolean;
   activeRunCount: number;
   actionableCount: number;
+  quietSuppressed?: boolean;
+  hasRecentCompletion?: boolean;
 }
 
 /**
@@ -104,13 +112,18 @@ export class StatusIslandVisibilityController {
   }
 
   update(input: IslandVisibilityInput): boolean {
-    if (!input.statusIslandEnabled && !input.pinned) {
+    if ((!input.statusIslandEnabled && !input.pinned) || (input.quietSuppressed && !input.pinned && !input.expanded)) {
       this.clearIdleTimer();
       this.setVisible(false);
       return this.visible;
     }
 
-    const shouldStayShown = input.pinned || input.expanded || input.activeRunCount > 0 || input.actionableCount > 0;
+    const shouldStayShown =
+      input.pinned ||
+      input.expanded ||
+      input.activeRunCount > 0 ||
+      input.actionableCount > 0 ||
+      Boolean(input.hasRecentCompletion);
 
     if (shouldStayShown) {
       this.clearIdleTimer();
@@ -180,8 +193,11 @@ export function computeStatusIslandBounds(
   notchTopInset = 0,
   displayBoundsY = 0,
 ): ScreenRect {
-  const width = expanded ? ISLAND_EXPANDED_WIDTH : ISLAND_COLLAPSED_WIDTH;
-  const height = expanded ? ISLAND_EXPANDED_HEIGHT : ISLAND_COLLAPSED_HEIGHT;
+  const maxWidth = Math.max(220, workArea.width - 24);
+  const width = Math.min(expanded ? ISLAND_EXPANDED_WIDTH : ISLAND_COLLAPSED_WIDTH, maxWidth);
+  const height = expanded
+    ? Math.min(ISLAND_EXPANDED_HEIGHT, Math.max(200, workArea.height - 24))
+    : ISLAND_COLLAPSED_HEIGHT;
   const x = Math.round(workArea.x + (workArea.width - width) / 2);
   const y = Math.round(Math.max(workArea.y, displayBoundsY + notchTopInset) + 4);
   return { x, y, width, height };
@@ -209,11 +225,13 @@ export function computeMiniDockBounds(
 
 export interface OverlayStatusSource {
   statusIslandEnabled: boolean;
+  statusIslandQuietOnFocusedRoute?: boolean;
   activeHostId: string;
   activeHostName?: string;
   activeRunCount: number;
   activeRunSummaries: OverlayActiveRunSummary[];
   actionableItems: OverlayActionableItem[];
+  settledRunsById?: ReadonlyMap<string, OverlayRecentCompletion>;
 }
 
 export interface OverlayWindowsControllerDeps {
@@ -248,12 +266,21 @@ export class OverlayWindowsController {
   private miniDockWindow: BrowserWindow | null = null;
   private islandGate: PointerForwardingGate | null = null;
   private winTopmostHealTimer: ReturnType<typeof setInterval> | null = null;
+  private collapseResizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private completionReceiptTimer: ReturnType<typeof setTimeout> | null = null;
+  private displayChangeListener: (() => void) | null = null;
   private miniDockShownAt = 0;
 
   private islandPinned = false;
   private islandExpanded = false;
   private miniDockOpen = false;
   private statusIslandEnabled = true;
+  private mainActiveRoute: string | undefined;
+  private islandHitRect: OverlayHitRect | null = null;
+  private lastTrackedHostId = 'local';
+  private prevActiveRunIds: string[] = [];
+  private recentCompletion: OverlayRecentCompletion | undefined;
+  private receiptHovered = false;
   private disposed = false;
 
   private lastState: OverlayStateSnapshot;
@@ -262,10 +289,13 @@ export class OverlayWindowsController {
     this.deps = deps;
     const initial = this.readSnapshot();
     this.statusIslandEnabled = initial.statusIslandEnabled;
+    this.lastTrackedHostId = initial.activeHostId;
+    this.prevActiveRunIds = initial.activeRunSummaries.map((r) => r.runId);
     this.lastState = initial;
     this.islandVisibility = new StatusIslandVisibilityController({
       onVisibilityChange: (visible) => this.applyIslandWindowVisibility(visible),
     });
+    this.attachDisplayListeners();
   }
 
   /**
@@ -314,8 +344,45 @@ export class OverlayWindowsController {
     if (!enabled) {
       this.islandPinned = false;
       this.islandExpanded = false;
+      this.clearCompletionReceipt();
     }
     this.syncStatus();
+  }
+
+  reportMainRoute(rawRoute: unknown): void {
+    if (this.disposed) return;
+    const sanitized = this.deps.sanitizeRoute(rawRoute);
+    if (sanitized === this.mainActiveRoute) return;
+    this.mainActiveRoute = sanitized;
+    this.syncStatus();
+  }
+
+  reportHitRect(kind: OverlayKind, rawRect: unknown): void {
+    if (this.disposed || kind !== 'island') return;
+    if (!rawRect || typeof rawRect !== 'object') {
+      this.islandHitRect = null;
+      return;
+    }
+    const r = rawRect as Record<string, unknown>;
+    const x = typeof r.x === 'number' && Number.isFinite(r.x) ? Math.max(0, Math.round(r.x)) : 0;
+    const y = typeof r.y === 'number' && Number.isFinite(r.y) ? Math.max(0, Math.round(r.y)) : 0;
+    const width = typeof r.width === 'number' && Number.isFinite(r.width) ? Math.round(r.width) : 0;
+    const height = typeof r.height === 'number' && Number.isFinite(r.height) ? Math.round(r.height) : 0;
+    if (width < 40 || height < 18 || width > ISLAND_EXPANDED_WIDTH || height > ISLAND_EXPANDED_HEIGHT) {
+      return;
+    }
+    this.islandHitRect = { x, y, width, height };
+  }
+
+  setReceiptHover(hovered: boolean): void {
+    if (this.disposed) return;
+    this.receiptHovered = hovered;
+    if (!this.recentCompletion) return;
+    if (hovered) {
+      this.clearCompletionReceiptTimer();
+      return;
+    }
+    this.armCompletionReceiptTimer(ISLAND_COMPLETION_HOVER_LEAVE_MS);
   }
 
   toggleStatusIsland(): void {
@@ -323,6 +390,7 @@ export class OverlayWindowsController {
     if (this.islandVisibility.isVisible() && this.islandPinned) {
       this.islandPinned = false;
       this.islandExpanded = false;
+      this.clearCompletionReceipt();
       this.islandVisibility.hideImmediately();
     } else {
       this.islandPinned = true;
@@ -354,6 +422,8 @@ export class OverlayWindowsController {
       expanded: this.islandExpanded,
       activeRunCount: next.activeRunCount,
       actionableCount: next.actionableCount,
+      quietSuppressed: next.quietSuppressed,
+      hasRecentCompletion: Boolean(next.recentCompletion),
     });
     if (this.lastState.islandExpanded !== this.islandExpanded) {
       this.lastState = {
@@ -369,7 +439,12 @@ export class OverlayWindowsController {
     if (this.disposed) return;
     if (kind === 'island') {
       this.islandExpanded = interactive;
-      this.resizeIslandWindow(interactive);
+      if (interactive) {
+        this.clearCollapseResizeTimer();
+        this.resizeIslandWindow(true);
+      } else {
+        this.scheduleCollapsedResize();
+      }
       this.islandGate?.setInteractive(interactive, focusable);
       if (interactive && focusable && this.islandWindow && !this.islandWindow.isDestroyed()) {
         this.islandWindow.focus();
@@ -382,8 +457,12 @@ export class OverlayWindowsController {
     const route = this.deps.sanitizeRoute(rawRoute);
     if (this.islandExpanded) {
       this.islandExpanded = false;
+      this.clearCollapseResizeTimer();
       this.resizeIslandWindow(false);
       this.islandGate?.setInteractive(false, false);
+    }
+    if (this.recentCompletion) {
+      this.clearCompletionReceipt();
     }
     if (this.miniDockOpen) {
       this.hideMiniDock(false);
@@ -398,11 +477,37 @@ export class OverlayWindowsController {
     } else {
       this.islandPinned = false;
       this.islandExpanded = false;
+      this.clearCompletionReceipt();
+      this.clearCollapseResizeTimer();
       this.resizeIslandWindow(false);
       this.islandGate?.setInteractive(false, false);
       this.islandVisibility.hideImmediately();
     }
     this.syncStatus();
+  }
+
+  async stopRun(input: { runId?: unknown; hostId?: unknown }): Promise<HostResponse> {
+    const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+    if (!runId) {
+      return { ok: false, error: { code: 'INVALID_INPUT' } };
+    }
+    const currentSnapshot = this.readSnapshot();
+    const requestedHostId = typeof input.hostId === 'string' && input.hostId.trim() ? input.hostId.trim() : undefined;
+    const targetHostId = requestedHostId ?? currentSnapshot.activeHostId;
+    if (requestedHostId && requestedHostId !== currentSnapshot.activeHostId) {
+      return { ok: false, error: { code: 'HOST_CONTEXT_CHANGED' } };
+    }
+    let res: HostResponse;
+    if (this.deps.invokeForHost) {
+      res = await this.deps.invokeForHost(targetHostId, 'runs.cancel', { runId });
+    } else {
+      if (this.deps.readStatus().activeHostId !== targetHostId) {
+        return { ok: false, error: { code: 'HOST_CONTEXT_CHANGED' } };
+      }
+      res = await this.deps.invokeActiveHost('runs.cancel', { runId });
+    }
+    this.syncStatus();
+    return res;
   }
 
   async quickDecide(input: {
@@ -494,11 +599,30 @@ export class OverlayWindowsController {
         hostId: data.hostId,
       });
     }
+    if (action === 'overlay.stopRun') {
+      return this.stopRun({ runId: data.runId, hostId: data.hostId });
+    }
+    if (action === 'overlay.reportMainRoute') {
+      this.reportMainRoute(data.route);
+      return { ok: true, value: { ok: true } };
+    }
+    if (action === 'overlay.reportHitRect') {
+      const kind: OverlayKind = data.kind === 'mini-dock' ? 'mini-dock' : 'island';
+      this.reportHitRect(kind, data.rect);
+      return { ok: true, value: { ok: true } };
+    }
+    if (action === 'overlay.setReceiptHover') {
+      this.setReceiptHover(Boolean(data.hovered));
+      return { ok: true, value: { ok: true } };
+    }
     return undefined;
   }
 
   dispose(): void {
     this.disposed = true;
+    this.detachDisplayListeners();
+    this.clearCollapseResizeTimer();
+    this.clearCompletionReceipt();
     this.islandVisibility.dispose();
     this.islandGate?.dispose();
     this.islandGate = null;
@@ -517,11 +641,132 @@ export class OverlayWindowsController {
     this.miniDockWindow = null;
   }
 
+  private clearCollapseResizeTimer(): void {
+    if (this.collapseResizeTimer !== null) {
+      clearTimeout(this.collapseResizeTimer);
+      this.collapseResizeTimer = null;
+    }
+  }
+
+  private scheduleCollapsedResize(): void {
+    this.clearCollapseResizeTimer();
+    this.collapseResizeTimer = setTimeout(() => {
+      this.collapseResizeTimer = null;
+      if (!this.disposed && !this.islandExpanded) {
+        this.resizeIslandWindow(false);
+      }
+    }, ISLAND_COLLAPSE_SETTLE_MS);
+    this.collapseResizeTimer.unref?.();
+  }
+
+  private clearCompletionReceiptTimer(): void {
+    if (this.completionReceiptTimer !== null) {
+      clearTimeout(this.completionReceiptTimer);
+      this.completionReceiptTimer = null;
+    }
+  }
+
+  private clearCompletionReceipt(): void {
+    this.clearCompletionReceiptTimer();
+    this.recentCompletion = undefined;
+    this.receiptHovered = false;
+  }
+
+  private armCompletionReceiptTimer(delayMs: number): void {
+    this.clearCompletionReceiptTimer();
+    this.completionReceiptTimer = setTimeout(() => {
+      this.completionReceiptTimer = null;
+      if (this.disposed || this.receiptHovered) return;
+      this.recentCompletion = undefined;
+      this.syncStatus();
+    }, delayMs);
+    this.completionReceiptTimer.unref?.();
+  }
+
+  private attachDisplayListeners(): void {
+    if (!screen || typeof screen.on !== 'function') return;
+    const onMetrics = () => {
+      if (this.disposed) return;
+      if (this.islandWindow && !this.islandWindow.isDestroyed() && this.islandWindow.isVisible()) {
+        this.resizeIslandWindow(this.islandExpanded);
+      }
+    };
+    this.displayChangeListener = onMetrics;
+    screen.on('display-metrics-changed', onMetrics);
+    screen.on('display-added', onMetrics);
+    screen.on('display-removed', onMetrics);
+  }
+
+  private detachDisplayListeners(): void {
+    if (!this.displayChangeListener || !screen || typeof screen.removeListener !== 'function') return;
+    screen.removeListener('display-metrics-changed', this.displayChangeListener);
+    screen.removeListener('display-added', this.displayChangeListener);
+    screen.removeListener('display-removed', this.displayChangeListener);
+    this.displayChangeListener = null;
+  }
+
+  private isQuietSuppressedForSnapshot(
+    src: OverlayStatusSource,
+    recentCompletion: OverlayRecentCompletion | undefined,
+  ): boolean {
+    if (src.statusIslandQuietOnFocusedRoute === false) return false;
+    if (this.islandPinned || this.islandExpanded) return false;
+    if (src.actionableItems.length > 0) return false;
+    if (!this.deps.hasFocusedPrimaryWindow()) return false;
+    if (!this.mainActiveRoute) return false;
+
+    if (src.activeRunCount === 1 && src.activeRunSummaries.length === 1) {
+      return routesMatchForQuietSuppression(this.mainActiveRoute, src.activeRunSummaries[0]?.route);
+    }
+    if (src.activeRunCount === 0 && recentCompletion) {
+      return routesMatchForQuietSuppression(this.mainActiveRoute, recentCompletion.route);
+    }
+    return false;
+  }
+
   private readSnapshot(): OverlayStateSnapshot {
     const src = this.deps.readStatus();
     this.statusIslandEnabled = src.statusIslandEnabled;
+    const statusIslandQuietOnFocusedRoute = src.statusIslandQuietOnFocusedRoute !== false;
+
+    if (src.activeHostId !== this.lastTrackedHostId) {
+      this.lastTrackedHostId = src.activeHostId;
+      this.prevActiveRunIds = src.activeRunSummaries.map((r) => r.runId);
+      this.clearCompletionReceipt();
+    } else if (src.activeRunCount > 0 || src.actionableItems.length > 0) {
+      this.clearCompletionReceipt();
+      this.prevActiveRunIds = src.activeRunSummaries.map((r) => r.runId);
+    } else if (this.prevActiveRunIds.length > 0) {
+      // Transitioned from active runs -> idle: capture a brief 3.5s terminal receipt.
+      const settledMap = src.settledRunsById;
+      let receipt: OverlayRecentCompletion | undefined;
+      if (settledMap) {
+        for (const runId of this.prevActiveRunIds) {
+          const found = settledMap.get(runId);
+          if (found) {
+            receipt = found;
+            break;
+          }
+        }
+      }
+      this.prevActiveRunIds = [];
+      if (receipt && src.statusIslandEnabled && !this.isQuietSuppressedForSnapshot(src, receipt)) {
+        this.recentCompletion = receipt;
+        this.armCompletionReceiptTimer(ISLAND_COMPLETION_RECEIPT_MS);
+      } else {
+        this.clearCompletionReceipt();
+      }
+    }
+
+    const quietSuppressed = this.isQuietSuppressedForSnapshot(src, this.recentCompletion);
+    if (quietSuppressed && this.recentCompletion) {
+      this.clearCompletionReceipt();
+    }
+
     return {
       statusIslandEnabled: src.statusIslandEnabled,
+      statusIslandQuietOnFocusedRoute,
+      quietSuppressed,
       islandPinned: this.islandPinned,
       islandExpanded: this.islandExpanded,
       miniDockOpen: this.miniDockOpen,
@@ -531,6 +776,7 @@ export class OverlayWindowsController {
       actionableCount: src.actionableItems.length,
       activeRunSummaries: src.activeRunSummaries,
       actionableItems: src.actionableItems,
+      ...(this.recentCompletion ? { recentCompletion: this.recentCompletion } : {}),
       updatedAt: Date.now(),
     };
   }
@@ -605,7 +851,7 @@ export class OverlayWindowsController {
     win.on('blur', () => {
       if (this.islandExpanded) {
         this.islandExpanded = false;
-        this.resizeIslandWindow(false);
+        this.scheduleCollapsedResize();
         this.islandGate?.setInteractive(false, false);
         this.syncStatus();
       } else if (this.islandGate?.getState().interactive) {
@@ -634,7 +880,20 @@ export class OverlayWindowsController {
           return null;
         }
       },
-      getBounds: () => (win.isDestroyed() ? null : win.getBounds()),
+      getBounds: () => {
+        if (win.isDestroyed()) return null;
+        const winBounds = win.getBounds();
+        if (!this.islandExpanded && this.islandHitRect) {
+          const hit = this.islandHitRect;
+          return {
+            x: winBounds.x + hit.x,
+            y: winBounds.y + hit.y,
+            width: Math.min(hit.width, Math.max(40, winBounds.width - hit.x)),
+            height: Math.min(hit.height, Math.max(18, winBounds.height - hit.y)),
+          };
+        }
+        return winBounds;
+      },
       setIgnoreMouseEvents: (ignore, opts) => {
         if (!win.isDestroyed()) {
           win.setIgnoreMouseEvents(ignore, opts);
@@ -672,6 +931,7 @@ export class OverlayWindowsController {
   private applyIslandWindowVisibility(visible: boolean): void {
     if (this.disposed) return;
     if (visible) {
+      if (!screen || typeof screen.getPrimaryDisplay !== 'function') return;
       const win = this.ensureIslandWindow();
       if (win.isDestroyed()) return;
       this.resizeIslandWindow(this.islandExpanded);

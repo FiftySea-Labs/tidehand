@@ -369,6 +369,9 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.statusIsland': 'Top Status Island',
   'desktop.settingsGeneral.statusIslandDesc':
     'Show a quiet floating status pill at the top of the screen during active runs or pending approvals.',
+  'desktop.settingsGeneral.statusIslandQuiet': 'Hide while viewing the active chat',
+  'desktop.settingsGeneral.statusIslandQuietDesc':
+    'Stay quiet when TideHand is focused on the sole running conversation, and appear when you switch apps or approvals arrive.',
   'desktop.settingsGeneral.shortcutGlobalBadge': 'Global',
   'desktop.settingsGeneral.shortcutGlobalConflict': 'Already in use by another app',
   'desktop.settingsGeneral.shortcutReservedError': 'This shortcut is reserved by the operating system.',

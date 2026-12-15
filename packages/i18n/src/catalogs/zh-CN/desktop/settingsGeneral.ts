@@ -352,6 +352,9 @@ export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGen
   'desktop.settingsGeneral.speechTestSample': '你好，这是搭把手语音朗读测试。',
   'desktop.settingsGeneral.statusIsland': '顶部状态岛',
   'desktop.settingsGeneral.statusIslandDesc': '在有活跃任务或待审批事项时，于屏幕顶部显示轻柔状态胶囊。',
+  'desktop.settingsGeneral.statusIslandQuiet': '同屏查看活跃会话时自动静默',
+  'desktop.settingsGeneral.statusIslandQuietDesc':
+    '前台正浏览唯一运行中的对话时自动隐藏，切到其他应用、有后台任务或待审批时显现。',
   'desktop.settingsGeneral.shortcutGlobalBadge': '全局',
   'desktop.settingsGeneral.shortcutGlobalConflict': '已被其他应用占用',
   'desktop.settingsGeneral.shortcutReservedError': '该快捷键为系统保留快捷键，无法绑定。',

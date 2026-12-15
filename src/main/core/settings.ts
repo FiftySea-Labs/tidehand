@@ -110,6 +110,8 @@ export function createCoreSettings(
           stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
         sshEnabled: stored?.behavior?.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled,
         statusIslandEnabled: stored?.behavior?.statusIslandEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandEnabled,
+        statusIslandQuietOnFocusedRoute:
+          stored?.behavior?.statusIslandQuietOnFocusedRoute ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandQuietOnFocusedRoute,
       },
       sidebarPins: Array.isArray(stored?.sidebarPins) ? stored.sidebarPins : [],
       shortcuts: stored?.shortcuts && typeof stored.shortcuts === 'object' ? stored.shortcuts : {},
@@ -226,8 +228,16 @@ export function createCoreSettings(
         typeof patch.statusIslandEnabled === 'boolean'
           ? patch.statusIslandEnabled
           : (currentBehavior.statusIslandEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.statusIslandEnabled),
+      statusIslandQuietOnFocusedRoute:
+        typeof patch.statusIslandQuietOnFocusedRoute === 'boolean'
+          ? patch.statusIslandQuietOnFocusedRoute
+          : (currentBehavior.statusIslandQuietOnFocusedRoute ??
+            DEFAULT_DESKTOP_BEHAVIOR.statusIslandQuietOnFocusedRoute),
     };
-    const islandChanged = (currentBehavior.statusIslandEnabled ?? true) !== (nextBehavior.statusIslandEnabled ?? true);
+    const islandChanged =
+      (currentBehavior.statusIslandEnabled ?? true) !== (nextBehavior.statusIslandEnabled ?? true) ||
+      (currentBehavior.statusIslandQuietOnFocusedRoute ?? true) !==
+        (nextBehavior.statusIslandQuietOnFocusedRoute ?? true);
     store.put<Settings>('settings', {
       ...current,
       version: current.version + 1,
@@ -335,6 +345,8 @@ export function createCoreSettings(
             typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
           sshEnabled: typeof raw.sshEnabled === 'boolean' ? raw.sshEnabled : undefined,
           statusIslandEnabled: typeof raw.statusIslandEnabled === 'boolean' ? raw.statusIslandEnabled : undefined,
+          statusIslandQuietOnFocusedRoute:
+            typeof raw.statusIslandQuietOnFocusedRoute === 'boolean' ? raw.statusIslandQuietOnFocusedRoute : undefined,
         },
         typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
       );
