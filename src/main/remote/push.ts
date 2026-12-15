@@ -301,7 +301,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           kind: record.kind === 'approval' ? 'attention.approval' : 'attention.input',
           title,
           body: summary,
-          deepLink: `tidehand://host/${host.hostId}/attention/${record.id}`,
+          deepLink: `tidehand://host/${encodeURIComponent(host.hostId)}/attention/${encodeURIComponent(record.id)}`,
           collapseId: `th:${host.hostId}:att:${record.id}`,
           attentionId: record.id,
           runId: record.runId,
@@ -627,7 +627,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           kind: 'run.completed',
           title: `${host.hostName} · Test Push`,
           body: 'Encrypted mobile push notifications are working.',
-          deepLink: `tidehand://host/${encodeURIComponent(host.hostId)}`,
+          deepLink: `tidehand://host/${encodeURIComponent(host.hostId)}/settings/notifications`,
           collapseId: `th:${host.hostId}:test:${now()}`,
         });
         const delivery = await options.deliverToGateway({

@@ -594,6 +594,7 @@ test('P1-B: mobile push respects pushNotificationLevel (needs_me / all / off), d
     assert.equal(dispatched.length, 3);
     const openedTest = openPushNotification(nodeCryptoProvider, pushSecret, dispatched[2]!.sealedPayload);
     assert.equal(openedTest.kind, 'run.completed');
+    assert.equal(openedTest.deepLink, 'tidehand://host/host-1/settings/notifications');
     assert.ok(openedTest.title.includes('Test') || openedTest.title.includes('TideHand'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
