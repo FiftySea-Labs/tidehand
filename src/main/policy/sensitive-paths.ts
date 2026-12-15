@@ -85,6 +85,42 @@ export const SENSITIVE_SHELL_RE =
   /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.terraform\.d|\.config\/gh|\.config\/gcloud|\.gemini|\.netrc|\.npmrc|\.pypirc|\.vault-token|\.pgpass|\.my\.cnf|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|\.claude\/settings(?:\.local)?\.json|Library\/Keychains|antigravity-oauth-token|acp_token\.json|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
 
 /**
+ * Matches protected runtime OAuth/ACP token filenames that must never be
+ * accessed by shell commands across any permission tier.
+ */
+export const RUNTIME_TOKEN_SHELL_RE = /\b(?:antigravity-oauth-token|acp_token\.json)\b/iu;
+
+/**
+ * Matches macOS Keychain paths and CLI Keychain dump/query commands that must
+ * remain hard-denied even under owner `trusted` (Full access) mode.
+ */
+export const KEYCHAIN_SHELL_RE =
+  /(?:Library[\\/]Keychains\b|\bsecurity\s+(?:find-(?:generic|internet)-password|dump-keychain|export|unlock-keychain)\b)/iu;
+
+const ZERO_FLOOR_DB_AND_TOKEN_BASENAMES = new Set([
+  'tidehand.db',
+  'tidehand.db-wal',
+  'tidehand.db-shm',
+  'workspace.sqlite',
+  'workspace.sqlite-wal',
+  'workspace.sqlite-shm',
+  'state.sqlite',
+  'state.sqlite-wal',
+  'state.sqlite-shm',
+  'antigravity-oauth-token',
+  'acp_token.json',
+]);
+
+/**
+ * Normalizes path casing on case-insensitive host filesystems (macOS APFS/HFS+
+ * and Windows NTFS) so case variants like `tidehand` vs `TideHand` cannot bypass
+ * containment or allowlist checks.
+ */
+export function normalizePathForCompare(filePath: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'darwin' || platform === 'win32' ? filePath.toLowerCase() : filePath;
+}
+
+/**
  * Returns true if a workspace-relative path enters sensitive config/credential directories
  * or matches well-known secret filenames (`.env`, private keys, credentials, keystores).
  */
@@ -191,6 +227,7 @@ function isSafeDotenvTemplateBasename(lowerBase: string): boolean {
 }
 
 const MAX_SYMLINK_RESOLUTION_DEPTH = 16;
+const nativeRealpathSync = typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
 
 export function resolveRealOrParentStrict(targetPath: string, depth = 0): string {
   if (depth > MAX_SYMLINK_RESOLUTION_DEPTH) {
@@ -209,7 +246,7 @@ export function resolveRealOrParentStrict(targetPath: string, depth = 0): string
     if (stat) {
       if (stat.isSymbolicLink()) {
         try {
-          const resolvedCursor = realpathSync(cursor);
+          const resolvedCursor = nativeRealpathSync(cursor);
           return tail.length > 0 ? normalize(resolve(resolvedCursor, ...tail)) : resolvedCursor;
         } catch {
           // Dangling symlink: resolve its link target instead of falling back to parent dir.
@@ -219,7 +256,7 @@ export function resolveRealOrParentStrict(targetPath: string, depth = 0): string
           return resolveRealOrParentStrict(nextTarget, depth + 1);
         }
       }
-      const resolvedCursor = realpathSync(cursor);
+      const resolvedCursor = nativeRealpathSync(cursor);
       return tail.length > 0 ? normalize(resolve(resolvedCursor, ...tail)) : resolvedCursor;
     }
     const next = dirname(cursor);
@@ -242,12 +279,13 @@ export function resolveRealOrParent(targetPath: string): string {
 
 /**
  * Checks whether a path resides strictly inside the bound workspace directory,
- * resolving symlinks (including dangling symlinks) to prevent workspace escape.
+ * resolving symlinks (including dangling symlinks) and folding case on
+ * case-insensitive platforms to prevent workspace/dataRoot escape.
  */
 export function isWithinWorkspace(targetPath: string, workspacePath: string): boolean {
   try {
-    const resolvedTarget = resolveRealOrParentStrict(targetPath);
-    const resolvedRoot = resolveRealOrParentStrict(workspacePath);
+    const resolvedTarget = normalizePathForCompare(resolveRealOrParentStrict(targetPath));
+    const resolvedRoot = normalizePathForCompare(resolveRealOrParentStrict(workspacePath));
     const rel = relative(resolvedRoot, resolvedTarget);
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
   } catch {
@@ -257,25 +295,30 @@ export function isWithinWorkspace(targetPath: string, workspacePath: string): bo
 }
 
 /**
- * Hard-denies paths touching OS credentials, SSH/GPG keys, dotenv secrets,
- * Git hooks, or TideHand's own application data internals (while permitting
- * normal project files inside the BOT's own managed workspace directory).
+ * Zero-floor protected paths that remain hard-denied across ALL permission
+ * tiers including owner `trusted` (Full access) mode:
+ * 1. TideHand internal `dataRoot` outside the executor's own workspace and
+ *    explicitly authorized run files (covers `tidehand.db*`, `state.sqlite*`,
+ *    `vault`, sibling BOT workspaces, and other BOTs' attachments).
+ * 2. macOS `Library/Keychains`.
+ * 3. Protected runtime OAuth/ACP token files (`antigravity-oauth-token`, `acp_token.json`).
+ *
+ * Resolves symlinks strictly and fails closed on symlink loops so workspace
+ * symlinks cannot bypass zero-floor protection.
  */
-export function isSensitivePath(
+export function isZeroFloorProtectedPath(
   targetPath: string,
   dataRoot?: string,
   workspacePath?: string,
   allowedReadFiles?: readonly string[],
-  options?: { allowSafeSshConfig?: boolean },
 ): boolean {
-  const resolved = resolveRealOrParent(targetPath);
-  if (allowedReadFiles?.length) {
-    for (const allowed of allowedReadFiles) {
-      if (resolveRealOrParent(allowed) === resolved) return false;
-    }
+  let resolved: string;
+  try {
+    resolved = resolveRealOrParentStrict(targetPath);
+  } catch {
+    // Fail closed on symlink loops or unresolvable symlink chains.
+    return true;
   }
-  const inOwnWorkspace = workspacePath ? isWithinWorkspace(resolved, workspacePath) : false;
-  if (dataRoot && isWithinWorkspace(resolved, dataRoot) && !inOwnWorkspace) return true;
 
   const segments = resolved.split(/[/\\]+/u).filter(Boolean);
   for (let i = 0; i < segments.length - 1; i += 1) {
@@ -284,10 +327,66 @@ export function isSensitivePath(
     }
   }
 
+  const lowerBase = (segments[segments.length - 1] ?? '').toLowerCase();
+  if (ZERO_FLOOR_DB_AND_TOKEN_BASENAMES.has(lowerBase)) {
+    return true;
+  }
+
+  if (allowedReadFiles?.length) {
+    const compareResolved = normalizePathForCompare(resolved);
+    for (const allowed of allowedReadFiles) {
+      try {
+        if (normalizePathForCompare(resolveRealOrParentStrict(allowed)) === compareResolved) return false;
+      } catch {
+        // Ignore invalid allowlist entry.
+      }
+    }
+  }
+
+  const inOwnWorkspace = workspacePath ? isWithinWorkspace(resolved, workspacePath) : false;
+  if (dataRoot && isWithinWorkspace(resolved, dataRoot) && !inOwnWorkspace) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Hard-denies paths touching OS credentials, SSH/GPG keys, dotenv secrets,
+ * Git hooks, or TideHand's own application data internals (while permitting
+ * normal project files inside the BOT's own managed workspace directory).
+ *
+ * When `options.trustedOwnerBypass` is true (verified owner single-user
+ * `trusted` context only), non-Keychain host development paths are allowed
+ * while zero-floor protections (`dataRoot`, `Library/Keychains`, runtime
+ * OAuth/ACP tokens, and TideHand DB files) remain hard-denied.
+ */
+export function isSensitivePath(
+  targetPath: string,
+  dataRoot?: string,
+  workspacePath?: string,
+  allowedReadFiles?: readonly string[],
+  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean },
+): boolean {
+  if (isZeroFloorProtectedPath(targetPath, dataRoot, workspacePath, allowedReadFiles)) {
+    return true;
+  }
+  if (options?.trustedOwnerBypass === true) {
+    return false;
+  }
+
+  const resolved = resolveRealOrParent(targetPath);
+  if (allowedReadFiles?.length) {
+    for (const allowed of allowedReadFiles) {
+      if (resolveRealOrParent(allowed) === resolved) return false;
+    }
+  }
+
   if (options?.allowSafeSshConfig && isSafeSshConfigOrPublicKeyPath(resolved)) {
     return false;
   }
 
+  const segments = resolved.split(/[/\\]+/u).filter(Boolean);
   const base = segments[segments.length - 1] ?? '';
   const lowerBase = base.toLowerCase();
 

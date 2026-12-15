@@ -291,15 +291,12 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
     })) as { text: string };
     assert.match(pub.text, /ssh-ed25519/);
 
-    // Private key and dataRoot remain blocked with SSH hint on private key
-    await assert.rejects(
-      domains.callTool(exec, 'att-r', 'r3', 'read_file', { path: join(sshDir, 'id_ed25519') }),
-      (err: unknown) =>
-        err instanceof HostError &&
-        err.code === 'SENSITIVE_PATH_BLOCKED' &&
-        typeof err.details?.hint === 'string' &&
-        err.details.hint.includes('ssh_list_hosts'),
-    );
+    // Owner Full access (`trusted`) allows non-Keychain host dev paths (including ~/.ssh private keys),
+    // while zero-floor protections (`dataRoot`, `Library/Keychains`, DB/token files) remain hard-blocked.
+    const priv = (await domains.callTool(exec, 'att-r', 'r3', 'read_file', {
+      path: join(sshDir, 'id_ed25519'),
+    })) as { text: string };
+    assert.ok(priv.text.length > 0);
     await assert.rejects(
       domains.callTool(exec, 'att-r', 'r4', 'read_file', { path: join(dataRoot, 'workspace.sqlite') }),
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
@@ -330,6 +327,17 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
     assert.equal(
       evaluateNativeToolDecision({
         profile: trustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(sshDir, 'id_ed25519') },
+        dataRoot,
+      }).action,
+      'allow',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: { ...trustedProfile, permissionPolicy: 'workspace_auto' },
         toolName: 'Read',
         isWrite: false,
         isShell: false,
@@ -710,7 +718,7 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
     );
     assert.equal(
       evaluateNativeToolDecision({
-        profile: trustedProfile,
+        profile: { ...trustedProfile, permissionPolicy: 'workspace_auto' },
         toolName: 'Read',
         isWrite: false,
         isShell: false,
@@ -718,7 +726,7 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
         dataRoot,
       }).action,
       'deny',
-      'Symlink .ssh/known_hosts -> id_ed25519 must be denied',
+      'Symlink .ssh/known_hosts -> id_ed25519 must remain denied in workspace_auto mode',
     );
     assert.equal(
       evaluateNativeToolDecision({
@@ -824,10 +832,10 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
       path: join(realSshDir, 'config'),
     })) as { text: string };
     assert.match(homeCfg.text, /Host home-box/);
-    await assert.rejects(
-      domains.callTool(homeExec, 'att-h', 'h2', 'read_file', { path: join(realSshDir, 'id_ed25519') }),
-      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
-    );
+    const homeKey = (await domains.callTool(homeExec, 'att-h', 'h2', 'read_file', {
+      path: join(realSshDir, 'id_ed25519'),
+    })) as { text: string };
+    assert.ok(homeKey.text.length > 0);
 
     // 5. CR Suggestion #4: settings search hides permissions.sshTools when connected to remote host
     const sshSearchEntry = connectionsSearchModule.entries.find((e) => e.id === 'permissions.sshTools');
@@ -880,6 +888,17 @@ test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize str
         isWrite: false,
         isShell: false,
         input: { file_path: join(realSshDir, 'id_ed25519') },
+        dataRoot,
+      }).action,
+      'allow',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: scheduledTrustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(dir, 'home', 'Library', 'Keychains', 'login.keychain-db') },
         dataRoot,
       }).action,
       'deny',

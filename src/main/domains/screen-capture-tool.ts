@@ -608,7 +608,6 @@ export async function executeCaptureScreen(
         ? {
             sensitiveReason: 'SENSITIVE_DESKTOP_APP',
             destructive: true,
-            nonBypassableOnTrustedUpgrade: true,
             redactText: true,
           }
         : {
@@ -655,7 +654,7 @@ export async function executeCaptureScreen(
     }
   };
 
-  const requiresConfirmation = isSensitive || deps.trustedAutoApprove !== true;
+  const requiresConfirmation = deps.trustedAutoApprove !== true;
   if (requiresConfirmation) {
     await requestCaptureApproval(isSensitive, sensitiveAppName, sensitiveTargetWindow);
   }
@@ -668,10 +667,6 @@ export async function executeCaptureScreen(
     region: parsed.region,
     maxPixels: MAX_CAPTURE_PIXELS,
   });
-
-  if (!requiresConfirmation && parsed.target === 'window' && isSensitiveDesktopApp(captured.sourceName)) {
-    await requestCaptureApproval(true, captured.sourceName, true);
-  }
 
   if (!Buffer.isBuffer(captured.png) || captured.png.byteLength === 0) {
     throw new HostError('TOOL_EXECUTION_FAILED', {

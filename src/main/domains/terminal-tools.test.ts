@@ -700,7 +700,7 @@ test('SEC-03 non-owner, external group channel, and disabled-shell guards are en
   }
 });
 
-test('3A-P0-1: interactive shells require explicit approval even in trusted mode and terminal_write enforces dataRoot, desktop-input, and danger guards', async () => {
+test('3A-P0-1: interactive shells require explicit approval in workspace_auto mode and terminal_write enforces dataRoot, Keychain, desktop-input, and danger guards', async () => {
   // Unit checks for interactive shell / REPL detection.
   for (const interactiveCmd of [
     'sh',
@@ -742,13 +742,13 @@ test('3A-P0-1: interactive shells require explicit approval even in trusted mode
     );
   }
 
-  const { store, botId, dataDir, cleanup } = setupFixture({ permissionPolicy: 'trusted' });
+  const { store, botId, dataDir, cleanup } = setupFixture({ permissionPolicy: 'workspace_auto' });
   const manager = createTerminalManager();
   try {
     const { execution } = makeExecution('run-interactive-bypass', botId);
     const startApprovals: ShellApprovalRequest[] = [];
 
-    // CR PoC: under trusted mode, terminal_start({ command: "sh" }) MUST require explicit high-risk approval (not 0 approvals).
+    // Under workspace_auto, terminal_start({ command: "sh" }) MUST require explicit high-risk approval.
     const started = await manager.start({
       store,
       execution,
@@ -766,13 +766,25 @@ test('3A-P0-1: interactive shells require explicit approval even in trusted mode
 
     const terminalId = String(started.terminalId);
 
-    // 1. terminal_write referencing dataRoot MUST be hard-blocked with SENSITIVE_PATH_BLOCKED.
+    // 1. terminal_write referencing dataRoot or Keychains MUST be hard-blocked with SENSITIVE_PATH_BLOCKED.
     const writeApprovals: ShellApprovalRequest[] = [];
     await assert.rejects(
       manager.write({
         store,
         execution,
         input: { terminalId, data: `cat "${dataDir}/secret-db.txt"\n` },
+        approveShell: async (req) => {
+          writeApprovals.push(req);
+        },
+        dataRoot: dataDir,
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+    await assert.rejects(
+      manager.write({
+        store,
+        execution,
+        input: { terminalId, data: 'security find-generic-password -s foo\n' },
         approveShell: async (req) => {
           writeApprovals.push(req);
         },

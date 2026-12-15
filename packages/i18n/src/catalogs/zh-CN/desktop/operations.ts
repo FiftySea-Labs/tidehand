@@ -124,9 +124,9 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
     '定时/无人值守运行已快速拦截需要人工确认的操作（{tool} · {domain}），未挂起等待。',
   'desktop.operations.unattendedApprovalBlockedByExecutorNotice':
     '定时/无人值守运行在「{name}」中拦截了需要确认的操作（{tool}），未挂起等待。',
-  'desktop.operations.switchExecutorToTrusted': '将「{name}」设为高信任',
-  'desktop.operations.switchExecutorToTrustedAndRetry': '将「{name}」设为高信任并重试',
-  'desktop.operations.switchedExecutorToTrustedNotice': '已将「{name}」切换为高信任模式。',
+  'desktop.operations.switchExecutorToTrusted': '将「{name}」设为完全访问',
+  'desktop.operations.switchExecutorToTrustedAndRetry': '将「{name}」设为完全访问并重试',
+  'desktop.operations.switchedExecutorToTrustedNotice': '已将「{name}」切换为完全访问模式。',
   'desktop.operations.scheduleReadinessBlocking': '「{name}」当前权限为「{policy}」，定时自动执行将会被拦截。',
   'desktop.operations.scheduleReadinessWarning': '「{name}」当前权限为「{policy}」，定时执行调用需审批工具时会被拦截。',
   'desktop.operations.scheduleReadinessChildBot':
@@ -134,7 +134,7 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.scheduleReadinessChildFlow':
     '定时流程调用的子流程「{name}」当前权限为「{policy}」，无人值守执行时可能被拦截。',
   'desktop.operations.scheduleReadinessUnpinnedStep':
-    '「{name}」的步骤「{step}」未固定目标，非高信任模式下定时执行将被拦截。',
+    '「{name}」的步骤「{step}」未固定目标，非完全访问模式下定时执行将被拦截。',
   'desktop.operations.scheduleReadinessApprovalStep':
     '「{name}」的步骤「{step}」需要人工审批，无法在无人值守定时任务中完成。',
   'desktop.operations.scheduleReadinessMcpGrantMissing':
@@ -146,18 +146,18 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.scheduleReadinessMcpIrreversible':
     '「{name}」使用的 MCP 工具「{tool}」属于不可逆/破坏性操作，始终需要人工确认。',
   'desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted':
-    '「{name}」的工作区技能尚未受信任。高信任模式不会自动信任仓库内置技能，请先在「应用与技能」中确认信任。',
+    '「{name}」的工作区技能尚未受信任。完全访问模式不会自动信任仓库内置技能，请先在「应用与技能」中确认信任。',
   'desktop.operations.scheduleReadinessChildPrivilegeDrift':
     '步骤「{step}」绑定的目标「{name}」在绑定后被提权，请在流程检查器中重新确认或限制其权限上限。',
   'desktop.operations.openWorkspaceSkillTrust': '前往信任工作区技能',
   'desktop.operations.scheduleReadinessNestingDepthExceeded':
     '子流程「{name}」的嵌套层级超过最大安全检查深度，无法确认无人值守执行就绪。',
-  'desktop.operations.scheduleReadinessUpgradeConfirmTitle': '将「{name}」切换为高信任模式？',
-  'desktop.operations.scheduleReadinessUpgradeConfirmAction': '切换为高信任',
-  'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': '切换为高信任并重试',
+  'desktop.operations.scheduleReadinessUpgradeConfirmTitle': '将「{name}」切换为完全访问模式？',
+  'desktop.operations.scheduleReadinessUpgradeConfirmAction': '切换为完全访问',
+  'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': '切换为完全访问并重试',
   'desktop.operations.policyLabelAsk': '每次确认',
   'desktop.operations.policyLabelWorkspaceAuto': '工作区自动',
-  'desktop.operations.policyLabelTrusted': '高信任',
+  'desktop.operations.policyLabelTrusted': '完全访问',
   'desktop.operations.openedBrowserProfileNotice': '已打开内置浏览器（{profile}），完成登录后可点击重试。',
   'desktop.operations.openComposer': '打开并填入输入框',
   'desktop.operations.openFullRunPage': '打开完整运行页',
@@ -377,9 +377,9 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.scheduleToggleOutcomeUnknown':
     '连接超时，暂无法确认开关是否已更新。正在刷新状态，请先核对列表再决定是否重试。',
   'desktop.operations.noMatchingSchedules': '没有符合条件的定时任务。',
-  'desktop.operations.enableTrustedAndRerun': '设为高信任并重跑',
+  'desktop.operations.enableTrustedAndRerun': '设为完全访问并重跑',
   'desktop.operations.enableTrustedAndRerunConfirm':
-    '将「{name}」设为高信任模式并立即重跑？已启用工具将自动放行，不再暂停审批；仅流程显式审批节点与权限提升仍需确认。',
+    '将「{name}」设为完全访问模式并立即重跑？已启用工具将自动放行，不再暂停审批；仅系统钥匙串、TideHand 内部数据库、流程显式审批节点与权限提升仍受保护。',
   'desktop.operations.calendarAllEntities': '全部',
   'desktop.operations.calendarFilterByEntity': '按助手或流程筛选日历',
   'desktop.operations.calendarLegendMore': '展开 +{count}',

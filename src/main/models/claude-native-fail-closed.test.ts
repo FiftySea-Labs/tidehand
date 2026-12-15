@@ -379,8 +379,8 @@ test('B-44: Codex trusted profile uses untrusted approvalPolicy and Claude uncla
     isUnknownTool: true,
   });
 
-  // 3. Unknown native tool in Plan Mode -> deny; in unattended/trusted -> high-risk ask with UNKNOWN_NATIVE_TOOL_REVIEW
-  // so approvalService.approveNativeTool serves as the single fail-closed gate with unattended telemetry.
+  // 3. Unknown native tool in Plan Mode -> deny; in owner trusted (Full access) -> auto-allow;
+  // in workspace_auto / ask -> high-risk ask with UNKNOWN_NATIVE_TOOL_REVIEW.
   const planDecision = evaluateNativeToolDecision({
     profile: makeTrustedProfile(ws, { planMode: true }),
     toolName: 'FutureWriteTool',
@@ -391,18 +391,18 @@ test('B-44: Codex trusted profile uses untrusted approvalPolicy and Claude uncla
   });
   assert.equal(planDecision.action, 'deny');
 
-  const unattendedDecision = evaluateNativeToolDecision({
-    profile: makeTrustedProfile(ws, { failClosedOnApproval: true }),
+  const workspaceAutoUnknownDecision = evaluateNativeToolDecision({
+    profile: makeTrustedProfile(ws, { permissionPolicy: 'workspace_auto', failClosedOnApproval: true }),
     toolName: 'FutureWriteTool',
     isWrite: false,
     isShell: false,
     isUnknownTool: true,
     input: {},
   });
-  assert.equal(unattendedDecision.action, 'ask');
-  assert.equal(unattendedDecision.riskLevel, 'high');
-  assert.equal(unattendedDecision.reason, 'UNKNOWN_NATIVE_TOOL_REVIEW');
-  assert.equal(unattendedDecision.sessionScopeKey, undefined);
+  assert.equal(workspaceAutoUnknownDecision.action, 'ask');
+  assert.equal(workspaceAutoUnknownDecision.riskLevel, 'high');
+  assert.equal(workspaceAutoUnknownDecision.reason, 'UNKNOWN_NATIVE_TOOL_REVIEW');
+  assert.equal(workspaceAutoUnknownDecision.sessionScopeKey, undefined);
 
   const trustedUnknownDecision = evaluateNativeToolDecision({
     profile: trustedProfile,
@@ -412,7 +412,5 @@ test('B-44: Codex trusted profile uses untrusted approvalPolicy and Claude uncla
     isUnknownTool: true,
     input: {},
   });
-  assert.equal(trustedUnknownDecision.action, 'ask');
-  assert.equal(trustedUnknownDecision.riskLevel, 'high');
-  assert.equal(trustedUnknownDecision.sessionScopeKey, undefined);
+  assert.equal(trustedUnknownDecision.action, 'allow');
 });

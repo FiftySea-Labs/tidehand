@@ -24,5 +24,5 @@ Use this Skill when operating native macOS desktop applications through TideHand
 
 - **Accessibility tree first**: inspect UI elements via accessibility/window read tools before issuing coordinate clicks.
 - **Verify state after mutations**: re-read the focused window or take a fresh capture after clicking or typing instead of firing blind click chains.
-- **Handle sensitive apps carefully**: Keychain Access, password managers (1Password, Bitwarden, Passwords), and System Settings require explicit confirmation under `ask` and `workspace_auto` modes; even under `trusted` mode, avoid unintended clicks or text entry in credential or system windows unless explicitly requested.
+- **Handle sensitive apps carefully**: Keychain Access, password managers (1Password, Bitwarden, Passwords), and System Settings require explicit confirmation under `ask` and `workspace_auto` modes; under owner Full access (`trusted`), desktop control and `capture_screen` proceed without routine popups, so avoid unintended clicks or text entry in credential or system windows unless explicitly requested. macOS Keychain filesystem paths and CLI Keychain dump commands remain hard-blocked across all tiers.
 - **Yield cleanly**: if the user moves the mouse or interrupts automation (`CUA_USER_YIELDED`), pause immediately and confirm before resuming.

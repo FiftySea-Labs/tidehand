@@ -14,7 +14,7 @@ Use this Skill when the user asks to adjust TideHand's appearance, theme preset,
    - Call `app_capabilities({ scope: "control", section: "appearance" })` (or `language`, `notifications`, `shortcuts`, `desktop_behavior`).
    - Do not guess theme IDs, accent names, or shortcut keys — read the exact `allowed` schema from `app_capabilities`.
 2. **Apply changes with built-in one-click Undo**:
-   - Call `app_settings_update({ section: "appearance", patch: { ... } })` for Tier-1 preferences (applies immediately with persistent SQLite Undo in Standard/Trusted mode).
+   - Call `app_settings_update({ section: "appearance", patch: { ... } })` for Tier-1 preferences (applies immediately with persistent SQLite Undo in Workspace Auto and Full Access (`trusted`) modes).
    - Call `app_settings_reset({ section: "appearance" | "notifications" | "shortcuts" })` to restore factory defaults safely without touching user data or memories.
 3. **Design tokens & custom theme reference**:
    - Call `read_skill_file({ skillId: "system:tidehand-theme-author", path: "references/theme-tokens.md" })` when guiding custom dual-mode themes or WCAG contrast requirements.

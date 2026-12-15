@@ -134,5 +134,5 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.filterByGroup': 'Filter by group',
   'desktop.nav.collapsedGroupUnread': '{count} unread',
   'desktop.nav.groupTrustedDowngradeNotice':
-    'Group safety: Members do not inherit Trusted auto-approval inside group chats; write and sensitive tools still require approval.',
+    'Group safety: Members do not inherit Full access auto-approval inside group chats; write and sensitive tools still require approval.',
 });

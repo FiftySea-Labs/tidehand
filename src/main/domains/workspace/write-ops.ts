@@ -150,7 +150,11 @@ export async function executeWorkspaceWrite(
       if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || (ws.isEphemeralOutput && !trustedOwnerBypass)) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
-      if (await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal)) {
+      if (
+        await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal, {
+          trustedOwnerBypass,
+        })
+      ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED');
       }
     }
@@ -159,7 +163,12 @@ export async function executeWorkspaceWrite(
     const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
     if (
       !displayPath ||
-      (isInsideWorkspace && (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))
+      (isInsideWorkspace &&
+        ((await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal, {
+          trustedOwnerBypass: true,
+        })) ||
+          (!trustedOwnerBypass &&
+            (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))))
     ) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }

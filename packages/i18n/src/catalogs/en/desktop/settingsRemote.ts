@@ -227,7 +227,7 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.scanWithFeishuOrLark':
     'Scan with Feishu or Lark mobile app to create and bind a personal bot automatically. Credentials stay locally on this Mac.',
   'desktop.settingsRemote.selectedBotBindsALocal':
-    'Selected BOT binds a local directory or trusted policy; tool calls will require your confirmation and block global MCP.',
+    'Selected BOT binds a local directory or Full access policy; tool calls will require your confirmation and block global MCP.',
   'desktop.settingsRemote.selfHostedRelayUrl': 'Self-hosted relay URL',
   'desktop.settingsRemote.sendInteractiveApprovalCardsWhen':
     'Send interactive approval cards when a background scheduled run requires owner confirmation.',
@@ -247,7 +247,7 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.testMessage': 'Test message',
   'desktop.settingsRemote.testPushForwardedToDevice': 'Test push forwarded to {forwarded}/{attempted} device(s).',
   'desktop.settingsRemote.thisBotHasALocal':
-    'This BOT has a local directory or trusted policy; family runs still require your approval for tools and block global MCP.',
+    'This BOT has a local directory or Full access policy; family runs still require your approval for tools and block global MCP.',
   'desktop.settingsRemote.thisMacLocal': 'This Mac (Local)',
   'desktop.settingsRemote.toolApprovalAuthority': 'Tool approval authority',
   'desktop.settingsRemote.unlimited': 'Unlimited',

@@ -16,7 +16,7 @@ Use this Skill whenever the user asks to install, inspect, create, update, bind,
 
 2. **Install a Skill from a local folder or `.zip` archive**
    - Call `create_skill({ sourcePath })` directly with the absolute path to a `.zip` archive or a directory containing `SKILL.md`.
-   - In `ask` or `workspace_auto` mode, TideHand safely inspects non-sensitive local paths and presents an explicit **F10 confirmation card** to the host owner — you do **not** need to ask the user to switch to Trusted mode just to install a local Skill.
+   - In `ask` or `workspace_auto` mode, TideHand safely inspects non-sensitive local paths and presents an explicit **F10 confirmation card** to the host owner — you do **not** need to ask the user to switch to Full access (`trusted`) mode just to install a local Skill.
    - Never attempt to copy files directly into TideHand's internal data root using `run_shell`. Always use `create_skill`.
 
 3. **Author or update a managed Skill inline**

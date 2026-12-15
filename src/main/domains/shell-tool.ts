@@ -15,7 +15,8 @@ import {
 } from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
-import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
+import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
+import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import {
   assessShellCommand,
   shellSegmentsReferenceOutsideWorkspace,
@@ -383,8 +384,19 @@ export async function prepareShellExecution(params: {
         dataRoot,
       });
 
-  // Hard self-protection invariant: unsandboxed shell commands (including owner `trusted` mode)
-  // may never access TideHand's internal dataRoot / SQLite database files.
+  // Hard zero-floor invariants across ALL permission tiers (including owner `trusted` mode):
+  // never allow shell commands to access macOS Keychains, runtime OAuth/ACP tokens, or
+  // TideHand's internal dataRoot / SQLite database files when running unsandboxed.
+  if (RUNTIME_TOKEN_SHELL_RE.test(command)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', {
+      reason: 'Shell commands cannot access protected runtime OAuth or ACP token files.',
+    });
+  }
+  if (shellReferencesKeychain(command, realCwd)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', {
+      reason: 'Shell commands cannot access macOS Keychains.',
+    });
+  }
   if (!plan.sandboxed && shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths)) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', {
       reason: 'Shell commands cannot access TideHand internal data storage or database files.',

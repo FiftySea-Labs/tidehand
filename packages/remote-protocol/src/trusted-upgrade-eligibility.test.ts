@@ -89,6 +89,15 @@ test('isTrustedUpgradeEligibleApprovalDetails allows eligible routine and high-r
         riskLevel: 'medium',
       },
     ],
+    [
+      'unclassified native CLI tool review (auto-allowed under Full access)',
+      {
+        type: 'native_tool',
+        toolName: 'FutureNativeTool',
+        riskLevel: 'high',
+        reason: 'UNKNOWN_NATIVE_TOOL_REVIEW',
+      },
+    ],
   ];
 
   for (const [label, details] of eligibleCases) {

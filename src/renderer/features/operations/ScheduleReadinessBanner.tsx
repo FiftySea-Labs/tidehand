@@ -217,7 +217,9 @@ export function ScheduleReadinessBanner(props: {
                   : t('attention.ui.switchTrustedConfirmBody')}
               </p>
               <div class="dialog-footer-actions">
-                <Action onClick={() => setConfirmTarget(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action autoFocus onClick={() => setConfirmTarget(undefined)}>
+                  {t('desktop.base.cancel')}
+                </Action>
                 <Action danger disabled={action.pending()} onClick={handleConfirmUpgrade}>
                   {t('desktop.operations.scheduleReadinessUpgradeConfirmAction')}
                 </Action>

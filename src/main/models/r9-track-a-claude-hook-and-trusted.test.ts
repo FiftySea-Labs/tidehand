@@ -591,7 +591,7 @@ test('R9-P1-8: isTrustedOwnerExecutionProfile converges Codex, Claude sandbox, S
     assert.deepEqual(trustedSshAgentEnv(autoFlowProfile), {});
     assert.deepEqual(trustedSshAgentEnv({ ...trustedFlowProfile, planMode: true }), {});
 
-    // 6. evaluateNativeToolDecision: safe ~/.ssh/config read & SSH shell allowed, private key & dataRoot still denied
+    // 6. evaluateNativeToolDecision: owner trusted allows non-Keychain host dev paths, while Keychains & dataRoot remain denied
     assert.equal(
       evaluateNativeToolDecision({
         profile: trustedScheduleProfile,
@@ -610,6 +610,28 @@ test('R9-P1-8: isTrustedOwnerExecutionProfile converges Codex, Claude sandbox, S
         isWrite: false,
         isShell: false,
         input: { file_path: join(homedir(), '.ssh', 'id_rsa') },
+        dataRoot,
+      }).action,
+      'allow',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: autoFlowProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(homedir(), '.ssh', 'id_rsa') },
+        dataRoot,
+      }).action,
+      'deny',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedScheduleProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(homedir(), 'Library', 'Keychains', 'login.keychain-db') },
         dataRoot,
       }).action,
       'deny',

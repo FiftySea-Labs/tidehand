@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
-import { isSensitiveCredentialPath, resolveRealOrParent } from './sensitive-paths';
+import { isSensitiveCredentialPath, normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
 import {
   extractEmbeddedSubstitutions,
   isInputRedirOp,
@@ -39,8 +39,8 @@ const MAX_GUARD_DEPTH = 3;
 type DataRootPathClass = 'outside' | 'own_workspace' | 'allowed_readonly' | 'forbidden';
 
 function isWithinDir(candidate: string, dirPath: string): boolean {
-  const realCandidate = resolveRealOrParent(candidate);
-  const realDir = resolveRealOrParent(dirPath);
+  const realCandidate = normalizePathForCompare(resolveRealOrParent(candidate));
+  const realDir = normalizePathForCompare(resolveRealOrParent(dirPath));
   if (realCandidate === realDir) return true;
   const prefix = realDir.endsWith(sep) ? realDir : `${realDir}${sep}`;
   return realCandidate.startsWith(prefix);
@@ -133,7 +133,11 @@ export function shellReferencesDataRoot(
   const realOwnWorkspace = ownWorkspacePath ? resolveRealOrParent(ownWorkspacePath) : undefined;
   const realAllowedFiles =
     allowedDataRootFiles && allowedDataRootFiles.length > 0
-      ? new Set(allowedDataRootFiles.filter(Boolean).map((filePath) => resolveRealOrParent(filePath)))
+      ? new Set(
+          allowedDataRootFiles
+            .filter(Boolean)
+            .map((filePath) => normalizePathForCompare(resolveRealOrParent(filePath))),
+        )
       : undefined;
   const realAllowedReadDirs =
     allowedDataRootReadDirs && allowedDataRootReadDirs.length > 0
@@ -150,7 +154,7 @@ export function shellReferencesDataRoot(
 
   const isAllowedReadOnlyPath = (resolved: string): boolean => {
     if (isAlwaysBlockedPath(resolved)) return false;
-    if (realAllowedFiles?.has(resolved)) return true;
+    if (realAllowedFiles?.has(normalizePathForCompare(resolved))) return true;
     if (realAllowedReadDirs?.some((dir) => isWithinDir(resolved, dir))) return true;
     return false;
   };
@@ -179,16 +183,19 @@ export function shellReferencesDataRoot(
       return classifyWordAsPath(varAssign[2]!, baseDir);
     }
 
-    const embedsDataRoot = expanded.includes(dataRoot) || expanded.includes(realDataRoot);
+    const compareExpanded = normalizePathForCompare(expanded);
+    const compareDataRoot = normalizePathForCompare(dataRoot);
+    const compareRealDataRoot = normalizePathForCompare(realDataRoot);
+    const embedsDataRoot = compareExpanded.includes(compareDataRoot) || compareExpanded.includes(compareRealDataRoot);
     if (embedsDataRoot) {
       // Never resolve an inline script or compound expression containing dataRoot relative to ownWorkspacePath.
       if (!isAbsolute(expanded) || /['"`\n\r;()]/.test(expanded) || expanded.includes('$(')) {
         return 'forbidden';
       }
       // Reject a single token that embeds multiple occurrences of dataRoot.
-      const needle = expanded.includes(dataRoot) ? dataRoot : realDataRoot;
-      const firstIdx = expanded.indexOf(needle);
-      if (firstIdx >= 0 && expanded.indexOf(needle, firstIdx + needle.length) >= 0) {
+      const needle = compareExpanded.includes(compareDataRoot) ? compareDataRoot : compareRealDataRoot;
+      const firstIdx = compareExpanded.indexOf(needle);
+      if (firstIdx >= 0 && compareExpanded.indexOf(needle, firstIdx + needle.length) >= 0) {
         return 'forbidden';
       }
       const cls = classifyPath(expanded, baseDir);
@@ -611,13 +618,15 @@ export function shellReferencesDataRoot(
   }
 
   // Substring fallback for unparseable / obfuscated command lines:
-  // every raw occurrence of dataRoot / realDataRoot must extract to a clean path token
-  // that resolves strictly inside ownWorkspacePath or an allowed read-only target.
+  // every raw occurrence of dataRoot / realDataRoot (case-folded on macOS/Windows) must extract
+  // to a clean path token that resolves strictly inside ownWorkspacePath or an allowed read-only target.
+  const compareCommand = normalizePathForCompare(command);
   const allRawOccurrencesVerified = (rootNeedle: string): boolean => {
     if (!rootNeedle) return true;
+    const compareNeedle = normalizePathForCompare(rootNeedle);
     let searchFrom = 0;
-    while (searchFrom < command.length) {
-      const idx = command.indexOf(rootNeedle, searchFrom);
+    while (searchFrom < compareCommand.length) {
+      const idx = compareCommand.indexOf(compareNeedle, searchFrom);
       if (idx < 0) break;
       const candidate = extractRawPathCandidate(command, idx, rootNeedle.length);
       const cls = classifyPath(candidate, cwd);
@@ -635,9 +644,9 @@ export function shellReferencesDataRoot(
   if (
     dataRootBase &&
     dataRootBase.length >= 4 &&
-    command.includes(dataRootBase) &&
+    compareCommand.includes(normalizePathForCompare(dataRootBase)) &&
     /\b(?:vault|bots|schedules|attention_requests)\b/i.test(command) &&
-    (!realOwnWorkspace || !command.includes(realOwnWorkspace))
+    (!realOwnWorkspace || !compareCommand.includes(normalizePathForCompare(realOwnWorkspace)))
   ) {
     return true;
   }
