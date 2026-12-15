@@ -101,8 +101,10 @@ test('computeLiveActivitySnapshot builds running Flow progress and attention pri
 
   assert.ok(runningFlow);
   assert.equal(runningFlow.status, 'running');
+  assert.equal(runningFlow.entityKind, 'flow');
   assert.equal(runningFlow.entityName, 'Nightly Release Pipeline');
-  assert.equal(runningFlow.detail, 'Running test suite');
+  assert.equal(runningFlow.detail, 'Run integration tests');
+  assert.equal(runningFlow.progressMode, 'determinate');
   assert.equal(runningFlow.stepCompleted, 1);
   assert.equal(runningFlow.stepTotal, 3);
   assert.equal(runningFlow.runningCount, 1);
@@ -590,4 +592,391 @@ test('createLiveActivitySyncScheduler throttles bursty running updates to 250ms 
   assert.equal(flushCount, 3);
   assert.equal(pendingFn, null);
   scheduler.dispose();
+});
+
+test('screenshot regression: BOT run with 11 confirmed steps and raw JSON run_shell summary renders clean Chinese intent with no 0/12 bar', () => {
+  const confirmedSteps = Array.from({ length: 11 }, (_, idx) => ({
+    id: `s-${idx + 1}`,
+    name: 'read_file',
+    title: `Read file-${idx + 1}.ts`,
+    status: 'confirmed',
+  }));
+  const snap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      bots: [
+        {
+          id: 'bot-adou',
+          name: '阿斗',
+          avatar: { kind: 'initials', version: 2, tone: 'coral' },
+        },
+      ],
+      activeRuns: {
+        'run-adou': {
+          runId: 'run-adou',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: 1_760_000_000_000,
+          steps: [
+            ...confirmedSteps,
+            {
+              id: 's-12',
+              name: 'run_shell',
+              title: 'run_shell',
+              status: 'running',
+              summary: '{"command":"date \\"+%Y-%m-%d %H:%M %Z\\""}',
+            },
+          ],
+          lastSeq: 24,
+        },
+      },
+      runTargets: {
+        'run-adou': { kind: 'bot', botId: 'bot-adou', sessionId: 'sess-adou' },
+      },
+    }),
+  );
+
+  assert.ok(snap);
+  assert.equal(snap.status, 'running');
+  assert.equal(snap.phase, 'tool');
+  assert.equal(snap.phaseLabel, '执行中');
+  assert.equal(snap.entityKind, 'bot');
+  assert.equal(snap.entityName, '阿斗');
+  assert.equal(snap.avatarKind, 'initials');
+  assert.equal(snap.avatarTone, 'coral');
+  assert.equal(snap.avatarGlyph, '阿');
+  assert.equal(snap.detail, '正在查看当前系统时间');
+  assert.equal(snap.detail.includes('{'), false);
+  assert.equal(snap.progressMode, 'indeterminate');
+  assert.equal(snap.stepCompleted, 0);
+  assert.equal(snap.stepTotal, 0);
+  assert.equal(snap.shortCriticalText, '运行中');
+});
+
+test('Flow DAG uses flow.steps + stepResults for determinate progress and supports confirmed status', () => {
+  const snap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      flows: [
+        {
+          id: 'flow-dag',
+          name: '夜间发布流程',
+          avatar: { kind: 'initials', version: 2, tone: 'cobalt' },
+          steps: [
+            { id: 'n1', title: '拉取代码' },
+            { id: 'n2', title: '安装依赖' },
+            { id: 'n3', title: '执行集成测试' },
+            { id: 'n4', title: '构建产物' },
+            { id: 'n5', title: '发布通知' },
+          ],
+        },
+      ],
+      activeRuns: {
+        'run-dag': {
+          runId: 'run-dag',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: 1_760_000_000_000,
+          steps: [],
+          stepResults: {
+            n1: { status: 'succeeded', required: true },
+            n2: { status: 'cached', required: true },
+            n3: { status: 'running', required: true },
+            n4: { status: 'pending', required: true },
+            n5: { status: 'pending', required: false },
+          },
+          lastSeq: 9,
+        },
+      },
+      runTargets: {
+        'run-dag': { kind: 'flow', flowId: 'flow-dag' },
+      },
+    }),
+  );
+
+  assert.ok(snap);
+  assert.equal(snap.entityKind, 'flow');
+  assert.equal(snap.progressMode, 'determinate');
+  assert.equal(snap.stepCompleted, 2);
+  assert.equal(snap.stepTotal, 5);
+  assert.equal(snap.detail, '执行集成测试');
+  assert.equal(snap.shortCriticalText, '2/5');
+});
+
+test('BOT phases distinguish thinking, responding, attention kinds without repeating entity name, and resolve custom avatar cache', () => {
+  const assetId = 'a'.repeat(64);
+  const thinkingSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      bots: [
+        {
+          id: 'bot-1',
+          name: '采采分析员',
+          avatar: { kind: 'image', version: 2, assetId, mimeType: 'image/png', tone: 'violet' },
+        },
+      ],
+      avatarFilesByAssetId: { [assetId]: 'avatar-aaaaaaaaaaaaaaaa.png' },
+      activeRuns: {
+        'run-think': {
+          runId: 'run-think',
+          status: 'running',
+          text: '',
+          reasoningText: '1. 先核对数据\n\n- **比对近七日持仓收益变化**',
+          startedAt: 1_760_000_000_000,
+          steps: [],
+          lastSeq: 3,
+        },
+      },
+      runTargets: { 'run-think': { kind: 'bot', botId: 'bot-1', sessionId: 's1' } },
+    }),
+  );
+  assert.ok(thinkingSnap);
+  assert.equal(thinkingSnap.phase, 'thinking');
+  assert.equal(thinkingSnap.phaseLabel, '思考中');
+  assert.equal(thinkingSnap.detail, '比对近七日持仓收益变化');
+  assert.equal(thinkingSnap.avatarKind, 'image');
+  assert.equal(thinkingSnap.avatarFileName, 'avatar-aaaaaaaaaaaaaaaa.png');
+
+  const replyingSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      bots: [{ id: 'bot-1', name: '阿斗', avatar: { kind: 'emoji', version: 2, emoji: '🦊', tone: 'amber' } }],
+      activeRuns: {
+        'run-reply': {
+          runId: 'run-reply',
+          status: 'running',
+          text: '这是非常私密的草稿内容不应该直接露在锁屏上',
+          reasoningText: '',
+          startedAt: 1_760_000_000_000,
+          steps: [],
+          lastSeq: 4,
+        },
+      },
+      runTargets: { 'run-reply': { kind: 'bot', botId: 'bot-1', sessionId: 's1' } },
+    }),
+  );
+  assert.ok(replyingSnap);
+  assert.equal(replyingSnap.phase, 'responding');
+  assert.equal(replyingSnap.phaseLabel, '回复中');
+  assert.equal(replyingSnap.detail, '正在整理并输出回复…');
+  assert.equal(replyingSnap.avatarKind, 'emoji');
+  assert.equal(replyingSnap.avatarGlyph, '🦊');
+
+  const shellApprovalSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      bots: [{ id: 'bot-1', name: '阿斗' }],
+      activeRuns: {
+        'run-att': {
+          runId: 'run-att',
+          status: 'waiting_approval',
+          text: '',
+          reasoningText: '',
+          startedAt: 1_760_000_000_000,
+          steps: [],
+          lastSeq: 5,
+        },
+      },
+      runTargets: { 'run-att': { kind: 'bot', botId: 'bot-1', sessionId: 's1' } },
+      attentions: [
+        {
+          id: 'att-shell',
+          runId: 'run-att',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: 1_760_000_010_000,
+          version: 1,
+          details: { toolName: 'run_shell', entityName: '阿斗' },
+        },
+      ],
+    }),
+  );
+  assert.ok(shellApprovalSnap);
+  assert.equal(shellApprovalSnap.status, 'attention');
+  assert.equal(shellApprovalSnap.phaseLabel, '待批准');
+  assert.equal(shellApprovalSnap.detail, '请求执行终端命令，轻点进入应用审阅');
+  assert.equal(shellApprovalSnap.detail.includes('阿斗'), false);
+  assert.equal(shellApprovalSnap.progressMode, 'none');
+});
+
+test('CR P1 regressions: multi-attention localized phaseLabel, clock-skew clamp, Flow DAG boundaries, and Flow terminal after attention', () => {
+  const nowMs = 1_760_000_000_000;
+  // 1. Multi-attention phaseLabel uses localized phrase instead of bare digit, and clamps future host clock skew.
+  const multiAtt = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      attentions: [
+        {
+          id: 'att-1',
+          runId: 'run-1',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: nowMs + 15_000,
+          version: 1,
+          details: { entityName: '阿斗' },
+        },
+        {
+          id: 'att-2',
+          runId: 'run-2',
+          kind: 'input',
+          status: 'pending',
+          createdAt: nowMs + 20_000,
+          version: 1,
+          details: { entityName: '阿斗' },
+        },
+      ],
+    }),
+  );
+  assert.ok(multiAtt);
+  assert.equal(multiAtt.phaseLabel, '2 项待确认');
+  assert.equal(multiAtt.startedAtEpochSec, Math.floor(nowMs / 1000));
+
+  // 2. Flow with stepResults before flow.steps hydrates stays determinate.
+  const unhydratedFlow = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      flows: [{ id: 'flow-unhydrated', name: '早报流程' }],
+      activeRuns: {
+        'run-f1': {
+          runId: 'run-f1',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs + 5_000,
+          steps: [],
+          stepResults: {
+            a: { status: 'succeeded', required: true },
+            b: { status: 'running', required: true },
+            c: { status: 'pending', required: true },
+          },
+          lastSeq: 3,
+        },
+      },
+      runTargets: { 'run-f1': { kind: 'flow', flowId: 'flow-unhydrated' } },
+      nowMs,
+    }),
+  );
+  assert.ok(unhydratedFlow);
+  assert.equal(unhydratedFlow.progressMode, 'determinate');
+  assert.equal(unhydratedFlow.stepCompleted, 1);
+  assert.equal(unhydratedFlow.stepTotal, 3);
+  assert.equal(unhydratedFlow.startedAtEpochSec, Math.floor(nowMs / 1000));
+
+  // 3. Flow with known flow.steps (5) never lets 12 inner tool steps inflate denominator before stepResults arrives.
+  const innerTools = Array.from({ length: 12 }, (_, idx) => ({
+    id: `t-${idx}`,
+    name: 'read_file',
+    title: `Read doc-${idx}.md`,
+    status: idx < 11 ? 'confirmed' : 'running',
+  }));
+  const flowWithInnerTools = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      flows: [
+        {
+          id: 'flow-5',
+          name: '五步发布',
+          steps: Array.from({ length: 5 }, (_, i) => ({ id: `n-${i}`, title: `步骤 ${i + 1}` })),
+        },
+      ],
+      activeRuns: {
+        'run-f2': {
+          runId: 'run-f2',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs,
+          steps: innerTools,
+          lastSeq: 12,
+        },
+      },
+      runTargets: { 'run-f2': { kind: 'flow', flowId: 'flow-5' } },
+      nowMs,
+    }),
+  );
+  assert.ok(flowWithInnerTools);
+  assert.equal(flowWithInnerTools.stepTotal, 5);
+  assert.equal(flowWithInnerTools.stepCompleted, 0);
+
+  // 4. Flow transitioning running (5 steps) -> attention -> completed retains Flow terminal completion copy.
+  const fake = createFakeAdapter();
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+    now: () => nowMs,
+    scheduleTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    cancelTimer: () => {},
+  });
+  ctrl.reconcile(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      flows: [
+        {
+          id: 'flow-5',
+          name: '五步发布',
+          steps: Array.from({ length: 5 }, (_, i) => ({ id: `n-${i}`, title: `步骤 ${i + 1}` })),
+        },
+      ],
+      activeRuns: {
+        'run-f3': {
+          runId: 'run-f3',
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs,
+          steps: [],
+          stepResults: {
+            'n-0': { status: 'succeeded', required: true },
+            'n-1': { status: 'running', required: true },
+          },
+          lastSeq: 2,
+        },
+      },
+      runTargets: { 'run-f3': { kind: 'flow', flowId: 'flow-5' } },
+    }),
+  );
+  ctrl.reconcile(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs: nowMs + 2_000,
+      flows: [
+        {
+          id: 'flow-5',
+          name: '五步发布',
+          steps: Array.from({ length: 5 }, (_, i) => ({ id: `n-${i}`, title: `步骤 ${i + 1}` })),
+        },
+      ],
+      activeRuns: {
+        'run-f3': {
+          runId: 'run-f3',
+          status: 'waiting_approval',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs,
+          steps: [],
+          lastSeq: 3,
+        },
+      },
+      runTargets: { 'run-f3': { kind: 'flow', flowId: 'flow-5' } },
+      attentions: [
+        {
+          id: 'att-flow',
+          runId: 'run-f3',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: nowMs + 2_000,
+          version: 1,
+          details: { toolName: 'run_shell' },
+        },
+      ],
+    }),
+  );
+  ctrl.reconcile(makeBaseInput({ language: 'zh-CN', nowMs: nowMs + 5_000 }));
+  assert.equal(fake.ended.length, 1);
+  assert.equal(fake.ended[0]!.detail, '流程已完成 · 共 5 步');
+  ctrl.dispose();
 });

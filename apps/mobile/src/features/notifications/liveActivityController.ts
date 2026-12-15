@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import type { ConnectionState, UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
 import {
   addLiveActivityDismissListener,
   endNativeLiveActivity,
@@ -11,19 +10,32 @@ import {
   type LiveActivityStatus,
   type LiveActivitySupportInfo,
 } from '../../../modules/tidehand-live-activity';
-import { tMobile, type MobileLanguage } from '../../i18n';
+import { tMobile } from '../../i18n';
 import type { MobileKeyValueStorage } from '../../transport/mmkvStorage';
-import type { MobileAttentionItem } from '../attention/attentionStore';
-import type { MobileActiveRunStream, MobileBotSummary, MobileFailedRunSummary } from '../bots/botChatStore';
-import type { MobileFlowSummary } from '../flows/flowStore';
-import type { MobileGroupChat } from '../groups/groupChatStore';
-import { isRunStatusActive, type RemoteCrossHostAttentionItem, type RemoteRunTarget } from '../../stores/remoteStores';
+import { isRunStatusActive } from '../../stores/remoteStores';
+import {
+  computeLiveActivitySnapshot,
+  isDisconnectedForLiveActivity,
+  sanitizeLiveActivityText,
+  type LiveActivityBotInput,
+  type LiveActivityFlowInput,
+  type LiveActivityInputSnapshot,
+  type LiveActivitySnapshot,
+} from './liveActivityPresentation';
+
+export {
+  computeLiveActivitySnapshot,
+  isDisconnectedForLiveActivity,
+  sanitizeLiveActivityText,
+  type LiveActivityBotInput,
+  type LiveActivityFlowInput,
+  type LiveActivityInputSnapshot,
+  type LiveActivitySnapshot,
+};
 
 export const LIVE_ACTIVITY_ENABLED_STORAGE_KEY = 'tidehand.mobile.liveActivity.enabled.v1';
 export const LIVE_ACTIVITY_TERMINAL_HOLD_MS = 20_000;
 export const LIVE_ACTIVITY_RUNNING_THROTTLE_MS = 250;
-const MAX_ENTITY_NAME_CHARS = 48;
-const MAX_DETAIL_CHARS = 80;
 
 // ---------------------------------------------------------------------------
 // Preference store (MMKV-backed, default enabled, pure-Node testable)
@@ -111,282 +123,6 @@ export function resetLiveActivityPreferenceForTests(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Pure Snapshot Computation
-// ---------------------------------------------------------------------------
-
-export interface LiveActivityInputSnapshot {
-  activeRuns: Record<string, MobileActiveRunStream>;
-  runTargets: Record<string, RemoteRunTarget>;
-  failedRunBySession?: Record<string, MobileFailedRunSummary>;
-  bots: readonly Pick<MobileBotSummary, 'id' | 'name'>[];
-  flows: readonly Pick<MobileFlowSummary, 'id' | 'name'>[];
-  groupChats: readonly Pick<MobileGroupChat, 'id' | 'name'>[];
-  attentions: readonly MobileAttentionItem[];
-  allPendingAttentions: readonly RemoteCrossHostAttentionItem[];
-  unifiedInbox: UnifiedInboxSnapshot | null;
-  activeHostId: string | null;
-  connectionState?: ConnectionState;
-  language: MobileLanguage;
-  nowMs?: number;
-  fallbackStartedAtMs?: number;
-}
-
-export function isDisconnectedForLiveActivity(connectionState?: ConnectionState): boolean {
-  if (!connectionState) return false;
-  return (
-    connectionState.kind === 'unpaired' ||
-    connectionState.kind === 'host_offline' ||
-    connectionState.kind === 'network_offline' ||
-    connectionState.kind === 'revoked'
-  );
-}
-
-export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'>;
-
-export function sanitizeLiveActivityText(raw: string | undefined | null, maxChars: number): string {
-  if (!raw) return '';
-  // Strip control characters and collapse whitespace into single spaces.
-  const cleaned = raw
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (cleaned.length <= maxChars) return cleaned;
-  return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
-}
-
-function buildHostDeepLink(hostId: string | null, subPath: string): string {
-  const cleanSub = subPath.replace(/^\/+/, '');
-  const trimmedHost = hostId?.trim();
-  if (trimmedHost) {
-    return `tidehand://host/${encodeURIComponent(trimmedHost)}/${cleanSub}`;
-  }
-  return `tidehand://${cleanSub}`;
-}
-
-function resolveRunEntityName(
-  target: RemoteRunTarget | undefined,
-  bots: readonly Pick<MobileBotSummary, 'id' | 'name'>[],
-  flows: readonly Pick<MobileFlowSummary, 'id' | 'name'>[],
-  groupChats: readonly Pick<MobileGroupChat, 'id' | 'name'>[],
-): string {
-  if (!target) return 'TideHand';
-  if (target.kind === 'bot') {
-    return bots.find((b) => b.id === target.botId)?.name || 'BOT';
-  }
-  if (target.kind === 'flow') {
-    return flows.find((f) => f.id === target.flowId)?.name || 'Flow';
-  }
-  return groupChats.find((g) => g.id === target.groupChatId)?.name || 'Group Chat';
-}
-
-function resolveRunDeepLink(target: RemoteRunTarget | undefined, hostId: string | null): string {
-  if (!target) return 'tidehand://inbox';
-  if (target.kind === 'bot') {
-    if (target.sessionId) {
-      return buildHostDeepLink(
-        hostId,
-        `bots/${encodeURIComponent(target.botId)}/sessions/${encodeURIComponent(target.sessionId)}`,
-      );
-    }
-    return buildHostDeepLink(hostId, `bots/${encodeURIComponent(target.botId)}`);
-  }
-  if (target.kind === 'flow') {
-    return buildHostDeepLink(hostId, `flows/${encodeURIComponent(target.flowId)}`);
-  }
-  if (target.groupSessionId) {
-    return buildHostDeepLink(
-      hostId,
-      `groups/${encodeURIComponent(target.groupChatId)}/${encodeURIComponent(target.groupSessionId)}`,
-    );
-  }
-  return buildHostDeepLink(hostId, `groups/${encodeURIComponent(target.groupChatId)}`);
-}
-
-function extractStepProgress(stream: MobileActiveRunStream): {
-  stepCompleted: number;
-  stepTotal: number;
-  detail: string;
-} {
-  const steps = Array.isArray(stream.steps) ? stream.steps : [];
-  let stepCompleted = 0;
-  let activeStepLabel = '';
-  for (const step of steps) {
-    if (step.status === 'succeeded' || step.status === 'completed' || step.status === 'skipped') {
-      stepCompleted += 1;
-    } else if (step.status === 'running' || step.status === 'waiting' || step.status === 'in_progress') {
-      activeStepLabel = step.summary || step.title || step.name || '';
-    }
-  }
-  if (!activeStepLabel && stream.stepNotes && stream.stepNotes.length > 0) {
-    const lastNote = stream.stepNotes[stream.stepNotes.length - 1];
-    activeStepLabel = lastNote?.text || '';
-  }
-  if (!activeStepLabel && steps.length > 0) {
-    const lastStep = steps[steps.length - 1];
-    activeStepLabel = lastStep?.summary || lastStep?.title || lastStep?.name || '';
-  }
-  return {
-    stepCompleted,
-    stepTotal: steps.length,
-    detail: activeStepLabel,
-  };
-}
-
-/**
- * Computes a deterministic, privacy-safe `LiveActivitySnapshot` from current run
- * streams and pending attentions.
- *
- * Security invariants:
- * - Never emits lock-screen L1 approval action buttons; tapping always deep-links
- *   into TideHand for unlocked in-app review.
- * - Sanitizes and truncates text fields and supplies generic `publicTitle` / `publicBody`
- *   for Android `VISIBILITY_PRIVATE` lock-screen fallback.
- */
-export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): LiveActivitySnapshot | null {
-  const nowMs = input.nowMs ?? Date.now();
-  const lang = input.language;
-
-  // 1. Collect active runs sorted deterministically by start time (earliest primary run first).
-  const activeRunEntries: Array<{
-    runId: string;
-    stream: MobileActiveRunStream;
-    target: RemoteRunTarget | undefined;
-  }> = [];
-
-  for (const [runId, stream] of Object.entries(input.activeRuns)) {
-    if (!isRunStatusActive(stream.status)) continue;
-    activeRunEntries.push({
-      runId,
-      stream,
-      target: input.runTargets[runId],
-    });
-  }
-
-  activeRunEntries.sort((a, b) => {
-    const aStart = a.stream.startedAt ?? Number.MAX_SAFE_INTEGER;
-    const bStart = b.stream.startedAt ?? Number.MAX_SAFE_INTEGER;
-    if (aStart !== bStart) return aStart - bStart;
-    return a.runId.localeCompare(b.runId);
-  });
-
-  // 2. Count pending actionable attention items (approvals, inputs, handoffs, pairing).
-  const pendingFromAll = input.allPendingAttentions.filter((a) => a.status === 'pending');
-  const pendingFromActive = input.attentions.filter((a) => a.status === 'pending');
-  const pendingList = pendingFromAll.length > 0 ? pendingFromAll : pendingFromActive;
-  const inboxActionable = input.unifiedInbox?.counts?.actionable ?? 0;
-  const waitingRunCount = activeRunEntries.filter(
-    (entry) => entry.stream.status === 'waiting_approval' || entry.stream.status === 'waiting_input',
-  ).length;
-  const attentionCount = Math.max(pendingList.length, inboxActionable, waitingRunCount);
-  const runningCount = activeRunEntries.length;
-
-  if (runningCount === 0 && attentionCount === 0) {
-    return null;
-  }
-
-  const publicTitle = 'TideHand';
-
-  // 3. Attention takes visual priority so pending decisions are surfaced immediately.
-  if (attentionCount > 0) {
-    const primaryAtt = pendingList[0];
-    const waitingRun = activeRunEntries.find(
-      (entry) => entry.stream.status === 'waiting_approval' || entry.stream.status === 'waiting_input',
-    );
-    const primaryAttDetails = primaryAtt?.details;
-    const primaryAttTitle =
-      (typeof primaryAttDetails?.entityName === 'string' && primaryAttDetails.entityName) ||
-      (typeof primaryAttDetails?.botName === 'string' && primaryAttDetails.botName) ||
-      (typeof primaryAttDetails?.flowName === 'string' && primaryAttDetails.flowName) ||
-      (typeof primaryAttDetails?.title === 'string' && primaryAttDetails.title) ||
-      (typeof primaryAttDetails?.summary === 'string' && primaryAttDetails.summary) ||
-      (primaryAtt?.runId
-        ? resolveRunEntityName(input.runTargets[primaryAtt.runId], input.bots, input.flows, input.groupChats)
-        : '');
-    const rawEntity =
-      primaryAttTitle ||
-      (waitingRun ? resolveRunEntityName(waitingRun.target, input.bots, input.flows, input.groupChats) : '') ||
-      'TideHand';
-    const entityName = sanitizeLiveActivityText(rawEntity, MAX_ENTITY_NAME_CHARS) || 'TideHand';
-    const rawDetail =
-      attentionCount > 1
-        ? tMobile(lang, 'mobile.settings.liveActivityAttentionMulti', { count: attentionCount })
-        : tMobile(lang, 'mobile.settings.liveActivityAttentionSingle', { entity: entityName });
-    const detail = sanitizeLiveActivityText(rawDetail, MAX_DETAIL_CHARS);
-
-    const attHostId =
-      primaryAtt && 'hostId' in primaryAtt && typeof primaryAtt.hostId === 'string'
-        ? primaryAtt.hostId
-        : input.activeHostId;
-    const deepLink = primaryAtt?.id
-      ? buildHostDeepLink(attHostId, `attention/${encodeURIComponent(primaryAtt.id)}`)
-      : waitingRun
-        ? resolveRunDeepLink(waitingRun.target, input.activeHostId)
-        : 'tidehand://inbox';
-
-    const startedMs = waitingRun?.stream.startedAt ?? primaryAtt?.createdAt ?? input.fallbackStartedAtMs ?? nowMs;
-    const stepProgress = waitingRun
-      ? extractStepProgress(waitingRun.stream)
-      : { stepCompleted: 0, stepTotal: 0, detail: '' };
-
-    return {
-      status: 'attention',
-      entityName,
-      detail,
-      runningCount,
-      attentionCount,
-      stepCompleted: stepProgress.stepCompleted,
-      stepTotal: stepProgress.stepTotal,
-      deepLink,
-      startedAtEpochSec: Math.floor(startedMs / 1000),
-      isStale: false,
-      publicTitle,
-      publicBody: tMobile(lang, 'mobile.settings.liveActivityPublicAttentionBody'),
-      shortCriticalText:
-        attentionCount > 1
-          ? tMobile(lang, 'mobile.settings.liveActivityChipAttentionMulti', { count: attentionCount })
-          : tMobile(lang, 'mobile.settings.liveActivityChipAttentionSingle'),
-    };
-  }
-
-  // 4. Active running state.
-  const primary = activeRunEntries[0]!;
-  const entityName =
-    sanitizeLiveActivityText(
-      resolveRunEntityName(primary.target, input.bots, input.flows, input.groupChats),
-      MAX_ENTITY_NAME_CHARS,
-    ) || 'TideHand';
-  const progress = extractStepProgress(primary.stream);
-  const fallbackDetail =
-    progress.stepTotal > 0
-      ? tMobile(lang, 'mobile.settings.liveActivityRunningStep', {
-          current: Math.min(progress.stepCompleted + 1, progress.stepTotal),
-          total: progress.stepTotal,
-        })
-      : tMobile(lang, 'mobile.settings.liveActivityRunningDefault');
-  const detail = sanitizeLiveActivityText(progress.detail || fallbackDetail, MAX_DETAIL_CHARS);
-  const startedMs = primary.stream.startedAt ?? input.fallbackStartedAtMs ?? nowMs;
-
-  return {
-    status: 'running',
-    entityName,
-    detail,
-    runningCount,
-    attentionCount: 0,
-    stepCompleted: progress.stepCompleted,
-    stepTotal: progress.stepTotal,
-    deepLink: resolveRunDeepLink(primary.target, input.activeHostId),
-    startedAtEpochSec: Math.floor(startedMs / 1000),
-    isStale: false,
-    publicTitle,
-    publicBody: tMobile(lang, 'mobile.settings.liveActivityPublicRunningBody'),
-    shortCriticalText:
-      progress.stepTotal > 0
-        ? `${Math.min(progress.stepCompleted, progress.stepTotal)}/${progress.stepTotal}`
-        : tMobile(lang, 'mobile.settings.liveActivityChipRunning'),
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Controller Runtime (Deduplication, Manual Dismiss Suppression, 20s Auto-End)
 // ---------------------------------------------------------------------------
 
@@ -431,8 +167,16 @@ function serializePayloadKey(payload: LiveActivityPayload): string {
   return JSON.stringify([
     payload.cycleId,
     payload.status,
+    payload.phase,
+    payload.phaseLabel,
+    payload.entityKind,
     payload.entityName,
+    payload.avatarKind,
+    payload.avatarTone,
+    payload.avatarGlyph,
+    payload.avatarFileName ?? '',
     payload.detail,
+    payload.progressMode,
     payload.runningCount,
     payload.attentionCount,
     payload.stepCompleted,
@@ -477,6 +221,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   let cycleStartedAtMs: number | null = null;
   let dismissedCycleId: string | null = null;
   let lastActivePayload: LiveActivityPayload | null = null;
+  let lastFlowStepTotal = 0;
   let lastSentKey: string | null = null;
   let lastStatus: LiveActivityStatus | 'idle' = 'idle';
   let orphanSweepDone = false;
@@ -511,6 +256,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     activeCycleId = null;
     cycleStartedAtMs = null;
     lastActivePayload = null;
+    lastFlowStepTotal = 0;
     lastSentKey = null;
     lastStatus = 'idle';
     cycleRunIds.clear();
@@ -575,6 +321,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         cycleStartedAtMs = currentNow;
         // A new run cycle clears prior-cycle manual-dismiss suppression.
         dismissedCycleId = null;
+        lastFlowStepTotal = 0;
         lastSentKey = null;
         cycleRunIds.clear();
         baselineFailedRunIds.clear();
@@ -595,6 +342,9 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         ...computed,
         cycleId: activeCycleId,
       };
+      if (payload.entityKind === 'flow' && payload.progressMode === 'determinate' && payload.stepTotal > 0) {
+        lastFlowStepTotal = payload.stepTotal;
+      }
       lastActivePayload = payload;
       lastStatus = payload.status;
 
@@ -630,15 +380,31 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         return;
       }
 
+      const resolvedFlowTotal =
+        lastActivePayload.entityKind === 'flow'
+          ? Math.max(
+              lastActivePayload.progressMode === 'determinate' ? lastActivePayload.stepTotal : 0,
+              lastFlowStepTotal,
+            )
+          : 0;
+      const isDeterminateFlow = resolvedFlowTotal > 0;
+      const completedDetail = isDeterminateFlow
+        ? tMobile(lang, 'mobile.settings.liveActivityTerminalCompletedFlow', { total: resolvedFlowTotal })
+        : tMobile(lang, 'mobile.settings.liveActivityTerminalCompleted');
+
       const terminalPayload: LiveActivityPayload = {
         ...lastActivePayload,
         status: terminalStatus,
-        detail: failed
-          ? tMobile(lang, 'mobile.settings.liveActivityTerminalFailed')
-          : tMobile(lang, 'mobile.settings.liveActivityTerminalCompleted'),
+        phase: terminalStatus,
+        phaseLabel: failed
+          ? tMobile(lang, 'mobile.settings.liveActivityPhaseFailed')
+          : tMobile(lang, 'mobile.settings.liveActivityPhaseCompleted'),
+        detail: failed ? tMobile(lang, 'mobile.settings.liveActivityTerminalFailed') : completedDetail,
+        progressMode: 'none',
         runningCount: 0,
         attentionCount: 0,
-        stepCompleted: lastActivePayload.stepTotal > 0 ? lastActivePayload.stepTotal : lastActivePayload.stepCompleted,
+        stepCompleted: isDeterminateFlow ? resolvedFlowTotal : 0,
+        stepTotal: isDeterminateFlow ? resolvedFlowTotal : 0,
         isStale: false,
         publicBody: failed
           ? tMobile(lang, 'mobile.settings.liveActivityPublicFailedBody')

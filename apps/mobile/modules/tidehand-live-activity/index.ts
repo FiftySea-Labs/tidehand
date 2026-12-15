@@ -1,10 +1,35 @@
 export type LiveActivityStatus = 'running' | 'attention' | 'completed' | 'failed';
 
+export type LiveActivityPhase =
+  | 'starting'
+  | 'thinking'
+  | 'tool'
+  | 'responding'
+  | 'attention'
+  | 'completed'
+  | 'failed'
+  | 'stale';
+
+export type LiveActivityEntityKind = 'bot' | 'flow' | 'group';
+
+export type LiveActivityAvatarKind = 'image' | 'emoji' | 'initials' | 'brand';
+
+export type LiveActivityProgressMode = 'none' | 'indeterminate' | 'determinate';
+
 export interface LiveActivityPayload {
   cycleId: string;
   status: LiveActivityStatus;
+  phase: LiveActivityPhase;
+  phaseLabel: string;
+  entityKind: LiveActivityEntityKind;
   entityName: string;
+  avatarKind: LiveActivityAvatarKind;
+  avatarTone: string;
+  avatarGlyph: string;
+  /** Filename inside the shared App Group `live-activity-avatars/` cache when `avatarKind === 'image'`. */
+  avatarFileName?: string;
   detail: string;
+  progressMode: LiveActivityProgressMode;
   runningCount: number;
   attentionCount: number;
   stepCompleted: number;
@@ -34,6 +59,7 @@ interface NativeLiveActivityModuleShape {
   getSupportInfo?: () => LiveActivitySupportInfo;
   startOrUpdate?: (payload: LiveActivityPayload) => Promise<boolean>;
   end?: (payload?: Partial<LiveActivityPayload> & { immediate?: boolean }) => Promise<boolean>;
+  cacheAvatarImage?: (fileName: string, sourceUri: string) => Promise<string | null>;
   openPromotionSettings?: () => boolean;
   addListener?: (
     eventName: 'onDismissed',
@@ -114,6 +140,22 @@ export async function endNativeLiveActivity(
     return Boolean(await mod.end(payload ?? { immediate: true }));
   } catch {
     return false;
+  }
+}
+
+/**
+ * Resizes and writes a local custom avatar image into the shared App Group
+ * directory so the iOS WidgetKit extension can render it without exceeding the
+ * 4 KB ActivityKit ContentState payload budget.
+ */
+export async function cacheLiveActivityAvatarImage(fileName: string, sourceUri: string): Promise<string | null> {
+  const mod = getNativeModule();
+  if (!mod?.cacheAvatarImage) return null;
+  try {
+    const saved = await mod.cacheAvatarImage(fileName, sourceUri);
+    return typeof saved === 'string' && saved.trim() ? saved.trim() : null;
+  } catch {
+    return null;
   }
 }
 

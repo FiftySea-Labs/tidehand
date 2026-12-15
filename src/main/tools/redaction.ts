@@ -165,10 +165,11 @@ export function redactSummary(input: Data): string | undefined {
     /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value,
   );
   if (!summary || summary === '{}') return undefined;
+  const redacted = redactOutboundText(summary);
   const bounded =
-    summary.length > MAX_STEP_SUMMARY_CHARS
-      ? `${sanitizeLoneSurrogates(summary.slice(0, MAX_STEP_SUMMARY_CHARS))}…`
-      : sanitizeLoneSurrogates(summary);
+    redacted.length > MAX_STEP_SUMMARY_CHARS
+      ? `${sanitizeLoneSurrogates(redacted.slice(0, MAX_STEP_SUMMARY_CHARS))}…`
+      : sanitizeLoneSurrogates(redacted);
   return bounded;
 }
 
@@ -201,6 +202,58 @@ export function formatToolStepSummary(name: string, input: Data): string | undef
   }
   if (effectiveName === 'web_search' && typeof effectiveInput.query === 'string') {
     return clipSingleLineSummary(effectiveInput.query, MAX_SCRIPT_SUMMARY_CHARS);
+  }
+  if ((effectiveName === 'run_shell' || effectiveName === 'ssh_exec') && typeof effectiveInput.command === 'string') {
+    return clipSingleLineSummary(effectiveInput.command, MAX_SCRIPT_SUMMARY_CHARS);
+  }
+  if (
+    (effectiveName === 'schedule_create' ||
+      effectiveName === 'create_bot' ||
+      effectiveName === 'create_skill' ||
+      effectiveName === 'create_flow' ||
+      effectiveName === 'update_flow') &&
+    typeof effectiveInput.name === 'string'
+  ) {
+    return clipSingleLineSummary(effectiveInput.name, MAX_SCRIPT_SUMMARY_CHARS);
+  }
+  if (effectiveName === 'ask_user' && typeof effectiveInput.question === 'string') {
+    return clipSingleLineSummary(effectiveInput.question, MAX_SCRIPT_SUMMARY_CHARS);
+  }
+  if (effectiveName === 'delegate_to_bot' || effectiveName === 'invoke_bot') {
+    const label =
+      typeof effectiveInput.targetBotName === 'string' && effectiveInput.targetBotName.trim()
+        ? effectiveInput.targetBotName
+        : typeof effectiveInput.instruction === 'string' && effectiveInput.instruction.trim()
+          ? effectiveInput.instruction
+          : typeof effectiveInput.message === 'string' && effectiveInput.message.trim()
+            ? effectiveInput.message
+            : undefined;
+    if (label) return clipSingleLineSummary(label, MAX_SCRIPT_SUMMARY_CHARS);
+  }
+  if (effectiveName === 'run_subagent') {
+    if (Array.isArray(effectiveInput.tasks) && effectiveInput.tasks.length > 0) {
+      const roles = effectiveInput.tasks
+        .map((item) =>
+          item && typeof item === 'object'
+            ? typeof (item as Record<string, unknown>).role === 'string'
+              ? ((item as Record<string, unknown>).role as string).trim()
+              : typeof (item as Record<string, unknown>).preset === 'string'
+                ? ((item as Record<string, unknown>).preset as string).trim()
+                : ''
+            : '',
+        )
+        .filter(Boolean)
+        .slice(0, 3);
+      if (roles.length > 0) return clipSingleLineSummary(roles.join(', '), MAX_SCRIPT_SUMMARY_CHARS);
+      return `${effectiveInput.tasks.length} subagents`;
+    }
+    const role =
+      typeof effectiveInput.role === 'string' && effectiveInput.role.trim()
+        ? effectiveInput.role
+        : typeof effectiveInput.preset === 'string' && effectiveInput.preset.trim()
+          ? effectiveInput.preset
+          : undefined;
+    if (role) return clipSingleLineSummary(role, MAX_SCRIPT_SUMMARY_CHARS);
   }
   return redactSummary(effectiveInput);
 }

@@ -17,8 +17,10 @@ import androidx.core.app.NotificationCompat
 internal data class LiveActivityState(
   val cycleId: String,
   val status: String,
+  val phaseLabel: String = "",
   val entityName: String,
   val detail: String,
+  val progressMode: String = "indeterminate",
   val runningCount: Int,
   val attentionCount: Int,
   val stepCompleted: Int,
@@ -163,8 +165,10 @@ internal object LiveActivityDelivery {
     val staleState = LiveActivityState(
       cycleId = cycleId,
       status = "running",
+      phaseLabel = "Stale",
       entityName = entityName.ifBlank { "TideHand" },
       detail = "Status may be out of date",
+      progressMode = "none",
       runningCount = 0,
       attentionCount = 0,
       stepCompleted = 0,
@@ -229,7 +233,7 @@ internal object LiveActivityDelivery {
       state.entityName
     }
 
-    val hasDeterminateSteps = state.stepTotal > 0
+    val hasDeterminateSteps = state.progressMode == "determinate" && state.stepTotal > 0
     val clampedStep = if (hasDeterminateSteps) state.stepCompleted.coerceIn(0, state.stepTotal) else 0
 
     if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context) && isOngoing) {
@@ -250,6 +254,7 @@ internal object LiveActivityDelivery {
       .setSmallIcon(smallIconRes)
       .setContentTitle(title)
       .setContentText(state.detail)
+      .setSubText(state.phaseLabel.ifBlank { null })
       .setCategory(NotificationCompat.CATEGORY_STATUS)
       .setOngoing(isOngoing)
       .setOnlyAlertOnce(true)
@@ -269,7 +274,7 @@ internal object LiveActivityDelivery {
     if (isOngoing) {
       if (hasDeterminateSteps) {
         builder.setProgress(state.stepTotal, clampedStep, false)
-      } else if (state.status == "running") {
+      } else if (state.status == "running" && state.progressMode == "indeterminate") {
         builder.setProgress(0, 0, true)
       }
     }
@@ -305,6 +310,7 @@ internal object LiveActivityDelivery {
       .setSmallIcon(smallIconRes)
       .setContentTitle(title)
       .setContentText(state.detail)
+      .setSubText(state.phaseLabel.ifBlank { null })
       .setCategory(Notification.CATEGORY_STATUS)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
@@ -322,11 +328,11 @@ internal object LiveActivityDelivery {
       builder.setUsesChronometer(true)
     }
 
-    // Omit empty 0% progress bar on attention items without step progress.
+    // Omit empty 0% progress bar on attention items or explicit `progressMode == "none"`.
     if (hasDeterminateSteps) {
       val percent = ((clampedStep.toDouble() / state.stepTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
       builder.setStyle(Notification.ProgressStyle().setProgress(percent))
-    } else if (state.status == "running") {
+    } else if (state.status == "running" && state.progressMode == "indeterminate") {
       builder.setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
     }
 
