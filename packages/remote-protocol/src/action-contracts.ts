@@ -92,6 +92,7 @@ const REMOTE_ACTION_SPECS = {
   'conversations.context': read(),
   'conversations.exportMarkdown': read(),
   'conversations.deletePreview': read(),
+  'memory.get': read(),
   'memory.list': read(),
   'memory.search': read(),
   'memory.budget': read(),

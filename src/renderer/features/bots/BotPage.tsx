@@ -43,8 +43,7 @@ import {
   consumeJumpMessageIf,
   OPEN_INSPECTOR_FILES_STORAGE_KEY,
 } from '../library/library-helpers';
-import type { BotInspectorSubpage } from './BotInspector';
-import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
+import type { BotInspectorSubpage, BotInspectorTab } from './BotInspector';
 import { useDocumentVisibleFocused } from '../../shared/useDocumentFocus';
 import type { BotGroup } from '../groups/live-types';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -61,6 +60,7 @@ import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
 import { BotFindBar } from './page/BotFindBar';
 import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } from './page/BotInspectorChrome';
+import { useBotInspectorDeepLinkEffect } from './page/bot-inspector-links';
 import { BotPageModals } from './page/BotPageModals';
 import { BotTranscriptBody } from './page/BotTranscriptBody';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
@@ -132,41 +132,22 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
   const [inviteOpen, setInviteOpen] = createSignal(false);
+  const [rightRailMode, setRightRailMode] = createSignal<'inspector' | 'side_question'>('inspector');
+  const [inspectorTab, setInspectorTab] = createSignal<BotInspectorTab>('overview');
   const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
-  createKeyedEffect(
-    () => props.bot.id,
-    (botId) => {
-      let cleanupHighlight: (() => void) | undefined;
-      const applyInspectorDeepLink = () => {
-        const section = consumeInspectorSectionFromHash('bot', botId);
-        if (!section) return false;
-        setRightRailMode('inspector');
-        if (!props.panel.open) props.panel.toggle();
-        if (section === 'workspace') {
-          setInspectorSubpage('workspace');
-        } else if (section === 'capabilities' || section === 'shell') {
-          setInspectorSubpage('capabilities');
-        } else {
-          setInspectorSubpage('none');
-        }
-        cleanupHighlight?.();
-        cleanupHighlight = highlightInspectorTarget(section);
-        return true;
-      };
-      if (!applyInspectorDeepLink()) {
-        setInspectorSubpage('none');
-      }
-      const onHashChange = () => {
-        applyInspectorDeepLink();
-      };
-      window.addEventListener('hashchange', onHashChange);
-      return () => {
-        window.removeEventListener('hashchange', onHashChange);
-        cleanupHighlight?.();
-      };
-    },
-    { skipInitial: false },
-  );
+  const openMemoryPanel = () => {
+    setRightRailMode('inspector');
+    setInspectorSubpage('none');
+    setInspectorTab('memory');
+    if (!props.panel.open) props.panel.toggle();
+  };
+  useBotInspectorDeepLinkEffect({
+    botId: () => props.bot.id,
+    isPanelOpen: () => props.panel.open,
+    togglePanel: () => props.panel.toggle(),
+    setRightRailMode,
+    setInspectorSubpage,
+  });
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botsById = createMemo(() => new Map((allBots.data() ?? []).map((item) => [item.id, item])));
   const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
@@ -176,7 +157,6 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [findOpen, setFindOpen] = createSignal(false);
   const [findQuery, setFindQuery] = createSignal('');
   const [findIndex, setFindIndex] = createSignal(0);
-  const [rightRailMode, setRightRailMode] = createSignal<'inspector' | 'side_question'>('inspector');
   const [sideEntries, setSideEntries] = createSignal<SideQuestionEntry[]>([]);
   const [sideQuote, setSideQuote] = createSignal<string>();
   const [sidePendingQuestion, setSidePendingQuestion] = createSignal<string>();
@@ -1112,6 +1092,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         findMatchSet={findMatchSet()}
         activeMatchId={activeMatchId()}
         onSendStarterPrompt={sendStarterPrompt}
+        onOpenMemoryPanel={openMemoryPanel}
         onReply={(msg) => {
           setReplyTo(msg);
           queueMicrotask(() => input?.focus());
@@ -1280,6 +1261,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               session={session()}
               sessionId={selected()}
               liveState={botLiveState()}
+              inspectorTab={inspectorTab()}
+              onInspectorTabChange={setInspectorTab}
               inspectorSubpage={inspectorSubpage()}
               onSubpageChange={setInspectorSubpage}
               sideEntries={sideEntries()}

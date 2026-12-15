@@ -420,7 +420,12 @@ test('R5-24: Skill learning aborts & drains in-flight synthesis on close(), and 
     const synthPromise = synth({
       botId: 'bot-host-synth',
       sessionId: 'sess-host-synth',
-      signals: { toolFailureRecoveryCount: 2, userCorrectionCount: 0, activeManagedSkillIds: [] },
+      signals: {
+        toolFailureRecoveryCount: 2,
+        userCorrectionCount: 0,
+        substantiveToolChainCount: 0,
+        activeManagedSkillIds: [],
+      },
     });
     await new Promise((r) => setTimeout(r, 10));
     shutdownAbort.abort(new Error('host_shutdown'));

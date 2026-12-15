@@ -22,6 +22,7 @@ import { useSplitDetailRoot, useTabletShell } from '../../../src/components/Adap
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import type { MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
+import type { MobileMemoryReceiptSheetRequest } from '../../../src/components/MemoryReadsFooter';
 import type { BotChatComposerQuote } from '../../../src/components/bot-chat/BotChatComposerAttachmentsBar';
 import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
@@ -36,6 +37,8 @@ import { resolveMobileContextGauge } from '../../../src/features/bots/bot-inspec
 import { useBotSessionContextSnapshot } from '../../../src/features/bots/useBotSessionContextSnapshot';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
+import { useBotChatKeyCommands } from '../../../src/features/bots/useBotChatKeyCommands';
+import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
@@ -48,7 +51,6 @@ import { resolveComposerInputMetrics } from '../../../src/features/composer/comp
 import { makeBotDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
-import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import {
   useAttentionStore,
@@ -211,6 +213,10 @@ export default function BotChatScreen() {
   const [delegationsExpanded, setDelegationsExpanded] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
+  const [inspectorInitialTab, setInspectorInitialTab] = useState<'overview' | 'memory' | 'activity' | undefined>(
+    undefined,
+  );
+  const [memoryReceiptRequest, setMemoryReceiptRequest] = useState<MobileMemoryReceiptSheetRequest | null>(null);
   const [showCapabilities, setShowCapabilities] = useState(false);
   const [capabilitiesInitialTab, setCapabilitiesInitialTab] = useState<'mcp' | 'skills' | undefined>(undefined);
   const [showEditBot, setShowEditBot] = useState(false);
@@ -520,6 +526,7 @@ export default function BotChatScreen() {
     Boolean(msgActions.actionMenuMsg) ||
     msgActions.share.choiceVisible ||
     showAttachSheet ||
+    Boolean(memoryReceiptRequest) ||
     Boolean(rewindPreview) ||
     showRunDetail ||
     showDiffModal ||
@@ -967,56 +974,30 @@ export default function BotChatScreen() {
     setShowAddSchedule(true);
   }, []);
 
-  useKeyCommand(
-    'send',
-    () => {
-      if (!isFocused || anyModalOpen || !canChat || !canSend) return false;
-      void handleSend();
-      return true;
-    },
-    isFocused && !anyModalOpen && canChat && canSend,
-  );
-
-  useKeyCommand(
-    'search',
-    () => {
-      if (!isFocused || anyModalOpen) return false;
+  useBotChatKeyCommands({
+    isFocused,
+    anyModalOpen,
+    canChat,
+    canSend,
+    canCreateSession,
+    onSend: () => void handleSend(),
+    onOpenSearch: () => {
       setSearchQuery('');
       setSearchResults([]);
       setShowSearchModal(true);
-      return true;
     },
-    isFocused && !anyModalOpen,
-  );
-
-  useKeyCommand(
-    'newSession',
-    () => {
-      if (!isFocused || anyModalOpen || !canCreateSession) return false;
-      void handleCreateSession();
-      return true;
-    },
-    isFocused && !anyModalOpen && canCreateSession,
-  );
-
+    onCreateSession: () => void handleCreateSession(),
+  });
   useKeyCommand(
     'prevTurn',
-    () => {
-      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
-      return chatNav.stepTurn(-1);
-    },
+    () => !(!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) && chatNav.stepTurn(-1),
     isFocused && !anyModalOpen && !composerFocused,
   );
-
   useKeyCommand(
     'nextTurn',
-    () => {
-      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
-      return chatNav.stepTurn(1);
-    },
+    () => !(!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) && chatNav.stepTurn(1),
     isFocused && !anyModalOpen && !composerFocused,
   );
-
   useKeyCommand(
     'toggleOutline',
     () => {
@@ -1077,6 +1058,13 @@ export default function BotChatScreen() {
             onPreviewArtifact={handlePreviewArtifactCb}
             onOpenDiff={handleOpenDiffCb}
             onUndoControlAction={handleUndoControlAction}
+            onOpenMemoryReads={botId ? (reads) => setMemoryReceiptRequest({ kind: 'reads', botId, reads }) : undefined}
+            onInspectMemory={
+              allowWriteMemory
+                ? (targetBotId, memoryId) =>
+                    setMemoryReceiptRequest({ kind: 'edit_by_id', botId: targetBotId, memoryId })
+                : undefined
+            }
             onOpenExecutorInspector={handleOpenExecutorInspector}
             onRetryOutboxMessage={handleRetryOutboxMessageCb}
             onCancelOutboxMessage={handleCancelOutboxMessageCb}
@@ -1446,6 +1434,10 @@ export default function BotChatScreen() {
         runDetail={runDetail}
         showAttachSheet={showAttachSheet}
         setShowAttachSheet={setShowAttachSheet}
+        memoryReceiptRequest={memoryReceiptRequest}
+        setMemoryReceiptRequest={setMemoryReceiptRequest}
+        inspectorInitialTab={inspectorInitialTab}
+        setInspectorInitialTab={setInspectorInitialTab}
         locationEnabled={locationEnabled}
         onPickAttachment={(kind) => void handlePickAndUpload(kind)}
         onAttachLocation={(precision) => void handleAttachLocation(precision)}

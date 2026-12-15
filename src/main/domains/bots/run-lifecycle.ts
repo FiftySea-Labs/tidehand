@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
 import { collectSessionAttachmentIds } from '../delegation-artifacts';
-import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta, type MemoryReadReceipt } from '@tidehand/remote-protocol';
 import type { Item, PreparedRun, PromptPart, Run, Store, SystemSegments, ToolDefinition } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
@@ -48,7 +48,7 @@ import {
 } from '../device-location-tool';
 import { formatCheckScriptPromptBlock, recordGuardBaseline } from '../flow-guard';
 import { buildScheduleReportedFailurePatch, consumeScheduleFailureStage } from '../tools/flow-runtime-tools';
-import { localDateString } from '../memory-model';
+import { localDateString, type Memory } from '../memory-model';
 import {
   computeMemoryTurnDelta,
   fitMemoriesToWindow,
@@ -63,6 +63,7 @@ import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '..
 import { isQuietTrailingToolLoop, type ProactiveSettleOutcome } from '../proactive/settlement';
 import type { createBotAutoCompactor } from './auto-compaction';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
+import { consumeRunMemoryReads, formatMemoryReadPreview, mergeMemoryReadReceipts } from './memory-read-collector';
 import type { createScheduleDigestStore } from './schedule-digests';
 import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
 import { buildCoalescedBotHistory, buildPriorBotHistory } from './unanswered-history';
@@ -516,10 +517,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         lines: ['Recent background delegation results in this conversation:', ...recentDelegationLines],
       });
     }
+    let deltaMemoryIds: string[] = [];
+    let isMidSessionSameCompaction = false;
     if (sessionMode === 'resume_owned' && watermark) {
       const sameCompactionSegment =
         (watermark.compactionId ?? 'root') === compactionKey ||
         (preserveNativeWarmPrefix && watermarkAnchorKey === snapshotAnchorKey);
+      isMidSessionSameCompaction = sameCompactionSegment;
       let memoryDeltaLines: readonly string[] | undefined;
       if (frozenResult && sameCompactionSegment) {
         const memDelta = computeMemoryTurnDelta({
@@ -538,6 +542,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           userProfile,
         });
         memoryDeltaLines = memDelta.lines;
+        deltaMemoryIds = memDelta.deltaMemoryIds;
         // Always refresh `lastUsedAt` on every resumed turn (even with 0 deltas) so active sessions
         // never falsely trigger idle TTL refreeze while KV cache is still warm.
         touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
@@ -697,6 +702,35 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       resolvedTrailingSteerImages.length > 0 ||
       historyHasImages;
 
+    const memoryReadsAllowed = memoryAllowed && !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
+    const promptMemoryReads: MemoryReadReceipt[] = (() => {
+      if (!memoryReadsAllowed) return [];
+      const shouldCaptureBasePromptMemories =
+        sessionMode === 'new_ephemeral' ||
+        !watermark ||
+        frozenResult?.freshlyFrozen === true ||
+        !isMidSessionSameCompaction;
+      const targetIds = shouldCaptureBasePromptMemories ? selectedMemoryIds : deltaMemoryIds;
+      if (targetIds.length === 0) return [];
+      const essentialById = new Map(essentialPool.map((item) => [item.id, item]));
+      const receipts: MemoryReadReceipt[] = [];
+      for (const memId of targetIds) {
+        const row = essentialById.get(memId) ?? store.get<Memory>(STORE_TABLES.memories, memId);
+        if (!row || row.botId !== bot.id || typeof row.text !== 'string') continue;
+        const preview = formatMemoryReadPreview(row.text);
+        if (!preview) continue;
+        receipts.push({
+          memoryId: row.id,
+          preview,
+          tier: row.tier === 'searchable' ? 'searchable' : 'essential',
+          source: 'prompt',
+          ...(row.pinned ? { pinned: true } : {}),
+          ...(row.until ? { until: row.until } : {}),
+        });
+      }
+      return receipts;
+    })();
+
     const syncSnapshot: SessionSyncWatermark = {
       memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
       memoryDate: memoryAllowed ? localToday : watermark?.memoryDate,
@@ -767,6 +801,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         historyMaxSeqs: coalescedHistoryMaxSeqs,
         memoryIds: selectedMemoryIds,
         memoryEpoch: remembered.epoch,
+        ...(memoryReadsAllowed ? { memoryReadsAllowed: true } : {}),
+        ...(promptMemoryReads.length > 0 ? { promptMemoryReads } : {}),
         syncSnapshot,
         ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
         ...(session.planMode === true ? { planMode: true } : {}),
@@ -811,6 +847,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       runPatch = { ...runPatch, ...patch };
     };
     clearEphemeralRunClientContext(run.id);
+    const toolMemoryReads = consumeRunMemoryReads(run.id);
     const commitTurnContext = pendingTurnContextCommits.get(run.id);
     pendingTurnContextCommits.delete(run.id);
     const noUpdateStage = store.get<
@@ -977,6 +1014,15 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       }
     }
     const triggerMeta = deriveMessageTriggerMeta(run.request);
+    const canPersistMemoryReads =
+      prepared?.metadata?.memoryReadsAllowed === true &&
+      prepared?.metadata?.nonOwner !== true &&
+      !isExternalGroupChannel(run) &&
+      !isNativeGroupChatRun(run);
+    const rawPromptMemoryReads = Array.isArray(prepared?.metadata?.promptMemoryReads)
+      ? (prepared.metadata.promptMemoryReads as MemoryReadReceipt[])
+      : [];
+    const memoryReads = canPersistMemoryReads ? mergeMemoryReadReceipts(rawPromptMemoryReads, toolMemoryReads) : [];
     const writtenAssistant = writeMessage(session, 'assistant', run.text, {
       id: assistantMessageId,
       runId: run.id,
@@ -985,6 +1031,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
       ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
       ...(triggerMeta ? { trigger: triggerMeta } : {}),
+      ...(memoryReads.length > 0 ? { memoryReads } : {}),
     });
     if (completed || shouldMarkSessionUnread) {
       const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;

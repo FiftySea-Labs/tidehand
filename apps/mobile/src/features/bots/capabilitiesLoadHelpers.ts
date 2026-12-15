@@ -18,6 +18,7 @@ export interface CapabilitiesCatalogLoaders {
   onListSystemSkills?: () => Promise<MobileSkillSummary[]>;
   onListExecutorSkills?: (executorOrBotId: string | CapabilitiesExecutorRef) => Promise<MobileExecutorSkillsPayload>;
   onGetSkillLearningSettings?: () => Promise<{ enabled: boolean; version: number } | null>;
+  onGetPendingSkillSuggestionsCount?: () => Promise<number>;
 }
 
 export interface CapabilitiesCatalogLoadOutcome {
@@ -33,6 +34,7 @@ export interface CapabilitiesCatalogLoadOutcome {
     workspaceSkillCount?: number;
     systemSkills?: MobileSkillSummary[];
     skillLearningSettings?: { enabled: boolean; version: number } | null;
+    pendingSkillSuggestionsCount?: number;
     error?: unknown;
   };
 }
@@ -69,6 +71,9 @@ export async function loadCapabilitiesCatalogs(
           !targetExecutor && loaders.onGetSkillLearningSettings
             ? loaders.onGetSkillLearningSettings()
             : Promise.resolve<{ enabled: boolean; version: number } | null>(null),
+          !targetExecutor && loaders.onGetPendingSkillSuggestionsCount
+            ? loaders.onGetPendingSkillSuggestionsCount()
+            : Promise.resolve<number>(0),
         ])
       : Promise.resolve(null),
   ]);
@@ -89,7 +94,8 @@ export async function loadCapabilitiesCatalogs(
   }
 
   if (skillsOutcome) {
-    const [globalSkillsRes, executorSkillsRes, systemSkillsRes, skillLearningRes] = skillsOutcome;
+    const [globalSkillsRes, executorSkillsRes, systemSkillsRes, skillLearningRes, pendingSuggestionsRes] =
+      skillsOutcome;
     const executorPayload = executorSkillsRes.status === 'fulfilled' ? executorSkillsRes.value : null;
     const skillsResult: NonNullable<CapabilitiesCatalogLoadOutcome['skills']> = {};
 
@@ -119,6 +125,9 @@ export async function loadCapabilitiesCatalogs(
 
     if (skillLearningRes.status === 'fulfilled') {
       skillsResult.skillLearningSettings = skillLearningRes.value;
+    }
+    if (pendingSuggestionsRes.status === 'fulfilled') {
+      skillsResult.pendingSkillSuggestionsCount = pendingSuggestionsRes.value;
     }
 
     if (globalSkillsRes.status === 'rejected') {

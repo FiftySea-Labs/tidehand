@@ -109,6 +109,7 @@ export default function SettingsTab() {
     inspectSkill,
     setSkillEnabled,
     getSkillLearningSettings,
+    getPendingSkillSuggestionsCount,
     saveSkillLearningSettings,
     exitDemoMode,
     disconnectAndReset,
@@ -233,7 +234,9 @@ export default function SettingsTab() {
             onInspectSkill={inspectSkill}
             onSetSkillEnabled={setSkillEnabled}
             onGetSkillLearningSettings={getSkillLearningSettings}
+            onGetPendingSkillSuggestionsCount={getPendingSkillSuggestionsCount}
             onSaveSkillLearningSettings={saveSkillLearningSettings}
+            onOpenInbox={() => router.navigate('/(tabs)/inbox' as never)}
           />
         );
       case 'appearance':

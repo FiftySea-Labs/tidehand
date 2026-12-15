@@ -519,6 +519,7 @@ test('Skill learning synthesizer feeds full 8KB/15KB skills without truncation, 
       signals: {
         userCorrectionCount: 2,
         toolFailureRecoveryCount: 0,
+        substantiveToolChainCount: 0,
         activeManagedSkillIds: [skill8k.id, skill15k.id, skill23k.id],
       },
     });

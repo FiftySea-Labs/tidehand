@@ -130,6 +130,7 @@ import {
   type SessionSyncWatermark,
 } from './bots/types';
 
+export type { MemoryReadReceipt } from '@tidehand/remote-protocol';
 export type { Bot, DelegationResultMeta, Message, ScheduleDigestRecord, Session, SessionSyncWatermark };
 
 export function createBots(

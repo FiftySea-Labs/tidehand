@@ -742,6 +742,10 @@ export interface RemoteAppContextValue {
     kind: 'bot' | 'flow';
     id: string;
   }) => Promise<import('../../features/flows/flowStore').MobileScheduleReadinessReport | null>;
+  getBotMemory: (
+    botId: string,
+    id: string,
+  ) => Promise<{ memory: MobileMemoryItem | null; status: 'active' | 'paused' | 'retired' | 'deleted' }>;
   saveBotMemory: (input: {
     botId: string;
     id?: string;
@@ -846,6 +850,7 @@ export interface RemoteAppContextValue {
     trusted: boolean,
   ) => Promise<{ trusted: boolean }>;
   getSkillLearningSettings: () => Promise<{ enabled: boolean; version: number } | null>;
+  getPendingSkillSuggestionsCount: () => Promise<number>;
   saveSkillLearningSettings: (
     enabled: boolean,
     expectedVersion?: number,

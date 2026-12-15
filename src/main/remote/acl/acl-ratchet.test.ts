@@ -127,6 +127,9 @@ const RESULT_FILTERED_READ_ACTIONS = new Set<string>([
   'groupChats.messages.page',
   'groupChats.rounds.get',
   'conversations.list',
+  'conversations.page',
+  'conversations.openBot',
+  'conversations.exportMarkdown',
   'conversations.search',
   'conversations.context',
   'conversations.deletePreview',
@@ -162,7 +165,6 @@ const GATEWAY_SCOPED_READ_ACTIONS = new Set<string>([
   'library.preview',
   'remote.transferPullChunk',
   'composer.mentionCatalog',
-  'conversations.openBot',
   'usage.quotas',
 ]);
 
@@ -172,8 +174,7 @@ const GATEWAY_SCOPED_READ_ACTIONS = new Set<string>([
  * `workspace_bot_read`, `custom`) returning data exclusively within that authorized resource.
  */
 const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
-  'conversations.page',
-  'conversations.exportMarkdown',
+  'memory.get',
   'memory.list',
   'memory.search',
   'memory.budget',

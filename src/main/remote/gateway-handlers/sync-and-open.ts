@@ -209,7 +209,9 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
             controlActionsRes.value,
           )
         : [];
-    const rawPage = pageRes.ok ? pageRes.value : null;
+    const rawPage = pageRes.ok
+      ? ctx.aclEnforcer.filterRpcResult(policy, 'conversations.page', { botId }, pageRes.value)
+      : null;
     const projectedPageForEtag = rawPage ? projectRemoteResult('conversations.page', rawPage) : null;
     const etag = projectedPageForEtag ? ctx.computePayloadEtag(projectedPageForEtag) : undefined;
     const pageUnchanged = Boolean(

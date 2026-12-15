@@ -60,6 +60,7 @@ export interface BotTranscriptBodyProps {
   onSideQuestion: (quote?: string) => void;
   onA2uiAction: (messageId: string, act: A2uiUserAction, summary: string, blockId: string) => Promise<void>;
   onSendMessage: (text: string) => void;
+  onOpenMemoryPanel?: () => void;
   onInsertDraft: (text: string) => void;
   onDismissFailedRun: (runId: string) => void;
   onNotice: (text: string) => void;
@@ -203,6 +204,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                 onA2uiAction={props.onA2uiAction}
                 onMcpAppMessage={props.onSendMessage}
                 onReadyContinue={props.onSendMessage}
+                onOpenMemoryPanel={props.onOpenMemoryPanel}
                 onInsertDraft={props.onInsertDraft}
                 onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
                 onNotice={props.onNotice}

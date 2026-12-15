@@ -120,8 +120,51 @@ export function createReviews(
   options?: {
     isReaddBlocked?: (botId: string, candidateText: string) => boolean;
     onReviewSucceeded?: (info: { botId: string; sessionIds: string[] }) => void;
+    now?: () => number;
+    idleFlushDelayMs?: number;
   },
 ) {
+  const clock = options?.now ?? Date.now;
+  const idleFlushDelayMs =
+    typeof options?.idleFlushDelayMs === 'number' && Number.isFinite(options.idleFlushDelayMs)
+      ? Math.max(0, options.idleFlushDelayMs)
+      : MEMORY_EVENT_IDLE_MS;
+  const idleFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let closed = false;
+
+  function cancelIdleFlush(botId: string): void {
+    const existing = idleFlushTimers.get(botId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      idleFlushTimers.delete(botId);
+    }
+  }
+
+  function scheduleIdleFlush(botId: string): void {
+    if (closed || !botId) return;
+    cancelIdleFlush(botId);
+    // Add a tiny wall-clock margin on default 15m delay so 1ms timer jitter never trips `not_idle`.
+    const timerDelayMs = options?.idleFlushDelayMs === undefined ? idleFlushDelayMs + 250 : idleFlushDelayMs;
+    const timer = setTimeout(() => {
+      idleFlushTimers.delete(botId);
+      if (closed) return;
+      try {
+        maybeTriggerEventReview(botId, 'idle_flush', clock());
+      } catch {
+        // Background idle flush is best-effort and must never throw unhandled errors.
+      }
+    }, timerDelayMs);
+    timer.unref?.();
+    idleFlushTimers.set(botId, timer);
+  }
+
+  function close(): void {
+    closed = true;
+    for (const timer of idleFlushTimers.values()) {
+      clearTimeout(timer);
+    }
+    idleFlushTimers.clear();
+  }
   const preferences = (botId: string): Settings =>
     store.get<Settings>(STORE_TABLES.memory_review_settings, botId) ?? {
       id: botId,
@@ -439,7 +482,7 @@ export function createReviews(
     }
     if (reason === 'idle_flush') {
       const latestTurnAt = pending[pending.length - 1]?.reply.createdAt ?? 0;
-      if (now - latestTurnAt < MEMORY_EVENT_IDLE_MS) {
+      if (now - latestTurnAt < idleFlushDelayMs) {
         return { queued: false, skipReason: 'not_idle' };
       }
     }
@@ -676,5 +719,16 @@ export function createReviews(
       }
     }
   }
-  return { handlers, tick, maybeTriggerEventReview, prepare, validatePrepared, stage, settle };
+  return {
+    handlers,
+    tick,
+    maybeTriggerEventReview,
+    scheduleIdleFlush,
+    cancelIdleFlush,
+    close,
+    prepare,
+    validatePrepared,
+    stage,
+    settle,
+  };
 }

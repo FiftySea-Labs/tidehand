@@ -10,6 +10,7 @@ import {
   type Store,
 } from '../../../shared/host';
 import {
+  canAccessBotMemory,
   canCallerMutateBotMemory,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
@@ -145,6 +146,9 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
     let completedSeq = 0;
     let nextSeq = 1;
 
+    const { principalId: forkOwner, policy: forkPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
+    const canCopyMemoryReads = !forkPolicy || canAccessBotMemory(forkPolicy, botId);
+
     for (const msg of slice) {
       const clonedId = id();
       idMap.set(msg.id, clonedId);
@@ -179,6 +183,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
         ...(msg.uiBlocks?.length ? { uiBlocks: msg.uiBlocks } : {}),
         ...(msg.kind ? { kind: msg.kind } : {}),
         ...(preservedTrigger ? { trigger: preservedTrigger } : {}),
+        ...(canCopyMemoryReads && msg.memoryReads?.length ? { memoryReads: msg.memoryReads } : {}),
         ...(msg.compaction
           ? {
               compaction: {
@@ -209,7 +214,6 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       }
     }
 
-    const { principalId: forkOwner } = resolveCallerOriginAndPolicy(input);
     return store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
       version: 1,

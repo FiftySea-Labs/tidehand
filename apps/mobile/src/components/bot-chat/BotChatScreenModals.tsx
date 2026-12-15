@@ -51,6 +51,7 @@ import { BotInspectorModal, RewindPreviewModal, RunDetailInspectModal } from '..
 import { ModelPickerModal, SessionSwitcherModal } from '../BotModals';
 import { CapabilitiesOverviewModal } from '../CapabilitiesOverviewModal';
 import { GroupCreateModal } from '../GroupChatModals';
+import { MobileMemoryReceiptSheet, type MobileMemoryReceiptSheetRequest } from '../MemoryReadsFooter';
 import { EntityPermissionSheet } from '../PermissionPolicyPicker';
 import { ScheduleEditorModal } from '../ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../TurnChangesAndDiff';
@@ -191,6 +192,10 @@ export interface BotChatScreenModalsProps {
   runDetail: MobileRunInspectDetail | null;
   showAttachSheet: boolean;
   setShowAttachSheet: React.Dispatch<React.SetStateAction<boolean>>;
+  memoryReceiptRequest?: MobileMemoryReceiptSheetRequest | null;
+  setMemoryReceiptRequest?: React.Dispatch<React.SetStateAction<MobileMemoryReceiptSheetRequest | null>>;
+  inspectorInitialTab?: 'overview' | 'memory' | 'activity';
+  setInspectorInitialTab?: React.Dispatch<React.SetStateAction<'overview' | 'memory' | 'activity' | undefined>>;
   locationEnabled: boolean;
   onPickAttachment: (kind: 'camera' | 'library' | 'file' | 'clipboard') => void;
   onAttachLocation: (precision: MobileLocationPrecision) => void;
@@ -314,6 +319,10 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     runDetail,
     showAttachSheet,
     setShowAttachSheet,
+    memoryReceiptRequest,
+    setMemoryReceiptRequest,
+    inspectorInitialTab,
+    setInspectorInitialTab,
     locationEnabled,
     onPickAttachment,
     onAttachLocation,
@@ -332,6 +341,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     selectBotModel,
     setConversationModelOverride,
     listBotMemory,
+    getBotMemory,
     saveBotMemory,
     deleteBotMemory,
     setBotMemoryTier,
@@ -770,6 +780,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
 
       <BotInspectorModal
         visible={showInspector}
+        initialTab={inspectorInitialTab}
         language={language}
         bot={bot}
         sessionId={resolvedSessionId}
@@ -1084,6 +1095,23 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
                 })
             : undefined
         }
+      />
+
+      <MobileMemoryReceiptSheet
+        request={memoryReceiptRequest ?? null}
+        language={language}
+        canManage={allowWriteMemory}
+        memoryLifecycleSupported={hostCapabilities.has('memory-lifecycle-v1')}
+        onClose={() => setMemoryReceiptRequest?.(null)}
+        onDismiss={handleModalDismissed}
+        onGetMemory={getBotMemory}
+        onSaveMemory={saveBotMemory}
+        onDeleteMemory={deleteBotMemory}
+        onOpenMemoryTab={() => {
+          setInspectorInitialTab?.('memory');
+          setShowInspector(true);
+        }}
+        onNotice={flashNotice}
       />
 
       {props.shareController ? (

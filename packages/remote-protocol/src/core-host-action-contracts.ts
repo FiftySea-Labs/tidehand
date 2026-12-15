@@ -794,6 +794,10 @@ export interface CoreHostActionSchemaMap {
   };
 
   // Memory
+  'memory.get': {
+    input: { botId: string; id?: string; memoryId?: string };
+    output: { memory: MemoryItemDto | null; status: 'active' | 'paused' | 'retired' | 'deleted' };
+  };
   'memory.list': { input: { botId: string; includeRetired?: boolean }; output: MemoryItemDto[] };
   'memory.search': { input: { botId: string; query: string; limit?: number }; output: MemoryItemDto[] };
   'memory.budget': {

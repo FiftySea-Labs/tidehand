@@ -22,6 +22,7 @@ import { MessageAttachmentGallery } from '../../shared/execution/MessageAttachme
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { AppliedActionList } from '../../shared/execution/AppliedActionLine';
+import { MemoryReadsFooter } from '../../shared/execution/MemoryReadsFooter';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { Avatar } from './Avatar';
@@ -79,6 +80,7 @@ export function MessageItem(props: {
   onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onMcpAppMessage?: (text: string) => void;
   onReadyContinue?: (text: string) => void;
+  onOpenMemoryPanel?: () => void;
   onInsertDraft?: (text: string) => void;
   onSelectSession?: (sessionId: string) => void;
   onNotice?: (text: string) => void;
@@ -794,6 +796,15 @@ export function MessageItem(props: {
             bot={props.bot}
             isLatestAssistant={props.isLatestAssistant}
             onReadyContinue={props.onReadyContinue}
+            onOpenMemoryPanel={props.onOpenMemoryPanel}
+          />
+        </Show>
+        <Show when={!props.streaming && (props.message.memoryReads?.length ?? 0) > 0}>
+          <MemoryReadsFooter
+            botId={props.bot.id}
+            reads={props.message.memoryReads ?? []}
+            disabled={props.busy || props.archived}
+            onOpenMemoryPanel={props.onOpenMemoryPanel}
           />
         </Show>
         <Show when={!props.shareSelectMode && !props.streaming}>

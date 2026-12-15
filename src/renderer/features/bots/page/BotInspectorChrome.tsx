@@ -4,7 +4,7 @@ import { EntityActionMenu } from '../../../app/EntityActionMenu';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
-import { BotInspector, type BotInspectorSubpage } from '../BotInspector';
+import { BotInspector, type BotInspectorSubpage, type BotInspectorTab } from '../BotInspector';
 import { type SideQuestionEntry, SideQuestionView } from '../SideQuestionView';
 import type { Bot, Conversation } from '../live-types';
 
@@ -119,6 +119,8 @@ export function BotInspectorRailContent(props: {
   session?: Conversation;
   sessionId?: string;
   liveState: AvatarLiveState;
+  inspectorTab?: BotInspectorTab;
+  onInspectorTabChange?: (next: BotInspectorTab) => void;
   inspectorSubpage: BotInspectorSubpage;
   onSubpageChange: (next: BotInspectorSubpage) => void;
   sideEntries: SideQuestionEntry[];
@@ -139,6 +141,8 @@ export function BotInspectorRailContent(props: {
             bot={props.bot}
             session={props.session}
             liveState={props.liveState}
+            tab={props.inspectorTab}
+            onTabChange={props.onInspectorTabChange}
             subpage={props.inspectorSubpage}
             onSubpageChange={props.onSubpageChange}
           />

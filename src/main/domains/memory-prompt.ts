@@ -229,6 +229,8 @@ export interface MemoryTurnDeltaResult {
   lines: string[];
   deltaCount: number;
   dateChanged: boolean;
+  /** Active memory IDs injected into `<turn-context>` via `<memory-delta>` or `<memory-refresh>`. */
+  deltaMemoryIds: string[];
 }
 
 /**
@@ -239,6 +241,7 @@ export interface MemoryTurnDeltaResult {
 export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTurnDeltaResult {
   const lines: string[] = [];
   let deltaCount = 0;
+  const deltaMemoryIds: string[] = [];
 
   const effectiveWatermarkDate = params.watermarkDate ?? params.snapshot.frozenDate;
   const dateChanged = params.localToday > effectiveWatermarkDate;
@@ -409,6 +412,16 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
         const useDelta = !hadNoPriorMemory && deltaText.length <= fullRefreshText.length;
         const chosen = useDelta ? deltaText : fullRefreshText;
         const closingTag = useDelta ? '</memory-delta>' : '</memory-refresh>';
+        const injectedItems = useDelta
+          ? [...addedOrUpdated.values()].sort(
+              (a, b) => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt) || a.id.localeCompare(b.id),
+            )
+          : [...liveById.values()].sort(
+              (a, b) => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt) || a.id.localeCompare(b.id),
+            );
+        for (const item of injectedItems) {
+          deltaMemoryIds.push(item.id);
+        }
         lines.push(
           chosen.length <= MAX_DELTA_BLOCK_CHARS
             ? chosen
@@ -431,5 +444,5 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
     }
   }
 
-  return { lines, deltaCount, dateChanged };
+  return { lines, deltaCount, dateChanged, deltaMemoryIds };
 }

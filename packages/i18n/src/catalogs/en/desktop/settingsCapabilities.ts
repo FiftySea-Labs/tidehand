@@ -308,7 +308,9 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.overwriteExport': 'Overwrite',
   'desktop.settingsCapabilities.skillLearningAutoSuggestTitle': 'Auto-suggest Skill improvements',
   'desktop.settingsCapabilities.skillLearningAutoSuggestHint':
-    'After 1:1 sessions with corrections or tool recoveries, draft optional Skill updates in Inbox for your review.',
+    'After 1:1 sessions with corrections, tool recoveries, or multi-step workflows, draft optional Skill updates in Inbox for your review.',
+  'desktop.settingsCapabilities.skillLearningPendingSingle': '1 pending suggestion · Open Inbox',
+  'desktop.settingsCapabilities.skillLearningPendingMany': '{count} pending suggestions · Open Inbox',
   'desktop.settingsCapabilities.trustedWorkspacesTitle': 'Trusted workspace skill folders',
   'desktop.settingsCapabilities.trustedWorkspacesHint':
     'Workspace repositories allowed to load .agents/skills and .claude/skills without per-read confirmation.',

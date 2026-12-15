@@ -5,8 +5,10 @@ import {
   deriveMessageTriggerMeta,
   isTerminalRunStatus,
   MOBILE_CONTEXT_CAPABILITY,
+  normalizeMemoryReadReceipts,
   normalizeMessageTriggerMeta,
   type FlowStepExecutionState,
+  type MemoryReadReceipt,
   type MessageTriggerMeta,
   type MobileClientContext,
   type RemoteRpcClient,
@@ -139,6 +141,7 @@ export interface MobileChatMessage {
   compaction?: MobileCompactionMeta;
   delegation?: MobileDelegationResultMeta;
   trigger?: MessageTriggerMeta;
+  memoryReads?: MemoryReadReceipt[];
   outboxEntryId?: string;
   outboxStatus?: 'queued_offline' | 'sending' | 'failed';
   outboxError?: string;
@@ -175,11 +178,16 @@ export function normalizeMobileCompactionMeta(raw: unknown): MobileCompactionMet
  */
 export function normalizeMobileChatMessage(raw: MobileChatMessage): MobileChatMessage {
   if (!raw || typeof raw !== 'object') return raw;
-  const compaction = normalizeMobileCompactionMeta((raw as unknown as Record<string, unknown>).compaction);
-  if (compaction === undefined && raw.compaction === undefined) return raw;
+  const rawRecord = raw as unknown as Record<string, unknown>;
+  const compaction = normalizeMobileCompactionMeta(rawRecord.compaction);
+  const memoryReads = normalizeMemoryReadReceipts(rawRecord.memoryReads);
+  const compactionChanged = compaction !== undefined || raw.compaction !== undefined;
+  const memoryReadsChanged = memoryReads !== undefined || raw.memoryReads !== undefined;
+  if (!compactionChanged && !memoryReadsChanged) return raw;
   return {
     ...raw,
-    compaction,
+    ...(compactionChanged ? { compaction } : {}),
+    ...(memoryReadsChanged ? { memoryReads } : {}),
   };
 }
 

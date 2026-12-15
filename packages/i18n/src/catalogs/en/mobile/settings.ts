@@ -223,6 +223,8 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.skillLearningAutoSuggestTitle': 'Auto-suggest Skill improvements',
   'mobile.settings.skillLearningAutoSuggestHint':
     'Draft reusable Skill updates after complex sessions and send them to your Inbox for review. Never auto-applied.',
+  'mobile.settings.skillLearningPendingSingle': '1 pending suggestion · Open Inbox',
+  'mobile.settings.skillLearningPendingMany': '{count} pending suggestions · Open Inbox',
   'mobile.settings.systemPermissionsSection': 'System permissions',
   'mobile.settings.systemPermissionsFooter': 'Manage device permissions granted to TideHand on this phone or tablet.',
   'mobile.settings.permNotifications': 'Notifications',

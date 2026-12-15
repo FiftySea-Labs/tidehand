@@ -1,4 +1,4 @@
-import { HostError, type Data, type Handlers, type Item, type MemoryTier, type Store } from '../../shared/host';
+import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { Bots } from './bots';
 import { bool, digest, id, integer, lookupText, optionalText, read, text, version } from './common';
@@ -12,7 +12,6 @@ import {
   effectiveTier,
   GLOBAL_USER_PROFILE_MAX_BYTES,
   GLOBAL_USER_PROFILE_TABLE,
-  isMemoryEffectiveForPrompt,
   isMemoryExpired,
   localDateString,
   MAX_SINGLE_ESSENTIAL_BYTES,
@@ -35,6 +34,7 @@ import {
   type MemoryWriteResult,
 } from './memory-model';
 import { planEssentialOverflow } from './memory-overflow';
+import { getBotMemoryWithStatus, listEffectiveBotMemoriesPage, searchEffectiveBotMemories } from './memory-retrieval';
 
 export {
   ESSENTIAL_MEMORY_BUDGET_BYTES,
@@ -53,7 +53,6 @@ import {
   probeLocalUserDisplayName,
   syncOwnerPrincipalDisplayName,
 } from './user-profile';
-const RETRIEVAL_RESPONSE_BUDGET_BYTES = 8_192;
 
 type Epoch = Item & { value: number };
 
@@ -476,97 +475,12 @@ export function createMemory(
     return item;
   }
 
-  /**
-   * Read-only FTS5 retrieval for BOT tools: strictly scoped to active non-expired memories of `botId`,
-   * never exposing paused/retired entries, historical revisions, pending candidates, or cross-BOT data.
-   */
   function searchEffective(botId: string, query: string, limit = 8) {
-    const localToday = localDateString(clock());
-    const needle = query.trim().slice(0, 200);
-    const cap = Math.max(1, Math.min(10, Math.trunc(limit)));
-    const matches = needle
-      ? lookupText<Memory>(store, 'memories', botId, needle, 'text')
-      : store.list<Memory>('memories');
-    const filtered = matches
-      .map(normalizeMemoryRecord)
-      .filter((row) => row.botId === botId && isMemoryEffectiveForPrompt(row, localToday))
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-
-    const results: Array<{
-      id: string;
-      text: string;
-      tier: MemoryTier;
-      pinned?: boolean;
-      until?: string;
-      updatedAt: number;
-    }> = [];
-    let hasMore = filtered.length > cap;
-    for (const row of filtered.slice(0, cap)) {
-      const item = {
-        id: row.id,
-        text: row.text,
-        tier: effectiveTier(row),
-        ...(row.pinned ? { pinned: true } : {}),
-        ...(row.until ? { until: row.until } : {}),
-        updatedAt: row.updatedAt,
-      };
-      if (
-        Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true }), 'utf8') >
-        RETRIEVAL_RESPONSE_BUDGET_BYTES
-      ) {
-        hasMore = true;
-        break;
-      }
-      results.push(item);
-    }
-    return { memories: results, hasMore };
+    return searchEffectiveBotMemories(store, clock(), botId, query, limit);
   }
 
-  /**
-   * Read-only bounded pagination over active non-expired effective memories of `botId` for BOT tools.
-   */
   function listEffectivePage(botId: string, cursor?: string, limit = 15) {
-    const localToday = localDateString(clock());
-    const cap = Math.max(1, Math.min(20, Math.trunc(limit)));
-    const active = store
-      .list<Memory>('memories')
-      .map(normalizeMemoryRecord)
-      .filter((row) => row.botId === botId && isMemoryEffectiveForPrompt(row, localToday))
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-    const startIndex = cursor ? Math.max(0, active.findIndex((row) => row.id === cursor) + 1) : 0;
-    const slice = active.slice(startIndex, startIndex + cap + 1);
-    let hasMore = slice.length > cap;
-    const results: Array<{
-      id: string;
-      text: string;
-      tier: MemoryTier;
-      pinned?: boolean;
-      until?: string;
-      updatedAt: number;
-    }> = [];
-    for (const row of slice.slice(0, cap)) {
-      const item = {
-        id: row.id,
-        text: row.text,
-        tier: effectiveTier(row),
-        ...(row.pinned ? { pinned: true } : {}),
-        ...(row.until ? { until: row.until } : {}),
-        updatedAt: row.updatedAt,
-      };
-      if (
-        Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true, nextCursor: row.id }), 'utf8') >
-        RETRIEVAL_RESPONSE_BUDGET_BYTES
-      ) {
-        hasMore = true;
-        break;
-      }
-      results.push(item);
-    }
-    return {
-      memories: results,
-      hasMore,
-      nextCursor: hasMore ? (results.at(-1)?.id ?? null) : null,
-    };
+    return listEffectiveBotMemoriesPage(store, clock(), botId, cursor, limit);
   }
 
   function getUserProfile(): GlobalUserProfileRecord & {
@@ -674,6 +588,11 @@ export function createMemory(
   const handlers: Handlers = {
     'profile.get': () => getUserProfile(),
     'profile.save': (input) => saveUserProfile(input),
+    'memory.get': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      getBots().get(botId);
+      return getBotMemoryWithStatus(store, botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+    },
     'memory.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);

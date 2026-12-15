@@ -18,6 +18,7 @@ import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import type { Bot, Memory } from '../../features/bots/live-types';
+import { fetchMemoryForInlineEdit } from '../../features/bots/memory/memory-lookup';
 import { MemoryEditorModal } from '../../features/bots/memory/MemoryEditorModal';
 import type { BrowserSettingsState, ComputerUseSettingsState } from '../../features/settings/capability-types';
 import { useI18n } from '../../i18n/preferences';
@@ -110,6 +111,7 @@ export function AppliedActionList(props: {
   isLatestAssistant?: boolean;
   onReadyContinue?: (promptText: string) => void;
   onInspectMemory?: (item: ControlActionRecord) => void;
+  onOpenMemoryPanel?: () => void;
 }) {
   const { t, language, formatError } = useI18n();
   const remote = useRemoteContext();
@@ -241,17 +243,14 @@ export function AppliedActionList(props: {
     if (inspectingMemoryId()) return;
     setInspectingMemoryId(item.id);
     try {
-      const rows = await invoke<Memory[]>('memory.list', { botId: item.botId });
-      const matched = Array.isArray(rows)
-        ? rows.find((row) => row.id === item.targetId && row.status !== 'retired')
-        : undefined;
-      if (!matched) {
+      const lookup = await fetchMemoryForInlineEdit(item.botId, item.targetId);
+      if (lookup.status === 'deleted' || !lookup.memory) {
         toast.info(t('desktop.execution.action.memoryUnavailable'), {
           id: `memory-missing-${item.targetId}`,
         });
         return;
       }
-      setEditingMemory({ botId: item.botId, memory: matched });
+      setEditingMemory({ botId: item.botId, memory: lookup.memory });
     } catch (err) {
       const rawCode = (err as { code?: unknown } | null)?.code;
       const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
@@ -449,6 +448,9 @@ export function AppliedActionList(props: {
               botId={target().botId}
               memory={target().memory}
               lifecycleSupported={lifecycleSupported()}
+              showQuickActions
+              isRemote={remote.isRemote()}
+              onOpenMemoryPanel={props.onOpenMemoryPanel}
               onClose={() => {
                 setEditingMemory(undefined);
                 refreshHostViews();
