@@ -174,12 +174,16 @@ export function resolveOverlayQuickDecideGuard(
   return { allowed: true, item };
 }
 
-export function computeStatusIslandBounds(workArea: ScreenRect, expanded: boolean, notchTopInset = 0): ScreenRect {
+export function computeStatusIslandBounds(
+  workArea: ScreenRect,
+  expanded: boolean,
+  notchTopInset = 0,
+  displayBoundsY = 0,
+): ScreenRect {
   const width = expanded ? ISLAND_EXPANDED_WIDTH : ISLAND_COLLAPSED_WIDTH;
   const height = expanded ? ISLAND_EXPANDED_HEIGHT : ISLAND_COLLAPSED_HEIGHT;
   const x = Math.round(workArea.x + (workArea.width - width) / 2);
-  const topOffset = Math.max(8, Math.round(notchTopInset) + 4);
-  const y = Math.round(workArea.y + topOffset);
+  const y = Math.round(Math.max(workArea.y, displayBoundsY + notchTopInset) + 4);
   return { x, y, width, height };
 }
 
@@ -217,9 +221,12 @@ export interface OverlayWindowsControllerDeps {
   devServerUrl?: string;
   preloadPath: string;
   readStatus: () => OverlayStatusSource;
+  resolveLiveAttentionItem?: (approvalId: string, hostId: string) => Promise<OverlayActionableItem | null>;
   invokeActiveHost: (action: string, input: Record<string, unknown>) => Promise<HostResponse>;
+  invokeForHost?: (hostId: string, action: string, input: Record<string, unknown>) => Promise<HostResponse>;
   focusMainWindow: (route?: string) => void;
   hasFocusedPrimaryWindow: () => boolean;
+  hasVisiblePrimaryWindow?: () => boolean;
   sanitizeRoute: (raw: unknown) => string | undefined;
   isQuitting: () => boolean;
   onLog?: (level: 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
@@ -281,14 +288,20 @@ export class OverlayWindowsController {
   }
 
   /**
-   * Broadcasts appearance or language updates to live auxiliary windows (never navigation/pairUri).
+   * Broadcasts appearance, language, or sanitized change-scope updates to live auxiliary windows.
+   * Strictly omits `navigate` and `pairUri` so auxiliary windows stay isolated from main navigation.
    */
   broadcastAppearanceOrLanguage(payload: Record<string, unknown>): void {
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(payload)) {
+      if (key === 'navigate' || key === 'pairUri') continue;
+      sanitized[key] = value;
+    }
     for (const win of this.auxiliaryWindows) {
       if (win.isDestroyed()) continue;
       const contents = win.webContents;
       if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) continue;
-      contents.send('tidehand:changed', payload);
+      contents.send('tidehand:changed', sanitized);
     }
   }
 
@@ -389,6 +402,7 @@ export class OverlayWindowsController {
     approvalId?: unknown;
     expectedVersion?: unknown;
     decision?: unknown;
+    hostId?: unknown;
   }): Promise<HostResponse> {
     const approvalId = typeof input.approvalId === 'string' ? input.approvalId.trim() : '';
     const decision = input.decision === 'allow' || input.decision === 'deny' ? input.decision : null;
@@ -396,7 +410,22 @@ export class OverlayWindowsController {
       return { ok: false, error: { code: 'INVALID_INPUT' } };
     }
 
-    const guard = resolveOverlayQuickDecideGuard(this.lastState.actionableItems, approvalId);
+    const currentSnapshot = this.readSnapshot();
+    const requestedHostId = typeof input.hostId === 'string' && input.hostId.trim() ? input.hostId.trim() : undefined;
+    const targetHostId = requestedHostId ?? currentSnapshot.activeHostId;
+    if (requestedHostId && requestedHostId !== currentSnapshot.activeHostId) {
+      return { ok: false, error: { code: 'HOST_CONTEXT_CHANGED' } };
+    }
+
+    let guard: QuickDecideGuardResult;
+    if (this.deps.resolveLiveAttentionItem) {
+      const liveItem = await this.deps.resolveLiveAttentionItem(approvalId, targetHostId);
+      guard = resolveOverlayQuickDecideGuard(liveItem ? [liveItem] : [], approvalId);
+    } else {
+      this.lastState = currentSnapshot;
+      guard = resolveOverlayQuickDecideGuard(currentSnapshot.actionableItems, approvalId);
+    }
+
     if (!guard.allowed) {
       return {
         ok: false,
@@ -409,12 +438,21 @@ export class OverlayWindowsController {
 
     const expectedVersion =
       typeof input.expectedVersion === 'number' ? input.expectedVersion : guard.item.expectedVersion;
-    const res = await this.deps.invokeActiveHost('attention.respond', {
+    const respondPayload = {
       attentionId: guard.item.approvalId ?? approvalId,
       requestId: `overlay-${randomUUID()}`,
       decision,
       ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
-    });
+    };
+    let res: HostResponse;
+    if (this.deps.invokeForHost) {
+      res = await this.deps.invokeForHost(targetHostId, 'attention.respond', respondPayload);
+    } else {
+      if (this.deps.readStatus().activeHostId !== targetHostId) {
+        return { ok: false, error: { code: 'HOST_CONTEXT_CHANGED' } };
+      }
+      res = await this.deps.invokeActiveHost('attention.respond', respondPayload);
+    }
     this.syncStatus();
     return res;
   }
@@ -446,6 +484,7 @@ export class OverlayWindowsController {
         approvalId: data.approvalId,
         expectedVersion: data.expectedVersion,
         decision: data.decision,
+        hostId: data.hostId,
       });
     }
     return undefined;
@@ -517,7 +556,7 @@ export class OverlayWindowsController {
     }
     const primary = screen.getPrimaryDisplay();
     const notch = getDisplayNotchMetrics();
-    const bounds = computeStatusIslandBounds(primary.workArea, this.islandExpanded, notch.topInset);
+    const bounds = computeStatusIslandBounds(primary.workArea, this.islandExpanded, notch.topInset, primary.bounds.y);
     const isMac = process.platform === 'darwin';
 
     const win = new BrowserWindow({
@@ -554,6 +593,16 @@ export class OverlayWindowsController {
     });
     win.webContents.on('render-process-gone', (_event, details) => {
       this.handleOverlayCrash('island', win, details.reason);
+    });
+    win.on('blur', () => {
+      if (this.islandExpanded) {
+        this.islandExpanded = false;
+        this.resizeIslandWindow(false);
+        this.islandGate?.setInteractive(false, false);
+        this.syncStatus();
+      } else if (this.islandGate?.getState().interactive) {
+        this.islandGate.setInteractive(false, false);
+      }
     });
     win.on('closed', () => {
       this.auxiliaryWindows.delete(win);
@@ -599,8 +648,17 @@ export class OverlayWindowsController {
     if (!win || win.isDestroyed()) return;
     const primary = screen.getPrimaryDisplay();
     const notch = getDisplayNotchMetrics();
-    const bounds = computeStatusIslandBounds(primary.workArea, expanded, notch.topInset);
+    const bounds = computeStatusIslandBounds(primary.workArea, expanded, notch.topInset, primary.bounds.y);
     win.setBounds(bounds, false);
+  }
+
+  private getActiveDisplay(): Electron.Display {
+    try {
+      const cursor = screen.getCursorScreenPoint();
+      return screen.getDisplayNearestPoint(cursor);
+    } catch {
+      return screen.getPrimaryDisplay();
+    }
   }
 
   private applyIslandWindowVisibility(visible: boolean): void {
@@ -618,6 +676,7 @@ export class OverlayWindowsController {
     }
 
     this.islandExpanded = false;
+    this.islandGate?.setInteractive(false, false);
     this.islandGate?.stop();
     this.stopWindowsTopmostHeal();
     if (this.islandWindow && !this.islandWindow.isDestroyed()) {
@@ -629,8 +688,7 @@ export class OverlayWindowsController {
     if (this.miniDockWindow && !this.miniDockWindow.isDestroyed()) {
       return this.miniDockWindow;
     }
-    const cursor = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(cursor);
+    const display = this.getActiveDisplay();
     const remembered = this.miniDockRelativePosByDisplay.get(display.id);
     const bounds = computeMiniDockBounds(display.workArea, remembered);
     const isMac = process.platform === 'darwin';
@@ -687,6 +745,16 @@ export class OverlayWindowsController {
     win.webContents.on('render-process-gone', (_event, details) => {
       this.handleOverlayCrash('mini-dock', win, details.reason);
     });
+    win.on('blur', () => {
+      if (this.islandExpanded) {
+        this.islandExpanded = false;
+        this.resizeIslandWindow(false);
+        this.islandGate?.setInteractive(false, false);
+        this.syncStatus();
+      } else if (this.islandGate?.getState().interactive) {
+        this.islandGate.setInteractive(false, false);
+      }
+    });
     win.on('closed', () => {
       this.auxiliaryWindows.delete(win);
       if (this.miniDockWindow === win) {
@@ -704,8 +772,7 @@ export class OverlayWindowsController {
   private showMiniDock(): void {
     const win = this.ensureMiniDockWindow();
     if (win.isDestroyed()) return;
-    const cursor = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(cursor);
+    const display = this.getActiveDisplay();
     const bounds = computeMiniDockBounds(display.workArea, this.miniDockRelativePosByDisplay.get(display.id));
     win.setBounds(bounds, false);
     this.applyTopmostPolicy(win, 'mini-dock');
@@ -721,9 +788,18 @@ export class OverlayWindowsController {
     if (this.miniDockWindow && !this.miniDockWindow.isDestroyed()) {
       this.miniDockWindow.hide();
     }
-    if (restorePreviousApp && process.platform === 'darwin' && !this.deps.hasFocusedPrimaryWindow()) {
+    const hasVisiblePrimary = this.deps.hasVisiblePrimaryWindow
+      ? this.deps.hasVisiblePrimaryWindow()
+      : this.deps.hasFocusedPrimaryWindow();
+    const islandVisible = Boolean(
+      this.islandVisibility.isVisible() &&
+        this.islandWindow &&
+        !this.islandWindow.isDestroyed() &&
+        this.islandWindow.isVisible(),
+    );
+    if (restorePreviousApp && process.platform === 'darwin' && !hasVisiblePrimary && !islandVisible) {
       try {
-        // Yield activation back to the previously active macOS app without pulling mainWindow forward.
+        // Yield activation back to the previously active macOS app without hiding any visible TideHand windows.
         app.hide();
       } catch {
         // Ignore hide errors in non-GUI environments.

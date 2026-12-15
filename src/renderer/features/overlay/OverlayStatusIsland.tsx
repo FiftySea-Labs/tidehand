@@ -104,6 +104,7 @@ export function OverlayStatusIsland(props: OverlayStatusIslandProps) {
         approvalId: item.approvalId,
         expectedVersion: item.expectedVersion,
         decision,
+        hostId: props.state.activeHostId,
       });
     } catch {
       // Fall back to main window if quick decision fails or requires full review.

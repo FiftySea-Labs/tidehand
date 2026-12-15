@@ -49,6 +49,9 @@ function normalizeCandidateUrl(raw: string): string | null {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   const hostBare = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!isLoopbackOrRfc1918Host(hostBare)) return null;
+  // Strip embedded credentials so `http://user:pass@localhost:...` never leaks into capsules, tooltips, or browser IPC.
+  parsed.username = '';
+  parsed.password = '';
   if (hostBare === '0.0.0.0' || hostBare === '::' || hostBare === '0:0:0:0:0:0:0:0') {
     parsed.hostname = 'localhost';
   }

@@ -154,8 +154,8 @@ describe('OverlayStatusIsland', () => {
 });
 
 describe('OverlayMiniDock', () => {
-  it('switches BOTs, displays latest 20 messages, sends prompts, opens main window, and dismisses on Esc', async () => {
-    const sentMessages: Array<{ botId: string; sessionId: string; text: string }> = [];
+  it('switches BOTs, displays latest 20 messages, sends prompts with requestId, opens main window, and dismisses on Esc', async () => {
+    const sentMessages: Array<{ botId: string; sessionId: string; text: string; requestId: string }> = [];
     const twentyFiveMessages = Array.from({ length: 25 }, (_, i) => ({
       id: `m-${i + 1}`,
       role: i % 2 === 0 ? 'user' : 'assistant',
@@ -175,11 +175,13 @@ describe('OverlayMiniDock', () => {
           items:
             input?.botId === 'bot-a' ? twentyFiveMessages : [{ id: 'mb-1', role: 'assistant', text: 'Hi from Beta' }],
         }),
+        'runs.list': () => [],
         'conversations.send': (input) => {
           sentMessages.push({
             botId: String(input?.botId),
             sessionId: String(input?.sessionId),
             text: String(input?.text),
+            requestId: String(input?.requestId ?? ''),
           });
           return { ok: true };
         },
@@ -208,7 +210,7 @@ describe('OverlayMiniDock', () => {
 
     expect(mounted.container.textContent).toContain('Hi from Beta');
 
-    // Send a prompt via Enter key.
+    // Send a prompt via Enter key and verify idempotent requestId is sent (T1-P0-1).
     const textarea = mounted.container.querySelector('.mini-dock-textarea') as HTMLTextAreaElement;
     textarea.value = 'Summarize today';
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
@@ -216,7 +218,13 @@ describe('OverlayMiniDock', () => {
     textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await flushUi();
 
-    expect(sentMessages).toEqual([{ botId: 'bot-b', sessionId: 'sess-bot-b', text: 'Summarize today' }]);
+    expect(sentMessages.length).toBe(1);
+    expect(sentMessages[0]).toMatchObject({
+      botId: 'bot-b',
+      sessionId: 'sess-bot-b',
+      text: 'Summarize today',
+    });
+    expect(sentMessages[0]!.requestId).toMatch(/^mini-dock-/);
 
     // Click "Open in main window".
     const openBtn = Array.from(mounted.container.querySelectorAll('button')).find((b) =>
@@ -235,6 +243,70 @@ describe('OverlayMiniDock', () => {
     expect(mounted.bridge.calls.some((c) => c.action === 'overlay.dismiss' && c.input?.kind === 'mini-dock')).toBe(
       true,
     );
+  });
+
+  it('T1-P0-2 & T1-P0-3: stages pasted images with base64 field, reacts to activeHostId switch, and merges live streaming runs', async () => {
+    const [dockState, setDockState] = createSignal(makeOverlayState({ miniDockOpen: true, activeHostId: 'local' }));
+    let currentHost = 'local';
+    const stagePayloads: Array<Record<string, unknown>> = [];
+
+    mounted = renderWithProviders(() => <OverlayMiniDock state={dockState()} />, {
+      handlers: {
+        'bots.list': () =>
+          currentHost === 'local'
+            ? [{ id: 'bot-local', name: 'Local BOT' }]
+            : [{ id: 'bot-remote', name: 'Remote BOT' }],
+        'conversations.list': (input) => [{ id: `sess-${String(input?.botId)}`, title: 'Main', updatedAt: 10 }],
+        'conversations.page': (input) => ({
+          items: [{ id: `m-${String(input?.botId)}`, role: 'user', text: `Prompt for ${String(input?.botId)}` }],
+        }),
+        'runs.list': (input) =>
+          input?.botId === 'bot-remote'
+            ? [
+                {
+                  id: 'run-live-1',
+                  status: 'running',
+                  text: 'Streaming live reply from remote...',
+                  createdAt: 20,
+                  request: {
+                    executor: { kind: 'bot', id: 'bot-remote' },
+                    target: { sessionId: 'sess-bot-remote' },
+                  },
+                },
+              ]
+            : [],
+        'attachments.stageFromData': (input) => {
+          stagePayloads.push(input ?? {});
+          return { id: 'att-pasted-1', name: String(input?.name ?? 'pasted.png') };
+        },
+      },
+    });
+    await flushUi(4);
+
+    // T1-P0-2: Paste an image -> must pass `base64` (NOT `dataBase64`) to attachments.stageFromData.
+    const textarea = mounted.container.querySelector('.mini-dock-textarea') as HTMLTextAreaElement;
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], 'clip.png', { type: 'image/png' });
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => pngFile }],
+      },
+    });
+    textarea.dispatchEvent(pasteEvent);
+    await vi.waitFor(() => expect(stagePayloads.length).toBe(1));
+    expect(typeof stagePayloads[0]!.base64).toBe('string');
+    expect((stagePayloads[0]!.base64 as string).length).toBeGreaterThan(0);
+    expect('dataBase64' in stagePayloads[0]!).toBe(false);
+    expect(mounted.container.textContent).toContain('clip.png');
+
+    // T1-P0-3: Switch activeHostId -> reloads BOTs and merges live streaming run output.
+    currentHost = 'remote-mac-1';
+    setDockState(makeOverlayState({ miniDockOpen: true, activeHostId: 'remote-mac-1', activeHostName: 'Studio Mac' }));
+    await flushUi(6);
+
+    expect(mounted.container.textContent).toContain('Remote BOT');
+    expect(mounted.container.textContent).toContain('Prompt for bot-remote');
+    expect(mounted.container.textContent).toContain('Streaming live reply from remote...');
   });
 });
 

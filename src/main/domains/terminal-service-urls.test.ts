@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Execution, Run, Store } from '../../shared/host';
+import { HostError, type Execution, type Run, type Store } from '../../shared/host';
+import { createRuntime } from '../runtime/runs';
+import { openWorkspace } from '../storage/sqlite';
+import { createDomains } from './index';
 import {
   extractLocalServiceUrls,
   extractTailLines,
@@ -88,6 +92,26 @@ test('extractLocalServiceUrls normalizes 0.0.0.0/[::] to localhost, prioritizes 
   ]);
 });
 
+test('T1-P1-5: extractLocalServiceUrls strips embedded user:pass credentials from loopback and RFC1918 URLs', () => {
+  const sample = [
+    'Local: http://admin:s3cr3t@localhost:8080/dashboard?tab=1',
+    'Network: https://user:pw@192.168.1.10:3000/',
+    'Bind: http://dev:tok@0.0.0.0:5173/',
+  ].join('\n');
+
+  const urls = extractLocalServiceUrls(sample);
+  assert.deepEqual(urls, [
+    'http://localhost:8080/dashboard?tab=1',
+    'https://192.168.1.10:3000',
+    'http://localhost:5173',
+  ]);
+  for (const url of urls) {
+    assert.ok(
+      !url.includes('admin') && !url.includes('s3cr3t') && !url.includes('user:pw') && !url.includes('dev:tok'),
+    );
+  }
+});
+
 test('extractLocalServiceUrls respects the 400-line scan window and stall detection threshold', () => {
   const oldLines = ['Local: http://localhost:9999', ...Array.from({ length: 420 }, (_, i) => `log line ${i}`)];
   oldLines.push('Local: http://127.0.0.1:4173');
@@ -158,6 +182,56 @@ test('keepAliveAfterRun persists across disposeForRun, extracts service URLs, an
     assert.ok(events.some((ev) => ev.terminalId === terminalId && ev.reason === 'stopped'));
   } finally {
     manager.closeAll();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T1-P0-1 & T1-P1-6: real bots.ts conversations.send requires mini-dock requestId and bots.delete invokes onBotDeleted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-domains-contract-'));
+  const deletedBots: string[] = [];
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, {
+    root: dir,
+    onBotDeleted: (botId) => deletedBots.push(botId),
+  });
+  try {
+    const saved = domains.handlers['bots.save']!({
+      name: 'Mini Dock BOT',
+      role: 'Assistant',
+    }) as { id: string };
+    const session = domains.handlers['conversations.create']!({ botId: saved.id }) as { id: string };
+
+    // Missing requestId is rejected by real bots.ts contract.
+    assert.throws(
+      () =>
+        domains.handlers['conversations.send']!({
+          botId: saved.id,
+          sessionId: session.id,
+          text: 'Hello without requestId',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+
+    // Passing `mini-dock-<uuid>` requestId is accepted by real bots.ts contract.
+    const sent = domains.handlers['conversations.send']!({
+      botId: saved.id,
+      sessionId: session.id,
+      requestId: `mini-dock-${randomUUID()}`,
+      text: 'Hello from Mini Dock',
+    }) as { id?: string; runId?: string };
+    assert.ok(sent && (sent.id || sent.runId));
+
+    // Deleting an idle BOT notifies onBotDeleted so desktop workbench closes any interactive PTY for that BOT.
+    const idleBot = domains.handlers['bots.save']!({
+      name: 'Idle BOT To Delete',
+      role: 'Assistant',
+    }) as { id: string };
+    domains.handlers['bots.delete']!({ id: idleBot.id });
+    assert.deepEqual(deletedBots, [idleBot.id]);
+  } finally {
+    await domains.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

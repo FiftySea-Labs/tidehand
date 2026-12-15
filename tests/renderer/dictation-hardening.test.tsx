@@ -399,4 +399,95 @@ describe('Desktop dictation hardening (5-min cap, worklet fallback timeout, canc
     await flushUi(4);
     expect(track.stop).toHaveBeenCalledTimes(1);
   });
+
+  it('T1-P1-8: guards toggleReplay across async WAV fetch so cancel or new recording never leaks Blob URLs or plays stale audio', async () => {
+    const createUrlSpy = vi.fn(() => 'blob:stale-replay');
+    const revokeUrlSpy = vi.fn();
+    URL.createObjectURL = createUrlSpy;
+    URL.revokeObjectURL = revokeUrlSpy;
+
+    const audioPlaySpy = vi.fn(async () => {});
+    const origAudio = globalThis.Audio;
+    (globalThis as { Audio?: unknown }).Audio = class FakeAudio {
+      src: string;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(src: string) {
+        this.src = src;
+      }
+      play = audioPlaySpy;
+      pause = vi.fn();
+    };
+
+    let resolveWav!: (v: { wavBase64: string }) => void;
+    const wavPromise = new Promise<{ wavBase64: string }>((resolve) => {
+      resolveWav = resolve;
+    });
+
+    let scriptCallback: ((ev: { inputBuffer: { getChannelData: () => Float32Array } }) => void) | undefined;
+    class FakeAudioContext {
+      sampleRate = 16_000;
+      destination = {};
+      audioWorklet = undefined;
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => {});
+      createMediaStreamSource = () => ({ connect: vi.fn(), disconnect: vi.fn() });
+      createScriptProcessor = () => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        set onaudioprocess(fn: (ev: { inputBuffer: { getChannelData: () => Float32Array } }) => void) {
+          scriptCallback = fn;
+        },
+      });
+    }
+    const track = { stop: vi.fn() };
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track] })) },
+      configurable: true,
+    });
+    (globalThis as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
+    (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = undefined;
+
+    bridge = installMockBridge({
+      handlers: {
+        'dictation.requestMicPermission': () => ({ micPermission: 'granted' }),
+        'dictation.transcribe': () => {
+          throw new Error('DICTATION_FAILED');
+        },
+        'dictation.getLastFailedMeta': () => ({ available: true, durationSec: 2, bytes: 32000 }),
+        'dictation.getLastFailedAudioWav': () => wavPromise,
+      },
+    });
+
+    let ctrl!: ReturnType<typeof createDictationController>;
+    let disposeRoot!: () => void;
+    createRoot((dispose) => {
+      disposeRoot = dispose;
+      ctrl = createDictationController({
+        disabled: () => false,
+        onTranscript: () => {},
+      });
+    });
+
+    try {
+      // Produce a failed transcription so failedMeta.available becomes true.
+      await ctrl.start();
+      scriptCallback!({ inputBuffer: { getChannelData: () => new Float32Array(16_000).fill(0.1) } });
+      await ctrl.stopAndTranscribe();
+      expect(ctrl.hasRetry()).toBe(true);
+
+      // Start replay (blocks on wavPromise), then immediately cancel / start a new recording before WAV resolves.
+      const replayTask = ctrl.toggleReplay();
+      ctrl.cancel();
+      resolveWav({ wavBase64: Buffer.from([0x52, 0x49, 0x46, 0x46]).toString('base64') });
+      await replayTask;
+
+      expect(createUrlSpy).not.toHaveBeenCalled();
+      expect(audioPlaySpy).not.toHaveBeenCalled();
+      expect(ctrl.replaying()).toBe(false);
+    } finally {
+      disposeRoot();
+      (globalThis as { Audio?: unknown }).Audio = origAudio;
+    }
+  });
 });

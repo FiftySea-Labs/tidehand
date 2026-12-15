@@ -970,3 +970,49 @@ test('3A-P2: TCC error classifier inspects terminal_start alongside run_shell', 
     highStallRisk: true,
   });
 });
+
+test('P2-#4: terminal_start re-checks maxActiveServicesPerSession after approval to prevent concurrent bypass', async () => {
+  const { store, botId, dataDir, cleanup } = setupFixture({ permissionPolicy: 'ask' });
+  const manager = createTerminalManager({ maxActivePerRun: 5, maxActiveServicesPerSession: 1 });
+  try {
+    const { execution: run1 } = makeExecution('run-svc-cap-1', botId);
+    const { execution: run2 } = makeExecution('run-svc-cap-2', botId);
+    run1.run.request.target.sessionId = 'sess-cap-shared';
+    run2.run.request.target.sessionId = 'sess-cap-shared';
+
+    let releaseSecondApproval!: () => void;
+    const secondApprovalGate = new Promise<void>((resolve) => {
+      releaseSecondApproval = resolve;
+    });
+
+    // Launch run2 keepAlive service first and pause inside approveShell (before service count reaches cap).
+    const secondStartPromise = manager.start({
+      store,
+      execution: run2,
+      input: { command: `node -e "setInterval(() => {}, 60_000)"`, keepAliveAfterRun: true, waitMs: 0 },
+      intent: () => {},
+      approveShell: async () => {
+        await secondApprovalGate;
+      },
+      dataRoot: dataDir,
+    });
+
+    // While run2 is waiting for approval, run1 completes approval and fills maxActiveServicesPerSession=1.
+    const firstStarted = await manager.start({
+      store,
+      execution: run1,
+      input: { command: `node -e "setInterval(() => {}, 60_000)"`, keepAliveAfterRun: true, waitMs: 0 },
+      intent: () => {},
+      approveShell: async () => {},
+      dataRoot: dataDir,
+    });
+    assert.equal(firstStarted.running, true);
+
+    // Release run2's approval: post-approval cap check MUST reject with RATE_LIMITED!
+    releaseSecondApproval();
+    await assert.rejects(secondStartPromise, (err: unknown) => err instanceof HostError && err.code === 'RATE_LIMITED');
+  } finally {
+    manager.closeAll();
+    cleanup();
+  }
+});

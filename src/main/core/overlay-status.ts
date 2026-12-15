@@ -1,12 +1,16 @@
-import { ACTIVE_RUN_STATUSES, extractAttentionPresentation } from '@tidehand/remote-protocol';
-import type { Data, Item, Run, Store } from '../../shared/host';
+import {
+  ACTIVE_RUN_STATUSES,
+  extractAttentionPresentation,
+  isHighRiskAttentionDetails,
+} from '@tidehand/remote-protocol';
+import type { Data, HostResponse, Item, Run, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary, OverlayRiskLevel } from '../../shared/overlay';
 import { STORE_TABLES } from '../../shared/store-tables';
 
 const DEFAULT_MAX_ACTIVE_RUNS = 6;
 const DEFAULT_MAX_ACTIONABLE = 8;
 
-type StoredAttentionRow = Item & {
+export type StoredAttentionRow = Item & {
   version?: number;
   runId?: string;
   kind?: string;
@@ -16,7 +20,7 @@ type StoredAttentionRow = Item & {
   expiresAt?: number;
 };
 
-type StoredRunWithSteps = Run & {
+export type StoredRunWithSteps = Run & {
   steps?: Array<{ label?: string; summary?: string; title?: string; toolName?: string; status?: string }>;
   progressNote?: string;
   pendingSwitchOffer?: {
@@ -70,14 +74,27 @@ function resolveRunStepSummary(run: StoredRunWithSteps): string | undefined {
   return clipText(run.text, 96);
 }
 
-function resolveAttentionRiskLevel(att: StoredAttentionRow): OverlayRiskLevel {
+export function resolveOverlayAttentionRiskLevel(att: StoredAttentionRow): OverlayRiskLevel {
   const details = att.details && typeof att.details === 'object' ? att.details : undefined;
   if (!details) return 'medium';
   if (details.secretHandoff === true || details.ephemeralPrivacy === true || details.hasSecretQuestion === true) {
     return 'high';
   }
   const pres = extractAttentionPresentation(details);
-  if (pres?.risk?.level === 'high' || pres?.risk?.level === 'medium' || pres?.risk?.level === 'low') {
+  const legacyPushCanQuickApprove = (pres as { push?: { canQuickApprove?: boolean } } | undefined)?.push
+    ?.canQuickApprove;
+  const quickApproveDisallowed =
+    att.kind === 'approval' && (pres?.notification?.canQuickApprove === false || legacyPushCanQuickApprove === false);
+  if (
+    isHighRiskAttentionDetails(details) ||
+    pres?.risk?.level === 'high' ||
+    pres?.risk?.destructive === true ||
+    pres?.capabilities?.requireStrongConfirm === true ||
+    quickApproveDisallowed
+  ) {
+    return 'high';
+  }
+  if (pres?.risk?.level === 'medium' || pres?.risk?.level === 'low') {
     return pres.risk.level;
   }
   const rawRisk = typeof details.riskLevel === 'string' ? details.riskLevel.toLowerCase() : '';
@@ -106,35 +123,61 @@ function resolveAttentionCopy(att: StoredAttentionRow): { title: string; subtitl
 }
 
 export interface OverlayStatusProjection {
+  activeRunCount?: number;
   activeRunSummaries: OverlayActiveRunSummary[];
   actionableItems: OverlayActionableItem[];
 }
 
+export function projectOverlayAttentionItem(att: StoredAttentionRow, run?: Run): OverlayActionableItem {
+  const isBrowserHandoff = att.details?.type === 'browser_handoff';
+  const kind = isBrowserHandoff
+    ? 'browser_handoff'
+    : att.kind === 'approval'
+      ? 'attention_approval'
+      : 'attention_input';
+  const copy = resolveAttentionCopy(att);
+  const riskLevel = resolveOverlayAttentionRiskLevel(att);
+  const executorKind = run?.request?.executor?.kind;
+  const executorId = run?.request?.executor?.id;
+  const sessionId = run?.request?.target?.sessionId;
+  return {
+    id: `att:${att.id}`,
+    kind,
+    title: copy.title,
+    ...(copy.subtitle ? { subtitle: copy.subtitle } : {}),
+    riskLevel,
+    ...(executorKind === 'bot' && executorId ? { botId: executorId } : {}),
+    ...(executorKind === 'flow' && executorId ? { flowId: executorId } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(run ? { runId: run.id } : typeof att.runId === 'string' ? { runId: att.runId } : {}),
+    approvalId: att.id,
+    ...(typeof att.version === 'number' ? { expectedVersion: att.version } : {}),
+    route: resolveRunRoute(run),
+  };
+}
+
 /**
- * Builds lightweight bounded projections for the Top Status Island and Tray
- * directly from SQLite store state with zero extra polling.
+ * Pure projection builder shared by local SQLite store snapshots and remote-host RPC payloads.
  */
-export function buildOverlayStatusProjection(
-  store: Store,
+export function projectOverlayStatusFromRecords(
+  records: {
+    runs: readonly StoredRunWithSteps[];
+    attentions: readonly StoredAttentionRow[];
+    botNames?: ReadonlyMap<string, string>;
+    flowNames?: ReadonlyMap<string, string>;
+  },
   options: { maxRuns?: number; maxActionable?: number; nowMs?: number } = {},
-): OverlayStatusProjection {
+): OverlayStatusProjection & { activeRunCount: number } {
   const maxRuns = options.maxRuns ?? DEFAULT_MAX_ACTIVE_RUNS;
   const maxActionable = options.maxActionable ?? DEFAULT_MAX_ACTIONABLE;
   const nowMs = options.nowMs ?? Date.now();
+  const botNames = records.botNames ?? new Map<string, string>();
+  const flowNames = records.flowNames ?? new Map<string, string>();
 
-  const botNames = new Map<string, string>();
-  for (const bot of store.list(STORE_TABLES.bots)) {
-    botNames.set(bot.id, clipText(bot.name, 48) ?? bot.id);
-  }
-  const flowNames = new Map<string, string>();
-  for (const flow of store.list(STORE_TABLES.flows)) {
-    flowNames.set(flow.id, clipText(flow.name, 48) ?? flow.id);
-  }
-
-  const allRuns = store.list(STORE_TABLES.runs) as StoredRunWithSteps[];
   const runsById = new Map<string, StoredRunWithSteps>();
   const activeRuns: StoredRunWithSteps[] = [];
-  for (const run of allRuns) {
+  for (const run of records.runs) {
+    if (!run || typeof run.id !== 'string') continue;
     runsById.set(run.id, run);
     if (ACTIVE_RUN_STATUSES.has(run.status)) {
       activeRuns.push(run);
@@ -143,11 +186,11 @@ export function buildOverlayStatusProjection(
   activeRuns.sort((a, b) => (b.startedAt ?? b.createdAt ?? 0) - (a.startedAt ?? a.createdAt ?? 0));
 
   const activeRunSummaries: OverlayActiveRunSummary[] = activeRuns.slice(0, maxRuns).map((run) => {
-    const kind = run.request.executor.kind === 'flow' ? 'flow' : 'bot';
-    const executorId = run.request.executor.id;
+    const kind = run.request?.executor?.kind === 'flow' ? 'flow' : 'bot';
+    const executorId = run.request?.executor?.id ?? run.id;
     const executorName = (kind === 'flow' ? flowNames.get(executorId) : botNames.get(executorId)) ?? executorId;
     const stepSummary = resolveRunStepSummary(run);
-    const sessionId = run.request.target.sessionId;
+    const sessionId = run.request?.target?.sessionId;
     return {
       runId: run.id,
       executorKind: kind,
@@ -160,46 +203,22 @@ export function buildOverlayStatusProjection(
   });
 
   const actionableItems: OverlayActionableItem[] = [];
-  const pendingAttentions = (store.list(STORE_TABLES.attention_requests) as StoredAttentionRow[])
-    .filter((att) => att.status === 'pending' && (att.expiresAt === undefined || att.expiresAt > nowMs))
+  const pendingAttentions = records.attentions
+    .filter((att) => att && att.status === 'pending' && (att.expiresAt === undefined || att.expiresAt > nowMs))
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 
   for (const att of pendingAttentions) {
     if (actionableItems.length >= maxActionable) break;
     const run = typeof att.runId === 'string' ? runsById.get(att.runId) : undefined;
-    const isBrowserHandoff = att.details?.type === 'browser_handoff';
-    const kind = isBrowserHandoff
-      ? 'browser_handoff'
-      : att.kind === 'approval'
-        ? 'attention_approval'
-        : 'attention_input';
-    const copy = resolveAttentionCopy(att);
-    const riskLevel = resolveAttentionRiskLevel(att);
-    const executorKind = run?.request.executor.kind;
-    const executorId = run?.request.executor.id;
-    const sessionId = run?.request.target.sessionId;
-    actionableItems.push({
-      id: `att:${att.id}`,
-      kind,
-      title: copy.title,
-      ...(copy.subtitle ? { subtitle: copy.subtitle } : {}),
-      riskLevel,
-      ...(executorKind === 'bot' && executorId ? { botId: executorId } : {}),
-      ...(executorKind === 'flow' && executorId ? { flowId: executorId } : {}),
-      ...(sessionId ? { sessionId } : {}),
-      ...(run ? { runId: run.id } : typeof att.runId === 'string' ? { runId: att.runId } : {}),
-      approvalId: att.id,
-      ...(typeof att.version === 'number' ? { expectedVersion: att.version } : {}),
-      route: resolveRunRoute(run),
-    });
+    actionableItems.push(projectOverlayAttentionItem(att, run));
   }
 
   for (const run of activeRuns) {
     if (actionableItems.length >= maxActionable) break;
     const offer = run.pendingSwitchOffer;
     if (!offer || typeof offer !== 'object') continue;
-    const executorKind = run.request.executor.kind;
-    const executorId = run.request.executor.id;
+    const executorKind = run.request?.executor?.kind;
+    const executorId = run.request?.executor?.id;
     actionableItems.push({
       id: `switch:${offer.id ?? run.id}`,
       kind: 'model_switch_offer',
@@ -208,12 +227,338 @@ export function buildOverlayStatusProjection(
         ? { subtitle: clipText(offer.reason ?? offer.targetLabel, 96) }
         : {}),
       riskLevel: 'high',
-      ...(executorKind === 'bot' ? { botId: executorId } : { flowId: executorId }),
-      ...(run.request.target.sessionId ? { sessionId: run.request.target.sessionId } : {}),
+      ...(executorKind === 'bot' && executorId ? { botId: executorId } : {}),
+      ...(executorKind === 'flow' && executorId ? { flowId: executorId } : {}),
+      ...(run.request?.target?.sessionId ? { sessionId: run.request.target.sessionId } : {}),
       runId: run.id,
       route: resolveRunRoute(run),
     });
   }
 
+  return { activeRunCount: activeRuns.length, activeRunSummaries, actionableItems };
+}
+
+/**
+ * Builds lightweight bounded projections for the Top Status Island and Tray
+ * directly from SQLite store state with zero extra polling.
+ */
+export function buildOverlayStatusProjection(
+  store: Store,
+  options: { maxRuns?: number; maxActionable?: number; nowMs?: number } = {},
+): OverlayStatusProjection {
+  const botNames = new Map<string, string>();
+  for (const bot of store.list(STORE_TABLES.bots)) {
+    botNames.set(bot.id, clipText(bot.name, 48) ?? bot.id);
+  }
+  const flowNames = new Map<string, string>();
+  for (const flow of store.list(STORE_TABLES.flows)) {
+    flowNames.set(flow.id, clipText(flow.name, 48) ?? flow.id);
+  }
+
+  const allRuns = store.list(STORE_TABLES.runs) as StoredRunWithSteps[];
+  const allAttentions = store.list(STORE_TABLES.attention_requests) as StoredAttentionRow[];
+  const { activeRunSummaries, actionableItems } = projectOverlayStatusFromRecords(
+    { runs: allRuns, attentions: allAttentions, botNames, flowNames },
+    options,
+  );
   return { activeRunSummaries, actionableItems };
+}
+
+export interface OverlayHostStatusSnapshot {
+  statusIslandEnabled: boolean;
+  activeHostId: string;
+  activeHostName?: string;
+  activeRunCount: number;
+  activeRunSummaries: OverlayActiveRunSummary[];
+  actionableItems: OverlayActionableItem[];
+}
+
+export interface OverlayHostBridgeDeps {
+  getHost: () =>
+    | {
+        store: Store;
+        invoke: (action: string, input?: Record<string, unknown>) => Promise<HostResponse>;
+        getBehavior: () => { statusIslandEnabled?: boolean };
+        getTrayStatus: () => {
+          activeRunCount: number;
+          activeRunSummaries?: OverlayActiveRunSummary[];
+          actionableItems?: OverlayActionableItem[];
+        };
+      }
+    | undefined;
+  getHostRouter?: () => { invoke: (action: string, input?: unknown) => Promise<HostResponse> } | undefined;
+  getRemoteClients: () =>
+    | {
+        activeHostId: string;
+        getPublicState?: () => { hosts: Array<{ hostId: string; name?: string }> };
+      }
+    | undefined;
+  onRemoteProjectionUpdated?: () => void;
+  now?: () => number;
+}
+
+const REMOTE_OVERLAY_MIN_REFRESH_MS = 400;
+const REMOTE_OVERLAY_NAMES_TTL_MS = 15_000;
+
+/**
+ * Coordinates host-scoped overlay status projection, remote-host RPC caching,
+ * live attention verification, and strict host-pinned `quickDecide` dispatch so
+ * local and remote host state/IDs are never mixed.
+ */
+export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
+  const now = deps.now ?? (() => Date.now());
+  let remoteCache:
+    | {
+        hostId: string;
+        fetchedAt: number;
+        activeRunCount: number;
+        activeRunSummaries: OverlayActiveRunSummary[];
+        actionableItems: OverlayActionableItem[];
+      }
+    | undefined;
+  let remoteNamesCache:
+    | {
+        hostId: string;
+        fetchedAt: number;
+        botNames: Map<string, string>;
+        flowNames: Map<string, string>;
+      }
+    | undefined;
+  let inFlight: { hostId: string; token: object; promise: Promise<void> } | undefined;
+
+  function activeHostInfo(): { activeHostId: string; activeHostName?: string } {
+    const clients = deps.getRemoteClients();
+    const activeHostId = clients?.activeHostId ?? 'local';
+    if (activeHostId === 'local') return { activeHostId };
+    const entry = clients?.getPublicState?.().hosts.find((h) => h.hostId === activeHostId);
+    return {
+      activeHostId,
+      ...(entry?.name ? { activeHostName: entry.name } : {}),
+    };
+  }
+
+  async function fetchRemoteNamesIfStale(
+    hostId: string,
+    router: { invoke: (action: string, input?: unknown) => Promise<HostResponse> },
+  ): Promise<{ botNames: Map<string, string>; flowNames: Map<string, string> }> {
+    const ts = now();
+    if (
+      remoteNamesCache &&
+      remoteNamesCache.hostId === hostId &&
+      ts - remoteNamesCache.fetchedAt < REMOTE_OVERLAY_NAMES_TTL_MS
+    ) {
+      return { botNames: remoteNamesCache.botNames, flowNames: remoteNamesCache.flowNames };
+    }
+    const [botsRes, flowsRes] = await Promise.all([
+      router.invoke('bots.list', {}).catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
+      router.invoke('flows.list', {}).catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
+    ]);
+    const botNames = new Map<string, string>();
+    if (botsRes.ok && Array.isArray(botsRes.value)) {
+      for (const b of botsRes.value as Array<{ id?: unknown; name?: unknown }>) {
+        if (typeof b?.id === 'string') botNames.set(b.id, clipText(b.name, 48) ?? b.id);
+      }
+    }
+    const flowNames = new Map<string, string>();
+    if (flowsRes.ok && Array.isArray(flowsRes.value)) {
+      for (const f of flowsRes.value as Array<{ id?: unknown; name?: unknown }>) {
+        if (typeof f?.id === 'string') flowNames.set(f.id, clipText(f.name, 48) ?? f.id);
+      }
+    }
+    if ((deps.getRemoteClients()?.activeHostId ?? 'local') === hostId) {
+      remoteNamesCache = { hostId, fetchedAt: now(), botNames, flowNames };
+    }
+    return { botNames, flowNames };
+  }
+
+  async function refreshRemoteStatus(hostId: string, force = false): Promise<void> {
+    if (hostId === 'local') return;
+    if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== hostId) return;
+    const router = deps.getHostRouter?.();
+    if (!router) return;
+
+    const ts = now();
+    if (
+      !force &&
+      remoteCache &&
+      remoteCache.hostId === hostId &&
+      ts - remoteCache.fetchedAt < REMOTE_OVERLAY_MIN_REFRESH_MS
+    ) {
+      return;
+    }
+    if (inFlight && inFlight.hostId === hostId) {
+      return inFlight.promise;
+    }
+
+    const token = {};
+    const task = (async () => {
+      try {
+        const [runsRes, attRes, names] = await Promise.all([
+          router.invoke('runs.list', { limit: 30 }),
+          router.invoke('attention.list', {}),
+          fetchRemoteNamesIfStale(hostId, router),
+        ]);
+        if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== hostId) return;
+        const runs = runsRes.ok && Array.isArray(runsRes.value) ? (runsRes.value as StoredRunWithSteps[]) : [];
+        const attentions = attRes.ok && Array.isArray(attRes.value) ? (attRes.value as StoredAttentionRow[]) : [];
+        const projected = projectOverlayStatusFromRecords(
+          { runs, attentions, botNames: names.botNames, flowNames: names.flowNames },
+          { nowMs: now() },
+        );
+        remoteCache = {
+          hostId,
+          fetchedAt: now(),
+          activeRunCount: projected.activeRunCount,
+          activeRunSummaries: projected.activeRunSummaries,
+          actionableItems: projected.actionableItems,
+        };
+        deps.onRemoteProjectionUpdated?.();
+      } catch {
+        // Keep previous remote projection (or empty remote projection) if RPC is temporarily offline.
+      } finally {
+        if (inFlight?.token === token) {
+          inFlight = undefined;
+        }
+      }
+    })();
+
+    inFlight = { hostId, token, promise: task };
+    return task;
+  }
+
+  function readStatus(): OverlayHostStatusSnapshot {
+    const host = deps.getHost();
+    const { activeHostId, activeHostName } = activeHostInfo();
+    const statusIslandEnabled = host?.getBehavior().statusIslandEnabled !== false;
+
+    if (activeHostId !== 'local') {
+      if (remoteCache && remoteCache.hostId === activeHostId) {
+        return {
+          statusIslandEnabled,
+          activeHostId,
+          ...(activeHostName ? { activeHostName } : {}),
+          activeRunCount: remoteCache.activeRunCount,
+          activeRunSummaries: remoteCache.activeRunSummaries,
+          actionableItems: remoteCache.actionableItems,
+        };
+      }
+      void refreshRemoteStatus(activeHostId, false);
+      return {
+        statusIslandEnabled,
+        activeHostId,
+        ...(activeHostName ? { activeHostName } : {}),
+        activeRunCount: 0,
+        activeRunSummaries: [],
+        actionableItems: [],
+      };
+    }
+
+    if (!host) {
+      return {
+        statusIslandEnabled,
+        activeHostId,
+        activeRunCount: 0,
+        activeRunSummaries: [],
+        actionableItems: [],
+      };
+    }
+
+    const trayStatus = host.getTrayStatus();
+    return {
+      statusIslandEnabled,
+      activeHostId,
+      activeRunCount: trayStatus.activeRunCount,
+      activeRunSummaries: trayStatus.activeRunSummaries ?? [],
+      actionableItems: trayStatus.actionableItems ?? [],
+    };
+  }
+
+  async function resolveLiveAttentionItem(
+    approvalId: string,
+    targetHostId: string,
+  ): Promise<OverlayActionableItem | null> {
+    const ts = now();
+    if (targetHostId === 'local') {
+      const store = deps.getHost()?.store;
+      if (!store) return null;
+      const att = store.get(STORE_TABLES.attention_requests, approvalId) as StoredAttentionRow | undefined;
+      if (!att || att.status !== 'pending' || (att.expiresAt !== undefined && att.expiresAt <= ts)) {
+        return null;
+      }
+      const run =
+        typeof att.runId === 'string' ? (store.get(STORE_TABLES.runs, att.runId) as Run | undefined) : undefined;
+      return projectOverlayAttentionItem(att, run);
+    }
+
+    if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== targetHostId) return null;
+    const router = deps.getHostRouter?.();
+    if (!router) return null;
+
+    const [attRes, runsRes] = await Promise.all([
+      router.invoke('attention.list', {}),
+      router.invoke('runs.list', { limit: 30 }).catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
+    ]);
+    if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== targetHostId) return null;
+    if (!attRes.ok || !Array.isArray(attRes.value)) return null;
+    const attentions = attRes.value as StoredAttentionRow[];
+    const att = attentions.find(
+      (entry) =>
+        entry &&
+        entry.id === approvalId &&
+        entry.status === 'pending' &&
+        (entry.expiresAt === undefined || entry.expiresAt > ts),
+    );
+    if (!att) return null;
+    const runs = runsRes.ok && Array.isArray(runsRes.value) ? (runsRes.value as Run[]) : [];
+    const run = typeof att.runId === 'string' ? runs.find((r) => r.id === att.runId) : undefined;
+    return projectOverlayAttentionItem(att, run);
+  }
+
+  async function invokeForHost(
+    targetHostId: string,
+    action: string,
+    input: Record<string, unknown>,
+  ): Promise<HostResponse> {
+    if (targetHostId === 'local') {
+      const host = deps.getHost();
+      if (!host) return { ok: false, error: { code: 'STORAGE_UNAVAILABLE' } };
+      return host.invoke(action, input);
+    }
+    if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== targetHostId) {
+      return { ok: false, error: { code: 'HOST_CONTEXT_CHANGED' } };
+    }
+    const router = deps.getHostRouter?.();
+    if (!router) return { ok: false, error: { code: 'REMOTE_HOST_UNAVAILABLE' } };
+    const res = await router.invoke(action, input);
+    if (action === 'attention.respond' && res.ok) {
+      void refreshRemoteStatus(targetHostId, true);
+    }
+    return res;
+  }
+
+  function onHostContextChanged(): void {
+    const activeHostId = deps.getRemoteClients()?.activeHostId ?? 'local';
+    if (remoteCache && remoteCache.hostId !== activeHostId) {
+      remoteCache = undefined;
+    }
+    if (activeHostId !== 'local') {
+      void refreshRemoteStatus(activeHostId, true);
+    }
+  }
+
+  function onSyncRequested(): void {
+    const activeHostId = deps.getRemoteClients()?.activeHostId ?? 'local';
+    if (activeHostId !== 'local') {
+      void refreshRemoteStatus(activeHostId, false);
+    }
+  }
+
+  return {
+    readStatus,
+    refreshRemoteStatus,
+    resolveLiveAttentionItem,
+    invokeForHost,
+    onHostContextChanged,
+    onSyncRequested,
+  };
 }

@@ -281,6 +281,14 @@ export function GroupChatPage(props: {
     return map;
   });
 
+  const lastUserItemId = createMemo(() => {
+    const items = unifiedTranscript();
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.message.sender.kind === 'user') return items[i]!.id;
+    }
+    return undefined;
+  });
+
   const groupKeptIndexes = createMemo(() => {
     const items = unifiedTranscript();
     if (items.length === 0) return [] as number[];
@@ -292,6 +300,9 @@ export function GroupChatPage(props: {
       if (idx !== undefined) kept.add(idx);
     };
     addId(scrollController.getTurnAnchorId());
+    if (activeRuns().length > 0) {
+      addId(lastUserItemId());
+    }
     addId(navKeepMessageId());
     addId(pinnedJumpId());
     for (let i = 0; i < items.length; i += 1) {

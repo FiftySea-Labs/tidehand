@@ -85,6 +85,7 @@ export interface CreateDomainsOptions {
   engineeringCommandRunner?: EngineeringCommandRunner;
   sshConfigDiscover?: SshConfigDiscoverer;
   onBrowserChanged?: () => void;
+  onBotDeleted?: (botId: string) => void;
   onBotGroupsChanged?: () => void;
   onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
   onSessionCompacted?: (botId: string, sessionId: string) => void;
@@ -287,6 +288,7 @@ export function createDomains(
         void webhooksRef?.deleteForBot(botId);
         groupChatsRef?.onBotDeleted(botId);
         toolsRef?.disposeTerminalsForBot(botId);
+        options.onBotDeleted?.(botId);
       },
       onSessionDeleted: (sessionId) => {
         toolsRef?.disposeTerminalsForSession(sessionId);

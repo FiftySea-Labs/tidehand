@@ -667,10 +667,12 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       throw new HostError('RUN_CANCELLED');
     }
 
-    if (activeCount(runId) >= maxActivePerRun) {
+    try {
+      assertActiveCap(runId, sessionId, keepAliveAfterRun);
+    } catch (capError) {
       scrubInjectedEnv();
       resolvedVaultSecrets.length = 0;
-      assertActiveCap(runId, sessionId, keepAliveAfterRun);
+      throw capError;
     }
 
     intent();

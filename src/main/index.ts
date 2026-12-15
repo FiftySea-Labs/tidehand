@@ -60,7 +60,7 @@ import {
 import type { UpdateSystemIdleState } from './desktop/update-readiness';
 import { bindWakePowerMonitor, createDesktopWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
 import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-bounds';
-import { createDesktopWorkbenchBridges } from './desktop/workbench-bridges';
+import { createDesktopWorkbenchBridges, sanitizeWindowRoute } from './desktop/workbench-bridges';
 import { createLogger } from './diagnostics/logger';
 import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
 import { createDomains } from './domains';
@@ -323,6 +323,10 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
     contents.send('tidehand:changed', payload);
     if (isPrimary && (pendingNavigation || pendingPairUri)) deliveredNav = true;
   }
+  // Forward sanitized scope/host-context updates to auxiliary overlays, strictly omitting navigate/pairUri.
+  if (Object.keys(sharedPayload).length > 0 || (!pendingNavigation && !pendingPairUri)) {
+    workbench.broadcastToAuxiliaryWindows(sharedPayload);
+  }
   if (deliveredNav) {
     pendingNavigation = undefined;
     pendingPairUri = undefined;
@@ -504,13 +508,6 @@ function captureWindowBounds(win: BrowserWindow) {
     height: normal.height,
     isMaximized: win.isMaximized(),
   });
-}
-
-function sanitizeWindowRoute(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
-  if (!cleaned || cleaned.length > 160 || cleaned.includes('..')) return undefined;
-  return /^[a-zA-Z0-9/_.:-]+$/.test(cleaned) ? cleaned : undefined;
 }
 
 function createWindow(options: { initialRoute?: string } = {}) {
@@ -889,6 +886,7 @@ async function startDesktopApp() {
           },
           onShortcutsChange: (shortcuts) => workbench.onShortcutsChange(shortcuts),
           onStatusIslandChange: (enabled) => workbench.onStatusIslandChange(enabled),
+          onBotDeleted: (botId) => workbench.onBotDeleted(botId),
           onLanguageChange: (language) => {
             setMenu(language);
             syncTrayState();

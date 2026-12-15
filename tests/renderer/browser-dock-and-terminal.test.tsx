@@ -179,6 +179,86 @@ describe('BrowserOcclusionGuard & BrowserDockPane', () => {
       renderedView.bridge.calls.some((c) => c.action === 'browser.setDockVisible' && c.input?.visible === false),
     ).toBe(true);
   });
+
+  it('T1-P1-1: occlusion flip drives browser.setDockVisible without re-calling browser.attachDock', async () => {
+    openBrowserDock({ url: 'http://localhost:5173' });
+    renderedView = renderWithProviders(() => <BrowserDockPane activeHostId="local" />, {
+      handlers: {
+        'browser.attachDock': () => makeDockState(),
+        'browser.getDockState': () => makeDockState(),
+        'browser.setDockVisible': (input) => makeDockState({ visible: Boolean(input?.visible) }),
+        'browser.updateDockBounds': () => makeDockState(),
+        'browser.captureDockSnapshot': () => ({ dataUrl: 'data:image/jpeg;base64,SNAP' }),
+        'browser.closeDock': () => makeDockState({ open: false, visible: false, hostMode: 'parked' }),
+      },
+    });
+    await flushUi(5);
+
+    const attachCallsBefore = renderedView.bridge.calls.filter((c) => c.action === 'browser.attachDock').length;
+    expect(attachCallsBefore).toBe(1);
+
+    // Mount and remove an occluding dialog -> should toggle setDockVisible, NEVER re-call attachDock.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    dlg.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(dlg);
+    await flushUi(6);
+
+    dlg.remove();
+    await flushUi(6);
+
+    const attachCallsAfter = renderedView.bridge.calls.filter((c) => c.action === 'browser.attachDock').length;
+    expect(attachCallsAfter).toBe(1);
+    const visCalls = renderedView.bridge.calls
+      .filter((c) => c.action === 'browser.setDockVisible')
+      .map((c) => c.input?.visible);
+    expect(visCalls).toContain(false);
+    expect(visCalls).toContain(true);
+  });
+
+  it('T1-P1-2: detectBrowserOcclusion matches .th-toast-region, .th-toast, .sidebar-context-popover, [role="menu"], and [role="listbox"]', () => {
+    const surfaceRect = { left: 500, top: 40, right: 1000, bottom: 700, width: 500, height: 660 };
+    const overlappingRect = {
+      left: 520,
+      top: 100,
+      right: 760,
+      bottom: 180,
+      width: 240,
+      height: 80,
+      x: 520,
+      y: 100,
+      toJSON: () => ({}),
+    };
+
+    const cases: Array<{ tag: string; className?: string; role?: string }> = [
+      { tag: 'div', className: 'th-toast-region' },
+      { tag: 'div', className: 'th-toast' },
+      { tag: 'div', className: 'sidebar-context-popover' },
+      { tag: 'div', role: 'menu' },
+      { tag: 'div', role: 'listbox' },
+    ];
+
+    for (const c of cases) {
+      const el = document.createElement(c.tag);
+      if (c.className) el.className = c.className;
+      if (c.role) el.setAttribute('role', c.role);
+      el.getBoundingClientRect = () => overlappingRect;
+      document.body.appendChild(el);
+      expect(detectBrowserOcclusion(document, surfaceRect)).toBe(true);
+      el.remove();
+      expect(detectBrowserOcclusion(document, surfaceRect)).toBe(false);
+    }
+  });
 });
 
 describe('BackgroundCommandsCollar', () => {
@@ -303,5 +383,43 @@ describe('WorkspaceTerminalPane theme & OSC 11 helpers', () => {
     await flushUi(3);
     expect(spy).not.toHaveBeenCalled();
     expect(renderedView.container.querySelector('.workspace-terminal-pane')).toBeNull();
+  });
+
+  it('T1-P1-6: keeps xterm hostEl mounted as overlay when pty.open fails so Reset recovers cleanly', async () => {
+    let failOpen = true;
+    const resetSpy = vi.fn(() => ({
+      terminalId: 'pty-recovered',
+      cwd: '/workspace/app',
+      seq: 1,
+      scrollback: 'recovered-shell$ ',
+    }));
+    const { WorkspaceTerminalPane } = await import('../../src/renderer/features/terminal/WorkspaceTerminalPane');
+    renderedView = renderWithProviders(() => <WorkspaceTerminalPane botId="bot-1" open={true} onClose={() => {}} />, {
+      handlers: {
+        'pty.open': () => {
+          if (failOpen) throw new Error('PTY_SPAWN_FAILED');
+          return { terminalId: 'pty-1', cwd: '/workspace/app', seq: 0, scrollback: '' };
+        },
+        'pty.reset': resetSpy,
+        'pty.resize': () => ({ ok: true }),
+      },
+    });
+    await flushUi(5);
+
+    // Error overlay is shown, AND the xterm hostEl stage remains mounted in the DOM.
+    expect(renderedView.container.querySelector('.workspace-terminal-error-overlay')).not.toBeNull();
+    const stageBefore = renderedView.container.querySelector('[data-testid="workspace-terminal-stage"]');
+    expect(stageBefore).not.toBeNull();
+
+    // Clicking Restart shell invokes pty.reset and clears error overlay while reusing the same mounted hostEl.
+    failOpen = false;
+    const resetBtn = renderedView.container.querySelector('button[aria-label="Restart shell"]') as HTMLButtonElement;
+    expect(resetBtn).not.toBeNull();
+    resetBtn.click();
+    await flushUi(5);
+
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    expect(renderedView.container.querySelector('.workspace-terminal-error-overlay')).toBeNull();
+    expect(renderedView.container.querySelector('[data-testid="workspace-terminal-stage"]')).toBe(stageBefore);
   });
 });

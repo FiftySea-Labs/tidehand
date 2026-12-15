@@ -60,7 +60,6 @@ import {
   isOwnerPolicy,
   type OutboundPushDispatch,
   type PowerBlocker,
-  type RemoteAclStore,
 } from '../remote';
 import type { AppearanceService } from '../appearance';
 import type { LoginItemService } from '../desktop/login-item';
@@ -132,19 +131,7 @@ export type CoreHostAdapters = {
     runs: Runs,
     secrets: CoreSecrets,
     track: TrackProcess,
-    options?: {
-      root?: string;
-      browserProfileRoot?: string;
-      computerOptions?: CreateComputerUseOptions;
-      aclStore?: RemoteAclStore;
-      onBrowserChanged?: () => void;
-      onBotGroupsChanged?: () => void;
-      onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
-      onSessionCompacted?: (botId: string, sessionId: string) => void;
-      onSessionChanged?: (botId: string, sessionId: string) => void;
-      onSkillsHotReload?: (skillId: string) => void;
-      artifacts?: import('../domains/library').LibraryArtifactReader;
-    },
+    options?: import('../domains').CreateDomainsOptions,
   ): ChannelCapableDomains;
   models(store: Store, secrets: CoreSecrets, track: TrackProcess): Models;
   modelAvailability?: DispatchConnectionAvailability;
@@ -156,6 +143,7 @@ export type CoreHostAdapters = {
   onBehaviorChange?: (behavior: DesktopBehavior) => void;
   onShortcutsChange?: (shortcuts: ShortcutOverrides) => void;
   onStatusIslandChange?: (enabled: boolean) => void;
+  onBotDeleted?: (botId: string) => void;
   onLanguageChange?: (language: 'en' | 'zh-CN') => void;
   updateBackend?: UpdateBackend;
   updateHooks?: {
@@ -358,6 +346,7 @@ export function createCoreHost(
     aclStore: remoteAcl,
     artifacts,
     onBrowserChanged: onChange,
+    onBotDeleted: adapters.onBotDeleted,
     onBotGroupsChanged: () => remoteHooks.botGroupsChanged?.(),
     onGroupChatChanged: (id, sid) => remoteHooks.groupChatChanged?.(id, sid),
     onSessionCompacted: (botId, sid) => remoteHooks.sessionCompacted?.(botId, sid),
@@ -416,7 +405,12 @@ export function createCoreHost(
     probeMicPermission: platform.probeMicPermission ?? (() => 'unsupported'),
     requestMicPermission: platform.requestMicPermission ?? (async () => 'unsupported'),
   });
-  const speech = createSpeech(store, secrets, { root, fetchRuntime, onChange });
+  const speech = createSpeech(store, secrets, {
+    root,
+    fetchRuntime,
+    cloudFetcher: adapters.telemetry?.fetchImpl,
+    onChange,
+  });
 
   const usage = createUsageService(store, {
     root,

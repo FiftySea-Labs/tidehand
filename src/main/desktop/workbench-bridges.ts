@@ -3,10 +3,18 @@ import type { HostResponse, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary } from '../../shared/overlay';
 import type { DesktopBehavior, ShortcutOverrides } from '../../shared/settings-places';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { createOverlayHostBridge } from '../core/overlay-status';
 import { createDesktopPtyManager } from './agent-terminals';
 import { GlobalShortcutManager } from './global-shortcuts';
-import { OverlayWindowsController, type OverlayStatusSource } from './overlay-windows';
+import { OverlayWindowsController } from './overlay-windows';
 import { detectPlatformCapabilities } from './platform-capabilities';
+
+export function sanitizeWindowRoute(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
+  if (!cleaned || cleaned.length > 160 || cleaned.includes('..')) return undefined;
+  return /^[a-zA-Z0-9/_.:-]+$/.test(cleaned) ? cleaned : undefined;
+}
 
 export interface DesktopWorkbenchBridgesDeps {
   getHost: () =>
@@ -58,43 +66,20 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     },
   });
 
-  function readOverlayStatus(): OverlayStatusSource {
-    const host = deps.getHost();
-    const activeHostId = deps.getRemoteClients()?.activeHostId ?? 'local';
-    const remoteEntry =
-      activeHostId !== 'local'
-        ? deps
-            .getRemoteClients()
-            ?.getPublicState?.()
-            .hosts.find((h) => h.hostId === activeHostId)
-        : undefined;
-    const statusIslandEnabled = host?.getBehavior().statusIslandEnabled !== false;
-    if (!host) {
-      return {
-        statusIslandEnabled,
-        activeHostId,
-        ...(remoteEntry?.name ? { activeHostName: remoteEntry.name } : {}),
-        activeRunCount: 0,
-        activeRunSummaries: [],
-        actionableItems: [],
-      };
-    }
-    const trayStatus = host.getTrayStatus();
-    return {
-      statusIslandEnabled,
-      activeHostId,
-      ...(remoteEntry?.name ? { activeHostName: remoteEntry.name } : {}),
-      activeRunCount: trayStatus.activeRunCount,
-      activeRunSummaries: trayStatus.activeRunSummaries ?? [],
-      actionableItems: trayStatus.actionableItems ?? [],
-    };
-  }
+  let overlayControllerRef: OverlayWindowsController | undefined;
+  const overlayHostBridge = createOverlayHostBridge({
+    getHost: deps.getHost,
+    getHostRouter: deps.getHostRouter,
+    getRemoteClients: deps.getRemoteClients,
+    onRemoteProjectionUpdated: () => overlayControllerRef?.syncStatus(),
+  });
 
   const overlayController = new OverlayWindowsController({
     rendererFile: deps.rendererFile,
     devServerUrl: deps.devServerUrl,
     preloadPath: deps.preloadPath,
-    readStatus: readOverlayStatus,
+    readStatus: overlayHostBridge.readStatus,
+    resolveLiveAttentionItem: overlayHostBridge.resolveLiveAttentionItem,
     invokeActiveHost: async (action, input) => {
       const router = deps.getHostRouter?.();
       if (router) return router.invoke(action, input);
@@ -102,11 +87,14 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
       if (!host) return { ok: false, error: { code: 'STORAGE_UNAVAILABLE' } };
       return host.invoke(action, input);
     },
+    invokeForHost: overlayHostBridge.invokeForHost,
     focusMainWindow: (route) => deps.focusMainRoute(route),
     hasFocusedPrimaryWindow: () => [...deps.getWindows()].some((w) => !w.isDestroyed() && w.isFocused()),
+    hasVisiblePrimaryWindow: () => [...deps.getWindows()].some((w) => !w.isDestroyed() && w.isVisible()),
     sanitizeRoute: deps.sanitizeRoute,
     isQuitting: deps.isQuitting,
   });
+  overlayControllerRef = overlayController;
 
   const globalShortcuts = new GlobalShortcutManager({
     globalShortcut,
@@ -150,6 +138,7 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
       overlayController.setStatusIslandEnabled(enabled);
     },
     syncOverlayStatus() {
+      overlayHostBridge.onSyncRequested();
       overlayController.syncStatus();
     },
     isAuxiliaryWebContents(contents: WebContents): boolean {
@@ -158,11 +147,15 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
     broadcastToAuxiliaryWindows(payload: Record<string, unknown>) {
       overlayController.broadcastAppearanceOrLanguage(payload);
     },
+    onBotDeleted(botId: string) {
+      ptyManager.close({ botId });
+    },
     onHostContextChanged() {
       const activeHostId = deps.getRemoteClients()?.activeHostId ?? 'local';
       if (activeHostId !== 'local') {
         deps.getHost()?.closeBrowserDock?.();
       }
+      overlayHostBridge.onHostContextChanged();
       overlayController.syncStatus();
     },
     async tryInvokeAction(

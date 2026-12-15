@@ -15,6 +15,7 @@ export const LOCAL_ALWAYS_PREFIXES = [
   'diagnostics.',
   'telemetry.',
   'dictation.',
+  'speech.',
   'settings.',
   'shortcuts.',
   'overlay.',

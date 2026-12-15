@@ -1,5 +1,6 @@
 import { HostError } from '../../../shared/host';
 import { clampSpeechSpeed, SPEECH_MAX_RESPONSE_BYTES, type SpeechAudioFormat } from '../../../shared/speech';
+import { getRegisteredRuntimeFetch } from '../../platform/runtime-fetch';
 
 const SPEECH_TIMEOUT_MS = 45_000;
 const ERROR_BODY_LIMIT = 16 * 1024;
@@ -60,7 +61,11 @@ export function resolveSpeechEndpoint(rawBaseUrl: string): string {
   } catch {
     throw new HostError('TTS_INVALID_ENDPOINT');
   }
-  const loopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1';
+  const loopback =
+    parsed.hostname === '127.0.0.1' ||
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '::1' ||
+    parsed.hostname === '[::1]';
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
     throw new HostError('TTS_INSECURE_ENDPOINT');
   }
@@ -218,7 +223,7 @@ function shouldFallbackFromPcmToMp3(status: number, rawDetail: string): boolean 
  */
 export async function synthesizeCloudOpenAi(input: OpenAiCloudSpeechInput): Promise<CloudSpeechOutput> {
   const endpoint = resolveSpeechEndpoint(input.baseUrl);
-  const fetcher: SpeechFetcher = input.fetcher ?? ((url, init) => fetch(url, init));
+  const fetcher: SpeechFetcher = input.fetcher ?? ((url, init) => (getRegisteredRuntimeFetch() ?? fetch)(url, init));
   const model = input.model.trim() || 'gpt-4o-mini-tts';
   const voice = input.voice.trim() || 'alloy';
   const speed = clampSpeechSpeed(input.speed ?? 1.0);
@@ -340,7 +345,8 @@ export async function synthesizeCloudElevenLabs(input: ElevenLabsCloudSpeechInpu
 
   const modelId = input.modelId.trim() || 'eleven_multilingual_v2';
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=pcm_${CLOUD_PCM_SAMPLE_RATE}`;
-  const fetcher: SpeechFetcher = input.fetcher ?? ((target, init) => fetch(target, init));
+  const fetcher: SpeechFetcher =
+    input.fetcher ?? ((target, init) => (getRegisteredRuntimeFetch() ?? fetch)(target, init));
 
   const langCode = ELEVENLABS_NO_LANGUAGE_CODE_MODELS.has(modelId)
     ? undefined

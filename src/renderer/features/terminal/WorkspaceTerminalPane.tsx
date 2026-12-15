@@ -313,14 +313,21 @@ export function WorkspaceTerminalPane(props: {
         </header>
 
         <Show
-          when={!props.remoteActive && !errorMsg()}
+          when={!props.remoteActive}
           fallback={
             <div class="workspace-terminal-fallback">
-              <span>{props.remoteActive ? t('desktop.bots.terminalRemoteUnavailable') : errorMsg()}</span>
+              <span>{t('desktop.bots.terminalRemoteUnavailable')}</span>
             </div>
           }
         >
-          <div ref={hostEl} class="workspace-terminal-stage" data-testid="workspace-terminal-stage" />
+          <div class="workspace-terminal-body">
+            <div ref={hostEl} class="workspace-terminal-stage" data-testid="workspace-terminal-stage" />
+            <Show when={errorMsg()}>
+              <div class="workspace-terminal-fallback workspace-terminal-error-overlay" role="alert">
+                <span>{errorMsg()}</span>
+              </div>
+            </Show>
+          </div>
         </Show>
       </section>
     </Show>
