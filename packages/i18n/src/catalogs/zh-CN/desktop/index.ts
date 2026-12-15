@@ -85,6 +85,7 @@ export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
   'desktop.execution.action.view': '查看',
   'desktop.execution.action.viewEdit': '查看 / 编辑',
   'desktop.execution.action.memoryUnavailable': '该记忆已被删除或合并。',
+  'desktop.execution.action.memoryLoadFailed': '无法加载该记忆，请检查连接后重试。',
   'desktop.execution.action.viewBot': '打开助手',
   'desktop.execution.action.openFlow': '打开流程',
   'desktop.bots.exampleTime': '{time}',

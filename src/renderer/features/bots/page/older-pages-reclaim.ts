@@ -8,6 +8,22 @@ export interface OlderPagesReclaimState {
   hasActiveRun: boolean;
   loadingOlder: boolean;
   hasJumpOrSearchHighlight: boolean;
+  hasReplyQuote?: boolean;
+  shareSelectMode?: boolean;
+  hasActiveTextSelection?: boolean;
+}
+
+/**
+ * Returns true when the reader currently holds a non-collapsed text selection in the window.
+ */
+export function hasNonCollapsedWindowSelection(): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
+  try {
+    const sel = window.getSelection();
+    return Boolean(sel && sel.isCollapsed === false);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -21,7 +37,10 @@ export function canReclaimOlderPages(state: OlderPagesReclaimState): boolean {
     state.totalMessageCount > OLDER_PAGES_RECLAIM_MIN_MESSAGES &&
     !state.hasActiveRun &&
     !state.loadingOlder &&
-    !state.hasJumpOrSearchHighlight
+    !state.hasJumpOrSearchHighlight &&
+    !state.hasReplyQuote &&
+    !state.shareSelectMode &&
+    !state.hasActiveTextSelection
   );
 }
 
@@ -30,8 +49,13 @@ export function canReclaimOlderPages(state: OlderPagesReclaimState): boolean {
  * remains pinned at the bottom for `delayMs` (default 1.5s), immediately cancelling
  * if any eligibility condition changes.
  */
-export function createOlderPagesReclaimController(options: { delayMs?: number; onReclaim: () => void }) {
+export function createOlderPagesReclaimController(options: {
+  delayMs?: number;
+  onReclaim: () => void;
+  hasActiveSelection?: () => boolean;
+}) {
   const delayMs = options.delayMs ?? OLDER_PAGES_RECLAIM_DELAY_MS;
+  const checkSelection = options.hasActiveSelection ?? hasNonCollapsedWindowSelection;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function cancel() {
@@ -50,6 +74,7 @@ export function createOlderPagesReclaimController(options: { delayMs?: number; o
       if (timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
+        if (checkSelection()) return;
         options.onReclaim();
       }, delayMs);
     },
@@ -60,15 +85,24 @@ export function createOlderPagesReclaimController(options: { delayMs?: number; o
 
 /**
  * Releases prepended `older()` pages while preserving the reader's bottom scroll anchor
- * without a visual jump (`scrollTop` re-pinned to `scrollHeight` on the next animation frame).
+ * without a visual jump (`scrollTop` re-pinned through `adjustScrollTop` when provided
+ * so the chat scroll controller's programmatic-scroll guard stays synchronized).
  */
-export function reclaimOlderPagesWithoutJump(scroller: () => HTMLElement | undefined, release: () => void): void {
+export function reclaimOlderPagesWithoutJump(
+  scroller: () => HTMLElement | undefined,
+  release: () => void,
+  adjustScrollTop?: (computeNextTop: (el: HTMLElement) => number) => void,
+): void {
   const el = scroller();
   const distanceFromBottom = el ? Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight) : 0;
   release();
   if (!el) return;
   requestAnimationFrame(() => {
-    el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - distanceFromBottom);
+    if (adjustScrollTop) {
+      adjustScrollTop((target) => Math.max(0, target.scrollHeight - target.clientHeight - distanceFromBottom));
+    } else {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - distanceFromBottom);
+    }
   });
 }
 
@@ -87,9 +121,13 @@ export function isUncertainSteerError(err: unknown): boolean {
 /**
  * Convenience wrapper combining debounced reclaim scheduling with jump-free scroll anchoring.
  */
-export function createBotOlderPagesReclaim(scroller: () => HTMLElement | undefined, release: () => void) {
+export function createBotOlderPagesReclaim(
+  scroller: () => HTMLElement | undefined,
+  release: () => void,
+  adjustScrollTop?: (computeNextTop: (el: HTMLElement) => number) => void,
+) {
   return createOlderPagesReclaimController({
-    onReclaim: () => reclaimOlderPagesWithoutJump(scroller, release),
+    onReclaim: () => reclaimOlderPagesWithoutJump(scroller, release, adjustScrollTop),
   });
 }
 

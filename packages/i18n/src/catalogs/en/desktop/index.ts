@@ -90,6 +90,7 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.execution.action.view': 'View',
   'desktop.execution.action.viewEdit': 'View / Edit',
   'desktop.execution.action.memoryUnavailable': 'This memory was already deleted or merged.',
+  'desktop.execution.action.memoryLoadFailed': 'Could not load memory. Check connection and retry.',
   'desktop.execution.action.viewBot': 'Open BOT',
   'desktop.execution.action.openFlow': 'Open Flow',
   'desktop.bots.exampleTime': '{time} AM',

@@ -329,6 +329,110 @@ test('P1-8b: non-vision pre-send guard skips explicit images=false candidates in
       'dispatch must fail fast with MODEL_IMAGES_UNSUPPORTED before calling upstream runtime',
     );
     assert.equal(upstreamCalled, false, 'upstream runtime must never be invoked for explicit images=false model');
+
+    // 4. Blocking 5 regression: dispatch scans prepared.messages for image parts even without metadata.hasImages,
+    //    AND when a text-only candidate is selected first, assertVisionCapabilityBeforeSend inside the failover try
+    //    block fails over cleanly to the vision-capable candidate in a multi-candidate route!
+    const executedModels: string[] = [];
+    const failoverRuntime: Runtime = {
+      tools: true,
+      async run(req) {
+        executedModels.push(req.modelId);
+        req.sent();
+        req.accepted();
+        return { text: `answered by ${req.modelId}` };
+      },
+    };
+    const failoverRuntimes: Record<Connection['kind'], Runtime> = {
+      pi: failoverRuntime,
+      codex: failoverRuntime,
+      claude: failoverRuntime,
+      opencode: failoverRuntime,
+      antigravity: failoverRuntime,
+      'acp-plugin': failoverRuntime,
+    };
+    const imagePartsExecution: Execution = {
+      run: {
+        id: 'run-img-parts-route',
+        version: 1,
+        status: 'running',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        request: {
+          executor: { kind: 'bot', id: 'bot-1' },
+          target: { sessionId: 'sess-img-route' },
+          trigger: 'bot_message',
+          prompt: 'describe image part',
+        },
+      },
+      prepared: {
+        selection: { kind: 'modelRoute', routeId: route.id },
+        messages: [
+          {
+            role: 'user',
+            content: 'describe this',
+            parts: [
+              { type: 'text', text: 'describe this' },
+              { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+            ],
+          },
+        ],
+        // Intentionally omit metadata.hasImages to verify message-part scanning
+        metadata: {},
+      },
+      signal: new AbortController().signal,
+      attempt: () => 'att-route-1',
+      phase: () => {},
+      finishAttempt: () => {},
+      delta: () => {},
+      step: () => {},
+      ask: async () => ({ decision: 'allow', approved: true }),
+      callTool: async () => ({}),
+      progress: () => {},
+    } as unknown as Execution;
+
+    const failoverRes = await dispatch(
+      store,
+      { get: async () => undefined, set: async () => {}, delete: async () => {} } as never,
+      failoverRuntimes,
+      imagePartsExecution,
+    );
+    assert.equal(failoverRes.text, 'answered by vision-1');
+    assert.deepEqual(
+      executedModels,
+      ['vision-1'],
+      'route must resolve and dispatch directly to vision-capable candidate',
+    );
+
+    // Also verify failover inside dispatch try/catch when candidate 1 initially passes resolve (images=undefined)
+    // and then has images=false at pre-send check, or when a route has only text-only candidates -> MODEL_IMAGES_UNSUPPORTED
+    const allTextRoute: Route = {
+      id: 'route-all-text',
+      version: 1,
+      kind: 'modelRoute',
+      name: 'All Text Route',
+      enabled: true,
+      autoFallback: true,
+      strategy: 'order',
+      candidates: [{ connectionId: connNoVision.id, modelId: textOnlyModel.modelId, enabled: true }],
+    };
+    store.put(TABLE.route, allTextRoute);
+    await assert.rejects(
+      () =>
+        dispatch(
+          store,
+          { get: async () => undefined, set: async () => {}, delete: async () => {} } as never,
+          failoverRuntimes,
+          {
+            ...imagePartsExecution,
+            prepared: {
+              ...imagePartsExecution.prepared,
+              selection: { kind: 'modelRoute', routeId: allTextRoute.id },
+            },
+          } as unknown as Execution,
+        ),
+      (err: unknown) => err instanceof HostError && err.code === 'MODEL_IMAGES_UNSUPPORTED',
+    );
   } finally {
     cleanup();
   }

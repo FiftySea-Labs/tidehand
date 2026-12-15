@@ -246,14 +246,44 @@ let mermaidSeq = 0;
 const mermaidCache = new Map<string, string>();
 const MERMAID_CACHE_LIMIT = 80;
 
-function cleanupOrphanMermaidErrorNode(renderId: string): void {
+const MAX_MERMAID_PNG_CANVAS_EDGE = 8_192;
+const MAX_MERMAID_PNG_CANVAS_PIXELS = 32_000_000;
+
+/**
+ * Removes orphan error containers left in `document.body` by Mermaid v10/v11
+ * (which inserts `#d${renderId}`) after a failed `mermaid.render(renderId, ...)`.
+ */
+export function cleanupOrphanMermaidErrorNode(renderId: string): void {
   if (typeof document === 'undefined') return;
   try {
+    document.getElementById(`d${renderId}`)?.remove();
     document.getElementById(`d-${renderId}`)?.remove();
     document.getElementById(renderId)?.remove();
   } catch {
     // Best-effort DOM cleanup for failed Mermaid render nodes.
   }
+}
+
+/**
+ * Computes safe PNG rasterization dimensions and scale factor, clamping both edge
+ * length (<= 8192 px) and total pixel area (<= 32M px) to avoid browser canvas OOM.
+ */
+export function computeClampedMermaidPngCanvas(
+  width: number,
+  height: number,
+  pad = 24,
+  desiredScale = 2,
+): { canvasWidth: number; canvasHeight: number; scale: number } {
+  const safeW = Number.isFinite(width) && width > 0 ? width : 800;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 480;
+  const rawW = safeW + pad * 2;
+  const rawH = safeH + pad * 2;
+  const edgeBoundScale = Math.min(MAX_MERMAID_PNG_CANVAS_EDGE / rawW, MAX_MERMAID_PNG_CANVAS_EDGE / rawH);
+  const pixelBoundScale = Math.sqrt(MAX_MERMAID_PNG_CANVAS_PIXELS / (rawW * rawH));
+  const scale = Math.max(0.05, Math.min(desiredScale, edgeBoundScale, pixelBoundScale));
+  const canvasWidth = Math.max(1, Math.min(MAX_MERMAID_PNG_CANVAS_EDGE, Math.floor(rawW * scale)));
+  const canvasHeight = Math.max(1, Math.min(MAX_MERMAID_PNG_CANVAS_EDGE, Math.floor(rawH * scale)));
+  return { canvasWidth, canvasHeight, scale };
 }
 
 async function rasterizeMermaidSvgToPngBlob(svgMarkup: string, backgroundColor: string): Promise<Blob | null> {
@@ -278,10 +308,10 @@ async function rasterizeMermaidSvgToPngBlob(svgMarkup: string, backgroundColor: 
   if (!Number.isFinite(height) || height <= 0) height = 480;
 
   const pad = 24;
-  const scale = 2;
+  const { canvasWidth, canvasHeight, scale } = computeClampedMermaidPngCanvas(width, height, pad, 2);
   const canvas = document.createElement('canvas');
-  canvas.width = Math.ceil((width + pad * 2) * scale);
-  canvas.height = Math.ceil((height + pad * 2) * scale);
+  canvas.width = canvasWidth;
+  canvas.height = canvasHeight;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 

@@ -1,6 +1,6 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { compareEntityAttention, resolveInboxNavBadge, type EntityAttentionEntry } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { FlowGroup } from '../features/flows/live-types';
 import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
@@ -117,6 +117,7 @@ export function Sidebar(props: {
   const [activeGroupFilter, setActiveGroupFilter] = createSignal<string | null>(null);
   let navScrollEl: HTMLElement | undefined;
   const scrollAnchor = createSidebarScrollAnchor();
+  onCleanup(() => scrollAnchor.dispose());
 
   createEffect(
     () => activeHostId(),

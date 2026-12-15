@@ -374,6 +374,8 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.scheduleLastSkipped': '最近已跳过',
   'desktop.operations.scheduleRunNowOutcomeUnknown':
     '连接超时，暂无法确认是否已触发。正在刷新运行状态，请先核对记录再决定是否重试。',
+  'desktop.operations.scheduleToggleOutcomeUnknown':
+    '连接超时，暂无法确认开关是否已更新。正在刷新状态，请先核对列表再决定是否重试。',
   'desktop.operations.noMatchingSchedules': '没有符合条件的定时任务。',
   'desktop.operations.enableTrustedAndRerun': '设为高信任并重跑',
   'desktop.operations.enableTrustedAndRerunConfirm':

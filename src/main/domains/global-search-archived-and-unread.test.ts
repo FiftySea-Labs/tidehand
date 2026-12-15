@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { Item } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { createRemoteAclEnforcer, createRemoteAclStore } from '../remote/acl';
 import { openWorkspace } from '../storage/sqlite';
 import { createBots } from './bots';
-import { countUnreadForBotPrincipal } from './entity-list-enrichment';
+import { applyGroupSessionReadState, countUnreadForBotPrincipal } from './entity-list-enrichment';
 import { createGlobalSearch } from './global-search';
 
 test('P1-21b: search.global supports includeArchived filtering (active, archived-only, and all)', () => {
@@ -103,6 +105,190 @@ test('P1-21c: conversations.markUnread rewinds read cursor so a settled read ses
       1,
       'conversations.markUnread must mark the settled read session as unread for owner',
     );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR Blocking 2: markUnread ACL authorizes omitted sessionId via bot_read/group_read, isolates owner-private sessions, and strips owner read cursors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-mark-unread-acl-'));
+  const store = openWorkspace(join(dir, 'store'));
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const enforcer = createRemoteAclEnforcer({
+      store,
+      aclStore,
+      readUsage: () => ({ dailyTokens: 0, monthlyUsd: 0 }),
+    });
+    const bots = createBots(
+      store,
+      {
+        start: () => {
+          throw new Error('unused');
+        },
+        list: () => [],
+      } as never,
+      () => ({ items: [] }) as never,
+      () => ({ prompt: '' }) as never,
+    );
+
+    const bot = (await bots.handlers['bots.save']!({ name: 'Shared Bot', role: 'Assistant' })) as { id: string };
+    store.put(STORE_TABLES.group_chats, {
+      id: 'gc-1',
+      version: 1,
+      name: 'Shared Group',
+      memberBotIds: [bot.id],
+      archived: false,
+      createdAt: 100,
+      updatedAt: 100,
+    });
+
+    const memberPrincipalId = 'principal-member-1';
+    const memberPolicy = aclStore.savePrincipal({
+      id: memberPrincipalId,
+      preset: 'custom',
+      displayName: 'Member 1',
+      bots: {
+        defaultMode: 'none',
+        grants: { [bot.id]: 'chat_isolated' },
+        canCreateDedicatedBot: false,
+      },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      groups: { defaultMode: 'none', grants: { 'gc-1': 'chat_isolated' } },
+      capabilities: {
+        workspaceBrowseAndDiff: false,
+        workspaceApplyUndo: false,
+        artifactDownload: false,
+        attachmentUpload: false,
+        canSelectBotModel: false,
+        allowHostMcpAndCua: false,
+        approvalAuthority: 'none',
+      },
+    });
+
+    // Seed an owner-private session (newer) and a member-owned session (older)
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-owner-private',
+      version: 1,
+      botId: bot.id,
+      title: 'Owner Private',
+      purpose: 'chat',
+      visibility: 'private',
+      ownerPrincipalId: 'owner',
+      archived: false,
+      lastAssistantMessageAt: 9_000,
+      lastReadAt: 9_500,
+      readByPrincipal: { owner: 9_500 },
+      createdAt: 100,
+      updatedAt: 9_000,
+      nextSeq: 2,
+      completedSeq: 1,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-member-own',
+      version: 1,
+      botId: bot.id,
+      title: 'Member Own',
+      purpose: 'chat',
+      visibility: 'private',
+      ownerPrincipalId: memberPrincipalId,
+      archived: false,
+      lastAssistantMessageAt: 5_000,
+      lastReadAt: 9_999,
+      readByPrincipal: { owner: 9_999, [memberPrincipalId]: 6_000 },
+      createdAt: 100,
+      updatedAt: 5_000,
+      nextSeq: 2,
+      completedSeq: 1,
+    });
+
+    // 1. ACL allows omitted sessionId for readable bot, rejects unreadable bot
+    const allowBot = enforcer.authorizeRpc(memberPolicy, 'conversations.markUnread', { botId: bot.id });
+    assert.equal(allowBot.allowed, true, 'omitted sessionId must authorize via bot_read');
+    const denyBot = enforcer.authorizeRpc(memberPolicy, 'conversations.markUnread', { botId: 'bot-ungranted' });
+    assert.equal(denyBot.allowed, false);
+
+    // 2. Omitted-sessionId lookup filters by principal visibility: MUST NOT touch sess-owner-private
+    const updatedBotSess = (await bots.handlers['conversations.markUnread']!({
+      botId: bot.id,
+      origin: { principalId: memberPrincipalId },
+    })) as { id: string; lastReadAt?: number; readByPrincipal?: Record<string, number> } | undefined;
+    assert.equal(updatedBotSess?.id, 'sess-member-own', 'must pick member-visible session, never owner-private');
+    assert.equal(updatedBotSess?.lastReadAt, undefined, 'owner lastReadAt must be stripped for non-owner');
+    assert.deepEqual(
+      Object.keys(updatedBotSess?.readByPrincipal ?? {}),
+      [memberPrincipalId],
+      'sibling principal read cursors must be stripped for non-owner',
+    );
+    const ownerSessAfter = store.get<Item & { readByPrincipal?: Record<string, number> }>(
+      STORE_TABLES.bot_sessions,
+      'sess-owner-private',
+    );
+    assert.equal(
+      ownerSessAfter?.readByPrincipal?.[memberPrincipalId],
+      undefined,
+      'owner-private session must stay untouched',
+    );
+
+    // 3. Same for groupChats.sessions.markUnread with omitted groupSessionId
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gs-owner-private',
+      version: 1,
+      groupChatId: 'gc-1',
+      title: 'Owner Group Private',
+      visibility: 'private',
+      ownerPrincipalId: 'owner',
+      archived: false,
+      lastBotMessageAt: 9_000,
+      lastReadAt: 9_500,
+      readByPrincipal: { owner: 9_500 },
+      createdAt: 100,
+      updatedAt: 9_000,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gs-member-own',
+      version: 1,
+      groupChatId: 'gc-1',
+      title: 'Member Group Own',
+      visibility: 'private',
+      ownerPrincipalId: memberPrincipalId,
+      archived: false,
+      lastBotMessageAt: 4_000,
+      lastReadAt: 9_999,
+      readByPrincipal: { owner: 9_999, [memberPrincipalId]: 5_000 },
+      createdAt: 100,
+      updatedAt: 4_000,
+    });
+
+    const allowGroup = enforcer.authorizeRpc(memberPolicy, 'groupChats.sessions.markUnread', { groupChatId: 'gc-1' });
+    assert.equal(allowGroup.allowed, true, 'omitted groupSessionId must authorize via group_read');
+    const denyGroup = enforcer.authorizeRpc(memberPolicy, 'groupChats.sessions.markUnread', {
+      groupChatId: 'gc-other',
+    });
+    assert.equal(denyGroup.allowed, false);
+
+    type GroupSessRow = Item & {
+      groupChatId: string;
+      archived?: boolean;
+      ownerPrincipalId?: string;
+      visibility?: 'private' | 'shared';
+      lastBotMessageAt?: number;
+      lastReadAt?: number;
+      readByPrincipal?: Record<string, number>;
+    };
+    const updatedGroupSess = applyGroupSessionReadState<GroupSessRow>(
+      store,
+      STORE_TABLES.group_sessions,
+      'gc-1',
+      undefined,
+      (_gcId, sid) => store.get<GroupSessRow>(STORE_TABLES.group_sessions, sid)!,
+      memberPrincipalId,
+      'unread',
+    );
+    assert.equal(updatedGroupSess?.id, 'gs-member-own');
+    assert.equal(updatedGroupSess?.lastReadAt, undefined);
+    assert.deepEqual(Object.keys(updatedGroupSess?.readByPrincipal ?? {}), [memberPrincipalId]);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

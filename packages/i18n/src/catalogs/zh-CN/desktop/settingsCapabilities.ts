@@ -278,6 +278,9 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.zipArchivePath': 'ZIP 文件绝对路径',
   'desktop.settingsCapabilities.zipContainsScriptsWarning': '此压缩包内含 {count} 个脚本文件，请先确认内容后再安装。',
   'desktop.settingsCapabilities.zipConfirmScripts': '我已了解包含脚本文件并确认安装',
+  'desktop.settingsCapabilities.zipAlreadyExistsWarning':
+    '已存在名为「{name}」的应用托管技能，继续安装将替换原有文件。',
+  'desktop.settingsCapabilities.zipConfirmOverwrite': '覆盖已有技能',
   'desktop.settingsCapabilities.sharedHomeSyncTitle': '自动只读同步 ~/.agents/skills',
   'desktop.settingsCapabilities.sharedHomeSyncActive': '已从 ~/.agents/skills 只读同步 {count} 个技能',
   'desktop.settingsCapabilities.sharedHomeSyncHint': '自动发现共享目录中的技能，不会改动或删除你的原文件。',

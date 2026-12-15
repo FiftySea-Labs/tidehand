@@ -174,6 +174,8 @@ export interface ChatScrollController {
   unpinForNavigation(): void;
   /** Restores follow-tail when a thinking trace collapses while near the bottom edge. */
   restoreFollowTailIfAtBottom(): void;
+  /** Adjusts `scrollTop` inside the programmatic-scroll guard so scroll anchoring never trips user-scroll detection. */
+  adjustScrollTopProgrammatically(computeNextTop: (target: HTMLElement) => number): void;
   /** True while the controller is currently pinned near the bottom edge. */
   isPinned(): boolean;
   dispose(): void;
@@ -424,6 +426,18 @@ export function createChatScrollController(options?: {
       if (state.onCollapseAtBottom(distance, thresholdPx)) {
         notifyPinned();
         runDecision('follow-tail');
+      }
+    },
+
+    adjustScrollTopProgrammatically(computeNextTop) {
+      if (!element) return;
+      const nextTop = Math.max(0, computeNextTop(element));
+      programmaticDepth += 1;
+      programmaticUntil = Date.now() + 90;
+      try {
+        element.scrollTop = nextTop;
+      } finally {
+        programmaticDepth = Math.max(0, programmaticDepth - 1);
       }
     },
 

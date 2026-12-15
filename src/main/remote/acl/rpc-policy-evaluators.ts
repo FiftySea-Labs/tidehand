@@ -562,6 +562,27 @@ export const evalGroupSendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
   return ctx.checkQuota(policy);
 };
 
+export const evalConversationMarkUnreadPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const botId = ctx.readBotId(input);
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (sessionId) {
+    return ctx.checkSessionAccess(policy, botId, sessionId, false);
+  }
+  if (!botId || !isBotReadable(getBotGrantMode(policy, botId))) {
+    return { allowed: false, code: 'BOT_NOT_FOUND' };
+  }
+  return { allowed: true };
+};
+
+export const evalGroupSessionMarkUnreadPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const groupChatId = ctx.readGroupChatId(input);
+  const groupSessionId = readGroupSessionId(input);
+  if (groupSessionId) {
+    return ctx.checkGroupSessionAccess(policy, groupChatId, groupSessionId, false);
+  }
+  return ctx.checkGroupChatReadable(policy, groupChatId);
+};
+
 export const evalSteerActivePolicy: RpcAclEvaluator = (ctx, policy, input) => {
   const botId = ctx.readBotId(input);
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';

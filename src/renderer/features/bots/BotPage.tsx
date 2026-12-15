@@ -16,6 +16,11 @@ import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
+import {
+  clearManualMarkUnreadSuppression,
+  resolveSessionUnreadFlag,
+  useForegroundAutoMarkRead,
+} from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
@@ -65,7 +70,12 @@ import {
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
 } from './page/bot-page-actions';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
-import { createBotOlderPagesReclaim, isUncertainSteerError, observeHostWidth } from './page/older-pages-reclaim';
+import {
+  createBotOlderPagesReclaim,
+  hasNonCollapsedWindowSelection,
+  isUncertainSteerError,
+  observeHostWidth,
+} from './page/older-pages-reclaim';
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
@@ -188,6 +198,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       setOlder([]);
       setOlderCursor(undefined);
     },
+    (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
   );
   onCleanup(() => {
     olderReclaim.dispose();
@@ -586,6 +597,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         hasActiveRun: Boolean(run),
         loadingOlder: loadOlder.pending(),
         hasJumpOrSearchHighlight: Boolean(findOpen() || activeMatchId()),
+        hasReplyQuote: Boolean(replyTo()),
+        shareSelectMode: share.selectMode(),
+        hasActiveTextSelection: hasNonCollapsedWindowSelection(),
       });
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
@@ -647,32 +661,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   }
 
   const windowFocused = useDocumentVisibleFocused();
-
-  // Automatically mark unread completed conversations as read when opened/viewed
-  // while the window is visible and actively focused.
-  createEffect(
-    () => {
-      const cur = session();
-      const hasUnreadMessage = Boolean(
-        cur?.lastAssistantMessageAt && (!cur.lastReadAt || cur.lastAssistantMessageAt > cur.lastReadAt),
-      );
-      const unread =
-        typeof cur?.runtimeSummary?.hasUnreadMessage === 'boolean'
-          ? cur.runtimeSummary.hasUnreadMessage
-          : Boolean(cur?.runtimeSummary?.unreadDone) || hasUnreadMessage;
-      return {
-        sid: selected(),
-        unread,
-        active: windowFocused(),
-      };
-    },
-    ({ sid, unread, active }) => {
-      if (!sid || !unread || !active) return;
-      void invoke('conversations.markRead', { botId: props.bot.id, sessionId: sid })
-        .then(() => refreshHostViews())
-        .catch(() => {});
-    },
-  );
+  useForegroundAutoMarkRead({
+    kind: 'bot',
+    entityId: () => props.bot.id,
+    sessionId: selected,
+    unread: () => resolveSessionUnreadFlag(session(), session()?.lastAssistantMessageAt),
+    latestReplyAt: () => session()?.lastAssistantMessageAt,
+    windowFocused,
+  });
 
   function togglePlanMode() {
     const sid = selected();
@@ -725,6 +721,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       },
       (result) => {
         succeeded = true;
+        if (result.sessionId) {
+          clearManualMarkUnreadSuppression('bot', props.bot.id, result.sessionId);
+        }
         setDraft('');
         setStagedAttachments([]);
         setStagedAnnotations({});
@@ -1139,6 +1138,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onNotice={showNotice}
         needsModelSetup={needsModelSetup()}
         share={share}
+        onStepsCollapse={() => scrollController.restoreFollowTailIfAtBottom()}
       />
     </>
   );
@@ -1262,6 +1262,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <BotInspectorActions
               bot={props.bot}
               sessionId={session()?.id}
+              hasPendingDecision={
+                botLiveState() === 'waiting' ||
+                hasScopedPendingAttention(liveAttentions.data(), runs.data() ?? [], { botId: props.bot.id })
+              }
               rightRailMode={rightRailMode()}
               inspectorSubpage={inspectorSubpage()}
               menuAnchor={inspectorMenuAnchor()}

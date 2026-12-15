@@ -4,9 +4,13 @@ import { selectionsEqual } from '../../../shared/model-selection';
 import { savedDefaultSelection } from '../../models/handoff-policy';
 import { readSubagentRoleSlot } from '../../models/role-routing';
 import { defaultSelection } from '../../models/settings';
-import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
+import { canAccessSession, createRemoteAclStore, getBotGrantMode, OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { selection as parseSelectionInput, text } from '../common';
-import { withSessionMarkedUnread, withSessionReadCursor } from '../entity-list-enrichment';
+import {
+  sanitizeSessionReadFieldsForPrincipal,
+  withSessionMarkedUnread,
+  withSessionReadCursor,
+} from '../entity-list-enrichment';
 import type { Bot, Session } from './types';
 
 export { selectionsEqual };
@@ -266,10 +270,11 @@ export function applySessionMarkRead(
         ? origin.principalId.trim()
         : OWNER_PRINCIPAL_ID;
     const session = deps.getSession(botId, sessionId);
-    return deps.store.put<Session>(
+    const updated = deps.store.put<Session>(
       STORE_TABLES.bot_sessions,
       withSessionReadCursor(session, callerPrincipalId, session.lastAssistantMessageAt),
     );
+    return sanitizeSessionReadFieldsForPrincipal(updated, callerPrincipalId);
   });
 }
 
@@ -289,16 +294,32 @@ export function applySessionMarkUnread(
       typeof origin?.principalId === 'string' && origin.principalId.trim()
         ? origin.principalId.trim()
         : OWNER_PRINCIPAL_ID;
+    const nonOwnerPolicy =
+      callerPrincipalId !== OWNER_PRINCIPAL_ID
+        ? createRemoteAclStore(deps.store).resolvePolicy(callerPrincipalId)
+        : null;
+    const botMode = nonOwnerPolicy ? getBotGrantMode(nonOwnerPolicy, botId) : null;
     const session = explicitSessionId
       ? deps.getSession(botId, explicitSessionId)
       : deps.store
           .list<Session>(STORE_TABLES.bot_sessions)
-          .filter((s) => s.botId === botId && !s.archived && s.purpose === 'chat' && Boolean(s.lastAssistantMessageAt))
+          .filter(
+            (s) =>
+              s.botId === botId &&
+              !s.archived &&
+              s.purpose === 'chat' &&
+              Boolean(s.lastAssistantMessageAt) &&
+              (!nonOwnerPolicy || (botMode !== null && canAccessSession(nonOwnerPolicy, botMode, s))),
+          )
           .sort((a, b) => (b.lastAssistantMessageAt ?? 0) - (a.lastAssistantMessageAt ?? 0))[0];
     if (!session) return undefined;
-    return deps.store.put<Session>(
+    if (nonOwnerPolicy && botMode !== null && !canAccessSession(nonOwnerPolicy, botMode, session)) {
+      return undefined;
+    }
+    const updated = deps.store.put<Session>(
       STORE_TABLES.bot_sessions,
       withSessionMarkedUnread(session, callerPrincipalId, session.lastAssistantMessageAt),
     );
+    return sanitizeSessionReadFieldsForPrincipal(updated, callerPrincipalId);
   });
 }

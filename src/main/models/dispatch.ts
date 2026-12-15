@@ -46,6 +46,7 @@ import {
   evaluateRouteHandoffPolicy,
   evaluateStepRelayFallbackDecision,
   isConnectionRejectingErrorCode,
+  messagesContainImageParts,
   NON_SILENT_REPLAY_TOOLS,
   resolveAttemptEffortAndRouting,
   resolveExplicitSwitchIntent,
@@ -112,6 +113,12 @@ export {
   resolveRuntimeSystemSegments,
 } from './dispatch-diagnostics';
 export { buildEmergencyOverflowMessages, resolvePromptCacheKey };
+
+const NON_COOLDOWN_REJECT_CODES = new Set([
+  'MODEL_CONTENT_FILTERED',
+  'MODEL_CONTEXT_OVERFLOW',
+  'MODEL_IMAGES_UNSUPPORTED',
+]);
 
 export async function dispatch(
   store: Store,
@@ -208,9 +215,8 @@ export async function dispatch(
     };
   };
   const dataRoot =
-    typeof prepared.metadata?.dataRoot === 'string' && prepared.metadata.dataRoot.trim()
-      ? prepared.metadata.dataRoot.trim()
-      : undefined;
+    typeof prepared.metadata?.dataRoot === 'string' ? prepared.metadata.dataRoot.trim() || undefined : undefined;
+  const hasImages = prepared.metadata?.hasImages === true || messagesContainImageParts(prepared.messages);
   const baseOptions = {
     previous,
     preferPrevious: !!preferred,
@@ -220,7 +226,7 @@ export async function dispatch(
     tools: needsTools,
     allowFreshRoute,
     reservations: true,
-    images: prepared.metadata?.hasImages === true,
+    images: hasImages,
     draft: hostedRole,
     ...(dataRoot ? { dataRoot } : {}),
   };
@@ -267,7 +273,7 @@ export async function dispatch(
       failureCode,
       previous,
       needsTools,
-      hasImages: prepared.metadata?.hasImages === true,
+      hasImages,
       ...(allowWhenAutoFallback ? { allowWhenAutoFallback: true } : {}),
       ...(autoFallbackBlockedReason ? { autoFallbackBlockedReason } : {}),
       ...(attempted.size > 0 ? { attemptedKeys: attempted } : {}),
@@ -547,7 +553,6 @@ export async function dispatch(
       handoffMessages,
       historySince,
     });
-    assertVisionCapabilityBeforeSend(prepared, messages, connection, model);
     const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
     const promptCachePrefs = readPromptCachePreferences(store);
     const cacheCompat = createCacheCompatPort(store);
@@ -657,6 +662,7 @@ export async function dispatch(
         : undefined;
     const autoCompactTargetTokens = resolveAutoCompactTargetTokens(rawCompactPolicy, model.contextWindow);
     try {
+      assertVisionCapabilityBeforeSend(prepared, messages, connection, model);
       const response = await runWithExecutionHarnessBridge(runtimes, {
         connection,
         modelId: model.modelId,
@@ -992,14 +998,8 @@ export async function dispatch(
           throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...(effectiveDiagDetails ?? {}) });
         }
         lastFailedCandidate = candidate;
-        if (
-          snapshot.autoFallback &&
-          effectiveCode !== 'MODEL_CONTENT_FILTERED' &&
-          effectiveCode !== 'MODEL_CONTEXT_OVERFLOW'
-        ) {
-          recordCandidateFailure(store, candidate.key, Date.now(), {
-            refusal: effectiveCode === 'MODEL_NOT_FOUND',
-          });
+        if (snapshot.autoFallback && !NON_COOLDOWN_REJECT_CODES.has(effectiveCode)) {
+          recordCandidateFailure(store, candidate.key, Date.now(), { refusal: effectiveCode === 'MODEL_NOT_FOUND' });
         }
         if (sent && error instanceof RunError && !error.retryable) {
           if (!snapshot.autoFallback && selection.kind !== 'direct') {

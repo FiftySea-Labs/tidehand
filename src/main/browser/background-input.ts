@@ -50,6 +50,8 @@ export interface CdpFocusSessionLike {
   detach?: () => Promise<void> | void;
 }
 
+export type FocusEmulationSessionMap = WeakMap<object, Promise<CdpFocusSessionLike | null> | CdpFocusSessionLike>;
+
 export interface IdleFocusTeardownWebContentsLike {
   isDestroyed: () => boolean;
   debugger?: {
@@ -63,54 +65,110 @@ export interface IdleFocusTeardownWebContentsLike {
 /**
  * Enables Chromium CDP focus emulation on demand for input actions targeting
  * hidden/background tabs (`Emulation.setFocusEmulationEnabled`) without stealing
- * OS window focus. Detaches the temporary CDP session immediately after sending
- * the command to prevent session leaks. Read-only inspection tools must never call this.
+ * OS window focus. Keeps the live `CDPSession` cached in `focusSessions` (closing
+ * a CDP session in Chromium runs `EmulationHandler::Disable()`, which would
+ * immediately revoke focus emulation) and cleans it up on page `close` or explicit
+ * teardown. Read-only inspection tools must never call this.
  */
 export async function ensureBackgroundFocusEmulation(
   page: Page,
-  emulatedPages: WeakSet<object>,
+  focusSessions: FocusEmulationSessionMap,
   createCdp?: (page: Page) => Promise<CdpFocusSessionLike>,
 ): Promise<boolean> {
-  if (emulatedPages.has(page)) return true;
-  let cdp: CdpFocusSessionLike | undefined;
-  try {
-    const factory =
-      createCdp ??
-      (async (target: Page) => {
-        const ctx = target.context() as unknown as {
-          newCDPSession?: (p: Page) => Promise<CdpFocusSessionLike>;
-        };
-        if (typeof ctx?.newCDPSession !== 'function') {
-          throw new Error('CDP_SESSION_UNAVAILABLE');
-        }
-        return ctx.newCDPSession(target);
-      });
-    cdp = await factory(page);
-    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    emulatedPages.add(page);
-    return true;
-  } catch {
-    // Non-Chromium or detached targets fall back gracefully without crashing the action.
-    return false;
-  } finally {
-    if (cdp && typeof cdp.detach === 'function') {
-      try {
-        await cdp.detach();
-      } catch {
-        // Best-effort cleanup of temporary CDP session.
+  const existing = focusSessions.get(page);
+  if (existing) {
+    const resolved = await Promise.resolve(existing).catch(() => null);
+    return resolved !== null;
+  }
+
+  const factory =
+    createCdp ??
+    (async (target: Page) => {
+      const ctx = target.context() as unknown as {
+        newCDPSession?: (p: Page) => Promise<CdpFocusSessionLike>;
+      };
+      if (typeof ctx?.newCDPSession !== 'function') {
+        throw new Error('CDP_SESSION_UNAVAILABLE');
       }
+      return ctx.newCDPSession(target);
+    });
+
+  let pending: Promise<CdpFocusSessionLike | null> | undefined;
+  pending = (async (): Promise<CdpFocusSessionLike | null> => {
+    let cdp: CdpFocusSessionLike | undefined;
+    try {
+      cdp = await factory(page);
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      if (pending && focusSessions.get(page) === pending) {
+        focusSessions.set(page, cdp);
+      }
+      const closeable = page as unknown as { once?: (event: string, listener: () => void) => void };
+      if (typeof closeable?.once === 'function') {
+        closeable.once('close', () => {
+          void releaseBackgroundFocusEmulation(page, focusSessions);
+        });
+      }
+      return cdp;
+    } catch {
+      if (pending && focusSessions.get(page) === pending) {
+        focusSessions.delete(page);
+      }
+      if (cdp && typeof cdp.detach === 'function') {
+        try {
+          await cdp.detach();
+        } catch {
+          // Best-effort cleanup of failed CDP session.
+        }
+      }
+      // Non-Chromium or detached targets fall back gracefully without crashing the action.
+      return null;
+    }
+  })();
+
+  focusSessions.set(page, pending);
+  const resolved = await pending;
+  return resolved !== null;
+}
+
+/**
+ * Releases and detaches a cached background focus-emulation `CDPSession` for `page`,
+ * removing it from `focusSessions` so future interactions re-enable focus emulation cleanly.
+ */
+export async function releaseBackgroundFocusEmulation(
+  page: object,
+  focusSessions: FocusEmulationSessionMap,
+): Promise<boolean> {
+  const entry = focusSessions.get(page);
+  if (!entry) return false;
+  focusSessions.delete(page);
+  const cdp = await Promise.resolve(entry).catch(() => null);
+  if (!cdp) return false;
+  try {
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  } catch {
+    // Target may already be closed or detached.
+  }
+  if (typeof cdp.detach === 'function') {
+    try {
+      await cdp.detach();
+    } catch {
+      // Best-effort session cleanup.
     }
   }
+  return true;
 }
 
 /**
  * Disables CDP focus emulation on an idle Electron `WebContents` before enabling
  * background throttling so hidden tabs release artificial focus state cleanly.
+ * Never attaches or detaches the debugger while active CDP sessions exist.
  */
 export async function teardownIdleFocusEmulation(
   webContents: IdleFocusTeardownWebContentsLike | undefined,
+  options?: { hasActiveSessions?: () => boolean },
 ): Promise<boolean> {
   if (!webContents || webContents.isDestroyed() || !webContents.debugger) return false;
+  if (options?.hasActiveSessions?.()) return false;
   const dbg = webContents.debugger;
   const wasAttached = dbg.isAttached();
   let attachedTemporarily = false;
@@ -125,7 +183,9 @@ export async function teardownIdleFocusEmulation(
     // Best-effort teardown; debugger may be unavailable on closed or restricted targets.
     return false;
   } finally {
-    if (attachedTemporarily && !webContents.isDestroyed() && dbg.isAttached()) {
+    // Re-check active sessions after awaiting sendCommand so an incoming CDP session
+    // that reused `dbg` is never torn down mid-flight.
+    if (attachedTemporarily && !webContents.isDestroyed() && dbg.isAttached() && !options?.hasActiveSessions?.()) {
       try {
         dbg.detach();
       } catch {
@@ -190,14 +250,60 @@ export function describeBrowserActionError(action: string, error: unknown): stri
 
 /**
  * Tears down idle CDP focus emulation and enables background throttling
- * when the Electron WebContents is still live and `isStillActive()` holds.
+ * when the Electron WebContents is still live, idle, and has no active sessions
+ * both before and after tearing down focus emulation.
  */
 export async function throttleIdleWebContents(
   webContents: IdleFocusTeardownWebContentsLike & { setBackgroundThrottling(allowed: boolean): void },
-  isStillActive: () => boolean,
+  isStillEligible: () => boolean,
+  options?: { hasActiveSessions?: () => boolean },
 ): Promise<boolean> {
-  await teardownIdleFocusEmulation(webContents);
-  if (!isStillActive() || webContents.isDestroyed()) return false;
+  if (!isStillEligible() || webContents.isDestroyed() || options?.hasActiveSessions?.()) return false;
+  await teardownIdleFocusEmulation(webContents, options);
+  if (!isStillEligible() || webContents.isDestroyed() || options?.hasActiveSessions?.()) return false;
   webContents.setBackgroundThrottling(true);
   return true;
+}
+
+/**
+ * Probes an idle Electron live-view entry for unsent drafts, tears down CDP focus
+ * emulation, and enables background throttling only if the entry remains idle,
+ * hidden, and session-free both before and after each async boundary.
+ */
+export async function throttleIdleLiveViewEntry<
+  T extends {
+    tabId: string;
+    lastUsedAt: number;
+    throttled: boolean;
+    hasUnsentDraft?: boolean;
+    sessions: { size: number };
+    view: {
+      webContents: IdleFocusTeardownWebContentsLike & { setBackgroundThrottling(allowed: boolean): void };
+    };
+  },
+>(
+  entry: T,
+  ctx: {
+    idleThrottleMs: number;
+    isEligible: () => boolean;
+    probeUnsentDraft: (wc: T['view']['webContents']) => Promise<boolean>;
+  },
+): Promise<boolean> {
+  const canThrottle = () =>
+    ctx.isEligible() &&
+    entry.sessions.size === 0 &&
+    Date.now() - entry.lastUsedAt >= ctx.idleThrottleMs &&
+    !entry.throttled &&
+    !entry.view.webContents.isDestroyed();
+  if (!canThrottle()) return false;
+  entry.hasUnsentDraft = await ctx.probeUnsentDraft(entry.view.webContents);
+  if (
+    await throttleIdleWebContents(entry.view.webContents, canThrottle, {
+      hasActiveSessions: () => entry.sessions.size > 0,
+    })
+  ) {
+    entry.throttled = true;
+    return true;
+  }
+  return false;
 }

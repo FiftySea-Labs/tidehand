@@ -106,8 +106,8 @@ export function DesktopSchedules(props: {
     } catch (err) {
       if (isRunNowOutcomeUnknownError(err)) {
         refreshHostViews();
-        toast.info(t('desktop.operations.scheduleRunNowOutcomeUnknown'), {
-          id: `schedule-run-now-unknown-${item.id}`,
+        toast.info(t('desktop.operations.scheduleToggleOutcomeUnknown'), {
+          id: `schedule-toggle-unknown-${item.id}`,
         });
       } else {
         setRowError(err);

@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { HostError, type Handlers } from '../../shared/host';
 import { preflightBranchSync, syncBranchZeroToken } from './branch-sync';
@@ -56,7 +57,7 @@ export async function createSessionWorktreeFastPath(options: {
   fastWaitMs?: number;
 }): Promise<AsyncWorktreeProvisionResult> {
   const readyPromise = withRepoWorktreeQueue(options.workspacePath, () =>
-    createSessionWorktree({
+    createSessionWorktreeAsync({
       workspacePath: options.workspacePath,
       sessionId: options.sessionId,
       baseRef: options.baseRef,
@@ -80,6 +81,35 @@ const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 const WORKTREE_CONTAINER_DIR = '.worktree';
 const DEFAULT_WORKTREE_PROBE_CONCURRENCY = 4;
 const DEFAULT_MAX_CONSECUTIVE_TIMEOUTS = 2;
+const DIRTY_PROBE_CIRCUIT_COOLDOWN_MS = 30_000;
+
+interface RepoDirtyProbeCircuit {
+  consecutiveTimeouts: number;
+  openUntil: number;
+  activeControllers: Set<AbortController>;
+}
+
+const repoDirtyProbeCircuits = new Map<string, RepoDirtyProbeCircuit>();
+
+function getRepoDirtyProbeCircuit(realRoot: string): RepoDirtyProbeCircuit {
+  let circuit = repoDirtyProbeCircuits.get(realRoot);
+  if (!circuit) {
+    circuit = { consecutiveTimeouts: 0, openUntil: 0, activeControllers: new Set() };
+    repoDirtyProbeCircuits.set(realRoot, circuit);
+  }
+  return circuit;
+}
+
+/** Resets per-repo worktree dirty-probe circuit breaker state (for tests or manual recovery). */
+export function resetWorktreeDirtyCircuit(workspacePath?: string): void {
+  if (!workspacePath) {
+    repoDirtyProbeCircuits.clear();
+    return;
+  }
+  const root = detectGitRepoRoot(workspacePath);
+  const key = root ? realpathSync(root) : resolve(workspacePath);
+  repoDirtyProbeCircuits.delete(key);
+}
 
 export interface SessionWorktreeInfo {
   path: string;
@@ -96,7 +126,11 @@ export interface ListSessionWorktreesAsyncOptions {
   concurrency?: number;
   maxConsecutiveTimeouts?: number;
   dirtyProbeTimeoutMs?: number;
-  probeDirty?: (worktreePath: string) => Promise<{ dirtyCount: number; timedOut?: boolean }>;
+  circuitCooldownMs?: number;
+  probeDirty?: (
+    worktreePath: string,
+    signal?: AbortSignal,
+  ) => Promise<{ dirtyCount: number; timedOut?: boolean; failed?: boolean }>;
 }
 
 function runGit(
@@ -118,36 +152,80 @@ function runGit(
   );
 }
 
-function isGitTimeoutError(error: unknown): boolean {
+/**
+ * Classifies whether a Git child-process failure was caused by a timeout (explicitly
+ * excluding `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` buffer-overflow terminations).
+ */
+export function isGitTimeoutError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as { code?: unknown; killed?: unknown; signal?: unknown; message?: unknown };
+  const record = error as {
+    code?: unknown;
+    killed?: unknown;
+    signal?: unknown;
+    message?: unknown;
+    isTimeout?: unknown;
+  };
+  if (record.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return false;
+  if (typeof record.message === 'string' && /maxBuffer/i.test(record.message)) return false;
+  if (record.isTimeout === true) return true;
   if (record.code === 'ETIMEDOUT' || record.code === 'ABORT_ERR') return true;
   if (record.killed === true && Boolean(record.signal)) return true;
   return typeof record.message === 'string' && /timed?\s*out/i.test(record.message);
 }
 
 /**
- * Executes a Git command asynchronously off the main thread using static isolation args.
+ * Executes a Git command asynchronously off the main thread using static isolation args,
+ * supporting external `AbortSignal` cancellation without conflating `maxBuffer` overflows with timeouts.
  */
 export function runGitAsync(
   cwd: string,
   args: readonly string[],
-  options?: { timeoutMs?: number; allowBuiltinFsmonitor?: boolean },
+  options?: { timeoutMs?: number; allowBuiltinFsmonitor?: boolean; signal?: AbortSignal },
 ): Promise<string> {
   const timeoutMs = options?.timeoutMs ?? GIT_TIMEOUT_MS;
   return new Promise<string>((resolveOut, rejectOut) => {
+    const controller = new AbortController();
+    let timedOut = false;
+
+    const onExternalAbort = () => controller.abort();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        const abortErr = Object.assign(new Error('Git command aborted'), { code: 'ABORT_ERR' });
+        rejectOut(abortErr);
+        return;
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    timer.unref?.();
+
     execFile(
       'git',
       [...buildStaticSafeGitArgs({ allowBuiltinFsmonitor: options?.allowBuiltinFsmonitor }), ...args],
       {
         cwd,
         encoding: 'utf8',
-        timeout: timeoutMs,
         maxBuffer: GIT_MAX_BUFFER,
+        signal: controller.signal,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       },
       (err, stdout) => {
+        clearTimeout(timer);
+        options?.signal?.removeEventListener('abort', onExternalAbort);
         if (err) {
+          if (timedOut) {
+            const timeoutErr = Object.assign(new Error(`Git command timed out after ${timeoutMs}ms`), {
+              code: 'ETIMEDOUT',
+              isTimeout: true,
+              cause: err,
+            });
+            rejectOut(timeoutErr);
+            return;
+          }
           rejectOut(err);
           return;
         }
@@ -171,12 +249,30 @@ export function probeBuiltinFsmonitorRunning(cwd: string): boolean {
   }
 }
 
+async function probeBuiltinFsmonitorRunningAsync(cwd: string): Promise<boolean> {
+  try {
+    await runGitAsync(cwd, ['fsmonitor--daemon', 'status'], { timeoutMs: GIT_FSMONITOR_PROBE_TIMEOUT_MS });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveGitDirSync(cwd: string, flag: '--git-dir' | '--git-common-dir'): string | undefined {
   try {
     const raw = runGit(cwd, ['rev-parse', flag], { timeoutMs: 2_000 }).trim();
     return raw ? resolve(cwd, raw) : undefined;
   } catch {
     // Directory may not exist or may not be a valid Git worktree.
+    return undefined;
+  }
+}
+
+async function resolveGitDirAsync(cwd: string, flag: '--git-dir' | '--git-common-dir'): Promise<string | undefined> {
+  try {
+    const raw = (await runGitAsync(cwd, ['rev-parse', flag], { timeoutMs: 2_000 })).trim();
+    return raw ? resolve(cwd, raw) : undefined;
+  } catch {
     return undefined;
   }
 }
@@ -258,6 +354,65 @@ export function detectGitLockError(
   return undefined;
 }
 
+async function detectGitLockErrorAsync(
+  repoRoot: string,
+  options?: { worktreePath?: string; checkWorktreeLock?: boolean; rawError?: unknown },
+): Promise<HostError | undefined> {
+  const dirsToCheck = new Set<string>();
+  const [commonDir, rootGitDir, wtGitDir] = await Promise.all([
+    resolveGitDirAsync(repoRoot, '--git-common-dir'),
+    resolveGitDirAsync(repoRoot, '--git-dir'),
+    options?.worktreePath && existsSync(options.worktreePath)
+      ? resolveGitDirAsync(options.worktreePath, '--git-dir')
+      : Promise.resolve(undefined),
+  ]);
+  if (commonDir) dirsToCheck.add(commonDir);
+  if (rootGitDir) dirsToCheck.add(rootGitDir);
+  if (wtGitDir) dirsToCheck.add(wtGitDir);
+
+  if (options?.checkWorktreeLock && wtGitDir) {
+    const wtLockFile = join(wtGitDir, 'locked');
+    if (existsSync(wtLockFile)) {
+      let reason = '';
+      try {
+        reason = (await readFile(wtLockFile, 'utf8')).trim();
+      } catch {
+        // Best-effort lock reason read.
+      }
+      return new HostError('WORKTREE_LOCKED', {
+        path: options.worktreePath,
+        lockPath: wtLockFile,
+        ...(reason ? { reason } : {}),
+      });
+    }
+  }
+
+  for (const gitDir of dirsToCheck) {
+    const indexLock = join(gitDir, 'index.lock');
+    if (existsSync(indexLock)) {
+      return new HostError('GIT_INDEX_LOCKED', { path: options?.worktreePath ?? repoRoot, lockPath: indexLock });
+    }
+    const headLock = join(gitDir, 'HEAD.lock');
+    if (existsSync(headLock)) {
+      return new HostError('GIT_HEAD_LOCKED', { path: options?.worktreePath ?? repoRoot, lockPath: headLock });
+    }
+  }
+
+  const errText = extractErrorText(options?.rawError);
+  if (errText) {
+    if (/cannot remove a locked working tree|working tree is locked|is locked/i.test(errText)) {
+      return new HostError('WORKTREE_LOCKED', { path: options?.worktreePath ?? repoRoot, message: errText.trim() });
+    }
+    if (/index\.lock/i.test(errText)) {
+      return new HostError('GIT_INDEX_LOCKED', { path: options?.worktreePath ?? repoRoot, message: errText.trim() });
+    }
+    if (/HEAD\.lock/i.test(errText)) {
+      return new HostError('GIT_HEAD_LOCKED', { path: options?.worktreePath ?? repoRoot, message: errText.trim() });
+    }
+  }
+  return undefined;
+}
+
 function sanitizeWorktreeSlug(raw: string): string {
   const cleaned = raw
     .trim()
@@ -289,35 +444,71 @@ function ensureLocalWorktreeExclude(repoRoot: string): void {
   }
 }
 
-function countDirtyFiles(worktreePath: string, options?: { hot?: boolean }): number {
+async function ensureLocalWorktreeExcludeAsync(repoRoot: string): Promise<void> {
+  try {
+    const excludeRel = (await runGitAsync(repoRoot, ['rev-parse', '--git-path', 'info/exclude'])).trim();
+    if (!excludeRel) return;
+    const excludePath = resolve(repoRoot, excludeRel);
+    await mkdir(resolve(excludePath, '..'), { recursive: true });
+    const existing = existsSync(excludePath) ? await readFile(excludePath, 'utf8') : '';
+    const lines = existing.split(/\r?\n/).map((line) => line.trim());
+    if (!lines.includes('.worktree/') && !lines.includes('.worktree')) {
+      const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+      await appendFile(excludePath, `${prefix}.worktree/\n`, 'utf8');
+    }
+  } catch {
+    // Non-fatal; repository may already ignore `.worktree/` in `.gitignore`.
+  }
+}
+
+function countDirtyFiles(
+  worktreePath: string,
+  options?: { hot?: boolean; failClosed?: boolean; repoRoot?: string },
+): { dirtyCount: number; dirtyState: 'known' | 'unknown' } {
   try {
     const allowBuiltinFsmonitor = options?.hot === true ? probeBuiltinFsmonitorRunning(worktreePath) : false;
     const out = runGit(worktreePath, ['status', '--porcelain=v1'], {
       timeoutMs: options?.hot === true ? GIT_TIMEOUT_MS : GIT_COLD_PROBE_TIMEOUT_MS,
       allowBuiltinFsmonitor,
     });
-    return out.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
-  } catch {
-    // Best-effort dirty count for synchronous fallback.
-    return 0;
+    return {
+      dirtyCount: out.split(/\r?\n/).filter((line) => line.trim().length > 0).length,
+      dirtyState: 'known',
+    };
+  } catch (error) {
+    if (options?.failClosed) {
+      const lockErr = options.repoRoot
+        ? detectGitLockError(options.repoRoot, { worktreePath, checkWorktreeLock: true, rawError: error })
+        : undefined;
+      if (lockErr) throw lockErr;
+      throw new HostError('WORKTREE_DIRTY', {
+        statusUnknown: true,
+        reason: 'Unable to verify worktree cleanliness; pass force=true to remove anyway.',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return { dirtyCount: 0, dirtyState: 'unknown' };
   }
 }
 
 async function countDirtyFilesAsync(
   worktreePath: string,
   timeoutMs: number,
-): Promise<{ dirtyCount: number; timedOut?: boolean }> {
+  options?: { hot?: boolean; signal?: AbortSignal },
+): Promise<{ dirtyCount: number; timedOut?: boolean; failed?: boolean; error?: unknown }> {
   try {
+    const allowBuiltinFsmonitor = options?.hot === true ? await probeBuiltinFsmonitorRunningAsync(worktreePath) : false;
     const out = await runGitAsync(worktreePath, ['status', '--porcelain=v1'], {
       timeoutMs,
-      allowBuiltinFsmonitor: false,
+      allowBuiltinFsmonitor,
+      signal: options?.signal,
     });
     return { dirtyCount: out.split(/\r?\n/).filter((line) => line.trim().length > 0).length };
   } catch (error) {
     if (isGitTimeoutError(error)) {
-      return { dirtyCount: 0, timedOut: true };
+      return { dirtyCount: 0, timedOut: true, error };
     }
-    return { dirtyCount: 0 };
+    return { dirtyCount: 0, failed: true, error };
   }
 }
 
@@ -402,12 +593,29 @@ export async function listSessionWorktreesAsync(
     Math.floor(options?.maxConsecutiveTimeouts ?? DEFAULT_MAX_CONSECUTIVE_TIMEOUTS),
   );
   const dirtyProbeTimeoutMs = Math.max(100, options?.dirtyProbeTimeoutMs ?? GIT_COLD_PROBE_TIMEOUT_MS);
-  const probeDirty = options?.probeDirty ?? ((wtPath: string) => countDirtyFilesAsync(wtPath, dirtyProbeTimeoutMs));
+  const circuitCooldownMs = Math.max(100, options?.circuitCooldownMs ?? DIRTY_PROBE_CIRCUIT_COOLDOWN_MS);
+  const probeDirty =
+    options?.probeDirty ??
+    ((wtPath: string, signal?: AbortSignal) => countDirtyFilesAsync(wtPath, dirtyProbeTimeoutMs, { signal }));
+
+  const circuit = getRepoDirtyProbeCircuit(realRoot);
+  if (circuit.openUntil > 0 && Date.now() >= circuit.openUntil) {
+    // Cooldown expired: allow fresh probing.
+    circuit.openUntil = 0;
+    circuit.consecutiveTimeouts = 0;
+  }
 
   const results = new Array<SessionWorktreeInfo>(entries.length);
   let nextIndex = 0;
-  let consecutiveTimeouts = 0;
-  let circuitOpen = false;
+
+  const isCircuitOpen = () => circuit.openUntil > Date.now();
+  const tripCircuit = () => {
+    circuit.openUntil = Date.now() + circuitCooldownMs;
+    for (const ctrl of circuit.activeControllers) {
+      ctrl.abort();
+    }
+    circuit.activeControllers.clear();
+  };
 
   const worker = async () => {
     while (nextIndex < entries.length) {
@@ -421,20 +629,32 @@ export async function listSessionWorktreesAsync(
         continue;
       }
 
-      if (circuitOpen) {
+      if (isCircuitOpen()) {
         results[idx] = { ...entry, dirtyCount: 0, dirtyState: 'unknown', managed: true };
         continue;
       }
 
-      const probe = await probeDirty(entry.path);
-      if (probe.timedOut) {
-        consecutiveTimeouts += 1;
-        if (consecutiveTimeouts >= maxConsecutiveTimeouts) {
-          circuitOpen = true;
+      const probeController = new AbortController();
+      circuit.activeControllers.add(probeController);
+      let probe: { dirtyCount: number; timedOut?: boolean; failed?: boolean };
+      try {
+        probe = await probeDirty(entry.path, probeController.signal);
+      } finally {
+        circuit.activeControllers.delete(probeController);
+      }
+
+      if (probe.timedOut || probeController.signal.aborted) {
+        if (!probeController.signal.aborted) {
+          circuit.consecutiveTimeouts += 1;
+          if (circuit.consecutiveTimeouts >= maxConsecutiveTimeouts) {
+            tripCircuit();
+          }
         }
         results[idx] = { ...entry, dirtyCount: 0, dirtyState: 'unknown', managed: true };
+      } else if (probe.failed) {
+        results[idx] = { ...entry, dirtyCount: 0, dirtyState: 'unknown', managed: true };
       } else {
-        consecutiveTimeouts = 0;
+        circuit.consecutiveTimeouts = 0;
         results[idx] = { ...entry, dirtyCount: probe.dirtyCount, dirtyState: 'known', managed: true };
       }
     }
@@ -455,12 +675,92 @@ export function listSessionWorktrees(workspacePath: string): SessionWorktreeInfo
   const containerDir = join(realRoot, WORKTREE_CONTAINER_DIR);
   const raw = runGit(realRoot, ['worktree', 'list', '--porcelain']);
   const entries = parsePorcelainWorktreeEntries(raw, containerDir);
-  return entries.map((entry) => ({
-    ...entry,
-    dirtyCount: existsSync(entry.path) ? countDirtyFiles(entry.path, { hot: false }) : 0,
+  return entries.map((entry) => {
+    const dirty = existsSync(entry.path)
+      ? countDirtyFiles(entry.path, { hot: false })
+      : { dirtyCount: 0, dirtyState: 'known' as const };
+    return {
+      ...entry,
+      dirtyCount: dirty.dirtyCount,
+      dirtyState: dirty.dirtyState,
+      managed: true,
+    };
+  });
+}
+
+/**
+ * Asynchronously creates an isolated Git worktree under `<repoRoot>/.worktree/session-<slug>`
+ * on branch `tidehand/session-<slug>` without blocking the main thread.
+ */
+export async function createSessionWorktreeAsync(options: {
+  workspacePath: string;
+  sessionId: string;
+  baseRef?: string;
+}): Promise<SessionWorktreeInfo> {
+  const repoRoot = detectGitRepoRoot(options.workspacePath);
+  if (!repoRoot) throw new HostError('NOT_A_GIT_REPO');
+
+  const realRoot = realpathSync(repoRoot);
+  const preLockError = await detectGitLockErrorAsync(realRoot);
+  if (preLockError) throw preLockError;
+
+  const blocked = detectBlockedGitState(realRoot);
+  if (blocked) throw new HostError('GIT_STATE_BLOCKED', { reason: blocked });
+
+  const slug = sanitizeWorktreeSlug(options.sessionId);
+  const containerDir = join(realRoot, WORKTREE_CONTAINER_DIR);
+  await mkdir(containerDir, { recursive: true });
+  await ensureLocalWorktreeExcludeAsync(realRoot);
+
+  const worktreePath = join(containerDir, `session-${slug}`);
+  if (!within(containerDir, worktreePath)) {
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
+
+  const branchName = `tidehand/session-${slug}`;
+  if (existsSync(worktreePath)) {
+    const existingList = await listSessionWorktreesAsync(realRoot);
+    const existing = existingList.find((item) => item.path === realpathSync(worktreePath));
+    if (existing) return existing;
+    throw new HostError('WORKTREE_ALREADY_EXISTS', { path: worktreePath });
+  }
+
+  const baseRef = options.baseRef?.trim() || 'HEAD';
+  if (!/^[a-zA-Z0-9._/@^~-]+$/.test(baseRef) || baseRef.startsWith('-')) {
+    throw new HostError('INVALID_FIELD', { field: 'baseRef' });
+  }
+
+  let branchExists = false;
+  try {
+    await runGitAsync(realRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`]);
+    branchExists = true;
+  } catch {
+    branchExists = false;
+  }
+
+  try {
+    if (branchExists) {
+      await runGitAsync(realRoot, ['worktree', 'add', worktreePath, branchName]);
+    } else {
+      await runGitAsync(realRoot, ['worktree', 'add', '-b', branchName, worktreePath, baseRef]);
+    }
+  } catch (error) {
+    const lockError = await detectGitLockErrorAsync(realRoot, { worktreePath, rawError: error });
+    if (lockError) throw lockError;
+    throw new HostError('WORKTREE_CREATE_FAILED', {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  const head = (await runGitAsync(worktreePath, ['rev-parse', 'HEAD'])).trim();
+  return {
+    path: realpathSync(worktreePath),
+    branch: branchName,
+    head,
+    dirtyCount: 0,
     dirtyState: 'known',
     managed: true,
-  }));
+  };
 }
 
 /**
@@ -580,9 +880,11 @@ export function removeSessionWorktree(options: {
     });
   }
 
-  const dirtyCount = existsSync(resolvedTarget) ? countDirtyFiles(resolvedTarget, { hot: true }) : 0;
-  if (dirtyCount > 0 && options.force !== true) {
-    throw new HostError('WORKTREE_DIRTY', { dirtyCount });
+  if (options.force !== true && existsSync(resolvedTarget)) {
+    const dirty = countDirtyFiles(resolvedTarget, { hot: true, failClosed: true, repoRoot: realRoot });
+    if (dirty.dirtyCount > 0) {
+      throw new HostError('WORKTREE_DIRTY', { dirtyCount: dirty.dirtyCount });
+    }
   }
 
   const removeArgs = ['worktree', 'remove'];
@@ -616,6 +918,103 @@ export function removeSessionWorktree(options: {
   return { removed: true, branchDeleted };
 }
 
+/**
+ * Asynchronously removes a TideHand-managed session worktree inside `<repoRoot>/.worktree/`.
+ * Fails closed when `git status` errors or uncommitted changes exist unless `force: true` is passed.
+ */
+export async function removeSessionWorktreeAsync(options: {
+  workspacePath: string;
+  worktreePath: string;
+  force?: boolean;
+  deleteBranch?: boolean;
+  probeDirty?: (
+    worktreePath: string,
+  ) => Promise<{ dirtyCount: number; timedOut?: boolean; failed?: boolean; error?: unknown }>;
+}): Promise<{ removed: boolean; branchDeleted: boolean }> {
+  const repoRoot = detectGitRepoRoot(options.workspacePath);
+  if (!repoRoot) throw new HostError('NOT_A_GIT_REPO');
+
+  const realRoot = realpathSync(repoRoot);
+  const containerDir = join(realRoot, WORKTREE_CONTAINER_DIR);
+  const resolvedTarget = existsSync(options.worktreePath)
+    ? realpathSync(options.worktreePath)
+    : resolve(options.worktreePath);
+
+  if (!within(containerDir, resolvedTarget) || resolvedTarget === containerDir) {
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
+
+  const preLockError = await detectGitLockErrorAsync(realRoot, {
+    worktreePath: resolvedTarget,
+    checkWorktreeLock: options.force !== true,
+  });
+  if (preLockError) throw preLockError;
+
+  const listedRaw = await runGitAsync(realRoot, ['worktree', 'list', '--porcelain']);
+  const listed = parsePorcelainWorktreeEntries(listedRaw, containerDir).find((item) => item.path === resolvedTarget);
+  if (!listed) {
+    throw new HostError('WORKTREE_NOT_FOUND');
+  }
+
+  if (listed.locked && options.force !== true) {
+    throw new HostError('WORKTREE_LOCKED', {
+      path: resolvedTarget,
+      ...(listed.lockReason ? { reason: listed.lockReason } : {}),
+    });
+  }
+
+  if (options.force !== true && existsSync(resolvedTarget)) {
+    const probe = options.probeDirty
+      ? await options.probeDirty(resolvedTarget)
+      : await countDirtyFilesAsync(resolvedTarget, GIT_TIMEOUT_MS, { hot: true });
+    if (probe.timedOut || probe.failed) {
+      const lockError = await detectGitLockErrorAsync(realRoot, {
+        worktreePath: resolvedTarget,
+        checkWorktreeLock: true,
+        rawError: probe.error,
+      });
+      if (lockError) throw lockError;
+      throw new HostError('WORKTREE_DIRTY', {
+        statusUnknown: true,
+        reason: 'Unable to verify worktree cleanliness; pass force=true to remove anyway.',
+      });
+    }
+    if (probe.dirtyCount > 0) {
+      throw new HostError('WORKTREE_DIRTY', { dirtyCount: probe.dirtyCount });
+    }
+  }
+
+  const removeArgs = ['worktree', 'remove'];
+  if (options.force) {
+    removeArgs.push('--force');
+    if (listed.locked) removeArgs.push('--force');
+  }
+  removeArgs.push(resolvedTarget);
+  try {
+    await runGitAsync(realRoot, removeArgs);
+  } catch (error) {
+    const lockError = await detectGitLockErrorAsync(realRoot, {
+      worktreePath: resolvedTarget,
+      checkWorktreeLock: true,
+      rawError: error,
+    });
+    if (lockError) throw lockError;
+    throw error;
+  }
+
+  let branchDeleted = false;
+  if (options.deleteBranch !== false && listed.branch?.startsWith('tidehand/session-')) {
+    try {
+      await runGitAsync(realRoot, ['branch', options.force ? '-D' : '-d', listed.branch]);
+      branchDeleted = true;
+    } catch {
+      // Keep branch if it holds unmerged commits and force was not requested.
+    }
+  }
+
+  return { removed: true, branchDeleted };
+}
+
 export function createGitWorktreeHandlers(): Handlers {
   return {
     'worktrees.list': (input) => {
@@ -626,7 +1025,9 @@ export function createGitWorktreeHandlers(): Handlers {
       const workspacePath = text(input.workspacePath ?? input.cwd, 'workspacePath', 4096);
       const sessionId = text(input.sessionId, 'sessionId', 200);
       const baseRef = optionalText(input.baseRef, 'baseRef', 200);
-      return withRepoWorktreeQueue(workspacePath, () => createSessionWorktree({ workspacePath, sessionId, baseRef }));
+      return withRepoWorktreeQueue(workspacePath, () =>
+        createSessionWorktreeAsync({ workspacePath, sessionId, baseRef }),
+      );
     },
     'worktrees.preflightSync': (input) => {
       const workspacePath = text(input.workspacePath ?? input.cwd, 'workspacePath', 4096);
@@ -646,12 +1047,14 @@ export function createGitWorktreeHandlers(): Handlers {
     'worktrees.remove': (input) => {
       const workspacePath = text(input.workspacePath ?? input.cwd, 'workspacePath', 4096);
       const worktreePath = text(input.worktreePath ?? input.path, 'worktreePath', 4096);
-      return removeSessionWorktree({
-        workspacePath,
-        worktreePath,
-        force: input.force === true,
-        deleteBranch: input.deleteBranch !== false,
-      });
+      return withRepoWorktreeQueue(workspacePath, () =>
+        removeSessionWorktreeAsync({
+          workspacePath,
+          worktreePath,
+          force: input.force === true,
+          deleteBranch: input.deleteBranch !== false,
+        }),
+      );
     },
   };
 }

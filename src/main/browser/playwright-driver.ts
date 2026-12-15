@@ -4,6 +4,7 @@ import type { Browser, BrowserContext, Locator, Page } from 'playwright-core';
 import { HostError, type Data } from '../../shared/host';
 import { id } from '../domains/common';
 import type { NormalizedImportCookie } from './cookie-import';
+import { releaseBackgroundFocusEmulation, type FocusEmulationSessionMap } from './background-input';
 import {
   chromiumBinaryCandidates,
   detectLocalChromiumBinary,
@@ -60,7 +61,7 @@ export function createPlaywrightBrowserDriver(options: {
 }) {
   const sessions = new Map<string, ProfileRuntimeSession>();
   const opening = new Map<string, Promise<ProfileRuntimeSession>>();
-  const focusEmulatedPages = new WeakSet<object>();
+  const focusEmulatedPages: FocusEmulationSessionMap = new WeakMap();
   const taint = new SecretTaintTracker();
   const scriptedGuard = new ScriptedDocumentGuard();
   const navGenerationByTab = new Map<string, number>();
@@ -230,6 +231,7 @@ export function createPlaywrightBrowserDriver(options: {
       bumpNavGeneration(tabId);
     });
     page.on('close', () => {
+      void releaseBackgroundFocusEmulation(page, focusEmulatedPages);
       sess.pagesById.delete(tabId);
       sess.consoleByTab.delete(tabId);
       sess.networkByTab.delete(tabId);
@@ -266,7 +268,8 @@ export function createPlaywrightBrowserDriver(options: {
           throw new HostError('BROWSER_START_FAILED', { reason: 'No Electron browser context exposed by CDP relay.' });
         context = ctx;
       } else {
-        const binary = detectLocalChromiumBinary();
+        const headless = options.getSettings().headless;
+        const binary = detectLocalChromiumBinary({ headless });
         const userDataDir = join(
           options.profileRoot,
           profile.persistent ? 'browser-profiles' : 'browser-ephemeral',
@@ -274,7 +277,7 @@ export function createPlaywrightBrowserDriver(options: {
         );
         mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
         context = await chromium.launchPersistentContext(userDataDir, {
-          headless: options.getSettings().headless,
+          headless,
           viewport: { width: 1280, height: 800 },
           userAgent: buildChromeSpoofUserAgent(),
           ...(binary ? { executablePath: binary } : {}),

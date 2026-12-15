@@ -202,10 +202,10 @@ export async function probeWebContentsHasUnsentDraft(
             webContents.executeJavaScriptInIsolatedWorld(
               TIDEHAND_DRAFT_PROBE_WORLD_ID,
               [{ code: UNSENT_FORM_DRAFT_PROBE_SCRIPT }],
-              true,
+              false,
             ),
           )
-        : Promise.resolve(webContents.executeJavaScript(UNSENT_FORM_DRAFT_PROBE_SCRIPT, true));
+        : Promise.resolve(webContents.executeJavaScript(UNSENT_FORM_DRAFT_PROBE_SCRIPT, false));
 
     const result = await Promise.race<unknown>([
       evalPromise.catch(() => TIMEOUT_SENTINEL),

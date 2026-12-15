@@ -15,12 +15,17 @@ import * as bgInput from './background-input';
 import * as chromiumDetect from './driver/chromium-detect';
 import * as tabGuards from './tab-guards';
 
-test('P1-10a: ensureBackgroundFocusEmulation detaches temporary CDP session and idle teardown disables focus emulation before throttling', async () => {
+test('P1-10a: ensureBackgroundFocusEmulation caches live CDP session until page close/release and idle teardown respects active sessions', async () => {
   const calls: string[] = [];
-  const fakePage = {} as Page;
-  const emulated = new WeakSet<object>();
+  const closeListeners: Array<() => void> = [];
+  const fakePage = {
+    once: (event: string, listener: () => void) => {
+      if (event === 'close') closeListeners.push(listener);
+    },
+  } as unknown as Page;
+  const focusSessions: bgInput.FocusEmulationSessionMap = new WeakMap();
 
-  const ok = await bgInput.ensureBackgroundFocusEmulation(fakePage, emulated, async () => ({
+  const ok = await bgInput.ensureBackgroundFocusEmulation(fakePage, focusSessions, async () => ({
     send: async (method: string, params?: Record<string, unknown>) => {
       calls.push(`send:${method}:${JSON.stringify(params ?? {})}`);
     },
@@ -31,29 +36,50 @@ test('P1-10a: ensureBackgroundFocusEmulation detaches temporary CDP session and 
 
   assert.equal(ok, true);
   assert.ok(
-    calls.includes('detach'),
-    'ensureBackgroundFocusEmulation must detach temporary CDP session after enabling focus emulation',
+    !calls.includes('detach'),
+    'ensureBackgroundFocusEmulation must NOT detach the CDP session immediately (closing detaches EmulationHandler in Chromium)',
   );
+  // Second call reuses the cached live CDP session without creating a new one
+  const second = await bgInput.ensureBackgroundFocusEmulation(fakePage, focusSessions, async () => {
+    throw new Error('should not create a duplicate CDP session');
+  });
+  assert.equal(second, true);
 
-  const teardownFn = (
-    bgInput as unknown as {
-      teardownIdleFocusEmulation?: (wc: {
-        isDestroyed: () => boolean;
-        debugger: {
-          isAttached: () => boolean;
-          attach: (v: string) => void;
-          detach: () => void;
-          sendCommand: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-        };
-      }) => Promise<boolean>;
-    }
-  ).teardownIdleFocusEmulation;
-  assert.equal(typeof teardownFn, 'function', 'teardownIdleFocusEmulation must be exported from background-input.ts');
+  // Explicit release disables focus emulation, detaches, and evicts from WeakMap so future calls re-enable
+  const released = await bgInput.releaseBackgroundFocusEmulation(fakePage, focusSessions);
+  assert.equal(released, true);
+  assert.ok(calls.includes('send:Emulation.setFocusEmulationEnabled:{"enabled":false}'));
+  assert.ok(calls.includes('detach'));
+  assert.equal(focusSessions.has(fakePage), false);
 
+  // Re-enabling after release succeeds and cleans up automatically on page close
+  calls.length = 0;
+  closeListeners.length = 0;
+  const reEnabled = await bgInput.ensureBackgroundFocusEmulation(fakePage, focusSessions, async () => ({
+    send: async (method: string, params?: Record<string, unknown>) => {
+      calls.push(`send:${method}:${JSON.stringify(params ?? {})}`);
+    },
+    detach: async () => {
+      calls.push('detach');
+    },
+  }));
+  assert.equal(reEnabled, true);
+  assert.equal(closeListeners.length, 1);
+  closeListeners[0]!();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(calls.includes('detach'), 'page close listener must detach cached CDP focus session');
+
+  // Idle teardown disables focus emulation when no active sessions exist, and NEVER detaches
+  // debugger or enables throttling if a new CDP session arrives mid-flight!
   const dbgLog: string[] = [];
-  let attached = true;
+  let attached = false;
+  let activeSessions = 0;
+  let throttled = false;
   const fakeWc = {
     isDestroyed: () => false,
+    setBackgroundThrottling: (allowed: boolean) => {
+      throttled = allowed;
+    },
     debugger: {
       isAttached: () => attached,
       attach: () => {
@@ -66,14 +92,38 @@ test('P1-10a: ensureBackgroundFocusEmulation detaches temporary CDP session and 
       },
       sendCommand: async (method: string, params?: Record<string, unknown>) => {
         dbgLog.push(`${method}:${JSON.stringify(params ?? {})}`);
+        // Simulate an incoming CDP session reusing the debugger mid-flight on the second run
+        if (simulateRace) activeSessions = 1;
         return {};
       },
     },
   };
-  await teardownFn!(fakeWc);
+  let simulateRace = false;
+  const throttledClean = await bgInput.throttleIdleWebContents(fakeWc, () => activeSessions === 0, {
+    hasActiveSessions: () => activeSessions > 0,
+  });
+  assert.equal(throttledClean, true);
+  assert.equal(throttled, true);
   assert.ok(
     dbgLog.includes('Emulation.setFocusEmulationEnabled:{"enabled":false}'),
     'idle teardown must disable focus emulation via CDP before background throttling',
+  );
+  assert.ok(dbgLog.includes('detach'), 'idle teardown detaches temporary debugger when still idle');
+
+  // Now simulate active CDP session attaching mid-flight during teardown
+  dbgLog.length = 0;
+  throttled = false;
+  attached = false;
+  activeSessions = 0;
+  simulateRace = true;
+  const throttledRace = await bgInput.throttleIdleWebContents(fakeWc, () => activeSessions === 0, {
+    hasActiveSessions: () => activeSessions > 0,
+  });
+  assert.equal(throttledRace, false, 'must NOT enable background throttling when CDP session arrived mid-flight');
+  assert.equal(throttled, false);
+  assert.ok(
+    !dbgLog.includes('detach'),
+    'teardownIdleFocusEmulation must NEVER detach debugger when an active CDP session attached mid-flight',
   );
 });
 
@@ -84,6 +134,7 @@ test('P1-10b: probeWebContentsHasUnsentDraft uses executeJavaScriptInIsolatedWor
 
   let isolatedCalls = 0;
   let mainWorldCalls = 0;
+  let observedUserGesture: boolean | undefined;
   let mode: 'true' | 'hang' = 'true';
 
   const wc = {
@@ -92,8 +143,9 @@ test('P1-10b: probeWebContentsHasUnsentDraft uses executeJavaScriptInIsolatedWor
       mainWorldCalls += 1;
       return false;
     },
-    executeJavaScriptInIsolatedWorld: async (id: number, _scripts: Array<{ code: string }>) => {
+    executeJavaScriptInIsolatedWorld: async (id: number, _scripts: Array<{ code: string }>, userGesture?: boolean) => {
       isolatedCalls += 1;
+      observedUserGesture = userGesture;
       assert.equal(id, worldId);
       if (mode === 'true') return true;
       return new Promise<boolean>(() => {
@@ -105,6 +157,7 @@ test('P1-10b: probeWebContentsHasUnsentDraft uses executeJavaScriptInIsolatedWor
   const first = await tabGuards.probeWebContentsHasUnsentDraft(wc as unknown as Electron.WebContents, 30);
   assert.equal(first, true);
   assert.equal(isolatedCalls, 1, 'must use executeJavaScriptInIsolatedWorld when available');
+  assert.equal(observedUserGesture, false, 'draft probe must set userGesture=false');
   assert.equal(mainWorldCalls, 0, 'must not run draft probe in main page world when isolated world API exists');
 
   mode = 'hang';
@@ -190,6 +243,31 @@ test('P1-10c: macOS headless detection prefers chromium_headless_shell and shell
       true,
       'macOS headless Chrome guard must remain darwin-only',
     );
+
+    // M2 regression: wrapper bypass vectors (subshell, $(), backticks, bash/sh/zsh -c, open -a --args)
+    const bypassCommands = [
+      `("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot=a.png https://example.com)`,
+      `out=$("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --print-to-pdf=out.pdf https://example.com)`,
+      `echo "$('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --headless https://example.com)"`,
+      `\`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless https://example.com\``,
+      `bash -c '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --screenshot https://example.com'`,
+      `sh -lc '"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --print-to-pdf=x.pdf https://example.com'`,
+      `zsh -c '"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" --headless https://example.com'`,
+      `open -a "Google Chrome" --args --headless --screenshot=out.png https://example.com`,
+      `open -n -a "/Applications/Google Chrome.app" --args --print-to-pdf=doc.pdf https://example.com`,
+      `open -b com.google.Chrome --args --headless https://example.com`,
+    ];
+    for (const cmd of bypassCommands) {
+      const res = evaluateNativeToolDecision({
+        profile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        platform: 'darwin',
+        input: { command: cmd },
+      });
+      assert.equal(res.action, 'deny', `expected macOS headless Chrome guard to block wrapper bypass: ${cmd}`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -285,8 +363,24 @@ test('P1-11b: skills.installFromZip requires overwrite=true when target managed 
     { dataRoot, watchEnabled: false },
   );
   try {
+    const previewBefore = skills.handlers['skills.previewZip']!({ path: zipPath, slug: 'sample-skill' }) as {
+      alreadyExists?: boolean;
+    };
+    assert.equal(previewBefore.alreadyExists, false, 'previewZip must report alreadyExists=false before first install');
+
     const first = skills.handlers['skills.installFromZip']!({ path: zipPath, slug: 'sample-skill' }) as { id: string };
     assert.ok(first.id);
+
+    const previewAfter = skills.handlers['skills.previewZip']!({ path: zipPath, slug: 'sample-skill' }) as {
+      alreadyExists?: boolean;
+      existingSkillName?: string;
+    };
+    assert.equal(
+      previewAfter.alreadyExists,
+      true,
+      'previewZip must report alreadyExists=true when managed skill exists',
+    );
+    assert.equal(previewAfter.existingSkillName, 'Sample Skill');
 
     assert.throws(
       () => skills.handlers['skills.installFromZip']!({ path: zipPath, slug: 'sample-skill' }),

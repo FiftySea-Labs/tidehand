@@ -111,7 +111,7 @@ export function AppliedActionList(props: {
   onReadyContinue?: (promptText: string) => void;
   onInspectMemory?: (item: ControlActionRecord) => void;
 }) {
-  const { t, language } = useI18n();
+  const { t, language, formatError } = useI18n();
   const remote = useRemoteContext();
   const undoAction = createHostAction();
   const [expanded, setExpanded] = createSignal(false);
@@ -252,11 +252,25 @@ export function AppliedActionList(props: {
         return;
       }
       setEditingMemory({ botId: item.botId, memory: matched });
-    } catch {
-      // Handle deleted/merged or unreachable memory gracefully without breaking the transcript.
-      toast.info(t('desktop.execution.action.memoryUnavailable'), {
-        id: `memory-missing-${item.targetId}`,
-      });
+    } catch (err) {
+      const rawCode = (err as { code?: unknown } | null)?.code;
+      const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+      const isNotFound = code === 'NOT_FOUND' || code === 'MEMORY_NOT_FOUND' || code === 'BOT_NOT_FOUND';
+      if (isNotFound) {
+        toast.info(t('desktop.execution.action.memoryUnavailable'), {
+          id: `memory-missing-${item.targetId}`,
+        });
+      } else {
+        const formatted = formatError(err);
+        const message = formatted.message || t('desktop.execution.action.memoryLoadFailed');
+        toast.error(message, {
+          id: `memory-load-error-${item.targetId}`,
+          action: {
+            label: t('common.action.retry'),
+            onClick: () => void handleInspectMemory(item),
+          },
+        });
+      }
     } finally {
       setInspectingMemoryId((cur) => (cur === item.id ? null : cur));
     }

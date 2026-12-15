@@ -45,6 +45,7 @@ export function BotInspectorLeading(props: {
 export function BotInspectorActions(props: {
   bot: Bot;
   sessionId?: string;
+  hasPendingDecision?: boolean;
   rightRailMode: 'inspector' | 'side_question';
   inspectorSubpage: BotInspectorSubpage;
   menuAnchor?: { x: number; y: number };
@@ -100,6 +101,7 @@ export function BotInspectorActions(props: {
                 }}
                 anchor={anchor()}
                 sourceSessionId={props.sessionId}
+                hasPendingDecision={props.hasPendingDecision}
                 onClose={() => props.onMenuAnchorChange(undefined)}
               />
             )}

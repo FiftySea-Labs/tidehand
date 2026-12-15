@@ -720,6 +720,15 @@ export function isConnectionRejectingErrorCode(code: string): boolean {
 }
 
 /**
+ * Returns true when any prompt message in `messages` carries an `image` content part.
+ */
+export function messagesContainImageParts(messages: readonly PromptMessage[]): boolean {
+  return messages.some(
+    (message) => Array.isArray(message.parts) && message.parts.some((part) => part.type === 'image'),
+  );
+}
+
+/**
  * Fails fast before upstream dispatch when a turn carries image parts and the selected model
  * explicitly declares `images === false` (preserving `undefined` for custom gateways).
  */
@@ -729,9 +738,7 @@ export function assertVisionCapabilityBeforeSend(
   connection: Connection,
   model: Model,
 ): void {
-  const carriesImages =
-    prepared.metadata?.hasImages === true ||
-    messages.some((message) => Array.isArray(message.parts) && message.parts.some((part) => part.type === 'image'));
+  const carriesImages = prepared.metadata?.hasImages === true || messagesContainImageParts(messages);
   if (carriesImages && modelExplicitlyRejectsImages(model)) {
     throw new HostError('MODEL_IMAGES_UNSUPPORTED', {
       connectionId: connection.id,

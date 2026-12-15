@@ -160,6 +160,25 @@ export function withSessionMarkedUnread<T extends { lastReadAt?: number; readByP
 }
 
 /**
+ * Strips owner-private read cursor fields (`lastReadAt` and sibling principals'
+ * `readByPrincipal` entries) when returning session metadata to a non-owner principal.
+ */
+export function sanitizeSessionReadFieldsForPrincipal<
+  T extends { lastReadAt?: number; readByPrincipal?: Record<string, number> },
+>(sess: T, principalId: string): T {
+  if (principalId === OWNER_PRINCIPAL_ID) return sess;
+  const ownCursor = sess.readByPrincipal?.[principalId];
+  const next = { ...sess };
+  delete next.lastReadAt;
+  if (typeof ownCursor === 'number') {
+    next.readByPrincipal = { [principalId]: ownCursor };
+  } else {
+    delete next.readByPrincipal;
+  }
+  return next;
+}
+
+/**
  * Updates a group session's caller-scoped read cursor (either marking read or rewinding unread).
  */
 export function applyGroupSessionReadState<T extends GroupSessionLike>(
@@ -171,18 +190,30 @@ export function applyGroupSessionReadState<T extends GroupSessionLike>(
   principalId: string,
   mode: 'read' | 'unread',
 ): T | undefined {
+  const policy = resolveNonOwnerPolicy(store, principalId);
+  const groupMode = policy ? getGroupGrantMode(policy, groupChatId) : null;
   const session = explicitSessionId
     ? getGroupSession(groupChatId, explicitSessionId)
     : store
         .list<T>(table)
-        .filter((s) => s.groupChatId === groupChatId && !s.archived && Boolean(s.lastBotMessageAt))
+        .filter(
+          (s) =>
+            s.groupChatId === groupChatId &&
+            !s.archived &&
+            Boolean(s.lastBotMessageAt) &&
+            (!policy || (groupMode !== null && canAccessGroupSession(policy, groupMode, s))),
+        )
         .sort((a, b) => (b.lastBotMessageAt ?? 0) - (a.lastBotMessageAt ?? 0))[0];
   if (!session) return undefined;
+  if (policy && groupMode !== null && !canAccessGroupSession(policy, groupMode, session)) {
+    return undefined;
+  }
   const next =
     mode === 'read'
       ? withSessionReadCursor(session, principalId, session.lastBotMessageAt)
       : withSessionMarkedUnread(session, principalId, session.lastBotMessageAt);
-  return store.put<T>(table, next);
+  const saved = store.put<T>(table, next);
+  return sanitizeSessionReadFieldsForPrincipal(saved, principalId);
 }
 
 /**

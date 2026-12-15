@@ -961,14 +961,28 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     },
     'skills.previewZip': (input) => {
       const { inspected } = readZipPackageFromPath(text(input.path, 'path', 4096));
+      const slug = slugifySkillName(optionalText(input.slug, 'slug', 64) ?? inspected.slug);
+      let alreadyExists = false;
+      let existingSkillName: string | undefined;
+      if (options?.dataRoot) {
+        const targetDir = resolveManagedSkillTargetDir(options.dataRoot, slug);
+        alreadyExists = verifyManagedTargetDir(targetDir, slug);
+        if (alreadyExists) {
+          const realTarget = realpathSync(targetDir);
+          const matched = store.list<Skill>(skills).find((row) => row.status !== 'removed' && row.root === realTarget);
+          existingSkillName = matched?.name;
+        }
+      }
       return {
-        slug: inspected.slug,
+        slug,
         name: inspected.name,
         description: inspected.description,
         fileNames: inspected.fileNames,
         scriptFiles: inspected.scriptFiles,
         totalBytes: inspected.totalBytes,
         contentPreview: inspected.skillMd.slice(0, 1_500),
+        alreadyExists,
+        ...(existingSkillName ? { existingSkillName } : {}),
       };
     },
     'skills.installFromZip': (input) => {

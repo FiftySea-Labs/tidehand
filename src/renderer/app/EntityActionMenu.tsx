@@ -239,8 +239,10 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
   const availableGroups = () => (props.target.kind === 'flow' ? actions.flowGroups() : actions.botGroups());
   const canStartGroupChat = () =>
     props.target.kind === 'bot' && !isArchived() && actions.bots().filter((b) => !b.archived).length >= 2;
+  const hasPendingDecision = () =>
+    Boolean(props.hasPendingDecision || actions.hasPendingDecision(props.target.kind, props.target.id));
   const canMarkUnread = () => {
-    if (isArchived() || props.hasPendingDecision) return false;
+    if (isArchived() || hasPendingDecision()) return false;
     if (props.target.kind === 'bot') {
       const bot = targetBot();
       if (!bot || (bot.unreadCount ?? 0) > 0) return false;

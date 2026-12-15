@@ -99,15 +99,20 @@ export function createChannelOutboundBridge(deps: {
       if (typeof driver.sendMedia !== 'function') {
         throw new HostError('CHANNEL_MEDIA_UNSUPPORTED', { platform: ch.platform, channelId: ch.id });
       }
-      const sent = await driver.sendMedia(params.chatId, {
-        bytes: params.bytes,
-        fileName: params.fileName,
-        mimeType: params.mimeType,
-        kind: params.kind,
-      });
+      const threadOptions = params.threadId ? { threadId: params.threadId } : undefined;
+      const sent = await driver.sendMedia(
+        params.chatId,
+        {
+          bytes: params.bytes,
+          fileName: params.fileName,
+          mimeType: params.mimeType,
+          kind: params.kind,
+        },
+        threadOptions,
+      );
       if (params.caption?.trim()) {
         const safeCaption = redactForChannel(ch.id, params.caption.trim());
-        await driver.sendText(params.chatId, safeCaption).catch(() => {
+        await driver.sendText(params.chatId, safeCaption, undefined, threadOptions).catch(() => {
           // Caption delivery is best-effort once media has been uploaded.
         });
       }

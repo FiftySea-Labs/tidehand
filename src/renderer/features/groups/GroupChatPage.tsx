@@ -20,6 +20,7 @@ import {
 } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
+import { clearManualMarkUnreadSuppression, useForegroundAutoMarkRead } from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty } from '../../ui/components';
@@ -272,33 +273,21 @@ export function GroupChatPage(props: {
   );
 
   const windowFocused = useDocumentVisibleFocused();
-
-  // Automatically mark unread group sessions as read when opened while the window is visible and focused.
-  createEffect(
-    () => {
-      const sid = selectedSessionId();
-      const activeSession = (sessions.data() ?? []).find((s) => s.id === sid);
-      const hasLegacyUnread = Boolean(
-        activeSession?.lastBotMessageAt &&
-          (!activeSession.lastReadAt || activeSession.lastBotMessageAt > activeSession.lastReadAt),
-      );
-      const unread =
-        typeof activeSession?.runtimeSummary?.hasUnreadMessage === 'boolean'
-          ? activeSession.runtimeSummary.hasUnreadMessage
-          : Boolean(activeSession?.runtimeSummary?.unreadDone) || hasLegacyUnread;
-      return {
-        sid,
-        unread,
-        active: windowFocused(),
-      };
+  const activeGroupSession = createMemo(() => (sessions.data() ?? []).find((s) => s.id === selectedSessionId()));
+  useForegroundAutoMarkRead({
+    kind: 'group',
+    entityId: () => props.groupChat.id,
+    sessionId: selectedSessionId,
+    unread: () => {
+      const s = activeGroupSession();
+      const hasLegacy = Boolean(s?.lastBotMessageAt && (!s.lastReadAt || s.lastBotMessageAt > s.lastReadAt));
+      return typeof s?.runtimeSummary?.hasUnreadMessage === 'boolean'
+        ? s.runtimeSummary.hasUnreadMessage
+        : Boolean(s?.runtimeSummary?.unreadDone) || hasLegacy;
     },
-    ({ sid, unread, active }) => {
-      if (!sid || !unread || !active) return;
-      void invoke('groupChats.sessions.markRead', { groupChatId: props.groupChat.id, groupSessionId: sid })
-        .then(() => refreshHostViews())
-        .catch(() => {});
-    },
-  );
+    latestReplyAt: () => activeGroupSession()?.lastBotMessageAt,
+    windowFocused,
+  });
 
   function sendMessage(wireText: string, contextRefs?: StructuredContextRef[]) {
     const currentReply = replyTo();
@@ -315,6 +304,9 @@ export function GroupChatPage(props: {
           ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
         }),
       (res) => {
+        if (res.groupSessionId) {
+          clearManualMarkUnreadSuppression('group', props.groupChat.id, res.groupSessionId);
+        }
         if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
           go(`groups/${props.groupChat.id}/${res.groupSessionId}`);
         }
@@ -498,6 +490,10 @@ export function GroupChatPage(props: {
                   groupId: props.groupChat.groupId,
                   archived: props.groupChat.archived,
                 }}
+                sourceSessionId={selectedSessionId()}
+                hasPendingDecision={
+                  activeRuns().some((r) => r.status === 'waiting_approval' || r.status === 'waiting_input') || undefined
+                }
                 anchor={anchor()}
                 onClose={() => setInspectorMenuAnchor(undefined)}
               />

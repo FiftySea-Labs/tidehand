@@ -142,7 +142,7 @@ describe('browser driver secure & navigation tools', () => {
     let driverRevision = 10;
     const pageDeps: BrowserPageToolsDeps = {
       profileRoot: '/tmp/test-browser',
-      focusEmulatedPages: new WeakSet(),
+      focusEmulatedPages: new WeakMap(),
       taint: new SecretTaintTracker(),
       effectiveAllowlist: () => [],
       trackPage: () => 'tab_1',

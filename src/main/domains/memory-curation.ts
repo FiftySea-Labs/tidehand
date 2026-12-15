@@ -103,9 +103,22 @@ export function createMemoryCuration(
   runs: Runs,
   bots: Bots,
   memories: Memories,
-  options?: { now?: () => number },
+  options?: {
+    now?: () => number;
+    onError?: (stage: 'evaluate' | 'enqueue' | 'expiry_sweep', botId: string, error: unknown) => void;
+  },
 ) {
   const clock = () => options?.now?.() ?? Date.now();
+  const reportCurationError = (stage: 'evaluate' | 'enqueue' | 'expiry_sweep', botId: string, error: unknown) => {
+    if (options?.onError) {
+      options.onError(stage, botId, error);
+      return;
+    }
+    console.warn('[memory-curation]', stage, {
+      botId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  };
   let lastTickAt = 0;
   let roundRobinCursor = 0;
 
@@ -423,7 +436,18 @@ export function createMemoryCuration(
     for (let offset = 0; offset < allBots.length; offset++) {
       const idx = (start + offset) % allBots.length;
       const bot = allBots[idx]!;
-      const evalResult = evaluateBotForStageB(bot.id, nowMs);
+      let evalResult: ReturnType<typeof evaluateBotForStageB>;
+      try {
+        evalResult = evaluateBotForStageB(bot.id, nowMs);
+      } catch (err) {
+        reportCurationError('evaluate', bot.id, err);
+        try {
+          recordCurationFailure(bot.id, nowMs);
+        } catch {
+          // Best-effort backoff recording when bot state itself is unreadable.
+        }
+        continue;
+      }
 
       if (evalResult.eligible && queuedBotIds.length < CURATION_MAX_BOTS_PER_TICK) {
         try {
@@ -431,8 +455,9 @@ export function createMemoryCuration(
           queuedBotIds.push(bot.id);
           roundRobinCursor = (idx + 1) % allBots.length;
           continue;
-        } catch {
+        } catch (err) {
           // Isolate per-BOT enqueue failures with backoff so remaining BOTs still curate.
+          reportCurationError('enqueue', bot.id, err);
           recordCurationFailure(bot.id, nowMs);
         }
       }
@@ -442,8 +467,9 @@ export function createMemoryCuration(
         try {
           const swept = runExpirySweep(bot.id, nowMs);
           if (swept) expirySweptBotIds.push(bot.id);
-        } catch {
+        } catch (err) {
           // Best-effort Stage A sweep isolation.
+          reportCurationError('expiry_sweep', bot.id, err);
         }
       }
     }

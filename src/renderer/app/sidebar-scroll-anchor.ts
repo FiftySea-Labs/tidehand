@@ -29,15 +29,22 @@ interface CapturedSidebarAnchor {
   offsetTop: number;
 }
 
+function escapeCssAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, '\\$&');
+}
+
 function rowSelectorFor(el: HTMLElement): string | undefined {
   const rowKey = el.getAttribute('data-sidebar-row-key');
-  if (rowKey) return `[data-sidebar-row-key="${rowKey.replace(/"/g, '\\"')}"]`;
+  if (rowKey) return `[data-sidebar-row-key="${escapeCssAttrValue(rowKey)}"]`;
   const groupId = el.getAttribute('data-group-id');
-  if (groupId) return `[data-group-id="${groupId.replace(/"/g, '\\"')}"]`;
+  if (groupId) return `[data-group-id="${escapeCssAttrValue(groupId)}"]`;
   const flowGroupId = el.getAttribute('data-flow-group-id');
-  if (flowGroupId) return `[data-flow-group-id="${flowGroupId.replace(/"/g, '\\"')}"]`;
+  if (flowGroupId) return `[data-flow-group-id="${escapeCssAttrValue(flowGroupId)}"]`;
   const href = el.getAttribute('href');
-  if (href) return `a[href="${href.replace(/"/g, '\\"')}"]`;
+  if (href) return `a[href="${escapeCssAttrValue(href)}"]`;
   return undefined;
 }
 
@@ -90,5 +97,13 @@ export function createSidebarScrollAnchor() {
     });
   }
 
-  return { capture, restore };
+  function dispose(): void {
+    pending = undefined;
+    if (rafId !== undefined) {
+      cancelAnimationFrame(rafId);
+      rafId = undefined;
+    }
+  }
+
+  return { capture, restore, dispose };
 }

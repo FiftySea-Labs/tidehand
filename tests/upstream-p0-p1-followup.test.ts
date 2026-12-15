@@ -103,7 +103,7 @@ test('P0-1: SQLite retention pruner prunes old terminal run_events while preserv
 
 test('P0-2: Background browser focus emulation is on-demand, cached per page, normalizes keys, and clarifies timeouts', async () => {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
-  const emulated = new WeakSet<object>();
+  const emulated = new WeakMap();
   const fakePage = {
     evaluate: async (fn: (ms: number) => Promise<{ scrollX: number; scrollY: number }>, ms: number) => {
       // Simulate environment without rAF (fallback timer path).
