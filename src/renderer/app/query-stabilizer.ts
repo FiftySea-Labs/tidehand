@@ -14,7 +14,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function extractItemKey(item: unknown): string | undefined {
   if (!isPlainObject(item)) return undefined;
+  const modelKey = item.modelKey;
+  if (typeof modelKey === 'string' && modelKey.length > 0) return `modelKey:${modelKey}`;
+  const connectionId = item.connectionId;
   const id = item.id;
+  if (typeof connectionId === 'string' && connectionId.length > 0 && typeof id === 'string' && id.length > 0) {
+    return `conn:${connectionId}:id:${id}`;
+  }
   if (typeof id === 'string' && id.length > 0) return `id:${id}`;
   const runId = item.runId;
   if (typeof runId === 'string' && runId.length > 0) return `run:${runId}`;
@@ -38,15 +44,24 @@ export function stabilizeQueryData<T>(prev: T | undefined, next: T): T {
   if (Array.isArray(prev) && Array.isArray(next)) {
     if (prev.length === 0 && next.length === 0) return prev;
 
-    // Build key lookup when items expose a stable identifier.
+    // Build key lookup when items expose a unique stable identifier; fall back to
+    // positional matching for any ambiguous duplicate key so distinct entries never alias.
     const prevByKey = new Map<string, unknown>();
+    const duplicateKeys = new Set<string>();
     let hasKeys = false;
     for (let i = 0; i < prev.length; i++) {
       const k = extractItemKey(prev[i]);
       if (k !== undefined) {
-        prevByKey.set(k, prev[i]);
+        if (prevByKey.has(k)) {
+          duplicateKeys.add(k);
+        } else {
+          prevByKey.set(k, prev[i]);
+        }
         hasKeys = true;
       }
+    }
+    for (const dup of duplicateKeys) {
+      prevByKey.delete(dup);
     }
 
     let allIdentical = prev.length === next.length;
@@ -54,7 +69,8 @@ export function stabilizeQueryData<T>(prev: T | undefined, next: T): T {
     for (let i = 0; i < next.length; i++) {
       const nextItem = next[i];
       const key = hasKeys ? extractItemKey(nextItem) : undefined;
-      const candidatePrev = key !== undefined ? prevByKey.get(key) : prev[i];
+      const candidatePrev =
+        key !== undefined && !duplicateKeys.has(key) ? prevByKey.get(key) : i < prev.length ? prev[i] : undefined;
       const stabilized = candidatePrev !== undefined ? stabilizeQueryData(candidatePrev, nextItem) : nextItem;
       result[i] = stabilized;
       if (allIdentical && stabilized !== prev[i]) {

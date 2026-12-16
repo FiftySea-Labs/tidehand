@@ -29,7 +29,11 @@ export interface SettingsOverviewDeps {
   getUsage7d?: () => Promise<UsageDashboardDto | undefined>;
   getAppVersion?: () => { version: string; gitCommit?: string };
   onWarn?: (domain: string, error: unknown) => void;
+  /** Per-domain async timeout in milliseconds (defaults to 6000ms). */
+  domainTimeoutMs?: number;
 }
+
+const DEFAULT_OVERVIEW_DOMAIN_TIMEOUT_MS = 6_000;
 
 const SEVERITY_ORDER: Record<OverviewAttentionSeverity, number> = {
   error: 0,
@@ -41,13 +45,29 @@ async function safeCollect<T>(
   domain: string,
   fn: (() => T | Promise<T>) | undefined,
   onWarn?: (domain: string, error: unknown) => void,
+  timeoutMs = DEFAULT_OVERVIEW_DOMAIN_TIMEOUT_MS,
 ): Promise<T | undefined> {
   if (!fn) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await fn();
+    const task = Promise.resolve().then(() => fn());
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      return await task;
+    }
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`Settings overview domain "${domain}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    return await Promise.race([task, timedOut]);
   } catch (error) {
     onWarn?.(domain, error);
     return undefined;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -129,6 +149,7 @@ function resolveAffectedBotNames(connectionId: string, bots: Data[], defaultSele
  * zero secret material in the returned payload.
  */
 export function createSettingsOverviewService(deps: SettingsOverviewDeps): { handlers: Handlers } {
+  const domainTimeoutMs = deps.domainTimeoutMs ?? DEFAULT_OVERVIEW_DOMAIN_TIMEOUT_MS;
   const getOverview: Handler = async (input) => {
     const includeUsage7d = input.includeUsage7d !== false;
     const onWarn = deps.onWarn;
@@ -153,24 +174,24 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
       schedulesRaw,
       usageDashboard,
     ] = await Promise.all([
-      safeCollect('models', deps.getModelsDirectory, onWarn),
-      safeCollect('runtimes', deps.getRuntimesInventory, onWarn),
-      safeCollect('channels', deps.getChannels, onWarn),
-      safeCollect('webhooks', deps.getWebhooks, onWarn),
-      safeCollect('remote', deps.getRemoteState, onWarn),
-      safeCollect('mcp', deps.getMcpServers, onWarn),
-      safeCollect('skills', deps.getSkills, onWarn),
-      safeCollect('approvalRules', deps.getApprovalRules, onWarn),
-      safeCollect('browser', deps.getBrowserSettings, onWarn),
-      safeCollect('computerUse', deps.getComputerUseSettings, onWarn),
-      safeCollect('updates', deps.getUpdatesState, onWarn),
-      safeCollect('settings', deps.getDesktopSettings, onWarn),
-      safeCollect('systemPermissions', deps.getSystemPermissions, onWarn),
-      safeCollect('bots', deps.getBots, onWarn),
-      safeCollect('groupChats', deps.getGroupChats, onWarn),
-      safeCollect('flows', deps.getFlows, onWarn),
-      safeCollect('schedules', deps.getSchedules, onWarn),
-      includeUsage7d ? safeCollect('usage', deps.getUsage7d, onWarn) : Promise.resolve(undefined),
+      safeCollect('models', deps.getModelsDirectory, onWarn, domainTimeoutMs),
+      safeCollect('runtimes', deps.getRuntimesInventory, onWarn, domainTimeoutMs),
+      safeCollect('channels', deps.getChannels, onWarn, domainTimeoutMs),
+      safeCollect('webhooks', deps.getWebhooks, onWarn, domainTimeoutMs),
+      safeCollect('remote', deps.getRemoteState, onWarn, domainTimeoutMs),
+      safeCollect('mcp', deps.getMcpServers, onWarn, domainTimeoutMs),
+      safeCollect('skills', deps.getSkills, onWarn, domainTimeoutMs),
+      safeCollect('approvalRules', deps.getApprovalRules, onWarn, domainTimeoutMs),
+      safeCollect('browser', deps.getBrowserSettings, onWarn, domainTimeoutMs),
+      safeCollect('computerUse', deps.getComputerUseSettings, onWarn, domainTimeoutMs),
+      safeCollect('updates', deps.getUpdatesState, onWarn, domainTimeoutMs),
+      safeCollect('settings', deps.getDesktopSettings, onWarn, domainTimeoutMs),
+      safeCollect('systemPermissions', deps.getSystemPermissions, onWarn, domainTimeoutMs),
+      safeCollect('bots', deps.getBots, onWarn, domainTimeoutMs),
+      safeCollect('groupChats', deps.getGroupChats, onWarn, domainTimeoutMs),
+      safeCollect('flows', deps.getFlows, onWarn, domainTimeoutMs),
+      safeCollect('schedules', deps.getSchedules, onWarn, domainTimeoutMs),
+      includeUsage7d ? safeCollect('usage', deps.getUsage7d, onWarn, domainTimeoutMs) : Promise.resolve(undefined),
     ]);
 
     const attention: OverviewAttentionItem[] = [];

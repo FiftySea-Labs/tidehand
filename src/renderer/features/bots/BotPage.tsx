@@ -582,6 +582,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   );
 
+  // Initialize share controller before the scroll-sync effect below reads `share.selectMode()`.
+  const share = createBotConversationShare({
+    bot: () => props.bot,
+    session,
+    sessionId: selected,
+    transcript,
+    onNotice: showNotice,
+  });
+
   createEffect(
     () => {
       const sid = selected();
@@ -1020,14 +1029,6 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       />
     </Show>
   );
-
-  const share = createBotConversationShare({
-    bot: () => props.bot,
-    session,
-    sessionId: selected,
-    transcript,
-    onNotice: showNotice,
-  });
 
   const renderPrimaryTranscript = () => (
     <>

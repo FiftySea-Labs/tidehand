@@ -51,8 +51,34 @@ export interface SystemPermissionsServiceDeps {
     remoteDirectEnabled?: boolean;
   };
   localNetworkProbe?: { probe: (options?: { fresh?: boolean }) => Promise<SystemPermissionStatus> };
+  /** Maximum wait for native macOS notification-center status probe (defaults to 2500ms). */
+  notificationStatusTimeoutMs?: number;
   homeDir?: string;
   now?: () => number;
+}
+
+const DEFAULT_NOTIFICATION_STATUS_TIMEOUT_MS = 2_500;
+
+async function readNotificationStatusBounded(
+  addon: MacosNativePermissionsAddon,
+  timeoutMs: number,
+): Promise<SystemPermissionStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const task = addon.getNotificationStatus().catch(() => 'unsupported' as SystemPermissionStatus);
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      return await task;
+    }
+    const fallback = new Promise<SystemPermissionStatus>((resolve) => {
+      timer = setTimeout(() => resolve('unsupported'), timeoutMs);
+      timer.unref?.();
+    });
+    return await Promise.race([task, fallback]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 type ProtectedFolderId = 'folderDesktop' | 'folderDocuments' | 'folderDownloads';
@@ -118,6 +144,7 @@ export function createSystemPermissionsService(deps: SystemPermissionsServiceDep
   const platform = deps.platform ?? process.platform;
   const home = deps.homeDir ?? homedir();
   const now = deps.now ?? Date.now;
+  const notificationStatusTimeoutMs = deps.notificationStatusTimeoutMs ?? DEFAULT_NOTIFICATION_STATUS_TIMEOUT_MS;
   const localNetProbe = deps.localNetworkProbe ?? createLocalNetworkProbe({ platform });
 
   // Protected folders trigger a TCC modal on the very first `opendir`, so we never
@@ -216,7 +243,7 @@ export function createSystemPermissionsService(deps: SystemPermissionsServiceDep
 
     const [notifStatus, localNetStatus] = await Promise.all([
       addon
-        ? addon.getNotificationStatus().catch(() => 'unsupported' as SystemPermissionStatus)
+        ? readNotificationStatusBounded(addon, notificationStatusTimeoutMs)
         : Promise.resolve('unsupported' as SystemPermissionStatus),
       localNetProbe.probe({ fresh: options?.fresh }),
     ]);

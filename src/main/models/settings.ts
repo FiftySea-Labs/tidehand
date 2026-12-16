@@ -240,7 +240,9 @@ export function modelSettings(
       const byId = new Map(connections.map((connection) => [connection.id, connection]));
       const models = store.list<Model>(TABLE.model).flatMap((model) => {
         const connection = byId.get(model.connectionId);
-        return connection?.identityEpoch === model.identityEpoch
+        // Never advertise models belonging to soft-deleted connections; `connections`
+        // still retains removed metadata so historical routes can display provider names.
+        return connection && !connection.removed && connection.identityEpoch === model.identityEpoch
           ? [{ ...model, modelKey: catalogIdentity(connection, model) }]
           : [];
       });
