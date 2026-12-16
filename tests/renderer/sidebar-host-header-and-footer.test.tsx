@@ -86,8 +86,11 @@ describe('Desktop sidebar top-left host switcher, slim footer, and zero-group in
     );
     await flushUi();
 
-    // Single-host mode: static brand emblem in top-left, zero host switcher in header or footer.
-    expect(view.container.querySelector('.sidebar-tools .brand-emblem')).not.toBeNull();
+    // Single-host mode: static non-interactive <span> brand emblem in top-left, zero host switcher in header or footer.
+    const brandEmblem = view.container.querySelector('.sidebar-tools .brand-emblem');
+    expect(brandEmblem).not.toBeNull();
+    expect(brandEmblem?.tagName).toBe('SPAN');
+    expect(brandEmblem?.getAttribute('role')).toBe('img');
     expect(view.container.querySelector('[data-testid="sidebar-host-switcher"]')).toBeNull();
 
     // Top tool buttons are bare-at-rest (no `.outlined` border box).
