@@ -1,6 +1,7 @@
 import { deepEqual, equal, ok } from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { encodeBase64Url, validatePushDispatchBody } from '@tidehand/remote-protocol';
@@ -35,7 +36,7 @@ function createMemoryStore(): Store {
 }
 import { generateOtaCodeSigningCertificate, signExpoPart, verifyExpoPartSignature } from '../scripts/mobile-ota-lib';
 import { buildNotarytoolSubmitArgs } from '../scripts/notarize-mac-dmg.mjs';
-import { evaluateIosReleaseMetadata } from '../scripts/verify-ios-release.mjs';
+import { evaluateIosReleaseMetadata, inspectIosCodegenProviders } from '../scripts/verify-ios-release.mjs';
 import { evaluateMacSignatureReport, parseCodesignDetails } from '../scripts/verify-mac-release.mjs';
 
 test('AC-APPLE-2: verify-mac-release parses codesign metadata and enforces Developer ID + Hardened Runtime + Notarization', () => {
@@ -326,6 +327,49 @@ test('AC-APPLE-7: verify-ios-release enforces bundle IDs, shared Keychain entitl
   );
   equal(missingReminders.ok, false);
   ok(missingReminders.errors.some((e: string) => e.includes('NSRemindersFullAccessUsageDescription')));
+
+  // Missing RNCWebView / RNCWebViewModule in generated iOS Fabric providers must fail release verification.
+  const missingWebView = evaluateIosReleaseMetadata(
+    {
+      ...multiExtMeta,
+      fabricComponents: ['RNSScreen'],
+      fabricModules: [],
+    },
+    { requireOta: true, requireFabricProviders: true },
+  );
+  equal(missingWebView.ok, false);
+  ok(missingWebView.errors.some((e: string) => e.includes('RNCWebView')));
+  ok(missingWebView.errors.some((e: string) => e.includes('RNCWebViewModule')));
+
+  const validFabric = evaluateIosReleaseMetadata(
+    {
+      ...multiExtMeta,
+      fabricComponents: ['RNSScreen', 'RNCWebView'],
+      fabricModules: ['RNCWebViewModule'],
+    },
+    { requireOta: true, requireFabricProviders: true },
+  );
+  equal(validFabric.ok, true);
+
+  const codegenDir = mkdtempSync(join(tmpdir(), 'tidehand-ios-codegen-verify-'));
+  try {
+    writeFileSync(
+      join(codegenDir, 'RCTThirdPartyComponentsProvider.mm'),
+      'thirdPartyComponents = @{ @"RNSScreen": NSClassFromString(@"RNSScreenView"), @"RNCWebView": NSClassFromString(@"RNCWebView") };\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(codegenDir, 'RCTModuleProviders.mm'),
+      'moduleMapping = @{ @"RNCWebViewModule": @"RNCWebViewModule" };\n',
+      'utf8',
+    );
+    deepEqual(inspectIosCodegenProviders(codegenDir), {
+      fabricComponents: ['RNSScreen', 'RNCWebView'],
+      fabricModules: ['RNCWebViewModule'],
+    });
+  } finally {
+    rmSync(codegenDir, { recursive: true, force: true });
+  }
 });
 
 test('AC-APPLE-7: generateOtaCodeSigningCertificate produces valid X.509 cert and repo bundles public ota-cert.pem only', () => {

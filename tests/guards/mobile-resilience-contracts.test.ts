@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -222,4 +232,97 @@ test('mobile file sharing across src and app uses safeSharing, handles busy sile
   );
   assert.match(composerBodySrc, /sendCommitSeq/);
   assert.doesNotMatch(composerBodySrc, /prevDraftRef/);
+});
+
+test('iOS Fabric codegen guard enforces explicit ios.componentProvider on all third-party component packages and verifies RNCWebView registration', () => {
+  const mobilePkg = JSON.parse(readFileSync(join(MOBILE_ROOT, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>;
+  };
+  assert.equal(mobilePkg.dependencies?.['react-native-webview'], '13.16.1');
+
+  const webViewPkg = JSON.parse(
+    readFileSync(join(MOBILE_ROOT, 'node_modules', 'react-native-webview', 'package.json'), 'utf8'),
+  ) as {
+    version?: string;
+    dependencies?: Record<string, string>;
+    codegenConfig?: {
+      ios?: {
+        componentProvider?: Record<string, string>;
+        modulesProvider?: Record<string, string>;
+      };
+    };
+  };
+  assert.equal(webViewPkg.version, '13.16.1');
+  assert.equal(webViewPkg.codegenConfig?.ios?.componentProvider?.RNCWebView, 'RNCWebView');
+  assert.equal(webViewPkg.codegenConfig?.ios?.modulesProvider?.RNCWebViewModule, 'RNCWebViewModule');
+  assert.equal(webViewPkg.dependencies?.['@typescript/native-preview'], undefined);
+
+  const pluginPath = join(MOBILE_ROOT, 'plugins', 'with-expo-native-guards.js');
+  const plugin = require(pluginPath) as {
+    validateIosFabricCodegenConfigs: (projectRoot: string) => Array<{ name: string; components: string[] }>;
+    validateGeneratedIosFabricProviders: (platformRoot: string) => {
+      checkedComponentsFile: boolean;
+      checkedModulesFile: boolean;
+    };
+  };
+
+  const checked = plugin.validateIosFabricCodegenConfigs(MOBILE_ROOT);
+  assert.ok(checked.some((entry) => entry.name === 'react-native-webview' && entry.components.includes('RNCWebView')));
+
+  // Synthetic project missing ios.componentProvider must fail fast (prevents silent .worktree/ drops).
+  const sandbox = mkdtempSync(join(tmpdir(), 'tidehand-fabric-codegen-guard-'));
+  try {
+    mkdirSync(join(sandbox, 'node_modules', 'react-native-webview'), { recursive: true });
+    writeFileSync(
+      join(sandbox, 'package.json'),
+      JSON.stringify({ dependencies: { 'react-native-webview': '13.13.5' } }),
+      'utf8',
+    );
+    writeFileSync(
+      join(sandbox, 'node_modules', 'react-native-webview', 'package.json'),
+      JSON.stringify({
+        name: 'react-native-webview',
+        version: '13.13.5',
+        codegenConfig: { name: 'RNCWebViewSpec', type: 'all', jsSrcsDir: './src' },
+      }),
+      'utf8',
+    );
+    assert.throws(
+      () => plugin.validateIosFabricCodegenConfigs(sandbox),
+      /missing codegenConfig\.ios\.componentProvider.*react-native-webview@13\.13\.5/,
+    );
+
+    const iosGenerated = join(sandbox, 'ios', 'build', 'generated', 'ios');
+    mkdirSync(iosGenerated, { recursive: true });
+    writeFileSync(
+      join(iosGenerated, 'RCTThirdPartyComponentsProvider.mm'),
+      'thirdPartyComponents = @{ @"RNSScreen": NSClassFromString(@"RNSScreenView") };\n',
+      'utf8',
+    );
+    assert.throws(
+      () => plugin.validateGeneratedIosFabricProviders(join(sandbox, 'ios')),
+      /RCTThirdPartyComponentsProvider\.mm is missing required Fabric component "RNCWebView"/,
+    );
+
+    writeFileSync(
+      join(iosGenerated, 'RCTThirdPartyComponentsProvider.mm'),
+      'thirdPartyComponents = @{ @"RNCWebView": NSClassFromString(@"RNCWebView") };\n',
+      'utf8',
+    );
+    writeFileSync(join(iosGenerated, 'RCTModuleProviders.mm'), 'moduleMapping = @{};\n', 'utf8');
+    assert.throws(
+      () => plugin.validateGeneratedIosFabricProviders(join(sandbox, 'ios')),
+      /RCTModuleProviders\.mm is missing required TurboModule "RNCWebViewModule"/,
+    );
+
+    writeFileSync(
+      join(iosGenerated, 'RCTModuleProviders.mm'),
+      'moduleMapping = @{ @"RNCWebViewModule": @"RNCWebViewModule" };\n',
+      'utf8',
+    );
+    const okResult = plugin.validateGeneratedIosFabricProviders(join(sandbox, 'ios'));
+    assert.deepEqual(okResult, { checkedComponentsFile: true, checkedModulesFile: true });
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });
