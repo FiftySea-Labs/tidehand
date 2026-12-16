@@ -339,9 +339,12 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     );
   } catch (error) {
     if (error instanceof HostError && error.code === 'MCP_RESULT_UNKNOWN') {
-      const latestFound = mcp.find(name) ?? found;
+      const latestFound = mcp.find(name);
       const readOnlySafeNow =
         isReadOnlyMcp &&
+        latestFound !== undefined &&
+        latestFound.server.id === found.server.id &&
+        latestFound.server.environmentIdentity === found.server.environmentIdentity &&
         isReadOnlySafeMcpTool(latestFound.tool.name, latestFound.tool.annotations) &&
         latestFound.tool.riskEscalated !== true;
       if (readOnlySafeNow) {

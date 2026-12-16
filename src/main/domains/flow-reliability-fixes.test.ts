@@ -274,7 +274,9 @@ test('AC-3 & AC-4: HTTP MCP per-tool safe refresh, breaking isolation, TTL cache
       },
     );
 
-    // HTTP 400 -> MCP_TOOL_ERROR; HTTP 429 -> MCP_RATE_LIMITED; HTTP 502 -> MCP_RESULT_UNKNOWN
+    // HTTP 400 -> MCP_TOOL_ERROR; HTTP 429 -> MCP_RATE_LIMITED;
+    // HTTP 502 on read-only tool -> MCP_TOOL_ERROR (no needsVerification);
+    // HTTP 502 on mutating tool -> MCP_RESULT_UNKNOWN (needsVerification: true).
     mcpSrv.setNextCallHttpStatus(400);
     await assert.rejects(
       () => domains.callTool(exec, 'att-1', 'c-http-400', fetchQualified, { id: 'doc-400' }),
@@ -288,6 +290,12 @@ test('AC-3 & AC-4: HTTP MCP per-tool safe refresh, breaking isolation, TTL cache
     mcpSrv.setNextCallHttpStatus(502);
     await assert.rejects(
       () => domains.callTool(exec, 'att-1', 'c-http-502', fetchQualified, { id: 'doc-502' }),
+      (err: unknown) =>
+        err instanceof HostError && err.code === 'MCP_TOOL_ERROR' && err.details?.needsVerification !== true,
+    );
+    mcpSrv.setNextCallHttpStatus(502);
+    await assert.rejects(
+      () => domains.callTool(exec, 'att-1', 'c-http-502-mut', createQualified, { title: 'Write 502' }),
       (err: unknown) =>
         err instanceof HostError && err.code === 'MCP_RESULT_UNKNOWN' && err.details?.needsVerification === true,
     );

@@ -955,6 +955,7 @@ export async function executeAcpTurn(
       input.onSteerReady?.(undefined);
       permissionGate.dispose();
       bridge?.unbindTurn();
+      activeTranslator = undefined;
       activeClientForHold = undefined;
       activeComplete = undefined;
       complete.clear();

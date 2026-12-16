@@ -281,6 +281,7 @@ export class ToolLoopGuard {
 
   private lastFullFingerprint: string | null = null;
   private consecutiveStreak = 0;
+  private unpacedStreakResults = 0;
   private streakResults = 0;
   private streakStartedAt = 0;
 
@@ -402,6 +403,7 @@ export class ToolLoopGuard {
     if (output === null) {
       this.lastFullFingerprint = null;
       this.consecutiveStreak = 0;
+      this.unpacedStreakResults = 0;
       this.streakResults = 0;
       this.streakStartedAt = 0;
       this.stableReadWindow = [];
@@ -414,14 +416,14 @@ export class ToolLoopGuard {
 
     if (paced) {
       if (!toolUse.readOnly) this.stableReadWindow = [];
-      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false);
+      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false, false);
       return this.finalVerdict(toolUse.name);
     }
     if (burstRepeat) {
       this.lastResultObservedValue = false;
       if (!toolUse.readOnly) this.stableReadWindow = [];
       if (fullFingerprint === null || fullFingerprint !== this.lastFullFingerprint) return { kind: 'ok' };
-      this.observeStreak(fullFingerprint, false);
+      this.observeStreak(fullFingerprint, false, true);
       return this.finalVerdict(toolUse.name);
     }
 
@@ -585,7 +587,7 @@ export class ToolLoopGuard {
       this.stableReadWindow = [];
     }
 
-    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, !sameBatchContractDuplicate);
+    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, !sameBatchContractDuplicate, true);
     const final = this.finalVerdict(toolUse.name);
     if (final.kind === 'hard') return final;
 
@@ -659,6 +661,7 @@ export class ToolLoopGuard {
     this.pendingToolUses.clear();
     this.lastFullFingerprint = null;
     this.consecutiveStreak = 0;
+    this.unpacedStreakResults = 0;
     this.streakResults = 0;
     this.streakStartedAt = 0;
     this.lastOrdinaryStartedAt = null;
@@ -686,14 +689,16 @@ export class ToolLoopGuard {
     );
   }
 
-  private observeStreak(fingerprint: string, counted: boolean): void {
+  private observeStreak(fingerprint: string, counted: boolean, unpaced = true): void {
     if (fingerprint === this.lastFullFingerprint) {
       if (counted) this.consecutiveStreak += 1;
+      if (unpaced) this.unpacedStreakResults += 1;
       this.streakResults += 1;
       return;
     }
     this.lastFullFingerprint = fingerprint;
     this.consecutiveStreak = counted ? 1 : 0;
+    this.unpacedStreakResults = unpaced ? 1 : 0;
     this.streakResults = 1;
     this.streakStartedAt = this.now();
   }
@@ -701,6 +706,9 @@ export class ToolLoopGuard {
   private finalVerdict(toolName: string): ToolLoopGuardVerdict {
     if (this.consecutiveStreak >= this.finalConsecutiveLimit) {
       return { kind: 'hard', reason: 'consecutive', count: this.consecutiveStreak, toolName, final: true };
+    }
+    if (this.unpacedStreakResults >= this.finalConsecutiveLimit) {
+      return { kind: 'hard', reason: 'consecutive', count: this.unpacedStreakResults, toolName, final: true };
     }
     if (this.streakResults >= this.consecutiveLimit && this.now() - this.streakStartedAt >= this.finalStreakMs) {
       return { kind: 'hard', reason: 'consecutive', count: this.streakResults, toolName, final: true };

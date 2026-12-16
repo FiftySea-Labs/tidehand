@@ -55,22 +55,9 @@ function readStepStatus(value: unknown): RunStep['status'] {
 /**
  * Reconstructs the complete chronological tool-step history for a run from persisted
  * `run_events` (`tool_start` / `tool_end`), overlaying richer inline previews from
- * `run.steps` where available, and returns a bounded page `{ steps, total, offset, hasMore }`.
+ * `run.steps` where available.
  */
-export function listAllRunSteps(
-  store: WorkspaceStore,
-  run: Run,
-  options: { offset?: number; limit?: number } = {},
-): RunStepsPage {
-  const offset =
-    typeof options.offset === 'number' && Number.isFinite(options.offset) && options.offset >= 0
-      ? Math.floor(options.offset)
-      : 0;
-  const limit =
-    typeof options.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0
-      ? Math.min(MAX_STEPS_PAGE_LIMIT, Math.floor(options.limit))
-      : DEFAULT_STEPS_PAGE_LIMIT;
-
+export function reconstructAllRunSteps(store: WorkspaceStore, run: Run): RunStep[] {
   const orderedIds: string[] = [];
   const reconstructed = new Map<string, RunStep>();
 
@@ -179,7 +166,28 @@ export function listAllRunSteps(
     }
   }
 
-  const allSteps = orderedIds.map((id) => reconstructed.get(id)!);
+  return orderedIds.map((id) => reconstructed.get(id)!);
+}
+
+/**
+ * Returns a bounded chronological page `{ steps, total, offset, hasMore }` over
+ * the reconstructed tool-step history for a run.
+ */
+export function listAllRunSteps(
+  store: WorkspaceStore,
+  run: Run,
+  options: { offset?: number; limit?: number } = {},
+): RunStepsPage {
+  const offset =
+    typeof options.offset === 'number' && Number.isFinite(options.offset) && options.offset >= 0
+      ? Math.floor(options.offset)
+      : 0;
+  const limit =
+    typeof options.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0
+      ? Math.min(MAX_STEPS_PAGE_LIMIT, Math.floor(options.limit))
+      : DEFAULT_STEPS_PAGE_LIMIT;
+
+  const allSteps = reconstructAllRunSteps(store, run);
   const total = allSteps.length;
   const steps = allSteps.slice(offset, offset + limit);
   return {

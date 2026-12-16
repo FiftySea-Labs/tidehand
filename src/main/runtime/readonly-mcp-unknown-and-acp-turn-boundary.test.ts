@@ -12,10 +12,15 @@ import { formatHostError, formatToolLoopSummary } from '../../../packages/i18n/s
 import { HostError, type Data, type Item, type Models, type Run, type ToolDefinition } from '../../shared/host';
 import { createDomains } from '../domains/index';
 import type { DomainSecrets } from '../domains/mcp';
+import { executeMcpTool } from '../domains/tools/mcp-runner';
 import { AcpUpdateTranslator } from '../models/acp/translator';
 import { createAttemptGuards } from '../models/attempt-guards';
+import { createClaude } from '../models/claude';
 import { createNativeClaudeClient } from '../models/claude-native-client';
 import type { ChildProcesses } from '../models/process';
+import type { RuntimeObservationEvent } from '../models/runtime-events';
+import { ToolLoopGuard } from '../models/tool-loop-guard';
+import type { Connection } from '../models/types';
 import { openWorkspace } from '../storage/sqlite';
 import { buildInDoubtSettlementPatch } from './run-recovery';
 import { createRuntime } from './runs';
@@ -433,6 +438,179 @@ test('AC-3: buildInDoubtSettlementPatch reconstructs unknown steps evicted beyon
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+  // Also verify: when BOTH an early evicted unknown step AND a late inline unknown step exist,
+  // buildInDoubtSettlementPatch reconstructs both instead of silently omitting the early one.
+  const dirBoth = mkdtempSync(join(tmpdir(), 'th-evicted-and-inline-unknown-'));
+  const storeBoth = openWorkspace(dirBoth);
+  try {
+    const runId = 'run-evicted-and-inline-1';
+    storeBoth.append({
+      runId,
+      seq: 1,
+      type: 'tool_end',
+      payload: {
+        stepId: 'step-early-charge',
+        id: 'step-early-charge',
+        kind: 'tool',
+        name: 'mcp_11111111111111111111111111111111',
+        label: 'Stripe · charge_card',
+        status: 'unknown',
+        startedAt: 1000,
+        endedAt: 1400,
+        error: 'MCP_RESULT_UNKNOWN',
+      },
+    });
+    for (let i = 2; i <= 129; i += 1) {
+      storeBoth.append({
+        runId,
+        seq: i,
+        type: 'tool_end',
+        payload: {
+          stepId: `step-ok-${i}`,
+          id: `step-ok-${i}`,
+          kind: 'tool',
+          name: 'read_file',
+          label: 'Read file',
+          status: 'confirmed',
+          startedAt: 1000 + i * 10,
+          endedAt: 1005 + i * 10,
+        },
+      });
+    }
+    const lateUnknownStep = {
+      id: 'step-late-update',
+      kind: 'tool' as const,
+      name: 'mcp_22222222222222222222222222222222',
+      label: 'Notion · notion-update-page',
+      status: 'unknown' as const,
+      startedAt: 3000,
+      endedAt: 3400,
+      error: 'MCP_RESULT_UNKNOWN',
+    };
+    storeBoth.append({
+      runId,
+      seq: 130,
+      type: 'tool_end',
+      payload: { stepId: lateUnknownStep.id, ...lateUnknownStep },
+    });
+
+    const mixedRun: Run = {
+      id: runId,
+      request: {
+        requestId: 'req-mixed',
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        input: { text: 'sync' },
+      },
+      status: 'running',
+      text: '',
+      lastSeq: 130,
+      createdAt: 900,
+      startedAt: 1000,
+      totalStepCount: 130,
+      steps: [
+        ...Array.from({ length: 119 }, (_, idx) => ({
+          id: `step-ok-${idx + 11}`,
+          kind: 'tool' as const,
+          name: 'read_file',
+          label: 'Read file',
+          status: 'confirmed' as const,
+          startedAt: 1110 + idx * 10,
+          endedAt: 1115 + idx * 10,
+        })),
+        lateUnknownStep,
+      ],
+    };
+
+    const patch = buildInDoubtSettlementPatch(mixedRun, 5000, () => ({ durationMs: 4000 }), { store: storeBoth });
+    assert.match(String(patch.errorDetail?.reason ?? ''), /Stripe · charge_card/);
+    assert.match(String(patch.errorDetail?.reason ?? ''), /Notion · notion-update-page/);
+  } finally {
+    storeBoth.close();
+    rmSync(dirBoth, { recursive: true, force: true });
+  }
+});
+
+test('CR hardening: executeMcpTool stays fail-closed when mcp.find returns undefined mid-flight', async () => {
+  let available = true;
+  const server = {
+    id: 'srv-1',
+    name: 'Notion',
+    transport: 'http' as const,
+    url: 'https://mcp.notion.com/mcp',
+    enabled: true,
+    status: 'ready' as const,
+    version: 1,
+    environmentIdentity: 'env-v1',
+    tools: [],
+  };
+  const tool = {
+    name: 'notion-fetch',
+    qualifiedName: 'mcp_27d6c0f7f8ac45e653413ddcf8125a0b',
+    description: 'Read a page',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    schemaDigest: 'dig-1',
+  };
+  const fakeMcp = {
+    find: () => (available ? { server, tool } : undefined),
+    invoke: async () => {
+      // Simulate server concurrently disabled/removed while tools/call was in flight.
+      available = false;
+      throw new HostError('MCP_RESULT_UNKNOWN', { needsVerification: true, status: 502, method: 'tools/call' });
+    },
+  };
+  await assert.rejects(
+    () =>
+      executeMcpTool({
+        mcp: fakeMcp as never,
+        execution: {
+          run: {
+            id: 'run-1',
+            request: {
+              requestId: 'r-1',
+              trigger: 'bot_message',
+              executor: { kind: 'bot', id: 'bot-1' },
+              target: { sessionId: 's-1' },
+              input: { text: 'hi' },
+            },
+            status: 'running',
+            text: '',
+            lastSeq: 0,
+            createdAt: 1,
+          },
+          prepared: { messages: [], sessionMode: 'new_ephemeral' },
+          signal: new AbortController().signal,
+          attempt: () => 'a-1',
+          phase: () => {},
+          delta: () => {},
+          callTool: async () => undefined,
+          ask: async () => ({ decision: 'allow' }),
+        },
+        ctx: {
+          allowHostMcpAndCua: true,
+          permissionPolicy: 'trusted',
+          trustedAutoApprove: true,
+          nonOwnerRun: false,
+          isGroupChannel: false,
+          isNativeGroupChat: false,
+          isReadOnlyHeartbeat: false,
+          hasSessionAutoApprove: false,
+        } as never,
+        name: tool.qualifiedName,
+        input: {},
+        intent: () => {},
+        approve: async () => {},
+        enforceLive: () => {},
+        validateMcpTargetPrepared: () => {},
+        isMcpServerOptedOut: () => false,
+        hasExplicitMcpGrant: () => true,
+        mcpToolSecurityStamp: () => ['stamp'],
+      }),
+    (err: unknown) =>
+      err instanceof HostError && err.code === 'MCP_RESULT_UNKNOWN' && err.details?.needsVerification === true,
+  );
 });
 
 test('AC-4: AcpUpdateTranslator + AttemptGuards deduplicate same-turn fast sequential tool_call contract failures while still stopping across 3 distinct turns (thought-separated or silent)', () => {
@@ -445,7 +623,7 @@ test('AC-4: AcpUpdateTranslator + AttemptGuards deduplicate same-turn fast seque
   ];
   const invalidArgErr = 'INVALID_TOOL_ARGUMENTS: name: Invalid input: expected string, received undefined';
 
-  // Scenario A: Reproduces the exact 27e76b1f Antigravity timeline (Turn 1: 1 failure; Turn 2: 3 rapid parallel failures 19ms apart -> must NOT abort on Turn 2; Turn 3: 1 failure -> aborts with contract ×3).
+  // Scenario A: Multi-turn ACP schedule run (Turn 1: 1 failure; Turn 2: 3 rapid parallel failures 19ms apart -> must NOT abort on Turn 2; Turn 3: 1 failure -> aborts with contract ×3).
   let now = 10_000;
   const guardsA = createAttemptGuards({
     baseSignal: new AbortController().signal,
@@ -557,63 +735,220 @@ test('AC-4: AcpUpdateTranslator + AttemptGuards deduplicate same-turn fast seque
   } finally {
     guardsB.dispose();
   }
+
+  // Scenario C (CR hardening): ACP Turn 1 with zero thought/text + 3 parallel fast-failing tool_call invocations
+  // must coalesce into 1 strike instead of tripping contract ×3 on Turn 1.
+  let nowC = 100_000;
+  const guardsC = createAttemptGuards({
+    baseSignal: new AbortController().signal,
+    sessionId: 'sess-acp-turn-c',
+    modelId: 'gemini-4-neon',
+    harnessKind: 'acp',
+    tools,
+    now: () => nowC,
+  });
+  try {
+    for (let i = 0; i < 3; i += 1) {
+      guardsC.onToolStart(`t1-no-thought-${i}`, 'tool_call', { arguments: null });
+      nowC += 4;
+      guardsC.onToolFinish(`t1-no-thought-${i}`, invalidArgErr, true);
+      nowC += 19;
+    }
+    assert.equal(guardsC.abortError(), undefined, 'ACP Turn 1 without thought must coalesce 3 rapid parallel failures');
+  } finally {
+    guardsC.dispose();
+  }
+
+  // Scenario D (CR hardening): ACP continuous silent fast retries (< 250ms interval, e.g. 150ms)
+  // MUST hit soft-wave span/burst caps and trip MODEL_TOOL_LOOP_DETECTED (never escape for 60 minutes).
+  let nowD = 200_000;
+  const guardsD = createAttemptGuards({
+    baseSignal: new AbortController().signal,
+    sessionId: 'sess-acp-turn-d',
+    modelId: 'gemini-4-neon',
+    harnessKind: 'acp',
+    tools,
+    now: () => nowD,
+  });
+  try {
+    for (let i = 0; i < 40 && !guardsD.abortError(); i += 1) {
+      guardsD.onToolStart(`fast-retry-${i}`, 'tool_call', { arguments: null });
+      nowD += 4;
+      guardsD.onToolFinish(`fast-retry-${i}`, invalidArgErr, true);
+      nowD += 150;
+    }
+    assert.equal(
+      guardsD.abortError()?.code,
+      'MODEL_TOOL_LOOP_DETECTED',
+      'Continuous < 250ms silent retries must hit bounded soft-wave cap and trip loop guard',
+    );
+  } finally {
+    guardsD.dispose();
+  }
+
+  // Scenario E (CR hardening): Single-turn explosion of 30+ identical invalid calls on Pi/Claude
+  // MUST still trip finalConsecutiveLimit (30) while paced (>= 30s) polling remains unaffected.
+  let nowE = 300_000;
+  const guardsE = createAttemptGuards({
+    baseSignal: new AbortController().signal,
+    sessionId: 'sess-pi-explosion',
+    modelId: 'DeepSeek-Flash',
+    harnessKind: 'pi',
+    tools,
+    now: () => nowE,
+  });
+  try {
+    guardsE.onRuntimeEvent({ kind: 'assistant_turn_start' });
+    for (let i = 0; i < 35 && !guardsE.abortError(); i += 1) {
+      guardsE.onToolStart(`burst-${i}`, 'tool_call', { arguments: null });
+      nowE += 2;
+      guardsE.onToolFinish(`burst-${i}`, invalidArgErr, true);
+    }
+    assert.equal(
+      guardsE.abortError()?.code,
+      'MODEL_TOOL_LOOP_DETECTED',
+      '30+ identical invalid calls in a single authoritative turn must hit finalConsecutiveLimit',
+    );
+  } finally {
+    guardsE.dispose();
+  }
+
+  // Verify paced (>= 30s) slow polling is NOT affected by unpacedStreakResults.
+  let nowPaced = 400_000;
+  const pacedGuard = new ToolLoopGuard({ now: () => nowPaced, isReadOnlyTool: () => false });
+  for (let i = 0; i < 35; i += 1) {
+    pacedGuard.onToolUse(`p-${i}`, 'check_job', { id: 'j1' });
+    const verdict = pacedGuard.onToolResult(`p-${i}`, 'status: running', false, `turn:${i}`);
+    assert.equal(verdict.kind, 'ok', `paced poll #${i} must remain exempt below 60-minute finalStreakMs`);
+    nowPaced += 35_000;
+  }
 });
 
-test('AC-5: Claude native client emits assistant_turn_start on root stream_event message_start', async () => {
+test('AC-5: Claude native client and createClaude forward assistant_turn_start on root stream_event message_start', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'th-claude-turn-start-'));
   try {
-    const proc = new EventEmitter() as EventEmitter & {
-      stdin: PassThrough;
-      stdout: PassThrough;
-      stderr: PassThrough;
-      pid: number;
-      exitCode: number | null;
-      signalCode: NodeJS.Signals | null;
-      kill: () => boolean;
+    const makeFakeProc = () => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdin: PassThrough;
+        stdout: PassThrough;
+        stderr: PassThrough;
+        pid: number;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        kill: () => boolean;
+      };
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.pid = 42425;
+      proc.exitCode = null;
+      proc.signalCode = null;
+      proc.kill = () => true;
+      const processes = {
+        start: () => proc as unknown as ChildProcessWithoutNullStreams,
+      } as unknown as ChildProcesses;
+      return { proc, processes };
     };
-    proc.stdin = new PassThrough();
-    proc.stdout = new PassThrough();
-    proc.stderr = new PassThrough();
-    proc.pid = 42425;
-    proc.exitCode = null;
-    proc.signalCode = null;
-    proc.kill = () => true;
 
-    const processes = {
-      start: () => proc as unknown as ChildProcessWithoutNullStreams,
-    } as unknown as ChildProcesses;
-    const client = createNativeClaudeClient({
-      processes,
-      binary: '/usr/bin/true',
-      defaultCwd: workDir,
-      workDir,
-      env: {},
-    });
+    // Part A: createNativeClaudeClient emits assistant_turn_start on root message_start only.
+    {
+      const { proc, processes } = makeFakeProc();
+      const client = createNativeClaudeClient({
+        processes,
+        binary: '/usr/bin/true',
+        defaultCwd: workDir,
+        workDir,
+        env: {},
+      });
 
-    const notified: Data[] = [];
-    client.notify = (event) => notified.push(event);
-    await client.call('start', { prompt: 'Check turn boundary', nativeToolsEnabled: true });
+      const notified: Data[] = [];
+      client.notify = (event) => notified.push(event);
+      await client.call('start', { prompt: 'Check turn boundary', nativeToolsEnabled: true });
 
-    // Root message_start -> emits assistant_turn_start
-    proc.stdout.write(
-      `${JSON.stringify({
-        type: 'stream_event',
-        event: { type: 'message_start', message: { id: 'msg_1', usage: { input_tokens: 10 } } },
-      })}\n`,
-    );
-    // Nested subagent message_start -> ignored for root turn boundary
-    proc.stdout.write(
-      `${JSON.stringify({
-        type: 'stream_event',
-        parent_tool_use_id: 'toolu_sub_1',
-        event: { type: 'message_start', message: { id: 'msg_sub', usage: { input_tokens: 5 } } },
-      })}\n`,
-    );
-    await new Promise((r) => setImmediate(r));
+      proc.stdout.write(
+        `${JSON.stringify({
+          type: 'stream_event',
+          event: { type: 'message_start', message: { id: 'msg_1', usage: { input_tokens: 10 } } },
+        })}\n`,
+      );
+      proc.stdout.write(
+        `${JSON.stringify({
+          type: 'stream_event',
+          parent_tool_use_id: 'toolu_sub_1',
+          event: { type: 'message_start', message: { id: 'msg_sub', usage: { input_tokens: 5 } } },
+        })}\n`,
+      );
+      await new Promise((r) => setImmediate(r));
 
-    const turnStarts = notified.filter((e) => e.type === 'assistant_turn_start');
-    assert.equal(turnStarts.length, 1);
-    client.close();
+      const turnStarts = notified.filter((e) => e.type === 'assistant_turn_start');
+      assert.equal(turnStarts.length, 1);
+      client.close();
+    }
+
+    // Part B: createClaude forwards assistant_turn_start to input.onEvent end-to-end.
+    {
+      const { proc, processes } = makeFakeProc();
+      const claude = createClaude(processes, workDir, undefined, async () => '/usr/bin/claude');
+      const conn: Connection = {
+        id: 'conn-claude-turn-boundary',
+        version: 1,
+        name: 'Claude API',
+        kind: 'claude',
+        executable: '/usr/bin/claude',
+        authMode: 'api-key',
+        enabled: true,
+        identityEpoch: 1,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      };
+      const observedEvents: RuntimeObservationEvent[] = [];
+      const firstStdin = new Promise<void>((resolve) => proc.stdin.once('data', () => resolve()));
+      const runPromise = claude.run({
+        connection: conn,
+        modelId: 'claude-sonnet-5',
+        credentials: { apiKey: 'sk-ant-test' },
+        messages: [{ role: 'user', content: 'Verify turn start' }],
+        tools: [],
+        sessionMode: 'new_ephemeral',
+        signal: new AbortController().signal,
+        sent: () => {},
+        accepted: () => {},
+        delta: () => {},
+        onEvent: (event) => observedEvents.push(event),
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      });
+      await firstStdin;
+
+      proc.stdout.write(
+        `${JSON.stringify({
+          type: 'stream_event',
+          event: { type: 'message_start', message: { id: 'msg_root_1', usage: { input_tokens: 20 } } },
+        })}\n`,
+      );
+      proc.stdout.write(
+        `${JSON.stringify({
+          type: 'stream_event',
+          event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
+        })}\n`,
+      );
+      proc.stdout.write(
+        `${JSON.stringify({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'Done',
+          session_id: 'sess-claude-turn-1',
+        })}\n`,
+      );
+      proc.emit('close', 0, null);
+      await runPromise;
+
+      const forwardedTurnStarts = observedEvents.filter((e) => e.kind === 'assistant_turn_start');
+      assert.equal(forwardedTurnStarts.length, 1);
+      claude.close?.();
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

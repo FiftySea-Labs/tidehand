@@ -89,6 +89,8 @@ export function isProvenPreExecutionToolError(error: unknown): boolean {
 const LOOP_STOP_DRAIN_TIMEOUT_MS = 15_000;
 const CODEX_BURST_REPEAT_GAP_MS = 2_000;
 const SAME_TURN_WAVE_COALESCE_MS = 250;
+const MAX_SOFT_WAVE_SPAN_MS = 1_500;
+const MAX_SOFT_WAVE_BURSTS = 8;
 const MAX_LOOP_MONITOR_SCOPES = 32;
 const ROOT_SCOPE_ID = '__root__';
 const NATIVE_ROOT_SCOPE_ID = '__native_root__';
@@ -103,6 +105,8 @@ interface ScopeLoopState {
   softTurnBoundaryDriven: boolean;
   pendingWaveAdvance: boolean;
   lastWaveEndedAt: number | null;
+  waveFirstEndedAt: number | null;
+  waveCoalescedBursts: number;
 }
 
 function unwrapDeferredToolCall(toolName: string, input: Data): { name: string; input: Data } {
@@ -252,7 +256,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
   const sharedReviewBudget = { used: 0 };
   const scopes = new Map<string, ScopeLoopState>();
   let rootTurnBoundaryDriven = false;
-  let rootSoftTurnBoundaryDriven = false;
+  let rootSoftTurnBoundaryDriven = harnessKind === 'acp';
   let rootModelTurnSeq = 0;
 
   const isPinnedScope = (id: string): boolean => id === ROOT_SCOPE_ID || id === NATIVE_ROOT_SCOPE_ID;
@@ -296,6 +300,8 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       softTurnBoundaryDriven: isPinnedScope(scopeId) ? rootSoftTurnBoundaryDriven : false,
       pendingWaveAdvance: false,
       lastWaveEndedAt: null,
+      waveFirstEndedAt: null,
+      waveCoalescedBursts: 0,
     };
     if (!isPinnedScope(scopeId) && scopes.size >= MAX_LOOP_MONITOR_SCOPES) {
       // Evict only the least-recently-used *idle* child scope so active subagents are never orphaned.
@@ -338,14 +344,22 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
   ): void => {
     const state = getScopeState(scopeId);
     if (state.activeCallIds.size === 0) {
-      const shouldAdvanceWave =
-        state.waveBatchSeq === 0 ||
-        !state.softTurnBoundaryDriven ||
-        state.pendingWaveAdvance ||
-        state.lastWaveEndedAt === null ||
-        now() - state.lastWaveEndedAt >= SAME_TURN_WAVE_COALESCE_MS;
-      if (shouldAdvanceWave) {
+      const nowMs = now();
+      const canCoalesceSoftWave =
+        state.waveBatchSeq > 0 &&
+        state.softTurnBoundaryDriven &&
+        !state.pendingWaveAdvance &&
+        state.lastWaveEndedAt !== null &&
+        state.waveFirstEndedAt !== null &&
+        nowMs - state.lastWaveEndedAt < SAME_TURN_WAVE_COALESCE_MS &&
+        nowMs - state.waveFirstEndedAt < MAX_SOFT_WAVE_SPAN_MS &&
+        state.waveCoalescedBursts < MAX_SOFT_WAVE_BURSTS;
+      if (canCoalesceSoftWave) {
+        state.waveCoalescedBursts += 1;
+      } else {
         state.waveBatchSeq += 1;
+        state.waveFirstEndedAt = null;
+        state.waveCoalescedBursts = 0;
       }
       state.pendingWaveAdvance = false;
     }
@@ -368,7 +382,11 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     state.callBatchById.delete(callId);
     state.activeCallIds.delete(callId);
     if (state.activeCallIds.size === 0) {
-      state.lastWaveEndedAt = now();
+      const endedMs = now();
+      state.lastWaveEndedAt = endedMs;
+      if (state.waveFirstEndedAt === null) {
+        state.waveFirstEndedAt = endedMs;
+      }
     }
     allActiveCallIds.delete(callId);
     watchdog.untrackActiveTool(callId);

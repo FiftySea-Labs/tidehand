@@ -31,44 +31,41 @@ Production forensics on Desktop `v0.1.18` (`d5f476f`) uncovered two distinct run
 
 - In `executeMcpTool()`'s `catch` block around `mcp.invoke(...)`:
   - If `error instanceof HostError && error.code === 'MCP_RESULT_UNKNOWN'`:
-    - Re-read `const latestFound = mcp.find(name) ?? found`.
-    - Compute `const readOnlySafeNow = isReadOnlyMcp && isReadOnlySafeMcpTool(latestFound.tool.name, latestFound.tool.annotations) && latestFound.tool.riskEscalated !== true`.
+    - Re-read `const latestFound = mcp.find(name)` (never fall back to the pre-call `found` snapshot if the server/tool was concurrently removed or disabled).
+    - Compute `const readOnlySafeNow = isReadOnlyMcp && latestFound !== undefined && latestFound.server.id === found.server.id && latestFound.server.environmentIdentity === found.server.environmentIdentity && isReadOnlySafeMcpTool(latestFound.tool.name, latestFound.tool.annotations) && latestFound.tool.riskEscalated !== true`.
     - When `readOnlySafeNow` is `true`:
       - Strip `needsVerification` from `error.details`.
       - Map to `'MCP_TOOL_ERROR'` when `safeDetails.rpcCode !== undefined || typeof safeDetails.status === 'number'`, otherwise `'MCP_TIMEOUT'`.
       - Rethrow `new HostError(mappedCode, { toolName: latestFound.tool.name, serverName: latestFound.server.name, ...safeDetails })`.
-    - When `readOnlySafeNow` is `false` (mutating, unannotated, destructive-verb, or risk-escalated/drifted tool): rethrow `MCP_RESULT_UNKNOWN` with `needsVerification: true` unchanged.
+    - When `readOnlySafeNow` is `false` (mutating, unannotated, destructive-verb, concurrently removed/replaced server, or risk-escalated/drifted tool): rethrow `MCP_RESULT_UNKNOWN` with `needsVerification: true` unchanged.
 
-### 2. Full-History Unknown Step Attribution (`src/main/runtime/run-recovery.ts`, `src/main/runtime/runs.ts`)
+### 2. Full-History Unknown Step Attribution (`src/main/runtime/run-steps-history.ts`, `src/main/runtime/run-recovery.ts`, `src/main/runtime/runs.ts`)
 
+- Extract shared `reconstructAllRunSteps(store, run)` in `src/main/runtime/run-steps-history.ts` (reused by both `listAllRunSteps` and `buildInDoubtSettlementPatch`) so `run_events` step reconstruction has a single source of truth.
 - Extend `buildInDoubtSettlementPatch(run, endedAt, buildTiming, options?: { store?: WorkspaceStore })`:
   - First collect `status === 'unknown'` steps from `run?.steps`.
-  - If none are found in `run?.steps` and `run && options?.store?.db` is present, scan `run_events` (`SELECT payload FROM run_events WHERE run_id = ? AND type = 'tool_end' ORDER BY seq ASC`) to reconstruct each step's latest status and extract every step whose final status is `'unknown'`.
-  - Format `Unverified tool step(s): ...` using those reconstructed unknown steps; fall back to the generic `'Execution attempt ended in an unverified state; verify external side effects before retrying.'` only when genuinely zero unknown tool steps exist (e.g., attempt-level cutoff without a specific unknown tool receipt).
+  - When `run && options?.store?.db` is present and either `inlineUnknown.length === 0` or `(run.totalStepCount ?? 0) > (run.steps?.length ?? 0)` (meaning earlier steps were evicted from the 120-step rolling window), reconstruct the full chronological step history via `reconstructAllRunSteps(store, run)` and collect all `status === 'unknown'` steps so early evicted unverified writes are never silently omitted even when a later unknown step is also present inline.
+  - Fall back to the generic `'Execution attempt ended in an unverified state; verify external side effects before retrying.'` only when genuinely zero unknown tool steps exist.
 - Pass `{ store }` from `runs.ts` when calling `buildInDoubtSettlementPatch(get(run.id), now(), buildTiming, { store })`.
 
-### 3. Cross-Harness Turn Boundaries (`runtime-events.ts`, `attempt-guards.ts`, `acp/translator.ts`, `claude-sdk-worker.mjs`, `claude.ts`)
+### 3. Cross-Harness Turn Boundaries & Bounded Coalescing (`runtime-events.ts`, `attempt-guards.ts`, `tool-loop-guard.ts`, `acp/translator.ts`, `acp/driver.ts`, `claude-native-client.ts`, `claude-sdk-worker.mjs`, `claude.ts`)
 
 - Extend `RuntimeObservationEvent`:
   - `{ readonly kind: 'assistant_turn_start'; readonly authoritative?: boolean }` (defaulting to `true`).
 - **Claude**:
   - `src/main/models/claude-native-client.ts` and `src/main/models/shims/claude-sdk-worker.mjs` emit `{ type: 'assistant_turn_start' }` when receiving `stream_event` with `event.type === 'message_start'` (root scope, `!message.parent_tool_use_id`).
   - `src/main/models/claude.ts` forwards `event.type === 'assistant_turn_start'` to `input.onEvent?.({ kind: 'assistant_turn_start' })`.
-- **ACP (`AcpUpdateTranslator`)**:
+- **ACP (`AcpUpdateTranslator` & `executeAcpTurn`)**:
   - Track `turnPhase: 'idle' | 'generating' | 'tooling'` in `src/main/models/acp/translator.ts`.
   - On non-empty `agent_thought_chunk` or `agent_message_chunk`: if `turnPhase !== 'generating'`, set `turnPhase = 'generating'` and emit `onEvent?.({ kind: 'assistant_turn_start', authoritative: false })`.
-  - On `tool_call`: set `turnPhase = 'tooling'`.
+  - On `tool_call` (and bridged `noteToolActivity()`): set `turnPhase = 'tooling'`. Clear `activeTranslator = undefined` in `executeAcpTurn`'s `finally` block so warm pooled sessions do not retain stale translator references.
 - **`AttemptGuards` (`src/main/models/attempt-guards.ts`)**:
   - Authoritative `assistant_turn_start` (`event.authoritative !== false`) retains exact `turnBoundaryDriven = true` / `turn:${modelTurnSeq}` behavior.
-  - Non-authoritative `assistant_turn_start` (`event.authoritative === false`) enables `softTurnBoundaryDriven = true` and sets `pendingWaveAdvance = true` on pinned root scopes (also inherited by lazily created `NATIVE_ROOT_SCOPE_ID`).
-  - In `recordToolStartInScope` when `!state.turnBoundaryDriven`:
-    - When `state.activeCallIds.size === 0`:
-      - Advance `state.waveBatchSeq += 1` if `state.waveBatchSeq === 0`, `!state.softTurnBoundaryDriven`, `state.pendingWaveAdvance`, or `state.lastWaveEndedAt === null || now() - state.lastWaveEndedAt >= SAME_TURN_WAVE_COALESCE_MS` (`250 ms`).
-      - Otherwise (same-turn fast sequential burst `< 250 ms` with no intervening thought/text turn boundary), keep the existing `state.waveBatchSeq` so parallel/sequential fast-failing calls within one ACP assistant turn count as a single contract strike.
-    - Clear `state.pendingWaveAdvance = false` once the new wave starts.
-  - In `recordToolFinishInScope`, when `state.activeCallIds.size === 0`, record `state.lastWaveEndedAt = now()`.
+  - Default `rootSoftTurnBoundaryDriven = harnessKind === 'acp'` so even Turn 1 tool-only ACP responses (with zero thought/prose) coalesce same-turn parallel validation bursts cleanly. Non-authoritative `assistant_turn_start` (`event.authoritative === false`) also enables `softTurnBoundaryDriven = true` and sets `pendingWaveAdvance = true` on pinned root scopes.
+  - Bound soft-wave coalescing strictly: only coalesce a sequential burst into the current wave when `state.waveBatchSeq > 0`, `state.softTurnBoundaryDriven`, `!state.pendingWaveAdvance`, `now() - state.lastWaveEndedAt < SAME_TURN_WAVE_COALESCE_MS` (`250 ms`), `now() - state.waveFirstEndedAt < MAX_SOFT_WAVE_SPAN_MS` (`1_500 ms`), and `state.waveCoalescedBursts < MAX_SOFT_WAVE_BURSTS` (`8`). Whenever any bound is exceeded, advance `waveBatchSeq` and reset `waveFirstEndedAt` / `waveCoalescedBursts` so rapid silent retry loops (`< 250 ms`) cannot slide the window indefinitely.
 - **`ToolLoopGuard` (`src/main/models/tool-loop-guard.ts`)**:
-  - When a duplicate contract error arrives inside the same `toolResultBatchId` (`sameBatchContractDuplicate === true`), pass `counted = false` to `observeStreak()` and skip `callWindow` insertion so multiple identical invalid calls emitted in one assistant turn do not bypass same-batch contract deduplication and prematurely trip `consecutive ×4` before the model receives error feedback.
+  - When a duplicate contract error arrives inside the same `toolResultBatchId` (`sameBatchContractDuplicate === true`), pass `counted = false` to `observeStreak()` and skip `callWindow` insertion so multiple identical invalid calls emitted in one assistant turn do not prematurely trip `consecutive ×4`.
+  - Track `unpacedStreakResults` for all non-`paced` repeats and enforce `unpacedStreakResults >= finalConsecutiveLimit` (`30`) inside `finalVerdict()` so single-turn explosions or rapid retries across any harness still hit the hard circuit breaker without affecting legitimate `paced` (`>= 30 s`) polling.
 
 ### 4. Localized `tool_call` Label (`packages/i18n/src/execution-format.ts`)
 
