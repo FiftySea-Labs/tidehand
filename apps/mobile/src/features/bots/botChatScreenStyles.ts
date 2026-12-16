@@ -262,11 +262,43 @@ export const botChatScreenStyles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   composerInner: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
+    position: 'relative',
     paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  composerInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    minWidth: 0,
+  },
+  composerPasteWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    minWidth: 0,
+  },
+  composerControlsRow: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    bottom: 8,
+    height: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  composerTrailingControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  composerControlSpacer: {
+    width: 1,
+    height: 1,
+  },
+  measureText: {
+    position: 'absolute',
+    top: 0,
+    opacity: 0,
   },
   attachBtn: {
     width: 34,
@@ -283,7 +315,7 @@ export const botChatScreenStyles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    maxHeight: 110,
+    minWidth: 0,
     paddingHorizontal: 2,
   },
   sendCircle: {

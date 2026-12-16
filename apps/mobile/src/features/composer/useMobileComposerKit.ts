@@ -149,7 +149,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       if (trackedMentions.length > 0) setTrackedMentions([]);
       setSyntheticSlashOpen(false);
       lastAutoAtRef.current = undefined;
-      setSelection({ start: 0, end: 0 });
+      setSelection((prev) => (prev.start === 0 && prev.end === 0 ? prev : { start: 0, end: 0 }));
     }
     prevDraftRef.current = draft;
   }, [draft, trackedMentions.length]);
@@ -328,7 +328,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   );
 
   const onSelectionChange = useCallback((start: number, end: number) => {
-    setSelection({ start, end });
+    setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
   }, []);
 
   const onChangeText = useCallback(
