@@ -6,13 +6,13 @@ import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../fe
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
 import { Collapse } from '../ui/Collapse';
-import { ChoiceGroup } from '../ui/components';
 import { Icon } from '../ui/icons';
 import { EntityActionMenu } from './EntityActionMenu';
 import { SidebarFocusedGroup } from './SidebarFocusedGroup';
 import { SidebarFooter } from './SidebarFooter';
 import { SidebarGroupFilterBar } from './SidebarGroupFilterBar';
 import { SidebarGroupMenu, type SidebarGroupMenuState } from './SidebarGroupMenu';
+import { SidebarHeader } from './SidebarHeader';
 import { SidebarPinnedDock } from './SidebarPinnedDock';
 import { SidebarFlowRow, SidebarRosterRow } from './SidebarRow';
 import { href, type EntityKind } from './navigation';
@@ -537,88 +537,28 @@ export function Sidebar(props: {
     );
   }
 
+  const showBotSortToggle = () => props.kind === 'bots' && allRosterItems().length > 1 && Boolean(props.onSetSortMode);
+  const showInlineSortToggle = () => showBotSortToggle() && !hasGroups();
+
   return (
     <aside class="sidebar" id="workspace-navigation">
-      <div class="sidebar-drag-zone" aria-hidden="true" />
-      <div class="sidebar-tools">
-        <span class="brand-emblem" role="img" aria-label={t('desktop.base.app')}>
-          <svg class="brand-emblem-mark" viewBox="220 220 584 584" fill="none" aria-hidden="true">
-            <path
-              class="brand-emblem-arm-accent"
-              d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592"
-              stroke-width="84"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-            <path
-              class="brand-emblem-arm-ink"
-              d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432"
-              stroke-width="84"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </span>
-        <div class="sidebar-tool-buttons">
-          <button
-            id="workspace-search"
-            class="icon-button outlined"
-            type="button"
-            aria-label={t('desktop.base.search')}
-            aria-keyshortcuts="Meta+K Control+K"
-            title={t('desktop.base.search')}
-            onClick={props.onSearch}
-          >
-            <Icon name="search" />
-          </button>
-          <a
-            id="workspace-inbox"
-            class="icon-button outlined sidebar-inbox-btn"
-            href={href('inbox')}
-            aria-label={inboxAriaLabel()}
-            aria-keyshortcuts="Meta+Shift+I Control+Shift+I"
-            aria-current={props.page === 'inbox' ? 'page' : undefined}
-            title={inboxBadge().count || inboxBadge().dot ? inboxAriaLabel() : t('desktop.base.inbox')}
-            onClick={props.onNavigate}
-          >
-            <Icon name="inbox" />
-            <Show
-              when={inboxBadge().count}
-              fallback={
-                <Show when={inboxBadge().dot}>
-                  <span class="sidebar-inbox-dot" aria-hidden="true" />
-                </Show>
-              }
-            >
-              {(count) => (
-                <span class="sidebar-inbox-badge" aria-hidden="true">
-                  {count() > 99 ? '99+' : count()}
-                </span>
-              )}
-            </Show>
-          </a>
-          <Show when={props.canCreate !== false}>
-            <button
-              class="icon-button outlined sidebar-new"
-              type="button"
-              aria-label={t('desktop.base.new')}
-              title={t('desktop.base.new')}
-              onClick={props.onNew}
-            >
-              <Icon name="plus" />
-            </button>
-          </Show>
-        </div>
-      </div>
-
-      <ChoiceGroup
-        label={t('desktop.base.navigation')}
-        items={[
-          { value: 'bots', label: t('desktop.base.bots') },
-          { value: 'flows', label: t('desktop.base.flows') },
-        ]}
-        value={props.kind}
-        onChange={props.onKindChange}
+      <SidebarHeader
+        page={props.page}
+        kind={props.kind}
+        activeHostId={activeHostId()}
+        remoteHosts={remoteHosts()}
+        inboxBadge={inboxBadge()}
+        inboxAriaLabel={inboxAriaLabel()}
+        canCreate={props.canCreate !== false}
+        sortMode={sortMode()}
+        showInlineSortToggle={showInlineSortToggle()}
+        onSelectHost={props.onSelectHost}
+        onConnectRemoteHost={props.onConnectRemoteHost}
+        onKindChange={props.onKindChange}
+        onSetSortMode={props.onSetSortMode}
+        onSearch={props.onSearch}
+        onNew={props.onNew}
+        onNavigate={props.onNavigate}
       />
 
       <SidebarGroupFilterBar
@@ -626,7 +566,7 @@ export function Sidebar(props: {
         activeGroupId={effectiveGroupFilter()}
         onSelectGroup={setActiveGroupFilter}
         sortMode={sortMode()}
-        showSortToggle={props.kind === 'bots' && allRosterItems().length > 1 && Boolean(props.onSetSortMode)}
+        showSortToggle={showBotSortToggle()}
         onSetSortMode={(mode) => props.onSetSortMode?.(mode)}
       />
 
@@ -1182,12 +1122,6 @@ export function Sidebar(props: {
         kind={props.kind}
         desktop={props.desktop}
         examples={props.examples}
-        attentionCount={attention()}
-        inboxUnreadCount={inboxUnread()}
-        activeHostId={activeHostId()}
-        remoteHosts={remoteHosts()}
-        onSelectHost={props.onSelectHost}
-        onConnectRemoteHost={props.onConnectRemoteHost}
         onNewWindow={props.onNewWindow}
         onToggleExamples={props.onToggleExamples}
         onNavigate={props.onNavigate}

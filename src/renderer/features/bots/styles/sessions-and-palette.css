@@ -15,14 +15,16 @@
 .session-popover-wrap.is-title-pill {
   display: inline-flex;
   justify-content: center;
+  min-width: 0;
   max-width: 100%;
 }
 .session-title-pill {
-  max-width: min(440px, 56vw);
+  max-width: min(100%, 440px);
   gap: 7px;
 }
 .session-title-pill-name {
   flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

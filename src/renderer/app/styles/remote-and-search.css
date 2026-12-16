@@ -1,41 +1,151 @@
-/* Multi-Host Switcher Capsule & Remote Context (M19) */
+/* Multi-Host Scope Switcher (Top-Left Sidebar Header + Collapsed Remote Chip) */
 .sidebar-host-switcher {
-  flex: none;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-.host-switcher-pill {
-  anchor-name: --host-switcher;
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
   min-width: 0;
-  min-height: 36px;
-  padding: 4px 10px;
+  flex: 1 1 auto;
+  -webkit-app-region: no-drag;
+}
+.host-switcher-trigger {
+  anchor-name: --host-switcher;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 7px 0 6px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: start;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.host-switcher-trigger:hover {
+  background: var(--hover);
+}
+.host-switcher-trigger > .icon,
+.collapsed-host-chip > .icon {
+  color: var(--muted);
+  flex: none;
+}
+.host-switcher-trigger:hover > .icon,
+.collapsed-host-chip:hover > .icon {
+  color: var(--text);
+}
+.host-switcher-brand-mark {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex: none;
+}
+.host-switcher-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.host-switcher-pending {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.host-switcher-pending-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--action);
+  flex: none;
+}
+@container sidebar-head (max-width: 196px) {
+  .host-switcher-trigger {
+    gap: 5px;
+    padding: 0 4px;
+    font-size: 13px;
+  }
+  .host-switcher-pending {
+    display: none;
+  }
+  .host-switcher-pending-dot {
+    display: inline-block;
+  }
+  .sidebar-tool-buttons {
+    gap: 0;
+  }
+  .sidebar-tool-buttons .icon-button {
+    min-width: 28px;
+    min-height: 28px;
+    width: 28px;
+    height: 28px;
+  }
+}
+@keyframes collapsedChipFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.collapsed-host-switcher {
+  position: absolute;
+  top: 23px;
+  left: 62px;
+  z-index: 3;
+  max-width: 144px;
+  -webkit-app-region: no-drag;
+  animation: collapsedChipFadeIn var(--motion-fast) var(--ease-out) both;
+}
+.app-shell.is-desktop:not(.has-window-controls) .collapsed-host-switcher {
+  top: 23px;
+  left: 122px;
+}
+.collapsed-host-chip {
+  anchor-name: --collapsed-host-switcher;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px 0 11px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   background: var(--raised);
+  box-shadow: var(--shadow-soft);
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
   text-align: start;
 }
-.host-switcher-pill:hover {
+.collapsed-host-chip:hover {
   background: var(--quiet);
   border-color: var(--field-line);
 }
-.host-switcher-pill > .icon {
-  color: var(--muted);
-  flex: none;
+:root[data-motion="reduce"] .collapsed-host-switcher {
+  animation: none;
 }
-.host-switcher-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@media (prefers-reduced-motion: reduce) {
+  .collapsed-host-switcher {
+    animation: none;
+  }
 }
 .host-dot {
   width: 8px;
@@ -48,10 +158,13 @@
 }
 .host-switcher-menu {
   position-anchor: --host-switcher;
-  position-area: top span-right;
+  position-area: bottom span-right;
   justify-self: start;
   min-width: min(244px, calc(100vw - 24px));
   max-width: min(290px, calc(100vw - 24px));
+}
+.host-switcher-menu[data-anchor="collapsed"] {
+  position-anchor: --collapsed-host-switcher;
 }
 .host-option {
   align-items: center;

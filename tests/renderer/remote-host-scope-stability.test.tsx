@@ -10,7 +10,7 @@ import {
   stableQueryKey,
 } from '../../src/renderer/app/query-cache';
 import { buildRemoteHostAclSignature } from '../../src/renderer/app/remote-privilege-gates';
-import { SidebarFooter } from '../../src/renderer/app/SidebarFooter';
+import { HostSwitcher } from '../../src/renderer/app/HostSwitcher';
 import type {
   RemoteClientsPublicState,
   RemoteHostPublicEntry,
@@ -159,17 +159,7 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
           <div>
             <span data-testid="bot-count">{liveBots.data()?.length ?? -1}</span>
             <span data-testid="local-remote-enabled">{String(localRemoteSettings.data()?.enabled ?? 'missing')}</span>
-            <SidebarFooter
-              page="home"
-              kind="bots"
-              desktop
-              examples={false}
-              attentionCount={0}
-              activeHostId={activeHostId()}
-              remoteHosts={remoteHosts()}
-              onToggleExamples={() => {}}
-              onNavigate={() => {}}
-            />
+            <HostSwitcher variant="sidebar-header" activeHostId={activeHostId()} remoteHosts={remoteHosts()} />
             <RemoteClientHostsSection
               desktop
               clientState={liveRemoteClients.data()}
@@ -284,17 +274,7 @@ describe('AC-8: Desktop remote host scope stability & client-local query exempti
         return (
           <div>
             <span data-testid="override-scope">{explicitHostScopedOverride.data()?.scopeSeen ?? 'loading'}</span>
-            <SidebarFooter
-              page="home"
-              kind="bots"
-              desktop
-              examples={false}
-              attentionCount={0}
-              activeHostId={activeHostId()}
-              remoteHosts={remoteHosts()}
-              onToggleExamples={() => {}}
-              onNavigate={() => {}}
-            />
+            <HostSwitcher variant="sidebar-header" activeHostId={activeHostId()} remoteHosts={remoteHosts()} />
           </div>
         );
       },

@@ -20,7 +20,7 @@ test('desktop shell places drag strip first and sidebar toggle after workspace c
   );
 });
 
-test('sidebar toggle animates layout coordinates without transform and aligns to brand emblem below traffic lights', async () => {
+test('sidebar toggle animates layout coordinates without transform and aligns horizontally beside traffic lights when collapsed', async () => {
   const [mainSource, workspaceCss] = await Promise.all([
     readFile(resolve('src/main/index.ts'), 'utf8'),
     readFile(resolve('src/renderer/app/workspace/workspace.css'), 'utf8'),
@@ -36,7 +36,17 @@ test('sidebar toggle animates layout coordinates without transform and aligns to
   assert.doesNotMatch(appCss, /\.workspace-sidebar-toggle\s*\{[^}]*transform:/);
   assert.match(
     appCss,
-    /\.app-shell\.is-desktop\.sidebar-collapsed\s+\.workspace-sidebar-toggle\s*\{[^}]*top:\s*50px;[^}]*left:\s*14px;/,
+    /\.app-shell\.is-desktop:not\(\.has-window-controls\)\.sidebar-collapsed\s+\.workspace-sidebar-toggle\s*\{[^}]*top:\s*23px;[^}]*left:\s*82px;/,
+  );
+  assert.doesNotMatch(
+    appCss,
+    /\.collapsed-host-switcher\s*\{[^}]*(?:transform:|popoverFloatIn)/,
+    'collapsed-host-switcher must never use transform or popoverFloatIn so Electron no-drag hit-testing stays exact',
+  );
+  assert.match(
+    workspaceCss,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*\.app-shell\.has-collapsed-remote-chip\s+\.entity-header[\s\S]*padding-top:\s*64px;/,
+    'compact viewports (<= 720px) must drop entity-header below the floating toggle/remote chip row',
   );
   assert.match(workspaceCss, /\.inspector-header\s*\{[^}]*-webkit-app-region:\s*drag;/);
 });

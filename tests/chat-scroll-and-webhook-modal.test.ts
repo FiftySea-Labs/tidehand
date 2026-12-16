@@ -82,12 +82,6 @@ test('sidebar removes inline star pin buttons and uses dual-state Thumbtack pin 
   assert.doesNotMatch(sidebarSrc, /<Icon name="star"/, 'Sidebar must not use legacy blobby star icon for pin');
   assert.match(sidebarSrc, /<EntityActionMenu\b/);
   assert.match(menuSrc, /<Icon name="pin"[^>]*filled=\{isPinned\(\)\}/);
-  assert.doesNotMatch(
-    sidebarSrc,
-    /<a[^>]*class="brand-emblem"/,
-    'Sidebar brand emblem must be a static non-interactive mark',
-  );
-  assert.match(sidebarSrc, /<span class="brand-emblem" role="img"/);
   assert.match(iconsSrc, /import Thumbtack from 'reicon\/icons\/Thumbtack';/);
   assert.match(iconsSrc, /weight: filled \? 'Filled' : 'Outline'/);
 });

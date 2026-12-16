@@ -56,6 +56,7 @@ import {
   writeStoredSidebarWidth,
 } from './shell-storage';
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
+import { HostSwitcher, resolveHostSwitcherTriggerId } from './HostSwitcher';
 import { Sidebar } from './Sidebar';
 import { createSidebarMutations } from './sidebar-mutations';
 import { computeEntityAttentionMap } from './waiting-keys';
@@ -727,7 +728,11 @@ export function App() {
       const hosts = remoteHosts();
       if (hosts.length > 0) {
         event.preventDefault();
-        const trigger = document.getElementById('host-switcher-trigger');
+        const triggerId = resolveHostSwitcherTriggerId({
+          sidebarHidden: sidebarHidden(),
+          hasActiveRemoteHost: Boolean(activeRemoteHost()),
+        });
+        const trigger = triggerId ? document.getElementById(triggerId) : null;
         if (trigger) {
           trigger.click();
         } else {
@@ -769,6 +774,9 @@ export function App() {
     },
   );
 
+  const sidebarHidden = () => (panels.compact() ? !panels.navigationOpen() : !panels.sidebarOpen());
+  const showCollapsedRemoteChip = () => Boolean(activeRemoteHost()) && sidebarHidden();
+
   const sidebarToggleLabel = () =>
     panels.compact()
       ? t(panels.navigationOpen() ? 'desktop.base.closeNav' : 'desktop.base.openNav')
@@ -805,6 +813,7 @@ export function App() {
             {
               'mobile-nav-open': panels.navigationOpen(),
               'sidebar-collapsed': !panels.compact() && !panels.sidebarOpen(),
+              'has-collapsed-remote-chip': showCollapsedRemoteChip(),
               'is-resizing-sidebar': resizingSidebar(),
               'is-desktop': Boolean(desktop),
               'has-window-controls': Boolean(showWindowControls()),
@@ -1007,6 +1016,16 @@ export function App() {
           >
             <Icon name="sidebarLeft" />
           </button>
+          <Show when={showCollapsedRemoteChip()}>
+            <HostSwitcher
+              variant="collapsed-chip"
+              activeHostId={activeHostId()}
+              remoteHosts={remoteHosts()}
+              onSelectHost={(hostId) => void selectActiveHost(hostId)}
+              onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
+              onNavigate={closeMobileNav}
+            />
+          </Show>
           <Show when={showWindowControls()}>
             <div class="desktop-window-controls" role="group" aria-label={t('desktop.nav.windowControls')}>
               <button
