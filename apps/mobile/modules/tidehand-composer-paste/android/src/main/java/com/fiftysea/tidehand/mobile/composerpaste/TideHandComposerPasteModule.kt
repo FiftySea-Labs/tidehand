@@ -96,6 +96,15 @@ class TideHandComposerPasteView(
     maxBytes = limit.coerceAtLeast(1024L)
   }
 
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    // Prevent ExpoView's LinearLayout parent from re-measuring Fabric-managed React children
+    // (ReactEditText defaults to WRAP_CONTENT LayoutParams and would shrink to placeholder width).
+    setMeasuredDimension(
+      MeasureSpec.getSize(widthMeasureSpec),
+      MeasureSpec.getSize(heightMeasureSpec),
+    )
+  }
+
   override fun onViewAdded(child: View?) {
     super.onViewAdded(child)
     if (pasteEnabled) {
@@ -103,8 +112,17 @@ class TideHandComposerPasteView(
     }
   }
 
+  override fun onViewRemoved(child: View?) {
+    super.onViewRemoved(child)
+    val existing = boundEditText
+    if (existing != null && (child === existing || findFirstEditText(this) == null)) {
+      detachFromEditText()
+    }
+  }
+
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-    super.onLayout(changed, left, top, right, bottom)
+    // Intentionally omit super.onLayout (LinearLayout) per React Native Fabric's ViewGroup
+    // contract so Fabric/Yoga owns ReactEditText dimensions exclusively.
     if (pasteEnabled && boundEditText == null) {
       attachToDescendantEditText()
     }

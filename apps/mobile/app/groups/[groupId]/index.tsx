@@ -53,7 +53,7 @@ import {
 } from '../../../src/features/bots/streamSettleProjection';
 import { useMobileGroupConversationShare } from '../../../src/features/bots/useMobileConversationShare';
 import { useGroupAttachmentPreview } from '../../../src/features/groups/useGroupAttachmentPreview';
-import { resolveComposerInputMetrics } from '../../../src/features/composer/composerInputMetrics';
+import { resolveBottomComposerClearance } from '../../../src/features/composer/composerMultilineLayout';
 import { makeGroupDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
@@ -169,10 +169,6 @@ export default function GroupChatScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
-  const composerInputMetrics = useMemo(
-    () => resolveComposerInputMetrics(theme.typography.base, Platform.OS),
-    [theme.typography.base],
-  );
 
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);
@@ -576,10 +572,13 @@ export default function GroupChatScreen() {
   }, [chatKeyboardHeight]);
 
   const topChromeHeight = insets.top + 56;
-  const bottomComposerClearance =
-    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 96) +
-    (replyTo ? 40 : 0) +
-    (showGroupShortcutStrip ? 36 : 0);
+  const bottomComposerClearance = resolveBottomComposerClearance({
+    keyboardHeight: chatKeyboardHeight,
+    bottomInset: insets.bottom,
+    composerDockHeight,
+    fallbackExtraHeight: (replyTo ? 40 : 0) + (showGroupShortcutStrip ? 36 : 0),
+    closedBasePadding: 96,
+  });
 
   const navSourceMessages = useMemo(
     () =>
@@ -1048,7 +1047,7 @@ export default function GroupChatScreen() {
               showGroupShortcutStrip={showGroupShortcutStrip}
               inputRef={inputRef}
               postSendGuard={postSendGuardRef.current}
-              composerInputMetrics={composerInputMetrics}
+              composerFocused={composerFocused}
               composerKit={composerKit}
               onClearReply={() => setReplyTo(null)}
               onSelectSlashCommand={handleSelectSlashCommand}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, type TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { type TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
@@ -37,7 +37,7 @@ import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { shouldSettleRouteInit } from '../../../src/context/remote-app/activeRunSyncHelpers';
-import { resolveComposerInputMetrics } from '../../../src/features/composer/composerInputMetrics';
+import { resolveBottomComposerClearance } from '../../../src/features/composer/composerMultilineLayout';
 import { makeBotDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
@@ -230,10 +230,6 @@ export default function BotChatScreen() {
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
-  const composerInputMetrics = useMemo(
-    () => resolveComposerInputMetrics(theme.typography.base, Platform.OS),
-    [theme.typography.base],
-  );
   const [showAttachSheet, setShowAttachSheet] = useState(false);
   const [quotedMessage, setQuotedMessage] = useState<BotChatComposerQuote | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -784,10 +780,14 @@ export default function BotChatScreen() {
     (attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? 44 : 0) +
     (quotedMessage || editingMessageId ? 40 : 0) +
     (showComposerStatusStrip ? 38 : 0);
-  // The list container shrinks by `chatKeyboardHeight`, so `bottomComposerClearance`
-  // only needs to clear the floating composer capsule + active status strip above the keyboard.
-  const bottomComposerClearance =
-    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 94) + composerExtraHeight;
+  // The list container shrinks by `chatKeyboardHeight`; sync bottom clearance with the live
+  // measured `composerDockHeight` so multiline composer expansion never covers tail messages.
+  const bottomComposerClearance = resolveBottomComposerClearance({
+    keyboardHeight: chatKeyboardHeight,
+    bottomInset: insets.bottom,
+    composerDockHeight,
+    fallbackExtraHeight: composerExtraHeight,
+  });
   const isOnline = connectionState.kind === 'online';
 
   const chatNav = useMobileChatNavigation({
@@ -1211,7 +1211,7 @@ export default function BotChatScreen() {
                 draft={draft}
                 postSendGuard={postSendGuard}
                 inputRef={inputRef}
-                composerInputMetrics={composerInputMetrics}
+                composerFocused={composerFocused}
                 composerKit={composerKit}
                 stagedAttachmentMimeById={stagedAttachmentMimeById}
                 quotedMessage={quotedMessage}

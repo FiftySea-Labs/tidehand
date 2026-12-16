@@ -116,11 +116,34 @@ export const groupChatScreenStyles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   composerInner: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
-    paddingHorizontal: 12,
+    position: 'relative',
+    paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  composerInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    minWidth: 0,
+  },
+  composerControlsRow: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    bottom: 8,
+    height: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  composerTrailingControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  measureText: {
+    position: 'absolute',
+    top: 0,
+    opacity: 0,
   },
   composerShortcutRow: {
     flexDirection: 'row',
@@ -144,8 +167,8 @@ export const groupChatScreenStyles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    maxHeight: 110,
-    paddingHorizontal: 6,
+    minWidth: 0,
+    paddingHorizontal: 2,
   },
   iconBtn: {
     width: 34,

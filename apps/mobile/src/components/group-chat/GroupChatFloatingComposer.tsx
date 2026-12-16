@@ -24,6 +24,7 @@ import {
   resolveComposerMentionSegmentColors,
   type ComposerInputMetrics,
 } from '../../features/composer/composerInputMetrics';
+import { useMobileComposerLayout } from '../../features/composer/useMobileComposerLayout';
 import type { useMobileComposerKit } from '../../features/composer/useMobileComposerKit';
 import {
   renderMobileMentionText,
@@ -48,7 +49,8 @@ export interface GroupChatFloatingComposerProps {
   showGroupShortcutStrip: boolean;
   inputRef: React.RefObject<TextInput | null>;
   postSendGuard?: PostSendClearGuard;
-  composerInputMetrics: ComposerInputMetrics;
+  composerInputMetrics?: ComposerInputMetrics;
+  composerFocused?: boolean;
   composerKit: ReturnType<typeof useMobileComposerKit>;
   onClearReply: () => void;
   onSelectSlashCommand: (cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) => void;
@@ -79,9 +81,18 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
     showGroupShortcutStrip,
     inputRef,
     postSendGuard,
-    composerInputMetrics,
+    composerFocused = false,
     composerKit,
   } = props;
+
+  const composerLayout = useMobileComposerLayout({
+    draft,
+    baseFontSize: theme.typography.base,
+    hasLeadingButton: true,
+    hasVoiceButton: true,
+    maxWidth,
+    composerFocused,
+  });
 
   return (
     <View style={{ width: '100%', maxWidth, gap: 8 }}>
@@ -258,122 +269,171 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
           </Text>
         </LiquidGlassSurface>
       ) : (
-        <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
-          <Pressable
-            testID="group.addButton"
-            onPress={() => {
-              if (Platform.OS === 'ios') {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-              }
-              props.onOpenShortcutSheet();
-            }}
-            accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
-            style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
+        <View style={{ width: '100%' }} onLayout={composerLayout.onCardLayout}>
+          <LiquidGlassSurface
+            cornerRadius={composerLayout.cornerRadius}
+            glassStyle="regular"
+            interactive={composerLayout.glassInteractive}
+            contentStyle={styles.composerInner}
           >
-            <Reicon name="plus" color={theme.colors.textSecondary} size={17} boxSize={22} />
-          </Pressable>
+            {composerLayout.measureText ? (
+              <Text
+                accessible={false}
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                pointerEvents="none"
+                maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
+                textBreakStrategy={Platform.OS === 'android' ? 'simple' : undefined}
+                onTextLayout={composerLayout.onMeasureTextLayout}
+                style={[
+                  styles.measureText,
+                  {
+                    left: composerLayout.measureHorizontalInset,
+                    right: composerLayout.measureHorizontalInset,
+                    fontSize: composerLayout.metrics.fontSize,
+                    lineHeight: composerLayout.metrics.lineHeight,
+                    ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
+                  },
+                ]}
+              >
+                {composerLayout.measureText}
+              </Text>
+            ) : null}
 
-          <TextInput
-            ref={inputRef}
-            value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-            style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
-            onFocus={() => {
-              postSendGuard?.disarm();
-              props.onComposerFocusChange(true);
-            }}
-            onBlur={() => props.onComposerFocusChange(false)}
-            onChangeText={(nextText) => {
-              if (Platform.OS === 'ios' && postSendGuard?.shouldSuppressChange(nextText)) {
-                inputRef.current?.clear?.();
-                inputRef.current?.setNativeProps?.({ text: '' });
-                return;
-              }
-              composerKit.onChangeText(nextText);
-            }}
-            onSelectionChange={(e) => {
-              const { start, end } = e.nativeEvent.selection;
-              composerKit.onSelectionChange(start, end);
-            }}
-            multiline
-            placeholder={
-              voiceListening
-                ? translateMobile(language, 'chatVoiceListening')
-                : tMobile(language, 'common.composer.placeholder.mobileGroup')
-            }
-            placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-          >
-            {composerKit.trackedMentions.length > 0
-              ? composerKit.draftSegments.map((seg, idx) =>
-                  seg.kind === 'mention' ? (
-                    <Text
-                      key={idx}
-                      style={{
-                        fontSize: composerInputMetrics.fontSize,
-                        lineHeight: composerInputMetrics.lineHeight,
-                        ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
-                        fontWeight: '600',
-                      }}
-                    >
-                      {seg.text}
-                    </Text>
-                  ) : (
-                    <Text
-                      key={idx}
-                      style={{
-                        color: theme.colors.text,
-                        fontSize: composerInputMetrics.fontSize,
-                        lineHeight: composerInputMetrics.lineHeight,
-                      }}
-                    >
-                      {seg.text}
-                    </Text>
-                  ),
-                )
-              : null}
-          </TextInput>
-
-          <Pressable
-            onPress={props.onToggleVoice}
-            style={[styles.iconBtn, { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' }]}
-          >
-            <Reicon
-              name="mic"
-              color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
-              size={17}
-              boxSize={22}
-            />
-          </Pressable>
-
-          {!draft.trim() && composerKit.trayContextRefs.length === 0 && activeRoundId ? (
-            <Pressable
-              onPress={() => props.onCancelRound(activeRoundId)}
-              style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
-            >
-              <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
-            </Pressable>
-          ) : (
-            <Pressable
-              onPress={props.onSend}
-              disabled={sending || (!draft.trim() && composerKit.trayContextRefs.length === 0)}
-              style={[
-                styles.sendCircle,
-                {
-                  backgroundColor:
-                    draft.trim() || composerKit.trayContextRefs.length > 0 ? theme.colors.action : theme.colors.quiet,
-                },
-              ]}
-            >
-              <Reicon
-                name="arrowUp"
-                color={
-                  draft.trim() || composerKit.trayContextRefs.length > 0 ? theme.colors.onAction : theme.colors.muted
+            <View style={[styles.composerInputWrap, composerLayout.inputInsets]}>
+              <TextInput
+                ref={inputRef}
+                value={composerKit.trackedMentions.length === 0 ? draft : undefined}
+                style={[styles.input, composerLayout.metrics, { color: theme.colors.text }]}
+                onFocus={() => {
+                  postSendGuard?.disarm();
+                  props.onComposerFocusChange(true);
+                }}
+                onBlur={() => props.onComposerFocusChange(false)}
+                onChangeText={(nextText) => {
+                  if (Platform.OS === 'ios' && postSendGuard?.shouldSuppressChange(nextText)) {
+                    inputRef.current?.clear?.();
+                    inputRef.current?.setNativeProps?.({ text: '' });
+                    return;
+                  }
+                  composerKit.onChangeText(nextText);
+                }}
+                onSelectionChange={(e) => {
+                  const { start, end } = e.nativeEvent.selection;
+                  composerKit.onSelectionChange(start, end);
+                }}
+                onContentSizeChange={composerLayout.onInputContentSizeChange}
+                multiline
+                scrollEnabled={composerLayout.scrollEnabled}
+                returnKeyType="default"
+                submitBehavior="newline"
+                maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
+                textBreakStrategy={Platform.OS === 'android' ? 'simple' : undefined}
+                placeholder={
+                  voiceListening
+                    ? translateMobile(language, 'chatVoiceListening')
+                    : tMobile(language, 'common.composer.placeholder.mobileGroup')
                 }
-                size={16}
-                boxSize={20}
-              />
-            </Pressable>
-          )}
-        </LiquidGlassSurface>
+                placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+              >
+                {composerKit.trackedMentions.length > 0
+                  ? composerKit.draftSegments.map((seg, idx) =>
+                      seg.kind === 'mention' ? (
+                        <Text
+                          key={idx}
+                          maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
+                          style={{
+                            fontSize: composerLayout.metrics.fontSize,
+                            lineHeight: composerLayout.metrics.lineHeight,
+                            ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
+                            fontWeight: '600',
+                          }}
+                        >
+                          {seg.text}
+                        </Text>
+                      ) : (
+                        <Text
+                          key={idx}
+                          maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
+                          style={{
+                            color: theme.colors.text,
+                            fontSize: composerLayout.metrics.fontSize,
+                            lineHeight: composerLayout.metrics.lineHeight,
+                          }}
+                        >
+                          {seg.text}
+                        </Text>
+                      ),
+                    )
+                  : null}
+              </TextInput>
+            </View>
+
+            <View pointerEvents="box-none" style={styles.composerControlsRow}>
+              <Pressable
+                testID="group.addButton"
+                onPress={() => {
+                  if (Platform.OS === 'ios') {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  }
+                  props.onOpenShortcutSheet();
+                }}
+                accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
+                style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Reicon name="plus" color={theme.colors.textSecondary} size={17} boxSize={22} />
+              </Pressable>
+
+              <View pointerEvents="box-none" style={styles.composerTrailingControls}>
+                <Pressable
+                  onPress={props.onToggleVoice}
+                  style={[styles.iconBtn, { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' }]}
+                >
+                  <Reicon
+                    name="mic"
+                    color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
+                    size={17}
+                    boxSize={22}
+                  />
+                </Pressable>
+
+                {!draft.trim() && composerKit.trayContextRefs.length === 0 && activeRoundId ? (
+                  <Pressable
+                    onPress={() => props.onCancelRound(activeRoundId)}
+                    style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
+                  >
+                    <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    onPress={props.onSend}
+                    disabled={sending || (!draft.trim() && composerKit.trayContextRefs.length === 0)}
+                    style={[
+                      styles.sendCircle,
+                      {
+                        backgroundColor:
+                          draft.trim() || composerKit.trayContextRefs.length > 0
+                            ? theme.colors.action
+                            : theme.colors.quiet,
+                      },
+                    ]}
+                  >
+                    <Reicon
+                      name="arrowUp"
+                      color={
+                        draft.trim() || composerKit.trayContextRefs.length > 0
+                          ? theme.colors.onAction
+                          : theme.colors.muted
+                      }
+                      size={16}
+                      boxSize={20}
+                    />
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          </LiquidGlassSurface>
+        </View>
       )}
     </View>
   );
