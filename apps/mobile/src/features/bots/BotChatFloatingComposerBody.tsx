@@ -20,7 +20,7 @@ import { MobileMentionPalette } from '../../components/MobileMentionPalette';
 import { Reicon } from '../../components/Reicon';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
-import { resolveComposerMentionSegmentColors, type ComposerInputMetrics } from '../composer/composerInputMetrics';
+import { resolveComposerMentionSegmentColors } from '../composer/composerInputMetrics';
 import { useMobileComposerLayout } from '../composer/useMobileComposerLayout';
 import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
 import { BotDelegationsBanner } from './BotDelegationsBanner';
@@ -46,8 +46,8 @@ export interface BotChatFloatingComposerBodyProps {
   /** Draft text cleared by the latest committed send; empty string disarms the guard on rollback. */
   lastSentText?: string;
   inputRef: React.RefObject<TextInput | null>;
-  composerInputMetrics?: ComposerInputMetrics;
   composerFocused?: boolean;
+  onComposerCardHeightChange?: (height: number) => void;
   composerKit: ReturnType<typeof useMobileComposerKit>;
   stagedAttachmentMimeById: ReadonlyMap<string, string>;
   quotedMessage: BotChatComposerQuote | null;
@@ -125,6 +125,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
     hasVoiceButton: true,
     maxWidth,
     composerFocused,
+    onCardHeightChange: props.onComposerCardHeightChange,
   });
 
   const internalPostSendGuardRef = useRef<PostSendClearGuard | null>(null);
@@ -442,29 +443,27 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
             interactive={composerLayout.glassInteractive}
             contentStyle={styles.composerInner}
           >
-            {composerLayout.measureText ? (
-              <Text
-                accessible={false}
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-                pointerEvents="none"
-                maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
-                textBreakStrategy={Platform.OS === 'android' ? 'simple' : undefined}
-                onTextLayout={composerLayout.onMeasureTextLayout}
-                style={[
-                  styles.measureText,
-                  {
-                    left: composerLayout.measureHorizontalInset,
-                    right: composerLayout.measureHorizontalInset,
-                    fontSize: composerLayout.metrics.fontSize,
-                    lineHeight: composerLayout.metrics.lineHeight,
-                    ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
-                  },
-                ]}
-              >
-                {composerLayout.measureText}
-              </Text>
-            ) : null}
+            <Text
+              accessible={false}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
+              textBreakStrategy={Platform.OS === 'android' ? 'simple' : undefined}
+              onTextLayout={composerLayout.onMeasureTextLayout}
+              style={[
+                styles.measureText,
+                {
+                  left: composerLayout.measureHorizontalInset,
+                  right: composerLayout.measureHorizontalInset,
+                  fontSize: composerLayout.metrics.fontSize,
+                  lineHeight: composerLayout.metrics.lineHeight,
+                  ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
+                },
+              ]}
+            >
+              {composerLayout.measureText}
+            </Text>
 
             <View style={[styles.composerInputWrap, composerLayout.inputInsets]}>
               <ComposerPasteView
@@ -520,6 +519,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                               lineHeight: composerLayout.metrics.lineHeight,
                               ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
                               fontWeight: '600',
+                              ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
                             }}
                           >
                             {seg.text}
@@ -532,6 +532,7 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                               color: theme.colors.text,
                               fontSize: composerLayout.metrics.fontSize,
                               lineHeight: composerLayout.metrics.lineHeight,
+                              ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
                             }}
                           >
                             {seg.text}

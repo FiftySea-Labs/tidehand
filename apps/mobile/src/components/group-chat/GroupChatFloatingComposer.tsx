@@ -20,10 +20,7 @@ import { MobileComposerMentionStrip } from '../MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../MobileMentionPalette';
 import { Reicon } from '../Reicon';
 import type { PostSendClearGuard } from '../../features/bots/postSendClearGuard';
-import {
-  resolveComposerMentionSegmentColors,
-  type ComposerInputMetrics,
-} from '../../features/composer/composerInputMetrics';
+import { resolveComposerMentionSegmentColors } from '../../features/composer/composerInputMetrics';
 import { useMobileComposerLayout } from '../../features/composer/useMobileComposerLayout';
 import type { useMobileComposerKit } from '../../features/composer/useMobileComposerKit';
 import {
@@ -49,8 +46,8 @@ export interface GroupChatFloatingComposerProps {
   showGroupShortcutStrip: boolean;
   inputRef: React.RefObject<TextInput | null>;
   postSendGuard?: PostSendClearGuard;
-  composerInputMetrics?: ComposerInputMetrics;
   composerFocused?: boolean;
+  onComposerCardHeightChange?: (height: number) => void;
   composerKit: ReturnType<typeof useMobileComposerKit>;
   onClearReply: () => void;
   onSelectSlashCommand: (cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) => void;
@@ -63,8 +60,9 @@ export interface GroupChatFloatingComposerProps {
 
 /**
  * Floating composer body for Multi-BOT Group Chats on Mobile.
- * Matches 1:1 BOT chat ergonomics: streamlined single-line capsule (`+`, wide input, voice, send),
- * focused `/` and `@` shortcut strip above the capsule, and palette `@ | /` switching.
+ * Matches 1:1 BOT chat ergonomics: single-line capsule (`+`, wide input, voice, send) that
+ * seamlessly expands into a full-width two-row stacked card for multiline drafts without
+ * unmounting `<TextInput>`, focused `/` and `@` shortcut strip, and palette `@ | /` switching.
  */
 export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps) {
   const { theme } = useMobileTheme();
@@ -92,6 +90,7 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
     hasVoiceButton: true,
     maxWidth,
     composerFocused,
+    onCardHeightChange: props.onComposerCardHeightChange,
   });
 
   return (
@@ -276,29 +275,27 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
             interactive={composerLayout.glassInteractive}
             contentStyle={styles.composerInner}
           >
-            {composerLayout.measureText ? (
-              <Text
-                accessible={false}
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-                pointerEvents="none"
-                maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
-                textBreakStrategy={Platform.OS === 'android' ? 'simple' : undefined}
-                onTextLayout={composerLayout.onMeasureTextLayout}
-                style={[
-                  styles.measureText,
-                  {
-                    left: composerLayout.measureHorizontalInset,
-                    right: composerLayout.measureHorizontalInset,
-                    fontSize: composerLayout.metrics.fontSize,
-                    lineHeight: composerLayout.metrics.lineHeight,
-                    ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
-                  },
-                ]}
-              >
-                {composerLayout.measureText}
-              </Text>
-            ) : null}
+            <Text
+              accessible={false}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              maxFontSizeMultiplier={composerLayout.maxFontSizeMultiplier}
+              textBreakStrategy={Platform.OS === 'android' ? 'simple' : undefined}
+              onTextLayout={composerLayout.onMeasureTextLayout}
+              style={[
+                styles.measureText,
+                {
+                  left: composerLayout.measureHorizontalInset,
+                  right: composerLayout.measureHorizontalInset,
+                  fontSize: composerLayout.metrics.fontSize,
+                  lineHeight: composerLayout.metrics.lineHeight,
+                  ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
+                },
+              ]}
+            >
+              {composerLayout.measureText}
+            </Text>
 
             <View style={[styles.composerInputWrap, composerLayout.inputInsets]}>
               <TextInput
@@ -347,6 +344,7 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
                             lineHeight: composerLayout.metrics.lineHeight,
                             ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
                             fontWeight: '600',
+                            ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
                           }}
                         >
                           {seg.text}
@@ -359,6 +357,7 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
                             color: theme.colors.text,
                             fontSize: composerLayout.metrics.fontSize,
                             lineHeight: composerLayout.metrics.lineHeight,
+                            ...(Platform.OS === 'android' ? { includeFontPadding: false } : undefined),
                           }}
                         >
                           {seg.text}

@@ -20,6 +20,24 @@ export const COMPOSER_STACKED_INPUT_INSET_X = 4;
 export const COMPOSER_STACKED_ENTER_MARGIN = 10;
 export const COMPOSER_STACKED_EXIT_MARGIN = 26;
 
+/** Single-line capsule outer card height (34pt controls + 8pt top/bottom inner padding). */
+export const COMPOSER_SINGLE_LINE_CARD_HEIGHT = COMPOSER_CONTROL_HEIGHT + COMPOSER_INNER_PADDING_Y * 2;
+
+/**
+ * Character-count delta threshold above which a draft change is treated as a bulk edit
+ * (paste / mass delete / draft swap) rather than incremental typing, allowing immediate
+ * heuristic estimation before native `onTextLayout` resolves on the next frame.
+ */
+export const COMPOSER_BULK_EDIT_DELTA = 8;
+
+function countNewlines(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
+
 export interface ComposerMeasuredText {
   text: string;
   lines: number;
@@ -150,31 +168,53 @@ export function resolveComposerStackedLayout(input: ComposerStackedLayoutInput):
   }
 
   const hasNewline = draft.includes('\n');
-  let lines = 1;
-  let maxLineWidth = 0;
-
-  if (measuredText && measuredText.text === draft) {
-    lines = Math.max(1, measuredText.lines);
-    maxLineWidth = Math.max(0, measuredText.maxLineWidth);
-  } else {
-    const paragraphs = draft.split('\n');
-    const wrapWidth = Math.max(120, fullInputWidth ?? singleRowInputWidth);
-    let estimatedLines = 0;
-    for (const para of paragraphs) {
-      const est = estimateComposerLineWidth(para, fontSize, fontScale);
-      if (est > maxLineWidth) maxLineWidth = est;
-      estimatedLines += Math.max(1, Math.ceil(est / wrapWidth));
-    }
-    lines = Math.max(1, estimatedLines);
-  }
-
   const enterThreshold = Math.max(48, singleRowInputWidth - COMPOSER_STACKED_ENTER_MARGIN);
   const exitThreshold = Math.max(32, singleRowInputWidth - COMPOSER_STACKED_EXIT_MARGIN);
-  const stacked =
-    hasNewline || lines > 1 || (prevStacked ? maxLineWidth > exitThreshold : maxLineWidth > enterThreshold);
+
+  let lines = 1;
+  let stacked: boolean;
+  let hasExactNativeMeasurement = false;
+
+  if (measuredText && measuredText.text === draft) {
+    hasExactNativeMeasurement = true;
+    lines = Math.max(1, measuredText.lines);
+    const maxLineWidth = Math.max(0, measuredText.maxLineWidth);
+    stacked = hasNewline || lines > 1 || (prevStacked ? maxLineWidth > exitThreshold : maxLineWidth > enterThreshold);
+  } else {
+    const draftNewlines = countNewlines(draft);
+    const measuredNewlines = measuredText ? countNewlines(measuredText.text) : 0;
+    const newlineCountChanged = measuredText !== null && draftNewlines !== measuredNewlines;
+    const bulkEdit =
+      measuredText !== null && Math.abs(draft.length - measuredText.text.length) > COMPOSER_BULK_EDIT_DELTA;
+
+    if (measuredText !== null && !newlineCountChanged && !bulkEdit) {
+      // Normal incremental typing between `onChangeText` and the next-frame native
+      // `onTextLayout`: hold the previous native measurement to avoid heuristic/native bounce.
+      lines = Math.max(1, measuredText.lines);
+      stacked = hasNewline || prevStacked;
+    } else {
+      const paragraphs = draft.split('\n');
+      const wrapWidth = Math.max(120, fullInputWidth ?? singleRowInputWidth);
+      let estimatedLines = 0;
+      let maxLineWidth = 0;
+      for (const para of paragraphs) {
+        const est = estimateComposerLineWidth(para, fontSize, fontScale);
+        if (est > maxLineWidth) maxLineWidth = est;
+        estimatedLines += Math.max(1, Math.ceil(est / wrapWidth));
+      }
+      if (measuredText !== null && draftNewlines > measuredNewlines && draft.length >= measuredText.text.length) {
+        lines = Math.max(estimatedLines, measuredText.lines + (draftNewlines - measuredNewlines));
+      } else {
+        lines = Math.max(1, estimatedLines);
+      }
+      stacked = hasNewline || lines > 1 || (prevStacked ? maxLineWidth > exitThreshold : maxLineWidth > enterThreshold);
+    }
+  }
 
   const exceedsLineCap = lines > maxVisibleLines;
-  const exceedsHeightCap = stacked && Number.isFinite(contentHeight) && contentHeight > maxInputHeight + 2;
+  const staleContentHeightSuppressed = hasExactNativeMeasurement && lines <= maxVisibleLines - 1;
+  const exceedsHeightCap =
+    !staleContentHeightSuppressed && stacked && Number.isFinite(contentHeight) && contentHeight > maxInputHeight + 2;
   const scrollEnabled = exceedsLineCap || exceedsHeightCap;
 
   return {
@@ -188,14 +228,19 @@ export function resolveComposerStackedLayout(input: ComposerStackedLayoutInput):
 export interface BottomComposerClearanceInput {
   keyboardHeight: number;
   bottomInset: number;
-  composerDockHeight: number;
+  /**
+   * Measured height (pt) of the persistent composer card only (excluding transient overlays
+   * such as `@`/`/` mention palettes or expandable delegation banners).
+   */
+  composerCardHeight: number;
   fallbackExtraHeight: number;
   closedBasePadding?: number;
 }
 
 /**
  * Computes conversation list bottom padding so an expanded multiline composer never covers
- * the bottom message or action bar when either resting or lifted above the software keyboard.
+ * the bottom message or action bar when either resting or lifted above the software keyboard,
+ * without jumping when transient `@`/`/` candidate palettes open above the composer.
  */
 export function resolveBottomComposerClearance(input: BottomComposerClearanceInput): number {
   const safeKeyboard = Math.max(0, Math.round(input.keyboardHeight || 0));
@@ -204,11 +249,7 @@ export function resolveBottomComposerClearance(input: BottomComposerClearanceInp
   const closedBase = input.closedBasePadding ?? 94;
   const staticFallback = (safeKeyboard > 0 ? 86 : Math.max(safeInset, 12) + closedBase) + safeExtra;
 
-  const dockHeight = Math.round(input.composerDockHeight || 0);
-  if (dockHeight <= 0) {
-    return staticFallback;
-  }
-
-  const measuredClearance = dockHeight + (safeKeyboard > 0 ? 16 : Math.max(safeInset - 2, 12) + 18);
-  return Math.max(staticFallback, measuredClearance);
+  const cardHeight = Math.round(input.composerCardHeight || 0);
+  const multilineExpansion = cardHeight > 0 ? Math.max(0, cardHeight - COMPOSER_SINGLE_LINE_CARD_HEIGHT) : 0;
+  return staticFallback + multilineExpansion;
 }

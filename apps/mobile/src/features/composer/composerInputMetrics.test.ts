@@ -7,6 +7,7 @@ import {
   resolveComposerInputMetrics,
   resolveComposerMentionSegmentColors,
   resolveEffectiveComposerFontScale,
+  resolveEffectiveMaxVisibleLines,
 } from './composerInputMetrics';
 
 test('resolveComposerInputMetrics aligns single-line height to 34pt controls across all font presets on iOS', () => {
@@ -54,6 +55,12 @@ test('resolveComposerInputMetrics scales safely with OS fontScale and clamps to 
   assert.equal(stackedIos.paddingTop, 6);
   assert.equal(stackedIos.paddingBottom, 6);
   assert.equal(stackedIos.maxHeight, Math.round(400 * 0.28));
+
+  // Landscape viewport (375pt) clamps maxHeight to 105pt (~4 lines), and effective visible lines reflects that.
+  const landscapeMetrics = resolveComposerInputMetrics(14, 'android', { stacked: true, maxViewportHeight: 375 });
+  assert.equal(landscapeMetrics.maxHeight, Math.round(375 * 0.28));
+  assert.equal(resolveEffectiveMaxVisibleLines(landscapeMetrics, 1), 4);
+  assert.equal(resolveEffectiveMaxVisibleLines(scaledAndroid, 1.35), COMPOSER_MAX_VISIBLE_LINES);
 });
 
 test('resolveComposerInputMetrics gracefully handles invalid or unusually large font sizes', () => {

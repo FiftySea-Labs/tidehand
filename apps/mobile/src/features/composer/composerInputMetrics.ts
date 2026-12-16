@@ -44,6 +44,16 @@ export function resolveEffectiveComposerFontScale(fontScale?: number): number {
   return Math.min(COMPOSER_MAX_FONT_SCALE, fontScale);
 }
 
+/**
+ * Computes the actual visible line budget inside `metrics.maxHeight` after accounting for
+ * OS `fontScale` and viewport height clamping (e.g. landscape / split-screen).
+ */
+export function resolveEffectiveMaxVisibleLines(metrics: ComposerInputMetrics, fontScale?: number): number {
+  const scaledLineHeight = Math.max(1, Math.ceil(metrics.lineHeight * resolveEffectiveComposerFontScale(fontScale)));
+  const availableTextHeight = Math.max(0, metrics.maxHeight - metrics.paddingTop - metrics.paddingBottom);
+  return Math.max(2, Math.min(COMPOSER_MAX_VISIBLE_LINES, Math.floor(availableTextHeight / scaledLineHeight)));
+}
+
 export function resolveComposerMentionSegmentColors(
   kind: MentionKind,
   theme: Pick<MobileTheme, 'colors' | 'avatarTones'>,

@@ -394,6 +394,7 @@ export default function BotChatScreen() {
   );
 
   const [composerDockHeight, setComposerDockHeight] = useState(72);
+  const [composerCardHeight, setComposerCardHeight] = useState(0);
   const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
   useMobileToastKeyboardAnchor('bot-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
@@ -780,12 +781,13 @@ export default function BotChatScreen() {
     (attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? 44 : 0) +
     (quotedMessage || editingMessageId ? 40 : 0) +
     (showComposerStatusStrip ? 38 : 0);
-  // The list container shrinks by `chatKeyboardHeight`; sync bottom clearance with the live
-  // measured `composerDockHeight` so multiline composer expansion never covers tail messages.
+  // The list container shrinks by `chatKeyboardHeight`; sync bottom clearance with the
+  // persistent multiline `composerCardHeight` so expanded drafts never cover tail messages
+  // while transient `@`/`/` palettes or delegation banners never jump the transcript.
   const bottomComposerClearance = resolveBottomComposerClearance({
     keyboardHeight: chatKeyboardHeight,
     bottomInset: insets.bottom,
-    composerDockHeight,
+    composerCardHeight: canChat ? composerCardHeight : 0,
     fallbackExtraHeight: composerExtraHeight,
   });
   const isOnline = connectionState.kind === 'online';
@@ -1212,6 +1214,7 @@ export default function BotChatScreen() {
                 postSendGuard={postSendGuard}
                 inputRef={inputRef}
                 composerFocused={composerFocused}
+                onComposerCardHeightChange={setComposerCardHeight}
                 composerKit={composerKit}
                 stagedAttachmentMimeById={stagedAttachmentMimeById}
                 quotedMessage={quotedMessage}

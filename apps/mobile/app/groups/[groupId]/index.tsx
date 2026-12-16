@@ -310,6 +310,7 @@ export default function GroupChatScreen() {
   });
 
   const [composerDockHeight, setComposerDockHeight] = useState(72);
+  const [composerCardHeight, setComposerCardHeight] = useState(0);
   const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
   useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
@@ -575,7 +576,7 @@ export default function GroupChatScreen() {
   const bottomComposerClearance = resolveBottomComposerClearance({
     keyboardHeight: chatKeyboardHeight,
     bottomInset: insets.bottom,
-    composerDockHeight,
+    composerCardHeight: writable ? composerCardHeight : 0,
     fallbackExtraHeight: (replyTo ? 40 : 0) + (showGroupShortcutStrip ? 36 : 0),
     closedBasePadding: 96,
   });
@@ -1048,6 +1049,7 @@ export default function GroupChatScreen() {
               inputRef={inputRef}
               postSendGuard={postSendGuardRef.current}
               composerFocused={composerFocused}
+              onComposerCardHeightChange={setComposerCardHeight}
               composerKit={composerKit}
               onClearReply={() => setReplyTo(null)}
               onSelectSlashCommand={handleSelectSlashCommand}

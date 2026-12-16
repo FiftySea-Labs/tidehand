@@ -5,13 +5,17 @@ import {
   COMPOSER_CONTROL_HEIGHT,
   COMPOSER_STACKED_RADIUS,
   COMPOSER_TOOLBAR_ROW_GAP,
+  resolveComposerInputMetrics,
+  resolveEffectiveMaxVisibleLines,
 } from './composerInputMetrics';
 import {
+  COMPOSER_SINGLE_LINE_CARD_HEIGHT,
   estimateComposerLineWidth,
   resolveBottomComposerClearance,
   resolveComposerHorizontalInsets,
   resolveComposerStackedLayout,
   resolveSingleRowInputWidth,
+  type ComposerMeasuredText,
 } from './composerMultilineLayout';
 
 test('resolveComposerHorizontalInsets clears flanking controls in single-line mode and spans full width when stacked', () => {
@@ -190,21 +194,187 @@ test('estimateComposerLineWidth distinguishes CJK wide glyphs from Latin glyphs 
   assert.ok(estimateComposerLineWidth('中文测试', 15, 1.35) > estimateComposerLineWidth('中文测试', 15, 1));
 });
 
-test('resolveBottomComposerClearance expands dynamically with measured multiline composerDockHeight', () => {
+test('resolveComposerStackedLayout holds native measurement across two-frame keystrokes without oscillation', () => {
+  const base = {
+    singleRowInputWidth: 182,
+    fullInputWidth: 296,
+    contentHeight: 34,
+    maxInputHeight: 138,
+    fontSize: 15,
+    fontScale: 1,
+    maxVisibleLines: 6,
+  };
+
+  // PoC 1A: Lowercase English (~6.0pt/char actual native width vs 8.4pt heuristic).
+  // Typing "please fill in this list item" character by character must NEVER bounce stacked true->false.
+  const lowercasePhrase = 'please fill in this list item';
+  let prevStacked = false;
+  let measuredText: ComposerMeasuredText | null = null;
+  let lowercaseTransitions = 0;
+
+  for (let i = 1; i <= lowercasePhrase.length; i += 1) {
+    const draft = lowercasePhrase.slice(0, i);
+    // Frame 1 (synchronous onChangeText before native onTextLayout arrives):
+    const syncFrame = resolveComposerStackedLayout({
+      ...base,
+      draft,
+      prevStacked,
+      measuredText,
+    });
+    if (syncFrame.stacked !== prevStacked) lowercaseTransitions += 1;
+    prevStacked = syncFrame.stacked;
+
+    // Frame 2 (async native onTextLayout returns true SF Pro / Roboto ~6.0pt/char width):
+    const actualWidth = Math.round(draft.length * 6.0);
+    measuredText = { text: draft, lines: actualWidth > 296 ? 2 : 1, maxLineWidth: Math.min(actualWidth, 296) };
+    const asyncFrame = resolveComposerStackedLayout({
+      ...base,
+      draft,
+      prevStacked,
+      measuredText,
+    });
+    if (asyncFrame.stacked !== prevStacked) lowercaseTransitions += 1;
+    prevStacked = asyncFrame.stacked;
+  }
+  // At most 1 monotonic transition (single -> stacked near the end); zero oscillation!
+  assert.ok(lowercaseTransitions <= 1, `expected <= 1 transition, got ${lowercaseTransitions}`);
+
+  // PoC 1B: Uppercase wide English (~12.5pt/char actual native width vs 8.4pt heuristic).
+  // Once native layout expands to stacked mode, subsequent keystrokes must NEVER collapse and re-expand.
+  const uppercasePhrase = 'UPDATE THE REPORT NOW';
+  prevStacked = false;
+  measuredText = null;
+  let uppercaseCollapses = 0;
+  let hasExpanded = false;
+
+  for (let i = 1; i <= uppercasePhrase.length; i += 1) {
+    const draft = uppercasePhrase.slice(0, i);
+    const syncFrame = resolveComposerStackedLayout({
+      ...base,
+      draft,
+      prevStacked,
+      measuredText,
+    });
+    if (hasExpanded && !syncFrame.stacked) uppercaseCollapses += 1;
+    if (syncFrame.stacked) hasExpanded = true;
+    prevStacked = syncFrame.stacked;
+
+    const actualWidth = Math.round(draft.length * 12.5);
+    measuredText = {
+      text: draft,
+      lines: Math.max(1, Math.ceil(actualWidth / 296)),
+      maxLineWidth: Math.min(actualWidth, 296),
+    };
+    const asyncFrame = resolveComposerStackedLayout({
+      ...base,
+      draft,
+      prevStacked,
+      measuredText,
+    });
+    if (hasExpanded && !asyncFrame.stacked) uppercaseCollapses += 1;
+    if (asyncFrame.stacked) hasExpanded = true;
+    prevStacked = asyncFrame.stacked;
+  }
+  assert.equal(hasExpanded, true);
+  assert.equal(uppercaseCollapses, 0);
+
+  // PoC 1C: 7-line wide-character single paragraph (no newlines) keeps scrollEnabled=true on every keystroke.
+  const widePara = 'WWWWWWWWWWWWWWWW'.repeat(12);
+  const nextCharFrame = resolveComposerStackedLayout({
+    ...base,
+    draft: `${widePara}W`,
+    prevStacked: true,
+    measuredText: { text: widePara, lines: 7, maxLineWidth: 295 },
+    contentHeight: 138,
+  });
+  assert.equal(nextCharFrame.stacked, true);
+  assert.equal(nextCharFrame.scrollEnabled, true);
+  assert.equal(nextCharFrame.effectiveLines, 7);
+
+  // Pressing Enter on a 7-line wide paragraph preserves >= 8 effective lines and scrollEnabled=true.
+  const enterFrame = resolveComposerStackedLayout({
+    ...base,
+    draft: `${widePara}\n`,
+    prevStacked: true,
+    measuredText: { text: widePara, lines: 7, maxLineWidth: 295 },
+    contentHeight: 138,
+  });
+  assert.equal(enterFrame.stacked, true);
+  assert.equal(enterFrame.scrollEnabled, true);
+  assert.ok(enterFrame.effectiveLines >= 8);
+});
+
+test('resolveComposerStackedLayout respects landscape maxVisibleLines cap and suppresses stale contentHeight', () => {
+  // PoC 3: Landscape viewport (375pt) clamps maxHeight to 105pt (~4 lines), so 5 lines must enable scroll immediately.
+  const landscapeMetrics = resolveComposerInputMetrics(14, 'android', { stacked: true, maxViewportHeight: 375 });
+  const effectiveMaxLines = resolveEffectiveMaxVisibleLines(landscapeMetrics, 1);
+  assert.equal(effectiveMaxLines, 4);
+
+  const fiveLinesLandscape = resolveComposerStackedLayout({
+    draft: '1\n2\n3\n4\n5',
+    prevStacked: true,
+    singleRowInputWidth: 240,
+    fullInputWidth: 340,
+    measuredText: { text: '1\n2\n3\n4\n5', lines: 5, maxLineWidth: 60 },
+    contentHeight: 0,
+    maxInputHeight: landscapeMetrics.maxHeight,
+    fontSize: landscapeMetrics.fontSize,
+    fontScale: 1,
+    maxVisibleLines: effectiveMaxLines,
+  });
+  assert.equal(fiveLinesLandscape.stacked, true);
+  assert.equal(fiveLinesLandscape.scrollEnabled, true);
+
+  // Stale contentHeight from an earlier 8-line draft must not keep scrollEnabled=true once native
+  // layout confirms a shorter 2-line draft (e.g. switching sessions or editing a 2-line message).
+  const switchedToShortDraft = resolveComposerStackedLayout({
+    draft: 'line 1\nline 2',
+    prevStacked: true,
+    singleRowInputWidth: 182,
+    fullInputWidth: 296,
+    measuredText: { text: 'line 1\nline 2', lines: 2, maxLineWidth: 80 },
+    contentHeight: 180,
+    maxInputHeight: 138,
+    fontSize: 15,
+    fontScale: 1,
+    maxVisibleLines: 6,
+  });
+  assert.equal(switchedToShortDraft.stacked, true);
+  assert.equal(switchedToShortDraft.scrollEnabled, false);
+});
+
+test('resolveBottomComposerClearance tracks multiline card expansion without jumping on transient overlays', () => {
   const restingSingle = resolveBottomComposerClearance({
     keyboardHeight: 0,
     bottomInset: 24,
-    composerDockHeight: 60,
+    composerCardHeight: COMPOSER_SINGLE_LINE_CARD_HEIGHT,
     fallbackExtraHeight: 0,
   });
   assert.equal(restingSingle, 24 + 94);
 
-  const keyboardExpanded = resolveBottomComposerClearance({
+  const keyboardSingle = resolveBottomComposerClearance({
     keyboardHeight: 320,
     bottomInset: 24,
-    composerDockHeight: 220,
+    composerCardHeight: COMPOSER_SINGLE_LINE_CARD_HEIGHT,
     fallbackExtraHeight: 38,
   });
-  assert.equal(keyboardExpanded, 236);
-  assert.ok(keyboardExpanded > 86 + 38);
+  assert.equal(keyboardSingle, 86 + 38);
+
+  // Expanding to a 6-line stacked card (178pt = +128pt over single-line 50pt) expands clearance by +128pt.
+  const keyboardSixLines = resolveBottomComposerClearance({
+    keyboardHeight: 320,
+    bottomInset: 24,
+    composerCardHeight: 178,
+    fallbackExtraHeight: 38,
+  });
+  assert.equal(keyboardSixLines, 86 + 38 + (178 - COMPOSER_SINGLE_LINE_CARD_HEIGHT));
+
+  // Opening a 310pt `@`/`/` palette does NOT change composerCardHeight, so list padding does NOT jump.
+  const paletteOpenSameCard = resolveBottomComposerClearance({
+    keyboardHeight: 320,
+    bottomInset: 24,
+    composerCardHeight: COMPOSER_SINGLE_LINE_CARD_HEIGHT,
+    fallbackExtraHeight: 38,
+  });
+  assert.equal(paletteOpenSameCard, keyboardSingle);
 });
