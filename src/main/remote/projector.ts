@@ -287,6 +287,7 @@ function projectWorkspaceTree(raw: unknown): unknown {
           name: row.name,
           rootLabel: row.rootLabel,
           size: row.size,
+          ...(typeof row.mtimeMs === 'number' ? { mtimeMs: row.mtimeMs } : {}),
           kind: row.kind,
           depth: row.depth,
           writable: row.writable,

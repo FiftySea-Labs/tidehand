@@ -23,7 +23,7 @@ import type { ChannelCapableDomains, CoreHostPlatformHooks } from '../host';
 export interface HostLocalHandlersDeps {
   root: string;
   store: Store;
-  domains: Pick<ChannelCapableDomains, 'attachmentPath' | 'resolveLibraryItemForLocalAction'>;
+  domains: Pick<ChannelCapableDomains, 'attachmentPath' | 'resolveLibraryItemForLocalAction' | 'resolveWorkspacePath'>;
   runs: Pick<Runs, 'get'>;
   artifacts: ReturnType<typeof createArtifacts>;
   platform: CoreHostPlatformHooks;
@@ -300,6 +300,71 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         maxBytes: maxWorkspaceImgBytes,
       });
       return { ...registered, name: localRef.name };
+    },
+
+    'previewProtocol.registerWorkspaceFile': (input) => {
+      if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      const requested =
+        typeof input.path === 'string' && input.path.trim()
+          ? input.path.trim()
+          : typeof input.relativePath === 'string' && input.relativePath.trim()
+            ? input.relativePath.trim()
+            : '';
+      if (!requested) throw new HostError('INVALID_INPUT');
+      if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
+      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false);
+      let info: import('node:fs').Stats;
+      try {
+        info = statSync(resolved.realPath);
+      } catch {
+        throw new HostError('RESOURCE_UNREADABLE');
+      }
+      if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+      const maxWorkspacePreviewBytes = 30 * 1024 * 1024;
+      if (info.size > maxWorkspacePreviewBytes) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: maxWorkspacePreviewBytes });
+      }
+      const fileName = basename(resolved.realPath);
+      const classified = classifyAttachment(fileName);
+      return registerPreviewFile({
+        filePath: resolved.realPath,
+        name: fileName,
+        mimeType: classified.mimeType,
+        maxBytes: maxWorkspacePreviewBytes,
+      });
+    },
+
+    'workspace.revealOrOpen': async (input) => {
+      if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      const requested =
+        typeof input.path === 'string'
+          ? input.path.trim()
+          : typeof input.relativePath === 'string'
+            ? input.relativePath.trim()
+            : '';
+      const mode = input.mode === 'openSystem' ? 'openSystem' : 'reveal';
+      if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
+      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false);
+      const info = statSync(resolved.realPath);
+
+      if (mode === 'openSystem') {
+        if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
+        if (info.isFile()) {
+          const classified = classifyAttachment(basename(resolved.realPath));
+          if (classified.dangerous) throw new HostError('DANGEROUS_FILE_BLOCKED');
+        }
+        const ok = await platform.openPath(resolved.realPath);
+        return { ok, opened: ok };
+      }
+
+      if (info.isDirectory() && resolved.isRoot) {
+        if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openPath(resolved.realPath);
+        return { ok: true, revealed: true };
+      }
+      if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
+      platform.showItemInFolder(resolved.realPath);
+      return { ok: true, revealed: true };
     },
 
     'attachments.reveal': async (input) => {

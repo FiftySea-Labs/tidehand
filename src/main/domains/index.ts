@@ -91,6 +91,8 @@ export interface CreateDomainsOptions {
   onSessionCompacted?: (botId: string, sessionId: string) => void;
   onSessionChanged?: (botId: string, sessionId: string) => void;
   onSkillsHotReload?: (skillId: string) => void;
+  onWorkspaceFilesChanged?: () => void;
+  trashItem?: (targetPath: string) => Promise<void>;
   now?: () => number;
 }
 
@@ -174,6 +176,7 @@ export function createDomains(
   startComputerUseIfEnabled(): Promise<void>;
   setBrowserDockHostWindow?(win: Electron.BrowserWindow | null): void;
   closeBrowserDock?(): void;
+  resolveWorkspacePath?: ReturnType<typeof createWorkspaceFiles>['resolveApprovedPath'];
   controlActions: ReturnType<typeof createControlActions>;
 } {
   const options: CreateDomainsOptions =
@@ -590,7 +593,11 @@ export function createDomains(
       }
     },
   );
-  const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
+  const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId), {
+    dataRoot: root,
+    trashItem: options.trashItem,
+    notifyWorkspaceChanged: options.onWorkspaceFilesChanged,
+  });
   const composerMentions = createComposerMentions(store, {
     workspaceFiles,
     skills,
@@ -800,8 +807,10 @@ export function createDomains(
       webhooks.close();
       skills.close();
       mcp.close();
+      workspaceFiles.close();
       await Promise.allSettled([skillLearningSuggestions.close(), browser.close(), computer.close()]);
     },
+    resolveWorkspacePath: workspaceFiles.resolveApprovedPath,
     attachmentPath(ownerOrBotId, attachmentId) {
       const { meta, path } = attachments.readAttachmentFilePath(ownerOrBotId, attachmentId);
       return { path, dangerous: meta.dangerous };

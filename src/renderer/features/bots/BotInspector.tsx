@@ -22,6 +22,7 @@ import { WorkspaceDetailSubpage, WorkspaceSummaryRow } from '../../shared/inspec
 import { FollowUpPanel } from './FollowUpPanel';
 import { MemoryPanel } from './MemoryPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
+import type { WorkspaceMentionPayload } from './files/file-format';
 import type { Bot, Conversation, Memory } from './live-types';
 
 export type BotInspectorSubpage = 'none' | 'capabilities' | 'workspace' | 'proactive';
@@ -41,6 +42,7 @@ export function BotInspector(props: {
   onTabChange?: (next: BotInspectorTab) => void;
   subpage?: BotInspectorSubpage;
   onSubpageChange?: (next: BotInspectorSubpage) => void;
+  onInsertFileMention?: (ref: WorkspaceMentionPayload) => void;
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
@@ -261,6 +263,7 @@ export function BotInspector(props: {
           workspacePath={props.bot.workspacePath}
           sessionId={props.session?.id}
           archived={props.bot.archived}
+          onInsertFileMention={props.onInsertFileMention}
         />
       </Show>
       <Show when={tab() === 'memory'}>

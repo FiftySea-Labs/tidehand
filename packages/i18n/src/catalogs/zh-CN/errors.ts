@@ -268,6 +268,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.WORKSPACE_ACCESS_DENIED': '拒绝访问：目标路径超出已授权的工作区目录范围。',
   'errors.host.RESOURCE_OUT_OF_SCOPE': '目标资源超出当前允许的访问范围。',
   'errors.host.RESOURCE_UNREADABLE': '无法读取该文件或资源，请检查权限后重试。',
+  'errors.host.RESOURCE_UNWRITABLE': '无法写入该文件或文件夹，请检查权限后重试。',
+  'errors.host.ALREADY_EXISTS': '同名文件或文件夹已存在。',
   'errors.host.BOT_NOT_FOUND': '未找到该助手，可能已被删除或归档。',
   'errors.host.FLOW_NOT_FOUND': '未找到该流程，可能已被删除或归档。',
   'errors.host.FLOW_GROUP_NAME_EXISTS': '已存在同名流程分组，请换一个名称。',

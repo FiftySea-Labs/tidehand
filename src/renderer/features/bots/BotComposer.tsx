@@ -1,4 +1,5 @@
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
+import { applyExternalMentionToDraft } from './files/file-format';
 import {
   formatCardActionSingleLineSummary,
   resolveUserMessageCardActionView,
@@ -117,6 +118,9 @@ export function BotComposer(props: {
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
   onNotice?: (text: string) => void;
   inputRef: (el: HTMLElement) => void;
+  composerHandleRef?: (handle: {
+    insertMention: (ref: { kind: 'file' | 'dir'; id: string; label: string }) => void;
+  }) => void;
   showSpeechCollar?: boolean;
   pending: boolean;
   error?: unknown;
@@ -689,6 +693,16 @@ export function BotComposer(props: {
     );
     applyDraftWithCaret(inserted.text, inserted.tracked, inserted.caret);
   }
+
+  props.composerHandleRef?.({
+    insertMention: (ref) => {
+      if (props.bot.archived || props.session?.archived) return;
+      const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
+      const ins = applyExternalMentionToDraft(props.draft, trackedMentions(), sel.start, sel.end, ref);
+      setRecencyMap(recordMentionUsage(ref.kind, ref.id));
+      applyDraftWithCaret(ins.text, ins.tracked, ins.caret);
+    },
+  });
 
   function stepBackDir() {
     const cur = drillDir();

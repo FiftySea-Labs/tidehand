@@ -363,6 +363,10 @@
   scrollbar-width: thin;
   padding: 0 16px 20px;
 }
+.inspector-scroll:has(> .workspace-files-panel) {
+  overflow-y: hidden;
+  padding-bottom: 0;
+}
 
 /* Sticky underline tabs directly under header */
 .inspector-tabs {

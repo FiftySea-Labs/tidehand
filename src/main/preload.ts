@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { Data, TideHandBridge } from '../shared/host';
 import type { OverlayStateSnapshot } from '../shared/overlay';
 import type { PtyPushEvent } from '../shared/terminals';
@@ -60,6 +60,13 @@ const bridge: TideHandBridge = {
     ipcRenderer.invoke('tidehand:invoke', action, input)) as TideHandBridge['invoke'],
   logBatch: (entries) => ipcRenderer.send('tidehand:log', entries),
   notifyNetworkChange: (online) => ipcRenderer.send('tidehand:network-change', online),
+  getPathForFile: (file) => {
+    try {
+      return typeof webUtils?.getPathForFile === 'function' ? webUtils.getPathForFile(file) : '';
+    } catch {
+      return '';
+    }
+  },
   subscribePty(listener) {
     ptyListeners.add(listener);
     if (!ptyIpcAttached) {
