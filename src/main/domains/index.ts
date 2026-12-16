@@ -341,9 +341,11 @@ export function createDomains(
     record: (botId, sourceMemoryId, rawText, reason, nowMs) =>
       curation.addReaddGuard(botId, sourceMemoryId, rawText, reason, nowMs),
     clearMatching: (botId, rawText, nowMs) => curation.clearMatchingReaddGuards(botId, rawText, nowMs),
+    removeBySource: (botId, sourceId) => curation.removeReaddGuardsBySource(botId, sourceId),
   });
   const reviews = createReviews(store, runs, bots, memory, {
     isReaddBlocked: (botId, candidateText) => Boolean(curation.matchesReaddGuard(botId, candidateText, Date.now())),
+    recordAutoSettleBatch: (params) => curation.recordReviewAutoSettleBatch(params),
     onReviewSucceeded: (info) => {
       skillLearningSuggestionsRef?.onMemoryReviewSettled(info);
     },

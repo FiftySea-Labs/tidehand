@@ -32,6 +32,7 @@ import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTa
 import { FlowSuggestionReviewSheet } from '../../src/components/FlowSuggestionReviewSheet';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
 import { MobileInboxFloatingDock } from '../../src/components/MobileInboxFloatingDock';
+import { MobileInboxMemoryGroupCard } from '../../src/components/MobileInboxMemoryGroupCard';
 import { mobileToast } from '../../src/components/toast';
 import { MobileInboxTriageCard } from '../../src/components/MobileInboxTriageCard';
 import { MobileInboxUnreadRow } from '../../src/components/MobileInboxUnreadRow';
@@ -730,6 +731,52 @@ export default function InboxTab() {
               }
             />
           </View>
+        );
+      }
+
+      if (row.kind === 'memory_group') {
+        const keys = row.items.map((it) => selectionKey(row.hostId, it.id));
+        const allSelected = keys.length > 0 && keys.every((k) => selectedIds.has(k));
+        return (
+          <MobileInboxMemoryGroupCard
+            botName={row.botName}
+            hostAlias={row.hostAlias}
+            showHostAlias={showHostAlias}
+            items={row.items}
+            language={language}
+            selectMode={selectMode}
+            allSelected={allSelected}
+            busy={busy}
+            onToggleSelectGroup={() => {
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                for (const k of keys) {
+                  if (allSelected) next.delete(k);
+                  else next.add(k);
+                }
+                return next;
+              });
+            }}
+            onBatchAction={async (batchAction, groupItems) => {
+              setBusy(true);
+              try {
+                const res = await runInboxBatchAction(
+                  batchAction,
+                  groupItems.map((it) => ({ itemId: it.id, expectedVersion: it.version })),
+                  row.hostId,
+                );
+                if (res.appliedCount > 0) {
+                  showUndo(tInbox('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken, row.hostId);
+                }
+                if (hasUnifiedCap) void fetchUnifiedInbox(row.hostId || activeHostId);
+              } catch (err) {
+                Alert.alert(tInbox('inbox.action.dismiss'), formatRemoteErrorMessage(err, language));
+              } finally {
+                setBusy(false);
+              }
+            }}
+            actions={itemActions}
+          />
         );
       }
 

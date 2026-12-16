@@ -24,13 +24,9 @@ import {
   MEMORY_CHANGE_LOG_TABLE,
   MEMORY_CURATION_BATCHES_TABLE,
   MEMORY_CURATION_STATE_TABLE,
-  MEMORY_READD_GUARD_TTL_MS,
   MEMORY_READD_GUARDS_TABLE,
   normalizeMemoryRecord,
-  normalizeTextForMatch,
   PINNED_MEMORY_CAP_BYTES,
-  readdSimilarityMatch,
-  tokenizeForReaddGuard,
   toPublicCurationBatch,
   type Memory,
   type MemoryChangeLogEntry,
@@ -45,6 +41,13 @@ import {
   type MemoryUndoPreview,
   type MemoryUndoResult,
 } from './memory-model';
+import {
+  addBotReaddGuard,
+  clearBotMatchingReaddGuards,
+  matchesBotReaddGuard,
+  putReviewAutoSettleBatch,
+  removeBotReaddGuardsBySource,
+} from './memory-curation-helpers';
 import { parseCurationJson, type ParsedCurationOp } from './memory-curation-parser';
 import { planEssentialOverflow } from './memory-overflow';
 
@@ -177,60 +180,30 @@ export function createMemoryCuration(
       .map(normalizeMemoryRecord);
   }
 
-  function matchesReaddGuard(
+  const matchesReaddGuard = (
     botId: string,
     candidateText: string,
     nowMs: number,
     exemptMemoryIds?: ReadonlySet<string>,
-  ): MemoryReaddGuard | undefined {
-    const guards = store
-      .list<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE)
-      .filter((guard) => guard.botId === botId && guard.expiresAt > nowMs);
-    for (const guard of guards) {
-      if (exemptMemoryIds?.has(guard.sourceMemoryId)) continue;
-      if (readdSimilarityMatch(candidateText, guard.normalizedText, guard.tokens)) {
-        return guard;
-      }
-    }
-    return undefined;
-  }
+  ) => matchesBotReaddGuard(store, botId, candidateText, nowMs, exemptMemoryIds);
 
-  function addReaddGuard(
+  const addReaddGuard = (
     botId: string,
     sourceMemoryId: string,
     rawText: string,
     reason: MemoryReaddGuard['reason'],
     nowMs: number,
     batchId?: string,
-  ): MemoryReaddGuard | undefined {
-    const normalizedText = normalizeTextForMatch(rawText).slice(0, 500);
-    if (!normalizedText) return undefined;
-    const tokens = tokenizeForReaddGuard(normalizedText);
-    const guard: MemoryReaddGuard = {
-      id: id(),
-      botId,
-      sourceMemoryId,
-      ...(batchId ? { batchId } : {}),
-      normalizedText,
-      tokens,
-      reason,
-      createdAt: nowMs,
-      expiresAt: nowMs + MEMORY_READD_GUARD_TTL_MS,
-    };
-    return store.put<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE, guard);
-  }
+  ) => addBotReaddGuard(store, botId, sourceMemoryId, rawText, reason, nowMs, batchId);
 
-  function clearMatchingReaddGuards(botId: string, rawText: string, nowMs = clock()): number {
-    let removed = 0;
-    for (const guard of store.list<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE)) {
-      if (guard.botId !== botId) continue;
-      if (guard.expiresAt <= nowMs || readdSimilarityMatch(rawText, guard.normalizedText, guard.tokens)) {
-        store.remove(MEMORY_READD_GUARDS_TABLE, guard.id);
-        removed += 1;
-      }
-    }
-    return removed;
-  }
+  const clearMatchingReaddGuards = (botId: string, rawText: string, nowMs = clock()) =>
+    clearBotMatchingReaddGuards(store, botId, rawText, nowMs);
+
+  const removeReaddGuardsBySource = (botId: string, sourceMemoryId: string) =>
+    removeBotReaddGuardsBySource(store, botId, sourceMemoryId);
+
+  const recordReviewAutoSettleBatch = (params: Parameters<typeof putReviewAutoSettleBatch>[2]) =>
+    putReviewAutoSettleBatch(store, CURATION_MAX_ITEMS_SHOWN, params);
 
   /**
    * Stage A: Deterministic zero-LLM expiry sweep for a single BOT.
@@ -999,31 +972,38 @@ export function createMemoryCuration(
     }
 
     const mergeGroups = buildMergeGroups(batch);
+    const createdIdSet = new Set(batch.createdMemoryIds ?? []);
     const rawConflicts = new Map<string, MemoryUndoConflict>();
 
     for (const memoryId of touchedIds) {
       const beforeRow = batch.beforeStates[memoryId];
       const expectedVersion = batch.afterVersions[memoryId];
-      if (!beforeRow || typeof expectedVersion !== 'number') continue;
+      const isCreated = createdIdSet.has(memoryId);
+      if ((!beforeRow && !isCreated) || typeof expectedVersion !== 'number') continue;
 
       const currentRaw = store.get<Memory>('memories', memoryId);
       const groupIds = mergeGroups.get(memoryId);
+      const previewText =
+        beforeRow?.text.slice(0, 120) ??
+        currentRaw?.text.slice(0, 120) ??
+        batch.items.find((item) => item.primaryId === memoryId)?.textPreview.slice(0, 120) ??
+        '';
 
       if (!currentRaw || currentRaw.botId !== botId) {
         rawConflicts.set(memoryId, {
           memoryId,
           kind: 'hard_deleted',
-          textPreview: beforeRow.text.slice(0, 120),
+          textPreview: previewText,
           ...(groupIds ? { groupIds } : {}),
         });
         continue;
       }
 
-      if (!hasValidSources(botId, beforeRow.sourceRefs)) {
+      if (beforeRow && !hasValidSources(botId, beforeRow.sourceRefs)) {
         rawConflicts.set(memoryId, {
           memoryId,
           kind: 'source_deleted',
-          textPreview: beforeRow.text.slice(0, 120),
+          textPreview: previewText,
           ...(groupIds ? { groupIds } : {}),
         });
         continue;
@@ -1034,7 +1014,7 @@ export function createMemoryCuration(
         rawConflicts.set(memoryId, {
           memoryId,
           kind: superseded ? 'superseded_by_later_batch' : 'modified_after_batch',
-          textPreview: beforeRow.text.slice(0, 120),
+          textPreview: previewText,
           currentTextPreview: currentRaw.text.slice(0, 120),
           ...(groupIds ? { groupIds } : {}),
         });
@@ -1117,10 +1097,33 @@ export function createMemoryCuration(
 
       const clearedExpiredUntilIds: string[] = [];
       const restoredIdSet = new Set(restorableIds);
+      const createdIdSet = new Set(batch.createdMemoryIds ?? []);
 
       for (const memoryId of restorableIds) {
-        const beforeRow = batch.beforeStates[memoryId]!;
         const current = normalizeMemoryRecord(store.get<Memory>('memories', memoryId)!);
+
+        if (createdIdSet.has(memoryId) && !batch.beforeStates[memoryId]) {
+          memories.applyCurationMutation(
+            {
+              ...current,
+              status: 'retired',
+              enabled: false,
+              pinned: undefined,
+              pinnedAt: undefined,
+              retiredAt: nowMs,
+              retiredReason: 'user',
+              retiredNote: 'Undone auto-settled review batch',
+              retiredBatchId: batch.id,
+              version: current.version + 1,
+              updatedAt: nowMs,
+            },
+            { op: 'batch_undone', actor: 'curation_undo', batchId: batch.id, nowMs },
+          );
+          addReaddGuard(botId, current.id, current.text, 'user_revoke', nowMs);
+          continue;
+        }
+
+        const beforeRow = batch.beforeStates[memoryId]!;
 
         // Clear already-expired `until` dates when undoing an expired retirement so Stage A doesn't re-retire it.
         let restoredUntil = beforeRow.until;
@@ -1349,6 +1352,8 @@ export function createMemoryCuration(
     matchesReaddGuard,
     addReaddGuard,
     clearMatchingReaddGuards,
+    removeReaddGuardsBySource,
+    recordReviewAutoSettleBatch,
   };
 }
 

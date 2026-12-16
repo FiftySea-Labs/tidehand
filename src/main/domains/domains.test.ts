@@ -281,6 +281,7 @@ test('memory review advances only on success and publishes a candidate before ap
   await invoke('memory.saveReviewSettings', {
     botId: bot.id,
     enabled: true,
+    writeMode: 'suggest_only',
     timezone: 'UTC',
     hour: 0,
     minute: 0,

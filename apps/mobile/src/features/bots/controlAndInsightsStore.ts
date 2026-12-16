@@ -44,7 +44,7 @@ export interface MobileFollowUpRecord {
 }
 
 export interface MobileMemoryCurationItem {
-  op: 'merged' | 'demoted' | 'retired' | 'expired';
+  op: 'added' | 'updated' | 'merged' | 'demoted' | 'retired' | 'expired';
   primaryId: string;
   affectedIds: string[];
   textPreview: string;
@@ -55,10 +55,12 @@ export interface MobileMemoryCurationBatch {
   id: string;
   version: number;
   botId: string;
-  trigger: 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy';
+  trigger: 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy' | 'review_auto_settle';
   status: 'applied' | 'undone' | 'partially_undone' | 'no_op' | 'failed';
   localDate: string;
   counts: {
+    added?: number;
+    updated?: number;
     merged: number;
     demoted: number;
     retired: number;
@@ -68,6 +70,16 @@ export interface MobileMemoryCurationBatch {
   createdAt: number;
   undoneAt?: number;
   undoable: boolean;
+}
+
+export type MobileMemoryReviewWriteMode = 'auto_searchable' | 'suggest_only' | 'off';
+
+export interface MobileMemoryReviewSettings {
+  botId: string;
+  version: number;
+  enabled: boolean;
+  eventDriven?: boolean;
+  writeMode: MobileMemoryReviewWriteMode;
 }
 
 export interface MobileMemoryUndoPreview {
@@ -128,7 +140,7 @@ export interface MobileMemoryCandidate {
   version: number;
   botId: string;
   text: string;
-  status: 'pending' | 'accepted' | 'rejected' | 'invalidated';
+  status: 'pending' | 'accepted' | 'rejected' | 'invalidated' | 'expired';
   targetMemoryId?: string;
   targetVersion?: number;
   createdAt: number;

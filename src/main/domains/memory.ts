@@ -12,6 +12,7 @@ import {
   effectiveTier,
   GLOBAL_USER_PROFILE_MAX_BYTES,
   GLOBAL_USER_PROFILE_TABLE,
+  isCandidateExpired,
   isMemoryExpired,
   localDateString,
   MAX_SINGLE_ESSENTIAL_BYTES,
@@ -33,6 +34,7 @@ import {
   type MemoryStatus,
   type MemoryWriteResult,
 } from './memory-model';
+import { hasSimilarActiveOrPendingMemory, saveAutoSettledMemory } from './memory-candidate-helpers';
 import { planEssentialOverflow } from './memory-overflow';
 import { getBotMemoryWithStatus, listEffectiveBotMemoriesPage, searchEffectiveBotMemories } from './memory-retrieval';
 
@@ -62,10 +64,11 @@ export interface MemoryReaddGuardHooks {
     botId: string,
     sourceMemoryId: string,
     rawText: string,
-    reason: 'user_delete' | 'user_revoke',
+    reason: 'user_delete' | 'user_revoke' | 'candidate_reject',
     nowMs: number,
   ): void;
   clearMatching?(botId: string, rawText: string, nowMs?: number): void;
+  removeBySource?(botId: string, sourceId: string): void;
 }
 
 export function createMemory(
@@ -440,14 +443,27 @@ export function createMemory(
     }
   }
 
+  const hasSimilarActiveOrPending = (botId: string, candidateText: string, nowMs = clock()): boolean =>
+    hasSimilarActiveOrPendingMemory(store, botId, candidateText, nowMs);
+
   function propose(botId: string, reviewId: string, input: Data, allowed: readonly string[]) {
     const proposalText = text(input.text, 'text', MAX_SINGLE_MEMORY_TEXT_CHARS);
+    if (containsSecretCredential(proposalText)) {
+      throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+        field: 'text',
+        reason: 'Memory must not contain API keys, tokens, or credentials.',
+      });
+    }
     const sourceRefs = refs(botId, input.sourceRefs);
     if (!sourceRefs.length || sourceRefs.some((source) => !allowed.includes(source)))
       throw new HostError('MEMORY_SOURCE_NOT_FOUND');
     const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
     const target = targetId ? get(botId, targetId) : undefined;
-    const candidateId = digest([botId, proposalText, sourceRefs.sort(), target?.id, target?.version]);
+    const validUntil = input.until !== undefined ? cleanLocalDate(input.until) : undefined;
+    const tier = input.tier !== undefined ? normalizeTier(input.tier, 'searchable') : undefined;
+    const confidence: 'high' | 'medium' | undefined =
+      input.confidence === 'high' || input.confidence === 'medium' ? input.confidence : undefined;
+    const candidateId = digest([botId, proposalText, sourceRefs.sort(), target?.id, target?.version, validUntil]);
     return (
       store.get<Candidate>('memory_candidates', candidateId) ?? {
         id: candidateId,
@@ -459,6 +475,9 @@ export function createMemory(
         status: 'pending' as const,
         targetMemoryId: target?.id,
         targetVersion: target?.version,
+        ...(validUntil ? { until: validUntil } : {}),
+        ...(tier ? { tier } : {}),
+        ...(confidence ? { confidence } : {}),
         createdAt: clock(),
       }
     );
@@ -936,9 +955,16 @@ export function createMemory(
     'memory.candidates': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
+      const nowMs = clock();
       return store
         .list<Candidate>('memory_candidates')
-        .filter((row) => row.botId === botId && row.status !== 'invalidated')
+        .filter(
+          (row) =>
+            row.botId === botId &&
+            row.status !== 'invalidated' &&
+            row.status !== 'expired' &&
+            !isCandidateExpired(row, nowMs),
+        )
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, 100);
     },
@@ -950,13 +976,14 @@ export function createMemory(
         if (target && target.version !== item.targetVersion && target.version !== input.expectedMemoryVersion) {
           throw new HostError('VERSION_CONFLICT', { id: target.id, version: target.version });
         }
+        const resolvedTier = Object.hasOwn(input, 'tier') ? input.tier : item.tier;
         const saved = save(
           {
             botId: item.botId,
             id: target?.id,
             expectedVersion: target?.version,
             text: input.editedText ?? input.text ?? item.text,
-            ...(Object.hasOwn(input, 'tier') ? { tier: input.tier } : {}),
+            ...(resolvedTier !== undefined ? { tier: resolvedTier } : {}),
             ...(Object.hasOwn(input, 'pinned') ? { pinned: input.pinned } : {}),
             ...(Object.hasOwn(input, 'until') ? { until: input.until } : item.until ? { until: item.until } : {}),
           },
@@ -968,8 +995,15 @@ export function createMemory(
       }),
     'memory.rejectCandidate': (input) =>
       store.transaction(() => {
+        const nowMs = clock();
         const item = candidate(input);
-        return store.put<Candidate>('memory_candidates', { ...item, status: 'rejected', version: item.version + 1 });
+        const rejected = store.put<Candidate>('memory_candidates', {
+          ...item,
+          status: 'rejected',
+          version: item.version + 1,
+        });
+        readdGuardHooks?.record?.(item.botId, item.id, item.text, 'candidate_reject', nowMs);
+        return rejected;
       }),
   };
 
@@ -983,11 +1017,23 @@ export function createMemory(
     sourceRefs: readonly string[],
   ) {
     return store.transaction(() => {
+      const nowMs = clock();
       getBots().active(botId);
       const proposalText = text(input.text, 'text', MAX_SINGLE_ESSENTIAL_BYTES);
+      if (containsSecretCredential(proposalText)) {
+        return { proposed: false, skipped: true, reason: 'secret_forbidden' };
+      }
       const validRefs = refs(botId, [...sourceRefs]);
       const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
       const target = targetId ? get(botId, targetId) : undefined;
+      if (!target) {
+        if (readdGuardHooks?.matches?.(botId, proposalText, nowMs)) {
+          return { proposed: false, skipped: true, reason: 'recently_retired' };
+        }
+        if (hasSimilarActiveOrPending(botId, proposalText, nowMs)) {
+          return { proposed: false, skipped: true, reason: 'duplicate_existing' };
+        }
+      }
       const validUntil = input.until !== undefined ? cleanLocalDate(input.until) : undefined;
       const candidateId = digest([
         botId,
@@ -999,7 +1045,7 @@ export function createMemory(
         validUntil,
       ]);
       const existing = store.get<Candidate>('memory_candidates', candidateId);
-      if (existing && existing.status === 'pending') {
+      if (existing && existing.status === 'pending' && !isCandidateExpired(existing, nowMs)) {
         return { proposed: true, candidateId: existing.id, pendingApproval: true, duplicate: true };
       }
       const saved = store.put<Candidate>('memory_candidates', {
@@ -1013,11 +1059,30 @@ export function createMemory(
         targetMemoryId: target?.id,
         targetVersion: target?.version,
         ...(validUntil ? { until: validUntil } : {}),
-        createdAt: clock(),
+        createdAt: nowMs,
       });
       return { proposed: true, candidateId: saved.id, pendingApproval: true };
     });
   }
+
+  const saveAutoSettled = (
+    botId: string,
+    input: { text: string; targetMemoryId?: string; targetVersion?: number; until?: string },
+    sourceRefs: readonly string[],
+  ) =>
+    saveAutoSettledMemory(
+      {
+        store,
+        nowMs: clock(),
+        assertBotActive: (bid) => getBots().active(bid),
+        getMemory: get,
+        validateRefs: refs,
+        saveMemory: save,
+      },
+      botId,
+      input,
+      sourceRefs,
+    );
 
   /**
    * Directly creates or updates an active BOT memory during an owner 1:1 turn
@@ -1259,6 +1324,8 @@ export function createMemory(
     propose,
     proposeDirect,
     saveDirect,
+    saveAutoSettled,
+    hasSimilarActiveOrPending,
     undoDirectSave,
     revokeEffective,
     restoreEffective,
@@ -1274,6 +1341,9 @@ export function createMemory(
     },
     setReaddGuardHooks(hooks: MemoryReaddGuardHooks) {
       readdGuardHooks = hooks;
+    },
+    removeReaddGuardBySource(botId: string, sourceId: string) {
+      readdGuardHooks?.removeBySource?.(botId, sourceId);
     },
   };
 }

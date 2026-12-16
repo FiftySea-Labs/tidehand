@@ -41,6 +41,15 @@ export type MobileInboxRow =
     }
   | { kind: 'triage_item'; key: string; item: UnifiedInboxItem; hostId: string }
   | {
+      kind: 'memory_group';
+      key: string;
+      botId: string;
+      botName: string;
+      hostId: string;
+      hostAlias?: string;
+      items: UnifiedInboxItem[];
+    }
+  | {
       kind: 'unread_item';
       key: string;
       item: UnreadConversationItem;
@@ -107,7 +116,40 @@ export function buildMobileInboxRows(params: {
       const groupEntries = items.filter((e) => e.item.group === group);
       if (groupEntries.length === 0) continue;
       out.push({ kind: 'group_header', key: `hdr:${group}`, group, count: groupEntries.length });
+
+      // Collapse >= 2 pending memory suggestions from the same host + BOT into a single expandable group card.
+      const memoryBuckets = new Map<string, MobileInboxHostItemEntry[]>();
+      if (group === 'suggest') {
+        for (const entry of groupEntries) {
+          if (entry.item.kind !== 'memory_candidate') continue;
+          const bucketKey = `${entry.hostId}:${entry.item.entity.id}`;
+          const list = memoryBuckets.get(bucketKey);
+          if (list) list.push(entry);
+          else memoryBuckets.set(bucketKey, [entry]);
+        }
+      }
+      const emittedMemoryGroups = new Set<string>();
+
       for (const entry of groupEntries) {
+        if (group === 'suggest' && entry.item.kind === 'memory_candidate') {
+          const bucketKey = `${entry.hostId}:${entry.item.entity.id}`;
+          const bucket = memoryBuckets.get(bucketKey);
+          if (bucket && bucket.length >= 2) {
+            if (!emittedMemoryGroups.has(bucketKey)) {
+              emittedMemoryGroups.add(bucketKey);
+              out.push({
+                kind: 'memory_group',
+                key: `memgrp:${bucketKey}`,
+                botId: entry.item.entity.id,
+                botName: entry.item.entity.name,
+                hostId: entry.hostId,
+                hostAlias: entry.hostAlias,
+                items: bucket.map((b) => b.item),
+              });
+            }
+            continue;
+          }
+        }
         const att = entry.item.payload?.attention as MobileAttentionItem | undefined;
         if (
           att &&

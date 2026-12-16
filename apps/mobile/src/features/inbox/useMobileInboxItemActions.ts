@@ -39,7 +39,12 @@ export function useMobileInboxItemActions(deps: {
     hostId?: string,
   ) => Promise<{ appliedCount: number; undoToken?: string }>;
   respondSwitchOffer: (params: { runId: string; accept: boolean }) => Promise<unknown>;
-  applyMemoryCandidate: (botId: string, candidateId: string, expectedVersion: number) => Promise<unknown>;
+  applyMemoryCandidate: (
+    botId: string,
+    candidateId: string,
+    expectedVersion: number,
+    editedText?: string,
+  ) => Promise<unknown>;
   respondFollowUp: (botId: string, item: never, text: string) => Promise<unknown>;
   closeFollowUp: (botId: string, item: never) => Promise<unknown>;
   sendProactiveFeedbackAction: (params: {
@@ -158,13 +163,14 @@ export function useMobileInboxItemActions(deps: {
           setBusy(false);
         }
       },
-      async onApplyMemory(item) {
+      async onApplyMemory(item, editedText) {
         setBusy(true);
         try {
           await applyMemoryCandidate(
             String(item.payload.botId ?? item.entity.id),
             String(item.payload.candidateId ?? item.ref),
             Number(item.payload.version ?? item.version ?? 1),
+            editedText,
           );
           if (hasUnifiedCap) void fetchUnifiedInbox(item.entity.hostId || activeHostId);
         } finally {

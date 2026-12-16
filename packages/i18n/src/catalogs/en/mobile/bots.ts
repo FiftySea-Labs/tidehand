@@ -413,6 +413,11 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryExpiryClear': 'No expiry',
   'mobile.bots.memoryCurateNow': 'Tidy now',
   'mobile.bots.memoryCurateStarted': 'Memory tidy started',
+  'mobile.bots.memoryReviewWriteMode': 'Auto-learn',
+  'mobile.bots.memoryReviewModeAuto': 'Auto-save',
+  'mobile.bots.memoryReviewModeSuggest': 'Suggest',
+  'mobile.bots.memoryReviewModeOff': 'Off',
+  'mobile.bots.memoryReviewModeUpdated': 'Auto-memory mode updated.',
   'mobile.bots.memoryCurationNothingRestorable':
     'None of the {conflictCount} affected memories can be restored because they changed or their source was deleted.',
   'mobile.bots.memoryExpiredTag': 'Expired',

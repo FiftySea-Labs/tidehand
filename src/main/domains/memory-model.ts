@@ -18,6 +18,7 @@ export const MEMORY_CURATION_STATE_TABLE = 'memory_curation_state';
 
 export const MEMORY_CHANGE_LOG_MAX_PER_BOT = 200;
 export const MEMORY_READD_GUARD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const MEMORY_CANDIDATE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const MEMORY_READD_SIMILARITY_THRESHOLD = 0.8;
 export const MEMORY_READD_MIN_SHARED_TOKENS = 2;
 
@@ -25,7 +26,7 @@ export type MemoryStatus = 'active' | 'paused' | 'retired';
 export type MemoryDemoteReason = 'overflow' | 'curation' | 'user';
 export type MemoryRetireReason = 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'user';
 export type MemoryCurationCadence = 'daily' | 'weekly' | 'off';
-export type MemoryCurationTrigger = 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy';
+export type MemoryCurationTrigger = 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy' | 'review_auto_settle';
 export type MemoryCurationBatchStatus = 'applied' | 'undone' | 'partially_undone' | 'no_op' | 'failed';
 
 export type GlobalUserProfileRecord = Item & {
@@ -66,12 +67,14 @@ export type Candidate = Item & {
   version: number;
   botId: string;
   text: string;
-  status: 'pending' | 'accepted' | 'rejected' | 'invalidated';
+  status: 'pending' | 'accepted' | 'rejected' | 'invalidated' | 'expired';
   sourceRefs: string[];
   reviewId: string;
   targetMemoryId?: string;
   targetVersion?: number;
   until?: string;
+  tier?: MemoryTier;
+  confidence?: 'high' | 'medium';
   createdAt: number;
 };
 
@@ -143,7 +146,7 @@ export type MemorySessionSnapshot = Item & {
 };
 
 export type MemoryCurationItemSummary = {
-  op: 'merged' | 'demoted' | 'retired' | 'expired';
+  op: 'added' | 'updated' | 'merged' | 'demoted' | 'retired' | 'expired';
   primaryId: string;
   affectedIds: string[];
   textPreview: string;
@@ -160,6 +163,8 @@ export type MemoryCurationBatch = Item & {
   baseMemoryEpoch: number;
   afterMemoryEpoch: number;
   counts: {
+    added?: number;
+    updated?: number;
     merged: number;
     demoted: number;
     retired: number;
@@ -168,6 +173,8 @@ export type MemoryCurationBatch = Item & {
   items: MemoryCurationItemSummary[];
   /** Untruncated list of merge-group member IDs for atomic conflict skipping on undo. */
   mergeGroups?: string[][];
+  /** Memory IDs newly created by an auto-settled review batch (retired on undo). */
+  createdMemoryIds?: string[];
   beforeStates: Record<string, Memory>;
   afterVersions: Record<string, number>;
   readdGuardIds: string[];
@@ -179,7 +186,7 @@ export type MemoryCurationBatch = Item & {
 
 export type MemoryCurationBatchPublicView = Omit<
   MemoryCurationBatch,
-  'beforeStates' | 'afterVersions' | 'readdGuardIds' | 'mergeGroups'
+  'beforeStates' | 'afterVersions' | 'readdGuardIds' | 'mergeGroups' | 'createdMemoryIds'
 > & {
   undoable: boolean;
 };
@@ -190,7 +197,7 @@ export type MemoryReaddGuard = Item & {
   batchId?: string;
   normalizedText: string;
   tokens: string[];
-  reason: 'user_delete' | 'user_revoke' | 'curation_retire' | 'curation_merge';
+  reason: 'user_delete' | 'user_revoke' | 'candidate_reject' | 'curation_retire' | 'curation_merge';
   createdAt: number;
   expiresAt: number;
 };
@@ -378,6 +385,16 @@ export function isMemoryExpired(row: Pick<Memory, 'until'>, localToday: string):
   return Boolean(row.until && ISO_DATE_RE.test(row.until) && localToday > row.until);
 }
 
+export function isCandidateExpired(row: { status?: string; createdAt?: number }, nowMs: number = Date.now()): boolean {
+  if (row.status === 'expired') return true;
+  if (row.status !== 'pending') return false;
+  return (
+    typeof row.createdAt === 'number' &&
+    Number.isFinite(row.createdAt) &&
+    nowMs - row.createdAt >= MEMORY_CANDIDATE_TTL_MS
+  );
+}
+
 export function isMemoryEffectiveForPrompt(
   row: Pick<Memory, 'status' | 'enabled' | 'until'>,
   localToday: string,
@@ -449,7 +466,14 @@ export function readdSimilarityMatch(
 }
 
 export function toPublicCurationBatch(batch: MemoryCurationBatch): MemoryCurationBatchPublicView {
-  const { beforeStates: _before, afterVersions: _after, readdGuardIds: _guards, mergeGroups: _groups, ...rest } = batch;
+  const {
+    beforeStates: _before,
+    afterVersions: _after,
+    readdGuardIds: _guards,
+    mergeGroups: _groups,
+    createdMemoryIds: _created,
+    ...rest
+  } = batch;
   return {
     ...rest,
     undoable: batch.status === 'applied' && Object.keys(batch.afterVersions).length > 0,

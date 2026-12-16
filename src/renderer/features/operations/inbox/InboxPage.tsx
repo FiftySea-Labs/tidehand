@@ -24,7 +24,9 @@ import { toast } from '../../../ui/toast';
 import { InboxBatchBar, type UndoToastState } from './InboxBatchBar';
 import type { FlowOptimizationBotOption, FlowOptimizationPayloadView } from './FlowOptimizationBody';
 import { InboxHandledList } from './InboxHandledList';
+import { buildSectionDisplayEntries, isEditableEventTarget } from './inbox-helpers';
 import type { InboxItemHandlers } from './InboxItemBody';
+import { InboxMemoryGroupCard } from './InboxMemoryGroupCard';
 import { InboxTriageCard, sourceLinkForItem } from './InboxTriageCard';
 import { InboxUnreadList } from './InboxUnreadList';
 import { createLeavingTracker, mergeWithLeavingInPlace } from './useLeaving';
@@ -38,15 +40,6 @@ interface FrozenInboxView {
 }
 
 const UNDO_TOAST_MS = 5_000;
-
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return Boolean(
-    target.closest(
-      'input, textarea, select, [contenteditable="true"], [role="menu"], [role="listbox"], [role="slider"], [role="radiogroup"]',
-    ),
-  );
-}
 
 /**
  * Unified Desktop Operations Inbox (`/inbox`):
@@ -314,6 +307,29 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     lastToggledId = id;
   }
 
+  const toggleSelectMany = (ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = ids.every((id) => next.has(id));
+      for (const id of ids) allSelected ? next.delete(id) : next.add(id);
+      return next;
+    });
+  };
+  const handleGroupMemoryBatch = (batchAction: 'apply_memory' | 'reject_memory', groupItems: UnifiedInboxItem[]) => {
+    if (groupItems.length === 0) return;
+    void action.execute(
+      async () => {
+        const res = await invoke<InboxBatchActionResponse>('inbox.batchAction', {
+          action: batchAction,
+          targets: groupItems.map((item) => ({ itemId: item.id, expectedVersion: item.version })),
+        });
+        if (res.appliedCount > 0)
+          showUndoToast(translate('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken);
+      },
+      () => void runRefresh(),
+    );
+  };
   function clearSelection() {
     setSelectedIds(new Set<string>());
     lastToggledId = undefined;
@@ -1071,27 +1087,43 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                       </Show>
                     </h2>
                     <div class="uinbox-list">
-                      <For each={section.rows}>
-                        {(item) => (
-                          <InboxTriageCard
-                            item={item}
-                            leaving={leavingMap().has(item.id)}
-                            selected={selectedIds().has(item.id)}
-                            focused={focusedId() === item.id}
-                            busy={action.pending()}
-                            remoteActive={props.remoteActive}
-                            error={action.error()}
-                            onToggleSelect={toggleSelect}
-                            onFocusItem={setFocusedId}
-                            onPointerEnterActions={freezeLayoutOnHover}
-                            onPointerLeaveActions={releaseHoverFreezeIfClean}
-                            setCardRef={(id, el) => {
-                              if (el) rowRefs.set(id, el);
-                              else rowRefs.delete(id);
-                            }}
-                            handlers={itemHandlers}
-                          />
-                        )}
+                      <For each={buildSectionDisplayEntries(section.rows)}>
+                        {(entry) =>
+                          entry.kind === 'memory_group' ? (
+                            <InboxMemoryGroupCard
+                              items={entry.items}
+                              leavingIds={leavingMap()}
+                              selectedIds={selectedIds()}
+                              busy={action.pending()}
+                              remoteActive={props.remoteActive}
+                              error={action.error()}
+                              onToggleSelectMany={toggleSelectMany}
+                              onBatchMemoryAction={handleGroupMemoryBatch}
+                              onPointerEnterActions={freezeLayoutOnHover}
+                              onPointerLeaveActions={releaseHoverFreezeIfClean}
+                              handlers={itemHandlers}
+                            />
+                          ) : (
+                            <InboxTriageCard
+                              item={entry.item}
+                              leaving={leavingMap().has(entry.item.id)}
+                              selected={selectedIds().has(entry.item.id)}
+                              focused={focusedId() === entry.item.id}
+                              busy={action.pending()}
+                              remoteActive={props.remoteActive}
+                              error={action.error()}
+                              onToggleSelect={toggleSelect}
+                              onFocusItem={setFocusedId}
+                              onPointerEnterActions={freezeLayoutOnHover}
+                              onPointerLeaveActions={releaseHoverFreezeIfClean}
+                              setCardRef={(id, el) => {
+                                if (el) rowRefs.set(id, el);
+                                else rowRefs.delete(id);
+                              }}
+                              handlers={itemHandlers}
+                            />
+                          )
+                        }
                       </For>
                     </div>
                   </section>

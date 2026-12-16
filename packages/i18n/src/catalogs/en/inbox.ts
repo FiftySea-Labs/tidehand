@@ -136,4 +136,10 @@ export const enInbox = defineMessages('inbox', {
     'This Flow was edited after the suggestion was applied. Roll back anyway and overwrite with a new version?',
   'inbox.skillLearning.appliedToast': 'Applied update to "{name}"',
   'inbox.skillLearning.rolledBackToast': 'Rolled back Skill change for "{name}"',
+  'inbox.memoryGroup.summary': '{count} memory suggestions',
+  'inbox.memoryGroup.moreCount': '+{count} more',
+  'inbox.memoryGroup.expand': 'Review all ({count})',
+  'inbox.memoryGroup.collapse': 'Collapse',
+  'inbox.memoryGroup.applyAll': 'Accept all',
+  'inbox.memoryGroup.rejectAll': 'Dismiss all',
 });

@@ -30,6 +30,7 @@ import {
 } from './skill-learning-suggestions';
 import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
 import { digest } from './common';
+import { isCandidateExpired } from './memory-model';
 import { createInboxTranslator, summarizeAttention } from './inbox-attention-summary';
 import { resolveRunEntity } from './inbox-entity-resolver';
 import {
@@ -723,7 +724,7 @@ export const memoryCandidatesSourceProvider: InboxSourceProvider = {
     const rows = queryPendingMemoryCandidates<MemoryCandidateRow>(ctx.store, 200);
     const items: UnifiedInboxItem[] = [];
     for (const cand of rows) {
-      if (!ctx.activeBotIds.has(cand.botId)) continue;
+      if (!ctx.activeBotIds.has(cand.botId) || isCandidateExpired(cand, ctx.nowMs)) continue;
       const botName = ctx.botNames.get(cand.botId) ?? cand.botId;
       const targetMemory = cand.targetMemoryId
         ? ctx.store.get<Item & { text?: string; tier?: string }>('memories', cand.targetMemoryId)

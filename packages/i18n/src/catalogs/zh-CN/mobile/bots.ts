@@ -406,6 +406,11 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.memoryExpiryClear': '永久',
   'mobile.bots.memoryCurateNow': '立即整理',
   'mobile.bots.memoryCurateStarted': '已启动记忆整理',
+  'mobile.bots.memoryReviewWriteMode': '自动记忆',
+  'mobile.bots.memoryReviewModeAuto': '自动沉淀',
+  'mobile.bots.memoryReviewModeSuggest': '仅建议',
+  'mobile.bots.memoryReviewModeOff': '关闭',
+  'mobile.bots.memoryReviewModeUpdated': '自动记忆策略已更新。',
   'mobile.bots.memoryCurationNothingRestorable':
     '该批次的 {conflictCount} 条记忆均已被改动或原始来源已删除，无法撤销。',
   'mobile.bots.memoryExpiredTag': '已过期',

@@ -15,6 +15,8 @@ import type {
   MobileMemoryBudget,
   MobileMemoryCandidate,
   MobileMemoryItem,
+  MobileMemoryReviewSettings,
+  MobileMemoryReviewWriteMode,
   MobileMemoryUndoPreview,
   MobileMemoryUndoResult,
   MobileSessionContextSnapshot,
@@ -96,8 +98,18 @@ export function BotInspectorModal(props: {
     batchId: string,
     mode?: 'strict' | 'skip_conflicts',
   ) => Promise<MobileMemoryUndoResult>;
+  onLoadReviewSettings?: (botId: string) => Promise<MobileMemoryReviewSettings | null>;
+  onSaveReviewSettings?: (
+    botId: string,
+    input: { writeMode: MobileMemoryReviewWriteMode; expectedVersion?: number },
+  ) => Promise<MobileMemoryReviewSettings>;
   onLoadCandidates?: (botId: string) => Promise<MobileMemoryCandidate[]>;
-  onApproveCandidate?: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
+  onApproveCandidate?: (
+    botId: string,
+    candidateId: string,
+    expectedVersion: number,
+    editedText?: string,
+  ) => Promise<void>;
   onRejectCandidate?: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
   onLoadFollowUps: (botId: string) => Promise<MobileFollowUpRecord[]>;
   onRespondFollowUp: (botId: string, followUp: MobileFollowUpRecord, text: string) => Promise<void>;
@@ -158,6 +170,7 @@ export function BotInspectorModal(props: {
   const [memoryItems, setMemoryItems] = useState<MobileMemoryItem[]>([]);
   const [memoryBudget, setMemoryBudget] = useState<MobileMemoryBudget | null>(null);
   const [memoryCandidates, setMemoryCandidates] = useState<MobileMemoryCandidate[]>([]);
+  const [memoryReviewSettings, setMemoryReviewSettings] = useState<MobileMemoryReviewSettings | null>(null);
   const [memoryFilter, setMemoryFilter] = useState<MobileMemoryFilter>('active');
   const [memoryQuery, setMemoryQuery] = useState('');
   const [memoryError, setMemoryError] = useState<string | null>(null);
@@ -266,6 +279,14 @@ export function BotInspectorModal(props: {
           .catch(() => setMemoryCandidates([]));
       } else {
         setMemoryCandidates([]);
+      }
+      if (props.canReviewMemoryCandidates && props.memoryLifecycleSupported && props.onLoadReviewSettings) {
+        void props
+          .onLoadReviewSettings(botId)
+          .then(setMemoryReviewSettings)
+          .catch(() => setMemoryReviewSettings(null));
+      } else {
+        setMemoryReviewSettings(null);
       }
     } else if (tab === 'activity') {
       void props
@@ -737,6 +758,18 @@ export function BotInspectorModal(props: {
           onCurateMemoryNow={props.onCurateMemoryNow}
           onPreviewUndoCuration={props.onPreviewUndoCuration}
           onUndoCurationBatch={props.onUndoCurationBatch}
+          reviewSettings={memoryReviewSettings}
+          onSaveReviewWriteMode={
+            props.onSaveReviewSettings
+              ? async (mode) => {
+                  const saved = await props.onSaveReviewSettings!(bot.id, {
+                    writeMode: mode,
+                    expectedVersion: memoryReviewSettings?.version,
+                  });
+                  setMemoryReviewSettings(saved);
+                }
+              : undefined
+          }
         />
       ) : null}
 

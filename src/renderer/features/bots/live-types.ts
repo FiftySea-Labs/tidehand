@@ -208,7 +208,7 @@ export interface Memory {
 }
 
 export interface MemoryCurationItemView {
-  op: 'merged' | 'demoted' | 'retired' | 'expired';
+  op: 'added' | 'updated' | 'merged' | 'demoted' | 'retired' | 'expired';
   primaryId: string;
   affectedIds: string[];
   textPreview: string;
@@ -219,10 +219,12 @@ export interface MemoryCurationBatchView {
   id: string;
   version: number;
   botId: string;
-  trigger: 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy';
+  trigger: 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy' | 'review_auto_settle';
   status: 'applied' | 'undone' | 'partially_undone' | 'no_op' | 'failed';
   localDate: string;
   counts: {
+    added?: number;
+    updated?: number;
     merged: number;
     demoted: number;
     retired: number;

@@ -24,6 +24,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryInboxTriageRecords } from '../storage/indexed-queries';
+import { MEMORY_READD_GUARDS_TABLE, type MemoryReaddGuard } from './memory-model';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
 import { triageDocId } from '../../shared/inbox-triage-state';
 import {
@@ -1146,13 +1147,21 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       if (entry.kind === 'reject_memory') {
         let restoredCount = 0;
         for (const candId of entry.candidateIds) {
-          const cand = store.get<Item & { status?: string; version?: number }>(STORE_TABLES.memory_candidates, candId);
+          const cand = store.get<Item & { botId?: string; status?: string; version?: number }>(
+            STORE_TABLES.memory_candidates,
+            candId,
+          );
           if (cand && cand.status === 'rejected') {
             store.put(STORE_TABLES.memory_candidates, {
               ...cand,
               status: 'pending',
               version: (cand.version ?? 0) + 1,
             });
+            for (const guard of store.list<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE)) {
+              if (guard.sourceMemoryId === candId && guard.reason === 'candidate_reject') {
+                store.remove(MEMORY_READD_GUARDS_TABLE, guard.id);
+              }
+            }
             restoredCount += 1;
           }
         }

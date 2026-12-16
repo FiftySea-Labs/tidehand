@@ -46,6 +46,8 @@ import type {
   MobileMemoryBudget,
   MobileMemoryCandidate,
   MobileMemoryItem,
+  MobileMemoryReviewSettings,
+  MobileMemoryReviewWriteMode,
   MobileMemoryUndoPreview,
   MobileMemoryUndoResult,
   MobileRewindCommitResult,
@@ -867,6 +869,11 @@ export interface RemoteAppContextValue {
     batchId: string,
     mode?: 'strict' | 'skip_conflicts',
   ) => Promise<MobileMemoryUndoResult>;
+  getMemoryReviewSettings: (botId: string) => Promise<MobileMemoryReviewSettings | null>;
+  saveMemoryReviewSettings: (
+    botId: string,
+    input: { writeMode: MobileMemoryReviewWriteMode; expectedVersion?: number },
+  ) => Promise<MobileMemoryReviewSettings>;
   listMemoryCandidates: (botId: string) => Promise<MobileMemoryCandidate[]>;
   applyMemoryCandidate: (
     botId: string,
