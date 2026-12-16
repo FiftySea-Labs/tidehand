@@ -10,6 +10,9 @@ export function formatCurationSummary(
   t: ReturnType<typeof usePreferences>['t'],
 ): string {
   const parts: string[] = [];
+  if ((counts.added ?? 0) > 0) parts.push(t('desktop.bots.memoryCurationAddedCount', { count: counts.added ?? 0 }));
+  if ((counts.updated ?? 0) > 0)
+    parts.push(t('desktop.bots.memoryCurationUpdatedCount', { count: counts.updated ?? 0 }));
   if (counts.merged > 0) parts.push(t('desktop.bots.memoryCurationMergedCount', { count: counts.merged }));
   if (counts.demoted > 0) parts.push(t('desktop.bots.memoryCurationDemotedCount', { count: counts.demoted }));
   if (counts.retired > 0) parts.push(t('desktop.bots.memoryCurationRetiredCount', { count: counts.retired }));
@@ -125,9 +128,14 @@ export function MemoryCurationBanner(props: { botId: string; batch: MemoryCurati
       <div class="memory-curation-banner">
         <div class="memory-curation-banner-head">
           <span>
-            {t('desktop.bots.memoryCurationBanner', {
-              summary: formatCurationSummary(props.batch.counts, t),
-            })}
+            {t(
+              props.batch.trigger === 'review_auto_settle'
+                ? 'desktop.bots.memoryAutoSettleBanner'
+                : 'desktop.bots.memoryCurationBanner',
+              {
+                summary: formatCurationSummary(props.batch.counts, t),
+              },
+            )}
           </span>
         </div>
         <div class="memory-curation-banner-actions">

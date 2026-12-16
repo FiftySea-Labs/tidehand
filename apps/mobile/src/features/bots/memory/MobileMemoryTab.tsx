@@ -6,6 +6,8 @@ import type {
   MobileMemoryBudget,
   MobileMemoryCandidate,
   MobileMemoryItem,
+  MobileMemoryReviewSettings,
+  MobileMemoryReviewWriteMode,
   MobileMemoryUndoPreview,
   MobileMemoryUndoResult,
 } from '../controlAndInsightsStore';
@@ -49,7 +51,12 @@ export function MobileMemoryTab(props: {
     tier?: 'essential' | 'searchable';
   }) => Promise<MobileMemoryItem | undefined>;
   onDeleteMemory?: (botId: string, id: string, expectedVersion: number) => Promise<void>;
-  onApproveCandidate?: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
+  onApproveCandidate?: (
+    botId: string,
+    candidateId: string,
+    expectedVersion: number,
+    editedText?: string,
+  ) => Promise<void>;
   onRejectCandidate?: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
   onSetMemoryTier?: (
     botId: string,
@@ -67,11 +74,15 @@ export function MobileMemoryTab(props: {
     batchId: string,
     mode?: 'strict' | 'skip_conflicts',
   ) => Promise<MobileMemoryUndoResult>;
+  reviewSettings?: MobileMemoryReviewSettings | null;
+  onSaveReviewWriteMode?: (mode: MobileMemoryReviewWriteMode) => Promise<void>;
 }) {
   const { theme } = useMobileTheme();
   const [newDraft, setNewDraft] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pendingConflictBatchId, setPendingConflictBatchId] = useState<string | null>(null);
+  const [editingCandidateId, setEditingCandidateId] = useState<string | null>(null);
+  const [editingCandidateDraft, setEditingCandidateDraft] = useState('');
 
   const visibleItems = useMemo(() => {
     if (props.error) return [];
@@ -192,17 +203,97 @@ export function MobileMemoryTab(props: {
             ) : null}
           </View>
 
+          {props.canReviewMemoryCandidates &&
+          props.memoryLifecycleSupported &&
+          props.reviewSettings &&
+          props.onSaveReviewWriteMode ? (
+            <View style={styles.rowBetween}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
+                {tMobile(props.language, 'mobile.bots.memoryReviewWriteMode')}
+              </Text>
+              <View style={styles.filterRow}>
+                {(
+                  [
+                    ['auto_searchable', 'mobile.bots.memoryReviewModeAuto'],
+                    ['suggest_only', 'mobile.bots.memoryReviewModeSuggest'],
+                    ['off', 'mobile.bots.memoryReviewModeOff'],
+                  ] as const
+                ).map(([mode, labelKey]) => {
+                  const active = props.reviewSettings?.writeMode === mode;
+                  return (
+                    <Pressable
+                      key={mode}
+                      disabled={props.busy || active}
+                      onPress={() =>
+                        props.onRun(
+                          () => props.onSaveReviewWriteMode!(mode),
+                          tMobile(props.language, 'mobile.bots.memoryReviewModeUpdated'),
+                        )
+                      }
+                      style={[
+                        styles.filterChip,
+                        {
+                          backgroundColor: active ? theme.colors.quiet : 'transparent',
+                          borderColor: active ? theme.colors.border : 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? theme.colors.text : theme.colors.muted,
+                          fontSize: 11.5,
+                          fontWeight: active ? '600' : '400',
+                        }}
+                      >
+                        {tMobile(props.language, labelKey)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
           {latestBatch && props.canWriteMemory && props.onUndoCurationBatch ? (
             <View
               style={[styles.curationBanner, { borderColor: theme.colors.border, backgroundColor: theme.colors.quiet }]}
             >
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.text, fontSize: 12, flex: 1 }}>
-                  {latestBatch.localDate} ·{' '}
-                  {latestBatch.counts.merged +
-                    latestBatch.counts.demoted +
-                    latestBatch.counts.retired +
-                    latestBatch.counts.expired}
+                  {(() => {
+                    const c = latestBatch.counts;
+                    const parts: string[] = [];
+                    if ((c.added ?? 0) > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationAddedCount', { count: c.added ?? 0 }),
+                      );
+                    if ((c.updated ?? 0) > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationUpdatedCount', { count: c.updated ?? 0 }),
+                      );
+                    if (c.merged > 0)
+                      parts.push(tMobile(props.language, 'mobile.bots.memoryCurationMergedCount', { count: c.merged }));
+                    if (c.demoted > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationDemotedCount', { count: c.demoted }),
+                      );
+                    if (c.retired > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationRetiredCount', { count: c.retired }),
+                      );
+                    if (c.expired > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationExpiredCount', { count: c.expired }),
+                      );
+                    const summary = parts.join(' · ') || '0';
+                    return tMobile(
+                      props.language,
+                      latestBatch.trigger === 'review_auto_settle'
+                        ? 'mobile.bots.memoryAutoSavedBanner'
+                        : 'mobile.bots.memoryCuratedBanner',
+                      { date: latestBatch.localDate, summary },
+                    );
+                  })()}
                 </Text>
                 <Pressable
                   disabled={props.busy}
@@ -320,63 +411,175 @@ export function MobileMemoryTab(props: {
               <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
                 {tMobile(props.language, 'mobile.bots.pendingMemoryCandidates', { count: props.candidates.length })}
               </Text>
-              {props.candidates.map((cand) => (
-                <View
-                  key={cand.id}
-                  style={[
-                    styles.memoryRow,
-                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{cand.text}</Text>
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                    {props.onApproveCandidate ? (
-                      <Pressable
-                        disabled={props.busy}
-                        onPress={() =>
-                          props.onRun(
-                            async () => {
-                              await props.onApproveCandidate!(props.botId, cand.id, cand.version);
-                              await props.onRefresh();
-                            },
-                            tMobile(props.language, 'mobile.bots.candidateApproved'),
-                          )
-                        }
-                        style={[
-                          styles.pillBtn,
-                          { backgroundColor: theme.colors.selected, borderColor: theme.colors.accent },
-                        ]}
+              {props.candidates.map((cand) => {
+                const isEditing = editingCandidateId === cand.id;
+                const prevTarget = cand.targetMemoryId
+                  ? props.items.find((it) => it.id === cand.targetMemoryId)
+                  : undefined;
+                const previousText =
+                  prevTarget?.text && prevTarget.text.trim() !== cand.text.trim() ? prevTarget.text.trim() : undefined;
+                return (
+                  <View
+                    key={cand.id}
+                    style={[
+                      styles.memoryRow,
+                      { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                    ]}
+                  >
+                    {previousText ? (
+                      <Text
+                        style={{
+                          color: theme.colors.muted,
+                          fontSize: 12,
+                          lineHeight: 17,
+                          textDecorationLine: 'line-through',
+                        }}
+                        numberOfLines={2}
                       >
-                        <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                          {tMobile(props.language, 'mobile.bots.approve')}
-                        </Text>
-                      </Pressable>
+                        {tMobile(props.language, 'mobile.bots.memoryPreviousText', { text: previousText })}
+                      </Text>
                     ) : null}
-                    {props.onRejectCandidate ? (
-                      <Pressable
-                        disabled={props.busy}
-                        onPress={() =>
-                          props.onRun(
-                            async () => {
-                              await props.onRejectCandidate!(props.botId, cand.id, cand.version);
-                              await props.onRefresh();
+                    {isEditing ? (
+                      <>
+                        <TextInput
+                          multiline
+                          value={editingCandidateDraft}
+                          onChangeText={setEditingCandidateDraft}
+                          placeholder={tMobile(props.language, 'inbox.editMemoryPlaceholder')}
+                          placeholderTextColor={theme.colors.muted}
+                          style={[
+                            styles.input,
+                            {
+                              minHeight: 68,
+                              textAlignVertical: 'top',
+                              backgroundColor: theme.colors.surface,
+                              borderColor: theme.colors.border,
+                              color: theme.colors.text,
                             },
-                            tMobile(props.language, 'mobile.bots.candidateRejected'),
-                          )
-                        }
-                        style={[
-                          styles.pillBtn,
-                          { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                          {tMobile(props.language, 'mobile.bots.reject')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
+                          ]}
+                        />
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                          <Pressable
+                            disabled={props.busy}
+                            onPress={() => {
+                              setEditingCandidateId(null);
+                              setEditingCandidateDraft('');
+                            }}
+                            style={[
+                              styles.pillBtn,
+                              { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                            ]}
+                          >
+                            <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
+                              {tMobile(props.language, 'inbox.action.cancel')}
+                            </Text>
+                          </Pressable>
+                          {props.onApproveCandidate ? (
+                            <Pressable
+                              disabled={props.busy || !editingCandidateDraft.trim()}
+                              onPress={() =>
+                                props.onRun(
+                                  async () => {
+                                    await props.onApproveCandidate!(
+                                      props.botId,
+                                      cand.id,
+                                      cand.version,
+                                      editingCandidateDraft.trim(),
+                                    );
+                                    setEditingCandidateId(null);
+                                    setEditingCandidateDraft('');
+                                    await props.onRefresh();
+                                  },
+                                  tMobile(props.language, 'mobile.bots.candidateApproved'),
+                                )
+                              }
+                              style={[
+                                styles.pillBtn,
+                                {
+                                  backgroundColor: theme.colors.ctaNeutral,
+                                  borderColor: theme.colors.ctaNeutral,
+                                  opacity: props.busy || !editingCandidateDraft.trim() ? 0.45 : 1,
+                                },
+                              ]}
+                            >
+                              <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 12, fontWeight: '600' }}>
+                                {tMobile(props.language, 'inbox.action.saveApply')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      </>
+                    ) : (
+                      <>
+                        <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{cand.text}</Text>
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                          {props.onApproveCandidate ? (
+                            <Pressable
+                              disabled={props.busy}
+                              onPress={() => {
+                                setEditingCandidateId(cand.id);
+                                setEditingCandidateDraft(cand.text);
+                              }}
+                              style={[
+                                styles.pillBtn,
+                                { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                              ]}
+                            >
+                              <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
+                                {tMobile(props.language, 'inbox.action.edit')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          {props.onRejectCandidate ? (
+                            <Pressable
+                              disabled={props.busy}
+                              onPress={() =>
+                                props.onRun(
+                                  async () => {
+                                    await props.onRejectCandidate!(props.botId, cand.id, cand.version);
+                                    await props.onRefresh();
+                                  },
+                                  tMobile(props.language, 'mobile.bots.candidateRejected'),
+                                )
+                              }
+                              style={[
+                                styles.pillBtn,
+                                { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                              ]}
+                            >
+                              <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
+                                {tMobile(props.language, 'mobile.bots.reject')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          {props.onApproveCandidate ? (
+                            <Pressable
+                              disabled={props.busy}
+                              onPress={() =>
+                                props.onRun(
+                                  async () => {
+                                    await props.onApproveCandidate!(props.botId, cand.id, cand.version);
+                                    await props.onRefresh();
+                                  },
+                                  tMobile(props.language, 'mobile.bots.candidateApproved'),
+                                )
+                              }
+                              style={[
+                                styles.pillBtn,
+                                { backgroundColor: theme.colors.ctaNeutral, borderColor: theme.colors.ctaNeutral },
+                              ]}
+                            >
+                              <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 12, fontWeight: '600' }}>
+                                {tMobile(props.language, 'mobile.bots.approve')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      </>
+                    )}
                   </View>
-                </View>
-              ))}
+                );
+              })}
             </View>
           ) : null}
         </View>

@@ -34,6 +34,7 @@ import { MemorySuggestionsStrip } from './memory/MemorySuggestionsStrip';
 export { filterVisibleMemorySourceRefs, isCollapsibleMemoryText };
 
 type Revision = { id: string; version: number; text: string; updatedAt: number };
+type ReviewWriteMode = 'auto_searchable' | 'suggest_only' | 'off';
 type ReviewSettings = {
   version?: number;
   enabled?: boolean;
@@ -41,6 +42,8 @@ type ReviewSettings = {
   minute?: number;
   timezone?: string;
   sessionIds?: string[];
+  eventDriven?: boolean;
+  writeMode?: ReviewWriteMode;
 };
 type RowMenuState = {
   memory: Memory;
@@ -848,9 +851,13 @@ function ReviewFields(props: {
   onClose: () => void;
 }) {
   const { t } = usePreferences();
+  const [writeMode, setWriteMode] = createSignal<ReviewWriteMode>(
+    props.settings.writeMode ??
+      (props.settings.eventDriven === false && !props.settings.enabled ? 'off' : 'auto_searchable'),
+  );
   const [enabled, setEnabled] = createSignal(props.settings.enabled ?? false);
   const [time, setTime] = createSignal(
-    `${String(props.settings.hour ?? 18).padStart(2, '0')}:${String(props.settings.minute ?? 0).padStart(2, '0')}`,
+    `${String(props.settings.hour ?? 20).padStart(2, '0')}:${String(props.settings.minute ?? 0).padStart(2, '0')}`,
   );
   const [timezone, setTimezone] = createSignal(
     props.settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -874,19 +881,35 @@ function ReviewFields(props: {
           setSavedCurationVersion(updatedCuration.version);
           setSavedCurationCadence(updatedCuration.cadence);
         }
+        const effectiveScheduledEnabled = writeMode() === 'off' ? false : enabled();
         return invoke('memory.saveReviewSettings', {
           botId: props.botId,
           expectedVersion: props.settings.version,
-          enabled: enabled(),
+          writeMode: writeMode(),
+          eventDriven: writeMode() !== 'off',
+          enabled: effectiveScheduledEnabled,
           hour,
           minute,
           timezone: timezone().trim(),
           sessionIds: selected(),
         });
       }}
-      disabled={enabled() && (!selected().length || !time() || !timezone().trim())}
+      disabled={writeMode() !== 'off' && enabled() && (!time() || !timezone().trim())}
       onSuccess={props.onClose}
     >
+      <div class="field">
+        <span>{t('desktop.bots.memoryReviewWriteMode')}</span>
+        <ChoiceGroup<ReviewWriteMode>
+          label={t('desktop.bots.memoryReviewWriteMode')}
+          value={writeMode()}
+          items={[
+            { value: 'auto_searchable', label: t('desktop.bots.memoryReviewModeAuto') },
+            { value: 'suggest_only', label: t('desktop.bots.memoryReviewModeSuggest') },
+            { value: 'off', label: t('desktop.bots.memoryReviewModeOff') },
+          ]}
+          onChange={setWriteMode}
+        />
+      </div>
       <div class="field">
         <span>{t('desktop.bots.memoryCurationCadence')}</span>
         <ChoiceGroup<'daily' | 'weekly' | 'off'>
@@ -900,25 +923,33 @@ function ReviewFields(props: {
           onChange={setCurationCadence}
         />
       </div>
-      <CheckField label={t('desktop.bots.enableExperienceReview')} checked={enabled()} onChange={setEnabled} />
-      <div class="field-grid">
-        <Field label={t('desktop.base.time')} type="time" required value={time()} onInput={setTime} />
-        <Field label={t('desktop.base.timezone')} required value={timezone()} onInput={setTimezone} />
-      </div>
-      <fieldset class="live-fieldset">
-        <legend>{t('desktop.base.conversations')}</legend>
-        <For each={props.sessions}>
-          {(session) => (
-            <CheckField
-              label={session.title}
-              checked={selected().includes(session.id)}
-              onChange={(checked) =>
-                setSelected((items) => (checked ? [...items, session.id] : items.filter((id) => id !== session.id)))
-              }
-            />
-          )}
-        </For>
-      </fieldset>
+      <Show when={writeMode() !== 'off'}>
+        <CheckField label={t('desktop.bots.enableExperienceReview')} checked={enabled()} onChange={setEnabled} />
+        <Show when={enabled()}>
+          <div class="field-grid">
+            <Field label={t('desktop.base.time')} type="time" required value={time()} onInput={setTime} />
+            <Field label={t('desktop.base.timezone')} required value={timezone()} onInput={setTimezone} />
+          </div>
+          <Show when={props.sessions.length > 0}>
+            <fieldset class="live-fieldset">
+              <legend>{t('desktop.base.conversations')}</legend>
+              <For each={props.sessions}>
+                {(session) => (
+                  <CheckField
+                    label={session.title}
+                    checked={selected().includes(session.id)}
+                    onChange={(checked) =>
+                      setSelected((items) =>
+                        checked ? [...items, session.id] : items.filter((id) => id !== session.id),
+                      )
+                    }
+                  />
+                )}
+              </For>
+            </fieldset>
+          </Show>
+        </Show>
+      </Show>
     </LiveForm>
   );
 }

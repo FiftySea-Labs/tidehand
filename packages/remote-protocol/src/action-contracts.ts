@@ -357,6 +357,8 @@ const REMOTE_ACTION_SPECS = {
   'memory.undoCurationBatch': capWrite('memory-lifecycle-v1'),
   'memory.curationSettings': capRead('memory-lifecycle-v1'),
   'memory.saveCurationSettings': capWrite('memory-lifecycle-v1'),
+  'memory.reviewSettings': capRead('memory-lifecycle-v1'),
+  'memory.saveReviewSettings': capWrite('memory-lifecycle-v1'),
 
   // Unified Inbox expansion & flat batch processing (unified-inbox-v1)
   'inbox.snapshot': capRead('unified-inbox-v1', { coalescable: true, timeoutMs: 12_000 }),

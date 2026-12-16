@@ -179,3 +179,49 @@ test('formatMobileUnreadTimestamp and isForegroundAppState handle boundaries cle
   assert.equal(isForegroundAppState('background'), false);
   assert.equal(isForegroundAppState('inactive'), false);
 });
+
+test('buildMobileInboxRows collapses >= 2 memory_candidate items per host + BOT into one memory_group row', () => {
+  const makeMemoryCand = (id: string, botId: string, botName: string): UnifiedInboxItem => ({
+    id,
+    kind: 'memory_candidate',
+    group: 'suggest',
+    ref: id,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    fingerprint: `fp:${id}`,
+    availability: 'all',
+    blocking: false,
+    batchActions: ['apply_memory', 'reject_memory'],
+    entity: { kind: 'bot', id: botId, name: botName },
+    title: id,
+    summary: id,
+    payload: { botId, candidateId: id, text: id, version: 1 },
+  });
+
+  const rows = buildMobileInboxRows({
+    tab: 'pending',
+    items: [
+      { item: makeMemoryCand('m1', 'bot-game', 'Game Bot'), hostId: 'h1' },
+      { item: makeMemoryCand('m2', 'bot-game', 'Game Bot'), hostId: 'h1' },
+      { item: makeMemoryCand('m3', 'bot-game', 'Game Bot'), hostId: 'h1' },
+      { item: makeMemoryCand('m4', 'bot-other', 'Other Bot'), hostId: 'h1' },
+      { item: makeMemoryCand('m5', 'bot-game', 'Game Bot'), hostId: 'h2' },
+    ],
+    unread: [],
+    resolved: [],
+    emptyPendingLabel: 'Empty',
+    emptyHandledLabel: 'Empty',
+  });
+
+  const memGroups = rows.filter((r) => r.kind === 'memory_group');
+  assert.equal(memGroups.length, 1);
+  assert.equal(memGroups[0]!.botId, 'bot-game');
+  assert.equal(memGroups[0]!.items.length, 3);
+
+  const singles = rows.filter((r) => r.kind === 'triage_item');
+  assert.equal(singles.length, 2);
+  assert.deepEqual(
+    singles.map((s) => s.item.id),
+    ['m4', 'm5'],
+  );
+});

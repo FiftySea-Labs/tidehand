@@ -861,8 +861,8 @@ test('#10B: idle_flush debounce timer resets on new turns, triggers idle_flush r
     const bot = bots.handlers['bots.save']({ name: 'Idle Bot', role: 'Helper' }) as { id: string };
     const sess = bots.handlers['conversations.create']({ botId: bot.id, title: 'Work' }) as { id: string };
 
-    // Seed 3 completed owner turns so idle_flush meets MEMORY_EVENT_MIN_BOUNDARY_TURNS (3).
-    for (let i = 1; i <= 3; i += 1) {
+    // Seed 8 completed owner turns so idle_flush meets MEMORY_EVENT_IDLE_MIN_TURNS (8).
+    for (let i = 1; i <= 8; i += 1) {
       store.put(STORE_TABLES.messages, {
         id: `u-${i}`,
         botId: bot.id,
@@ -906,7 +906,7 @@ test('#10B: idle_flush debounce timer resets on new turns, triggers idle_flush r
     // Scheduling and then calling close() must cancel pending timers cleanly.
     const bot2 = bots.handlers['bots.save']({ name: 'Bot 2', role: 'Helper 2' }) as { id: string };
     const sess2 = bots.handlers['conversations.create']({ botId: bot2.id, title: 'Work 2' }) as { id: string };
-    for (let i = 1; i <= 3; i += 1) {
+    for (let i = 1; i <= 8; i += 1) {
       store.put(STORE_TABLES.messages, {
         id: `u2-${i}`,
         botId: bot2.id,

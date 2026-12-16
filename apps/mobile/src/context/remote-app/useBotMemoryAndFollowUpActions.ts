@@ -12,6 +12,8 @@ import type {
   MobileMemoryBudget,
   MobileMemoryCandidate,
   MobileMemoryItem,
+  MobileMemoryReviewSettings,
+  MobileMemoryReviewWriteMode,
   MobileMemoryUndoPreview,
   MobileMemoryUndoResult,
   MobileRewindCommitResult,
@@ -182,6 +184,61 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       return rpc.invoke<MobileMemoryUndoResult>('memory.undoCurationBatch', { botId, batchId, mode });
+    },
+    [getActiveRpc],
+  );
+
+  const getMemoryReviewSettings = useCallback(
+    async (botId: string): Promise<MobileMemoryReviewSettings | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      try {
+        const res = await rpc.invoke<Record<string, unknown>>('memory.reviewSettings', { botId });
+        if (!res || typeof res !== 'object') return null;
+        const rawMode = res.writeMode;
+        const writeMode: MobileMemoryReviewWriteMode =
+          rawMode === 'auto_searchable' || rawMode === 'suggest_only' || rawMode === 'off'
+            ? rawMode
+            : res.eventDriven === false && res.enabled !== true
+              ? 'off'
+              : 'auto_searchable';
+        return {
+          botId,
+          version: typeof res.version === 'number' ? res.version : 0,
+          enabled: res.enabled === true,
+          ...(typeof res.eventDriven === 'boolean' ? { eventDriven: res.eventDriven } : {}),
+          writeMode,
+        };
+      } catch {
+        return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const saveMemoryReviewSettings = useCallback(
+    async (
+      botId: string,
+      input: { writeMode: MobileMemoryReviewWriteMode; expectedVersion?: number },
+    ): Promise<MobileMemoryReviewSettings> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<Record<string, unknown>>('memory.saveReviewSettings', {
+        botId,
+        writeMode: input.writeMode,
+        eventDriven: input.writeMode !== 'off',
+        ...(typeof input.expectedVersion === 'number' ? { expectedVersion: input.expectedVersion } : {}),
+      });
+      const rawMode = res?.writeMode;
+      const writeMode: MobileMemoryReviewWriteMode =
+        rawMode === 'auto_searchable' || rawMode === 'suggest_only' || rawMode === 'off' ? rawMode : input.writeMode;
+      return {
+        botId,
+        version: typeof res?.version === 'number' ? res.version : (input.expectedVersion ?? 0) + 1,
+        enabled: res?.enabled === true,
+        ...(typeof res?.eventDriven === 'boolean' ? { eventDriven: res.eventDriven } : {}),
+        writeMode,
+      };
     },
     [getActiveRpc],
   );
@@ -616,6 +673,8 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       curateBotMemoryNow,
       previewUndoMemoryCuration,
       undoMemoryCurationBatch,
+      getMemoryReviewSettings,
+      saveMemoryReviewSettings,
       listMemoryCandidates,
       applyMemoryCandidate,
       rejectMemoryCandidate,
@@ -651,6 +710,8 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       curateBotMemoryNow,
       previewUndoMemoryCuration,
       undoMemoryCurationBatch,
+      getMemoryReviewSettings,
+      saveMemoryReviewSettings,
       listMemoryCandidates,
       applyMemoryCandidate,
       rejectMemoryCandidate,

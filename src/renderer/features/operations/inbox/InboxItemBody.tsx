@@ -507,7 +507,7 @@ export function InboxItemBody(props: {
                 <Action disabled={props.busy} onClick={() => props.handlers.onRejectMemory(item())}>
                   {translate('inbox.action.reject')}
                 </Action>
-                <Action primary disabled={props.busy} onClick={() => props.handlers.onApplyMemory(item())}>
+                <Action neutral disabled={props.busy} onClick={() => props.handlers.onApplyMemory(item())}>
                   {translate('inbox.action.apply')}
                 </Action>
               </div>
@@ -525,7 +525,7 @@ export function InboxItemBody(props: {
               {translate('inbox.action.cancel')}
             </Action>
             <Action
-              primary
+              neutral
               disabled={props.busy || !memoryDraft().trim()}
               onClick={() => {
                 props.handlers.onApplyMemory(item(), memoryDraft().trim());

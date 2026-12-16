@@ -351,6 +351,8 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     curateBotMemoryNow,
     previewUndoMemoryCuration,
     undoMemoryCurationBatch,
+    getMemoryReviewSettings,
+    saveMemoryReviewSettings,
     listMemoryCandidates,
     applyMemoryCandidate,
     rejectMemoryCandidate,
@@ -817,6 +819,8 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onCurateMemoryNow={curateBotMemoryNow}
         onPreviewUndoCuration={previewUndoMemoryCuration}
         onUndoCurationBatch={undoMemoryCurationBatch}
+        onLoadReviewSettings={getMemoryReviewSettings}
+        onSaveReviewSettings={saveMemoryReviewSettings}
         onLoadCandidates={listMemoryCandidates}
         onApproveCandidate={applyMemoryCandidate}
         onRejectCandidate={rejectMemoryCandidate}

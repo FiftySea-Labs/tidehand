@@ -596,6 +596,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'memory.candidates',
       'memory.applyCandidate',
       'memory.rejectCandidate',
+      'memory.reviewSettings',
+      'memory.saveReviewSettings',
       'tools.list',
       'tools.listOptOuts',
       'tools.clearOptOuts',

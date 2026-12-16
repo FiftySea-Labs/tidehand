@@ -165,6 +165,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '2. Enabled Skills are active across all BOTs by default (opt-out model). To disable a specific Skill for one BOT, open BOT Inspector -> Apps & Skills.',
       '3. Inside a 1:1 owner BOT chat, the assistant can also author or update managed Skills directly using create_skill and update_skill with owner confirmation, and background auto-learning can draft optional Skill suggestions into Inbox after corrections, tool recoveries, or smooth multi-step workflows (following a 15-minute idle flush).',
       '4. Settled owner 1:1 BOT replies also display a collapsed "Referenced N memories" inline receipt rail on Desktop and Mobile so owners can inspect, edit, pause, or delete referenced memories in place via memory.get (strictly stripped for guests and shared sessions without memory access).',
+      '5. Background memory extraction defaults to auto-saving high-confidence memories into the on-demand searchable tier with one-click batch undo while keeping user-edited/pinned updates, ask-mode BOTs, and opt-in suggest-only BOTs in Inbox (collapsed per BOT with edit-before-apply on Desktop and Mobile). Switch between Auto-save, Ask first, or Off per BOT in Desktop Memory -> Review settings or Mobile BOT Inspector -> Memory.',
     ].join('\n'),
   },
   {

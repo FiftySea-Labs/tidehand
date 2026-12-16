@@ -344,6 +344,7 @@ export function createDomains(
   });
   const reviews = createReviews(store, runs, bots, memory, {
     isReaddBlocked: (botId, candidateText) => Boolean(curation.matchesReaddGuard(botId, candidateText, Date.now())),
+    recordAutoSettleBatch: (params) => curation.recordReviewAutoSettleBatch(params),
     onReviewSucceeded: (info) => {
       skillLearningSuggestionsRef?.onMemoryReviewSettled(info);
     },

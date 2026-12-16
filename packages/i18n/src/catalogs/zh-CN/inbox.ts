@@ -136,4 +136,10 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.flowOpt.forceRollbackConfirm': '应用该建议后流程已被再次修改，确认仍要基于旧快照生成新版本并覆盖回滚吗？',
   'inbox.skillLearning.appliedToast': '已将学习建议应用到「{name}」',
   'inbox.skillLearning.rolledBackToast': '已回滚「{name}」的 Skill 变更',
+  'inbox.memoryGroup.summary': '{count} 条记忆建议',
+  'inbox.memoryGroup.moreCount': '另有 {count} 条',
+  'inbox.memoryGroup.expand': '展开查看 ({count})',
+  'inbox.memoryGroup.collapse': '收起',
+  'inbox.memoryGroup.applyAll': '全部采纳',
+  'inbox.memoryGroup.rejectAll': '全部拒绝',
 });

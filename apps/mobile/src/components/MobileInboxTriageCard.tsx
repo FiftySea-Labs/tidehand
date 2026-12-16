@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import {
   estimateInboxCopyOverflow,
@@ -11,6 +11,7 @@ import {
   type UnifiedInboxItem,
 } from '@tidehand/remote-protocol';
 import { parseMobileFlowOptimizationFromInboxItem, requiresDesktopRepair } from '../features/flows/flowRetrospective';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -19,7 +20,7 @@ export interface MobileInboxItemActions {
   onDismiss: (item: UnifiedInboxItem) => Promise<void>;
   onRetryRun: (item: UnifiedInboxItem) => Promise<void>;
   onSwitchOffer: (runId: string, accept: boolean) => Promise<void>;
-  onApplyMemory: (item: UnifiedInboxItem) => Promise<void>;
+  onApplyMemory: (item: UnifiedInboxItem, editedText?: string) => Promise<void>;
   onRejectMemory: (item: UnifiedInboxItem) => Promise<void>;
   onFollowUpReply: (item: UnifiedInboxItem, text: string) => Promise<void>;
   onFollowUpClose: (item: UnifiedInboxItem) => Promise<void>;
@@ -48,6 +49,8 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   const { item, language, showHostAlias, selectMode, selected, busy, onToggleSelect, actions } = props;
   const [replying, setReplying] = useState(false);
   const [replyDraft, setReplyDraft] = useState('');
+  const [editingMemory, setEditingMemory] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState('');
   const [skillDiffOpen, setSkillDiffOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [titleClipped, setTitleClipped] = useState(false);
@@ -62,6 +65,8 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
     setSkillDiffOpen(false);
     setReplying(false);
     setReplyDraft('');
+    setEditingMemory(false);
+    setMemoryDraft('');
   }, [item.entity.hostId, item.id]);
 
   const tInbox = (key: string, params?: Record<string, string | number>) =>
@@ -388,7 +393,64 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </Pressable>
         ) : null}
 
-        {replying && item.kind === 'follow_up' ? (
+        {editingMemory && item.kind === 'memory_candidate' ? (
+          <View style={{ gap: 8 }}>
+            <TextInput
+              multiline
+              value={memoryDraft}
+              onChangeText={setMemoryDraft}
+              placeholder={tInbox('inbox.editMemoryPlaceholder')}
+              placeholderTextColor={theme.colors.muted}
+              style={[
+                styles.replyInput,
+                {
+                  minHeight: 72,
+                  textAlignVertical: 'top',
+                  paddingVertical: 8,
+                  backgroundColor: theme.colors.background,
+                  borderColor: theme.colors.border,
+                  color: theme.colors.text,
+                },
+              ]}
+            />
+            <View style={styles.actionsRow}>
+              <Pressable
+                disabled={busy}
+                onPress={() => {
+                  setEditingMemory(false);
+                  setMemoryDraft('');
+                }}
+                style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
+                  {tInbox('inbox.action.cancel')}
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={busy || !memoryDraft.trim()}
+                onPress={async () => {
+                  const nextText = memoryDraft.trim();
+                  if (!nextText) return;
+                  try {
+                    await actions.onApplyMemory(item, nextText);
+                    setEditingMemory(false);
+                    setMemoryDraft('');
+                  } catch (err) {
+                    Alert.alert(tInbox('inbox.action.apply'), formatRemoteErrorMessage(err, language));
+                  }
+                }}
+                style={[
+                  styles.primaryBtn,
+                  { backgroundColor: theme.colors.ctaNeutral, opacity: busy || !memoryDraft.trim() ? 0.45 : 1 },
+                ]}
+              >
+                <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 12.5, fontWeight: '600' }}>
+                  {tInbox('inbox.action.saveApply')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : replying && item.kind === 'follow_up' ? (
           <View style={styles.replyRow}>
             <TextInput
               value={replyDraft}
@@ -476,6 +538,25 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
               <>
                 <Pressable
                   disabled={busy}
+                  onPress={() => {
+                    const rawText =
+                      typeof item.payload.text === 'string' && item.payload.text.trim()
+                        ? item.payload.text.trim()
+                        : renderedTitle;
+                    setMemoryDraft(rawText);
+                    setEditingMemory(true);
+                  }}
+                  style={[
+                    styles.secondaryBtn,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
+                    {tInbox('inbox.action.edit')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={busy}
                   onPress={() => void actions.onRejectMemory(item)}
                   style={[
                     styles.secondaryBtn,
@@ -489,9 +570,9 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
                 <Pressable
                   disabled={busy}
                   onPress={() => void actions.onApplyMemory(item)}
-                  style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
+                  style={[styles.primaryBtn, { backgroundColor: theme.colors.ctaNeutral }]}
                 >
-                  <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
+                  <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 12.5, fontWeight: '600' }}>
                     {tInbox('inbox.action.apply')}
                   </Text>
                 </Pressable>

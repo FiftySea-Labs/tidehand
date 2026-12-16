@@ -24,6 +24,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryInboxTriageRecords } from '../storage/indexed-queries';
+import { removeBotReaddGuardsBySource } from './memory-curation-helpers';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
 import { triageDocId } from '../../shared/inbox-triage-state';
 import {
@@ -1144,18 +1145,27 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
 
       if (entry.kind === 'reject_memory') {
-        let restoredCount = 0;
-        for (const candId of entry.candidateIds) {
-          const cand = store.get<Item & { status?: string; version?: number }>(STORE_TABLES.memory_candidates, candId);
-          if (cand && cand.status === 'rejected') {
-            store.put(STORE_TABLES.memory_candidates, {
-              ...cand,
-              status: 'pending',
-              version: (cand.version ?? 0) + 1,
-            });
-            restoredCount += 1;
+        const restoredCount = store.transaction(() => {
+          let restored = 0;
+          for (const candId of entry.candidateIds) {
+            const cand = store.get<Item & { botId?: string; status?: string; version?: number }>(
+              STORE_TABLES.memory_candidates,
+              candId,
+            );
+            if (cand && cand.status === 'rejected') {
+              store.put(STORE_TABLES.memory_candidates, {
+                ...cand,
+                status: 'pending',
+                version: (cand.version ?? 0) + 1,
+              });
+              if (typeof cand.botId === 'string') {
+                removeBotReaddGuardsBySource(store, cand.botId, candId, 'candidate_reject');
+              }
+              restored += 1;
+            }
           }
-        }
+          return restored;
+        });
         if (restoredCount > 0) revision += 1;
         return { restoredCount, kind: 'reject_memory' };
       }
