@@ -5,6 +5,7 @@ import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
 import { BotInspector, type BotInspectorSubpage, type BotInspectorTab } from '../BotInspector';
+import type { WorkspaceMentionPayload } from '../files/file-format';
 import { type SideQuestionEntry, SideQuestionView } from '../SideQuestionView';
 import type { Bot, Conversation } from '../live-types';
 
@@ -131,6 +132,7 @@ export function BotInspectorRailContent(props: {
   onConsumePendingQuestion: () => void;
   onQuoteToMain: (answerText: string) => void;
   onBackToInspector: () => void;
+  onInsertFileMention?: (ref: WorkspaceMentionPayload) => void;
 }) {
   return (
     <Show when={props.open}>
@@ -145,6 +147,7 @@ export function BotInspectorRailContent(props: {
             onTabChange={props.onInspectorTabChange}
             subpage={props.inspectorSubpage}
             onSubpageChange={props.onSubpageChange}
+            onInsertFileMention={props.onInsertFileMention}
           />
         }
       >

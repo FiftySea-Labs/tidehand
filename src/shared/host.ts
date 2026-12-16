@@ -907,6 +907,7 @@ export interface TideHandBridge {
   invoke(action: string, input?: Data): Promise<HostResponse>;
   logBatch?(entries: import('./diagnostics').RendererLogEntry[]): void;
   notifyNetworkChange?(online: boolean): void;
+  getPathForFile?(file: File): string;
   subscribePty?(listener: (event: import('./terminals').PtyPushEvent) => void): () => void;
   subscribeOverlay?(listener: (state: import('./overlay').OverlayStateSnapshot) => void): () => void;
   subscribe(

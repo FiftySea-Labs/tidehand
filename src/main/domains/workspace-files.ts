@@ -5,6 +5,14 @@ import { HostError, type Handlers, type Item, type Store } from '../../shared/ho
 import { integer, optionalText, text } from './common';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
+import {
+  createWorkspaceFileOpsHandlers,
+  validateWorkspaceEntryName,
+  type WorkspaceFilePreviewPayload,
+} from './workspace-files-ops';
+import { createWorkspaceWatcher } from './workspace-watcher';
+
+export { validateWorkspaceEntryName, type WorkspaceFilePreviewPayload };
 
 const IGNORED_NAMES = new Set([
   '.git',
@@ -18,10 +26,13 @@ const IGNORED_NAMES = new Set([
   '.turbo',
   'coverage',
 ]);
+const ALWAYS_HIDDEN_OS_NAMES = new Set(['.DS_Store', 'Thumbs.db']);
 const MAX_DEPTH = 4;
 const MAX_SCAN_ENTRIES = 250;
 const MAX_QUERY_SCAN_ENTRIES = 4_000;
 const MAX_LIGHT_EDIT_BYTES = 256 * 1024;
+const MAX_LIST_DIR_ENTRIES = 1_000;
+const DEFAULT_LIST_DIR_ENTRIES = 500;
 
 function normalizeSearchText(value: string): string {
   return value.normalize('NFC').replace(/\\/g, '/').toLowerCase();
@@ -51,10 +62,17 @@ export type WorkspaceFileEntry = {
   name: string;
   rootLabel: string;
   size: number;
+  mtimeMs?: number;
   kind: 'file' | 'directory';
   depth?: number;
   writable?: boolean;
+  isRoot?: boolean;
 };
+
+export interface CreateWorkspaceFilesOptions {
+  trashItem?: (targetPath: string) => Promise<void>;
+  notifyWorkspaceChanged?: () => void;
+}
 
 type GrantRow = Item & {
   executor?: { kind?: string; id?: string };
@@ -126,18 +144,81 @@ function resolveApprovedRoots(
   return roots;
 }
 
+function resolveScopedRootsForDisplayPath(
+  requestedPath: string,
+  roots: ReadonlyArray<{ root: string; label: string; writable: boolean }>,
+): { candidatePath: string; scopedRoots: ReadonlyArray<{ root: string; label: string; writable: boolean }> } {
+  if (isAbsolute(requestedPath) || roots.length <= 1) {
+    return { candidatePath: requestedPath, scopedRoots: roots };
+  }
+  const cleaned = requestedPath.replace(/^\/+/, '');
+  const slash = cleaned.indexOf('/');
+  const prefix = slash >= 0 ? cleaned.slice(0, slash) : cleaned;
+  const matchRoot = roots.find((r) => r.label === prefix);
+  if (!matchRoot) {
+    return { candidatePath: cleaned, scopedRoots: roots };
+  }
+  return {
+    candidatePath: slash >= 0 ? cleaned.slice(slash + 1) : '',
+    scopedRoots: [matchRoot],
+  };
+}
+
+function resolveDirectoryTargetInRoots(
+  requestedPath: string,
+  roots: ReadonlyArray<{ root: string; label: string; writable: boolean }>,
+  requireWritable: boolean,
+): { realPath: string; relPath: string; matchedRoot: { root: string; label: string; writable: boolean } } {
+  if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
+  const trimmed = requestedPath.trim();
+  if (!trimmed) {
+    const primary = roots[0]!;
+    if (requireWritable && !primary.writable) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    return { realPath: primary.root, relPath: '', matchedRoot: primary };
+  }
+
+  const { candidatePath, scopedRoots } = resolveScopedRootsForDisplayPath(trimmed, roots);
+  const primary = scopedRoots[0]!;
+  const candidate = isAbsolute(candidatePath)
+    ? resolve(candidatePath)
+    : candidatePath
+      ? resolve(primary.root, candidatePath)
+      : primary.root;
+
+  let realPath: string;
+  let info: import('node:fs').Stats;
+  try {
+    realPath = realpathSync(candidate);
+    info = statSync(realPath);
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+  if (!info.isDirectory()) throw new HostError('INVALID_DIRECTORY');
+
+  const matchedRoot = scopedRoots.find((entry) => within(entry.root, realPath));
+  if (!matchedRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  if (requireWritable && !matchedRoot.writable) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+
+  const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
+  if (relPath.startsWith('..') || (relPath && isSensitiveWorkspacePath(relPath))) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  }
+  return { realPath, relPath, matchedRoot };
+}
+
 function resolveTargetInRoots(
   requestedPath: string,
   roots: ReadonlyArray<{ root: string; label: string; writable: boolean }>,
   requireWritable: boolean,
 ): { realPath: string; relPath: string; matchedRoot: { root: string; label: string; writable: boolean } } {
-  const primary = roots[0];
+  const { candidatePath, scopedRoots } = resolveScopedRootsForDisplayPath(requestedPath, roots);
+  const primary = scopedRoots[0];
   let candidate: string;
-  if (isAbsolute(requestedPath)) {
-    candidate = resolve(requestedPath);
+  if (isAbsolute(candidatePath)) {
+    candidate = resolve(candidatePath);
   } else {
     if (!primary) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    candidate = resolve(primary.root, requestedPath);
+    candidate = resolve(primary.root, candidatePath);
   }
 
   let realPath: string;
@@ -160,7 +241,7 @@ function resolveTargetInRoots(
     } catch {
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
-    const primaryMatch = roots.find((r) => r.writable && within(r.root, realProbe));
+    const primaryMatch = scopedRoots.find((r) => r.writable && within(r.root, realProbe));
     if (!primaryMatch || !within(primaryMatch.root, candidate)) {
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
@@ -169,7 +250,7 @@ function resolveTargetInRoots(
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
-  const matchedRoot = roots.find((entry) => within(entry.root, realPath));
+  const matchedRoot = scopedRoots.find((entry) => within(entry.root, realPath));
   if (!matchedRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
   if (requireWritable && !matchedRoot.writable) throw new HostError('RESOURCE_OUT_OF_SCOPE');
 
@@ -194,6 +275,7 @@ export type ResolvedDirEntry = {
   isDirectory: boolean;
   isFile: boolean;
   size: number;
+  mtimeMs: number;
 };
 
 /**
@@ -206,8 +288,13 @@ export async function resolveEntriesConcurrently(
   currentDir: string,
   entries: Array<{ name: string }>,
   remainingBudget?: number,
+  includeHidden = false,
 ): Promise<{ resolved: ResolvedDirEntry[]; truncatedByBudget: boolean }> {
-  const visible = entries.filter((entry) => !IGNORED_NAMES.has(entry.name) && !entry.name.startsWith('.'));
+  const visible = entries.filter((entry) => {
+    if (ALWAYS_HIDDEN_OS_NAMES.has(entry.name)) return false;
+    if (includeHidden) return true;
+    return !IGNORED_NAMES.has(entry.name) && !entry.name.startsWith('.');
+  });
   if (!visible.length) return { resolved: [], truncatedByBudget: false };
   const hasBudget = typeof remainingBudget === 'number' && Number.isFinite(remainingBudget);
   const budgetCap = hasBudget ? Math.max(0, Math.floor(remainingBudget)) : visible.length;
@@ -236,6 +323,7 @@ export async function resolveEntriesConcurrently(
             isDirectory: info.isDirectory(),
             isFile: info.isFile(),
             size: info.size,
+            mtimeMs: Math.round(info.mtimeMs),
           };
         } catch {
           // Skip broken symlinks or inaccessible entries.
@@ -249,7 +337,67 @@ export async function resolveEntriesConcurrently(
   };
 }
 
-export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { id: string; workspacePath?: string }) {
+export function createWorkspaceFiles(
+  store: Store,
+  getBot: (botId: string) => { id: string; workspacePath?: string },
+  options?: CreateWorkspaceFilesOptions,
+) {
+  const watcher = createWorkspaceWatcher(options?.notifyWorkspaceChanged);
+
+  function buildDisplayPath(
+    roots: ReadonlyArray<{ root: string; label: string; writable: boolean }>,
+    rootLabel: string,
+    relPath: string,
+  ): string {
+    if (roots.length <= 1) return relPath;
+    return relPath ? `${rootLabel}/${relPath}` : rootLabel;
+  }
+
+  function resolveApprovedPath(
+    botId: string,
+    requestedPath: string,
+    requireWritable = false,
+  ): {
+    realPath: string;
+    relPath: string;
+    displayPath: string;
+    matchedRoot: { root: string; label: string; writable: boolean };
+    isRoot: boolean;
+  } {
+    const bot = getBot(botId);
+    const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+    if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
+    const trimmed = requestedPath.trim();
+    if (!trimmed) {
+      const primary = roots[0]!;
+      if (requireWritable && !primary.writable) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      return {
+        realPath: primary.root,
+        relPath: '',
+        displayPath: roots.length > 1 ? primary.label : '',
+        matchedRoot: primary,
+        isRoot: true,
+      };
+    }
+    const { candidatePath, scopedRoots } = resolveScopedRootsForDisplayPath(trimmed, roots);
+    if (!candidatePath && scopedRoots.length === 1) {
+      const matchedRoot = scopedRoots[0]!;
+      if (requireWritable && !matchedRoot.writable) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      return {
+        realPath: matchedRoot.root,
+        relPath: '',
+        displayPath: roots.length > 1 ? matchedRoot.label : '',
+        matchedRoot,
+        isRoot: true,
+      };
+    }
+    const resolved = resolveTargetInRoots(trimmed, roots, requireWritable);
+    return {
+      ...resolved,
+      displayPath: buildDisplayPath(roots, resolved.matchedRoot.label, resolved.relPath),
+      isRoot: resolved.realPath === resolved.matchedRoot.root,
+    };
+  }
   const handlers: Handlers = {
     'workspace.listFiles': async (input) => {
       const botId = text(input.botId, 'botId', 200);
@@ -293,6 +441,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
             name: entry.name,
             rootLabel,
             size: entry.size,
+            mtimeMs: entry.mtimeMs,
             kind: 'file',
             writable,
           };
@@ -398,6 +547,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
                 name: entry.name,
                 rootLabel,
                 size: 0,
+                mtimeMs: entry.mtimeMs,
                 kind: 'directory',
                 depth,
                 writable,
@@ -417,6 +567,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
               name: entry.name,
               rootLabel,
               size: entry.size,
+              mtimeMs: entry.mtimeMs,
               kind: 'file',
               depth,
               writable,
@@ -436,6 +587,123 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
         items: merged.slice(0, limit),
         truncated,
       };
+    },
+
+    'workspace.listDir': async (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const bot = getBot(botId);
+      const rawDirPath = optionalText(input.dirPath, 'dirPath', 4096) ?? '';
+      const includeHidden = input.includeHidden === true;
+      const limit =
+        input.limit === undefined ? DEFAULT_LIST_DIR_ENTRIES : integer(input.limit, 'limit', 1, MAX_LIST_DIR_ENTRIES);
+      const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+      if (!roots.length) {
+        return {
+          roots: [] as Array<{ label: string; writable: boolean }>,
+          dirPath: '',
+          entries: [] as WorkspaceFileEntry[],
+          truncated: false,
+        };
+      }
+
+      const rootSummaries = roots.map((r) => ({ label: r.label, writable: r.writable }));
+      if (!rawDirPath && roots.length > 1) {
+        const rootEntries: WorkspaceFileEntry[] = await Promise.all(
+          roots.map(async (entry) => {
+            let mtimeMs = 0;
+            try {
+              mtimeMs = Math.round((await stat(entry.root)).mtimeMs);
+            } catch {
+              // Ignore transient stat error.
+            }
+            return {
+              path: entry.root,
+              displayPath: entry.label,
+              name: entry.label,
+              rootLabel: entry.label,
+              size: 0,
+              mtimeMs,
+              kind: 'directory',
+              writable: entry.writable,
+              isRoot: true,
+            };
+          }),
+        );
+        return {
+          roots: rootSummaries,
+          dirPath: '',
+          entries: rootEntries,
+          truncated: false,
+        };
+      }
+
+      const target = resolveDirectoryTargetInRoots(rawDirPath, roots, false);
+      let rawEntries: import('node:fs').Dirent[];
+      try {
+        rawEntries = await readdir(target.realPath, { withFileTypes: true });
+      } catch {
+        throw new HostError('RESOURCE_UNREADABLE');
+      }
+      rawEntries.sort((a, b) => {
+        const aDir = a.isDirectory() ? 0 : 1;
+        const bDir = b.isDirectory() ? 0 : 1;
+        return aDir - bDir || a.name.localeCompare(b.name);
+      });
+
+      const { resolved, truncatedByBudget } = await resolveEntriesConcurrently(
+        target.matchedRoot.root,
+        target.realPath,
+        rawEntries,
+        limit,
+        includeHidden,
+      );
+      const items: WorkspaceFileEntry[] = resolved
+        .filter((entry) => entry.isDirectory || entry.isFile)
+        .map((entry) => ({
+          path: entry.real,
+          displayPath: buildDisplayPath(roots, target.matchedRoot.label, entry.rel),
+          name: entry.name,
+          rootLabel: target.matchedRoot.label,
+          size: entry.isFile ? entry.size : 0,
+          mtimeMs: entry.mtimeMs,
+          kind: entry.isDirectory ? 'directory' : 'file',
+          writable: target.matchedRoot.writable,
+        }));
+
+      items.sort((a, b) => {
+        const aDir = a.kind === 'directory' ? 0 : 1;
+        const bDir = b.kind === 'directory' ? 0 : 1;
+        return aDir - bDir || a.name.localeCompare(b.name);
+      });
+
+      return {
+        roots: rootSummaries,
+        dirPath: buildDisplayPath(roots, target.matchedRoot.label, target.relPath),
+        entries: items,
+        truncated: truncatedByBudget,
+      };
+    },
+
+    ...createWorkspaceFileOpsHandlers({
+      getApprovedRoots: (botId) => resolveApprovedRoots(store, botId, getBot(botId).workspacePath),
+      resolveTargetInRoots,
+      resolveDirectoryTargetInRoots,
+      buildDisplayPath,
+      trashItem: options?.trashItem,
+      notifyWorkspaceChanged: options?.notifyWorkspaceChanged,
+    }),
+
+    'workspace.watchStart': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const bot = getBot(botId);
+      const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+      if (!roots.length) return { watchId: '', active: false };
+      return watcher.start(roots[0]!.root);
+    },
+
+    'workspace.watchStop': (input) => {
+      const watchId = optionalText(input.watchId, 'watchId', 200) ?? '';
+      return watcher.stop(watchId);
     },
 
     'workspace.readFile': (input) => {
@@ -484,6 +752,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
       const { realPath, relPath } = resolveTargetInRoots(requested, roots, true);
       mkdirSync(dirname(realPath), { recursive: true });
       writeFileSync(realPath, input.content, 'utf8');
+      options?.notifyWorkspaceChanged?.();
       return {
         ok: true,
         path: realPath,
@@ -704,5 +973,11 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
     }
   }
 
-  return { handlers, listMentionEntries, readMentionTarget };
+  return {
+    handlers,
+    listMentionEntries,
+    readMentionTarget,
+    resolveApprovedPath,
+    close: () => watcher.closeAll(),
+  };
 }

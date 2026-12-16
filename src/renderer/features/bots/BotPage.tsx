@@ -60,6 +60,7 @@ import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
 import { BotFindBar } from './page/BotFindBar';
 import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } from './page/BotInspectorChrome';
+import { isWorkspaceMentionDrag, readWorkspaceMentionFromDrop } from './files/file-format';
 import { useBotInspectorDeepLinkEffect } from './page/bot-inspector-links';
 import { BotPageModals } from './page/BotPageModals';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
@@ -927,10 +928,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     );
   }
 
+  let composerHandle: { insertMention: (ref: { kind: 'file' | 'dir'; id: string; label: string }) => void } | undefined;
+  const insertFileMention = (ref: { kind: 'file' | 'dir'; relPath: string; name: string }) =>
+    composerHandle?.insertMention({ kind: ref.kind, id: ref.relPath, label: ref.name });
+
   async function handleDrop(event: DragEvent) {
     event.preventDefault();
     setDraggingOver(false);
     if (props.bot.archived || session()?.archived) return;
+    const mentionRef = readWorkspaceMentionFromDrop(event.dataTransfer);
+    if (mentionRef) return insertFileMention(mentionRef);
     const files = [...(event.dataTransfer?.files ?? [])];
     for (const file of files) {
       try {
@@ -1007,6 +1014,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
         inputRef={(el) => {
           input = el;
+        }}
+        composerHandleRef={(handle) => {
+          composerHandle = handle;
         }}
         pending={action.pending() || burningAnnotations()}
         error={optimisticSend.sendError() ?? action.error() ?? compactAction.error()}
@@ -1129,7 +1139,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       <div
         class={['bot-drop-host', { 'is-dragging': draggingOver() }]}
         onDragOver={(e) => {
-          if (e.dataTransfer?.types.includes('Files')) {
+          if (isWorkspaceMentionDrag(e.dataTransfer)) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+          } else if (e.dataTransfer?.types.includes('Files')) {
             e.preventDefault();
             setDraggingOver(true);
           }
@@ -1280,6 +1293,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 setSideEntries([]);
                 setSideQuote(undefined);
               }}
+              onInsertFileMention={insertFileMention}
             />
           }
           scrollStageRef={(element) => {

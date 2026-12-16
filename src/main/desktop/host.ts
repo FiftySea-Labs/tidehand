@@ -93,6 +93,9 @@ function createElectronPlatformHooks(
     showItemInFolder: (targetPath) => {
       shell.showItemInFolder(targetPath);
     },
+    trashItem: async (targetPath) => {
+      await shell.trashItem(targetPath);
+    },
     copyToClipboard: (text) => {
       clipboard.writeText(text);
       return true;

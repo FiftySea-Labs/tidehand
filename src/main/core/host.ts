@@ -104,6 +104,7 @@ export interface CoreHostPlatformHooks {
   openExternalUrl?: (url: string) => Promise<void>;
   openPath?: (targetPath: string) => Promise<boolean>;
   showItemInFolder?: (targetPath: string) => void;
+  trashItem?: (targetPath: string) => Promise<void>;
   copyToClipboard?: (text: string) => boolean;
   setBadgeCount?: (count: number) => void;
   showOpenDialog?: (options: {
@@ -363,6 +364,8 @@ export function createCoreHost(
       remoteHooks.sessionChanged?.(botId, sid);
     },
     onSkillsHotReload: (skillId) => remoteHooks.skillsHotReload?.(skillId),
+    onWorkspaceFilesChanged: () => onChange({ scopes: ['workspace_files'] }),
+    trashItem: platform.trashItem,
     computerOptions: {
       fetchAsset: fetchRuntime,
       probePermissions: platform.probeMacPermissions ?? (() => UNSUPPORTED_PERMISSIONS),
