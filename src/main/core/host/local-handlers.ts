@@ -313,9 +313,15 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (!requested) throw new HostError('INVALID_INPUT');
       if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
       const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false);
-      const info = statSync(resolved.realPath);
+      let info: import('node:fs').Stats;
+      try {
+        info = statSync(resolved.realPath);
+      } catch {
+        throw new HostError('RESOURCE_UNREADABLE');
+      }
+      if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
       const maxWorkspacePreviewBytes = 30 * 1024 * 1024;
-      if (!info.isFile() || info.size > maxWorkspacePreviewBytes) {
+      if (info.size > maxWorkspacePreviewBytes) {
         throw new HostError('FILE_TOO_LARGE', { maxBytes: maxWorkspacePreviewBytes });
       }
       const fileName = basename(resolved.realPath);

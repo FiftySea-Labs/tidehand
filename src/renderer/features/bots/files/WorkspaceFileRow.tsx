@@ -229,9 +229,11 @@ export function WorkspaceInlineNameRow(props: {
   onCancel: () => void;
 }) {
   const [value, setValue] = createSignal(props.initialValue ?? '');
+  let inputEl: HTMLInputElement | undefined;
   let settled = false;
 
   function bindInput(el: HTMLInputElement) {
+    inputEl = el;
     queueMicrotask(() => {
       el.focus();
       const initial = props.initialValue ?? '';
@@ -245,7 +247,7 @@ export function WorkspaceInlineNameRow(props: {
   function commit() {
     if (settled) return;
     settled = true;
-    const trimmed = value().trim();
+    const trimmed = (inputEl?.value ?? value()).trim();
     if (!trimmed || (props.cancelWhenUnchanged && trimmed === (props.initialValue ?? ''))) {
       props.onCancel();
       return;

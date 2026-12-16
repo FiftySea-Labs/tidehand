@@ -13,7 +13,7 @@ import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Loading } from '../../../ui/live';
 import { toast } from '../../../ui/toast';
-import { formatFileBytes, formatFullFileTimestamp, type WorkspaceTreeEntry } from './file-format';
+import { formatFileBytes, formatFullFileTimestamp, utf8ToBase64, type WorkspaceTreeEntry } from './file-format';
 
 type PreviewKind = 'image' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
 
@@ -213,8 +213,16 @@ export function WorkspaceFilePreviewModal(props: {
           content: draft(),
         }),
       () => {
-        const nextBytes = new TextEncoder().encode(draft()).byteLength;
-        setData({ ...file, text: draft(), bytes: nextBytes, mtimeMs: Date.now() });
+        const nextText = draft();
+        const nextBytes = new TextEncoder().encode(nextText).byteLength;
+        const isSvg = file.previewKind === 'image' && /\.svg$/i.test(file.name);
+        setData({
+          ...file,
+          text: nextText,
+          bytes: nextBytes,
+          mtimeMs: Date.now(),
+          ...(isSvg ? { dataUrl: `data:image/svg+xml;base64,${utf8ToBase64(nextText)}` } : {}),
+        });
         setSavedFlag(true);
         toast.success(t('desktop.bots.saved'));
         props.onSaved?.();
@@ -350,19 +358,19 @@ export function WorkspaceFilePreviewModal(props: {
         onRetry={() => void loadPreview(selectedSheet())}
       />
 
-      <Show when={!loading() && data()} keyed>
+      <Show when={!loading() && data()}>
         {(file) => (
           <div class="workspace-preview-stage">
             <Show
-              when={viewMode() === 'edit' && typeof file.text === 'string'}
+              when={viewMode() === 'edit' && typeof file().text === 'string'}
               fallback={
                 <Switch
                   fallback={
                     <div class="workspace-preview-fallback">
                       <Icon name="fileGeneric" size="lg" />
-                      <strong>{file.name}</strong>
+                      <strong>{file().name}</strong>
                       <p class="muted">
-                        {file.reason === 'FILE_TOO_LARGE_FOR_PREVIEW'
+                        {file().reason === 'FILE_TOO_LARGE_FOR_PREVIEW'
                           ? t('desktop.bots.filesPreviewTooLarge')
                           : t('desktop.bots.filesPreviewUnsupported')}
                       </p>
@@ -383,7 +391,7 @@ export function WorkspaceFilePreviewModal(props: {
                     </div>
                   }
                 >
-                  <Match when={file.previewKind === 'image' && file.dataUrl}>
+                  <Match when={file().previewKind === 'image' && file().dataUrl}>
                     <Show
                       when={!imageError()}
                       fallback={
@@ -395,8 +403,8 @@ export function WorkspaceFilePreviewModal(props: {
                     >
                       <div class="workspace-preview-image-wrap">
                         <img
-                          src={file.dataUrl}
-                          alt={file.name}
+                          src={file().dataUrl}
+                          alt={file().name}
                           class="workspace-preview-image"
                           onError={() => setImageError(true)}
                         />
@@ -404,7 +412,7 @@ export function WorkspaceFilePreviewModal(props: {
                     </Show>
                   </Match>
 
-                  <Match when={file.previewKind === 'pdf'}>
+                  <Match when={file().previewKind === 'pdf'}>
                     <Show
                       when={pdfUrl() && !pdfError()}
                       fallback={
@@ -416,26 +424,23 @@ export function WorkspaceFilePreviewModal(props: {
                         </div>
                       }
                     >
-                      <iframe src={pdfUrl()} title={file.name} class="workspace-preview-pdf" />
+                      <iframe src={pdfUrl()} title={file().name} class="workspace-preview-pdf" />
                     </Show>
                   </Match>
 
-                  <Match when={file.previewKind === 'markdown' && typeof file.text === 'string'}>
+                  <Match when={file().previewKind === 'markdown' && typeof file().text === 'string'}>
                     <div class="workspace-preview-markdown">
-                      <MarkdownContent
-                        text={draft() || file.text || ''}
-                        workspaceOwner={{ kind: 'bot', id: props.botId }}
-                      />
+                      <MarkdownContent text={draft()} workspaceOwner={{ kind: 'bot', id: props.botId }} />
                     </div>
                   </Match>
 
-                  <Match when={file.previewKind === 'html' && typeof file.text === 'string'}>
+                  <Match when={file().previewKind === 'html' && typeof file().text === 'string'}>
                     <div class="workspace-preview-html">
-                      <HtmlArtifactFrame html={draft() || file.text || ''} title={file.name} />
+                      <HtmlArtifactFrame html={draft()} title={file().name} />
                     </div>
                   </Match>
 
-                  <Match when={file.previewKind === 'sheet' && file.sheet}>
+                  <Match when={file().previewKind === 'sheet' && file().sheet}>
                     {(sheetData) => {
                       const sheet = () => sheetData();
                       return (
@@ -478,15 +483,15 @@ export function WorkspaceFilePreviewModal(props: {
                     }}
                   </Match>
 
-                  <Match when={file.previewKind === 'docx' && file.docx}>
+                  <Match when={file().previewKind === 'docx' && file().docx}>
                     <div class="workspace-preview-doc">
-                      <For each={file.docx!.paragraphs}>{(para) => <p>{para}</p>}</For>
+                      <For each={file().docx!.paragraphs}>{(para) => <p>{para}</p>}</For>
                     </div>
                   </Match>
 
-                  <Match when={file.previewKind === 'pptx' && file.pptx}>
+                  <Match when={file().previewKind === 'pptx' && file().pptx}>
                     <div class="workspace-preview-slides">
-                      <For each={file.pptx!.slides}>
+                      <For each={file().pptx!.slides}>
                         {(slide, idx) => (
                           <div class="workspace-preview-slide">
                             <h4>
@@ -501,7 +506,7 @@ export function WorkspaceFilePreviewModal(props: {
                 </Switch>
               }
             >
-              <Show when={file.truncated}>
+              <Show when={file().truncated}>
                 <p class="muted workspace-preview-truncated-note">{t('desktop.bots.filesPreviewTruncated')}</p>
               </Show>
               <textarea

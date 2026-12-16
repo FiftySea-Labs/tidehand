@@ -29,7 +29,7 @@ export function encodeComposerFileDrag(payload: WorkspaceMentionPayload): string
 }
 
 export function decodeComposerFileDrag(raw: string): WorkspaceMentionPayload | undefined {
-  if (!raw || !raw.trim()) return undefined;
+  if (!raw?.trim()) return undefined;
   try {
     const parsed = JSON.parse(raw) as Partial<WorkspaceMentionPayload>;
     if (
@@ -189,4 +189,72 @@ export function readWorkspaceMentionFromDrop(dataTransfer: DataTransfer | null):
 
 export function isWorkspaceMentionDrag(dataTransfer: DataTransfer | null): boolean {
   return Boolean(dataTransfer?.types?.includes(COMPOSER_FILE_DRAG_MIME));
+}
+
+export function resolveFileTreeRowPitch(): number {
+  if (typeof document === 'undefined') return 31;
+  const density = document.documentElement?.dataset?.density;
+  if (density === 'compact') return 27;
+  if (density === 'spacious') return 35;
+  return 31;
+}
+
+export function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Builds a directory map from flat `workspace.tree` items (used in remote mode
+ * where lazy `workspace.listDir` stays local-only). When multiple approved roots
+ * exist (`roots.length > 1`), synthesizes top-level root directory entries under `''`
+ * so multi-root remote workspaces render cleanly instead of showing an empty list.
+ */
+export function buildDirMapFromFlatTree(
+  items: readonly WorkspaceTreeEntry[],
+  roots: readonly string[] = [],
+): Map<string, WorkspaceTreeEntry[]> {
+  const map = new Map<string, WorkspaceTreeEntry[]>();
+  const seenInBucket = new Map<string, Set<string>>();
+  const addToBucket = (dirKey: string, entry: WorkspaceTreeEntry) => {
+    let seen = seenInBucket.get(dirKey);
+    if (!seen) {
+      seen = new Set<string>();
+      seenInBucket.set(dirKey, seen);
+    }
+    if (seen.has(entry.displayPath)) return;
+    seen.add(entry.displayPath);
+    let bucket = map.get(dirKey);
+    if (!bucket) {
+      bucket = [];
+      map.set(dirKey, bucket);
+    }
+    bucket.push(entry);
+  };
+
+  if (roots.length > 1) {
+    for (const label of roots) {
+      if (!label) continue;
+      addToBucket('', {
+        path: '',
+        displayPath: label,
+        name: label,
+        rootLabel: label,
+        size: 0,
+        kind: 'directory',
+        writable: false,
+        isRoot: true,
+      });
+    }
+  }
+
+  for (const item of items) {
+    const { parent } = splitDisplayPath(item.displayPath);
+    addToBucket(parent, item);
+  }
+  return map;
 }

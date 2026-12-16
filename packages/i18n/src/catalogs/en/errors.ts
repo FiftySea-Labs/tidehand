@@ -312,6 +312,8 @@ export const enErrors = defineMessages('errors', {
   'errors.host.WORKSPACE_ACCESS_DENIED': 'Access denied: path is outside the authorized workspace folders.',
   'errors.host.RESOURCE_OUT_OF_SCOPE': 'This resource is outside the permitted scope.',
   'errors.host.RESOURCE_UNREADABLE': 'Could not read this file or resource. Check permissions and try again.',
+  'errors.host.RESOURCE_UNWRITABLE': 'Could not write to this file or folder. Check permissions and try again.',
+  'errors.host.ALREADY_EXISTS': 'A file or folder with that name already exists.',
   'errors.host.BOT_NOT_FOUND': 'This BOT could not be found.',
   'errors.host.FLOW_NOT_FOUND': 'This Flow could not be found.',
   'errors.host.FLOW_GROUP_NAME_EXISTS': 'A Flow group with this name already exists.',

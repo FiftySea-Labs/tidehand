@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -9,6 +9,7 @@ import { ErrorNotice, Loading } from '../../ui/live';
 import { toast } from '../../ui/toast';
 import {
   COMPOSER_FILE_DRAG_MIME,
+  resolveFileTreeRowPitch,
   validateEntryNameClient,
   type WorkspaceFileSort,
   type WorkspaceMentionPayload,
@@ -26,7 +27,6 @@ type RowMenuState = {
 };
 
 const ROW_WINDOW_THRESHOLD = 150;
-const ROW_PITCH_PX = 30;
 const ROW_OVERSCAN = 20;
 
 function extractLocalFilePaths(files: File[]): string[] {
@@ -64,10 +64,10 @@ export function WorkspaceFilesPanel(props: {
   const [wtError, setWtError] = createSignal<unknown>();
   const [scrollTop, setScrollTop] = createSignal(0);
   const [viewportHeight, setViewportHeight] = createSignal(600);
+  const [viewportEl, setViewportEl] = createSignal<HTMLDivElement>();
 
   let sortBtnRef: HTMLButtonElement | undefined;
   let moreBtnRef: HTMLButtonElement | undefined;
-  let viewportEl: HTMLDivElement | undefined;
 
   const tree = useWorkspaceFileTree({
     botId: () => props.botId,
@@ -85,25 +85,33 @@ export function WorkspaceFilesPanel(props: {
 
   // Track viewport height for lightweight virtualization on large directories (>150 rows).
   createEffect(
-    () => viewportEl,
+    () => viewportEl(),
     (el) => {
       if (!el || typeof ResizeObserver === 'undefined') return;
       setViewportHeight(el.clientHeight || 600);
       const ro = new ResizeObserver(() => setViewportHeight(el.clientHeight || 600));
       ro.observe(el);
-      onCleanup(() => ro.disconnect());
+      return () => ro.disconnect();
     },
   );
 
   const shouldWindow = createMemo(() => !tree.isSearching() && tree.flattenedRows().length > ROW_WINDOW_THRESHOLD);
+
+  createEffect(
+    () => shouldWindow(),
+    (active) => {
+      if (!active) setScrollTop(0);
+    },
+  );
 
   const windowedSlice = createMemo(() => {
     const all = tree.flattenedRows();
     if (!shouldWindow()) {
       return { rows: all, padTop: 0, padBottom: 0 };
     }
-    const startIdx = Math.max(0, Math.floor(scrollTop() / ROW_PITCH_PX) - ROW_OVERSCAN);
-    const visibleCount = Math.ceil(viewportHeight() / ROW_PITCH_PX) + ROW_OVERSCAN * 2;
+    const pitch = resolveFileTreeRowPitch();
+    const startIdx = Math.max(0, Math.floor(scrollTop() / pitch) - ROW_OVERSCAN);
+    const visibleCount = Math.ceil(viewportHeight() / pitch) + ROW_OVERSCAN * 2;
     const endIdx = Math.min(all.length, startIdx + visibleCount);
     let slice = all.slice(startIdx, endIdx);
 
@@ -120,8 +128,8 @@ export function WorkspaceFilesPanel(props: {
     }
     return {
       rows: slice,
-      padTop: startIdx * ROW_PITCH_PX,
-      padBottom: Math.max(0, (all.length - endIdx) * ROW_PITCH_PX),
+      padTop: startIdx * pitch,
+      padBottom: Math.max(0, (all.length - endIdx) * pitch),
     };
   });
 
@@ -135,6 +143,7 @@ export function WorkspaceFilesPanel(props: {
       worktrees.refresh();
     } catch (err) {
       setWtError(err);
+      toast.error(formatError(err).message);
     } finally {
       setWtBusy(false);
     }
@@ -153,6 +162,7 @@ export function WorkspaceFilesPanel(props: {
       worktrees.refresh();
     } catch (err) {
       setWtError(err);
+      toast.error(formatError(err).message);
     } finally {
       setWtBusy(false);
     }
@@ -192,10 +202,21 @@ export function WorkspaceFilesPanel(props: {
 
   function startCreate(parentDisplayPath: string, depth: number, kind: 'file' | 'directory') {
     if (!canWrite()) return;
-    if (tree.isSearching()) tree.setQuery('');
-    if (parentDisplayPath) tree.ensureFolderExpanded(parentDisplayPath);
+    if (tree.query().trim().length > 0 || tree.isSearching()) {
+      tree.clearSearchImmediate();
+    }
+    let resolvedParent = parentDisplayPath;
+    let resolvedDepth = depth;
+    if (!resolvedParent && tree.rootsMeta().length > 1) {
+      const writableRoot = tree.rootsMeta().find((r) => r.writable);
+      if (writableRoot) {
+        resolvedParent = writableRoot.label;
+        resolvedDepth = 1;
+      }
+    }
+    if (resolvedParent) tree.ensureFolderExpanded(resolvedParent);
     tree.setRenamingPath(undefined);
-    tree.setPendingCreate({ parentDisplayPath, depth, kind });
+    tree.setPendingCreate({ parentDisplayPath: resolvedParent, depth: resolvedDepth, kind });
   }
 
   async function commitCreate(parentDisplayPath: string, kind: 'file' | 'directory', rawName: string) {
@@ -313,14 +334,46 @@ export function WorkspaceFilesPanel(props: {
     const currentIdx = entryRows.findIndex((row) => row.entry.displayPath === tree.selectedPath());
     const current = currentIdx >= 0 ? entryRows[currentIdx] : undefined;
 
+    const selectAndFocusRow = (displayPath: string) => {
+      tree.setSelectedPath(displayPath);
+      const container = viewportEl();
+      if (!container) return;
+      const flatIdx = tree
+        .flattenedRows()
+        .findIndex((row) => row.kind === 'entry' && row.entry.displayPath === displayPath);
+      if (shouldWindow() && flatIdx >= 0) {
+        const pitch = resolveFileTreeRowPitch();
+        const rowTop = flatIdx * pitch;
+        const rowBottom = rowTop + pitch;
+        if (rowTop < container.scrollTop) {
+          container.scrollTop = rowTop;
+          setScrollTop(rowTop);
+        } else if (rowBottom > container.scrollTop + container.clientHeight) {
+          const nextTop = Math.max(0, rowBottom - container.clientHeight);
+          container.scrollTop = nextTop;
+          setScrollTop(nextTop);
+        }
+      }
+      queueMicrotask(() => {
+        const items = container.querySelectorAll<HTMLElement>('.workspace-tree-item');
+        for (const item of items) {
+          if (item.dataset.relpath === displayPath) {
+            item.scrollIntoView?.({ block: 'nearest' });
+            item.querySelector<HTMLElement>('.workspace-tree-row-main')?.focus();
+            break;
+          }
+        }
+      });
+    };
+
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       const next = entryRows[Math.min(entryRows.length - 1, currentIdx + 1)];
-      if (next) tree.setSelectedPath(next.entry.displayPath);
+      if (next) selectAndFocusRow(next.entry.displayPath);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       const prev = entryRows[Math.max(0, currentIdx <= 0 ? 0 : currentIdx - 1)];
-      if (prev) tree.setSelectedPath(prev.entry.displayPath);
+      if (prev) selectAndFocusRow(prev.entry.displayPath);
     } else if (event.key === 'ArrowRight' && current?.entry.kind === 'directory' && !tree.isSearching()) {
       event.preventDefault();
       if (!tree.expandedDirs().has(current.entry.displayPath)) {
@@ -332,8 +385,8 @@ export function WorkspaceFilesPanel(props: {
         tree.toggleFolder(current.entry.displayPath);
       }
     } else if ((event.key === 'Enter' || event.key === ' ') && current) {
-      if (event.key === ' ' && current.entry.kind !== 'file') return;
       event.preventDefault();
+      if (event.key === ' ' && current.entry.kind !== 'file') return;
       if (current.entry.kind === 'directory') {
         tree.toggleFolder(current.entry.displayPath);
       } else {
@@ -534,7 +587,7 @@ export function WorkspaceFilesPanel(props: {
       <ErrorNotice error={tree.error()} showCode={false} onRetry={() => void tree.refresh()} />
 
       <div
-        ref={viewportEl}
+        ref={setViewportEl}
         class={['workspace-tree-viewport', { 'is-drop-active': rootDropActive() }]}
         tabindex={0}
         role="tree"
@@ -544,9 +597,14 @@ export function WorkspaceFilesPanel(props: {
         }}
         onKeyDown={handleViewportKeyDown}
         onDragOver={(event) => {
-          if (!canWrite()) return;
           const types = [...(event.dataTransfer?.types ?? [])];
-          if (types.includes(COMPOSER_FILE_DRAG_MIME) || !types.includes('Files')) return;
+          if (types.includes(COMPOSER_FILE_DRAG_MIME)) {
+            event.stopPropagation();
+            return;
+          }
+          if (!types.includes('Files')) return;
+          event.stopPropagation();
+          if (!canWrite()) return;
           event.preventDefault();
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
           setRootDropActive(true);
@@ -558,11 +616,17 @@ export function WorkspaceFilesPanel(props: {
           setRootDropActive(false);
         }}
         onDrop={(event) => {
-          if (!canWrite()) return;
           const types = [...(event.dataTransfer?.types ?? [])];
-          if (types.includes(COMPOSER_FILE_DRAG_MIME) || !types.includes('Files')) return;
+          if (types.includes(COMPOSER_FILE_DRAG_MIME)) {
+            event.stopPropagation();
+            event.preventDefault();
+            return;
+          }
+          if (!types.includes('Files')) return;
+          event.stopPropagation();
           event.preventDefault();
           setRootDropActive(false);
+          if (!canWrite()) return;
           const files = [...(event.dataTransfer?.files ?? [])];
           void handleDropExternalFiles('', files);
         }}
@@ -617,8 +681,35 @@ export function WorkspaceFilesPanel(props: {
                   );
                 }
                 const entry = row.entry;
-                if (tree.renamingPath() === entry.displayPath) {
-                  return (
+                return (
+                  <Show
+                    when={tree.renamingPath() === entry.displayPath}
+                    fallback={
+                      <WorkspaceFileRow
+                        entry={entry}
+                        depth={row.depth}
+                        expanded={tree.expandedDirs().has(entry.displayPath)}
+                        loading={tree.loadingDirs().has(entry.displayPath)}
+                        selected={tree.selectedPath() === entry.displayPath}
+                        menuOpen={rowMenu()?.entry.displayPath === entry.displayPath}
+                        searchMode={tree.isSearching()}
+                        sortBy={tree.sortBy()}
+                        canMention={canMention()}
+                        canDropExternal={canWrite()}
+                        onToggleFolder={(item) => tree.toggleFolder(item.displayPath)}
+                        onSelect={(item) => tree.setSelectedPath(item.displayPath)}
+                        onOpenFile={(item) => setPreviewEntry(item)}
+                        onInsertMention={insertMention}
+                        onOpenMenu={(item, anchorEl) =>
+                          setRowMenu((prev) =>
+                            prev?.entry.displayPath === item.displayPath ? undefined : { entry: item, anchorEl },
+                          )
+                        }
+                        onContextMenu={(item, anchorPoint) => setRowMenu({ entry: item, anchorPoint })}
+                        onDropExternalFiles={(dirPath, files) => void handleDropExternalFiles(dirPath, files)}
+                      />
+                    }
+                  >
                     <WorkspaceInlineNameRow
                       kind={entry.kind}
                       depth={tree.isSearching() ? 0 : row.depth}
@@ -627,32 +718,7 @@ export function WorkspaceFilesPanel(props: {
                       onSubmit={(nextName) => void commitRename(entry, nextName)}
                       onCancel={() => tree.setRenamingPath(undefined)}
                     />
-                  );
-                }
-                return (
-                  <WorkspaceFileRow
-                    entry={entry}
-                    depth={row.depth}
-                    expanded={tree.expandedDirs().has(entry.displayPath)}
-                    loading={tree.loadingDirs().has(entry.displayPath)}
-                    selected={tree.selectedPath() === entry.displayPath}
-                    menuOpen={rowMenu()?.entry.displayPath === entry.displayPath}
-                    searchMode={tree.isSearching()}
-                    sortBy={tree.sortBy()}
-                    canMention={canMention()}
-                    canDropExternal={canWrite()}
-                    onToggleFolder={(item) => tree.toggleFolder(item.displayPath)}
-                    onSelect={(item) => tree.setSelectedPath(item.displayPath)}
-                    onOpenFile={(item) => setPreviewEntry(item)}
-                    onInsertMention={insertMention}
-                    onOpenMenu={(item, anchorEl) =>
-                      setRowMenu((prev) =>
-                        prev?.entry.displayPath === item.displayPath ? undefined : { entry: item, anchorEl },
-                      )
-                    }
-                    onContextMenu={(item, anchorPoint) => setRowMenu({ entry: item, anchorPoint })}
-                    onDropExternalFiles={(dirPath, files) => void handleDropExternalFiles(dirPath, files)}
-                  />
+                  </Show>
                 );
               }}
             </For>

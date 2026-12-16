@@ -70,6 +70,7 @@ export type WorkspaceFileEntry = {
 };
 
 export interface CreateWorkspaceFilesOptions {
+  dataRoot?: string;
   trashItem?: (targetPath: string) => Promise<void>;
   notifyWorkspaceChanged?: () => void;
 }
@@ -81,12 +82,30 @@ type GrantRow = Item & {
   revoked?: boolean;
 };
 
+function allocateUniqueRootLabel(usedLabels: Set<string>, candidateDir: string): string {
+  const base = basename(candidateDir) || candidateDir;
+  if (!usedLabels.has(base)) {
+    usedLabels.add(base);
+    return base;
+  }
+  for (let i = 2; i < 1000; i += 1) {
+    const suffixed = `${base} (${i})`;
+    if (!usedLabels.has(suffixed)) {
+      usedLabels.add(suffixed);
+      return suffixed;
+    }
+  }
+  usedLabels.add(candidateDir);
+  return candidateDir;
+}
+
 async function resolveApprovedRootsAsync(
   store: Store,
   botId: string,
   workspacePath?: string,
 ): Promise<Array<{ root: string; label: string; writable: boolean }>> {
   const seen = new Set<string>();
+  const usedLabels = new Set<string>();
   const roots: Array<{ root: string; label: string; writable: boolean }> = [];
 
   const pushRoot = async (candidate: string | undefined, writable: boolean) => {
@@ -97,7 +116,7 @@ async function resolveApprovedRootsAsync(
       if (!info.isDirectory()) return;
       if (seen.has(real)) return;
       seen.add(real);
-      roots.push({ root: real, label: basename(real) || real, writable });
+      roots.push({ root: real, label: allocateUniqueRootLabel(usedLabels, real), writable });
     } catch {
       // Ignore inaccessible or deleted directories.
     }
@@ -119,6 +138,7 @@ function resolveApprovedRoots(
   workspacePath?: string,
 ): Array<{ root: string; label: string; writable: boolean }> {
   const seen = new Set<string>();
+  const usedLabels = new Set<string>();
   const roots: Array<{ root: string; label: string; writable: boolean }> = [];
 
   const pushRoot = (candidate: string | undefined, writable: boolean) => {
@@ -128,7 +148,7 @@ function resolveApprovedRoots(
       if (!statSync(real).isDirectory()) return;
       if (seen.has(real)) return;
       seen.add(real);
-      roots.push({ root: real, label: basename(real) || real, writable });
+      roots.push({ root: real, label: allocateUniqueRootLabel(usedLabels, real), writable });
     } catch {
       // Ignore inaccessible or deleted directories.
     }
@@ -689,6 +709,7 @@ export function createWorkspaceFiles(
       resolveTargetInRoots,
       resolveDirectoryTargetInRoots,
       buildDisplayPath,
+      dataRoot: options?.dataRoot,
       trashItem: options?.trashItem,
       notifyWorkspaceChanged: options?.notifyWorkspaceChanged,
     }),
@@ -713,7 +734,7 @@ export function createWorkspaceFiles(
       const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
       const { realPath, relPath, matchedRoot } = resolveTargetInRoots(requested, roots, false);
-      let info;
+      let info: ReturnType<typeof statSync>;
       try {
         info = statSync(realPath);
       } catch {
@@ -730,7 +751,7 @@ export function createWorkspaceFiles(
       const content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
       return {
         path: realPath,
-        displayPath: relPath,
+        displayPath: buildDisplayPath(roots, matchedRoot.label, relPath),
         name: basename(realPath),
         text: content,
         bytes: buf.length,
@@ -749,14 +770,14 @@ export function createWorkspaceFiles(
       const bot = getBot(botId);
       const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
-      const { realPath, relPath } = resolveTargetInRoots(requested, roots, true);
+      const { realPath, relPath, matchedRoot } = resolveTargetInRoots(requested, roots, true);
       mkdirSync(dirname(realPath), { recursive: true });
       writeFileSync(realPath, input.content, 'utf8');
       options?.notifyWorkspaceChanged?.();
       return {
         ok: true,
         path: realPath,
-        displayPath: relPath,
+        displayPath: buildDisplayPath(roots, matchedRoot.label, relPath),
         bytes,
       };
     },

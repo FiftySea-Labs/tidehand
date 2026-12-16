@@ -86,6 +86,31 @@ test('workspace.listDir lazy-lists entries with mtimeMs, honors includeHidden wh
       ['granted-readonly/guide.md'],
     );
     assert.equal(roChildren.entries[0]?.writable, false);
+
+    // Duplicate-basename grant gets a deduplicated root label so both roots remain individually browseable.
+    const dupWorkspace = join(root, 'other-parent', 'workspace');
+    mkdirSync(dupWorkspace, { recursive: true });
+    writeFileSync(join(dupWorkspace, 'dup.txt'), 'from duplicate basename root', 'utf8');
+    store.put('grants', {
+      id: 'grant-dup',
+      executor: { kind: 'bot', id: 'bot-1' },
+      toolName: 'read_file',
+      resourcePath: dupWorkspace,
+    });
+    const dupRes = (await wf.handlers['workspace.listDir']!({ botId: 'bot-1' })) as {
+      roots: Array<{ label: string; writable: boolean }>;
+      entries: WorkspaceFileEntry[];
+    };
+    assert.ok(dupRes.roots.some((r) => r.label === 'workspace'));
+    assert.ok(dupRes.roots.some((r) => r.label === 'workspace (2)'));
+    const dupChildren = (await wf.handlers['workspace.listDir']!({
+      botId: 'bot-1',
+      dirPath: 'workspace (2)',
+    })) as { entries: WorkspaceFileEntry[] };
+    assert.deepEqual(
+      dupChildren.entries.map((e) => e.displayPath),
+      ['workspace (2)/dup.txt'],
+    );
   } finally {
     store.close();
     rmSync(root, { recursive: true, force: true });
@@ -173,7 +198,8 @@ test('workspace.createEntry, renameEntry, copyIntoDir, and trashEntry enforce st
   const trashed: string[] = [];
   let changeNotifications = 0;
 
-  const store = openWorkspace(join(root, 'data'));
+  const dataRoot = join(root, 'data');
+  const store = openWorkspace(dataRoot);
   store.put('grants', {
     id: 'grant-ro',
     executor: { kind: 'bot', id: 'bot-1' },
@@ -183,6 +209,7 @@ test('workspace.createEntry, renameEntry, copyIntoDir, and trashEntry enforce st
 
   try {
     const wf = createWorkspaceFiles(store, () => ({ id: 'bot-1', workspacePath: wsRoot }), {
+      dataRoot,
       trashItem: async (targetPath) => {
         trashed.push(targetPath);
         rmSync(targetPath, { recursive: true, force: true });
@@ -270,21 +297,46 @@ test('workspace.createEntry, renameEntry, copyIntoDir, and trashEntry enforce st
       /ALREADY_EXISTS/,
     );
 
-    // External drag-in copy deduplicates collisions.
-    const copy1 = wf.handlers['workspace.copyIntoDir']!({
+    // External drag-in copy deduplicates collisions and blocks sensitive files (e.g. dataRoot DB, .aws/credentials).
+    const copy1 = (await wf.handlers['workspace.copyIntoDir']!({
       botId: 'bot-1',
       targetDir: createdDir.entry.displayPath,
       sourcePaths: [join(externalDir, 'drop.txt')],
-    }) as { ok: boolean; copied: WorkspaceFileEntry[] };
+    })) as { ok: boolean; copied: WorkspaceFileEntry[] };
     assert.equal(copy1.copied[0]?.name, 'drop.txt');
     assert.equal(readFileSync(copy1.copied[0]!.path, 'utf8'), 'dropped content');
 
-    const copy2 = wf.handlers['workspace.copyIntoDir']!({
+    const copy2 = (await wf.handlers['workspace.copyIntoDir']!({
       botId: 'bot-1',
       targetDir: createdDir.entry.displayPath,
       sourcePaths: [join(externalDir, 'drop.txt')],
-    }) as { ok: boolean; copied: WorkspaceFileEntry[] };
+    })) as { ok: boolean; copied: WorkspaceFileEntry[] };
     assert.equal(copy2.copied[0]?.name, 'drop (1).txt');
+
+    // Sensitive source files must be blocked by copyIntoDir (P0-3 security boundary).
+    const fakeAwsDir = join(externalDir, '.aws');
+    mkdirSync(fakeAwsDir, { recursive: true });
+    writeFileSync(join(fakeAwsDir, 'credentials'), 'aws_secret_access_key=nope', 'utf8');
+    await assert.rejects(
+      async () =>
+        wf.handlers['workspace.copyIntoDir']!({
+          botId: 'bot-1',
+          targetDir: createdDir.entry.displayPath,
+          sourcePaths: [join(fakeAwsDir, 'credentials')],
+        }),
+      /SENSITIVE_PATH_BLOCKED/,
+    );
+    const fakeDbPath = join(dataRoot, 'tidehand.db');
+    if (!existsSync(fakeDbPath)) writeFileSync(fakeDbPath, 'sqlite', 'utf8');
+    await assert.rejects(
+      async () =>
+        wf.handlers['workspace.copyIntoDir']!({
+          botId: 'bot-1',
+          targetDir: createdDir.entry.displayPath,
+          sourcePaths: [fakeDbPath],
+        }),
+      /SENSITIVE_PATH_BLOCKED/,
+    );
 
     // Trash entry moves item via trashItem and rejects root deletion.
     const trashRes = (await wf.handlers['workspace.trashEntry']!({

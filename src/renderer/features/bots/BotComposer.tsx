@@ -697,7 +697,8 @@ export function BotComposer(props: {
   props.composerHandleRef?.({
     insertMention: (ref) => {
       if (props.bot.archived || props.session?.archived) return;
-      const ins = applyExternalMentionToDraft(props.draft, trackedMentions(), caretPos(), selEndPos(), ref);
+      const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
+      const ins = applyExternalMentionToDraft(props.draft, trackedMentions(), sel.start, sel.end, ref);
       setRecencyMap(recordMentionUsage(ref.kind, ref.id));
       applyDraftWithCaret(ins.text, ins.tracked, ins.caret);
     },

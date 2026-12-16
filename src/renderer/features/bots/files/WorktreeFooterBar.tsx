@@ -28,7 +28,7 @@ export function WorktreeFooterBar(props: {
   const [expanded, setExpanded] = createSignal(false);
 
   return (
-    <Show when={props.worktrees.length > 0 || Boolean(props.error)}>
+    <Show when={props.worktrees.length > 0}>
       <div class={['worktree-footer-bar', { 'is-expanded': expanded() }]}>
         <button
           type="button"

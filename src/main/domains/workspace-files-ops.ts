@@ -1,7 +1,6 @@
 import {
   closeSync,
   constants,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -13,8 +12,10 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { HostError, type Handlers } from '../../shared/host';
+import { isSensitivePath } from '../policy/sensitive-paths';
 import { classifyAttachment } from './attachments';
 import { optionalText, text } from './common';
 import {
@@ -32,6 +33,7 @@ import { isSensitiveWorkspacePath } from './turn-changes';
 
 const MAX_LIGHT_EDIT_BYTES = 256 * 1024;
 const MAX_DROP_COPY_COUNT = 20;
+const MAX_DROP_COPY_BYTES = 100 * 1024 * 1024;
 
 export interface ApprovedWorkspaceRoot {
   root: string;
@@ -104,6 +106,7 @@ export interface WorkspaceFileOpsDeps {
     requireWritable: boolean,
   ) => { realPath: string; relPath: string; matchedRoot: ApprovedWorkspaceRoot };
   buildDisplayPath: (roots: ReadonlyArray<ApprovedWorkspaceRoot>, rootLabel: string, relPath: string) => string;
+  dataRoot?: string;
   trashItem?: (targetPath: string) => Promise<void>;
   notifyWorkspaceChanged?: () => void;
 }
@@ -119,6 +122,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
     resolveTargetInRoots,
     resolveDirectoryTargetInRoots,
     buildDisplayPath,
+    dataRoot,
     trashItem,
     notifyWorkspaceChanged,
   } = deps;
@@ -324,7 +328,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       };
     },
 
-    'workspace.copyIntoDir': (input) => {
+    'workspace.copyIntoDir': async (input) => {
       const botId = text(input.botId, 'botId', 200);
       const targetDir = optionalText(input.targetDir, 'targetDir', 4096) ?? '';
       const rawSources = Array.isArray(input.sourcePaths) ? input.sourcePaths : [];
@@ -339,6 +343,9 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
 
       const copied: WorkspaceFileEntryLike[] = [];
       for (const rawSource of sourcePaths) {
+        if (isSensitivePath(rawSource, dataRoot, destParent.matchedRoot.root)) {
+          throw new HostError('SENSITIVE_PATH_BLOCKED');
+        }
         let srcReal: string;
         let srcStat: import('node:fs').Stats;
         try {
@@ -347,7 +354,13 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         } catch {
           continue;
         }
+        if (isSensitivePath(srcReal, dataRoot, destParent.matchedRoot.root)) {
+          throw new HostError('SENSITIVE_PATH_BLOCKED');
+        }
         if (!srcStat.isFile()) continue;
+        if (srcStat.size > MAX_DROP_COPY_BYTES) {
+          throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_DROP_COPY_BYTES });
+        }
         const base = validateWorkspaceEntryName(basename(srcReal));
         const ext = extname(base);
         const stem = ext ? base.slice(0, -ext.length) : base;
@@ -366,7 +379,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
             throw new HostError('SENSITIVE_PATH_BLOCKED');
           }
           try {
-            copyFileSync(srcReal, candidate, constants.COPYFILE_EXCL);
+            await copyFile(srcReal, candidate, constants.COPYFILE_EXCL);
             chosenPath = candidate;
             chosenRel = rel;
             break;

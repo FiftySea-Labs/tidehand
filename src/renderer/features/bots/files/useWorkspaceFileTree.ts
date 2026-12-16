@@ -1,8 +1,13 @@
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { createHostQuery, invoke, subscribeHostInvalidation } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { createKeyedEffect } from '../../../ui/reactivity';
-import { sortWorkspaceEntries, splitDisplayPath, type WorkspaceFileSort, type WorkspaceTreeEntry } from './file-format';
+import {
+  buildDirMapFromFlatTree,
+  sortWorkspaceEntries,
+  type WorkspaceFileSort,
+  type WorkspaceTreeEntry,
+} from './file-format';
 
 const EXPANDED_STORAGE_PREFIX = 'tidehand:files:expanded:v1:';
 const PREF_SORT_KEY = 'tidehand:files:sort:v1';
@@ -83,27 +88,6 @@ function loadHiddenPref(): boolean {
   }
 }
 
-/**
- * Builds a directory map from flat `workspace.tree` items (used in remote mode
- * where lazy `workspace.listDir` stays local-only).
- */
-function buildDirMapFromFlatTree(items: readonly WorkspaceTreeEntry[]): Map<string, WorkspaceTreeEntry[]> {
-  const map = new Map<string, WorkspaceTreeEntry[]>();
-  const ensureBucket = (dirKey: string) => {
-    let bucket = map.get(dirKey);
-    if (!bucket) {
-      bucket = [];
-      map.set(dirKey, bucket);
-    }
-    return bucket;
-  };
-  for (const item of items) {
-    const { parent } = splitDisplayPath(item.displayPath);
-    ensureBucket(parent).push(item);
-  }
-  return map;
-}
-
 export function useWorkspaceFileTree(props: {
   botId: () => string;
   workspacePath: () => string | undefined;
@@ -151,6 +135,11 @@ export function useWorkspaceFileTree(props: {
     }
   }
 
+  function clearSearchImmediate() {
+    setQuery('');
+    setDebouncedQuery('');
+  }
+
   createEffect(
     () => query(),
     (raw) => {
@@ -188,8 +177,12 @@ export function useWorkspaceFileTree(props: {
   );
 
   async function fetchDir(dirPath: string, epoch: number, silent = false) {
-    if (!useLazyLocal()) return;
-    const botId = props.botId();
+    const { local, botId, hidden } = untrack(() => ({
+      local: useLazyLocal(),
+      botId: props.botId(),
+      hidden: includeHidden(),
+    }));
+    if (!local) return;
     if (!silent) {
       if (dirPath === ROOT_DIR_KEY) setRootLoading(true);
       setLoadingDirs((prev) => {
@@ -202,7 +195,7 @@ export function useWorkspaceFileTree(props: {
       const res = await invoke<WorkspaceListDirResult>('workspace.listDir', {
         botId,
         dirPath: dirPath || undefined,
-        includeHidden: includeHidden(),
+        includeHidden: hidden,
       });
       if (epoch !== loadEpoch) return;
       if (dirPath === ROOT_DIR_KEY) {
@@ -248,19 +241,22 @@ export function useWorkspaceFileTree(props: {
   }
 
   async function refreshLoadedDirs(silent = false) {
-    if (!useLazyLocal()) {
+    const { local, expanded } = untrack(() => ({
+      local: useLazyLocal(),
+      expanded: [...expandedDirs()],
+    }));
+    if (!local) {
       searchOrRemoteTree.refresh();
       return;
     }
     const epoch = ++loadEpoch;
-    const expanded = [...expandedDirs()];
     // Always fetch root first, then refresh all currently expanded directories in parallel.
     await fetchDir(ROOT_DIR_KEY, epoch, silent);
     if (epoch !== loadEpoch) return;
     if (expanded.length > 0) {
       await Promise.all(expanded.map((dir) => fetchDir(dir, epoch, true)));
     }
-    if (isSearching()) {
+    if (untrack(() => isSearching())) {
       searchOrRemoteTree.refresh();
     }
   }
@@ -309,8 +305,7 @@ export function useWorkspaceFileTree(props: {
           scopes &&
           !scopes.includes('workspace_files') &&
           !scopes.includes('turn_change_sets') &&
-          !scopes.includes('grants') &&
-          !scopes.includes('bots')
+          !scopes.includes('grants')
         ) {
           return;
         }
@@ -320,10 +315,10 @@ export function useWorkspaceFileTree(props: {
           void refreshLoadedDirs(true);
         }, 320);
       });
-      onCleanup(() => {
+      return () => {
         if (timer) clearTimeout(timer);
         unsub();
-      });
+      };
     },
   );
 
@@ -348,14 +343,14 @@ export function useWorkspaceFileTree(props: {
           activeWatchId = res?.watchId ?? '';
         })
         .catch(() => {});
-      onCleanup(() => {
+      return () => {
         cancelled = true;
         if (activeWatchId) {
           const id = activeWatchId;
           activeWatchId = '';
           void invoke('workspace.watchStop', { watchId: id }).catch(() => {});
         }
-      });
+      };
     },
   );
 
@@ -413,7 +408,8 @@ export function useWorkspaceFileTree(props: {
 
   const effectiveDirMap = createMemo(() => {
     if (useLazyLocal()) return dirEntries();
-    return buildDirMapFromFlatTree(searchOrRemoteTree.data()?.items ?? []);
+    const data = searchOrRemoteTree.data();
+    return buildDirMapFromFlatTree(data?.items ?? [], data?.roots ?? []);
   });
 
   const flattenedRows = createMemo<FlattenedTreeRow[]>(() => {
@@ -481,6 +477,7 @@ export function useWorkspaceFileTree(props: {
   return {
     query,
     setQuery,
+    clearSearchImmediate,
     debouncedQuery,
     isSearching,
     sortBy,

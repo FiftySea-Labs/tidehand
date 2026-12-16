@@ -594,6 +594,7 @@ export function createDomains(
     },
   );
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId), {
+    dataRoot: root,
     trashItem: options.trashItem,
     notifyWorkspaceChanged: options.onWorkspaceFilesChanged,
   });
