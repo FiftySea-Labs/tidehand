@@ -51,12 +51,18 @@
 .app-shell.is-desktop:not(.has-window-controls).sidebar-collapsed .entity-header {
   padding-left: 126px;
 }
-.app-shell.is-desktop:not(.has-window-controls).sidebar-collapsed.has-collapsed-remote-chip
-  .entity-header.is-full-bleed {
+.app-shell.is-desktop:not(.has-window-controls).has-collapsed-remote-chip .entity-header:not(.is-full-bleed) {
+  grid-template-columns: minmax(148px, 1fr) minmax(0, auto) 1fr;
+}
+.app-shell.has-collapsed-remote-chip:not(.is-desktop) .entity-header:not(.is-full-bleed),
+.app-shell.has-window-controls.has-collapsed-remote-chip .entity-header:not(.is-full-bleed) {
+  grid-template-columns: minmax(156px, 1fr) minmax(0, auto) 1fr;
+}
+.app-shell.is-desktop:not(.has-window-controls).has-collapsed-remote-chip .entity-header.is-full-bleed {
   padding-left: 274px;
 }
-.app-shell.sidebar-collapsed.has-collapsed-remote-chip:not(.is-desktop) .entity-header.is-full-bleed,
-.app-shell.has-window-controls.sidebar-collapsed.has-collapsed-remote-chip .entity-header.is-full-bleed {
+.app-shell.has-collapsed-remote-chip:not(.is-desktop) .entity-header.is-full-bleed,
+.app-shell.has-window-controls.has-collapsed-remote-chip .entity-header.is-full-bleed {
   padding-left: 214px;
 }
 .entity-header > h1 {
@@ -819,6 +825,21 @@ button.inspector-group-row:hover,
 }
 
 @media (max-width: 720px) {
+  .app-shell.is-desktop:not(.has-window-controls) .entity-header {
+    padding-left: 126px;
+  }
+  .app-shell.has-collapsed-remote-chip .entity-header,
+  .app-shell.is-desktop:not(.has-window-controls).has-collapsed-remote-chip .entity-header {
+    padding-top: 64px;
+    padding-left: var(--workspace-inset);
+    grid-template-columns: 1fr minmax(0, auto) 1fr;
+  }
+  .app-shell.has-collapsed-remote-chip .entity-header.is-full-bleed,
+  .app-shell.is-desktop:not(.has-window-controls).has-collapsed-remote-chip .entity-header.is-full-bleed {
+    padding-top: 64px;
+    padding-left: 18px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
   .inspector-overlay {
     width: 100%;
     border: 0;
@@ -836,9 +857,17 @@ button.inspector-group-row:hover,
     gap: 8px;
     padding-left: 58px;
   }
-  .app-shell.is-desktop .entity-header {
-    padding-top: 40px;
-    padding-left: 52px;
+  .app-shell.is-desktop .entity-header,
+  .app-shell.has-collapsed-remote-chip .entity-header,
+  .app-shell.is-desktop:not(.has-window-controls).has-collapsed-remote-chip .entity-header {
+    padding-top: 64px;
+    padding-left: var(--workspace-inset);
+  }
+  .app-shell.is-desktop .entity-header.is-full-bleed,
+  .app-shell.has-collapsed-remote-chip .entity-header.is-full-bleed,
+  .app-shell.is-desktop:not(.has-window-controls).has-collapsed-remote-chip .entity-header.is-full-bleed {
+    padding-top: 64px;
+    padding-left: 18px;
   }
   .entity-header-spacer {
     display: none;

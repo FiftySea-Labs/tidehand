@@ -97,6 +97,14 @@
     height: 28px;
   }
 }
+@keyframes collapsedChipFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .collapsed-host-switcher {
   position: absolute;
   top: 23px;
@@ -104,7 +112,7 @@
   z-index: 3;
   max-width: 144px;
   -webkit-app-region: no-drag;
-  animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
+  animation: collapsedChipFadeIn var(--motion-fast) var(--ease-out) both;
 }
 .app-shell.is-desktop:not(.has-window-controls) .collapsed-host-switcher {
   top: 23px;

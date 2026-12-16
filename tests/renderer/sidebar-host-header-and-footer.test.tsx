@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HostSwitcher } from '../../src/renderer/app/HostSwitcher';
+import { HostSwitcher, resolveHostSwitcherTriggerId } from '../../src/renderer/app/HostSwitcher';
 import { Sidebar } from '../../src/renderer/app/Sidebar';
 import type { SidebarEntityRow } from '../../src/renderer/app/sidebar-types';
 import type { BotGroup, SidebarSortMode } from '../../src/renderer/features/groups/live-types';
@@ -124,6 +124,7 @@ describe('Desktop sidebar top-left host switcher, slim footer, and zero-group in
     expect(switcher).not.toBeNull();
     expect(switcher?.textContent).toContain('本机');
     expect(switcher?.querySelector('.host-switcher-pending')?.textContent).toBe('2');
+    expect(switcher?.getAttribute('aria-label')).toContain('2');
     expect(footer.querySelector('[data-testid="sidebar-host-switcher"]')).toBeNull();
 
     // Switch to remote host "Home": trigger displays Home + ConnectionDot, pending badge hides.
@@ -223,5 +224,41 @@ describe('Desktop sidebar top-left host switcher, slim footer, and zero-group in
     await flushUi();
     expect(view.container.querySelector('.sidebar-kind-row .sidebar-sort-icon-btn')).toBeNull();
     expect(view.container.querySelector('.sidebar-filter-bar .sidebar-sort-icon-btn')).not.toBeNull();
+  });
+
+  it('routes Mod+Shift+H shortcut across expanded, collapsed-remote, and collapsed-local states and closes compact drawer on connect', async () => {
+    expect(resolveHostSwitcherTriggerId({ sidebarHidden: false, hasActiveRemoteHost: false })).toBe(
+      'host-switcher-trigger',
+    );
+    expect(resolveHostSwitcherTriggerId({ sidebarHidden: false, hasActiveRemoteHost: true })).toBe(
+      'host-switcher-trigger',
+    );
+    expect(resolveHostSwitcherTriggerId({ sidebarHidden: true, hasActiveRemoteHost: true })).toBe(
+      'collapsed-host-switcher-trigger',
+    );
+    expect(resolveHostSwitcherTriggerId({ sidebarHidden: true, hasActiveRemoteHost: false })).toBeUndefined();
+
+    const onConnectRemoteHost = vi.fn();
+    const onNavigate = vi.fn();
+    view = renderWithProviders(
+      () => (
+        <HostSwitcher
+          variant="sidebar-header"
+          activeHostId="local"
+          remoteHosts={[makeRemoteHost('host-home', 'Home', 1)]}
+          onConnectRemoteHost={onConnectRemoteHost}
+          onNavigate={onNavigate}
+        />
+      ),
+      { language: 'zh-CN' },
+    );
+    await flushUi();
+
+    const connectBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.host-switcher-menu button')).at(
+      -1,
+    );
+    connectBtn?.click();
+    expect(onConnectRemoteHost).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
   });
 });

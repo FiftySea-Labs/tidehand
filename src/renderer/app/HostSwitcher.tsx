@@ -31,6 +31,19 @@ export function ClaspTideMark(props: { class?: string }) {
 }
 
 /**
+ * Resolves the visible DOM trigger ID for the `switchHost` (`Mod+Shift+H`)
+ * shortcut across expanded, collapsed-remote, and collapsed-local states.
+ */
+export function resolveHostSwitcherTriggerId(state: {
+  sidebarHidden: boolean;
+  hasActiveRemoteHost: boolean;
+}): 'host-switcher-trigger' | 'collapsed-host-switcher-trigger' | undefined {
+  if (!state.sidebarHidden) return 'host-switcher-trigger';
+  if (state.hasActiveRemoteHost) return 'collapsed-host-switcher-trigger';
+  return undefined;
+}
+
+/**
  * Top-level Desktop multi-host scope switcher rendered either in the top-left
  * sidebar header (replacing the static brand emblem when remote hosts exist) or
  * as a compact floating remote-host chip beside the collapsed sidebar toggle.
@@ -76,6 +89,10 @@ export function HostSwitcher(props: {
     if (remote) {
       return `${remote.alias} · ${routeTag(remote)} · ${t('desktop.nav.switchComputerH')}`;
     }
+    const pending = totalRemotePending();
+    if (pending > 0) {
+      return `${t('desktop.nav.thisMac')} · ${t('desktop.base.inbox')} ${pending} · ${t('desktop.nav.switchComputerH')}`;
+    }
     return `${t('desktop.nav.thisMac')} · ${t('desktop.nav.switchComputerH')}`;
   };
 
@@ -89,6 +106,7 @@ export function HostSwitcher(props: {
           type="button"
           popovertarget={popoverId()}
           aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
+          aria-label={triggerTitle()}
           title={triggerTitle()}
         >
           <Show when={activeRemoteHost()} fallback={<ClaspTideMark class="host-switcher-brand-mark" />}>
@@ -158,6 +176,7 @@ export function HostSwitcher(props: {
             onClick={() => {
               hostMenu?.hidePopover?.();
               props.onConnectRemoteHost?.();
+              props.onNavigate?.();
             }}
           >
             <Icon name="plus" size="sm" />

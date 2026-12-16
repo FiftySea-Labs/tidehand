@@ -56,7 +56,7 @@ import {
   writeStoredSidebarWidth,
 } from './shell-storage';
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
-import { HostSwitcher } from './HostSwitcher';
+import { HostSwitcher, resolveHostSwitcherTriggerId } from './HostSwitcher';
 import { Sidebar } from './Sidebar';
 import { createSidebarMutations } from './sidebar-mutations';
 import { computeEntityAttentionMap } from './waiting-keys';
@@ -728,11 +728,10 @@ export function App() {
       const hosts = remoteHosts();
       if (hosts.length > 0) {
         event.preventDefault();
-        const triggerId = showCollapsedRemoteChip()
-          ? 'collapsed-host-switcher-trigger'
-          : !sidebarHidden()
-            ? 'host-switcher-trigger'
-            : undefined;
+        const triggerId = resolveHostSwitcherTriggerId({
+          sidebarHidden: sidebarHidden(),
+          hasActiveRemoteHost: Boolean(activeRemoteHost()),
+        });
         const trigger = triggerId ? document.getElementById(triggerId) : null;
         if (trigger) {
           trigger.click();
