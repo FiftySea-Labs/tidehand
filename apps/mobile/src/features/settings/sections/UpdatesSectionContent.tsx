@@ -67,11 +67,10 @@ export function UpdatesSectionContent() {
           <SettingsActionRow
             icon="download"
             title={
-              updateSnapshot.installingApk
-                ? formatApkInstallStageLabel(language, updateSnapshot)
-                : updateSnapshot.pendingUpdate.kind === 'ota_ready'
-                  ? translateMobile(language, 'updateRestartNow')
-                  : `${translateMobile(language, 'updateNowAction')} (v${updateSnapshot.pendingUpdate.version})`
+              (updateSnapshot.installingApk ? formatApkInstallStageLabel(language, updateSnapshot) : null) ??
+              (updateSnapshot.pendingUpdate.kind === 'ota_ready'
+                ? translateMobile(language, 'updateRestartNow')
+                : `${translateMobile(language, 'updateNowAction')} (v${updateSnapshot.pendingUpdate.version})`)
             }
             tone="accent"
             disabled={updateSnapshot.installingApk}

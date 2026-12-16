@@ -9,7 +9,7 @@ export interface MobileUpdateFeedbackDescriptor {
 
 export interface MobileUpdatesInlineMessage {
   text: string;
-  tone: 'muted' | 'success' | 'danger';
+  tone: 'muted' | 'success' | 'warning' | 'danger';
   testID: string;
 }
 
@@ -19,7 +19,10 @@ export interface MobileUpdatesInlineMessage {
 export function formatApkInstallStageLabel(
   language: MobileLanguage,
   snapshot: Pick<MobileUpdateSnapshot, 'apkInstallStage' | 'apkDownloadProgress'>,
-): string {
+): string | null {
+  if (snapshot.apkInstallStage === 'idle') {
+    return null;
+  }
   if (snapshot.apkInstallStage === 'requesting_permission') {
     return translateMobile(language, 'updateRequestingPermission');
   }
@@ -89,7 +92,7 @@ export function resolveUpdatesInlineMessage(
   if (applyFeedback) {
     return {
       text: applyFeedback.message,
-      tone: 'danger',
+      tone: applyFeedback.tone === 'warning' ? 'warning' : 'danger',
       testID: 'settings.updates.applyError',
     };
   }
@@ -120,16 +123,16 @@ export function resolveUpdatesInlineMessage(
  */
 export function showManualUpdateCheckToast(language: MobileLanguage, snapshot: MobileUpdateSnapshot): void {
   if (snapshot.checking || snapshot.lastCheckOutcome === 'idle') return;
+  if (snapshot.lastCheckOutcome === 'failed') {
+    mobileToast.error(translateMobile(language, 'updateCheckFailed'), { id: 'mobile-update-check' });
+    return;
+  }
   if (snapshot.pendingUpdate) {
     const message =
       snapshot.pendingUpdate.kind === 'ota_ready'
         ? translateMobile(language, 'updateOtaReadyPill')
         : translateMobile(language, 'updateStoreAvailablePill', { version: snapshot.pendingUpdate.version });
     mobileToast.info(message, { id: 'mobile-update-check' });
-    return;
-  }
-  if (snapshot.lastCheckOutcome === 'failed') {
-    mobileToast.error(translateMobile(language, 'updateCheckFailed'), { id: 'mobile-update-check' });
     return;
   }
   if (snapshot.lastCheckOutcome === 'up_to_date') {

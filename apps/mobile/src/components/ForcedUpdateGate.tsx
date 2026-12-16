@@ -61,7 +61,7 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
         ) : null}
 
         <Pressable
-          disabled={snapshot.installingApk}
+          disabled={snapshot.installingApk || snapshot.checking}
           onPress={() => {
             void applyForcedUpdate()
               .then((result) => {
@@ -74,14 +74,13 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
             {
               backgroundColor: theme.colors.action,
               borderRadius: theme.radius.pill,
-              opacity: snapshot.installingApk ? 0.7 : 1,
+              opacity: snapshot.installingApk || snapshot.checking ? 0.7 : 1,
             },
           ]}
         >
           <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
-            {snapshot.installingApk
-              ? formatApkInstallStageLabel(props.language, snapshot)
-              : translateMobile(props.language, 'updateNowAction')}
+            {(snapshot.installingApk ? formatApkInstallStageLabel(props.language, snapshot) : null) ??
+              translateMobile(props.language, 'updateNowAction')}
           </Text>
         </Pressable>
 
@@ -93,7 +92,7 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
               })
               .catch(() => {});
           }}
-          disabled={snapshot.checking}
+          disabled={snapshot.checking || snapshot.installingApk}
           style={[styles.secondaryBtn, { borderRadius: theme.radius.pill }]}
         >
           <Text style={{ color: theme.colors.muted, fontSize: 13.5, fontWeight: '500' }}>

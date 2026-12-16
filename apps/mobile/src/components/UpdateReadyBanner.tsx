@@ -21,11 +21,9 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
   const label = isOta
     ? translateMobile(props.language, 'updateOtaReadyPill')
     : translateMobile(props.language, 'updateStoreAvailablePill', { version: pending.version });
-  const cta = snapshot.installingApk
-    ? formatApkInstallStageLabel(props.language, snapshot)
-    : isOta
-      ? translateMobile(props.language, 'updateRestartNow')
-      : translateMobile(props.language, 'updateNowAction');
+  const cta =
+    (snapshot.installingApk ? formatApkInstallStageLabel(props.language, snapshot) : null) ??
+    (isOta ? translateMobile(props.language, 'updateRestartNow') : translateMobile(props.language, 'updateNowAction'));
 
   return (
     <View
@@ -53,6 +51,7 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
         hitSlop={8}
       >
         <Text
+          numberOfLines={1}
           style={{
             color: theme.colors.accent,
             fontSize: 13,

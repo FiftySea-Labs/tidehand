@@ -105,3 +105,18 @@ test('Android & iOS mDNS discovery guard concurrency, MulticastLock lifecycle, a
   assert.doesNotMatch(swift, /DispatchQueue\.main\.sync/);
   assert.match(swift, /trackedServices\.removeValue\(forKey:\s*sender\.name\)/);
 });
+
+test('Android in-app APK installer module guards OEM permission lifecycle, lock synchronization, and singleTask premature cancellation', () => {
+  const kt = readRepoFile(
+    'apps/mobile/modules/tidehand-android-installer/android/src/main/java/com/fiftysea/tidehand/mobile/installer/TideHandAndroidInstallerModule.kt',
+  );
+  assert.match(kt, /private val permissionLock = Any\(\)/);
+  assert.match(kt, /Handler\(Looper\.getMainLooper\(\)\)/);
+  assert.match(kt, /OnActivityEntersBackground/);
+  assert.match(kt, /OnActivityEntersForeground/);
+  assert.match(kt, /settlePermissionPromise\(/);
+  assert.match(kt, /clearPendingCancelSettlementLocked\(/);
+  assert.match(kt, /synchronized\(permissionLock\)/);
+  assert.match(kt, /ActivityNotFoundException/);
+  assert.match(kt, /prematureCancelGraceMs/);
+});

@@ -3,6 +3,12 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { getMobileToastSnapshot, mobileToast } from './components/toast/toastStore';
 import {
+  type ApkDownloadProgressData,
+  type ApkInstallerFileSystemLike,
+  classifyNativeVerifyError,
+  runVerifiedApkInstallFlow,
+} from './features/updates/androidApkInstallerFlow';
+import {
   clearForcedUpdate,
   enterForcedUpdate,
   getForcedUpdateRevision,
@@ -637,7 +643,8 @@ test('AC-ANDROID-UPD-7: Policy check works without AbortSignal.timeout (Hermes),
       onChange: (snap) => {
         if (snap.installingApk) {
           observedStages.push(`${snap.apkInstallStage}:${snap.apkDownloadProgress}`);
-          observedLabels.push(formatApkInstallStageLabel('zh-CN', snap));
+          const label = formatApkInstallStageLabel('zh-CN', snap);
+          if (label) observedLabels.push(label);
         }
       },
       fetchImpl: async (_url, init) => {
@@ -720,7 +727,231 @@ test('AC-ANDROID-UPD-7: Policy check works without AbortSignal.timeout (Hermes),
     pendingUpdate: { kind: 'store_available', id: 'store:0.1.7', version: '0.1.7', installUrl: apkUrl },
   });
   equal(inlinePerm?.testID, 'settings.updates.applyError');
+  equal(inlinePerm?.tone, 'warning');
   ok(inlinePerm?.text.includes('系统设置'));
+
+  mobileToast.reset();
+});
+
+test('AC-ANDROID-UPD-8: runVerifiedApkInstallFlow guards late progress callbacks, enforces stall watchdog, cleans up failed APKs, and service handles dismiss/offline-retry/late-progress safely', async () => {
+  resetForcedUpdateStoreForTest();
+  mobileToast.reset();
+  const validSha = 'f'.repeat(64);
+  const apkUrl =
+    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.7/tidehand-mobile-0.1.7-android-production-apk.apk';
+
+  // 1) Happy path + late progress callback after downloadAsync resolves must be ignored and never regress verifying.
+  const stages: string[] = [];
+  const progresses: Array<number | null> = [];
+  const deletedFiles: string[] = [];
+  let capturedProgressCb: ((p: ApkDownloadProgressData) => void) | null = null;
+  let verifyCalls = 0;
+
+  const happyFs: ApkInstallerFileSystemLike = {
+    cacheDirectory: 'file:///cache/',
+    async readDirectoryAsync() {
+      return ['stale-old.apk'];
+    },
+    async makeDirectoryAsync() {},
+    async deleteAsync(uri) {
+      deletedFiles.push(uri);
+    },
+    createDownloadResumable(_uri, _fileUri, _opts, cb) {
+      capturedProgressCb = cb;
+      return {
+        async downloadAsync() {
+          cb({ totalBytesWritten: 50, totalBytesExpectedToWrite: 100 });
+          return { status: 200 };
+        },
+        async cancelAsync() {},
+      };
+    },
+  };
+
+  const happyResult = await runVerifiedApkInstallFlow(
+    { version: '0.1.7', apkUrl, sha256: validSha },
+    {
+      nativeModule: {
+        isInstallerSupported: () => true,
+        hasInstallPermission: async () => false,
+        requestInstallPermission: async () => true,
+        verifyAndInstallApk: async () => {
+          verifyCalls += 1;
+          // Simulate expo-file-system delivering a trailing 100% progress event during verify.
+          capturedProgressCb?.({ totalBytesWritten: 100, totalBytesExpectedToWrite: 100 });
+        },
+      },
+      fileSystem: happyFs,
+    },
+    {
+      stallTimeoutMs: 200,
+      onStage: (s) => stages.push(s),
+      onProgress: (p) => progresses.push(p),
+    },
+  );
+  equal(happyResult.ok, true);
+  equal(verifyCalls, 1);
+  equal(stages.join(','), 'requesting_permission,downloading,verifying');
+  equal(progresses.join(','), ',50');
+  ok(deletedFiles.some((f) => f.endsWith('stale-old.apk')));
+
+  // 2) Stall watchdog cancels hung download (0-byte progress must not extend timer) and deletes partial APK.
+  let cancelled = false;
+  const stallDeletes: string[] = [];
+  const stallFs: ApkInstallerFileSystemLike = {
+    cacheDirectory: 'file:///cache/',
+    async readDirectoryAsync() {
+      return [];
+    },
+    async makeDirectoryAsync() {},
+    async deleteAsync(uri) {
+      stallDeletes.push(uri);
+    },
+    createDownloadResumable(_uri, _fileUri, _opts, cb) {
+      let rejectDownload: ((err: Error) => void) | null = null;
+      return {
+        downloadAsync() {
+          cb({ totalBytesWritten: 0, totalBytesExpectedToWrite: 100 });
+          return new Promise((_resolve, reject) => {
+            rejectDownload = reject;
+          });
+        },
+        async cancelAsync() {
+          cancelled = true;
+          rejectDownload?.(new Error('cancelled'));
+        },
+      };
+    },
+  };
+  const stallResult = await runVerifiedApkInstallFlow(
+    { version: '0.1.7', apkUrl, sha256: validSha },
+    {
+      nativeModule: {
+        isInstallerSupported: () => true,
+        hasInstallPermission: async () => true,
+        verifyAndInstallApk: async () => {},
+      },
+      fileSystem: stallFs,
+    },
+    { stallTimeoutMs: 60 },
+  );
+  equal(cancelled, true);
+  equal(stallResult.ok, false);
+  if (!stallResult.ok) equal(stallResult.code, 'APK_DOWNLOAD_FAILED');
+  equal(stallDeletes.length, 1);
+
+  // 3) Checksum failure classifies cleanly and deletes cached APK; unexpected createDownloadResumable throw is contained.
+  equal(classifyNativeVerifyError(new Error('APK SHA-256 digest mismatch')), 'APK_CHECKSUM_MISMATCH');
+  const throwFs: ApkInstallerFileSystemLike = {
+    cacheDirectory: 'file:///cache/',
+    async readDirectoryAsync() {
+      return [];
+    },
+    async makeDirectoryAsync() {},
+    async deleteAsync() {},
+    createDownloadResumable() {
+      throw new Error('disk full');
+    },
+  };
+  const throwResult = await runVerifiedApkInstallFlow(
+    { version: '0.1.7', apkUrl, sha256: validSha },
+    {
+      nativeModule: {
+        isInstallerSupported: () => true,
+        hasInstallPermission: async () => true,
+        verifyAndInstallApk: async () => {},
+      },
+      fileSystem: throwFs,
+    },
+  );
+  equal(throwResult.ok, false);
+  if (!throwResult.ok) equal(throwResult.code, 'APK_DOWNLOAD_FAILED');
+
+  // 4) Service guards late progress callbacks, catches installApk throw, clears lastApplyErrorCode on dismiss,
+  //    and reports manual offline retry failure even when a cached pendingUpdate exists.
+  const leakedProgressBox: { cb?: (p: number | null) => void } = {};
+  let shouldFailFetch = false;
+  let throwInstall = false;
+  const disabledUpdates: ExpoUpdatesAdapter = {
+    isEnabled: false,
+    isEmbeddedLaunch: true,
+    isEmergencyLaunch: false,
+    updateId: null,
+    runtimeVersion: null,
+    channel: 'production',
+    async checkForUpdateAsync() {
+      return { isAvailable: false };
+    },
+    async fetchUpdateAsync() {
+      return { isNew: false };
+    },
+    async reloadAsync() {},
+  };
+
+  const svc = createMobileUpdateService({
+    appVersion: '0.1.6',
+    platform: 'android',
+    storage: createMemoryKv(),
+    updates: disabledUpdates,
+    officialPolicyBaseUrl: 'https://ota.tidehand.app',
+    inAppApkInstallerSupported: true,
+    installApk: async ({ onStage, onProgress }) => {
+      if (throwInstall) throw new Error('native bridge crash');
+      leakedProgressBox.cb = onProgress;
+      onStage?.('verifying');
+      // Late progress during verifying must not regress stage to downloading.
+      onProgress(100);
+      return { ok: false, code: 'INSTALL_PERMISSION_DENIED' };
+    },
+    openUrl: async () => {},
+    fetchImpl: async () => {
+      if (shouldFailFetch) throw new Error('network offline');
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          surfaces: {
+            android: {
+              latestVersion: '0.1.7',
+              minimumVersion: null,
+              apkUrl,
+              apkSha256: validSha,
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  await svc.checkForUpdates({ manual: true });
+  const permDenied = await svc.applyPendingUpdate();
+  equal(permDenied.applied, false);
+  equal(svc.getSnapshot().lastApplyErrorCode, 'INSTALL_PERMISSION_DENIED');
+
+  // Late progress after finally must not pollute settled snapshot.
+  leakedProgressBox.cb?.(88);
+  equal(svc.getSnapshot().installingApk, false);
+  equal(svc.getSnapshot().apkInstallStage, 'idle');
+  equal(svc.getSnapshot().apkDownloadProgress, null);
+
+  // Offline manual retry while cached pendingUpdate exists must surface 'failed', not misleading 'update_available'.
+  shouldFailFetch = true;
+  const offlineRetrySnap = await svc.checkForUpdates({ manual: true });
+  equal(offlineRetrySnap.lastCheckOutcome, 'failed');
+  showManualUpdateCheckToast('zh-CN', offlineRetrySnap);
+  equal(getMobileToastSnapshot().items.at(-1)?.tone, 'error');
+
+  // Unexpected throw inside installApk is contained as APK_INSTALL_FAILED.
+  throwInstall = true;
+  const crashed = await svc.applyPendingUpdate();
+  equal(crashed.applied, false);
+  if (!crashed.applied) equal(crashed.code, 'APK_INSTALL_FAILED');
+  equal(svc.getSnapshot().lastApplyErrorCode, 'APK_INSTALL_FAILED');
+
+  // Dismissing update clears stale lastApplyErrorCode.
+  await svc.dismissPendingUpdate();
+  equal(svc.getSnapshot().pendingUpdate, null);
+  equal(svc.getSnapshot().lastApplyErrorCode, null);
 
   mobileToast.reset();
 });

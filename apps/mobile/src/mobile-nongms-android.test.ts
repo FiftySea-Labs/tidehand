@@ -118,13 +118,4 @@ test('AC-NONGMS-3: tidehand-android-installer native Kotlin module, FileProvider
 
   const fp = readFileSync(resolve(MOBILE_ROOT, 'fingerprint.config.cjs'), 'utf8');
   assert.ok(fp.includes('modules/tidehand-android-installer/android'));
-
-  const installerKotlin = readFileSync(
-    resolve(modRoot, 'android/src/main/java/com/fiftysea/tidehand/mobile/installer/TideHandAndroidInstallerModule.kt'),
-    'utf8',
-  );
-  assert.ok(installerKotlin.includes('OnActivityEntersBackground'));
-  assert.ok(installerKotlin.includes('OnActivityEntersForeground'));
-  assert.ok(installerKotlin.includes('settlePermissionPromise'));
-  assert.ok(installerKotlin.includes('ActivityNotFoundException'));
 });

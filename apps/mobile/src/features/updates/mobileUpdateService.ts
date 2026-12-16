@@ -127,24 +127,29 @@ async function fetchWithAbortTimeout(
   init: Omit<RequestInit, 'signal'>,
   timeoutMs: number,
 ): Promise<Response> {
+  const boundedMs = Math.max(100, timeoutMs);
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   let timedOut = false;
-  const timer = setTimeout(
-    () => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
       timedOut = true;
       controller?.abort();
-    },
-    Math.max(100, timeoutMs),
-  );
+      reject(new Error('Policy request timed out'));
+    }, boundedMs);
+  });
   try {
-    return await fetchImpl(url, controller ? { ...init, signal: controller.signal } : init);
+    const requestPromise = fetchImpl(url, controller ? { ...init, signal: controller.signal } : init);
+    return await Promise.race([requestPromise, timeoutPromise]);
   } catch (err) {
     if (timedOut) {
       throw new Error('Policy request timed out');
     }
     throw err;
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -486,7 +491,15 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       }
 
       const visiblePending = pendingUpdate && pendingUpdate.id === preferences.dismissedUpdateId ? null : pendingUpdate;
-      if (visiblePending) {
+      const manualFailedWithoutFreshUpdate =
+        opts.manual === true &&
+        (policyResult === 'error' || otaResult === 'error') &&
+        policyResult !== 'updated' &&
+        otaResult !== 'updated';
+      if (manualFailedWithoutFreshUpdate) {
+        lastCheckOutcome = 'failed';
+        if (!errorMessage) errorMessage = 'Update check failed';
+      } else if (visiblePending) {
         lastCheckOutcome = 'update_available';
       } else if (policyResult === 'error' || otaResult === 'error') {
         lastCheckOutcome = 'failed';
@@ -528,7 +541,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     if (target.canInstallInApp && target.apkUrl && target.apkSha256 && options.installApk) {
       if (installingApk) return { applied: false, code: 'INSTALL_IN_PROGRESS' };
       installingApk = true;
-      apkInstallStage = 'downloading';
+      apkInstallStage = 'idle';
       apkDownloadProgress = null;
       lastApplyErrorCode = null;
       errorMessage = null;
@@ -539,6 +552,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           apkUrl: target.apkUrl,
           sha256: target.apkSha256,
           onStage: (stage) => {
+            if (!installingApk) return;
             const nextProgress =
               stage === 'requesting_permission' ? null : stage === 'verifying' ? 100 : apkDownloadProgress;
             if (stage !== apkInstallStage || nextProgress !== apkDownloadProgress) {
@@ -548,6 +562,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
             }
           },
           onProgress: (percent) => {
+            if (!installingApk || apkInstallStage === 'verifying') return;
             const next = percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
             if (next !== apkDownloadProgress || apkInstallStage !== 'downloading') {
               apkInstallStage = 'downloading';
@@ -572,6 +587,10 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           return { applied: false, code: result.code };
         }
         return await openExternalInstallUrl(target.installUrl, result.code);
+      } catch (err) {
+        lastApplyErrorCode = 'APK_INSTALL_FAILED';
+        errorMessage = err instanceof Error && err.message ? err.message : 'APK_INSTALL_FAILED';
+        return { applied: false, code: 'APK_INSTALL_FAILED' };
       } finally {
         installingApk = false;
         apkInstallStage = 'idle';
@@ -627,6 +646,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
 
   async function dismissPendingUpdate(): Promise<void> {
     if (!pendingUpdate) return;
+    lastApplyErrorCode = null;
     preferences = { ...preferences, dismissedUpdateId: pendingUpdate.id };
     await saveMobileUpdatePreferences(options.storage, preferences);
     emit();
