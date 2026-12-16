@@ -167,7 +167,22 @@ test('stabilizeQueryData distinguishes same modelId across distinct connections 
   assert.notEqual(updated.models[1], prev.models[1]);
   assert.equal(updated.models[1]?.name, 'New DS v2');
 
-  // Ambiguous duplicate keys fall back to positional reconciliation without clobbering distinct rows.
+  // Multi-account pooled providers share the exact same `modelKey` across connections;
+  // `(connectionId, id)` keeps each row's object identity stable across insertions/reorders.
+  const pooledPrev = [
+    { id: 'gpt-5.4', connectionId: 'codex-1', modelKey: 'openai/gpt-5.4', name: 'GPT-5.4' },
+    { id: 'gpt-5.4', connectionId: 'codex-2', modelKey: 'openai/gpt-5.4', name: 'GPT-5.4' },
+  ];
+  const pooledNext = [
+    { id: 'gpt-5.3', connectionId: 'codex-0', modelKey: 'openai/gpt-5.3', name: 'GPT-5.3' },
+    { id: 'gpt-5.4', connectionId: 'codex-2', modelKey: 'openai/gpt-5.4', name: 'GPT-5.4' },
+    { id: 'gpt-5.4', connectionId: 'codex-1', modelKey: 'openai/gpt-5.4', name: 'GPT-5.4' },
+  ];
+  const pooledRes = stabilizeQueryData(pooledPrev, pooledNext);
+  assert.equal(pooledRes[1], pooledPrev[1]);
+  assert.equal(pooledRes[2], pooledPrev[0]);
+
+  // Ambiguous duplicate keys across `prev` or `next` never alias two result entries onto one object reference.
   const dupPrev = [
     { id: 'dup', label: 'A' },
     { id: 'dup', label: 'B' },
@@ -180,6 +195,15 @@ test('stabilizeQueryData distinguishes same modelId across distinct connections 
   assert.equal(dupResult, dupPrev);
   assert.equal(dupResult[0]?.label, 'A');
   assert.equal(dupResult[1]?.label, 'B');
+
+  const nextDupPrev = [{ id: 'a', label: 'A' }];
+  const nextDupNext = [
+    { id: 'a', label: 'A' },
+    { id: 'a', label: 'A' },
+  ];
+  const nextDupResult = stabilizeQueryData(nextDupPrev, nextDupNext);
+  assert.equal(nextDupResult.length, 2);
+  assert.notEqual(nextDupResult[0], nextDupResult[1]);
 });
 
 test('RuntimeUpdateService coalesces concurrent non-forced local probes onto a single probe per runtime ID', async () => {
@@ -217,6 +241,58 @@ test('RuntimeUpdateService coalesces concurrent non-forced local probes onto a s
   }
 });
 
+test('RuntimeUpdateService guards force-probe cache against stale writes and releases inflight map after errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-runtime-epoch-'));
+  const store = openWorkspace(join(dir, 'workspace.sqlite'));
+  try {
+    let releaseSlow!: () => void;
+    let call = 0;
+    const svc = createRuntimeUpdateService({
+      store,
+      dataRoot: dir,
+      managed: makeStubRuntimeManager(),
+      startScheduler: false,
+      probeLocalTool: async (id) => {
+        call += 1;
+        if (call === 1) {
+          await new Promise<void>((resolve) => {
+            releaseSlow = resolve;
+          });
+          return { path: `/usr/local/bin/${id}`, version: '1.0.0', source: 'local' };
+        }
+        if (call === 2) {
+          return { path: `/usr/local/bin/${id}`, version: '2.0.0', source: 'local' };
+        }
+        if (call === 3) {
+          throw new Error('transient probe error');
+        }
+        return { path: `/usr/local/bin/${id}`, version: '3.0.0', source: 'local' };
+      },
+    });
+
+    // 1. Slow non-forced probe starts, then a newer force:true probe completes first.
+    const slowPromise = svc.inventory({ ids: ['codex'], checkUpdates: false });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const forced = await svc.inventory({ ids: ['codex'], checkUpdates: false, force: true });
+    assert.equal(forced.tools[0]?.installedVersion, '2.0.0');
+
+    // Once the older slow probe settles, cache must still retain 2.0.0 (never regressed to 1.0.0).
+    releaseSlow();
+    await slowPromise;
+    const afterSlow = await svc.inventory({ ids: ['codex'], checkUpdates: false });
+    assert.equal(afterSlow.tools[0]?.installedVersion, '2.0.0');
+
+    // 2. A failing forced probe releases inflightLocalProbes so a subsequent forced retry succeeds.
+    await assert.rejects(() => svc.inventory({ ids: ['codex'], checkUpdates: false, force: true }), /transient probe/);
+    const recovered = await svc.inventory({ ids: ['codex'], checkUpdates: false, force: true });
+    assert.equal(recovered.tools[0]?.installedVersion, '3.0.0');
+    svc.close();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('settings.getOverview bounds hung async domain readers and returns remaining domains cleanly', async () => {
   const warnings: Array<{ domain: string; message: string }> = [];
   const svc = createSettingsOverviewService({
@@ -245,7 +321,8 @@ test('settings.getOverview bounds hung async domain readers and returns remainin
   assert.ok(warnings.every((w) => w.message.includes('timed out')));
 });
 
-test('systemPermissions.getSnapshot bounds stalled native getNotificationStatus probe', async () => {
+test('systemPermissions bounds stalled and sync-throwing native getNotificationStatus in both snapshot and request flows', async () => {
+  const timeouts: number[] = [];
   const hangingAddon: MacosNativePermissionsAddon = {
     getNotificationStatus: () => new Promise(() => {}),
     requestNotificationAccess: async () => 'denied',
@@ -266,8 +343,10 @@ test('systemPermissions.getSnapshot bounds stalled native getNotificationStatus 
     platform: 'darwin',
     nativeAddon: hangingAddon,
     notificationStatusTimeoutMs: 40,
+    onNotificationProbeTimeout: (ms) => timeouts.push(ms),
     localNetworkProbe: { probe: async () => 'granted' },
     probeMicPermission: () => 'granted',
+    openExternalUrl: async () => {},
   });
 
   const startedAt = Date.now();
@@ -277,15 +356,41 @@ test('systemPermissions.getSnapshot bounds stalled native getNotificationStatus 
   assert.ok(elapsedMs < 1_000, `Expected permission snapshot to return quickly, took ${elapsedMs}ms`);
   const notif = snap.items.find((item) => item.id === 'notifications');
   assert.equal(notif?.status, 'unsupported');
+  assert.equal(timeouts.length, 1);
+
+  // requestPermission('notifications') also uses bounded status probe and never hangs.
+  const reqStartedAt = Date.now();
+  const reqResult = await service.requestPermission('notifications');
+  assert.ok(Date.now() - reqStartedAt < 1_000);
+  assert.equal(reqResult.status, 'not-determined');
+  assert.equal(timeouts.length, 2);
+
+  // Synchronous throw from native bridge is caught cleanly without rejecting getSnapshot().
+  const throwingService = createSystemPermissionsService({
+    platform: 'darwin',
+    nativeAddon: {
+      ...hangingAddon,
+      getNotificationStatus: () => {
+        throw new Error('native bridge sync fault');
+      },
+    },
+    notificationStatusTimeoutMs: 40,
+    localNetworkProbe: { probe: async () => 'granted' },
+    probeMicPermission: () => 'granted',
+  });
+  const throwSnap = await throwingService.getSnapshot();
+  assert.equal(throwSnap.items.find((item) => item.id === 'notifications')?.status, 'unsupported');
 });
 
-test('diagnostics allowlist preserves r:section-error-boundary and settings-overview, and actions watchdog logs stuck IPC calls', async () => {
+test('diagnostics allowlist preserves r:section-error-boundary and settings-overview, and actions watchdog skips dialogs & long-running actions', async () => {
   assert.equal(isScopeExportAllowed('r:section-error-boundary'), true);
   assert.equal(isScopeExportAllowed('settings-overview'), true);
   assert.equal(isScopeExportAllowed('r:console'), false);
 
   const warns: Array<{ msg: string; data?: Record<string, unknown>; ctx?: Record<string, unknown> }> = [];
   let releasePending!: () => void;
+  let releaseDialog!: () => void;
+  let releaseLong!: () => void;
   const invoke = createActions(
     {
       'test.fast': () => ({ ok: true }),
@@ -293,9 +398,18 @@ test('diagnostics allowlist preserves r:section-error-boundary and settings-over
         new Promise((resolve) => {
           releasePending = () => resolve({ done: true });
         }),
+      'files.select': () =>
+        new Promise((resolve) => {
+          releaseDialog = () => resolve(['/tmp/picked.txt']);
+        }),
+      'models.updateRuntime': () =>
+        new Promise((resolve) => {
+          releaseLong = () => resolve({ updated: true });
+        }),
     },
     {
       stuckActionMs: 40,
+      longRunningStuckActionMs: 250,
       logger: {
         warn: (msg, data, ctx) => {
           warns.push({
@@ -315,7 +429,20 @@ test('diagnostics allowlist preserves r:section-error-boundary and settings-over
   assert.equal(fastRes.ok, true);
   assert.equal(warns.length, 0);
 
-  // Hung action emits an `ipc/STUCK_PENDING` warning before it settles.
+  // Interactive native dialog & long-running runtime download do not false-alarm at standard stuckActionMs.
+  const dialogPromise = invoke('files.select', {});
+  const longPromise = invoke('models.updateRuntime', {});
+  await new Promise((resolve) => setTimeout(resolve, 75));
+  assert.equal(
+    warns.some((w) => w.ctx?.errRef === 'ipc/STUCK_PENDING'),
+    false,
+    `Expected no false-positive ipc/STUCK_PENDING for dialogs/long-running actions, saw: ${JSON.stringify(warns)}`,
+  );
+  releaseDialog();
+  releaseLong();
+  await Promise.all([dialogPromise, longPromise]);
+
+  // Normal hung action emits an `ipc/STUCK_PENDING` warning before it settles.
   const hangPromise = invoke('test.hang', {});
   await new Promise((resolve) => setTimeout(resolve, 75));
   assert.ok(

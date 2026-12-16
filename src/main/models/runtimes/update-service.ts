@@ -178,6 +178,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
   const upstreamCache = new Map<ToolRuntimeId, CachedUpstreamEntry>();
   const inflightChecks = new Map<ToolRuntimeId, Promise<void>>();
   const inflightLocalProbes = new Map<ToolRuntimeId, Promise<void>>();
+  const localProbeEpoch = new Map<ToolRuntimeId, number>();
   const pendingApply = new Set<ManagedRuntime>();
   const localInspectionCache = new Map<
     ToolRuntimeId,
@@ -470,6 +471,11 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       return inflight;
     }
 
+    // Track a monotonic probe epoch per runtime so a slower superseded probe
+    // settling after a newer `force: true` probe can never overwrite fresher cache.
+    const epoch = (localProbeEpoch.get(id) ?? 0) + 1;
+    localProbeEpoch.set(id, epoch);
+
     const probePromise = (async () => {
       const localProbe = await probeSystemTool(id);
       let managedPath: string | undefined;
@@ -480,6 +486,10 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
           managedPath = activeManaged.path;
           managedVersion = activeManaged.version;
         }
+      }
+
+      if (localProbeEpoch.get(id) !== epoch) {
+        return;
       }
 
       localInspectionCache.set(id, {

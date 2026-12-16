@@ -6,7 +6,41 @@ import { createLogger } from '../diagnostics/logger';
 const log = createLogger('ipc');
 const SLOW_ACTION_MS = 300;
 const DEFAULT_STUCK_ACTION_MS = 15_000;
+const DEFAULT_LONG_RUNNING_STUCK_ACTION_MS = 120_000;
 const QUIET_ACTIONS = new Set(['diagnostics.tail', 'diagnostics.getState']);
+/**
+ * Actions that block on native OS open/save dialogs where user think-time is unbounded;
+ * never emit false-positive `ipc/STUCK_PENDING` warnings for them.
+ */
+const INTERACTIVE_DIALOG_ACTIONS = new Set([
+  'files.select',
+  'files.selectMultiple',
+  'files.saveText',
+  'artifacts.export',
+  'library.revealOrOpen',
+  'diagnostics.exportBundle',
+  'usage.export',
+  'models.pickImportFile',
+  'models.importFromFile',
+]);
+/**
+ * Legitimately long-running runtime downloads, model probes, OAuth handshakes,
+ * LLM builder turns, and OS permission prompts that routinely exceed 15s.
+ */
+const LONG_RUNNING_ACTIONS = new Set([
+  'models.prepareRuntime',
+  'models.updateRuntime',
+  'models.updateAllRuntimes',
+  'models.restorePinnedRuntime',
+  'models.test',
+  'models.testConnection',
+  'models.login',
+  'models.completeCodexLogin',
+  'models.startOAuth',
+  'flows.builder.send',
+  'onboarding.planBlueprint',
+  'systemPermissions.request',
+]);
 
 const DEFAULT_MAX_STRING_CHARS = 800_000;
 // Base64 encoding expands 50 MiB raw attachments by 4/3 (~70 MB of characters).
@@ -35,6 +69,8 @@ export interface CreateActionsOptions {
   onTrace?: (span: { category: 'ipc'; name: string; durationMs: number; ok: boolean; errorCode?: string }) => void;
   /** Emits a single warning if a non-quiet IPC handler stays pending longer than this threshold (defaults to 15000ms). */
   stuckActionMs?: number;
+  /** Higher pending threshold for legitimately long-running actions (defaults to 120000ms). */
+  longRunningStuckActionMs?: number;
   /** Optional logger override for deterministic unit testing. */
   logger?: Pick<typeof log, 'warn' | 'error' | 'trace'>;
 }
@@ -42,6 +78,7 @@ export interface CreateActionsOptions {
 export function createActions(handlers: Handlers, options: CreateActionsOptions = {}) {
   const actionLog = options.logger ?? log;
   const stuckActionMs = options.stuckActionMs ?? DEFAULT_STUCK_ACTION_MS;
+  const longRunningStuckActionMs = options.longRunningStuckActionMs ?? DEFAULT_LONG_RUNNING_STUCK_ACTION_MS;
   return async (name: unknown, input: unknown = {}): Promise<HostResponse> => {
     const reqId = randomUUID().slice(0, 8);
     if (typeof name !== 'string' || !Object.hasOwn(handlers, name)) {
@@ -61,14 +98,20 @@ export function createActions(handlers: Handlers, options: CreateActionsOptions 
     const startedAt = Date.now();
     const runId = typeof (input as Data).runId === 'string' ? ((input as Data).runId as string) : undefined;
     let stuckTimer: ReturnType<typeof setTimeout> | undefined;
-    if (!QUIET_ACTIONS.has(name) && Number.isFinite(stuckActionMs) && stuckActionMs > 0) {
+    const effectiveStuckMs = LONG_RUNNING_ACTIONS.has(name) ? longRunningStuckActionMs : stuckActionMs;
+    if (
+      !QUIET_ACTIONS.has(name) &&
+      !INTERACTIVE_DIALOG_ACTIONS.has(name) &&
+      Number.isFinite(effectiveStuckMs) &&
+      effectiveStuckMs > 0
+    ) {
       stuckTimer = setTimeout(() => {
         actionLog.warn(
           `IPC action still pending: ${name}`,
           { action: name, elapsedMs: Date.now() - startedAt },
           { reqId, runId, errRef: 'ipc/STUCK_PENDING' },
         );
-      }, stuckActionMs);
+      }, effectiveStuckMs);
       stuckTimer.unref?.();
     }
     try {

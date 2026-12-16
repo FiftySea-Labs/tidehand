@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BotPage } from '../../src/renderer/features/bots/BotPage';
+import type { Bot } from '../../src/renderer/features/bots/live-types';
 import type { ModelDirectory, ModelRoute } from '../../src/renderer/features/settings/model-types';
 import { RouteEditorView } from '../../src/renderer/features/settings/RouteEditorView';
 import { flushUi, renderWithProviders } from './render-helper';
 
-describe('RouteEditorView soft-deleted connection isolation', () => {
+describe('RouteEditorView soft-deleted connection isolation & BotPage startup smoke', () => {
   let unmount: (() => void) | undefined;
 
   afterEach(() => {
@@ -11,8 +13,8 @@ describe('RouteEditorView soft-deleted connection isolation', () => {
     unmount = undefined;
   });
 
-  it('excludes models of removed connections from RouteCandidatePicker even when legacy catalog payloads include them', async () => {
-    const catalog: ModelDirectory = {
+  function makeLegacyCatalog(): ModelDirectory {
+    return {
       connections: [
         {
           id: 'conn-ds-removed',
@@ -63,7 +65,10 @@ describe('RouteEditorView soft-deleted connection isolation', () => {
       routes: [],
       runtimes: [],
     };
+  }
 
+  it('excludes models of removed connections from RouteCandidatePicker even when legacy catalog payloads include them', async () => {
+    const catalog = makeLegacyCatalog();
     const route: ModelRoute = {
       id: 'route-1',
       version: 1,
@@ -79,7 +84,6 @@ describe('RouteEditorView soft-deleted connection isolation', () => {
     unmount = rendered.unmount;
     await flushUi();
 
-    // Open the candidate picker popover/combobox.
     const pickerButton = rendered.container.querySelector<HTMLButtonElement>('.route-candidate-trigger');
     expect(pickerButton).not.toBeNull();
     pickerButton!.click();
@@ -90,5 +94,100 @@ describe('RouteEditorView soft-deleted connection isolation', () => {
     const popoverText = popover!.textContent ?? '';
     expect(popoverText).toContain('DeepSeek Chat (Active)');
     expect(popoverText).not.toContain('DeepSeek Chat (Ghost)');
+  });
+
+  it('excludes removed-connection models from providerRoute preview model keys()', async () => {
+    const catalog = makeLegacyCatalog();
+    const providerRoute: ModelRoute = {
+      id: 'route-provider-1',
+      version: 1,
+      kind: 'providerRoute',
+      name: 'DeepSeek Pool',
+      strategy: 'order',
+      autoFallback: true,
+      enabled: true,
+      candidates: [
+        { connectionId: 'conn-ds-removed', enabled: true },
+        { connectionId: 'conn-ds-active', enabled: true },
+      ],
+    };
+
+    const rendered = renderWithProviders(() => (
+      <RouteEditorView route={providerRoute} catalog={catalog} onClose={() => {}} />
+    ));
+    unmount = rendered.unmount;
+    await flushUi();
+
+    // Open the preview model `RouteCandidatePicker` trigger ("First available model").
+    const triggers = [...rendered.container.querySelectorAll<HTMLButtonElement>('.route-candidate-trigger')];
+    const previewTrigger = triggers.find((btn) => btn.textContent?.includes('First available model'));
+    expect(previewTrigger).toBeDefined();
+    previewTrigger!.click();
+    await flushUi();
+
+    const popover = document.body.querySelector<HTMLElement>('.route-candidate-popover');
+    expect(popover).not.toBeNull();
+    const text = popover!.textContent ?? '';
+    expect(text).toContain('DeepSeek Chat (Active)');
+    expect(text).not.toContain('DeepSeek Chat (Ghost)');
+  });
+
+  it('mounts BotPage cleanly without a share TDZ ReferenceError', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const bot: Bot = {
+        id: 'bot-smoke-1',
+        version: 1,
+        name: 'Smoke Bot',
+        role: 'assistant',
+        archived: false,
+        updatedAt: 1,
+      };
+      const rendered = renderWithProviders(
+        () => (
+          <BotPage
+            bot={bot}
+            panel={{
+              open: false,
+              overlay: false,
+              width: 340,
+              setWidth: () => {},
+              toggle: () => {},
+            }}
+          />
+        ),
+        {
+          handlers: {
+            'conversations.list': () => [],
+            'conversations.page': () => ({ items: [], hasMore: false }),
+            'conversations.context': () => ({}),
+            'runs.list': () => [],
+            'attention.list': () => [],
+            'models.list': () => ({ connections: [], models: [], routes: [], runtimes: [] }),
+            'bots.list': () => [bot],
+            'flows.list': () => [],
+            'skills.list': () => [],
+            'tools.list': () => [],
+            'grants.list': () => [],
+            'schedules.list': () => ({ rules: [] }),
+            'memory.list': () => [],
+            'turnChanges.list': () => [],
+            'controlActions.list': () => [],
+            'workspaceFiles.list': () => ({ items: [] }),
+            'followUps.list': () => [],
+            'settings.get': () => ({}),
+          },
+        },
+      );
+      unmount = rendered.unmount;
+      await flushUi();
+
+      const tdzErrors = errSpy.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes('before initialization')),
+      );
+      expect(tdzErrors).toEqual([]);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

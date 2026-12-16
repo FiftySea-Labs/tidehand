@@ -2,7 +2,7 @@
 
 ## Background
 
-Production diagnostic bundle `TideHand-diag-20261216-TH-CXP2-S8BG.zip` (TideHand Desktop `v0.1.18`, commit `d5f476f`, macOS `15.6` Intel `x64`, Electron `45.7.0`) and end-to-end source/runtime reproduction surfaced four concrete defects along the model deletion/re-creation, Settings overview, diagnostics export, and BOT workspace startup paths:
+Production diagnostic forensics on TideHand Desktop `v0.1.18` (macOS `15.6` Intel `x64`, Electron `45.7.0`) and end-to-end source/runtime reproduction surfaced four concrete defects along the model deletion/re-creation, Settings overview, diagnostics export, and BOT workspace startup paths:
 
 1. **Soft-deleted connection models leak into `models.list` and Smart Route editing (`MODEL_CONNECTION_MISSING`)**:
    - In `src/main/models/settings.ts`, `models.list` intentionally retains soft-deleted (`removed: true`) connection metadata so historical routes can still render human-readable connection names, **but** its `models` array only filters by `connection?.identityEpoch === model.identityEpoch` without checking `!connection.removed`.
@@ -31,21 +31,22 @@ Production diagnostic bundle `TideHand-diag-20261216-TH-CXP2-S8BG.zip` (TideHand
 - **`RouteEditorView` (`src/renderer/features/settings/RouteEditorView.tsx`)**:
   - Compute `activeConnectionIds` from `connections().filter((item) => !item.removed)` and guard both `variants()` (`modelRoute` branch) and `keys()` so models belonging to removed or unknown connections are never offered as addable candidates or preview targets—providing defense-in-depth even when connected to an older remote host.
 - **`stabilizeQueryData` (`src/renderer/app/query-stabilizer.ts`)**:
-  - Update `extractItemKey()` to prioritize composite model identity: `modelKey` when present (`modelKey:${item.modelKey}`), then `(connectionId, id)` when both are non-empty strings (`conn:${item.connectionId}:id:${item.id}`), before falling back to `id`, `runId`, `path`, and `key`.
-  - Detect duplicate extracted keys within `prev` arrays and fall back to positional matching for any ambiguous duplicate key so distinct array entries never alias onto the same previous object reference.
+  - Update `extractItemKey()` to prioritize `(connectionId, id)` (the unique SQLite primary key per model row, ensuring multi-account pooled providers that intentionally share `modelKey` across connections never collide) before falling back to `modelKey`, `id`, `runId`, `path`, and `key`.
+  - Detect duplicate extracted keys across both `prev` and `next` arrays (and ensure each `prevByKey` entry is consumed at most once via `usedPrevKeys`), falling back to positional matching for any ambiguous duplicate key so distinct entries never alias onto the same previous object reference.
 
 ### 2. Coalesce Concurrent Runtime Probes & Bound Async Overview / Permission Reads
 
 - **`RuntimeUpdateService` (`src/main/models/runtimes/update-service.ts`)**:
-  - Add an `inflightLocalProbes = new Map<ToolRuntimeId, Promise<void>>()` single-flight map in `createRuntimeUpdateService`.
+  - Add an `inflightLocalProbes = new Map<ToolRuntimeId, Promise<void>>()` single-flight map and monotonic `localProbeEpoch = new Map<ToolRuntimeId, number>()` guard in `createRuntimeUpdateService`.
   - When `inspectSingleLocal(id, force = false)` is called with `!force`: if a fresh cached entry exists (`< 15_000ms`), return immediately; if an in-flight probe already exists for `id`, await and reuse it instead of spawning duplicate CLI subprocesses.
-  - When `force === true`: start a fresh probe, publish it as the active promise in `inflightLocalProbes`, and delete from the map in `finally` only if the map still references the same promise instance.
+  - When `force === true`: bump `localProbeEpoch`, start a fresh probe, publish it as the active promise in `inflightLocalProbes`, skip cache write if a newer epoch has started before settlement, and delete from the map in `finally` only if the map still references the same promise instance.
 - **`createSettingsOverviewService` (`src/main/core/settings-overview.ts`)**:
   - Add a per-domain timeout (`DEFAULT_OVERVIEW_DOMAIN_TIMEOUT_MS = 6_000`, overridable via `SettingsOverviewDeps.domainTimeoutMs` for deterministic tests) inside `safeCollect()`.
   - Always `clearTimeout(timer)` on settlement and call `timer.unref?.()` so resolved domains never leak active timers.
   - On timeout, report via `onWarn(domain, error)` and resolve `undefined` so all remaining domains still render cleanly in Settings Overview.
 - **`createSystemPermissionsService` (`src/main/platform/system-permissions/service.ts`)**:
-  - Bound `addon.getNotificationStatus()` with a `2_500ms` timeout (overridable via `notificationStatusTimeoutMs` in deps) falling back to `'unsupported'` if the macOS notification center completion handler stalls, ensuring neither `systemPermissions.getSnapshot` nor `settings.getOverview` can hang.
+  - Bound `addon.getNotificationStatus()` in both `getSnapshot()` and `requestPermission('notifications')` with a `2_500ms` timeout (overridable via `notificationStatusTimeoutMs` in deps), wrapping the call in `Promise.resolve().then(...)` so synchronous native bridge throws are also caught cleanly.
+  - On timeout, emit a structured warning under the allowlisted `notifications` scope (`errRef: 'notifications/STATUS_PROBE_TIMEOUT'`) and optional `onNotificationProbeTimeout` hook before falling back to `'unsupported'`.
 
 ### 3. Close Diagnostics Allowlist Blind Spots & Add In-Flight Stuck IPC Watchdog
 
@@ -53,7 +54,8 @@ Production diagnostic bundle `TideHand-diag-20261216-TH-CXP2-S8BG.zip` (TideHand
   - Add `'r:section-error-boundary'` and `'settings-overview'` so scoped Settings/search render crashes and overview domain warnings/timeouts are preserved in exported diagnostic bundles. Both scopes emit only redacted error metadata/stacks and domain names with zero user content or credentials.
 - **`createActions` (`src/main/desktop/actions.ts`)**:
   - Add a non-blocking watchdog timer (`DEFAULT_STUCK_ACTION_MS = 15_000`, overridable via `CreateActionsOptions.stuckActionMs`) for non-quiet actions.
-  - If an IPC handler has not settled by `stuckActionMs`, emit a single `log.warn('IPC action still pending', { action: name, elapsedMs }, { reqId, runId, errRef: 'ipc/STUCK_PENDING' })`.
+  - Skip interactive OS open/save dialog actions (`INTERACTIVE_DIALOG_ACTIONS`) where user think-time is unbounded, and apply a higher threshold (`DEFAULT_LONG_RUNNING_STUCK_ACTION_MS = 120_000`, overridable via `longRunningStuckActionMs`) for legitimately long-running runtime downloads, model tests, OAuth flows, and permission prompts (`LONG_RUNNING_ACTIONS`).
+  - If an IPC handler has not settled by its effective threshold, emit a single `log.warn(\`IPC action still pending: \${name}\`, { action: name, elapsedMs }, { reqId, runId, errRef: 'ipc/STUCK_PENDING' })`.
   - Clear the timer in `finally` (with `timer.unref?.()`) so normal actions incur zero noise or timer retention.
 
 ### 4. Eliminate `BotPage.tsx` `share` TDZ Error
