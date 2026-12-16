@@ -109,14 +109,15 @@ test('desktop popover menus use uniform sm/xs icon slots, matching sigil box dim
   );
   assertMenuIcons(policyInspectorMenu, 'PermissionPolicySection (.inspector-policy-menu)', 1, ['xs']);
 
-  const sidebarFooter = read('src/renderer/app/SidebarFooter.tsx');
+  const hostSwitcher = read('src/renderer/app/HostSwitcher.tsx');
   const hostSwitcherMenu = extractBalancedBlock(
-    sidebarFooter,
+    hostSwitcher,
     /<div[^>]*class="action-popover host-switcher-menu"[^>]*>/,
     'div',
   );
-  assertMenuIcons(hostSwitcherMenu, 'SidebarFooter (.host-switcher-menu)', 3, ['sm', 'xs']);
+  assertMenuIcons(hostSwitcherMenu, 'HostSwitcher (.host-switcher-menu)', 3, ['sm', 'xs']);
 
+  const sidebarFooter = read('src/renderer/app/SidebarFooter.tsx');
   const workspaceMenu = extractBalancedBlock(
     sidebarFooter,
     /<div[^>]*class="action-popover workspace-menu"[^>]*>/,

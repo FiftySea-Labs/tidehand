@@ -51,6 +51,12 @@
 .app-shell.is-desktop.sidebar-collapsed .entity-header {
   padding-left: 84px;
 }
+.app-shell.is-desktop.sidebar-collapsed.has-collapsed-remote-chip .entity-header.is-full-bleed {
+  padding-left: 218px;
+}
+.app-shell.sidebar-collapsed.has-collapsed-remote-chip:not(.is-desktop) .entity-header.is-full-bleed {
+  padding-left: 226px;
+}
 .entity-header > h1 {
   grid-column: 2;
   min-width: 0;

@@ -126,14 +126,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 14px;
+  gap: 6px;
+  min-height: 32px;
+  margin-bottom: 10px;
+  container-type: inline-size;
+  container-name: sidebar-head;
   -webkit-app-region: drag;
 }
 .sidebar-tool-buttons {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   flex: none;
   -webkit-app-region: no-drag;
 }
@@ -141,8 +144,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 10px;
   background: transparent;
   flex: none;
@@ -150,8 +153,8 @@
   user-select: none;
 }
 .brand-emblem-mark {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   display: block;
 }
 .brand-emblem-arm-accent {
@@ -160,41 +163,67 @@
 .brand-emblem-arm-ink {
   stroke: var(--brand-arm-ink);
 }
-.sidebar-tools .icon-button,
-.sidebar-footer .icon-button {
-  min-width: 34px;
-  min-height: 34px;
+.sidebar-tools .icon-button {
+  min-width: 30px;
+  min-height: 30px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
 }
-.sidebar-tools .sidebar-new {
+.sidebar-tools .icon-button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: transparent;
   color: var(--text);
 }
+.sidebar-footer .icon-button {
+  min-width: 32px;
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+.sidebar-footer .icon-button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: transparent;
+  color: var(--text);
+}
+.sidebar-tools .sidebar-new {
+  color: var(--text-secondary);
+}
 .sidebar-tools .sidebar-new:hover {
-  background: var(--quiet);
+  background: var(--hover);
   color: var(--accent);
-  border-color: var(--field-line);
 }
 .sidebar-tools .sidebar-inbox-btn {
   position: relative;
 }
 .sidebar-tools .sidebar-inbox-btn[aria-current="page"] {
-  background: var(--quiet);
-  border-color: var(--field-line);
+  background: var(--selected);
+  border-color: transparent;
   color: var(--text);
 }
 .sidebar-inbox-badge {
   position: absolute;
-  top: -4px;
-  right: -4px;
+  top: -2px;
+  right: -3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
-  height: 16px;
+  min-width: 15px;
+  height: 15px;
   padding: 0 4px;
   border-radius: 999px;
   background: var(--action);
   color: var(--on-action);
-  font-size: 10px;
+  font-size: 9.5px;
   line-height: 1;
   font-weight: 600;
   text-align: center;
@@ -206,10 +235,10 @@
 }
 .sidebar-inbox-dot {
   position: absolute;
-  top: -1px;
-  right: -1px;
-  width: 7px;
-  height: 7px;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--action);
   box-shadow: 0 0 0 1.5px var(--sidebar);
@@ -222,10 +251,19 @@
   background: var(--action);
   flex: none;
 }
-.sidebar > .choices {
+.sidebar-kind-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  flex: none;
+  min-width: 0;
+}
+.sidebar-kind-row > .choices {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-bottom: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* Horizontal group filter pill strip & compact sort toggle */
@@ -238,12 +276,6 @@
   border-bottom: 1px solid var(--line);
   min-width: 0;
   flex: none;
-}
-.sidebar-filter-bar.is-sort-only {
-  justify-content: flex-end;
-  padding-bottom: 4px;
-  margin-bottom: 2px;
-  border-bottom: 0;
 }
 .sidebar-filter-pills {
   display: flex;
@@ -326,12 +358,10 @@
     background-color 0ms,
     color var(--motion-fast) var(--ease-out);
 }
-.sidebar-sort-icon-btn.is-labeled {
-  width: auto;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  font-size: 11.5px;
-  font-weight: 500;
+.sidebar-sort-icon-btn.is-inline {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
 }
 .sidebar-sort-icon-btn:hover,
 .sidebar-sort-icon-btn.is-open {
@@ -919,10 +949,12 @@
 .sidebar-footer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 6px;
   flex: none;
-  margin-top: 12px;
-  padding-top: 8px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
 }
 .sidebar-footer > a[aria-current="page"] {
   color: var(--accent);
@@ -930,30 +962,39 @@
   border-color: transparent;
 }
 .sidebar-menu-trigger {
-  display: flex;
+  anchor-name: --workspace-menu;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
-  min-height: 36px;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--raised);
-  box-shadow: var(--shadow-soft);
+  max-width: calc(100% - 38px);
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-secondary);
+  font-size: 13px;
   font-weight: 500;
 }
 .sidebar-menu-trigger:hover {
-  background: var(--quiet);
-  border-color: var(--field-line);
+  background: var(--hover);
+  color: var(--text);
 }
 .sidebar-menu-trigger > span:nth-child(2) {
-  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   text-align: start;
-  font-size: 13.5px;
 }
 .sidebar-menu-trigger > .icon {
   color: var(--muted);
+  flex: none;
+}
+.sidebar-menu-trigger:hover > .icon {
+  color: var(--text);
 }
 
 .action-popover {
@@ -994,7 +1035,9 @@
   margin: 4px 6px;
 }
 .workspace-menu {
-  position-area: top span-left;
+  position-anchor: --workspace-menu;
+  position-area: top span-right;
+  justify-self: start;
 }
 .library-page-host {
   display: flex;
@@ -1340,6 +1383,9 @@
 @media (max-width: 1220px) {
   .app-shell.is-desktop.sidebar-collapsed .workspace-content :is(.page, .settings-page) {
     padding-left: 60px;
+  }
+  .app-shell.is-desktop.sidebar-collapsed.has-collapsed-remote-chip .workspace-content :is(.page, .settings-page) {
+    padding-top: 88px;
   }
 }
 @media (width < 1120px) {
