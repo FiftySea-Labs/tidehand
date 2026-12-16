@@ -48,14 +48,16 @@
   min-width: 0;
   -webkit-app-region: no-drag;
 }
-.app-shell.is-desktop.sidebar-collapsed .entity-header {
-  padding-left: 84px;
+.app-shell.is-desktop:not(.has-window-controls).sidebar-collapsed .entity-header {
+  padding-left: 126px;
 }
-.app-shell.is-desktop.sidebar-collapsed.has-collapsed-remote-chip .entity-header.is-full-bleed {
-  padding-left: 218px;
+.app-shell.is-desktop:not(.has-window-controls).sidebar-collapsed.has-collapsed-remote-chip
+  .entity-header.is-full-bleed {
+  padding-left: 274px;
 }
-.app-shell.sidebar-collapsed.has-collapsed-remote-chip:not(.is-desktop) .entity-header.is-full-bleed {
-  padding-left: 226px;
+.app-shell.sidebar-collapsed.has-collapsed-remote-chip:not(.is-desktop) .entity-header.is-full-bleed,
+.app-shell.has-window-controls.sidebar-collapsed.has-collapsed-remote-chip .entity-header.is-full-bleed {
+  padding-left: 214px;
 }
 .entity-header > h1 {
   grid-column: 2;

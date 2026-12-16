@@ -99,16 +99,16 @@
 }
 .collapsed-host-switcher {
   position: absolute;
-  top: 22px;
+  top: 23px;
   left: 62px;
   z-index: 3;
-  max-width: 152px;
+  max-width: 144px;
   -webkit-app-region: no-drag;
   animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
 }
-.app-shell.is-desktop .collapsed-host-switcher {
-  top: 51px;
-  left: 54px;
+.app-shell.is-desktop:not(.has-window-controls) .collapsed-host-switcher {
+  top: 23px;
+  left: 122px;
 }
 .collapsed-host-chip {
   anchor-name: --collapsed-host-switcher;
@@ -116,14 +116,14 @@
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  height: 32px;
-  padding: 0 9px 0 10px;
+  height: 34px;
+  padding: 0 10px 0 11px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   background: var(--raised);
   box-shadow: var(--shadow-soft);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: start;
 }

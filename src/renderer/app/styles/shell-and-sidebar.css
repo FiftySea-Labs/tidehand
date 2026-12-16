@@ -1329,12 +1329,12 @@
     box-shadow 140ms ease;
 }
 .app-shell.sidebar-collapsed .workspace-sidebar-toggle {
-  top: 21px;
+  top: 23px;
   left: 22px;
 }
-.app-shell.is-desktop.sidebar-collapsed .workspace-sidebar-toggle {
-  top: 50px;
-  left: 14px;
+.app-shell.is-desktop:not(.has-window-controls).sidebar-collapsed .workspace-sidebar-toggle {
+  top: 23px;
+  left: 82px;
 }
 .page-scroll {
   overflow: auto;
@@ -1382,10 +1382,7 @@
 
 @media (max-width: 1220px) {
   .app-shell.is-desktop.sidebar-collapsed .workspace-content :is(.page, .settings-page) {
-    padding-left: 60px;
-  }
-  .app-shell.is-desktop.sidebar-collapsed.has-collapsed-remote-chip .workspace-content :is(.page, .settings-page) {
-    padding-top: 88px;
+    padding-top: 64px;
   }
 }
 @media (width < 1120px) {
@@ -1408,15 +1405,15 @@
     display: none;
   }
   .workspace-sidebar-toggle {
-    top: 21px;
+    top: 23px;
     left: 22px;
   }
-  .app-shell.is-desktop .workspace-sidebar-toggle {
-    top: 50px;
-    left: 14px;
+  .app-shell.is-desktop:not(.has-window-controls) .workspace-sidebar-toggle {
+    top: 23px;
+    left: 82px;
   }
   .app-shell.is-desktop .workspace-content :is(.page, .settings-page) {
-    padding-top: 88px;
+    padding-top: 64px;
   }
   .sidebar {
     display: none;
