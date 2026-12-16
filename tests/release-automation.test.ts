@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
+  assertDirectApkInstallPermission,
   assertRequiredApksignerSchemes,
   buildApksignerVerifyArgs,
+  parseAapt2UsesPermissions,
   parseApksignerCertDigests,
   parseApksignerSchemes,
 } from '../scripts/android-apk-release';
@@ -347,4 +349,22 @@ test('parseApksignerSchemes and assertRequiredApksignerSchemes enforce v1 + v2 +
     '21',
     '/tmp/app.apk',
   ]);
+
+  const directBadging = [
+    "package: name='com.fiftysea.tidehand.mobile' versionCode='50' versionName='0.1.7'",
+    "uses-permission: name='android.permission.INTERNET'",
+    "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'",
+  ].join('\n');
+  const directPerms = parseAapt2UsesPermissions(directBadging);
+  assert.deepEqual(directPerms, ['android.permission.INTERNET', 'android.permission.REQUEST_INSTALL_PACKAGES']);
+  assert.doesNotThrow(() => assertDirectApkInstallPermission(directPerms));
+
+  const playBadging = [
+    "package: name='com.fiftysea.tidehand.mobile' versionCode='50' versionName='0.1.7'",
+    "uses-permission: name='android.permission.INTERNET'",
+  ].join('\n');
+  assert.throws(
+    () => assertDirectApkInstallPermission(parseAapt2UsesPermissions(playBadging)),
+    /missing android\.permission\.REQUEST_INSTALL_PACKAGES/,
+  );
 });

@@ -15,6 +15,16 @@ interface NativeAndroidInstallerModule {
 
 export type DirectApkInstallInput = Pick<AndroidApkReleaseManifest, 'version' | 'apkUrl' | 'sha256'>;
 
+export type DirectApkInstallStage = 'requesting_permission' | 'downloading' | 'verifying';
+
+export interface DirectApkInstallCallbacks {
+  onProgress?: (percent: number | null) => void;
+  onStage?: (stage: DirectApkInstallStage) => void;
+  stallTimeoutMs?: number;
+}
+
+const DEFAULT_APK_DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
+
 function getNativeInstaller(): NativeAndroidInstallerModule | null {
   return requireOptionalNativeModule<NativeAndroidInstallerModule>('TideHandAndroidInstaller');
 }
@@ -91,16 +101,22 @@ async function pruneStaleCachedApks(updatesDir: string, keepFileName: string): P
  */
 export async function downloadAndInstallVerifiedApk(
   manifest: DirectApkInstallInput,
-  onProgress?: (percent: number) => void,
+  callbacksOrOnProgress?: DirectApkInstallCallbacks | ((percent: number | null) => void),
 ): Promise<{ ok: true } | { ok: false; code: string }> {
+  const callbacks: DirectApkInstallCallbacks =
+    typeof callbacksOrOnProgress === 'function' ? { onProgress: callbacksOrOnProgress } : (callbacksOrOnProgress ?? {});
+  const { onProgress, onStage, stallTimeoutMs = DEFAULT_APK_DOWNLOAD_STALL_TIMEOUT_MS } = callbacks;
+
   const mod = getNativeInstaller();
   if (!mod?.isInstallerSupported?.() || !mod.verifyAndInstallApk) {
     return { ok: false, code: 'INSTALLER_UNSUPPORTED' };
   }
 
-  const permitted =
-    (await mod.hasInstallPermission?.().catch(() => false)) ||
-    (await mod.requestInstallPermission?.().catch(() => false));
+  let permitted = Boolean(await mod.hasInstallPermission?.().catch(() => false));
+  if (!permitted) {
+    onStage?.('requesting_permission');
+    permitted = Boolean(await mod.requestInstallPermission?.().catch(() => false));
+  }
   if (!permitted) {
     return { ok: false, code: 'INSTALL_PERMISSION_DENIED' };
   }
@@ -113,24 +129,57 @@ export async function downloadAndInstallVerifiedApk(
   await FileSystem.makeDirectoryAsync(updatesDir, { intermediates: true }).catch(() => {});
   await pruneStaleCachedApks(updatesDir, targetFileName);
 
-  const downloadResumable = FileSystem.createDownloadResumable(manifest.apkUrl, targetUri, {}, (progress) => {
+  onStage?.('downloading');
+  onProgress?.(null);
+
+  let stalled = false;
+  let lastWrittenBytes = -1;
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  let downloadResumable: ReturnType<typeof FileSystem.createDownloadResumable> | null = null;
+
+  const clearStallTimer = () => {
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+  };
+  const armStallTimer = () => {
+    clearStallTimer();
+    stallTimer = setTimeout(
+      () => {
+        stalled = true;
+        void downloadResumable?.cancelAsync().catch(() => {});
+      },
+      Math.max(1_000, stallTimeoutMs),
+    );
+  };
+
+  downloadResumable = FileSystem.createDownloadResumable(manifest.apkUrl, targetUri, {}, (progress) => {
+    if (progress.totalBytesWritten > lastWrittenBytes) {
+      lastWrittenBytes = progress.totalBytesWritten;
+      armStallTimer();
+    }
     if (progress.totalBytesExpectedToWrite > 0) {
       const pct = Math.min(100, Math.round((progress.totalBytesWritten / progress.totalBytesExpectedToWrite) * 100));
       onProgress?.(pct);
     }
   });
 
+  armStallTimer();
   try {
     const result = await downloadResumable.downloadAsync();
-    if (!result || result.status < 200 || result.status >= 300) {
+    clearStallTimer();
+    if (stalled || !result || result.status < 200 || result.status >= 300) {
       await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => {});
       return { ok: false, code: 'APK_DOWNLOAD_FAILED' };
     }
   } catch {
+    clearStallTimer();
     await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => {});
     return { ok: false, code: 'APK_DOWNLOAD_FAILED' };
   }
 
+  onStage?.('verifying');
   try {
     await mod.verifyAndInstallApk(targetUri, manifest.version, manifest.sha256);
     return { ok: true };

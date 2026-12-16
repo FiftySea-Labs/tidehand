@@ -1,6 +1,7 @@
 package com.fiftysea.tidehand.mobile.installer
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -27,6 +28,7 @@ class TideHandUpdateFileProvider : FileProvider()
  */
 class TideHandAndroidInstallerModule : Module() {
   private var permissionPromise: Promise? = null
+  private var permissionSettingsBackgrounded = false
   private val permissionRequestCode = 49173
 
   override fun definition() = ModuleDefinition {
@@ -83,29 +85,53 @@ class TideHandAndroidInstallerModule : Module() {
           try {
             val activity = requireNotNull(appContext.currentActivity)
             permissionPromise = promise
-            activity.startActivityForResult(
-              Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")),
-              permissionRequestCode,
+            permissionSettingsBackgrounded = false
+            val packageIntent = Intent(
+              Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+              Uri.parse("package:${activity.packageName}"),
             )
+            try {
+              activity.startActivityForResult(packageIntent, permissionRequestCode)
+            } catch (_: ActivityNotFoundException) {
+              // Fallback for OEM ROMs that reject the package-scoped unknown-sources URI.
+              activity.startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+                permissionRequestCode,
+              )
+            }
           } catch (error: Exception) {
             permissionPromise = null
+            permissionSettingsBackgrounded = false
             promise.reject("ERR_INSTALL_PERMISSION", "Unable to open install settings", error)
           }
         }
       }
     }.runOnQueue(Queues.MAIN)
 
+    OnActivityEntersBackground {
+      if (permissionPromise != null) {
+        permissionSettingsBackgrounded = true
+      }
+    }
+
+    OnActivityEntersForeground {
+      // Recover when OEM Settings launches in a separate task or the user returns via Home/Recents
+      // without delivering OnActivityResult.
+      if (permissionPromise != null && permissionSettingsBackgrounded) {
+        settlePermissionPromise(canInstall())
+      }
+    }
+
     OnActivityResult { _, result ->
       if (result.requestCode == permissionRequestCode) {
-        val pending = permissionPromise
-        permissionPromise = null
-        pending?.resolve(canInstall())
+        settlePermissionPromise(canInstall())
       }
     }
 
     OnDestroy {
       permissionPromise?.reject("ERR_INSTALL_CLOSED", "Installer activity closed", null)
       permissionPromise = null
+      permissionSettingsBackgrounded = false
     }
 
     AsyncFunction("verifyAndInstallApk") { fileUri: String, expectedVersion: String, expectedSha256: String ->
@@ -151,6 +177,13 @@ class TideHandAndroidInstallerModule : Module() {
       }
       context.startActivity(intent)
     }
+  }
+
+  private fun settlePermissionPromise(granted: Boolean) {
+    val pending = permissionPromise
+    permissionPromise = null
+    permissionSettingsBackgrounded = false
+    pending?.resolve(granted)
   }
 
   private fun canInstall(): Boolean {

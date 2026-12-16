@@ -2,6 +2,119 @@ import { mobileToast } from '../../components/toast/toastStore';
 import { translateMobile, type MobileLanguage } from '../../i18n';
 import type { MobileApplyUpdateResult, MobileUpdateSnapshot } from './mobileUpdateService';
 
+export interface MobileUpdateFeedbackDescriptor {
+  tone: 'warning' | 'error';
+  message: string;
+}
+
+export interface MobileUpdatesInlineMessage {
+  text: string;
+  tone: 'muted' | 'success' | 'danger';
+  testID: string;
+}
+
+/**
+ * Formats stage-aware action copy while an in-app Android APK install is active.
+ */
+export function formatApkInstallStageLabel(
+  language: MobileLanguage,
+  snapshot: Pick<MobileUpdateSnapshot, 'apkInstallStage' | 'apkDownloadProgress'>,
+): string {
+  if (snapshot.apkInstallStage === 'requesting_permission') {
+    return translateMobile(language, 'updateRequestingPermission');
+  }
+  if (snapshot.apkInstallStage === 'verifying') {
+    return translateMobile(language, 'updateVerifyingApk');
+  }
+  if (snapshot.apkDownloadProgress !== null) {
+    return translateMobile(language, 'updateDownloadingApk', {
+      progress: snapshot.apkDownloadProgress,
+    });
+  }
+  return translateMobile(language, 'updateDownloadingApkIndeterminate');
+}
+
+/**
+ * Maps an update-apply failure code to user-facing guidance without collapsing
+ * permission, installer, browser-launch, or OTA reload failures into checksum copy.
+ */
+export function resolveApplyErrorFeedback(
+  language: MobileLanguage,
+  code: string | null | undefined,
+): MobileUpdateFeedbackDescriptor | null {
+  if (!code || code === 'INSTALL_IN_PROGRESS') return null;
+  switch (code) {
+    case 'INSTALL_PERMISSION_DENIED':
+      return {
+        tone: 'warning',
+        message: translateMobile(language, 'updateApkPermissionRequired'),
+      };
+    case 'APK_CHECKSUM_MISMATCH':
+    case 'APK_VERIFY_FAILED':
+      return {
+        tone: 'error',
+        message: translateMobile(language, 'updateApkVerifyFailed'),
+      };
+    case 'OPEN_URL_FAILED':
+      return {
+        tone: 'error',
+        message: translateMobile(language, 'updateOpenUrlFailed'),
+      };
+    case 'OTA_RELOAD_FAILED':
+      return {
+        tone: 'error',
+        message: translateMobile(language, 'updateOtaReloadFailed'),
+      };
+    default:
+      return {
+        tone: 'error',
+        message: translateMobile(language, 'updateApkInstallFailed'),
+      };
+  }
+}
+
+/**
+ * Computes a single quiet inline status or guidance line rendered below the Software updates card.
+ */
+export function resolveUpdatesInlineMessage(
+  language: MobileLanguage,
+  snapshot: Pick<
+    MobileUpdateSnapshot,
+    'checking' | 'installingApk' | 'lastCheckOutcome' | 'lastApplyErrorCode' | 'pendingUpdate'
+  >,
+): MobileUpdatesInlineMessage | null {
+  if (snapshot.checking || snapshot.installingApk) return null;
+
+  const applyFeedback = resolveApplyErrorFeedback(language, snapshot.lastApplyErrorCode);
+  if (applyFeedback) {
+    return {
+      text: applyFeedback.message,
+      tone: 'danger',
+      testID: 'settings.updates.applyError',
+    };
+  }
+
+  if (snapshot.pendingUpdate) return null;
+
+  if (snapshot.lastCheckOutcome === 'failed') {
+    return {
+      text: translateMobile(language, 'updateCheckFailed'),
+      tone: 'danger',
+      testID: 'settings.updates.checkFailed',
+    };
+  }
+
+  if (snapshot.lastCheckOutcome === 'up_to_date') {
+    return {
+      text: translateMobile(language, 'updateUpToDate'),
+      tone: 'success',
+      testID: 'settings.updates.upToDate',
+    };
+  }
+
+  return null;
+}
+
 /**
  * Displays unified mobile toast feedback for explicit manual update checks.
  */
@@ -29,14 +142,14 @@ export function showManualUpdateCheckToast(language: MobileLanguage, snapshot: M
  */
 export function showApplyUpdateFeedbackToast(language: MobileLanguage, result: MobileApplyUpdateResult): void {
   if (!result.applied) {
-    if (result.blockedByGuard || result.code === 'INSTALL_IN_PROGRESS' || !result.code) {
+    if (result.blockedByGuard) return;
+    const feedback = resolveApplyErrorFeedback(language, result.code);
+    if (!feedback) return;
+    if (feedback.tone === 'warning') {
+      mobileToast.warning(feedback.message, { id: 'mobile-update-apply' });
       return;
     }
-    if (result.code === 'INSTALL_PERMISSION_DENIED') {
-      mobileToast.warning(translateMobile(language, 'updateApkPermissionRequired'), { id: 'mobile-update-apply' });
-      return;
-    }
-    mobileToast.error(translateMobile(language, 'updateApkVerifyFailed'), { id: 'mobile-update-apply' });
+    mobileToast.error(feedback.message, { id: 'mobile-update-apply' });
     return;
   }
   if (result.fallbackCode) {

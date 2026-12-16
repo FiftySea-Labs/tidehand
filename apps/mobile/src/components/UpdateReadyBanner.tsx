@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
-import { showApplyUpdateFeedbackToast } from '../features/updates/updateToastFeedback';
+import { formatApkInstallStageLabel, showApplyUpdateFeedbackToast } from '../features/updates/updateToastFeedback';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -22,7 +22,7 @@ export function UpdateReadyBanner(props: { language: MobileLanguage }) {
     ? translateMobile(props.language, 'updateOtaReadyPill')
     : translateMobile(props.language, 'updateStoreAvailablePill', { version: pending.version });
   const cta = snapshot.installingApk
-    ? translateMobile(props.language, 'updateDownloadingApk', { progress: snapshot.apkDownloadProgress ?? 0 })
+    ? formatApkInstallStageLabel(props.language, snapshot)
     : isOta
       ? translateMobile(props.language, 'updateRestartNow')
       : translateMobile(props.language, 'updateNowAction');

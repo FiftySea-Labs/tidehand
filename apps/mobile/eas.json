@@ -30,6 +30,7 @@
       },
       "env": {
         "EXPO_PUBLIC_APP_ENV": "preview",
+        "TIDEHAND_ENABLE_SELF_UPDATE_APK": "1",
         "TIDEHAND_MOBILE_OTA_URL": "https://ota-staging.tidehand.app/manifest",
         "TIDEHAND_MOBILE_POLICY_BASE_URL": "https://ota-staging.tidehand.app"
       }
@@ -42,6 +43,7 @@
       },
       "env": {
         "EXPO_PUBLIC_APP_ENV": "production",
+        "TIDEHAND_ENABLE_SELF_UPDATE_APK": "1",
         "TIDEHAND_MOBILE_OTA_URL": "https://ota.tidehand.app/manifest",
         "TIDEHAND_MOBILE_POLICY_BASE_URL": "https://ota.tidehand.app"
       }

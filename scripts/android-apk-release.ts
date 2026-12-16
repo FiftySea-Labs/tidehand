@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 export const EXPECTED_ANDROID_PACKAGE = 'com.fiftysea.tidehand.mobile';
+export const REQUIRED_DIRECT_APK_PERMISSION = 'android.permission.REQUEST_INSTALL_PACKAGES';
 
 export interface ApkIdentity {
   packageName: string;
@@ -24,6 +25,27 @@ export function parseAapt2Badging(stdout: string): ApkIdentity {
     throw new Error('aapt2 output missing package name, versionCode, or versionName.');
   }
   return { packageName, versionCode, versionName };
+}
+
+/** Extracts declared `uses-permission` names from `aapt2 dump badging` output. */
+export function parseAapt2UsesPermissions(stdout: string): string[] {
+  const permissions: string[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^uses-permission:\s+name='([^']+)'/u.exec(line.trim());
+    if (match?.[1]) {
+      permissions.push(match[1]);
+    }
+  }
+  return [...new Set(permissions)];
+}
+
+/** Ensures direct-install APKs declare `REQUEST_INSTALL_PACKAGES` for in-app updates. */
+export function assertDirectApkInstallPermission(permissions: readonly string[]): void {
+  if (!permissions.includes(REQUIRED_DIRECT_APK_PERMISSION)) {
+    throw new Error(
+      `Direct-install APK is missing ${REQUIRED_DIRECT_APK_PERMISSION} (ensure TIDEHAND_ENABLE_SELF_UPDATE_APK=1 when building preview/production-apk).`,
+    );
+  }
 }
 
 export interface ApkSigningSchemes {
@@ -102,6 +124,7 @@ export async function verifyAndroidReleaseApk(options: {
   expectedPackage?: string;
   expectedCertSha256?: string;
   expectedVersionCode?: string;
+  requireInstallPermission?: boolean;
 }) {
   const apkPath = resolve(options.apkPath);
   if (!existsSync(apkPath)) throw new Error(`APK not found: ${apkPath}`);
@@ -117,6 +140,10 @@ export async function verifyAndroidReleaseApk(options: {
   if (options.expectedVersionCode && identity.versionCode !== options.expectedVersionCode) {
     throw new Error(`APK versionCode mismatch: expected ${options.expectedVersionCode}, got ${identity.versionCode}.`);
   }
+  const permissions = parseAapt2UsesPermissions(badging);
+  if (options.requireInstallPermission !== false) {
+    assertDirectApkInstallPermission(permissions);
+  }
 
   const { stdout: certsOut } = await run(locateAndroidBuildTool('apksigner'), buildApksignerVerifyArgs(apkPath));
   const signingSchemes = parseApksignerSchemes(certsOut);
@@ -127,7 +154,13 @@ export async function verifyAndroidReleaseApk(options: {
   }
 
   const apkSha256 = await fileSha256Hex(apkPath);
-  return { identity, signingSchemes, certDigests, apkSha256 };
+  return {
+    identity,
+    hasInstallPermission: permissions.includes(REQUIRED_DIRECT_APK_PERMISSION),
+    signingSchemes,
+    certDigests,
+    apkSha256,
+  };
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('android-apk-release.ts')) {

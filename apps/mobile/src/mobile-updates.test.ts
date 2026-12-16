@@ -15,7 +15,13 @@ import {
   MAX_OTA_RELOAD_ATTEMPTS,
   type KeyValueStoreLike,
 } from './features/updates/otaReloadGuard';
-import { showApplyUpdateFeedbackToast, showManualUpdateCheckToast } from './features/updates/updateToastFeedback';
+import {
+  formatApkInstallStageLabel,
+  resolveApplyErrorFeedback,
+  resolveUpdatesInlineMessage,
+  showApplyUpdateFeedbackToast,
+  showManualUpdateCheckToast,
+} from './features/updates/updateToastFeedback';
 
 const require = createRequire(import.meta.url);
 
@@ -573,6 +579,148 @@ test('AC-ANDROID-UPD-6: Production OTA 204 never masks /policy.json 503 failure,
   equal(openFailed.applied, false);
   if (!openFailed.applied) equal(openFailed.code, 'OPEN_URL_FAILED');
   equal(openCalls, 1);
+
+  mobileToast.reset();
+});
+
+test('AC-ANDROID-UPD-7: Policy check works without AbortSignal.timeout (Hermes), enforces AbortController timeout, and differentiates stage & error UX', async () => {
+  resetForcedUpdateStoreForTest();
+  mobileToast.reset();
+  const validSha = 'e'.repeat(64);
+  const apkUrl =
+    'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.7/tidehand-mobile-0.1.7-android-production-apk.apk';
+  const disabledUpdates: ExpoUpdatesAdapter = {
+    isEnabled: false,
+    isEmbeddedLaunch: true,
+    isEmergencyLaunch: false,
+    updateId: null,
+    runtimeVersion: null,
+    channel: 'production',
+    async checkForUpdateAsync() {
+      return { isAvailable: false };
+    },
+    async fetchUpdateAsync() {
+      return { isNew: false };
+    },
+    async reloadAsync() {},
+  };
+
+  // Simulate React Native 0.79 / Hermes (`abort-controller@3.0.0`), where `AbortSignal.timeout` is undefined.
+  const originalTimeout = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
+  Object.defineProperty(AbortSignal, 'timeout', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const observedStages: string[] = [];
+    const observedLabels: string[] = [];
+    let observedSignal: AbortSignal | undefined;
+
+    const svc = createMobileUpdateService({
+      appVersion: '0.1.6',
+      platform: 'android',
+      storage: createMemoryKv(),
+      updates: disabledUpdates,
+      officialPolicyBaseUrl: 'https://ota.tidehand.app',
+      inAppApkInstallerSupported: true,
+      installApk: async ({ onStage, onProgress }) => {
+        onStage?.('requesting_permission');
+        onStage?.('downloading');
+        onProgress(null);
+        onProgress(55);
+        onStage?.('verifying');
+        return { ok: true };
+      },
+      openUrl: async () => {},
+      onChange: (snap) => {
+        if (snap.installingApk) {
+          observedStages.push(`${snap.apkInstallStage}:${snap.apkDownloadProgress}`);
+          observedLabels.push(formatApkInstallStageLabel('zh-CN', snap));
+        }
+      },
+      fetchImpl: async (_url, init) => {
+        observedSignal = init?.signal ?? undefined;
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            surfaces: {
+              android: {
+                latestVersion: '0.1.7',
+                minimumVersion: null,
+                apkUrl,
+                apkSha256: validSha,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const snap = await svc.checkForUpdates({ manual: true });
+    equal(snap.lastCheckOutcome, 'update_available');
+    equal(snap.pendingUpdate?.kind, 'store_available');
+    ok(observedSignal && typeof observedSignal.aborted === 'boolean');
+
+    const applied = await svc.applyPendingUpdate();
+    equal(applied.applied, true);
+    ok(observedStages.includes('requesting_permission:null'));
+    ok(observedStages.includes('downloading:null'));
+    ok(observedStages.includes('downloading:55'));
+    ok(observedStages.includes('verifying:100'));
+    ok(observedLabels.includes('正在请求安装权限…'));
+    ok(observedLabels.includes('正在下载更新…'));
+    ok(observedLabels.includes('正在下载更新（55%）…'));
+    ok(observedLabels.includes('正在校验安装包…'));
+
+    // Verify AbortController timeout cleanly aborts stalled policy fetches without AbortSignal.timeout.
+    let abortedByTimeout = false;
+    const timeoutSvc = createMobileUpdateService({
+      appVersion: '0.1.6',
+      platform: 'android',
+      storage: createMemoryKv(),
+      updates: disabledUpdates,
+      officialPolicyBaseUrl: 'https://ota.tidehand.app',
+      inAppApkInstallerSupported: true,
+      policyTimeoutMs: 120,
+      openUrl: async () => {},
+      fetchImpl: async (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            abortedByTimeout = true;
+            reject(new Error('aborted'));
+          });
+        }),
+    });
+    const timeoutSnap = await timeoutSvc.checkForUpdates({ manual: true });
+    equal(abortedByTimeout, true);
+    equal(timeoutSnap.lastCheckOutcome, 'failed');
+    equal(timeoutSnap.errorMessage, 'Policy request timed out');
+    equal(resolveUpdatesInlineMessage('zh-CN', timeoutSnap)?.testID, 'settings.updates.checkFailed');
+  } finally {
+    if (originalTimeout) {
+      Object.defineProperty(AbortSignal, 'timeout', originalTimeout);
+    }
+  }
+
+  // Distinct install error messages for permission, checksum, installer, openUrl, and OTA reload failures.
+  equal(resolveApplyErrorFeedback('zh-CN', 'INSTALL_PERMISSION_DENIED')?.tone, 'warning');
+  ok(resolveApplyErrorFeedback('zh-CN', 'APK_CHECKSUM_MISMATCH')?.message.includes('校验失败'));
+  ok(resolveApplyErrorFeedback('zh-CN', 'APK_INSTALL_FAILED')?.message.includes('系统安装程序'));
+  ok(resolveApplyErrorFeedback('zh-CN', 'OPEN_URL_FAILED')?.message.includes('更新链接'));
+  ok(resolveApplyErrorFeedback('zh-CN', 'OTA_RELOAD_FAILED')?.message.includes('手动重启'));
+
+  const inlinePerm = resolveUpdatesInlineMessage('zh-CN', {
+    checking: false,
+    installingApk: false,
+    lastCheckOutcome: 'update_available',
+    lastApplyErrorCode: 'INSTALL_PERMISSION_DENIED',
+    pendingUpdate: { kind: 'store_available', id: 'store:0.1.7', version: '0.1.7', installUrl: apkUrl },
+  });
+  equal(inlinePerm?.testID, 'settings.updates.applyError');
+  ok(inlinePerm?.text.includes('系统设置'));
 
   mobileToast.reset();
 });

@@ -3,7 +3,12 @@ import { useMobileUpdates } from '../../../context/MobileUpdateContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
 import { formatMobileClientBuild, formatRemoteHostBuild } from '../../diagnostics/buildInfo';
-import { showApplyUpdateFeedbackToast, showManualUpdateCheckToast } from '../../updates/updateToastFeedback';
+import {
+  formatApkInstallStageLabel,
+  resolveUpdatesInlineMessage,
+  showApplyUpdateFeedbackToast,
+  showManualUpdateCheckToast,
+} from '../../updates/updateToastFeedback';
 import {
   SettingsActionRow,
   SettingsInfoRow,
@@ -34,6 +39,7 @@ export function UpdatesSectionContent() {
       ? `${translateMobile(language, 'updateOtaPatch')} ${updateSnapshot.currentUpdateId.slice(0, 8)}`
       : translateMobile(language, 'updateOtaEmbedded');
   const remoteHostBuildLabel = formatRemoteHostBuild(hostSummary);
+  const inlineStatusMessage = resolveUpdatesInlineMessage(language, updateSnapshot);
 
   return (
     <View style={styles.stack}>
@@ -55,15 +61,14 @@ export function UpdatesSectionContent() {
       <SettingsSection
         title={translateMobile(language, 'updateSectionTitle')}
         footer={tMobile(language, 'mobile.settings.updatesFooter')}
+        messages={[inlineStatusMessage]}
       >
         {updateSnapshot.pendingUpdate ? (
           <SettingsActionRow
             icon="download"
             title={
               updateSnapshot.installingApk
-                ? translateMobile(language, 'updateDownloadingApk', {
-                    progress: updateSnapshot.apkDownloadProgress ?? 0,
-                  })
+                ? formatApkInstallStageLabel(language, updateSnapshot)
                 : updateSnapshot.pendingUpdate.kind === 'ota_ready'
                   ? translateMobile(language, 'updateRestartNow')
                   : `${translateMobile(language, 'updateNowAction')} (v${updateSnapshot.pendingUpdate.version})`

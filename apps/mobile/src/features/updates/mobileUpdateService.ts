@@ -52,6 +52,8 @@ export type MobilePendingUpdate =
 
 export type MobileUpdateCheckOutcome = 'idle' | 'update_available' | 'up_to_date' | 'failed';
 
+export type MobileApkInstallStage = 'idle' | 'requesting_permission' | 'downloading' | 'verifying';
+
 export type MobileApplyUpdateResult =
   | { applied: true; method: 'ota_reload' | 'in_app_apk' | 'external_url'; fallbackCode?: string }
   | { applied: false; blockedByGuard?: boolean; code?: string };
@@ -73,7 +75,9 @@ export interface MobileUpdateSnapshot {
   lastCheckOutcome: MobileUpdateCheckOutcome;
   pendingUpdate: MobilePendingUpdate | null;
   installingApk: boolean;
+  apkInstallStage: MobileApkInstallStage;
   apkDownloadProgress: number | null;
+  lastApplyErrorCode: string | null;
   errorMessage: string | null;
 }
 
@@ -90,24 +94,59 @@ export interface MobileUpdateServiceOptions {
     version: string;
     apkUrl: string;
     sha256: string;
-    onProgress: (percent: number) => void;
+    onProgress: (percent: number | null) => void;
+    onStage?: (stage: Exclude<MobileApkInstallStage, 'idle'>) => void;
   }) => Promise<{ ok: true } | { ok: false; code: string }>;
   openUrl: (url: string) => Promise<void>;
   fetchImpl?: typeof fetch;
   now?: () => number;
   throttleMs?: number;
   policyThrottleMs?: number;
+  policyTimeoutMs?: number;
   allowLoopbackHttp?: boolean;
   onChange?: (snapshot: MobileUpdateSnapshot) => void;
 }
 
 const DEFAULT_THROTTLE_MS = 15 * 60 * 1_000;
 const DEFAULT_POLICY_THROTTLE_MS = 60 * 60 * 1_000;
+const DEFAULT_POLICY_TIMEOUT_MS = 8_000;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 // Strict allowlist of transient/environment installer error codes permitted to fall back
 // to an external browser download. Verification, checksum, path-confinement, and unexpected
 // installer failures must NEVER bypass verification by opening an external download.
 const BROWSER_FALLBACK_CODES = new Set(['APK_DOWNLOAD_FAILED', 'CACHE_DIR_UNAVAILABLE', 'INSTALLER_UNSUPPORTED']);
+
+/**
+ * Hermes / React Native 0.79 ships `abort-controller@3.0.0`, which lacks the static
+ * `AbortSignal.timeout()` method. Always bound policy fetches with an explicit
+ * `AbortController` + timer so mobile builds never throw synchronously before `fetch()`.
+ */
+async function fetchWithAbortTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: Omit<RequestInit, 'signal'>,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      controller?.abort();
+    },
+    Math.max(100, timeoutMs),
+  );
+  try {
+    return await fetchImpl(url, controller ? { ...init, signal: controller.signal } : init);
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Policy request timed out');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 interface PolicySurfaceLike {
   latestVersion?: string;
@@ -192,6 +231,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
   const now = options.now ?? Date.now;
   const throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
   const policyThrottleMs = options.policyThrottleMs ?? DEFAULT_POLICY_THROTTLE_MS;
+  const policyTimeoutMs = options.policyTimeoutMs ?? DEFAULT_POLICY_TIMEOUT_MS;
   const inAppApkInstallerSupported = Boolean(options.inAppApkInstallerSupported);
   const guard = createOtaReloadGuard(options.storage);
 
@@ -202,7 +242,9 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
   let lastCheckOutcome: MobileUpdateCheckOutcome = 'idle';
   let pendingUpdate: MobilePendingUpdate | null = null;
   let installingApk = false;
+  let apkInstallStage: MobileApkInstallStage = 'idle';
   let apkDownloadProgress: number | null = null;
+  let lastApplyErrorCode: string | null = null;
   let errorMessage: string | null = null;
   let initialized = false;
 
@@ -237,7 +279,9 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       lastCheckOutcome,
       pendingUpdate: pendingUpdate && pendingUpdate.id === preferences.dismissedUpdateId ? null : pendingUpdate,
       installingApk,
+      apkInstallStage,
       apkDownloadProgress,
+      lastApplyErrorCode,
       errorMessage,
     };
   }
@@ -277,18 +321,26 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     }
     const rev = getForcedUpdateRevision();
     try {
-      const res = await fetchImpl(`${base}/policy.json`, {
-        headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(8_000),
-      });
+      const res = await fetchWithAbortTimeout(
+        fetchImpl,
+        `${base}/policy.json`,
+        { headers: { accept: 'application/json' } },
+        policyTimeoutMs,
+      );
       if (res.status === 404) {
         lastPolicyCheckedAt = now();
         return 'not_configured';
       }
-      if (!res.ok) return 'error';
+      if (!res.ok) {
+        errorMessage = `Policy HTTP ${res.status}`;
+        return 'error';
+      }
       lastPolicyCheckedAt = now();
       const body = (await res.json()) as { schemaVersion?: number; surfaces?: Record<string, PolicySurfaceLike> };
-      if (body?.schemaVersion !== 1 || !body.surfaces) return 'error';
+      if (body?.schemaVersion !== 1 || !body.surfaces) {
+        errorMessage = 'Invalid update policy payload';
+        return 'error';
+      }
       const surface = body.surfaces[options.platform];
       if (!surface?.latestVersion) {
         clearForcedUpdate(rev);
@@ -349,8 +401,9 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
         pendingUpdate = null;
       }
       return 'up_to_date';
-    } catch {
-      // Fail-open on network/timeout/malformed policy.
+    } catch (err) {
+      // Fail-open on network/timeout/malformed policy while retaining diagnostics for UI feedback.
+      errorMessage = err instanceof Error && err.message ? err.message : 'Policy check failed';
       return 'error';
     }
   }
@@ -414,6 +467,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
 
     checking = true;
     errorMessage = null;
+    lastApplyErrorCode = null;
     emit();
     try {
       const [policyResult, otaResult] = await Promise.all([
@@ -452,8 +506,12 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
   async function openExternalInstallUrl(url: string, fallbackCode?: string): Promise<MobileApplyUpdateResult> {
     try {
       await options.openUrl(url);
+      lastApplyErrorCode = null;
+      errorMessage = null;
+      emit();
       return { applied: true, method: 'external_url', ...(fallbackCode ? { fallbackCode } : {}) };
     } catch (err) {
+      lastApplyErrorCode = 'OPEN_URL_FAILED';
       errorMessage = err instanceof Error ? err.message : 'OPEN_URL_FAILED';
       emit();
       return { applied: false, code: 'OPEN_URL_FAILED' };
@@ -470,7 +528,9 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     if (target.canInstallInApp && target.apkUrl && target.apkSha256 && options.installApk) {
       if (installingApk) return { applied: false, code: 'INSTALL_IN_PROGRESS' };
       installingApk = true;
-      apkDownloadProgress = 0;
+      apkInstallStage = 'downloading';
+      apkDownloadProgress = null;
+      lastApplyErrorCode = null;
       errorMessage = null;
       emit();
       try {
@@ -478,29 +538,43 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           version: target.version,
           apkUrl: target.apkUrl,
           sha256: target.apkSha256,
+          onStage: (stage) => {
+            const nextProgress =
+              stage === 'requesting_permission' ? null : stage === 'verifying' ? 100 : apkDownloadProgress;
+            if (stage !== apkInstallStage || nextProgress !== apkDownloadProgress) {
+              apkInstallStage = stage;
+              apkDownloadProgress = nextProgress;
+              emit();
+            }
+          },
           onProgress: (percent) => {
-            const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-            if (clamped !== apkDownloadProgress) {
-              apkDownloadProgress = clamped;
+            const next = percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
+            if (next !== apkDownloadProgress || apkInstallStage !== 'downloading') {
+              apkInstallStage = 'downloading';
+              apkDownloadProgress = next;
               emit();
             }
           },
         });
         if (result.ok) {
+          lastApplyErrorCode = null;
           return { applied: true, method: 'in_app_apk' };
         }
         // Permission denial keeps the user in-flow so they can retry right after enabling Unknown Sources.
         if (result.code === 'INSTALL_PERMISSION_DENIED') {
+          lastApplyErrorCode = result.code;
           return { applied: false, code: result.code };
         }
         // Strict allowlist: only transient download/environment codes may degrade to browser download.
         if (!BROWSER_FALLBACK_CODES.has(result.code)) {
+          lastApplyErrorCode = result.code;
           errorMessage = result.code;
           return { applied: false, code: result.code };
         }
         return await openExternalInstallUrl(target.installUrl, result.code);
       } finally {
         installingApk = false;
+        apkInstallStage = 'idle';
         apkDownloadProgress = null;
         emit();
       }
@@ -540,9 +614,11 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       await guard.recordAttempt(rawId);
     }
     try {
+      lastApplyErrorCode = null;
       await options.updates.reloadAsync();
       return { applied: true, method: 'ota_reload' };
     } catch (err) {
+      lastApplyErrorCode = 'OTA_RELOAD_FAILED';
       errorMessage = err instanceof Error ? err.message : 'OTA_RELOAD_FAILED';
       emit();
       return { applied: false, code: 'OTA_RELOAD_FAILED' };
