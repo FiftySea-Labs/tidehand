@@ -9,9 +9,12 @@ import type {
   SystemPermissionsSnapshot,
   SystemPermissionStatus,
 } from '../../../shared/system-permissions';
+import { createLogger } from '../../diagnostics/logger';
 import { createLocalNetworkProbe } from './local-network-probe';
 import { loadMacosNativePermissionsAddon, type MacosNativePermissionsAddon } from './macos-native-bridge';
 import { APPLE_APP_TARGETS } from './tcc-error-classifier';
+
+const notificationsLog = createLogger('notifications');
 
 export const MAC_SETTINGS_URLS: Record<SystemPermissionSettingsArea, string> = {
   notifications: 'x-apple.systempreferences:com.apple.Notifications-Settings.extension',
@@ -51,8 +54,49 @@ export interface SystemPermissionsServiceDeps {
     remoteDirectEnabled?: boolean;
   };
   localNetworkProbe?: { probe: (options?: { fresh?: boolean }) => Promise<SystemPermissionStatus> };
+  /** Maximum wait for native macOS notification-center status probe (defaults to 2500ms). */
+  notificationStatusTimeoutMs?: number;
+  /** Optional warning callback invoked if the native notification status probe times out. */
+  onNotificationProbeTimeout?: (timeoutMs: number) => void;
   homeDir?: string;
   now?: () => number;
+}
+
+const DEFAULT_NOTIFICATION_STATUS_TIMEOUT_MS = 2_500;
+
+async function readNotificationStatusBounded(
+  addon: MacosNativePermissionsAddon,
+  timeoutMs: number,
+  onTimeout?: (timeoutMs: number) => void,
+): Promise<SystemPermissionStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // Wrap inside `Promise.resolve().then(...)` so synchronous throws from the
+    // native bridge are captured identically to asynchronous rejections.
+    const task = Promise.resolve()
+      .then(() => addon.getNotificationStatus())
+      .catch(() => 'unsupported' as SystemPermissionStatus);
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      return await task;
+    }
+    const fallback = new Promise<SystemPermissionStatus>((resolve) => {
+      timer = setTimeout(() => {
+        notificationsLog.warn(
+          `Native notification status probe timed out after ${timeoutMs}ms`,
+          { timeoutMs },
+          { errRef: 'notifications/STATUS_PROBE_TIMEOUT' },
+        );
+        onTimeout?.(timeoutMs);
+        resolve('unsupported');
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    return await Promise.race([task, fallback]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 type ProtectedFolderId = 'folderDesktop' | 'folderDocuments' | 'folderDownloads';
@@ -118,6 +162,7 @@ export function createSystemPermissionsService(deps: SystemPermissionsServiceDep
   const platform = deps.platform ?? process.platform;
   const home = deps.homeDir ?? homedir();
   const now = deps.now ?? Date.now;
+  const notificationStatusTimeoutMs = deps.notificationStatusTimeoutMs ?? DEFAULT_NOTIFICATION_STATUS_TIMEOUT_MS;
   const localNetProbe = deps.localNetworkProbe ?? createLocalNetworkProbe({ platform });
 
   // Protected folders trigger a TCC modal on the very first `opendir`, so we never
@@ -216,7 +261,7 @@ export function createSystemPermissionsService(deps: SystemPermissionsServiceDep
 
     const [notifStatus, localNetStatus] = await Promise.all([
       addon
-        ? addon.getNotificationStatus().catch(() => 'unsupported' as SystemPermissionStatus)
+        ? readNotificationStatusBounded(addon, notificationStatusTimeoutMs, deps.onNotificationProbeTimeout)
         : Promise.resolve('unsupported' as SystemPermissionStatus),
       localNetProbe.probe({ fresh: options?.fresh }),
     ]);
@@ -371,7 +416,11 @@ export function createSystemPermissionsService(deps: SystemPermissionsServiceDep
 
     if (id === 'notifications') {
       if (addon) {
-        const current = await addon.getNotificationStatus().catch(() => 'unsupported' as SystemPermissionStatus);
+        const current = await readNotificationStatusBounded(
+          addon,
+          notificationStatusTimeoutMs,
+          deps.onNotificationProbeTimeout,
+        );
         if (current === 'denied') {
           const opened = await openSettings('notifications');
           return { id, status: 'denied', openedSettings: opened.opened };

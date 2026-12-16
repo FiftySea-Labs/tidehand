@@ -155,14 +155,22 @@ export function RouteEditorView(props: {
 
   const candidateKey = (entry: Candidate) => JSON.stringify([entry.connectionId, entry.modelId ?? null]);
   const connections = () => props.catalog?.connections ?? [];
-  const variants = (): Candidate[] =>
-    kind() === 'providerRoute'
+  const activeConnectionIds = () =>
+    new Set(
+      connections()
+        .filter((item) => !item.removed)
+        .map((item) => item.id),
+    );
+  const variants = (): Candidate[] => {
+    const activeIds = activeConnectionIds();
+    return kind() === 'providerRoute'
       ? connections()
           .filter((item) => !item.removed)
           .map((item) => ({ connectionId: item.id }))
       : (props.catalog?.models ?? [])
-          .filter((item) => item.available !== false && !item.disabled)
+          .filter((item) => activeIds.has(item.connectionId) && item.available !== false && !item.disabled)
           .map((item) => ({ connectionId: item.connectionId, modelId: item.id }));
+  };
 
   const remainingOptions = (): RouteCandidateOption[] =>
     remaining().map((entry) => {
@@ -324,18 +332,22 @@ export function RouteEditorView(props: {
     (kind() === 'modelRoute' && windows().some((rule) => !rule.routeId || rule.start === rule.end));
 
   const previewRequest = () => ({ ...input(), images: includeImages(), modelKey: previewModel() || undefined });
-  const keys = () => [
-    ...new Map(
-      (props.catalog?.models ?? [])
-        .filter(
-          (model) =>
-            model.available !== false &&
-            !model.disabled &&
-            entries().some((entry) => entry.connectionId === model.connectionId && entry.enabled !== false),
-        )
-        .map((model) => [model.modelKey, { value: model.modelKey, label: model.name }]),
-    ).values(),
-  ];
+  const keys = () => {
+    const activeIds = activeConnectionIds();
+    return [
+      ...new Map(
+        (props.catalog?.models ?? [])
+          .filter(
+            (model) =>
+              activeIds.has(model.connectionId) &&
+              model.available !== false &&
+              !model.disabled &&
+              entries().some((entry) => entry.connectionId === model.connectionId && entry.enabled !== false),
+          )
+          .map((model) => [model.modelKey, { value: model.modelKey, label: model.name }]),
+      ).values(),
+    ];
+  };
 
   function handleSubmit(event: SubmitEvent) {
     event.preventDefault();

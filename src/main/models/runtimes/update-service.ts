@@ -177,6 +177,8 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
   const versionCache = new Map<string, VersionStatCacheEntry>();
   const upstreamCache = new Map<ToolRuntimeId, CachedUpstreamEntry>();
   const inflightChecks = new Map<ToolRuntimeId, Promise<void>>();
+  const inflightLocalProbes = new Map<ToolRuntimeId, Promise<void>>();
+  const localProbeEpoch = new Map<ToolRuntimeId, number>();
   const pendingApply = new Set<ManagedRuntime>();
   const localInspectionCache = new Map<
     ToolRuntimeId,
@@ -461,26 +463,54 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       return;
     }
 
-    const localProbe = await probeSystemTool(id);
-    let managedPath: string | undefined;
-    let managedVersion: string | undefined;
-    if (isManagedRuntime(id)) {
-      const activeManaged = await options.managed.readActiveManaged(id);
-      if (activeManaged) {
-        managedPath = activeManaged.path;
-        managedVersion = activeManaged.version;
-      }
+    // Coalesce concurrent non-forced local probes for the same runtime ID so
+    // back-to-back `models.runtimesInventory` / `settings.getOverview` calls never
+    // spawn duplicate CLI version subprocesses in parallel.
+    const inflight = inflightLocalProbes.get(id);
+    if (!force && inflight) {
+      return inflight;
     }
 
-    localInspectionCache.set(id, {
-      localPath: localProbe.source === 'local' ? localProbe.path : undefined,
-      localVersion: localProbe.source === 'local' ? localProbe.version : undefined,
-      managedPath: managedPath ?? (localProbe.source === 'managed' ? localProbe.path : undefined),
-      managedVersion: managedVersion ?? (localProbe.source === 'managed' ? localProbe.version : undefined),
-      overridePath: localProbe.source === 'override' ? localProbe.path : undefined,
-      overrideVersion: localProbe.source === 'override' ? localProbe.version : undefined,
-      probedAt: now(),
-    });
+    // Track a monotonic probe epoch per runtime so a slower superseded probe
+    // settling after a newer `force: true` probe can never overwrite fresher cache.
+    const epoch = (localProbeEpoch.get(id) ?? 0) + 1;
+    localProbeEpoch.set(id, epoch);
+
+    const probePromise = (async () => {
+      const localProbe = await probeSystemTool(id);
+      let managedPath: string | undefined;
+      let managedVersion: string | undefined;
+      if (isManagedRuntime(id)) {
+        const activeManaged = await options.managed.readActiveManaged(id);
+        if (activeManaged) {
+          managedPath = activeManaged.path;
+          managedVersion = activeManaged.version;
+        }
+      }
+
+      if (localProbeEpoch.get(id) !== epoch) {
+        return;
+      }
+
+      localInspectionCache.set(id, {
+        localPath: localProbe.source === 'local' ? localProbe.path : undefined,
+        localVersion: localProbe.source === 'local' ? localProbe.version : undefined,
+        managedPath: managedPath ?? (localProbe.source === 'managed' ? localProbe.path : undefined),
+        managedVersion: managedVersion ?? (localProbe.source === 'managed' ? localProbe.version : undefined),
+        overridePath: localProbe.source === 'override' ? localProbe.path : undefined,
+        overrideVersion: localProbe.source === 'override' ? localProbe.version : undefined,
+        probedAt: now(),
+      });
+    })();
+
+    inflightLocalProbes.set(id, probePromise);
+    try {
+      await probePromise;
+    } finally {
+      if (inflightLocalProbes.get(id) === probePromise) {
+        inflightLocalProbes.delete(id);
+      }
+    }
   }
 
   async function inspectLocal(ids: readonly ToolRuntimeId[] = ALL_TOOL_RUNTIME_IDS, force = false): Promise<void> {

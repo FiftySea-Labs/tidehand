@@ -14,7 +14,16 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function extractItemKey(item: unknown): string | undefined {
   if (!isPlainObject(item)) return undefined;
+  // Prioritize `(connectionId, id)` (the unique SQLite primary key per model row)
+  // over `modelKey`, because multi-account pooled providers intentionally share
+  // the same `modelKey` across connections.
+  const connectionId = item.connectionId;
   const id = item.id;
+  if (typeof connectionId === 'string' && connectionId.length > 0 && typeof id === 'string' && id.length > 0) {
+    return `conn:${connectionId}:id:${id}`;
+  }
+  const modelKey = item.modelKey;
+  if (typeof modelKey === 'string' && modelKey.length > 0) return `modelKey:${modelKey}`;
   if (typeof id === 'string' && id.length > 0) return `id:${id}`;
   const runId = item.runId;
   if (typeof runId === 'string' && runId.length > 0) return `run:${runId}`;
@@ -38,23 +47,53 @@ export function stabilizeQueryData<T>(prev: T | undefined, next: T): T {
   if (Array.isArray(prev) && Array.isArray(next)) {
     if (prev.length === 0 && next.length === 0) return prev;
 
-    // Build key lookup when items expose a stable identifier.
+    // Build key lookup when items expose a unique stable identifier across both
+    // `prev` and `next`; fall back to positional matching for any ambiguous duplicate
+    // key so distinct entries never alias onto the same previous object reference.
     const prevByKey = new Map<string, unknown>();
+    const duplicateKeys = new Set<string>();
     let hasKeys = false;
     for (let i = 0; i < prev.length; i++) {
       const k = extractItemKey(prev[i]);
       if (k !== undefined) {
-        prevByKey.set(k, prev[i]);
+        if (prevByKey.has(k)) {
+          duplicateKeys.add(k);
+        } else {
+          prevByKey.set(k, prev[i]);
+        }
         hasKeys = true;
       }
     }
+    const seenNextKeys = new Set<string>();
+    const nextKeys = new Array<string | undefined>(next.length);
+    for (let i = 0; i < next.length; i++) {
+      const k = extractItemKey(next[i]);
+      nextKeys[i] = k;
+      if (k !== undefined) {
+        if (seenNextKeys.has(k)) {
+          duplicateKeys.add(k);
+        } else {
+          seenNextKeys.add(k);
+        }
+      }
+    }
+    for (const dup of duplicateKeys) {
+      prevByKey.delete(dup);
+    }
 
+    const usedPrevKeys = new Set<string>();
     let allIdentical = prev.length === next.length;
     const result = new Array<unknown>(next.length);
     for (let i = 0; i < next.length; i++) {
       const nextItem = next[i];
-      const key = hasKeys ? extractItemKey(nextItem) : undefined;
-      const candidatePrev = key !== undefined ? prevByKey.get(key) : prev[i];
+      const key = hasKeys ? nextKeys[i] : undefined;
+      let candidatePrev: unknown;
+      if (key !== undefined && !duplicateKeys.has(key) && !usedPrevKeys.has(key)) {
+        usedPrevKeys.add(key);
+        candidatePrev = prevByKey.get(key);
+      } else if (i < prev.length) {
+        candidatePrev = prev[i];
+      }
       const stabilized = candidatePrev !== undefined ? stabilizeQueryData(candidatePrev, nextItem) : nextItem;
       result[i] = stabilized;
       if (allIdentical && stabilized !== prev[i]) {
