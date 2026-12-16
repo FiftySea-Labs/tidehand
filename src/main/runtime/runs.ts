@@ -1005,7 +1005,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       }
       flush();
       if (thisRunInDoubt(run.id)) {
-        finish(run.id, execution.prepared, 'interrupted', buildInDoubtSettlementPatch(get(run.id), now(), buildTiming));
+        finish(
+          run.id,
+          execution.prepared,
+          'interrupted',
+          buildInDoubtSettlementPatch(get(run.id), now(), buildTiming, { store }),
+        );
       } else {
         const outcome = execution.prepared.metadata?.stepOutcome as Data | undefined;
         const outcomeStatus = outcome?.status;

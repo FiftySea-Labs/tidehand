@@ -109,6 +109,7 @@ function createMessageObserver() {
         if (eventType === 'message_start') {
           currentMessageId = typeof message.event?.message?.id === 'string' ? message.event.message.id : undefined;
           currentMessageUsage = mergeStreamUsage(undefined, message.event?.message?.usage);
+          emit({ type: 'assistant_turn_start' });
           return;
         }
         if (eventType === 'message_delta' && message.event?.usage && typeof message.event.usage === 'object') {

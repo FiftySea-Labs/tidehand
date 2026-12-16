@@ -9,6 +9,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   // Discovery & capabilities
   tool_search: { zh: '查找内置工具', en: 'Search built-in tools' },
   tool_describe: { zh: '查看工具参数说明', en: 'Inspect tool schema' },
+  tool_call: { zh: '调用延迟工具', en: 'Run deferred tool' },
   read_tool_result: { zh: '读取工具缓存结果', en: 'Read cached tool output' },
   app_capabilities: { zh: '查询应用能力与设置', en: 'Inspect TideHand capabilities & settings' },
   app_settings_update: { zh: '更新应用设置', en: 'Update TideHand setting' },

@@ -731,6 +731,10 @@ export function createClaude(
               }
               return;
             }
+            if (event.type === 'assistant_turn_start') {
+              input.onEvent?.({ kind: 'assistant_turn_start' });
+              return;
+            }
             if (event.type === 'activity') {
               input.onEvent?.({ kind: 'activity', source: str(event.source) ?? 'claude' });
               return;

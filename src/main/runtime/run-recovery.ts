@@ -1,16 +1,30 @@
-import type { Data, Run, RunRequest } from '../../shared/host';
+import type { Data, Run, RunRequest, RunStep } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactText } from '../diagnostics/redact';
 import type { WorkspaceStore } from '../storage/sqlite';
+import { reconstructAllRunSteps } from './run-steps-history';
 
 export const STALE_RESTORE_QUEUE_MS = 60 * 60_000;
+
+function collectUnknownSteps(run: Run | undefined, store?: WorkspaceStore): RunStep[] {
+  const inlineUnknown = (run?.steps ?? []).filter((step) => step.status === 'unknown');
+  if (!run || !store?.db) {
+    return inlineUnknown;
+  }
+  const mayHaveEvictedSteps = (run.totalStepCount ?? 0) > (run.steps?.length ?? 0);
+  if (inlineUnknown.length > 0 && !mayHaveEvictedSteps) {
+    return inlineUnknown;
+  }
+  return reconstructAllRunSteps(store, run).filter((step) => step.status === 'unknown');
+}
 
 export function buildInDoubtSettlementPatch(
   run: Run | undefined,
   endedAt: number,
   buildTiming: (runNow: Run, endedAt: number) => Run['timing'],
+  options?: { store?: WorkspaceStore },
 ): Partial<Run> {
-  const unknownSteps = (run?.steps ?? []).filter((step) => step.status === 'unknown');
+  const unknownSteps = collectUnknownSteps(run, options?.store);
   const rawReason =
     unknownSteps.length > 0
       ? `Unverified tool step(s): ${unknownSteps

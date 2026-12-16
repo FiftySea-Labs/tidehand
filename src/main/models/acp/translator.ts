@@ -127,6 +127,7 @@ export class AcpUpdateTranslator {
   private hasEmittedThought = false;
   private usage?: Data;
   private toolCallsCount = 0;
+  private turnPhase: 'idle' | 'generating' | 'tooling' = 'idle';
 
   constructor(
     private readonly callbacks: AcpUpdateTranslatorCallbacks,
@@ -164,6 +165,17 @@ export class AcpUpdateTranslator {
     return this.toolCallsCount;
   }
 
+  /** Marks that tool execution occurred in the current turn (including bridged MCP calls). */
+  noteToolActivity(): void {
+    this.turnPhase = 'tooling';
+  }
+
+  private noteAssistantGenerationStart(): void {
+    if (this.turnPhase === 'generating') return;
+    this.turnPhase = 'generating';
+    this.callbacks.onEvent?.({ kind: 'assistant_turn_start', authoritative: false });
+  }
+
   handle(update: Data): void {
     const kind = str(update.sessionUpdate);
     if (!kind) return;
@@ -174,6 +186,7 @@ export class AcpUpdateTranslator {
       const thought = str(record(update.content).text);
       if (thought) {
         this.callbacks.onAccepted();
+        this.noteAssistantGenerationStart();
         const msgId = nonEmptyStr(update.messageId);
         const needsBreak =
           this.hasEmittedThought &&
@@ -195,6 +208,7 @@ export class AcpUpdateTranslator {
       const delta = str(record(update.content).text);
       if (!delta) return;
       this.callbacks.onAccepted();
+      this.noteAssistantGenerationStart();
       if (this.options.extractLeadingThoughts) {
         const split = this.splitter.push(delta);
         if (split.thought) this.callbacks.onReasoningDelta(split.thought);
@@ -217,6 +231,7 @@ export class AcpUpdateTranslator {
     }
 
     if (kind === 'tool_call') {
+      this.turnPhase = 'tooling';
       this.toolCallsCount += 1;
       const toolCallId = nonEmptyStr(update.toolCallId) ?? `call-${this.toolCallsCount}`;
       const machineName = nonEmptyStr(update.name);
