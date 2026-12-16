@@ -2,7 +2,10 @@ import { HostError, type Data, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { optionalText, text } from './common';
 import {
+  byteLengthOfText,
+  ESSENTIAL_MEMORY_BUDGET_BYTES,
   effectiveStatus,
+  effectiveTier,
   isCandidateExpired,
   MAX_SINGLE_MEMORY_TEXT_CHARS,
   normalizeMemoryRecord,
@@ -13,6 +16,10 @@ import {
   type Memory,
   type MemoryWriteResult,
 } from './memory-model';
+
+export type AutoSettleMemoryResult =
+  | { created: false; duplicate: true; memory?: Memory }
+  | { memory: Memory; created: boolean; duplicate: false; beforeState?: Memory };
 
 /**
  * Checks whether `candidateText` duplicates an active memory or non-expired pending
@@ -68,12 +75,7 @@ export function saveAutoSettledMemory(
   botId: string,
   input: { text: string; targetMemoryId?: string; targetVersion?: number; until?: string },
   sourceRefs: readonly string[],
-): {
-  memory: Memory;
-  created: boolean;
-  duplicate: boolean;
-  beforeState?: Memory;
-} {
+): AutoSettleMemoryResult {
   deps.assertBotActive(botId);
   const body = text(input.text, 'text', MAX_SINGLE_MEMORY_TEXT_CHARS);
   const validRefs = deps.validateRefs(botId, [...sourceRefs]);
@@ -81,11 +83,33 @@ export function saveAutoSettledMemory(
 
   if (targetId) {
     const target = deps.getMemory(botId, targetId);
+    if (effectiveStatus(target) !== 'active' || target.pinned === true || target.userEdited === true) {
+      throw new HostError('MEMORY_AUTO_SETTLE_PROTECTED', { id: target.id });
+    }
     if (typeof input.targetVersion === 'number' && target.version !== input.targetVersion) {
       throw new HostError('VERSION_CONFLICT', { id: target.id, version: target.version });
     }
-    if (effectiveStatus(target) === 'active' && normalizeTextForMatch(target.text) === normalizeTextForMatch(body)) {
+    if (normalizeTextForMatch(target.text) === normalizeTextForMatch(body)) {
       return { memory: target, created: false, duplicate: true };
+    }
+    // Never let a background update of an essential memory overflow the 8 KB budget
+    // and silently evict bystander (including user-edited) essential memories; degrade itself instead.
+    let nextTier: Memory['tier'] | undefined;
+    if (effectiveTier(target) === 'essential') {
+      const otherEssentialBytes = deps.store
+        .list<Memory>(STORE_TABLES.memories)
+        .map(normalizeMemoryRecord)
+        .filter(
+          (row) =>
+            row.botId === botId &&
+            row.id !== target.id &&
+            effectiveStatus(row) === 'active' &&
+            effectiveTier(row) === 'essential',
+        )
+        .reduce((sum, row) => sum + byteLengthOfText(row.text), 0);
+      if (otherEssentialBytes + byteLengthOfText(body) > ESSENTIAL_MEMORY_BUDGET_BYTES) {
+        nextTier = 'searchable';
+      }
     }
     const saved = deps.saveMemory(
       {
@@ -93,21 +117,18 @@ export function saveAutoSettledMemory(
         id: target.id,
         expectedVersion: target.version,
         text: body,
+        ...(nextTier ? { tier: nextTier } : {}),
         ...(input.until !== undefined ? { until: input.until } : {}),
       },
       validRefs,
-      { forceEnabled: true, actor: 'bot' },
+      { actor: 'bot' },
     );
     const { overflowed: _overflowed, ...memoryRow } = saved;
     return { memory: memoryRow, created: false, duplicate: false, beforeState: target };
   }
 
   if (hasSimilarActiveOrPendingMemory(deps.store, botId, body, deps.nowMs)) {
-    const existing = deps.store
-      .list<Memory>(STORE_TABLES.memories)
-      .map(normalizeMemoryRecord)
-      .find((row) => row.botId === botId && effectiveStatus(row) === 'active');
-    if (existing) return { memory: existing, created: false, duplicate: true };
+    return { created: false, duplicate: true };
   }
 
   const saved = deps.saveMemory(

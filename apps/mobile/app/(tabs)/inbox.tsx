@@ -765,7 +765,17 @@ export default function InboxTab() {
                   groupItems.map((it) => ({ itemId: it.id, expectedVersion: it.version })),
                   row.hostId,
                 );
-                if (res.appliedCount > 0) {
+                if (res.failedCount > 0) {
+                  showUndo(
+                    tInbox('inbox.batch.partialSummary', {
+                      applied: res.appliedCount,
+                      total: groupItems.length,
+                      failed: res.failedCount,
+                    }),
+                    res.undoToken,
+                    row.hostId,
+                  );
+                } else if (res.appliedCount > 0) {
                   showUndo(tInbox('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken, row.hostId);
                 }
                 if (hasUnifiedCap) void fetchUnifiedInbox(row.hostId || activeHostId);

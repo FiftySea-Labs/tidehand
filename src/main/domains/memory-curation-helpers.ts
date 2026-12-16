@@ -72,10 +72,19 @@ export function clearBotMatchingReaddGuards(store: Store, botId: string, rawText
   return removed;
 }
 
-export function removeBotReaddGuardsBySource(store: Store, botId: string, sourceMemoryId: string): number {
+export function removeBotReaddGuardsBySource(
+  store: Store,
+  botId: string,
+  sourceMemoryId: string,
+  reason?: MemoryReaddGuard['reason'],
+): number {
   let removed = 0;
   for (const guard of store.list<MemoryReaddGuard>(MEMORY_READD_GUARDS_TABLE)) {
-    if (guard.botId === botId && guard.sourceMemoryId === sourceMemoryId) {
+    if (
+      guard.botId === botId &&
+      guard.sourceMemoryId === sourceMemoryId &&
+      (reason === undefined || guard.reason === reason)
+    ) {
       store.remove(MEMORY_READD_GUARDS_TABLE, guard.id);
       removed += 1;
     }

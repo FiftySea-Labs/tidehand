@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatInboxRunFailureMessage, formatToolLoopSummary, type HostErrorDetails } from '@tidehand/i18n';
 import {
   estimateInboxCopyOverflow,
@@ -11,6 +11,7 @@ import {
   type UnifiedInboxItem,
 } from '@tidehand/remote-protocol';
 import { parseMobileFlowOptimizationFromInboxItem, requiresDesktopRepair } from '../features/flows/flowRetrospective';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -430,9 +431,13 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
                 onPress={async () => {
                   const nextText = memoryDraft.trim();
                   if (!nextText) return;
-                  await actions.onApplyMemory(item, nextText);
-                  setEditingMemory(false);
-                  setMemoryDraft('');
+                  try {
+                    await actions.onApplyMemory(item, nextText);
+                    setEditingMemory(false);
+                    setMemoryDraft('');
+                  } catch (err) {
+                    Alert.alert(tInbox('inbox.action.apply'), formatRemoteErrorMessage(err, language));
+                  }
                 }}
                 style={[
                   styles.primaryBtn,

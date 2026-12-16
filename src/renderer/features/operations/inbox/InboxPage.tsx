@@ -24,7 +24,14 @@ import { toast } from '../../../ui/toast';
 import { InboxBatchBar, type UndoToastState } from './InboxBatchBar';
 import type { FlowOptimizationBotOption, FlowOptimizationPayloadView } from './FlowOptimizationBody';
 import { InboxHandledList } from './InboxHandledList';
-import { buildSectionDisplayEntries, isEditableEventTarget } from './inbox-helpers';
+import {
+  applyRangeSelectionToggle,
+  buildInboxSourceOptions,
+  buildSectionDisplayEntries,
+  collectSectionNavigationState,
+  isEditableEventTarget,
+  partitionMixedDismissTargets,
+} from './inbox-helpers';
 import type { InboxItemHandlers } from './InboxItemBody';
 import { InboxMemoryGroupCard } from './InboxMemoryGroupCard';
 import { InboxTriageCard, sourceLinkForItem } from './InboxTriageCard';
@@ -164,24 +171,9 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   );
 
   // Dynamic source filter pills aggregating both triage items and unread conversations
-  const sourceOptions = createMemo(() => {
-    const map = new Map<string, { key: string; label: string; count: number }>();
-    for (const item of visibleWithLeaving()) {
-      const key = item.entity.kind === 'system' ? 'system' : inboxEntityKey(item.entity);
-      const label = item.entity.kind === 'system' ? translate('inbox.filter.system') : item.entity.name;
-      const existing = map.get(key);
-      if (existing) existing.count += 1;
-      else map.set(key, { key, label, count: 1 });
-    }
-    for (const unread of visibleUnreadWithLeaving()) {
-      const key = inboxEntityKey({ kind: unread.entityKind, id: unread.entityId });
-      const label = unread.entityName;
-      const existing = map.get(key);
-      if (existing) existing.count += 1;
-      else map.set(key, { key, label, count: 1 });
-    }
-    return [...map.values()];
-  });
+  const sourceOptions = createMemo(() =>
+    buildInboxSourceOptions(visibleWithLeaving(), visibleUnreadWithLeaving(), translate('inbox.filter.system')),
+  );
 
   createEffect(
     () => ({ activeSource: sourceFilter(), opts: sourceOptions() }),
@@ -261,17 +253,13 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     },
   );
 
-  const orderedNavIds = createMemo(() => {
-    if (tab() === 'pending') {
-      const itemIds = sections()
-        .flatMap((s) => s.rows)
-        .filter((i) => !leavingMap().has(i.id))
-        .map((i) => i.id);
-      const unreadIds = liveFilteredUnread().map((u) => u.id);
-      return [...itemIds, ...unreadIds];
-    }
-    return [];
-  });
+  const navState = createMemo(() =>
+    tab() === 'pending'
+      ? collectSectionNavigationState(sections(), leavingMap(), liveFilteredUnread())
+      : { orderedNavIds: [] as string[], memoryGroupsByKey: new Map<string, UnifiedInboxItem[]>() },
+  );
+  const memoryGroupsByKey = () => navState().memoryGroupsByKey;
+  const orderedNavIds = () => navState().orderedNavIds;
 
   function toggleSelect(id: string, shiftKey = false) {
     const navIds = orderedNavIds();
@@ -287,23 +275,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     );
     if (!eligibleSet.has(id)) return;
 
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (shiftKey && lastToggledId && navIds.includes(lastToggledId) && navIds.includes(id)) {
-        const a = navIds.indexOf(lastToggledId);
-        const b = navIds.indexOf(id);
-        const [start, end] = a < b ? [a, b] : [b, a];
-        for (let i = start; i <= end; i += 1) {
-          const rangeId = navIds[i]!;
-          if (eligibleSet.has(rangeId)) next.add(rangeId);
-        }
-      } else if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
+    setSelectedIds((prev) => applyRangeSelectionToggle(prev, id, navIds, eligibleSet, lastToggledId, shiftKey));
     lastToggledId = id;
   }
 
@@ -324,8 +296,18 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
           action: batchAction,
           targets: groupItems.map((item) => ({ itemId: item.id, expectedVersion: item.version })),
         });
-        if (res.appliedCount > 0)
+        if (res.failedCount > 0) {
+          showUndoToast(
+            translate('inbox.batch.partialSummary', {
+              applied: res.appliedCount,
+              total: groupItems.length,
+              failed: res.failedCount,
+            }),
+            res.undoToken,
+          );
+        } else if (res.appliedCount > 0) {
           showUndoToast(translate('inbox.batch.doneSummary', { count: res.appliedCount }), res.undoToken);
+        }
       },
       () => void runRefresh(),
     );
@@ -767,19 +749,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
         let res: InboxBatchActionResponse;
         if (batchAction === 'dismiss') {
           // Fan out mixed dismissible kinds cleanly across dismiss / close_follow_up / dismiss_proactive.
-          const byKind = {
-            dismiss: [] as Array<{ itemId: string; expectedVersion?: number }>,
-            close_follow_up: [] as Array<{ itemId: string; expectedVersion?: number }>,
-            dismiss_proactive: [] as Array<{ itemId: string; expectedVersion?: number }>,
-          };
-          for (const item of selectedPendingItems()) {
-            if (item.batchActions.includes('dismiss'))
-              byKind.dismiss.push({ itemId: item.id, expectedVersion: item.version });
-            else if (item.batchActions.includes('close_follow_up'))
-              byKind.close_follow_up.push({ itemId: item.id, expectedVersion: item.version });
-            else if (item.batchActions.includes('dismiss_proactive'))
-              byKind.dismiss_proactive.push({ itemId: item.id, expectedVersion: item.version });
-          }
+          const byKind = partitionMixedDismissTargets(selectedPendingItems());
           let totalApplied = 0;
           let totalFailed = 0;
           let undoToken: string | undefined;
@@ -883,11 +853,30 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
 
     if (key === 'x' || key === 'X') {
       event.preventDefault();
-      toggleSelect(activeId, event.shiftKey);
+      const groupItems = memoryGroupsByKey().get(activeId);
+      if (groupItems) {
+        toggleSelectMany(groupItems.map((i) => i.id));
+      } else {
+        toggleSelect(activeId, event.shiftKey);
+      }
       return;
     }
 
     if (tab() === 'pending') {
+      const groupItems = memoryGroupsByKey().get(activeId);
+      if (groupItems) {
+        if (key === 'e' || key === 'E') {
+          event.preventDefault();
+          handleGroupMemoryBatch('reject_memory', groupItems);
+        } else if (key === 'o' || key === 'O') {
+          const link = groupItems[0] ? sourceLinkForItem(groupItems[0]) : undefined;
+          if (link) {
+            event.preventDefault();
+            go(link.href.replace(/^#\/?/, ''));
+          }
+        }
+        return;
+      }
       const activeItem = liveItems().find((i) => i.id === activeId);
       if (activeItem) {
         if ((key === 'e' || key === 'E') && activeItem.group !== 'decide') {
@@ -1091,13 +1080,20 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                         {(entry) =>
                           entry.kind === 'memory_group' ? (
                             <InboxMemoryGroupCard
+                              groupKey={entry.key}
                               items={entry.items}
                               leavingIds={leavingMap()}
                               selectedIds={selectedIds()}
+                              focused={focusedId() === entry.key}
                               busy={action.pending()}
                               remoteActive={props.remoteActive}
                               error={action.error()}
                               onToggleSelectMany={toggleSelectMany}
+                              onFocusGroup={setFocusedId}
+                              setCardRef={(key, el) => {
+                                if (el) rowRefs.set(key, el);
+                                else rowRefs.delete(key);
+                              }}
                               onBatchMemoryAction={handleGroupMemoryBatch}
                               onPointerEnterActions={freezeLayoutOnHover}
                               onPointerLeaveActions={releaseHoverFreezeIfClean}

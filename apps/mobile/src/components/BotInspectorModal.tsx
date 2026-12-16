@@ -192,15 +192,21 @@ export function BotInspectorModal(props: {
   const bot = props.bot;
   const botId = bot?.id;
   const memoryReqSeqRef = useRef(0);
+  const memoryReviewReqSeqRef = useRef(0);
   const proactiveReqSeqRef = useRef(0);
   const memorySearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canUseProactive = Boolean(props.ownerAccess && props.proactiveSupported);
   const canUseProactivePresence = Boolean(canUseProactive && props.proactivePresenceSupported);
   const activeProactiveConfig = proactiveConfig && proactiveConfig.botId === botId ? proactiveConfig : null;
+  const activeMemoryReviewSettings =
+    memoryReviewSettings && memoryReviewSettings.botId === botId ? memoryReviewSettings : null;
 
-  // Reset per-BOT Initiative state immediately when switching BOTs to avoid cross-BOT overwrites.
+  // Reset per-BOT state immediately when switching BOTs to avoid cross-BOT overwrites.
   useEffect(() => {
+    memoryReviewReqSeqRef.current += 1;
     proactiveReqSeqRef.current += 1;
+    setMemoryReviewSettings(null);
+    setMemoryCandidates([]);
     setProactiveConfig(null);
     setProactiveAuditLogs([]);
     setProactiveSubpageOpen(false);
@@ -281,11 +287,19 @@ export function BotInspectorModal(props: {
         setMemoryCandidates([]);
       }
       if (props.canReviewMemoryCandidates && props.memoryLifecycleSupported && props.onLoadReviewSettings) {
+        const seq = ++memoryReviewReqSeqRef.current;
         void props
           .onLoadReviewSettings(botId)
-          .then(setMemoryReviewSettings)
-          .catch(() => setMemoryReviewSettings(null));
+          .then((settings) => {
+            if (memoryReviewReqSeqRef.current !== seq) return;
+            setMemoryReviewSettings(settings);
+          })
+          .catch(() => {
+            if (memoryReviewReqSeqRef.current !== seq) return;
+            setMemoryReviewSettings(null);
+          });
       } else {
+        memoryReviewReqSeqRef.current += 1;
         setMemoryReviewSettings(null);
       }
     } else if (tab === 'activity') {
@@ -758,14 +772,16 @@ export function BotInspectorModal(props: {
           onCurateMemoryNow={props.onCurateMemoryNow}
           onPreviewUndoCuration={props.onPreviewUndoCuration}
           onUndoCurationBatch={props.onUndoCurationBatch}
-          reviewSettings={memoryReviewSettings}
+          reviewSettings={activeMemoryReviewSettings}
           onSaveReviewWriteMode={
             props.onSaveReviewSettings
               ? async (mode) => {
+                  const seq = ++memoryReviewReqSeqRef.current;
                   const saved = await props.onSaveReviewSettings!(bot.id, {
                     writeMode: mode,
-                    expectedVersion: memoryReviewSettings?.version,
+                    expectedVersion: activeMemoryReviewSettings?.version,
                   });
+                  if (memoryReviewReqSeqRef.current !== seq) return;
                   setMemoryReviewSettings(saved);
                 }
               : undefined

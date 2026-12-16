@@ -1,8 +1,55 @@
-import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { inboxEntityKey, type UnifiedInboxItem, type UnreadConversationItem } from '@tidehand/remote-protocol';
 
 export type InboxSectionDisplayEntry =
   | { kind: 'single'; key: string; item: UnifiedInboxItem }
   | { kind: 'memory_group'; key: string; botId: string; items: UnifiedInboxItem[] };
+
+export function buildInboxSourceOptions(
+  items: readonly UnifiedInboxItem[],
+  unread: readonly UnreadConversationItem[],
+  systemLabel: string,
+): Array<{ key: string; label: string; count: number }> {
+  const map = new Map<string, { key: string; label: string; count: number }>();
+  for (const item of items) {
+    const key = item.entity.kind === 'system' ? 'system' : inboxEntityKey(item.entity);
+    const label = item.entity.kind === 'system' ? systemLabel : item.entity.name;
+    const existing = map.get(key);
+    if (existing) existing.count += 1;
+    else map.set(key, { key, label, count: 1 });
+  }
+  for (const row of unread) {
+    const key = inboxEntityKey({ kind: row.entityKind, id: row.entityId });
+    const existing = map.get(key);
+    if (existing) existing.count += 1;
+    else map.set(key, { key, label: row.entityName, count: 1 });
+  }
+  return [...map.values()];
+}
+
+export function applyRangeSelectionToggle(
+  prev: ReadonlySet<string>,
+  id: string,
+  navIds: readonly string[],
+  eligibleSet: ReadonlySet<string>,
+  lastToggledId: string | undefined,
+  shiftKey: boolean,
+): ReadonlySet<string> {
+  const next = new Set(prev);
+  if (shiftKey && lastToggledId && navIds.includes(lastToggledId) && navIds.includes(id)) {
+    const a = navIds.indexOf(lastToggledId);
+    const b = navIds.indexOf(id);
+    const [start, end] = a < b ? [a, b] : [b, a];
+    for (let i = start; i <= end; i += 1) {
+      const rangeId = navIds[i]!;
+      if (eligibleSet.has(rangeId)) next.add(rangeId);
+    }
+  } else if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  return next;
+}
 
 /**
  * Groups >= 2 pending `memory_candidate` items from the same BOT into a single
@@ -32,6 +79,50 @@ export function buildSectionDisplayEntries(rows: readonly UnifiedInboxItem[]): I
     entries.push({ kind: 'single', key: row.id, item: row });
   }
   return entries;
+}
+
+export function collectSectionNavigationState(
+  sections: ReadonlyArray<{ rows: readonly UnifiedInboxItem[] }>,
+  leavingIds: ReadonlyMap<string, unknown>,
+  unread: readonly UnreadConversationItem[],
+): { orderedNavIds: string[]; memoryGroupsByKey: Map<string, UnifiedInboxItem[]> } {
+  const orderedNavIds: string[] = [];
+  const memoryGroupsByKey = new Map<string, UnifiedInboxItem[]>();
+  for (const s of sections) {
+    for (const entry of buildSectionDisplayEntries(s.rows)) {
+      if (entry.kind === 'memory_group') {
+        const live = entry.items.filter((i) => !leavingIds.has(i.id));
+        if (live.length > 0) {
+          memoryGroupsByKey.set(entry.key, live);
+          orderedNavIds.push(entry.key);
+        }
+      } else if (!leavingIds.has(entry.item.id)) {
+        orderedNavIds.push(entry.item.id);
+      }
+    }
+  }
+  for (const u of unread) orderedNavIds.push(u.id);
+  return { orderedNavIds, memoryGroupsByKey };
+}
+
+export function partitionMixedDismissTargets(items: readonly UnifiedInboxItem[]): {
+  dismiss: Array<{ itemId: string; expectedVersion?: number }>;
+  close_follow_up: Array<{ itemId: string; expectedVersion?: number }>;
+  dismiss_proactive: Array<{ itemId: string; expectedVersion?: number }>;
+} {
+  const byKind = {
+    dismiss: [] as Array<{ itemId: string; expectedVersion?: number }>,
+    close_follow_up: [] as Array<{ itemId: string; expectedVersion?: number }>,
+    dismiss_proactive: [] as Array<{ itemId: string; expectedVersion?: number }>,
+  };
+  for (const item of items) {
+    if (item.batchActions.includes('dismiss')) byKind.dismiss.push({ itemId: item.id, expectedVersion: item.version });
+    else if (item.batchActions.includes('close_follow_up'))
+      byKind.close_follow_up.push({ itemId: item.id, expectedVersion: item.version });
+    else if (item.batchActions.includes('dismiss_proactive'))
+      byKind.dismiss_proactive.push({ itemId: item.id, expectedVersion: item.version });
+  }
+  return byKind;
 }
 
 export function isEditableEventTarget(target: EventTarget | null): boolean {

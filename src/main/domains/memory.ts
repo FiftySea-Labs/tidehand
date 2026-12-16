@@ -68,7 +68,6 @@ export interface MemoryReaddGuardHooks {
     nowMs: number,
   ): void;
   clearMatching?(botId: string, rawText: string, nowMs?: number): void;
-  removeBySource?(botId: string, sourceId: string): void;
 }
 
 export function createMemory(
@@ -460,7 +459,8 @@ export function createMemory(
     const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
     const target = targetId ? get(botId, targetId) : undefined;
     const validUntil = input.until !== undefined ? cleanLocalDate(input.until) : undefined;
-    const tier = input.tier !== undefined ? normalizeTier(input.tier, 'searchable') : undefined;
+    const tier =
+      input.tier !== undefined ? normalizeTier(input.tier, 'searchable') : target ? undefined : ('searchable' as const);
     const confidence: 'high' | 'medium' | undefined =
       input.confidence === 'high' || input.confidence === 'medium' ? input.confidence : undefined;
     const candidateId = digest([botId, proposalText, sourceRefs.sort(), target?.id, target?.version, validUntil]);
@@ -1341,9 +1341,6 @@ export function createMemory(
     },
     setReaddGuardHooks(hooks: MemoryReaddGuardHooks) {
       readdGuardHooks = hooks;
-    },
-    removeReaddGuardBySource(botId: string, sourceId: string) {
-      readdGuardHooks?.removeBySource?.(botId, sourceId);
     },
   };
 }

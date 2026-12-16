@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
-import { buildSectionDisplayEntries } from './inbox-helpers';
+import { buildSectionDisplayEntries, collectSectionNavigationState } from './inbox-helpers';
 
 function makeItem(id: string, kind: UnifiedInboxItem['kind'], botId: string, botName: string): UnifiedInboxItem {
   return {
@@ -48,4 +48,11 @@ test('buildSectionDisplayEntries groups >= 2 memory_candidate items per BOT and 
   if (entries[2]?.kind === 'single') {
     assert.equal(entries[2].item.id, 'm3');
   }
+
+  const nav = collectSectionNavigationState([{ rows }], new Map(), []);
+  assert.deepEqual(nav.orderedNavIds, ['memgrp:bot-a', 'fu1', 'm3']);
+  assert.deepEqual(
+    nav.memoryGroupsByKey.get('memgrp:bot-a')?.map((i) => i.id),
+    ['m1', 'm2'],
+  );
 });

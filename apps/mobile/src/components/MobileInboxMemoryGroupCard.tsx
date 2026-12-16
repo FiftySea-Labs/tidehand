@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileInboxItemActions } from './MobileInboxTriageCard';
@@ -217,9 +218,13 @@ export const MobileInboxMemoryGroupCard = React.memo(function MobileInboxMemoryG
                         onPress={async () => {
                           const nextText = editDraft.trim();
                           if (!nextText) return;
-                          await actions.onApplyMemory(subItem, nextText);
-                          setEditingId(null);
-                          setEditDraft('');
+                          try {
+                            await actions.onApplyMemory(subItem, nextText);
+                            setEditingId(null);
+                            setEditDraft('');
+                          } catch (err) {
+                            Alert.alert(tInbox('inbox.action.apply'), formatRemoteErrorMessage(err, language));
+                          }
                         }}
                         style={[
                           styles.primaryBtn,

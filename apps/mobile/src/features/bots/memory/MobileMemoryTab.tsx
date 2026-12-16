@@ -260,13 +260,40 @@ export function MobileMemoryTab(props: {
             >
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.text, fontSize: 12, flex: 1 }}>
-                  {latestBatch.localDate} ·{' '}
-                  {(latestBatch.counts.added ?? 0) +
-                    (latestBatch.counts.updated ?? 0) +
-                    latestBatch.counts.merged +
-                    latestBatch.counts.demoted +
-                    latestBatch.counts.retired +
-                    latestBatch.counts.expired}
+                  {(() => {
+                    const c = latestBatch.counts;
+                    const parts: string[] = [];
+                    if ((c.added ?? 0) > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationAddedCount', { count: c.added ?? 0 }),
+                      );
+                    if ((c.updated ?? 0) > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationUpdatedCount', { count: c.updated ?? 0 }),
+                      );
+                    if (c.merged > 0)
+                      parts.push(tMobile(props.language, 'mobile.bots.memoryCurationMergedCount', { count: c.merged }));
+                    if (c.demoted > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationDemotedCount', { count: c.demoted }),
+                      );
+                    if (c.retired > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationRetiredCount', { count: c.retired }),
+                      );
+                    if (c.expired > 0)
+                      parts.push(
+                        tMobile(props.language, 'mobile.bots.memoryCurationExpiredCount', { count: c.expired }),
+                      );
+                    const summary = parts.join(' · ') || '0';
+                    return tMobile(
+                      props.language,
+                      latestBatch.trigger === 'review_auto_settle'
+                        ? 'mobile.bots.memoryAutoSavedBanner'
+                        : 'mobile.bots.memoryCuratedBanner',
+                      { date: latestBatch.localDate, summary },
+                    );
+                  })()}
                 </Text>
                 <Pressable
                   disabled={props.busy}
@@ -386,6 +413,11 @@ export function MobileMemoryTab(props: {
               </Text>
               {props.candidates.map((cand) => {
                 const isEditing = editingCandidateId === cand.id;
+                const prevTarget = cand.targetMemoryId
+                  ? props.items.find((it) => it.id === cand.targetMemoryId)
+                  : undefined;
+                const previousText =
+                  prevTarget?.text && prevTarget.text.trim() !== cand.text.trim() ? prevTarget.text.trim() : undefined;
                 return (
                   <View
                     key={cand.id}
@@ -394,6 +426,19 @@ export function MobileMemoryTab(props: {
                       { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
                     ]}
                   >
+                    {previousText ? (
+                      <Text
+                        style={{
+                          color: theme.colors.muted,
+                          fontSize: 12,
+                          lineHeight: 17,
+                          textDecorationLine: 'line-through',
+                        }}
+                        numberOfLines={2}
+                      >
+                        {tMobile(props.language, 'mobile.bots.memoryPreviousText', { text: previousText })}
+                      </Text>
+                    ) : null}
                     {isEditing ? (
                       <>
                         <TextInput

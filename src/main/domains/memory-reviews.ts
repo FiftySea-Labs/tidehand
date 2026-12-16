@@ -14,6 +14,7 @@ import type { Bots, Message } from './bots';
 import type { Candidate, Memories } from './memory';
 import {
   containsSecretCredential,
+  effectiveStatus,
   effectiveTier,
   isCandidateExpired,
   localDateString,
@@ -62,13 +63,14 @@ type Settings = Item & {
 };
 
 export function resolveEffectiveWriteMode(
-  entry: Pick<Settings, 'writeMode' | 'cadence' | 'eventDriven' | 'enabled'>,
+  entry: Pick<Settings, 'writeMode' | 'cadence' | 'eventDriven' | 'enabled'> & { version?: number },
 ): MemoryReviewWriteMode {
   if (entry.writeMode === 'auto_searchable' || entry.writeMode === 'suggest_only' || entry.writeMode === 'off') {
     return entry.writeMode;
   }
   if (entry.cadence === 'off') return 'off';
   if (entry.eventDriven === false && !entry.enabled) return 'off';
+  if ((entry.version ?? 0) > 0 && !entry.enabled && entry.eventDriven !== true) return 'off';
   return 'auto_searchable';
 }
 type Review = Item & {
@@ -331,12 +333,15 @@ export function createReviews(
         const writeMode: MemoryReviewWriteMode =
           rawWriteMode === 'auto_searchable' || rawWriteMode === 'suggest_only' || rawWriteMode === 'off'
             ? rawWriteMode
-            : resolveEffectiveWriteMode({
-                ...previous,
-                enabled,
-                ...(typeof input.eventDriven === 'boolean' ? { eventDriven: input.eventDriven } : {}),
-                ...(input.cadence === 'off' ? { cadence: 'off' } : {}),
-              });
+            : input.cadence === 'off'
+              ? 'off'
+              : previous.writeMode === 'off' && (input.enabled === true || input.eventDriven === true)
+                ? 'auto_searchable'
+                : resolveEffectiveWriteMode({
+                    ...previous,
+                    enabled,
+                    ...(typeof input.eventDriven === 'boolean' ? { eventDriven: input.eventDriven } : {}),
+                  });
         const eventDriven =
           writeMode === 'off'
             ? false
@@ -345,11 +350,12 @@ export function createReviews(
               : rawWriteMode !== undefined
                 ? true
                 : previous.eventDriven !== false;
+        const effectiveEnabled = writeMode === 'off' ? false : enabled;
         const sessionIds =
           input.sessionIds !== undefined
             ? scope([...new Set(strings(input.sessionIds, 'sessionIds'))], botId)
             : previous.sessionIds;
-        if (enabled && !sessionIds.length && autoAllChatSessions !== true) {
+        if (effectiveEnabled && !sessionIds.length && autoAllChatSessions !== true) {
           throw new HostError('REVIEW_SCOPE_REQUIRED');
         }
         const rawCadence = input.cadence;
@@ -370,7 +376,7 @@ export function createReviews(
           id: botId,
           botId,
           version: previous.version + 1,
-          enabled: writeMode === 'off' && input.enabled === undefined ? false : enabled,
+          enabled: effectiveEnabled,
           hour: integer(input.hour ?? previous.hour, 'hour', 0, 23),
           minute: integer(input.minute ?? previous.minute, 'minute', 0, 59),
           timezone,
@@ -523,7 +529,13 @@ export function createReviews(
   function runGlobalTidyPass(now: number): { queued: string[]; skipped: Array<{ botId: string; reason: string }> } {
     const evaluations = store
       .list<Settings>(STORE_TABLES.memory_review_settings)
-      .filter((entry) => entry.enabled && entry.cadence !== 'off' && !bots.get(entry.botId).archived)
+      .filter(
+        (entry) =>
+          entry.enabled &&
+          entry.cadence !== 'off' &&
+          resolveEffectiveWriteMode(entry) !== 'off' &&
+          !bots.get(entry.botId).archived,
+      )
       .filter(
         (entry) =>
           !store
@@ -585,19 +597,9 @@ export function createReviews(
   ): { queued: boolean; reviewId?: string; runId?: string; skipReason?: string } {
     const bot = store.get<Item & { archived?: boolean; permissionPolicy?: string }>(STORE_TABLES.bots, botId);
     if (!bot || bot.archived) return { queued: false, skipReason: 'bot_inactive' };
-    const stored = store.get<Settings>(STORE_TABLES.memory_review_settings, botId);
     const entry = preferences(botId);
     const writeMode = resolveEffectiveWriteMode(entry);
     if (writeMode === 'off' || entry.cadence === 'off' || entry.eventDriven === false) {
-      return { queued: false, skipReason: 'disabled' };
-    }
-    if (
-      stored &&
-      stored.version > 0 &&
-      !stored.enabled &&
-      stored.eventDriven !== true &&
-      stored.writeMode === undefined
-    ) {
       return { queued: false, skipReason: 'disabled' };
     }
     const existingReviews = store.list<Review>(STORE_TABLES.memory_reviews).filter((row) => row.botId === botId);
@@ -614,6 +616,12 @@ export function createReviews(
     const willRouteToInbox = writeMode === 'suggest_only' || bot.permissionPolicy === 'ask';
     if (willRouteToInbox && countActivePendingCandidates(botId, now) >= MEMORY_PENDING_CANDIDATES_SOFT_CAP) {
       return { queued: false, skipReason: 'pending_cap_reached' };
+    }
+    if (
+      !willRouteToInbox &&
+      countAutoSettledToday(botId, localDateString(now)) >= MEMORY_REVIEW_DAILY_AUTO_SETTLE_CAP
+    ) {
+      return { queued: false, skipReason: 'daily_cap_reached' };
     }
 
     const effectiveSessions = resolveEffectiveSessionIds(botId, entry);
@@ -929,16 +937,30 @@ export function createReviews(
     if (success) {
       let autoSettledToday = canAutoSettleMode ? countAutoSettledToday(review.botId, localToday) : 0;
       for (const item of stagedItems) {
-        let allowAuto =
-          canAutoSettleMode && item.confidence !== 'medium' && autoSettledToday < MEMORY_REVIEW_DAILY_AUTO_SETTLE_CAP;
-        if (allowAuto && item.targetMemoryId) {
+        // Re-check re-add guard at settle time so memories rejected or deleted while
+        // the background LLM was finishing are neither auto-settled nor re-queued.
+        if (options?.isReaddBlocked?.(review.botId, item.text)) {
+          continue;
+        }
+        let eligibleForAuto = canAutoSettleMode && item.confidence !== 'medium';
+        if (eligibleForAuto && item.targetMemoryId) {
           const targetRaw = store.get<Memory>(STORE_TABLES.memories, item.targetMemoryId);
           const target = targetRaw ? normalizeMemoryRecord(targetRaw) : undefined;
-          if (!target || target.botId !== review.botId || target.pinned === true || target.userEdited === true) {
-            allowAuto = false;
+          if (
+            !target ||
+            target.botId !== review.botId ||
+            effectiveStatus(target) !== 'active' ||
+            target.pinned === true ||
+            target.userEdited === true
+          ) {
+            eligibleForAuto = false;
           }
         }
-        if (allowAuto) {
+        if (eligibleForAuto) {
+          if (autoSettledToday >= MEMORY_REVIEW_DAILY_AUTO_SETTLE_CAP) {
+            // Do not spill over-cap auto-settle items into Inbox noise.
+            continue;
+          }
           autoSettleQueue.push(item);
           autoSettledToday += 1;
         } else {

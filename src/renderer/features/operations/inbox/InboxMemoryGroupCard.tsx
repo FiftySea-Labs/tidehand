@@ -1,5 +1,5 @@
 import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
@@ -13,13 +13,17 @@ import { sourceLinkForItem } from './InboxTriageCard';
  * L2 card grammar with inline hairline dividers when expanded and neutral inverse primary CTAs.
  */
 export function InboxMemoryGroupCard(props: {
+  groupKey: string;
   items: UnifiedInboxItem[];
   leavingIds: ReadonlyMap<string, unknown>;
   selectedIds: ReadonlySet<string>;
+  focused?: boolean;
   busy: boolean;
   remoteActive?: boolean;
   error?: unknown;
   onToggleSelectMany: (itemIds: string[]) => void;
+  onFocusGroup?: (groupKey: string) => void;
+  setCardRef?: (groupKey: string, el: HTMLElement | undefined) => void;
   onBatchMemoryAction: (action: 'apply_memory' | 'reject_memory', items: UnifiedInboxItem[]) => void;
   onPointerEnterActions: () => void;
   onPointerLeaveActions: () => void;
@@ -45,9 +49,16 @@ export function InboxMemoryGroupCard(props: {
 
   return (
     <article
+      ref={(el) => {
+        props.setCardRef?.(props.groupKey, el);
+        onCleanup(() => props.setCardRef?.(props.groupKey, undefined));
+      }}
       class="uinbox-card uinbox-memory-group"
+      tabindex={allLeaving() ? -1 : 0}
       data-leaving={allLeaving() ? 'true' : undefined}
       data-selected={allSelected() ? 'true' : undefined}
+      data-focused={props.focused ? 'true' : undefined}
+      onFocusIn={() => props.onFocusGroup?.(props.groupKey)}
       onPointerEnter={props.onPointerEnterActions}
       onPointerLeave={props.onPointerLeaveActions}
     >
@@ -58,9 +69,7 @@ export function InboxMemoryGroupCard(props: {
               type="checkbox"
               class="uinbox-checkbox"
               checked={allSelected()}
-              ref={(el) => {
-                el.indeterminate = !allSelected() && someSelected();
-              }}
+              prop:indeterminate={!allSelected() && someSelected()}
               aria-label={`${headItem().entity.name} · ${translate('inbox.memoryGroup.summary', { count: liveItems().length })}`}
               onClick={(e) => {
                 e.stopPropagation();
