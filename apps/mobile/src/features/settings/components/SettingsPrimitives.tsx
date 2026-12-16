@@ -17,7 +17,7 @@ export function tapSettingsHaptic() {
 
 export interface SettingsSectionMessage {
   text: string;
-  tone?: 'muted' | 'success' | 'danger';
+  tone?: 'muted' | 'success' | 'warning' | 'danger';
   testID?: string;
 }
 
@@ -91,9 +91,11 @@ export function SettingsSection(props: {
                   color:
                     msg.tone === 'danger'
                       ? theme.colors.dangerFg
-                      : msg.tone === 'success'
-                        ? theme.colors.successFg
-                        : theme.colors.textSecondary,
+                      : msg.tone === 'warning'
+                        ? theme.colors.warningFg
+                        : msg.tone === 'success'
+                          ? theme.colors.successFg
+                          : theme.colors.textSecondary,
                   fontWeight: msg.tone && msg.tone !== 'muted' ? '600' : '400',
                 },
               ]}

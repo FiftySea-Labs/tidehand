@@ -5,7 +5,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
 import { setKeyCommandBlocker } from '../features/keyboard/keyCommands';
 import { useForcedUpdateTarget } from '../features/updates/forcedUpdateStore';
-import { showApplyUpdateFeedbackToast } from '../features/updates/updateToastFeedback';
+import {
+  formatApkInstallStageLabel,
+  resolveApplyErrorFeedback,
+  showApplyUpdateFeedbackToast,
+  showManualUpdateCheckToast,
+} from '../features/updates/updateToastFeedback';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 
@@ -29,6 +34,8 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
 
   if (!target) return <>{props.children}</>;
 
+  const applyFeedback = resolveApplyErrorFeedback(props.language, snapshot.lastApplyErrorCode);
+
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]}>
       <View style={styles.content}>
@@ -39,9 +46,22 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
           {translateMobile(props.language, 'updateRequiredBody').replace('{version}', target.minimumVersion)}
         </Text>
         {target.notes ? <Text style={[styles.notes, { color: theme.colors.muted }]}>{target.notes}</Text> : null}
+        {applyFeedback ? (
+          <Text
+            style={[
+              styles.notes,
+              {
+                color: applyFeedback.tone === 'warning' ? theme.colors.warningFg : theme.colors.dangerFg,
+                fontWeight: '500',
+              },
+            ]}
+          >
+            {applyFeedback.message}
+          </Text>
+        ) : null}
 
         <Pressable
-          disabled={snapshot.installingApk}
+          disabled={snapshot.installingApk || snapshot.checking}
           onPress={() => {
             void applyForcedUpdate()
               .then((result) => {
@@ -54,22 +74,25 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
             {
               backgroundColor: theme.colors.action,
               borderRadius: theme.radius.pill,
-              opacity: snapshot.installingApk ? 0.7 : 1,
+              opacity: snapshot.installingApk || snapshot.checking ? 0.7 : 1,
             },
           ]}
         >
           <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
-            {snapshot.installingApk
-              ? translateMobile(props.language, 'updateDownloadingApk', {
-                  progress: snapshot.apkDownloadProgress ?? 0,
-                })
-              : translateMobile(props.language, 'updateNowAction')}
+            {(snapshot.installingApk ? formatApkInstallStageLabel(props.language, snapshot) : null) ??
+              translateMobile(props.language, 'updateNowAction')}
           </Text>
         </Pressable>
 
         <Pressable
-          onPress={() => void checkNow()}
-          disabled={snapshot.checking}
+          onPress={() => {
+            void checkNow()
+              .then((next) => {
+                showManualUpdateCheckToast(props.language, next);
+              })
+              .catch(() => {});
+          }}
+          disabled={snapshot.checking || snapshot.installingApk}
           style={[styles.secondaryBtn, { borderRadius: theme.radius.pill }]}
         >
           <Text style={{ color: theme.colors.muted, fontSize: 13.5, fontWeight: '500' }}>

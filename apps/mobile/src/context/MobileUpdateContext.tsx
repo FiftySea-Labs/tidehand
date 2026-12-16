@@ -123,8 +123,8 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
       officialPolicyBaseUrl: extra.otaPolicyBaseUrl || undefined,
       inAppApkInstallerSupported,
       installApk: inAppApkInstallerSupported
-        ? async ({ version, apkUrl, sha256, onProgress }) =>
-            downloadAndInstallVerifiedApk({ version, apkUrl, sha256 }, onProgress)
+        ? async ({ version, apkUrl, sha256, onProgress, onStage }) =>
+            downloadAndInstallVerifiedApk({ version, apkUrl, sha256 }, { onProgress, onStage })
         : undefined,
       openUrl: async (url) => {
         await Linking.openURL(url);

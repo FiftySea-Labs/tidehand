@@ -1,11 +1,14 @@
 package com.fiftysea.tidehand.mobile.installer
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import expo.modules.kotlin.Promise
@@ -26,8 +29,13 @@ class TideHandUpdateFileProvider : FileProvider()
  *    system APK installer via a strictly confined FileProvider.
  */
 class TideHandAndroidInstallerModule : Module() {
+  private val permissionLock = Any()
+  private val mainHandler = Handler(Looper.getMainLooper())
   private var permissionPromise: Promise? = null
+  private var permissionSettingsBackgrounded = false
+  private var pendingCancelSettlement: Runnable? = null
   private val permissionRequestCode = 49173
+  private val prematureCancelGraceMs = 600L
 
   override fun definition() = ModuleDefinition {
     Name("TideHandAndroidInstaller")
@@ -78,34 +86,111 @@ class TideHandAndroidInstallerModule : Module() {
       when {
         !declaresInstallPermission() -> promise.resolve(false)
         canInstall() -> promise.resolve(true)
-        permissionPromise != null -> promise.reject("ERR_INSTALL_BUSY", "Permission request already open", null)
         else -> {
-          try {
-            val activity = requireNotNull(appContext.currentActivity)
-            permissionPromise = promise
-            activity.startActivityForResult(
-              Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")),
-              permissionRequestCode,
-            )
-          } catch (error: Exception) {
-            permissionPromise = null
-            promise.reject("ERR_INSTALL_PERMISSION", "Unable to open install settings", error)
+          val busy = synchronized(permissionLock) {
+            if (permissionPromise != null) {
+              true
+            } else {
+              clearPendingCancelSettlementLocked()
+              permissionPromise = promise
+              permissionSettingsBackgrounded = false
+              false
+            }
+          }
+          if (busy) {
+            promise.reject("ERR_INSTALL_BUSY", "Permission request already open", null)
+          } else {
+            try {
+              val activity = requireNotNull(appContext.currentActivity)
+              val packageIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${activity.packageName}"),
+              )
+              try {
+                activity.startActivityForResult(packageIntent, permissionRequestCode)
+              } catch (_: ActivityNotFoundException) {
+                // Fallback for OEM ROMs that reject the package-scoped unknown-sources URI.
+                activity.startActivityForResult(
+                  Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+                  permissionRequestCode,
+                )
+              }
+            } catch (error: Exception) {
+              synchronized(permissionLock) {
+                clearPendingCancelSettlementLocked()
+                permissionPromise = null
+                permissionSettingsBackgrounded = false
+              }
+              promise.reject("ERR_INSTALL_PERMISSION", "Unable to open install settings", error)
+            }
           }
         }
       }
     }.runOnQueue(Queues.MAIN)
 
+    OnActivityEntersBackground {
+      synchronized(permissionLock) {
+        if (permissionPromise != null) {
+          permissionSettingsBackgrounded = true
+          // Settings actually moved to the foreground; wait for OnActivityEntersForeground
+          // instead of settling prematurely on a singleTask RESULT_CANCELED callback.
+          clearPendingCancelSettlementLocked()
+        }
+      }
+    }
+
+    OnActivityEntersForeground {
+      // Recover when OEM Settings launches in a separate task or the user returns via Home/Recents
+      // without delivering OnActivityResult.
+      val shouldSettle = synchronized(permissionLock) {
+        permissionPromise != null && permissionSettingsBackgrounded
+      }
+      if (shouldSettle) {
+        settlePermissionPromise(canInstall())
+      }
+    }
+
     OnActivityResult { _, result ->
       if (result.requestCode == permissionRequestCode) {
-        val pending = permissionPromise
-        permissionPromise = null
-        pending?.resolve(canInstall())
+        val granted = canInstall()
+        val settleImmediately = synchronized(permissionLock) {
+          if (permissionPromise == null) {
+            false
+          } else if (granted || permissionSettingsBackgrounded) {
+            true
+          } else {
+            // OEM singleTask Settings activities may emit RESULT_CANCELED before onPause().
+            // Defer briefly so OnActivityEntersBackground can take over if Settings is opening.
+            clearPendingCancelSettlementLocked()
+            val deferred = Runnable {
+              val stillNotBackgrounded = synchronized(permissionLock) {
+                pendingCancelSettlement = null
+                permissionPromise != null && !permissionSettingsBackgrounded
+              }
+              if (stillNotBackgrounded) {
+                settlePermissionPromise(canInstall())
+              }
+            }
+            pendingCancelSettlement = deferred
+            mainHandler.postDelayed(deferred, prematureCancelGraceMs)
+            false
+          }
+        }
+        if (settleImmediately) {
+          settlePermissionPromise(granted)
+        }
       }
     }
 
     OnDestroy {
-      permissionPromise?.reject("ERR_INSTALL_CLOSED", "Installer activity closed", null)
-      permissionPromise = null
+      val pending = synchronized(permissionLock) {
+        clearPendingCancelSettlementLocked()
+        val current = permissionPromise
+        permissionPromise = null
+        permissionSettingsBackgrounded = false
+        current
+      }
+      pending?.reject("ERR_INSTALL_CLOSED", "Installer activity closed", null)
     }
 
     AsyncFunction("verifyAndInstallApk") { fileUri: String, expectedVersion: String, expectedSha256: String ->
@@ -151,6 +236,22 @@ class TideHandAndroidInstallerModule : Module() {
       }
       context.startActivity(intent)
     }
+  }
+
+  private fun clearPendingCancelSettlementLocked() {
+    pendingCancelSettlement?.let { mainHandler.removeCallbacks(it) }
+    pendingCancelSettlement = null
+  }
+
+  private fun settlePermissionPromise(granted: Boolean) {
+    val pending = synchronized(permissionLock) {
+      clearPendingCancelSettlementLocked()
+      val current = permissionPromise
+      permissionPromise = null
+      permissionSettingsBackgrounded = false
+      current
+    }
+    pending?.resolve(granted)
   }
 
   private fun canInstall(): Boolean {

@@ -18,6 +18,26 @@ Investigation confirmed three contributing gaps:
 3. **Silent manual check feedback**:
    - Tapping **Check now** in `UpdatesSectionContent.tsx` returned silently with no toast feedback when already up to date or when the check failed, and previously dismissed update IDs suppressed rediscovery on explicit manual checks.
 
+### 1.1 Follow-up Regression Found on Android Devices (`mobile-v0.1.2` – `mobile-v0.1.7`)
+
+After the Worker `/policy.json` fix shipped in PR `#373`, Android users still experienced broken in-app updates even when a newer release (`0.1.7`) was published and served by `https://ota.tidehand.app/policy.json`. Investigation identified four remaining issues:
+
+1. **Hermes runtime crash on `AbortSignal.timeout()` (primary root cause)**:
+   - `checkStaticPolicy()` in `apps/mobile/src/features/updates/mobileUpdateService.ts` passed `signal: AbortSignal.timeout(8_000)` to `fetchImpl(...)`.
+   - React Native `0.79.2` (`Libraries/Core/setUpXHR.js`) polyfills global `AbortSignal` from `abort-controller@3.0.0`, which does not implement the static `AbortSignal.timeout()` method (neither Expo SDK 53 Winter nor `apps/mobile/src/transport/polyfills.ts` polyfills it).
+   - On every real Android and iOS binary, `AbortSignal.timeout(8_000)` threw `TypeError: AbortSignal.timeout is not a function` synchronously before `fetch()` was ever invoked, and the bare `catch {}` block swallowed the error and returned `'error'`. Node.js unit tests did not catch this because Node.js provides native `AbortSignal.timeout()`.
+2. **Incomplete in-page status and error-code UX**:
+   - `UpdatesSectionContent.tsx` did not display inline check/install status or guidance messages inside the Settings section, relying solely on transient toasts.
+   - `showApplyUpdateFeedbackToast()` mapped non-verification failures (`OPEN_URL_FAILED`, `APK_INSTALL_FAILED`, `OTA_RELOAD_FAILED`) to the misleading "Update verification failed" copy.
+   - `ForcedUpdateGate.tsx` did not emit check-result feedback when tapping **Retry**.
+3. **Android OEM unknown-sources permission flow & download-stage UX**:
+   - `applyStoreTarget()` previously flipped `installingApk = true` and `apkDownloadProgress = 0` before checking `hasInstallPermission()`, causing buttons to display `Downloading update (0%)…` while Android System Settings was open.
+   - `TideHandAndroidInstallerModule.requestInstallPermission()` relied exclusively on `OnActivityResult` to settle `permissionPromise`. On OEM Android ROMs (MIUI/HyperOS, ColorOS, HarmonyOS) or when users return via Home/Recents instead of Back, `OnActivityResult` may never fire—leaving `permissionPromise` unsettled indefinitely and permanently locking the button in `installingApk = true` (or rejecting retries with `ERR_INSTALL_BUSY`).
+   - `downloadResumable.downloadAsync()` lacked an inactivity/stall guard and indeterminate progress display when `Content-Length` is unavailable.
+4. **Local Android APK build drift risk in `eas.json`**:
+   - `apps/mobile/app.config.ts` only injects `android.permission.REQUEST_INSTALL_PACKAGES` when `TIDEHAND_ENABLE_SELF_UPDATE_APK === '1'`, which was previously exported only in `.github/workflows/release-mobile.yml` and omitted from `apps/mobile/eas.json`.
+   - Building `preview` or `production-apk` locally without manually exporting that env var silently stripped `REQUEST_INSTALL_PACKAGES`, causing `isInAppApkInstallerSupported()` to return `false` and `resolveInstallTarget()` to classify the direct APK as a Google Play AAB (`installUrl: null` → silently reporting "Up to date").
+
 ## 2. Requirements
 
 1. **Immediate compatibility with existing Android `0.1.2` / `0.1.3` / `0.1.4` installs**:
@@ -36,9 +56,15 @@ Investigation confirmed three contributing gaps:
    - Google Play AAB builds (`isInAppApkInstallerSupported() === false`) must ignore external `apkUrl` and `releaseUrl`, using `storeUrl` exclusively so Play binaries never trigger external APK sideloading.
 5. **Memory-safe native streaming verification**:
    - Remove whole-file Base64 JS reads from `downloadAndInstallVerifiedApk` and rely on `TideHandAndroidInstaller.verifyAndInstallApk` (64 KiB streaming SHA-256 + `packageName` + `versionName` + monotonic `versionCode` check) with guaranteed cleanup of stale or invalid cached APKs.
-6. **Clear manual check & download UX**:
-   - Manual **Check now** clears any dismissed ID for a newly re-discovered update and displays unified mobile Toast feedback (`Up to date`, `TideHand vX.Y.Z is available`, `Update downloaded and ready`, or `Unable to check for updates`).
-   - Show live download progress (`0–100%`) while downloading a verified APK and prevent concurrent download re-entry.
+6. **Clear manual check, permission, & download UX**:
+   - Manual **Check now** clears any dismissed ID for a newly re-discovered update and displays both unified mobile Toast feedback and quiet inline status/guidance lines inside **Settings → Updates** (without nested cards).
+   - Distinguish install lifecycle stages (`requesting_permission` → `downloading` → `verifying`) across **Settings → Updates**, `UpdateReadyBanner`, and `ForcedUpdateGate`, displaying indeterminate download copy when `Content-Length` is unknown and `0–100%` when known.
+   - Map `INSTALL_PERMISSION_DENIED`, `APK_CHECKSUM_MISMATCH` / `APK_VERIFY_FAILED`, `APK_INSTALL_FAILED`, `OPEN_URL_FAILED`, and `OTA_RELOAD_FAILED` to distinct user-facing messages.
+7. **Hermes-compatible policy timeout & OEM-resilient permission settlement**:
+   - Never call `AbortSignal.timeout()` in React Native / Hermes code; bound `GET /policy.json` using `new AbortController()` + `setTimeout` with guaranteed timer cleanup and diagnostic error capture.
+   - Settle `TideHandAndroidInstallerModule.requestInstallPermission()` via `OnActivityResult` OR `OnActivityEntersForeground` (after `OnActivityEntersBackground`) with fallback to generic `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` if a ROM rejects the `package:` URI, preventing stuck promises on Home/Recents return.
+8. **Local APK build parity & verification**:
+   - Pin `"TIDEHAND_ENABLE_SELF_UPDATE_APK": "1"` directly inside `apps/mobile/eas.json` for `preview` and `production-apk` profiles (never in `production` Play AAB), and verify `android.permission.REQUEST_INSTALL_PACKAGES` inside `scripts/android-apk-release.ts`.
 
 ## 3. Contracts
 
@@ -76,11 +102,15 @@ Merge precedence with R2 `policy.json`:
 ### 3.2 Mobile Update Service (`apps/mobile/src/features/updates/mobileUpdateService.ts`)
 
 - `MobilePendingUpdate` (`store_available`) adds optional `apkUrl`, `apkSha256`, and `canInstallInApp`.
+- `MobileApkInstallStage`: `'idle' | 'requesting_permission' | 'downloading' | 'verifying'`.
 - `MobileUpdateSnapshot` adds:
   - `apkDownloadProgress: number | null`
+  - `apkInstallStage: MobileApkInstallStage`
   - `installingApk: boolean`
   - `lastCheckOutcome: 'idle' | 'update_available' | 'up_to_date' | 'failed'`
-- `applyPendingUpdate()` returns:
+  - `lastApplyErrorCode: string | null`
+- `MobileUpdateServiceOptions.installApk` accepts `onProgress: (percent: number | null) => void` and optional `onStage?: (stage: Exclude<MobileApkInstallStage, 'idle'>) => void`.
+- `applyPendingUpdate()` and `applyForcedUpdate()` return:
   - `{ applied: true; method: 'ota_reload' | 'in_app_apk' | 'external_url'; fallbackCode?: string }`
   - `{ applied: false; blockedByGuard?: boolean; code?: string }`
 
@@ -89,18 +119,22 @@ Merge precedence with R2 `policy.json`:
 - **Upstream timeouts**: Each GitHub subrequest is bounded by `4500ms` with a `10000ms` total budget per policy resolution.
 - **Asset URL confinement**: Only URLs under `https://github.com/<owner>/<repo>/releases/download/` with safe `.apk` filenames (`^[A-Za-z0-9._-]+\.apk$`, no `..`) are accepted.
 - **Verification failure containment**: `applyPendingUpdate()` and `applyForcedUpdate()` enforce a strict **allowlist** (`APK_DOWNLOAD_FAILED`, `CACHE_DIR_UNAVAILABLE`, `INSTALLER_UNSUPPORTED`) for external browser fallback. Any native SHA-256, `packageName`, `versionName`, `versionCode`, path-confinement, or unexpected `APK_INSTALL_FAILED` error immediately deletes the cached `.apk` and returns `{ applied: false, code }` without falling back to an unverified browser download.
-- **Permission denial**: If the user has not yet enabled "Install unknown apps", `requestInstallPermission()` opens Android settings and returns `INSTALL_PERMISSION_DENIED` without launching the browser, allowing a clean retry once granted.
+- **Permission denial & OEM recovery**: If the user has not yet enabled "Install unknown apps", `downloadAndInstallVerifiedApk()` reports stage `'requesting_permission'` and invokes `requestInstallPermission()` without falsely showing `0%` download progress. Native `TideHandAndroidInstallerModule` guards all promise state transitions under `permissionLock`, defers premature `singleTask` `RESULT_CANCELED` callbacks briefly (`600ms`) so `OnActivityEntersBackground` → `OnActivityEntersForeground` can take over when OEM Settings opens in a separate task, and returns `INSTALL_PERMISSION_DENIED` without launching the browser so the user can retry immediately after granting.
+- **Download stall & late-callback containment**: `runVerifiedApkInstallFlow()` enforces an inactivity watchdog (60s without byte growth beyond `0`) on `FileSystem.createDownloadResumable`, ignores late `expo-file-system` progress callbacks once `downloadSettled === true` (preventing orphan watchdog timers or `verifying` → `downloading` stage regression), cancels stalled transfers, deletes partial `.apk` files, and returns `APK_DOWNLOAD_FAILED` to trigger the browser fallback.
+- **Hermes timeout safety**: Policy fetches use `new AbortController()` + `setTimeout` (with `Promise.race` fallback if `AbortController` is absent) instead of `AbortSignal.timeout()` and retain error diagnostics in `snapshot.errorMessage`.
 - **Forced-update toast & installer continuity**: `<MobileToastHost />` is mounted outside `<ForcedUpdateGate />` so permission/verification toasts remain visible on the forced-update screen; `ForcedUpdateTarget` carries verified APK metadata and `applyForcedUpdate()` installs directly without depending on the dismissible `pendingUpdate` slot.
 - **Unhandled rejection containment**: Both `openUrl` and `reloadAsync` are guarded with `try/catch`, returning `{ applied: false, code: 'OPEN_URL_FAILED' | 'OTA_RELOAD_FAILED' }`.
 - **Android 7.x compatibility**: `TideHandAndroidInstallerModule.isInstallerSupported()` checks `declaresInstallPermission()` directly (matching `canInstall()`'s API < 26 handling) so Android 7.x (API 24–25) direct APKs are never misclassified as Google Play AABs.
 
 ## 5. Acceptance Criteria
 
-1. `GET https://ota-staging.tidehand.app/policy.json` and `GET https://ota.tidehand.app/policy.json` return `HTTP 200` with `schemaVersion: 1`, `surfaces.android.latestVersion: "0.1.4"`, verified `apkUrl`, `apkSha256`, and `releaseUrl`.
+1. `GET https://ota-staging.tidehand.app/policy.json` and `GET https://ota.tidehand.app/policy.json` return `HTTP 200` with `schemaVersion: 1`, the newest published stable `mobile-v*` Android version (e.g. `surfaces.android.latestVersion: "0.1.7"`), verified `apkUrl`, `apkSha256`, and `releaseUrl`.
 2. Worker unit tests verify: R2-absent dynamic resolution (Tier 1 Git v2 + `.sha256`, Tier 2A Atom, Tier 2B API with `digest`), R2 override precedence (`latestVersion` lock vs partial merge), `production-apk` preference over `preview`, negative-cache recovery, and invalid URL/digest rejection.
 3. Mobile unit tests verify:
-   - Direct APK build (`inAppApkInstallerSupported: true`) selects `apkUrl` + `apkSha256`, reports download progress, invokes native installer, blocks fallback on `APK_CHECKSUM_MISMATCH`, preserves retry on `INSTALL_PERMISSION_DENIED`, and falls back to browser on `APK_DOWNLOAD_FAILED`.
+   - Direct APK build (`inAppApkInstallerSupported: true`) selects `apkUrl` + `apkSha256`, reports install stages (`requesting_permission` → `downloading` → `verifying`) and download progress, invokes native installer, blocks fallback on `APK_CHECKSUM_MISMATCH`, preserves retry on `INSTALL_PERMISSION_DENIED`, and falls back to browser on `APK_DOWNLOAD_FAILED`.
+   - Policy checking succeeds even when `AbortSignal.timeout` is `undefined` (Hermes runtime simulation) and aborts cleanly via `AbortController` on timeout.
    - Google Play AAB build (`inAppApkInstallerSupported: false`) ignores `apkUrl`/`releaseUrl` and only surfaces `storeUrl`.
-   - Manual check distinguishes `update_available`, `up_to_date`, and `failed`, and surfaces previously dismissed updates when triggered manually.
-4. `downloadAndInstallVerifiedApk` never loads APK bytes into JS memory and cleans up stale or failed APKs under `cacheDir/tidehand-updates/`.
-5. `pnpm lint`, `pnpm typecheck`, `pnpm --filter @tidehand/mobile-updates-worker test`, and `npm --prefix apps/mobile test` all pass.
+   - Manual check distinguishes `update_available`, `up_to_date`, and `failed`, surfaces previously dismissed updates when triggered manually, and maps distinct install error codes (`INSTALL_PERMISSION_DENIED`, `APK_CHECKSUM_MISMATCH`, `APK_INSTALL_FAILED`, `OPEN_URL_FAILED`, `OTA_RELOAD_FAILED`) to accurate user feedback.
+4. `downloadAndInstallVerifiedApk` never loads APK bytes into JS memory, cleans up stale or failed APKs under `cacheDir/tidehand-updates/`, and aborts stalled downloads cleanly.
+5. `apps/mobile/eas.json` sets `TIDEHAND_ENABLE_SELF_UPDATE_APK: "1"` in `preview` and `production-apk` profiles (absent in `production` Play AAB), and `scripts/android-apk-release.ts` verifies `android.permission.REQUEST_INSTALL_PACKAGES` in direct-install APKs.
+6. `pnpm lint`, `pnpm typecheck`, `pnpm check:i18n`, `pnpm check:system-skills`, `pnpm --filter @tidehand/mobile-updates-worker test`, `pnpm test`, and `npm --prefix apps/mobile test` all pass.
