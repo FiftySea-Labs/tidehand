@@ -25,68 +25,207 @@ public struct TideHandLiveActivityAttributes: ActivityAttributes {
     public var deepLink: String
     public var startedAtEpochSec: Double
     public var isStale: Bool
+
+    private enum CodingKeys: String, CodingKey {
+      case status
+      case phase
+      case phaseLabel
+      case entityKind
+      case entityName
+      case avatarKind
+      case avatarTone
+      case avatarGlyph
+      case avatarFileName
+      case detail
+      case progressMode
+      case runningCount
+      case attentionCount
+      case stepCompleted
+      case stepTotal
+      case deepLink
+      case startedAtEpochSec
+      case isStale
+    }
+
+    public init(
+      status: String,
+      phase: String = "tool",
+      phaseLabel: String = "",
+      entityKind: String = "bot",
+      entityName: String,
+      avatarKind: String = "initials",
+      avatarTone: String = "coral",
+      avatarGlyph: String = "T",
+      avatarFileName: String? = nil,
+      detail: String,
+      progressMode: String = "indeterminate",
+      runningCount: Int,
+      attentionCount: Int,
+      stepCompleted: Int,
+      stepTotal: Int,
+      deepLink: String,
+      startedAtEpochSec: Double,
+      isStale: Bool
+    ) {
+      self.status = status
+      self.phase = phase
+      self.phaseLabel = phaseLabel
+      self.entityKind = entityKind
+      self.entityName = entityName
+      self.avatarKind = avatarKind
+      self.avatarTone = avatarTone
+      self.avatarGlyph = avatarGlyph
+      self.avatarFileName = avatarFileName
+      self.detail = detail
+      self.progressMode = progressMode
+      self.runningCount = runningCount
+      self.attentionCount = attentionCount
+      self.stepCompleted = stepCompleted
+      self.stepTotal = stepTotal
+      self.deepLink = deepLink
+      self.startedAtEpochSec = startedAtEpochSec
+      self.isStale = isStale
+    }
+
+    // Backward-compatible decoder so persisted Live Activities from older app builds
+    // never fail decoding silently and render an empty Lock Screen container.
+    public init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      let decodedStatus = try c.decodeIfPresent(String.self, forKey: .status) ?? "running"
+      let rawEntityName = try c.decodeIfPresent(String.self, forKey: .entityName) ?? "TideHand"
+      let safeEntityName = rawEntityName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? "TideHand"
+        : rawEntityName
+      self.status = decodedStatus
+      self.phase = try c.decodeIfPresent(String.self, forKey: .phase) ?? decodedStatus
+      self.phaseLabel = try c.decodeIfPresent(String.self, forKey: .phaseLabel) ?? ""
+      self.entityKind = try c.decodeIfPresent(String.self, forKey: .entityKind) ?? "bot"
+      self.entityName = safeEntityName
+      self.avatarKind = try c.decodeIfPresent(String.self, forKey: .avatarKind) ?? "initials"
+      self.avatarTone = try c.decodeIfPresent(String.self, forKey: .avatarTone) ?? "coral"
+      self.avatarGlyph = try c.decodeIfPresent(String.self, forKey: .avatarGlyph) ?? "T"
+      self.avatarFileName = try c.decodeIfPresent(String.self, forKey: .avatarFileName)
+      self.detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+      self.progressMode = try c.decodeIfPresent(String.self, forKey: .progressMode) ?? "indeterminate"
+      self.runningCount = max(0, try c.decodeIfPresent(Int.self, forKey: .runningCount) ?? 0)
+      self.attentionCount = max(0, try c.decodeIfPresent(Int.self, forKey: .attentionCount) ?? 0)
+      self.stepCompleted = max(0, try c.decodeIfPresent(Int.self, forKey: .stepCompleted) ?? 0)
+      self.stepTotal = max(0, try c.decodeIfPresent(Int.self, forKey: .stepTotal) ?? 0)
+      self.deepLink = try c.decodeIfPresent(String.self, forKey: .deepLink) ?? "tidehand://inbox"
+      let rawEpoch = try c.decodeIfPresent(Double.self, forKey: .startedAtEpochSec) ?? 0
+      self.startedAtEpochSec = rawEpoch.isFinite ? rawEpoch : 0
+      self.isStale = try c.decodeIfPresent(Bool.self, forKey: .isStale) ?? false
+    }
   }
 
   public var cycleId: String
+
+  private enum CodingKeys: String, CodingKey {
+    case cycleId
+  }
+
+  public init(cycleId: String) {
+    self.cycleId = cycleId
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.cycleId = try c.decodeIfPresent(String.self, forKey: .cycleId) ?? ""
+  }
 }
 
-// MARK: - Editorial Translucent Glass Palette (Proposal A)
+// MARK: - Editorial Translucent Glass Palette (Pure SwiftUI Value Colors)
 
 private enum TideHandPalette {
-  private static func rgba(_ hex: UInt32, alpha: CGFloat = 1) -> UIColor {
-    UIColor(
-      red: CGFloat((hex >> 16) & 0xFF) / 255,
-      green: CGFloat((hex >> 8) & 0xFF) / 255,
-      blue: CGFloat(hex & 0xFF) / 255,
-      alpha: alpha
+  private static func rgba(_ hex: UInt32, alpha: Double = 1) -> Color {
+    Color(
+      red: Double((hex >> 16) & 0xFF) / 255.0,
+      green: Double((hex >> 8) & 0xFF) / 255.0,
+      blue: Double(hex & 0xFF) / 255.0,
+      opacity: alpha
     )
   }
 
-  private static func adaptive(_ light: UIColor, _ dark: UIColor) -> Color {
-    Color(UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+  private static func resolve(_ colorScheme: ColorScheme, light: Color, dark: Color) -> Color {
+    colorScheme == .dark ? dark : light
   }
 
   // Warm stone / warm obsidian translucent Lock Screen platter tint.
-  static let lockScreenBackground = adaptive(rgba(0xF7F5F0, alpha: 0.82), rgba(0x1A1918, alpha: 0.74))
-  static let lockScreenBackgroundAOD = adaptive(rgba(0xF7F5F0, alpha: 0.48), rgba(0x1A1918, alpha: 0.42))
-  static let systemActionForeground = adaptive(rgba(0x181818, alpha: 0.88), rgba(0xF4F2EF, alpha: 0.90))
+  static func lockScreenBackground(colorScheme: ColorScheme, isLuminanceReduced: Bool) -> Color {
+    if isLuminanceReduced {
+      return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.48), dark: rgba(0x1A1918, alpha: 0.42))
+    }
+    return resolve(colorScheme, light: rgba(0xF7F5F0, alpha: 0.82), dark: rgba(0x1A1918, alpha: 0.74))
+  }
 
-  // Text hierarchy for Lock Screen (light & dark adaptive).
-  static let inkPrimary = adaptive(rgba(0x181818), rgba(0xF4F2EF))
-  static let inkSecondary = adaptive(rgba(0x181818, alpha: 0.68), rgba(0xF4F2EF, alpha: 0.72))
-  static let inkMuted = adaptive(rgba(0x181818, alpha: 0.48), rgba(0xF4F2EF, alpha: 0.54))
-  static let trackFill = adaptive(rgba(0x181818, alpha: 0.10), rgba(0xFFFFFF, alpha: 0.13))
-  static let avatarCutout = adaptive(rgba(0xF2EFE9), rgba(0x1C1B1A))
+  static func systemActionForeground(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.88), dark: rgba(0xF4F2EF, alpha: 0.90))
+  }
+
+  // Text hierarchy for Lock Screen (pure SwiftUI ColorScheme resolution, zero UIKit closures).
+  static func inkPrimary(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0x181818), dark: rgba(0xF4F2EF))
+  }
+
+  static func inkSecondary(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.68), dark: rgba(0xF4F2EF, alpha: 0.72))
+  }
+
+  static func inkMuted(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.48), dark: rgba(0xF4F2EF, alpha: 0.54))
+  }
+
+  static func trackFill(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0x181818, alpha: 0.10), dark: rgba(0xFFFFFF, alpha: 0.13))
+  }
+
+  static func avatarCutout(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0xF2EFE9), dark: rgba(0x1C1B1A))
+  }
 
   // Dynamic Island text hierarchy (always on black TrueDepth surface).
-  static let islandPrimary = Color(red: 244 / 255, green: 242 / 255, blue: 239 / 255)
+  static let islandPrimary = rgba(0xF4F2EF)
   static let islandSecondary = Color.white.opacity(0.74)
   static let islandMuted = Color.white.opacity(0.52)
-  static let islandTrack = Color.white.opacity(0.16)
 
   // Semantic accents aligned with TideHand tokens (`apps/mobile/src/theme/tokens.ts`).
-  static let coral = adaptive(rgba(0xC94630), rgba(0xE86A53))
-  static let coralIsland = Color(red: 232 / 255, green: 106 / 255, blue: 83 / 255)
-  static let amber = adaptive(rgba(0xB4690E), rgba(0xF5B85C))
-  static let amberIsland = Color(red: 245 / 255, green: 184 / 255, blue: 92 / 255)
-  static let green = adaptive(rgba(0x1F7349), rgba(0x54C98B))
-  static let greenIsland = Color(red: 84 / 255, green: 201 / 255, blue: 139 / 255)
-  static let red = adaptive(rgba(0xC8372D), rgba(0xF06A63))
-  static let redIsland = Color(red: 240 / 255, green: 106 / 255, blue: 99 / 255)
-  static let stale = adaptive(rgba(0x7A7874), rgba(0x8E8E93))
-  static let staleIsland = Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255)
+  static let coralIsland = rgba(0xE86A53)
+  static let amberIsland = rgba(0xF5B85C)
+  static let greenIsland = rgba(0x54C98B)
+  static let redIsland = rgba(0xF06A63)
+  static let staleIsland = rgba(0x8E8E93)
 
-  static func statusTint(for status: String, isStale: Bool, onIsland: Bool) -> Color {
-    if isStale { return onIsland ? staleIsland : stale }
+  static func coral(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0xC94630), dark: coralIsland)
+  }
+
+  static func amber(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0xB4690E), dark: amberIsland)
+  }
+
+  static func green(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0x1F7349), dark: greenIsland)
+  }
+
+  static func red(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0xC8372D), dark: redIsland)
+  }
+
+  static func stale(colorScheme: ColorScheme) -> Color {
+    resolve(colorScheme, light: rgba(0x7A7874), dark: staleIsland)
+  }
+
+  static func statusTint(for status: String, isStale: Bool, onIsland: Bool, colorScheme: ColorScheme) -> Color {
+    if isStale { return onIsland ? staleIsland : stale(colorScheme: colorScheme) }
     switch status {
     case "attention":
-      return onIsland ? amberIsland : amber
+      return onIsland ? amberIsland : amber(colorScheme: colorScheme)
     case "completed":
-      return onIsland ? greenIsland : green
+      return onIsland ? greenIsland : green(colorScheme: colorScheme)
     case "failed":
-      return onIsland ? redIsland : red
+      return onIsland ? redIsland : red(colorScheme: colorScheme)
     default:
-      return onIsland ? coralIsland : coral
+      return onIsland ? coralIsland : coral(colorScheme: colorScheme)
     }
   }
 
@@ -105,7 +244,11 @@ private enum TideHandPalette {
   }
 
   // Unified 8-tone avatar palette matching `@tidehand/avatar-kit/src/tones.ts`.
-  static func avatarToneColors(_ tone: String, onIsland: Bool) -> (bg: Color, fg: Color, ring: Color) {
+  static func avatarToneColors(
+    _ tone: String,
+    onIsland: Bool,
+    colorScheme: ColorScheme
+  ) -> (bg: Color, fg: Color, ring: Color) {
     let pair: (lightBg: UInt32, lightFg: UInt32, darkBg: UInt32, darkFg: UInt32)
     switch tone {
     case "cobalt": pair = (0xE5EEFB, 0x2558B8, 0x1B283D, 0x6BA8FF)
@@ -117,17 +260,17 @@ private enum TideHandPalette {
     case "ink": pair = (0xECEAE6, 0x2C2A28, 0x2A2826, 0xD9D5CF)
     default: pair = (0xFAE6E2, 0xC94630, 0x36201C, 0xE86A53)
     }
-    if onIsland {
+    if onIsland || colorScheme == .dark {
       return (
-        Color(rgba(pair.darkBg)),
-        Color(rgba(pair.darkFg)),
-        Color(rgba(pair.darkFg, alpha: 0.28))
+        rgba(pair.darkBg),
+        rgba(pair.darkFg),
+        rgba(pair.darkFg, alpha: onIsland ? 0.28 : 0.26)
       )
     }
     return (
-      adaptive(rgba(pair.lightBg), rgba(pair.darkBg)),
-      adaptive(rgba(pair.lightFg), rgba(pair.darkFg)),
-      adaptive(rgba(pair.lightFg, alpha: 0.16), rgba(pair.darkFg, alpha: 0.26))
+      rgba(pair.lightBg),
+      rgba(pair.lightFg),
+      rgba(pair.lightFg, alpha: 0.16)
     )
   }
 
@@ -139,8 +282,16 @@ private enum TideHandPalette {
   }
 
   static func startedDate(from epochSec: Double) -> Date {
-    guard epochSec > 0 else { return Date() }
-    return Date(timeIntervalSince1970: epochSec)
+    let now = Date()
+    guard epochSec.isFinite, epochSec > 0 else { return now }
+    return min(Date(timeIntervalSince1970: epochSec), now)
+  }
+
+  static func timerInterval(from epochSec: Double) -> ClosedRange<Date> {
+    let start = startedDate(from: epochSec)
+    // ActivityKit hard-caps Live Activities at 8 hours; a bounded 24-hour upper bound
+    // guarantees lowerBound < upperBound and avoids Date.distantFuture layout quirks.
+    return start...start.addingTimeInterval(24 * 60 * 60)
   }
 }
 
@@ -192,18 +343,19 @@ private struct ClaspTideArmShape: Shape {
 private struct ClaspTideMarkView: View {
   let size: CGFloat
   let onIsland: Bool
+  let colorScheme: ColorScheme
 
   var body: some View {
     let strokeWidth = max(1.6, size * (88.0 / 1024.0))
     ZStack {
       ClaspTideArmShape(isPrimary: true)
         .stroke(
-          onIsland ? TideHandPalette.coralIsland : TideHandPalette.coral,
+          onIsland ? TideHandPalette.coralIsland : TideHandPalette.coral(colorScheme: colorScheme),
           style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
         )
       ClaspTideArmShape(isPrimary: false)
         .stroke(
-          onIsland ? TideHandPalette.islandPrimary : TideHandPalette.inkPrimary,
+          onIsland ? TideHandPalette.islandPrimary : TideHandPalette.inkPrimary(colorScheme: colorScheme),
           style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
         )
     }
@@ -233,7 +385,27 @@ private struct TideHandMiniWaveView: View {
   }
 }
 
-// MARK: - Shared App Group Avatar Loader & Entity Avatar Badge
+// MARK: - Shared App Group Avatar Loader (Bounded In-Process Cache)
+
+private final class WidgetAvatarImageCache: @unchecked Sendable {
+  static let shared = WidgetAvatarImageCache()
+
+  private let cache: NSCache<NSString, UIImage> = {
+    let store = NSCache<NSString, UIImage>()
+    store.countLimit = 16
+    return store
+  }()
+
+  func image(forKey key: String) -> UIImage? {
+    cache.object(forKey: key as NSString)
+  }
+
+  func store(_ image: UIImage, forKey key: String) {
+    cache.setObject(image, forKey: key as NSString)
+  }
+}
+
+private let maxCachedWidgetAvatarBytes = 256 * 1024
 
 private func sanitizeWidgetAvatarFileName(_ raw: String?) -> String? {
   guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
@@ -267,8 +439,22 @@ private func loadCachedAvatarImage(fileName: String?) -> UIImage? {
   let path = container
     .appendingPathComponent("live-activity-avatars", isDirectory: true)
     .appendingPathComponent(safeName)
-  guard let data = try? Data(contentsOf: path) else { return nil }
-  return UIImage(data: data)
+  guard let values = try? path.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+        let size = values.fileSize,
+        size > 0,
+        size <= maxCachedWidgetAvatarBytes else {
+    return nil
+  }
+  let mtime = Int64((values.contentModificationDate ?? .distantPast).timeIntervalSince1970)
+  let cacheKey = "\(safeName):\(mtime):\(size)"
+  if let cached = WidgetAvatarImageCache.shared.image(forKey: cacheKey) {
+    return cached
+  }
+  guard let data = try? Data(contentsOf: path), let image = UIImage(data: data) else {
+    return nil
+  }
+  WidgetAvatarImageCache.shared.store(image, forKey: cacheKey)
+  return image
 }
 
 private struct TideHandEntityAvatarGraphic: View {
@@ -277,6 +463,7 @@ private struct TideHandEntityAvatarGraphic: View {
   let onIsland: Bool
 
   @Environment(\.redactionReasons) private var redactionReasons
+  @Environment(\.colorScheme) private var colorScheme
 
   private var isPrivacyRedacted: Bool {
     redactionReasons.contains(.privacy)
@@ -291,14 +478,14 @@ private struct TideHandEntityAvatarGraphic: View {
   }
 
   var body: some View {
-    let tone = TideHandPalette.avatarToneColors(state.avatarTone, onIsland: onIsland)
+    let tone = TideHandPalette.avatarToneColors(state.avatarTone, onIsland: onIsland, colorScheme: colorScheme)
 
     ZStack {
       if isPrivacyRedacted || state.avatarKind == "brand" {
         RoundedRectangle(cornerRadius: size / 2, style: .continuous)
-          .fill(onIsland ? Color.white.opacity(0.08) : TideHandPalette.trackFill)
+          .fill(onIsland ? Color.white.opacity(0.08) : TideHandPalette.trackFill(colorScheme: colorScheme))
           .unredacted()
-        ClaspTideMarkView(size: size * 0.62, onIsland: onIsland)
+        ClaspTideMarkView(size: size * 0.62, onIsland: onIsland, colorScheme: colorScheme)
           .unredacted()
       } else if state.avatarKind == "image", let image = loadCachedAvatarImage(fileName: state.avatarFileName) {
         Image(uiImage: image)
@@ -342,6 +529,8 @@ private struct TideHandEntityAvatarView: View {
   var statusDot: Color? = nil
   var cutoutColor: Color? = nil
 
+  @Environment(\.colorScheme) private var colorScheme
+
   var body: some View {
     TideHandEntityAvatarGraphic(state: state, size: size, onIsland: onIsland)
       .privacySensitive()
@@ -355,7 +544,7 @@ private struct TideHandEntityAvatarView: View {
             .frame(width: dotSize, height: dotSize)
             .overlay(
               Circle().stroke(
-                cutoutColor ?? (onIsland ? Color.black : TideHandPalette.avatarCutout),
+                cutoutColor ?? (onIsland ? Color.black : TideHandPalette.avatarCutout(colorScheme: colorScheme)),
                 lineWidth: ringWidth
               )
             )
@@ -365,34 +554,26 @@ private struct TideHandEntityAvatarView: View {
   }
 }
 
-// MARK: - Thin Editorial Flow Progress Rail (Determinate Only)
+// MARK: - Thin Editorial Flow Progress Rail (Determinate Only, Zero GeometryReader)
 
 private struct TideHandFlowProgressRail: View {
   let completed: Int
   let total: Int
   let tint: Color
-  let trackColor: Color
   let showRatio: Bool
   let ratioColor: Color
 
   var body: some View {
     let safeTotal = max(1, total)
     let safeCompleted = min(max(0, completed), safeTotal)
-    let fraction = CGFloat(safeCompleted) / CGFloat(safeTotal)
 
     HStack(spacing: 10) {
-      GeometryReader { geo in
-        ZStack(alignment: .leading) {
-          Capsule()
-            .fill(trackColor)
-            .frame(height: 3.5)
-          Capsule()
-            .fill(tint)
-            .frame(width: max(fraction > 0 ? 6 : 0, geo.size.width * fraction), height: 3.5)
-        }
-        .frame(maxHeight: .infinity, alignment: .center)
-      }
-      .frame(height: 8)
+      ProgressView(value: Double(safeCompleted), total: Double(safeTotal))
+        .progressViewStyle(.linear)
+        .tint(tint)
+        .scaleEffect(x: 1, y: 0.85, anchor: .center)
+        .frame(maxWidth: .infinity)
+        .frame(height: 8)
 
       if showRatio {
         Text("\(safeCompleted) / \(safeTotal)")
@@ -409,14 +590,23 @@ private struct TideHandFlowProgressRail: View {
 private struct LockScreenLiveActivityView: View {
   let context: ActivityViewContext<TideHandLiveActivityAttributes>
   @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     let state = context.state
     let effectiveStale = context.isStale || state.isStale
-    let baseTint = TideHandPalette.statusTint(for: state.status, isStale: effectiveStale, onIsland: false)
+    let baseTint = TideHandPalette.statusTint(
+      for: state.status,
+      isStale: effectiveStale,
+      onIsland: false,
+      colorScheme: colorScheme
+    )
     let tint = isLuminanceReduced ? baseTint.opacity(0.65) : baseTint
-    let startedAt = TideHandPalette.startedDate(from: state.startedAtEpochSec)
+    let timerRange = TideHandPalette.timerInterval(from: state.startedAtEpochSec)
     let isDeterminateFlow = state.progressMode == "determinate" && state.stepTotal > 0 && !effectiveStale
+    let displayName = state.entityName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? "TideHand"
+      : state.entityName
 
     VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .center, spacing: 12) {
@@ -429,16 +619,16 @@ private struct LockScreenLiveActivityView: View {
 
         VStack(alignment: .leading, spacing: 3) {
           HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(state.entityName)
+            Text(displayName)
               .font(.system(size: 15, weight: .semibold))
-              .foregroundStyle(TideHandPalette.inkPrimary)
+              .foregroundStyle(TideHandPalette.inkPrimary(colorScheme: colorScheme))
               .lineLimit(1)
               .privacySensitive()
 
             if state.runningCount > 1 && state.status == "running" {
               Text("+\(state.runningCount - 1)")
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(TideHandPalette.inkMuted)
+                .foregroundStyle(TideHandPalette.inkMuted(colorScheme: colorScheme))
                 .monospacedDigit()
             }
 
@@ -447,18 +637,19 @@ private struct LockScreenLiveActivityView: View {
             LockScreenTrailingStatus(
               state: state,
               tint: tint,
-              startedAt: startedAt,
+              timerRange: timerRange,
               effectiveStale: effectiveStale,
               isSystemStaleOnly: context.isStale && !state.isStale,
               isDeterminateFlow: isDeterminateFlow,
-              isLuminanceReduced: isLuminanceReduced
+              isLuminanceReduced: isLuminanceReduced,
+              mutedColor: TideHandPalette.inkMuted(colorScheme: colorScheme)
             )
           }
 
           if !state.detail.isEmpty {
             Text(state.detail)
               .font(.system(size: 13.5))
-              .foregroundStyle(TideHandPalette.inkSecondary)
+              .foregroundStyle(TideHandPalette.inkSecondary(colorScheme: colorScheme))
               .lineLimit(2)
               .privacySensitive()
           }
@@ -470,29 +661,25 @@ private struct LockScreenLiveActivityView: View {
           completed: state.stepCompleted,
           total: state.stepTotal,
           tint: tint,
-          trackColor: TideHandPalette.trackFill,
           showRatio: true,
-          ratioColor: TideHandPalette.inkMuted
+          ratioColor: TideHandPalette.inkMuted(colorScheme: colorScheme)
         )
       }
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 13)
-    .activityBackgroundTint(isLuminanceReduced ? TideHandPalette.lockScreenBackgroundAOD : TideHandPalette.lockScreenBackground)
-    .activitySystemActionForegroundColor(TideHandPalette.systemActionForeground)
-    // Tap opens the target conversation or Inbox inside TideHand; never expose lock-screen L1 approval buttons.
-    .widgetURL(TideHandPalette.deepLinkUrl(for: state.deepLink))
   }
 }
 
 private struct LockScreenTrailingStatus: View {
   let state: TideHandLiveActivityAttributes.ContentState
   let tint: Color
-  let startedAt: Date
+  let timerRange: ClosedRange<Date>
   let effectiveStale: Bool
   let isSystemStaleOnly: Bool
   let isDeterminateFlow: Bool
   let isLuminanceReduced: Bool
+  let mutedColor: Color
 
   var body: some View {
     HStack(spacing: 5) {
@@ -505,7 +692,7 @@ private struct LockScreenTrailingStatus: View {
         let staleText = (!isSystemStaleOnly && !state.phaseLabel.isEmpty) ? state.phaseLabel : "Stale"
         Text(staleText)
           .font(.system(size: 12, weight: .medium))
-          .foregroundStyle(TideHandPalette.inkMuted)
+          .foregroundStyle(mutedColor)
       } else if state.status == "attention" {
         let label = !state.phaseLabel.isEmpty
           ? state.phaseLabel
@@ -522,23 +709,23 @@ private struct LockScreenTrailingStatus: View {
         if isDeterminateFlow && isLuminanceReduced {
           Text("\(min(state.stepCompleted, state.stepTotal)) / \(state.stepTotal)")
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(TideHandPalette.inkMuted)
+            .foregroundStyle(mutedColor)
             .monospacedDigit()
         } else {
           if !state.phaseLabel.isEmpty && !isDeterminateFlow {
             Text(state.phaseLabel)
               .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(TideHandPalette.inkMuted)
+              .foregroundStyle(mutedColor)
             if !isLuminanceReduced {
               Text("·")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(TideHandPalette.inkMuted)
+                .foregroundStyle(mutedColor)
             }
           }
           if !isLuminanceReduced {
-            Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
+            Text(timerInterval: timerRange, countsDown: false)
               .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(TideHandPalette.inkMuted)
+              .foregroundStyle(mutedColor)
               .monospacedDigit()
               .multilineTextAlignment(.trailing)
           }
@@ -555,11 +742,17 @@ private struct LockScreenTrailingStatus: View {
 @available(iOSApplicationExtension 18.0, *)
 private struct SmallLiveActivityView: View {
   let context: ActivityViewContext<TideHandLiveActivityAttributes>
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     let state = context.state
     let effectiveStale = context.isStale || state.isStale
-    let tint = TideHandPalette.statusTint(for: state.status, isStale: effectiveStale, onIsland: true)
+    let tint = TideHandPalette.statusTint(
+      for: state.status,
+      isStale: effectiveStale,
+      onIsland: true,
+      colorScheme: colorScheme
+    )
 
     HStack(spacing: 9) {
       TideHandEntityAvatarView(
@@ -608,22 +801,52 @@ private struct SmallLiveActivityView: View {
         TideHandMiniWaveView(color: tint, scale: 0.9)
       }
     }
-    .widgetURL(TideHandPalette.deepLinkUrl(for: state.deepLink))
   }
 }
 
+// MARK: - Root Banner Containers (Root-Level Activity Background Tint & URL)
+
 @available(iOSApplicationExtension 18.0, *)
-private struct AdaptiveLiveActivityBannerView: View {
+private struct AdaptiveLiveActivityBannerRoot: View {
   @Environment(\.activityFamily) private var activityFamily
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.isLuminanceReduced) private var isLuminanceReduced
   let context: ActivityViewContext<TideHandLiveActivityAttributes>
 
   var body: some View {
-    switch activityFamily {
-    case .small:
-      SmallLiveActivityView(context: context)
-    default:
-      LockScreenLiveActivityView(context: context)
+    let isSmall = activityFamily == .small
+    Group {
+      if isSmall {
+        SmallLiveActivityView(context: context)
+      } else {
+        LockScreenLiveActivityView(context: context)
+      }
     }
+    .activityBackgroundTint(
+      isSmall
+        ? nil
+        : TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
+    )
+    .activitySystemActionForegroundColor(
+      isSmall ? nil : TideHandPalette.systemActionForeground(colorScheme: colorScheme)
+    )
+    // Tap opens the target conversation or Inbox inside TideHand; never expose lock-screen L1 approval buttons.
+    .widgetURL(TideHandPalette.deepLinkUrl(for: context.state.deepLink))
+  }
+}
+
+private struct LegacyLockScreenBannerRoot: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+  let context: ActivityViewContext<TideHandLiveActivityAttributes>
+
+  var body: some View {
+    LockScreenLiveActivityView(context: context)
+      .activityBackgroundTint(
+        TideHandPalette.lockScreenBackground(colorScheme: colorScheme, isLuminanceReduced: isLuminanceReduced)
+      )
+      .activitySystemActionForegroundColor(TideHandPalette.systemActionForeground(colorScheme: colorScheme))
+      .widgetURL(TideHandPalette.deepLinkUrl(for: context.state.deepLink))
   }
 }
 
@@ -633,15 +856,20 @@ private struct AdaptiveLiveActivityBannerView: View {
 private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHandLiveActivityAttributes> {
   ActivityConfiguration(for: TideHandLiveActivityAttributes.self) { context in
     if #available(iOSApplicationExtension 18.0, *) {
-      AdaptiveLiveActivityBannerView(context: context)
+      AdaptiveLiveActivityBannerRoot(context: context)
     } else {
-      LockScreenLiveActivityView(context: context)
+      LegacyLockScreenBannerRoot(context: context)
     }
   } dynamicIsland: { context in
     let state = context.state
     let effectiveStale = context.isStale || state.isStale
-    let tint = TideHandPalette.statusTint(for: state.status, isStale: effectiveStale, onIsland: true)
-    let startedAt = TideHandPalette.startedDate(from: state.startedAtEpochSec)
+    let tint = TideHandPalette.statusTint(
+      for: state.status,
+      isStale: effectiveStale,
+      onIsland: true,
+      colorScheme: .dark
+    )
+    let timerRange = TideHandPalette.timerInterval(from: state.startedAtEpochSec)
     let isDeterminateFlow = state.progressMode == "determinate" && state.stepTotal > 0 && !effectiveStale
 
     return DynamicIsland {
@@ -715,7 +943,7 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
               if !isDeterminateFlow {
                 TideHandMiniWaveView(color: tint, scale: 0.92)
               }
-              Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
+              Text(timerInterval: timerRange, countsDown: false)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(TideHandPalette.islandSecondary)
                 .monospacedDigit()
@@ -747,7 +975,6 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
               completed: state.stepCompleted,
               total: state.stepTotal,
               tint: tint,
-              trackColor: TideHandPalette.islandTrack,
               showRatio: false,
               ratioColor: TideHandPalette.islandMuted
             )
@@ -848,7 +1075,6 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
   }
 }
 
-@main
 struct TideHandLiveActivityWidget: Widget {
   var body: some WidgetConfiguration {
     if #available(iOSApplicationExtension 18.0, *) {
@@ -857,5 +1083,12 @@ struct TideHandLiveActivityWidget: Widget {
     } else {
       return makeTideHandActivityConfiguration()
     }
+  }
+}
+
+@main
+struct TideHandLiveActivityWidgetBundle: WidgetBundle {
+  var body: some Widget {
+    TideHandLiveActivityWidget()
   }
 }

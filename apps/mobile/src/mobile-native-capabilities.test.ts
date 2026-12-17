@@ -471,3 +471,44 @@ test('Phase 2 native plugins & app.config declare Live Activities widget, Androi
     assert.equal(trackedPaths.has(expectedPath), true, `fingerprint.config.cjs must track ${expectedPath}`);
   }
 });
+
+test('iOS Live Activity Swift extension and module enforce anti-blank archiving, decoding, and coalescing invariants', () => {
+  const fs = require('node:fs') as typeof import('node:fs');
+  const path = require('node:path') as typeof import('node:path');
+
+  const widgetSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'plugins/live-activity-widget/TideHandLiveActivityWidget.swift'),
+    'utf8',
+  );
+  const attrsSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'modules/tidehand-live-activity/ios/TideHandLiveActivityAttributes.swift'),
+    'utf8',
+  );
+  const moduleSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'modules/tidehand-live-activity/ios/TideHandLiveActivityModule.swift'),
+    'utf8',
+  );
+
+  // Strip single-line comments so assertions inspect executable Swift code rather than explanatory comments.
+  const widgetCode = widgetSource.replace(/\/\/.*$/gm, '');
+
+  // Never archive dynamic UIColor closures, GeometryReader, or unbounded Date.distantFuture in WidgetKit.
+  assert.doesNotMatch(widgetCode, /UIColor\s*\{/);
+  assert.doesNotMatch(widgetCode, /\bGeometryReader\b/);
+  assert.doesNotMatch(widgetCode, /Date\.distantFuture/);
+
+  // Standard WidgetBundle entry point, ColorScheme-driven pure SwiftUI colors, and bounded avatar NSCache.
+  assert.match(widgetSource, /@main\s+struct\s+TideHandLiveActivityWidgetBundle:\s*WidgetBundle/);
+  assert.match(widgetSource, /@Environment\(\\\.colorScheme\)/);
+  assert.match(widgetSource, /NSCache<NSString,\s*UIImage>/);
+
+  // Both Widget extension and main app module define backward-compatible Codable decoding.
+  assert.match(widgetSource, /public init\(from decoder: Decoder\) throws/);
+  assert.match(attrsSource, /public init\(from decoder: Decoder\) throws/);
+
+  // Native ActivityKit coordinator coalesces bursty updates (latest-wins), sets terminal staleDate to nil,
+  // and persists App Group avatar PNGs readable when locked after first unlock.
+  assert.match(moduleSource, /private enum PendingOperation/);
+  assert.match(moduleSource, /ActivityContent\(state:\s*makeContentState\(from:\s*\$0\),\s*staleDate:\s*nil\)/);
+  assert.match(moduleSource, /\.completeFileProtectionUntilFirstUserAuthentication/);
+});

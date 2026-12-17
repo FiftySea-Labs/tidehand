@@ -95,7 +95,8 @@ private struct LiveActivityInput: Sendable {
     self.phase = validPhases.contains(rawPhase) ? rawPhase : "tool"
     self.phaseLabel = String(((dict["phaseLabel"] as? String) ?? "").prefix(24))
     self.entityKind = validEntityKinds.contains(rawEntityKind) ? rawEntityKind : "bot"
-    self.entityName = String(((dict["entityName"] as? String) ?? "TideHand").prefix(64))
+    let rawEntityName = ((dict["entityName"] as? String) ?? "TideHand").trimmingCharacters(in: .whitespacesAndNewlines)
+    self.entityName = String((rawEntityName.isEmpty ? "TideHand" : rawEntityName).prefix(64))
     self.avatarKind = validAvatarKinds.contains(rawAvatarKind) ? rawAvatarKind : "initials"
     self.avatarTone = validTones.contains(rawTone) ? rawTone : "coral"
     self.avatarGlyph = String(((dict["avatarGlyph"] as? String) ?? "T").prefix(4))
@@ -108,7 +109,10 @@ private struct LiveActivityInput: Sendable {
     self.stepTotal = max(0, (dict["stepTotal"] as? NSNumber)?.intValue ?? 0)
     let rawLink = (dict["deepLink"] as? String) ?? "tidehand://inbox"
     self.deepLink = rawLink.hasPrefix("tidehand://") ? rawLink : "tidehand://inbox"
-    self.startedAtEpochSec = (dict["startedAtEpochSec"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970
+    let rawStarted = (dict["startedAtEpochSec"] as? NSNumber)?.doubleValue
+    self.startedAtEpochSec = (rawStarted != nil && rawStarted!.isFinite && rawStarted! > 0)
+      ? rawStarted!
+      : Date().timeIntervalSince1970
     self.isStale = (dict["isStale"] as? Bool) ?? false
   }
 }
@@ -199,7 +203,7 @@ private func writeDownscaledAvatarToAppGroup(fileName: String, sourceUri: String
   guard let pngData = resized.pngData() else { return nil }
   let destination = dir.appendingPathComponent(safeName)
   do {
-    try pngData.write(to: destination, options: .atomic)
+    try pngData.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
     pruneAvatarCache(in: dir)
     return safeName
@@ -231,23 +235,30 @@ private func pruneAvatarCache(in dir: URL) {
 #if canImport(ActivityKit)
 @available(iOS 16.2, *)
 private actor LiveActivityCoordinator {
+  private enum PendingOperation: Sendable {
+    case startOrUpdate(LiveActivityInput)
+    case end(input: LiveActivityInput?, immediate: Bool)
+  }
+
   private var activeCycleId: String?
   private var dismissedCycleId: String?
   private var endedByAppIds: Set<String> = []
   private var observerTasks: [String: Task<Void, Never>] = [:]
-  private var operationQueueTail: Task<Void, Never>?
+  private var pendingOperation: PendingOperation?
+  private var pendingWaiters: [CheckedContinuation<Bool, Never>] = []
+  private var isDraining = false
   private let onDismissed: @Sendable (String) -> Void
 
   init(onDismissed: @escaping @Sendable (String) -> Void) {
     self.onDismissed = onDismissed
   }
 
-  private func staleDate(for status: String) -> Date {
+  private func staleDate(for status: String) -> Date? {
     switch status {
     case "attention":
       return Date().addingTimeInterval(60 * 60)
     case "completed", "failed":
-      return Date().addingTimeInterval(20)
+      return nil
     default:
       return Date().addingTimeInterval(15 * 60)
     }
@@ -302,26 +313,51 @@ private actor LiveActivityCoordinator {
     }
   }
 
-  /// Serializes ActivityKit operations inside actor isolation across suspension points
-  /// so concurrent start/update/end calls cannot interleave.
-  private func runSerialized<T: Sendable>(
-    _ operation: @escaping @Sendable () async -> T
-  ) async -> T {
-    let previous = operationQueueTail
-    let task = Task<T, Never> {
-      await previous?.value
-      return await operation()
+  /// Coalesces concurrent ActivityKit calls with latest-wins semantics across
+  /// suspension points so bursty updates never pile stale frames into `liveactivitiesd`.
+  private func enqueue(_ operation: PendingOperation) async -> Bool {
+    return await withCheckedContinuation { continuation in
+      if pendingOperation != nil {
+        let superseded = pendingWaiters
+        pendingWaiters.removeAll(keepingCapacity: true)
+        for waiter in superseded {
+          waiter.resume(returning: true)
+        }
+      }
+      pendingOperation = operation
+      pendingWaiters.append(continuation)
+      if !isDraining {
+        isDraining = true
+        Task {
+          await self.drainQueue()
+        }
+      }
     }
-    operationQueueTail = Task<Void, Never> {
-      _ = await task.value
+  }
+
+  private func drainQueue() async {
+    while let operation = pendingOperation {
+      let waiters = pendingWaiters
+      pendingOperation = nil
+      pendingWaiters.removeAll(keepingCapacity: true)
+
+      let result: Bool
+      switch operation {
+      case let .startOrUpdate(input):
+        result = await performStartOrUpdate(input: input)
+      case let .end(input, immediate):
+        result = await performEnd(input: input, immediate: immediate)
+      }
+
+      for waiter in waiters {
+        waiter.resume(returning: result)
+      }
     }
-    return await task.value
+    isDraining = false
   }
 
   func startOrUpdate(input: LiveActivityInput) async -> Bool {
-    return await runSerialized {
-      await self.performStartOrUpdate(input: input)
-    }
+    return await enqueue(.startOrUpdate(input))
   }
 
   private func performStartOrUpdate(input: LiveActivityInput) async -> Bool {
@@ -341,7 +377,7 @@ private actor LiveActivityCoordinator {
       $0.attributes.cycleId == input.cycleId && ($0.activityState == .active || $0.activityState == .stale)
     }) {
       // End any redundant activities from older cycles first.
-      for other in existing where other.id != matching.id {
+      for other in existing where other.id != matching.id && other.activityState != .dismissed {
         endedByAppIds.insert(other.id)
         await other.end(nil, dismissalPolicy: .immediate)
       }
@@ -354,7 +390,7 @@ private actor LiveActivityCoordinator {
     }
 
     // End any previous cycle activities cleanly before requesting a new one.
-    for other in existing {
+    for other in existing where other.activityState != .dismissed {
       endedByAppIds.insert(other.id)
       await other.end(nil, dismissalPolicy: .immediate)
     }
@@ -381,19 +417,19 @@ private actor LiveActivityCoordinator {
   }
 
   func end(input: LiveActivityInput?, immediate: Bool) async -> Bool {
-    return await runSerialized {
-      await self.performEnd(input: input, immediate: immediate)
-    }
+    return await enqueue(.end(input: input, immediate: immediate))
   }
 
   private func performEnd(input: LiveActivityInput?, immediate: Bool) async -> Bool {
-    let existing = Activity<TideHandLiveActivityAttributes>.activities
+    let existing = Activity<TideHandLiveActivityAttributes>.activities.filter { $0.activityState != .dismissed }
     activeCycleId = nil
     guard !existing.isEmpty else {
       return true
     }
+    // Terminal ended activities rely on `dismissalPolicy` rather than `staleDate` so iOS
+    // does not schedule a redundant background stale re-archive at the dismissal instant.
     let finalContent: ActivityContent<TideHandLiveActivityAttributes.ContentState>? = input.map {
-      ActivityContent(state: makeContentState(from: $0), staleDate: staleDate(for: $0.status))
+      ActivityContent(state: makeContentState(from: $0), staleDate: nil)
     }
     let policy: ActivityUIDismissalPolicy = immediate ? .immediate : .after(Date().addingTimeInterval(20))
     for activity in existing {
@@ -408,7 +444,12 @@ private actor LiveActivityCoordinator {
       task.cancel()
     }
     observerTasks.removeAll()
-    operationQueueTail = nil
+    pendingOperation = nil
+    let waiters = pendingWaiters
+    pendingWaiters.removeAll()
+    for waiter in waiters {
+      waiter.resume(returning: false)
+    }
   }
 }
 #endif

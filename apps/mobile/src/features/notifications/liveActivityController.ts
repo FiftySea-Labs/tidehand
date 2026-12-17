@@ -35,7 +35,7 @@ export {
 
 export const LIVE_ACTIVITY_ENABLED_STORAGE_KEY = 'tidehand.mobile.liveActivity.enabled.v1';
 export const LIVE_ACTIVITY_TERMINAL_HOLD_MS = 20_000;
-export const LIVE_ACTIVITY_RUNNING_THROTTLE_MS = 250;
+export const LIVE_ACTIVITY_RUNNING_THROTTLE_MS = 1_500;
 
 // ---------------------------------------------------------------------------
 // Preference store (MMKV-backed, default enabled, pure-Node testable)
@@ -465,7 +465,7 @@ export interface LiveActivitySyncScheduler {
 
 /**
  * Leading + trailing throttle helper for `LiveActivitySyncBridge` so rapid streaming
- * token ticks coalesce into at most one reconcile per `throttleMs` (250ms) while
+ * token ticks coalesce into at most one reconcile per `throttleMs` (1500ms) while
  * keeping attention, terminal, and disconnect transitions zero-latency.
  */
 export function createLiveActivitySyncScheduler(options: LiveActivitySyncSchedulerOptions): LiveActivitySyncScheduler {
