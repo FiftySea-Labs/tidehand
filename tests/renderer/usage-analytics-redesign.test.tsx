@@ -403,9 +403,15 @@ describe('UsageSettings redesigned five-zone UI & pure SVG charts', () => {
     unmount = view.unmount;
     await flushUi(2);
 
+    // Manage button stays disabled while initial dashboard load is pending
+    const pendingManageBtn = view.container.querySelector('button.usage-manage-btn') as HTMLButtonElement;
+    expect(pendingManageBtn).toBeTruthy();
+    expect(pendingManageBtn.disabled).toBe(true);
+
     // Resolve initial async dashboard load AFTER mount
     resolveDashboard?.(makeRichDashboard());
     await flushUi(5);
+    expect(pendingManageBtn.disabled).toBe(false);
 
     // P0-4: Highlighting async-mounted `usage.budget` anchor automatically opens Manage modal
     const budgetAnchor = view.container.querySelector('[data-setting-target="usage.budget"]') as HTMLButtonElement;
@@ -537,5 +543,117 @@ describe('UsageSettings redesigned five-zone UI & pure SVG charts', () => {
     expect(balanceItems[0]?.textContent).toContain('¥19.90');
     expect(balanceItems[0]?.querySelector('.usage-quota-track')).toBeNull();
     expect(view.container.querySelector('.usage-balance-strip.single')).toBeTruthy();
+  });
+
+  it('handles quota edge cases: empty quotas, expired resetsAt, low/depleted/multi-currency balances, blocked hybrid, and errors', async () => {
+    const now = Date.now();
+
+    // 1. Empty quotas hides quota section cleanly
+    const emptyView = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': () => makeRichDashboard({ quotas: [] }),
+      },
+    });
+    unmount = emptyView.unmount;
+    await flushUi(5);
+    expect(emptyView.container.querySelector('.usage-quota-section')).toBeNull();
+    expect(emptyView.container.querySelector('.usage-history-section')).toBeTruthy();
+    emptyView.unmount();
+    unmount = undefined;
+
+    // 2. Expired resetsAt collapses 4th column (.no-reset), blocked hybrid preserves positive balance,
+    //    low balance (<=10%) syncs danger dot without depleted flag, negative balance marks depleted,
+    //    multi-currency renders both amounts, and refresh errors surface with/without cached readings.
+    const edgeDashboard = makeRichDashboard({
+      quotas: [
+        {
+          connectionId: 'c-expired',
+          connectionName: 'OpenAI · Codex',
+          harness: 'codex',
+          reportsQuota: true,
+          observedAt: now - 3_600_000,
+          stale: true,
+          blocked: true,
+          refreshError: 'MODEL_RATE_LIMITED',
+          windows: [{ label: '5h', remaining: 0, minutes: 300, resetsAt: now - 60_000, paceRemainingPercent: null }],
+          balances: [{ currency: 'USD', amount: 12.5 }],
+        },
+        {
+          connectionId: 'c-err-empty',
+          connectionName: 'Google · Antigravity',
+          harness: 'antigravity',
+          reportsQuota: true,
+          refreshError: 'MODEL_QUOTA_TIMEOUT',
+          windows: [],
+        },
+        {
+          connectionId: 'c-or-low',
+          connectionName: 'OpenRouter',
+          harness: 'pi',
+          reportsQuota: true,
+          observedAt: now,
+          stale: false,
+          blocked: false,
+          credits: true,
+          windows: [{ label: 'Limit', remaining: 7.5, paceRemainingPercent: null }],
+          balances: [{ currency: 'USD', amount: 1.5, total: 20 }],
+        },
+        {
+          connectionId: 'c-ds-neg',
+          connectionName: 'DeepSeek',
+          harness: 'pi',
+          reportsQuota: true,
+          observedAt: now,
+          stale: false,
+          blocked: true,
+          credits: false,
+          windows: [],
+          balances: [
+            { currency: 'CNY', amount: -1.25 },
+            { currency: 'USD', amount: 0 },
+          ],
+        },
+      ],
+    });
+
+    const view = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': () => edgeDashboard,
+        'usage.quotas': () => edgeDashboard.quotas,
+      },
+    });
+    unmount = view.unmount;
+    await flushUi(5);
+
+    // Expired resetsAt collapses 4th column cleanly
+    const list = view.container.querySelector('.usage-quota-list');
+    expect(list?.classList.contains('no-reset')).toBe(true);
+
+    // Blocked hybrid account keeps positive $12.50 balance available (not depleted) and surfaces inline error
+    const subGroups = Array.from(view.container.querySelectorAll('.usage-quota-list .usage-quota-group'));
+    expect(subGroups).toHaveLength(2);
+    expect(subGroups[0]?.textContent).toContain('Limit reached');
+    expect(subGroups[0]?.textContent).toContain('Rate limited');
+    const hybridBalanceRow = subGroups[0]?.querySelector('.usage-quota-inline-balances .usage-balance-row');
+    expect(hybridBalanceRow?.getAttribute('data-depleted')).toBeNull();
+    expect(hybridBalanceRow?.textContent).toContain('$12.50');
+    expect(hybridBalanceRow?.textContent).toContain('Balance available');
+
+    // Empty-reading error account renders timeout copy cleanly
+    expect(subGroups[1]?.textContent).toContain('Quota refresh timed out');
+
+    // Balance strip: OpenRouter 7.5% low balance has danger dot (aligned with danger bar) but NOT data-depleted;
+    // DeepSeek negative multi-currency balance has data-depleted="true" and renders both CNY & USD amounts.
+    const balanceItems = Array.from(view.container.querySelectorAll('.usage-balance-strip .usage-balance-item'));
+    expect(balanceItems).toHaveLength(2);
+    expect(balanceItems[0]?.getAttribute('data-tone')).toBe('danger');
+    expect(balanceItems[0]?.getAttribute('data-depleted')).toBeNull();
+    expect(balanceItems[0]?.querySelector('.usage-dot.danger')).toBeTruthy();
+    expect(balanceItems[0]?.textContent).toContain('$1.50 / $20.00');
+
+    expect(balanceItems[1]?.getAttribute('data-depleted')).toBe('true');
+    expect(balanceItems[1]?.textContent).toContain('Balance exhausted');
+    expect(balanceItems[1]?.textContent).toContain('-¥1.25');
+    expect(balanceItems[1]?.textContent).toContain('$0.00');
   });
 });

@@ -21,6 +21,7 @@ export interface ActiveDrillFilterChip {
 export function UsageHeader(props: {
   desktop?: boolean;
   loading: boolean;
+  canManage: boolean;
   onOpenManage: () => void;
   onRefresh: () => void;
 }) {
@@ -35,6 +36,7 @@ export function UsageHeader(props: {
             <button
               type="button"
               class="usage-manage-btn"
+              disabled={!props.canManage}
               onClick={props.onOpenManage}
               aria-label={t('desktop.usage.pricingBudgetsData')}
               title={t('desktop.usage.pricingBudgetsData')}

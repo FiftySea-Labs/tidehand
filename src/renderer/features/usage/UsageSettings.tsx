@@ -395,7 +395,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
       <UsageHeader
         desktop={props.desktop}
         loading={dashboard.loading()}
-        onOpenManage={() => setManageOpen(true)}
+        canManage={Boolean(dashboard.data())}
+        onOpenManage={() => {
+          if (dashboard.data()) setManageOpen(true);
+        }}
         onRefresh={() => {
           dashboard.refresh();
           void refreshQuotas({ force: false });

@@ -112,6 +112,7 @@
   color: var(--text);
 }
 
+.usage-manage-btn:disabled,
 .usage-probe-btn:disabled {
   opacity: 0.55;
   cursor: default;
@@ -302,6 +303,7 @@
   --quota-col-label: 116px;
   --quota-col-pct: 42px;
   --quota-col-reset: 128px;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   border-radius: 14px;
@@ -342,12 +344,16 @@
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .usage-quota-account {
   font-size: 12px;
+  flex: 0 10 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -541,7 +547,7 @@
   white-space: nowrap;
 }
 
-.usage-balance-row[data-tone="danger"] .usage-balance-amount {
+.usage-balance-row[data-depleted="true"] .usage-balance-amount {
   color: var(--status-danger);
 }
 
@@ -1476,6 +1482,36 @@
   border: 0;
 }
 
+/* Container query handles both medium 901-1020px 3-column desktop and narrow viewports without clipping. */
+@container (max-width: 480px) {
+  .usage-quota-group {
+    padding: 12px 14px;
+  }
+
+  .usage-quota-window-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 5px 10px;
+  }
+
+  .usage-quota-list.no-reset .usage-quota-window-row,
+  .usage-quota-window-row:has(> .usage-quota-reset:empty) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .usage-quota-window-row .usage-quota-track {
+    grid-column: 1 / -1;
+    order: 4;
+  }
+
+  .usage-quota-reset {
+    min-width: 0;
+  }
+
+  .usage-quota-reset:empty {
+    display: none;
+  }
+}
+
 @media (max-width: 760px) {
   .usage-hero-companions {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1489,33 +1525,9 @@
 }
 
 @media (max-width: 560px) {
-  .usage-quota-name {
-    flex: 0 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .usage-quota-group {
-    padding: 12px 14px;
-  }
-
+  .usage-balance-strip.single .usage-balance-item,
   .usage-balance-item {
     padding: 12px 14px;
-  }
-
-  .usage-quota-window-row,
-  .usage-quota-list.no-reset .usage-quota-window-row {
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    gap: 5px 10px;
-  }
-
-  .usage-quota-window-row .usage-quota-track {
-    grid-column: 1 / -1;
-    order: 4;
-  }
-
-  .usage-quota-reset {
-    min-width: 0;
   }
 }
 
@@ -1529,5 +1541,16 @@
     border-left: 0;
     padding-top: 10px;
     border-top: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 460px) {
+  .usage-manage-modal .setting-row {
+    justify-items: start;
+  }
+
+  .usage-manage-modal .usage-budget-inputs,
+  .usage-manage-modal .usage-gov-actions {
+    justify-content: flex-start;
   }
 }

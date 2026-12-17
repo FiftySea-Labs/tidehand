@@ -60,7 +60,7 @@ export function QuotaStrip(props: {
     subscriptionAccounts().some((item) => item.windows.some((win) => win.paceRemainingPercent !== null));
 
   const hasAnyResetColumn = () =>
-    subscriptionAccounts().some((item) => item.windows.some((win) => Boolean(win.resetsAt)));
+    subscriptionAccounts().some((item) => item.windows.some((win) => Boolean(win.resetsAt && win.resetsAt > now())));
 
   return (
     <Show when={props.quotas.length > 0}>
@@ -215,9 +215,13 @@ export function QuotaStrip(props: {
                           <div class="usage-quota-inline-balances">
                             <For each={balances()}>
                               {(bal) => {
-                                const depleted = () => Boolean(item.blocked) || bal.amount <= 0;
+                                const depleted = () => bal.amount <= 0;
                                 return (
-                                  <div class="usage-balance-row" data-tone={depleted() ? 'danger' : 'healthy'}>
+                                  <div
+                                    class="usage-balance-row"
+                                    data-tone={depleted() ? 'danger' : 'healthy'}
+                                    data-depleted={depleted() ? 'true' : undefined}
+                                  >
                                     <span class="usage-dot-status">
                                       <span
                                         class={`usage-dot ${depleted() ? 'danger' : 'success'}`}
@@ -273,8 +277,18 @@ export function QuotaStrip(props: {
                   return 'healthy';
                 };
 
+                const dotTone = () => {
+                  if (isDepleted() || tone() === 'danger') return 'danger';
+                  if (item.stale || tone() === 'warning') return 'warning';
+                  return 'success';
+                };
+
                 return (
-                  <article class="usage-balance-item usage-balance-row" data-tone={tone()}>
+                  <article
+                    class="usage-balance-item usage-balance-row"
+                    data-tone={tone()}
+                    data-depleted={isDepleted() ? 'true' : undefined}
+                  >
                     <div class="usage-balance-main">
                       <div class="usage-balance-left">
                         <strong class="usage-quota-name" title={item.connectionName}>
@@ -286,10 +300,7 @@ export function QuotaStrip(props: {
                           </span>
                         </Show>
                         <span class="usage-dot-status">
-                          <span
-                            class={`usage-dot ${isDepleted() ? 'danger' : item.stale ? 'warning' : 'success'}`}
-                            aria-hidden="true"
-                          />
+                          <span class={`usage-dot ${dotTone()}`} aria-hidden="true" />
                           <span class="muted">
                             {isDepleted()
                               ? t('desktop.usage.balanceExhausted')

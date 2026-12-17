@@ -543,18 +543,96 @@ try {
   assert.ok(runText?.includes('Token 用量') && runText.includes('TTFT'), 'Run detail should show Token 用量 and TTFT');
   await win.screenshot({ path: join(evidenceDir, 'run-detail-usage.png') });
 
-  // Narrow 420px check
+  // Medium 960px desktop (sidebar expanded) container-query check: zero clipping on pct/reset columns
   await win.evaluate(() => {
     location.hash = '#/settings/usage';
   });
+  await win.setViewportSize({ width: 960, height: 860 });
+  await win.waitForSelector('.usage-quota-list', { timeout: 8_000 });
+  await win.locator('.usage-quota-section').scrollIntoViewIfNeeded();
+  await win.waitForTimeout(350);
+  const w960Check = await win.evaluate(() => {
+    const list = document.querySelector('.usage-quota-list');
+    if (!list) return { ok: false, reason: 'missing .usage-quota-list' };
+    const listRect = list.getBoundingClientRect();
+    const clipped = [];
+    for (const row of document.querySelectorAll('.usage-quota-window-row')) {
+      for (const sel of ['.usage-quota-pct', '.usage-quota-reset']) {
+        const el = row.querySelector(sel);
+        if (!el?.textContent?.trim()) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.right > listRect.right - 8) {
+          clipped.push({
+            sel,
+            text: el.textContent.trim(),
+            right: Math.round(r.right),
+            listRight: Math.round(listRect.right),
+          });
+        }
+      }
+    }
+    return { ok: clipped.length === 0, listWidth: Math.round(listRect.width), clipped };
+  });
+  console.log('MEDIUM_960_CHECK', JSON.stringify(w960Check));
+  assert.equal(w960Check.ok, true, `Expected 960px quota rows unclipped: ${JSON.stringify(w960Check)}`);
+  await win.screenshot({ path: join(evidenceDir, 'usage-w960.png') });
+
+  // Narrow 420px check (including flush-right 100% alignment + narrow Manage modal alignment)
   await win.setViewportSize({ width: 420, height: 840 });
   await win.waitForSelector('.usage-hero-stage', { timeout: 8_000 });
   await win.locator('.usage-quota-section').scrollIntoViewIfNeeded();
   await win.waitForTimeout(350);
-  const narrowOverflow = await win.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
-  console.log('NARROW_420_OVERFLOW', narrowOverflow);
-  assert.equal(narrowOverflow, false, 'Expected zero horizontal overflow at 420px narrow width');
+  const narrowCheck = await win.evaluate(() => {
+    const overflow = document.documentElement.scrollWidth > window.innerWidth + 2;
+    const rows = Array.from(document.querySelectorAll('.usage-quota-window-row'));
+    const fullRow = rows.find((r) => r.querySelector('.usage-quota-pct')?.textContent?.trim() === '100%');
+    const trackRect = fullRow?.querySelector('.usage-quota-track')?.getBoundingClientRect();
+    const pctRect = fullRow?.querySelector('.usage-quota-pct')?.getBoundingClientRect();
+    const pctAlignedFlush = Boolean(trackRect && pctRect && Math.abs(pctRect.right - trackRect.right) <= 2);
+    return { overflow, pctAlignedFlush };
+  });
+  console.log('NARROW_420_CHECK', JSON.stringify(narrowCheck));
+  assert.equal(narrowCheck.overflow, false, 'Expected zero horizontal overflow at 420px narrow width');
+  assert.equal(
+    narrowCheck.pctAlignedFlush,
+    true,
+    'Expected 100% row without reset text to align flush with track right edge',
+  );
   await win.screenshot({ path: join(evidenceDir, 'usage-narrow-420.png') });
+
+  // Open Manage modal at 420px and assert zero clipping + consistent start alignment
+  await win.locator('button.usage-manage-btn').click();
+  await win.waitForSelector('dialog.usage-manage-modal[open]', { timeout: 5_000 });
+  await win.waitForTimeout(300);
+  const narrowModalCheck = await win.evaluate(() => {
+    const dialog = document.querySelector('dialog.usage-manage-modal');
+    const closeBtn = dialog?.querySelector('header .icon-button');
+    if (!dialog || !closeBtn) return { ok: false };
+    const dRect = dialog.getBoundingClientRect();
+    const cRect = closeBtn.getBoundingClientRect();
+    const controls = Array.from(dialog.querySelectorAll('.setting-row > :last-child')).map((el) => ({
+      left: Math.round(el.getBoundingClientRect().left),
+      right: Math.round(el.getBoundingClientRect().right),
+    }));
+    const leftBaseline = controls[0]?.left ?? 0;
+    const alignedStart = controls.every((c) => Math.abs(c.left - leftBaseline) <= 2);
+    const unclipped = controls.every((c) => c.right <= dRect.right - 1);
+    return {
+      ok: cRect.right <= dRect.right - 4 && dialog.scrollWidth <= dialog.clientWidth + 1 && alignedStart && unclipped,
+      dialogWidth: Math.round(dRect.width),
+      alignedStart,
+      unclipped,
+    };
+  });
+  console.log('NARROW_420_MODAL_CHECK', JSON.stringify(narrowModalCheck));
+  assert.equal(
+    narrowModalCheck.ok,
+    true,
+    `Expected 420px Manage modal unclipped and start-aligned: ${JSON.stringify(narrowModalCheck)}`,
+  );
+  await win.screenshot({ path: join(evidenceDir, 'usage-narrow-420-modal.png') });
+  await win.locator('dialog.usage-manage-modal header .icon-button').click();
+  await win.waitForTimeout(220);
 
   // Light + Simplified Chinese check (directly comparable to user-reported Chinese Light UI)
   await win.setViewportSize({ width: 1280, height: 860 });
