@@ -640,9 +640,14 @@ export function MessageItem(props: {
   const assistantSummary = createMemo(() =>
     assistantCollapsible() ? buildAssistantFoldSummary(props.message.text) : undefined,
   );
-  const canReadAloud = createMemo(() => isSpeechTtsSupported() && Boolean(stripMarkdownForSpeech(props.message.text)));
+  const hasRawReadableText = () => isSpeechTtsSupported() && Boolean(props.message.text.trim());
+  // Defer regex-heavy Markdown stripping until the overflow menu opens so mounting
+  // historical assistant messages stays cheap during virtualization and scroll.
+  const canReadAloud = createMemo(
+    () => moreOpen() && hasRawReadableText() && Boolean(stripMarkdownForSpeech(props.message.text)),
+  );
   const hasBotOverflow = () =>
-    Boolean(canReadAloud() || props.onSideQuestion || !props.archived || props.message.runId);
+    Boolean(hasRawReadableText() || props.onSideQuestion || !props.archived || props.message.runId);
 
   const speechState = useSpeechTtsState();
   const isSpeakingThis = () => speechState().messageId === props.message.id && speechState().status !== 'idle';

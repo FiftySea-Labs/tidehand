@@ -18,6 +18,8 @@
   background: linear-gradient(to bottom, transparent, var(--surface));
   pointer-events: none;
   z-index: 1;
+  contain: strict;
+  transform: translateZ(0);
 }
 .composer-collar-stack {
   display: grid;

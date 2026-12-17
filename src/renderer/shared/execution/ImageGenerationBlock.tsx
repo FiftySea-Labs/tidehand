@@ -5,16 +5,12 @@ import type {
   ImageGenerationUiBlock,
   ObjectRef,
 } from '../../../shared/host';
-import { createHostQuery, invoke } from '../../app/host';
+import { invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { AttachmentPreviewModal, formatBytes } from './AttachmentPreviewModal';
-
-type AttachmentPayload = {
-  meta: AttachmentMeta;
-  dataUrl?: string;
-};
+import { useAttachmentPreviewSrc } from './attachment-preview-url';
 
 const MATRIX_COLS = 7;
 const MATRIX_ROWS = 5;
@@ -70,11 +66,11 @@ export function ImageGenerationBlock(props: {
     (props.botId ? { kind: 'bot', id: props.botId } : undefined) ??
     (props.block.attachment?.botId ? { kind: 'bot', id: props.block.attachment.botId } : undefined);
 
-  const attachmentPayload = createHostQuery<AttachmentPayload>('attachments.read', () =>
-    props.block.status === 'completed' && props.block.attachment && resolvedOwner()
-      ? { owner: resolvedOwner(), attachmentId: props.block.attachment.id }
-      : undefined,
-  );
+  const preview = useAttachmentPreviewSrc({
+    enabled: () => props.block.status === 'completed' && Boolean(props.block.attachment && resolvedOwner()),
+    owner: resolvedOwner,
+    attachmentId: () => props.block.attachment?.id,
+  });
 
   createEffect(
     () => [props.block.attachment?.id, props.block.status] as const,
@@ -98,16 +94,16 @@ export function ImageGenerationBlock(props: {
     },
   );
 
-  const dataUrl = () => attachmentPayload.data()?.dataUrl;
+  const imageSrc = () => preview.src();
   const isGenerating = () => props.block.status === 'generating';
   const isCompletedLoading = () =>
-    props.block.status === 'completed' && Boolean(props.block.attachment) && !dataUrl() && attachmentPayload.loading();
-  const hasImage = () => props.block.status === 'completed' && Boolean(dataUrl()) && !imageError();
+    props.block.status === 'completed' && Boolean(props.block.attachment) && !imageSrc() && preview.loading();
+  const hasImage = () => props.block.status === 'completed' && Boolean(imageSrc()) && !imageError();
   const isFailed = () =>
     props.block.status === 'failed' ||
     props.block.status === 'interrupted' ||
     imageError() ||
-    (props.block.status === 'completed' && !isCompletedLoading() && !dataUrl());
+    (props.block.status === 'completed' && !isCompletedLoading() && !imageSrc());
 
   const dimensions = () => {
     const nat = naturalSize();
@@ -128,7 +124,7 @@ export function ImageGenerationBlock(props: {
     if (props.block.status === 'interrupted') {
       return t('desktop.execution.imageGenerationWasInterrupted');
     }
-    if (imageError() || (props.block.status === 'completed' && !dataUrl())) {
+    if (imageError() || (props.block.status === 'completed' && !imageSrc())) {
       return t('desktop.execution.generatedImagePreviewIsUnavailable');
     }
     return props.block.error || t('desktop.execution.imageGenerationFailed');
@@ -205,15 +201,21 @@ export function ImageGenerationBlock(props: {
             >
               <img
                 class="img-gen-image"
-                src={dataUrl()!}
+                src={imageSrc()!}
                 alt={props.block.prompt || props.block.attachment?.name || t('desktop.execution.generatedImage')}
+                loading="lazy"
+                decoding="async"
                 onLoad={(e) => {
                   const el = e.currentTarget;
                   if (el.naturalWidth > 0 && el.naturalHeight > 0) {
                     setNaturalSize({ width: el.naturalWidth, height: el.naturalHeight });
                   }
                 }}
-                onError={() => setImageError(true)}
+                onError={() => {
+                  if (!preview.handleDecodeError()) {
+                    setImageError(true);
+                  }
+                }}
               />
             </button>
             <div class="img-gen-actions">

@@ -43,10 +43,10 @@ describe('Desktop long-conversation true virtualization (@tanstack/virtual-core)
 
     try {
       states.push(v.isVirtualized()); // 100 -> false
-      setCount(101);
+      setCount(VIRTUALIZATION_ENABLE_THRESHOLD + 1);
       flush();
       states.push(v.isVirtualized()); // 101 -> true
-      setCount(95);
+      setCount(VIRTUALIZATION_DISABLE_THRESHOLD + 5);
       flush();
       states.push(v.isVirtualized()); // 95 -> still true
       setCount(VIRTUALIZATION_DISABLE_THRESHOLD);
@@ -55,7 +55,7 @@ describe('Desktop long-conversation true virtualization (@tanstack/virtual-core)
       setCount(VIRTUALIZATION_DISABLE_THRESHOLD - 1);
       flush();
       states.push(v.isVirtualized()); // 89 -> false
-      setCount(100);
+      setCount(VIRTUALIZATION_ENABLE_THRESHOLD);
       flush();
       states.push(v.isVirtualized()); // 100 -> stays false until > 100
     } finally {

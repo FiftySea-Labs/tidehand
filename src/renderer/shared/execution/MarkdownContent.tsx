@@ -931,6 +931,7 @@ export function MarkdownContent(props: {
             img.src = res.url;
             img.alt = slot.dataset.localImgAlt ?? res.name;
             img.loading = 'lazy';
+            img.decoding = 'async';
             img.className = 'md-local-img';
             img.onerror = () => {
               const fallback = document.createElement('span');
@@ -1003,6 +1004,7 @@ export function MarkdownContent(props: {
     img.src = src;
     img.alt = gate.dataset.remoteImgAlt ?? '';
     img.loading = 'lazy';
+    img.decoding = 'async';
     img.className = 'a2ui-image';
     gate.replaceWith(img);
   }

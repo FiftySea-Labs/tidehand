@@ -15,7 +15,7 @@ export const VIRTUALIZATION_ENABLE_THRESHOLD = 100;
 /** Row count below which an already-virtualized list returns to static DOM flow (hysteresis). */
 export const VIRTUALIZATION_DISABLE_THRESHOLD = 90;
 
-const DEFAULT_OVERSCAN = 6;
+const DEFAULT_OVERSCAN = 8;
 const DEFAULT_GAP_PX = 14;
 const SCROLL_END_THRESHOLD_PX = 80;
 

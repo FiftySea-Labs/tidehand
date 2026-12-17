@@ -19,6 +19,12 @@ export interface MountedReadingCandidate {
 }
 
 export interface ConversationNavAdapter {
+  /**
+   * When false (e.g. single-document reading surfaces), skips viewport IntersectionObserver
+   * candidate tracking and reads `getMountedReadingCandidates` directly. Defaults to true.
+   */
+  readonly useViewportCandidateObserver?: boolean;
+
   /** Returns mounted, non-streaming, unfolded candidates eligible for Layer 1 outline navigation. */
   getMountedReadingCandidates(scroller: HTMLElement): readonly MountedReadingCandidate[];
 
@@ -176,6 +182,7 @@ export interface SingleDocumentNavAdapterOptions {
  */
 export function createSingleDocumentNavAdapter(options: SingleDocumentNavAdapterOptions): ConversationNavAdapter {
   return {
+    useViewportCandidateObserver: false,
     getMountedReadingCandidates() {
       const element = options.getElement();
       const id = options.getDocumentId();

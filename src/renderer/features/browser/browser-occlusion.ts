@@ -130,6 +130,51 @@ export interface BrowserOcclusionGuardOptions {
  * intersecting popovers so the native Electron `WebContentsView` is swapped
  * cleanly with a live captured JPEG snapshot and never covers modals or flashes white.
  */
+const OCCLUDER_ATTRIBUTE_NAMES = new Set(['open', 'data-popover-open', 'data-modal-open', 'hidden']);
+
+function isPotentiallyOccludingMutation(records: readonly MutationRecord[]): boolean {
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i]!;
+    const targetEl = record.target instanceof Element ? record.target : record.target.parentElement;
+    if (!targetEl) return true;
+    // Scrollable transcript mutations (streaming spans, hover classes, virtual rows) cannot occlude
+    // the browser dock unless an explicit modal/popover attribute or dialog element is involved.
+    const insideTranscript = targetEl.closest('.transcript, .entity-scroll') !== null;
+    if (!insideTranscript) return true;
+    if (record.type === 'attributes') {
+      if (record.attributeName && OCCLUDER_ATTRIBUTE_NAMES.has(record.attributeName)) return true;
+      continue;
+    }
+    for (let j = 0; j < record.addedNodes.length; j += 1) {
+      const node = record.addedNodes[j];
+      if (
+        node instanceof Element &&
+        (node.tagName === 'DIALOG' ||
+          node.hasAttribute('data-popover-open') ||
+          node.hasAttribute('data-modal-open') ||
+          node.getAttribute('role') === 'dialog' ||
+          node.getAttribute('role') === 'menu')
+      ) {
+        return true;
+      }
+    }
+    for (let j = 0; j < record.removedNodes.length; j += 1) {
+      const node = record.removedNodes[j];
+      if (
+        node instanceof Element &&
+        (node.tagName === 'DIALOG' ||
+          node.hasAttribute('data-popover-open') ||
+          node.hasAttribute('data-modal-open') ||
+          node.getAttribute('role') === 'dialog' ||
+          node.getAttribute('role') === 'menu')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function createBrowserOcclusionGuard(options: BrowserOcclusionGuardOptions) {
   const doc = options.doc ?? document;
   let occluded = false;
@@ -190,12 +235,19 @@ export function createBrowserOcclusionGuard(options: BrowserOcclusionGuardOption
   }
 
   const observer =
-    typeof MutationObserver !== 'undefined' && doc.body ? new MutationObserver(() => scheduleEvaluate()) : undefined;
+    typeof MutationObserver !== 'undefined' && doc.body
+      ? new MutationObserver((records) => {
+          if (isPotentiallyOccludingMutation(records)) {
+            scheduleEvaluate();
+          }
+        })
+      : undefined;
   observer?.observe(doc.body, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['open', 'data-popover-open', 'data-modal-open', 'class', 'style', 'hidden'],
+    // Omit `style` so high-frequency inline transform/animation updates during scrolling never trigger full-doc scans.
+    attributeFilter: ['open', 'data-popover-open', 'data-modal-open', 'class', 'hidden'],
   });
 
   const onToggle = () => scheduleEvaluate();
@@ -213,6 +265,7 @@ export function createBrowserOcclusionGuard(options: BrowserOcclusionGuardOption
     dispose() {
       disposed = true;
       transitionEpoch += 1;
+      scheduled = false;
       observer?.disconnect();
       doc.removeEventListener('toggle', onToggle, true);
       if (typeof window !== 'undefined') {

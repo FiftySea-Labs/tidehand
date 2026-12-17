@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -68,6 +68,14 @@ export function WorkspaceFilesPanel(props: {
 
   let sortBtnRef: HTMLButtonElement | undefined;
   let moreBtnRef: HTMLButtonElement | undefined;
+  let scrollRafId: number | undefined;
+
+  onCleanup(() => {
+    if (scrollRafId !== undefined && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafId);
+      scrollRafId = undefined;
+    }
+  });
 
   const tree = useWorkspaceFileTree({
     botId: () => props.botId,
@@ -593,7 +601,17 @@ export function WorkspaceFilesPanel(props: {
         role="tree"
         aria-label={t('desktop.bots.workspaceFiles')}
         onScroll={(event) => {
-          if (shouldWindow()) setScrollTop(event.currentTarget.scrollTop);
+          if (!shouldWindow()) return;
+          const target = event.currentTarget;
+          if (scrollRafId !== undefined) return;
+          if (typeof requestAnimationFrame === 'function') {
+            scrollRafId = requestAnimationFrame(() => {
+              scrollRafId = undefined;
+              setScrollTop(target.scrollTop);
+            });
+          } else {
+            setScrollTop(target.scrollTop);
+          }
         }}
         onKeyDown={handleViewportKeyDown}
         onDragOver={(event) => {

@@ -164,7 +164,7 @@ export function RunDetailCanvas(props: {
   const readingGuide = createConversationNavGuide({
     sessionKey: runId,
     turns: () => [],
-    refreshKey: () => `${isActive() ? '1' : '0'}:${props.run.text?.length ?? 0}:${resultEl() ? '1' : '0'}`,
+    refreshKey: () => `${isActive() ? '1' : `0:${props.run.text?.length ?? 0}`}:${resultEl() ? '1' : '0'}`,
     adapter: createSingleDocumentNavAdapter({
       getElement: () => (isActive() ? null : resultEl()),
       getDocumentId: runId,

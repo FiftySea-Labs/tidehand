@@ -326,7 +326,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     refreshKey: () => {
       const items = transcript();
       const tail = items.at(-1);
-      return `${items.length}:${inProgress() ? '1' : '0'}:${tail?.id ?? ''}:${tail?.text.length ?? 0}`;
+      return `${items.length}:${inProgress() ? '1' : '0'}:${tail?.id ?? ''}`;
     },
   });
 

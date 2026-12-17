@@ -303,11 +303,13 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     props.onVirtualizerReady?.(undefined);
   });
 
+  // Derive A2UI lookup blocks solely from persisted transcript entries so high-frequency streaming
+  // text deltas never re-scan the entire history or invalidate user bubble memos.
   const sessionA2uiBlocks = createMemo(() =>
     collectA2uiBlocksFromMessages(
-      unifiedItems().map((entry) => ({
-        text: entry.message.text,
-        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+      props.transcript.map((message) => ({
+        text: message.text,
+        uiBlocks: message.uiBlocks ?? (message.runId ? props.runsById.get(message.runId)?.uiBlocks : undefined),
       })),
     ),
   );
@@ -318,7 +320,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
       botsById={props.botsById}
       sessionId={props.sessionId}
       message={item().message}
-      sessionA2uiBlocks={sessionA2uiBlocks()}
+      sessionA2uiBlocks={item().message.role === 'user' ? sessionA2uiBlocks() : undefined}
       run={item().run}
       streaming={item().streaming}
       settledFromStream={item().settledFromStream}
