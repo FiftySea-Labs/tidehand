@@ -208,14 +208,30 @@ export async function executeBrowserInteraction(
     await ensureBackgroundFocusEmulation(page, deps.focusEmulatedPages);
     const dir = typeof input.direction === 'string' ? input.direction : 'down';
     const amount = typeof input.amount === 'number' ? input.amount : 700;
-    await page.evaluate(
-      ({ d, amt }) => {
-        if (d === 'top') window.scrollTo(0, 0);
-        else if (d === 'bottom') window.scrollTo(0, document.body.scrollHeight);
-        else window.scrollBy(0, d === 'up' ? -amt : amt);
-      },
-      { d: dir, amt: amount },
-    );
+    try {
+      await withTimeout(
+        page.evaluate(
+          ({ d, amt }) => {
+            if (d === 'top') window.scrollTo(0, 0);
+            else if (d === 'bottom') window.scrollTo(0, document.body.scrollHeight);
+            else window.scrollBy(0, d === 'up' ? -amt : amt);
+          },
+          { d: dir, amt: amount },
+        ),
+        EVAL_TIMEOUT_MS,
+        'browser_act_scroll',
+      );
+    } catch (err) {
+      if (err instanceof BrowserTimeoutError) {
+        throw new HostError('BROWSER_ACTION_FAILED', {
+          action: 'scroll',
+          reason: err.message,
+          timedOut: true,
+          timeoutMs: err.timeoutMs,
+        });
+      }
+      throw err;
+    }
     const pos = await waitTwoAnimationFrames(page).catch(() => ({ scrollX: 0, scrollY: 0 }));
     return {
       ok: true,
@@ -520,18 +536,40 @@ export async function executeBrowserExportPdf(
     )) as { data?: string };
     if (!printed?.data) throw new Error('Empty PDF payload');
     pdfBytes = Buffer.from(printed.data, 'base64');
-  } catch {
-    pdfBytes = await withTimeout(
-      page.pdf({
-        format: format as 'A4' | 'Letter' | 'Legal',
-        landscape,
-        printBackground,
-      }),
-      PDF_TIMEOUT_MS,
-      'page.pdf',
-    );
+  } catch (err) {
+    if (err instanceof BrowserTimeoutError) {
+      throw new HostError('BROWSER_ACTION_FAILED', {
+        action: 'export_pdf',
+        reason: err.message,
+        timedOut: true,
+        timeoutMs: err.timeoutMs,
+      });
+    }
+    try {
+      pdfBytes = await withTimeout(
+        page.pdf({
+          format: format as 'A4' | 'Letter' | 'Legal',
+          landscape,
+          printBackground,
+        }),
+        PDF_TIMEOUT_MS,
+        'page.pdf',
+      );
+    } catch (fallbackErr) {
+      if (fallbackErr instanceof BrowserTimeoutError) {
+        throw new HostError('BROWSER_ACTION_FAILED', {
+          action: 'export_pdf',
+          reason: fallbackErr.message,
+          timedOut: true,
+          timeoutMs: fallbackErr.timeoutMs,
+        });
+      }
+      throw fallbackErr;
+    }
   } finally {
-    await cdp?.detach().catch(() => {});
+    if (cdp) {
+      await withTimeout(cdp.detach(), 2_000, 'cdp.detach').catch(() => {});
+    }
   }
 
   const title = await page.title().catch(() => '');

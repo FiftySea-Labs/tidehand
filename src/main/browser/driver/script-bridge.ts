@@ -166,13 +166,17 @@ export async function executeBrowserRunScript(
         return { ok: true, key, url: page.url() };
       },
       scroll: async (direction = 'down', amount = 700) => {
-        await page.evaluate(
-          ({ d, amt }) => {
-            if (d === 'top') window.scrollTo(0, 0);
-            else if (d === 'bottom') window.scrollTo(0, document.body.scrollHeight);
-            else window.scrollBy(0, d === 'up' ? -amt : amt);
-          },
-          { d: direction, amt: amount },
+        await withTimeout(
+          page.evaluate(
+            ({ d, amt }) => {
+              if (d === 'top') window.scrollTo(0, 0);
+              else if (d === 'bottom') window.scrollTo(0, document.body.scrollHeight);
+              else window.scrollBy(0, d === 'up' ? -amt : amt);
+            },
+            { d: direction, amt: amount },
+          ),
+          EVAL_TIMEOUT_MS,
+          'browser_script_scroll',
         );
         await page.waitForTimeout(100);
         return { ok: true, direction };

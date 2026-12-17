@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { createLogger } from '../diagnostics/logger';
-import { withTimeout } from './driver/timeout';
+import { BrowserTimeoutError, withTimeout } from './driver/timeout';
 import { buildSessionUserAgent } from './identity';
 import { shouldActivateNewBrowserTab } from './tab-guards';
 import type { BrowserDockHostMode, ResolvedBrowserProfile } from './types';
 
 export const DEFAULT_CDP_COMMAND_TIMEOUT_MS = 25_000;
-export const DEFAULT_CDP_CAPTURE_TIMEOUT_MS = 8_000;
+export const DEFAULT_CDP_CAPTURE_TIMEOUT_MS = 6_000;
 export const DEFAULT_CDP_CAPTURE_FALLBACK_TIMEOUT_MS = 2_000;
 export const DEFAULT_CDP_DETACH_TIMEOUT_MS = 2_000;
 
@@ -140,15 +140,33 @@ export function connectElectronCdpClient<TEntry extends CdpLiveViewEntry>(
     const wc = entry.view.webContents;
     const isCapture = method === 'Page.captureScreenshot';
     const timeoutMs = isCapture ? deps.cdpCaptureTimeoutMs : deps.cdpCommandTimeoutMs;
-    const temporarilyRevealParked = isCapture && entry.hostMode === 'parked' && !wc.isDestroyed();
+    let revealedParked = false;
 
-    if (temporarilyRevealParked) {
-      entry.parkedCaptureCount += 1;
-      entry.view.setVisible(true);
-      if (typeof wc.setBackgroundThrottling === 'function') {
-        wc.setBackgroundThrottling(false);
+    if (isCapture && entry.hostMode === 'parked' && !wc.isDestroyed()) {
+      try {
+        entry.view.setVisible(true);
+        entry.parkedCaptureCount += 1;
+        revealedParked = true;
+        if (typeof wc.setBackgroundThrottling === 'function') {
+          wc.setBackgroundThrottling(false);
+        }
+      } catch {
+        // Proceed without parked visibility boost if native view state rejects setVisible.
       }
     }
+
+    const restoreParkedVisibility = () => {
+      if (!revealedParked) return;
+      revealedParked = false;
+      entry.parkedCaptureCount = Math.max(0, entry.parkedCaptureCount - 1);
+      if (entry.parkedCaptureCount === 0 && entry.hostMode === 'parked' && !wc.isDestroyed()) {
+        try {
+          entry.view.setVisible(false);
+        } catch {
+          // Ignore visibility teardown if the native view was already detached.
+        }
+      }
+    };
 
     // Invoke `sendCommand` synchronously before awaiting so Chromium's native DevTools agent
     // receives commands in exact wire order without head-of-line blocking the WebSocket loop.
@@ -156,16 +174,7 @@ export function connectElectronCdpClient<TEntry extends CdpLiveViewEntry>(
     try {
       rawPromise = wc.debugger.sendCommand(method, nativeParams, route.nativeId);
     } catch (err) {
-      if (temporarilyRevealParked) {
-        entry.parkedCaptureCount = Math.max(0, entry.parkedCaptureCount - 1);
-        if (entry.parkedCaptureCount === 0 && entry.hostMode === 'parked' && !wc.isDestroyed()) {
-          try {
-            entry.view.setVisible(false);
-          } catch {
-            // Ignore visibility teardown if the native view was already detached.
-          }
-        }
-      }
+      restoreParkedVisibility();
       fail(err);
       return;
     }
@@ -175,14 +184,16 @@ export function connectElectronCdpClient<TEntry extends CdpLiveViewEntry>(
         const res = await withTimeout(rawPromise, timeoutMs, `CDP:${method}`);
         reply(deps.mapFramePayload(entry, method, res));
       } catch (err) {
-        cdpLog.warn('Electron CDP command failed or timed out', {
-          method,
-          tabId: entry.tabId,
-          hostMode: entry.hostMode,
-          timeoutMs,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        if (isCapture && entry.hostMode === 'parked' && !wc.isDestroyed()) {
+        if (err instanceof BrowserTimeoutError || isCapture) {
+          cdpLog.warn('Electron CDP command timed out or failed capture', {
+            method,
+            tabId: entry.tabId,
+            hostMode: entry.hostMode,
+            timeoutMs,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (isCapture && entry.hostMode === 'parked' && !wc.isDestroyed() && socket.readyState === 1) {
           const fallback = await captureParkedPageFallback(entry, nativeParams, deps.cdpCaptureFallbackTimeoutMs);
           if (fallback) {
             reply(fallback);
@@ -191,16 +202,7 @@ export function connectElectronCdpClient<TEntry extends CdpLiveViewEntry>(
         }
         fail(err);
       } finally {
-        if (temporarilyRevealParked) {
-          entry.parkedCaptureCount = Math.max(0, entry.parkedCaptureCount - 1);
-          if (entry.parkedCaptureCount === 0 && entry.hostMode === 'parked' && !wc.isDestroyed()) {
-            try {
-              entry.view.setVisible(false);
-            } catch {
-              // Ignore visibility teardown if the native view was already detached.
-            }
-          }
-        }
+        restoreParkedVisibility();
       }
     })();
   };

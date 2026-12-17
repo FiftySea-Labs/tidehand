@@ -74,13 +74,7 @@ function resolveToolExecutionTimeoutMs(toolName: string, input: Data, overrideMs
         : MAX_BROWSER_SCRIPT_TIMEOUT_MS;
     return requested + 15_000;
   }
-  if (toolName === 'browser_act' && input.action === 'wait') {
-    const waitMs =
-      typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
-        ? Math.min(10_000, Math.max(0, input.waitMs))
-        : 5_000;
-    return Math.max(TOOL_EXECUTION_TIMEOUT_MS, waitMs + 15_000);
-  }
+  // `browser_act` wait is schema-capped at 10s, well inside the 30s default ceiling.
   return TOOL_EXECUTION_TIMEOUT_MS;
 }
 
@@ -91,14 +85,35 @@ export function createPlaywrightBrowserDriver(options: {
   getSettings: () => { enabled: boolean; headless: boolean; allowLocalhost: boolean; allowedDomains: string[] };
   onActivity?: (profileKey: string) => void;
   toolExecutionTimeoutMs?: number;
+  probeTimeoutMs?: number;
 }) {
   const sessions = new Map<string, ProfileRuntimeSession>();
   const opening = new Map<string, Promise<ProfileRuntimeSession>>();
+  const closing = new Map<string, Promise<void>>();
+  const sessionEpochByProfile = new Map<string, number>();
   const focusEmulatedPages: FocusEmulationSessionMap = new WeakMap();
   const taint = new SecretTaintTracker();
   const scriptedGuard = new ScriptedDocumentGuard();
   const navGenerationByTab = new Map<string, number>();
   let lastRevision = 0;
+
+  function currentSessionEpoch(profileKey: string): number {
+    return sessionEpochByProfile.get(profileKey) ?? 0;
+  }
+
+  function bumpSessionEpoch(profileKey: string): number {
+    const next = currentSessionEpoch(profileKey) + 1;
+    sessionEpochByProfile.set(profileKey, next);
+    return next;
+  }
+
+  async function closeResourcesBounded(browser?: Browser, context?: BrowserContext): Promise<void> {
+    if (browser) {
+      await withTimeout(browser.close(), SESSION_CLOSE_TIMEOUT_MS, 'browser.close').catch(() => {});
+    } else if (context) {
+      await withTimeout(context.close(), SESSION_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
+    }
+  }
 
   function bumpNavGeneration(tabId: string): number {
     const next = (navGenerationByTab.get(tabId) ?? 0) + 1;
@@ -280,6 +295,12 @@ export function createPlaywrightBrowserDriver(options: {
 
   async function ensureSession(profile: ResolvedBrowserProfile): Promise<ProfileRuntimeSession> {
     if (!options.getSettings().enabled) throw new HostError('BROWSER_DISABLED');
+    // Wait for any in-flight teardown on this profile so persistent Chromium contexts
+    // never collide on `SingletonLock`.
+    const pendingClose = closing.get(profile.key);
+    if (pendingClose) {
+      await pendingClose.catch(() => {});
+    }
     const existing = sessions.get(profile.key);
     if (existing && !existing.closed) {
       touchSession(existing);
@@ -288,17 +309,30 @@ export function createPlaywrightBrowserDriver(options: {
     const inflight = opening.get(profile.key);
     if (inflight) return inflight;
 
+    const epoch = currentSessionEpoch(profile.key);
     const promise = (async (): Promise<ProfileRuntimeSession> => {
+      const assertAlive = async (browser?: Browser, context?: BrowserContext) => {
+        if (currentSessionEpoch(profile.key) !== epoch) {
+          await closeResourcesBounded(browser, context);
+          throw new HostError('RUN_CANCELLED');
+        }
+      };
+
       const chromium = await loadPlaywrightChromium();
+      await assertAlive();
       let browser: Browser | undefined;
       let context: BrowserContext;
 
       if (options.electronController) {
         const wsUrl = await options.electronController.getCdpEndpoint(profile);
+        await assertAlive();
         browser = await chromium.connectOverCDP(wsUrl);
+        await assertAlive(browser);
         const ctx = browser.contexts()[0];
-        if (!ctx)
+        if (!ctx) {
+          await closeResourcesBounded(browser);
           throw new HostError('BROWSER_START_FAILED', { reason: 'No Electron browser context exposed by CDP relay.' });
+        }
         context = ctx;
       } else {
         const headless = options.getSettings().headless;
@@ -322,6 +356,7 @@ export function createPlaywrightBrowserDriver(options: {
             '--disable-dev-shm-usage',
           ],
         });
+        await assertAlive(undefined, context);
       }
 
       const sess: ProfileRuntimeSession = {
@@ -353,6 +388,7 @@ export function createPlaywrightBrowserDriver(options: {
 
       const livePages = context.pages().filter((p) => !p.isClosed());
       const firstPage = livePages[0] ?? (await context.newPage());
+      await assertAlive(browser, context);
       for (const p of context.pages()) {
         if (!p.isClosed()) trackPage(sess, p);
       }
@@ -463,6 +499,27 @@ export function createPlaywrightBrowserDriver(options: {
     resolveLocator,
   };
 
+  function resetProfileSession(
+    profileKey: string,
+    meta: { toolName: string; reason: 'timeout' | 'abort'; executionTimeoutMs?: number },
+  ): void {
+    driverLog.warn('Resetting browser CDP session after interrupted tool execution', {
+      profileKey,
+      toolName: meta.toolName,
+      reason: meta.reason,
+      ...(meta.executionTimeoutMs !== undefined ? { executionTimeoutMs: meta.executionTimeoutMs } : {}),
+    });
+    // Detach native Electron debuggers to abort stuck Chromium CDP commands and
+    // evict the Playwright CDP session / in-flight opening promise so the next call
+    // reconnects cleanly without inheriting wedged state.
+    try {
+      options.electronController?.detachDebuggers?.(profileKey);
+    } catch {
+      // Best-effort debugger reset.
+    }
+    void closeProfileSession(profileKey);
+  }
+
   const sensitivityDeps: BrowserSensitivityDeps = {
     sessions,
     taint,
@@ -473,6 +530,10 @@ export function createPlaywrightBrowserDriver(options: {
     ensureSession,
     resolvePage,
     resolveLocator,
+    ...(options.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
+    onProbeInterrupted: (profileKey, reason) => {
+      resetProfileSession(profileKey, { toolName: 'inspectSensitivity', reason });
+    },
   };
 
   const scriptBridgeDeps: BrowserScriptBridgeDeps = {
@@ -565,19 +626,18 @@ export function createPlaywrightBrowserDriver(options: {
       {
         executionTimeoutMs,
         onExecutionTimeout: () => {
-          driverLog.warn('Browser tool execution timed out; resetting CDP session', {
-            profileKey: ctx.profile.key,
+          resetProfileSession(ctx.profile.key, {
             toolName,
+            reason: 'timeout',
             executionTimeoutMs,
           });
-          // Detach native Electron debuggers to abort stuck Chromium CDP commands and
-          // evict the Playwright CDP session so the next tool call reconnects cleanly.
-          try {
-            options.electronController?.detachDebuggers?.(ctx.profile.key);
-          } catch {
-            // Best-effort debugger reset.
-          }
-          void closeProfileSession(ctx.profile.key);
+        },
+        onAbort: () => {
+          resetProfileSession(ctx.profile.key, {
+            toolName,
+            reason: 'abort',
+            executionTimeoutMs,
+          });
         },
       },
     );
@@ -616,21 +676,36 @@ export function createPlaywrightBrowserDriver(options: {
   }
 
   async function closeProfileSession(profileKey: string): Promise<void> {
+    bumpSessionEpoch(profileKey);
     opening.delete(profileKey);
     const sess = sessions.get(profileKey);
-    if (!sess) return;
-    sess.closed = true;
-    sessions.delete(profileKey);
-    if (sess.idleTimer) clearTimeout(sess.idleTimer);
-    if (sess.browser) {
-      await withTimeout(sess.browser.close(), SESSION_CLOSE_TIMEOUT_MS, 'browser.close').catch(() => {});
-    } else {
-      await withTimeout(sess.context.close(), SESSION_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
+    if (sess) {
+      sess.closed = true;
+      sessions.delete(profileKey);
+      if (sess.idleTimer) clearTimeout(sess.idleTimer);
+    }
+    const previousClose = closing.get(profileKey);
+    const closeTask = (async () => {
+      if (previousClose) {
+        await previousClose.catch(() => {});
+      }
+      if (sess) {
+        await closeResourcesBounded(sess.browser, sess.context);
+      }
+    })();
+    closing.set(profileKey, closeTask);
+    try {
+      await closeTask;
+    } finally {
+      if (closing.get(profileKey) === closeTask) {
+        closing.delete(profileKey);
+      }
     }
   }
 
   async function closeAll(): Promise<void> {
-    await Promise.allSettled([...sessions.keys()].map((key) => closeProfileSession(key)));
+    const keys = new Set([...sessions.keys(), ...opening.keys()]);
+    await Promise.allSettled([...keys].map((key) => closeProfileSession(key)));
   }
 
   return {

@@ -305,30 +305,38 @@ export async function probeVisibleSensitiveForms(
   ).catch(() => ({ hasVisiblePasswordInput: false, hasVisiblePaymentInput: false }));
 }
 
-export async function probeElement(locator: Locator, pageUrl: string): Promise<ElementSensitivityProbe> {
+export async function probeElement(
+  locator: Locator,
+  pageUrl: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<ElementSensitivityProbe> {
   try {
-    const info = await locator.evaluate((el) => {
-      const htmlEl = el as HTMLElement & { value?: string };
-      return {
-        tag: (el.tagName || '').toLowerCase(),
-        type: (el.getAttribute('type') || '').toLowerCase(),
-        role: (el.getAttribute('role') || '').toLowerCase(),
-        autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
-        name: el.getAttribute('name') || el.getAttribute('id') || '',
-        label: (
-          el.getAttribute('aria-label') ||
-          htmlEl.innerText ||
-          htmlEl.value ||
-          el.getAttribute('placeholder') ||
-          el.getAttribute('title') ||
-          ''
-        )
-          .trim()
-          .slice(0, 120),
-        href: el.getAttribute('href') || '',
-        hasDownload: el.hasAttribute('download'),
-      };
-    });
+    const info = await withTimeout(
+      locator.evaluate((el) => {
+        const htmlEl = el as HTMLElement & { value?: string };
+        return {
+          tag: (el.tagName || '').toLowerCase(),
+          type: (el.getAttribute('type') || '').toLowerCase(),
+          role: (el.getAttribute('role') || '').toLowerCase(),
+          autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
+          name: el.getAttribute('name') || el.getAttribute('id') || '',
+          label: (
+            el.getAttribute('aria-label') ||
+            htmlEl.innerText ||
+            htmlEl.value ||
+            el.getAttribute('placeholder') ||
+            el.getAttribute('title') ||
+            ''
+          )
+            .trim()
+            .slice(0, 120),
+          href: el.getAttribute('href') || '',
+          hasDownload: el.hasAttribute('download'),
+        };
+      }),
+      timeoutMs,
+      'probeElement',
+    );
     return { ...info, pageUrl };
   } catch {
     return { pageUrl };

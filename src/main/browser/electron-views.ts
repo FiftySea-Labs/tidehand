@@ -398,7 +398,9 @@ export function createElectronBrowserController(options?: {
       entry.hostMode = 'parked';
     }
     entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
-    entry.view.setVisible(false);
+    if (entry.parkedCaptureCount === 0) {
+      entry.view.setVisible(false);
+    }
     if (!entry.view.webContents.isDestroyed()) entry.view.webContents.setAudioMuted(true);
   }
 
