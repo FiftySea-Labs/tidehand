@@ -543,6 +543,15 @@ public final class TideHandLiveActivityModule: Module {
       ]
     }
 
+    Function("hasActiveNotification") { () -> Bool in
+      #if canImport(ActivityKit)
+      if #available(iOS 16.2, *) {
+        return Activity<TideHandLiveActivityAttributes>.activities.contains { $0.activityState != .dismissed }
+      }
+      #endif
+      return false
+    }
+
     AsyncFunction("startOrUpdate") { (payload: [String: Any], promise: Promise) in
       #if canImport(ActivityKit)
       if #available(iOS 16.2, *) {

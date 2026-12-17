@@ -97,6 +97,10 @@ class TideHandMessagingService : FirebaseMessagingService() {
     }
 
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (opened?.kind == "run.completed" || opened?.kind == "run.failed") {
+      // Clear any lingering Live Update progress banner when a terminal run push arrives.
+      manager.cancel(LIVE_ACTIVITY_NOTIFICATION_ID)
+    }
     val notificationId = (opened?.collapseId ?: message.messageId ?: System.currentTimeMillis().toString()).hashCode()
     manager.notify(notificationId, builder.build())
   }
@@ -121,5 +125,6 @@ class TideHandMessagingService : FirebaseMessagingService() {
   companion object {
     const val CHANNEL_ATTENTION = "tidehand_attention"
     const val CHANNEL_RUNS = "tidehand_runs"
+    const val LIVE_ACTIVITY_NOTIFICATION_ID = 7042
   }
 }

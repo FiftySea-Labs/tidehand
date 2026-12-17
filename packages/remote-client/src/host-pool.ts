@@ -384,8 +384,11 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
   }
 
   function reportHostClosed(hostId: string, code: number, reason = ''): void {
-    handles.delete(hostId);
+    const hadHandle = handles.delete(hostId);
     controllers.get(hostId)?.onTransportClosed(code, reason);
+    // Background socket closes intentionally preserve `connectionState` until foreground resume;
+    // emit so observers (such as Live Activity) immediately see `subscriptionMode: 'disconnected'`.
+    if (hadHandle) emit();
   }
 
   function reportHostRetryAfter(hostId: string, delayMs: number): void {

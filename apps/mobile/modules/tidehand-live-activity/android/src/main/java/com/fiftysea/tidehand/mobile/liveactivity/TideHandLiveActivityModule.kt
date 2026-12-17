@@ -5,8 +5,10 @@ import android.os.Build
 import android.provider.Settings
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.atomic.AtomicLong
 
 class TideHandLiveActivityModule : Module() {
+  private val nextOpSeq = AtomicLong(0L)
   private fun parseState(raw: Map<String, Any?>?): LiveActivityState? {
     if (raw == null) return null
     val cycleId = (raw["cycleId"] as? String)?.trim() ?: ""
@@ -94,17 +96,24 @@ class TideHandLiveActivityModule : Module() {
       }
     }
 
+    Function("hasActiveNotification") {
+      val ctx = appContext.reactContext ?: return@Function false
+      LiveActivityDelivery.hasActiveNotification(ctx)
+    }
+
     AsyncFunction("startOrUpdate") { payload: Map<String, Any?> ->
       val ctx = appContext.reactContext ?: return@AsyncFunction false
       val state = parseState(payload) ?: return@AsyncFunction false
-      LiveActivityDelivery.showOrUpdate(ctx, state)
+      val seq = nextOpSeq.incrementAndGet()
+      LiveActivityDelivery.showOrUpdate(ctx, state, seq)
     }
 
     AsyncFunction("end") { payload: Map<String, Any?>? ->
       val ctx = appContext.reactContext ?: return@AsyncFunction false
       val immediate = (payload?.get("immediate") as? Boolean) ?: true
       val state = parseState(payload)
-      LiveActivityDelivery.end(ctx, state, immediate)
+      val seq = nextOpSeq.incrementAndGet()
+      LiveActivityDelivery.end(ctx, state, immediate, seq)
     }
 
     AsyncFunction("cacheAvatarImage") { _: String, _: String ->

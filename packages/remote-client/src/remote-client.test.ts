@@ -160,9 +160,11 @@ test('createMultiHostPool switches active host, detects half-open sockets on for
   });
   assert.equal((await workspaceCache.read('mac-a'))?.bots[0]?.id, 'bot-cached-1');
 
+  let onPoolChange: (() => void) | null = null;
   const pool = createMultiHostPool({
     workspaceCache,
     staggerMs: 0,
+    onChange: () => onPoolChange?.(),
     connectHost: async (profile, mode, reason) => {
       const nextCount = (connectCounts.get(profile.hostId) ?? 0) + 1;
       connectCounts.set(profile.hostId, nextCount);
@@ -205,6 +207,17 @@ test('createMultiHostPool switches active host, detects half-open sockets on for
     // Half-open socket on foreground resume must trigger an automatic reconnect.
     macAProbeAlive = false;
     await pool.onAppStateChange('background');
+    // Reporting a closed transport while backgrounded must emit subscriptionMode: 'disconnected'.
+    let bgClosedNotified = false;
+    onPoolChange = () => {
+      const entry = pool.getSnapshot().find((item) => item.profile.hostId === 'mac-a');
+      if (entry?.subscriptionMode === 'disconnected') {
+        bgClosedNotified = true;
+      }
+    };
+    pool.reportHostClosed('mac-a', 1006, 'bg_socket_drop');
+    onPoolChange = null;
+    assert.equal(bgClosedNotified, true, 'Background reportHostClosed must notify subscribers of disconnected handle');
     await pool.onAppStateChange('active');
     await reconnectedAfterProbe.promise;
     assert.ok((connectCounts.get('mac-a') ?? 0) >= 2, 'Half-open foreground probe must trigger reconnect');

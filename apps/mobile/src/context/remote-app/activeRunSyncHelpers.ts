@@ -332,3 +332,145 @@ export function runForegroundSessionCatchUp(params: {
     void params.loadGroupConversation?.(viewedGroupId, viewedGroupSessionId).catch(() => {});
   }
 }
+
+/**
+ * Captures currently active local BOT run IDs for `botId` before an async
+ * `conversations.openBot` RPC starts so reconciliation never prunes a brand-new run triggered mid-flight.
+ */
+export function captureActiveBotRunIds(botId: string): string[] {
+  if (!botId) return [];
+  const { activeRuns, runTargets } = useRunStreamStore.getState();
+  const ids: string[] = [];
+  for (const [runId, stream] of Object.entries(activeRuns)) {
+    if (!isRunStatusActive(stream.status)) continue;
+    const target = runTargets[runId];
+    if (target?.kind === 'bot' && target.botId === botId) {
+      ids.push(runId);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Force-converges pre-snapshot local runs that remain stuck in an active status
+ * after reconnect catch-up (e.g. `catchUpRun` failed or `runs.get` returned null)
+ * when the host's authoritative active run set confirms they are no longer running.
+ */
+export function reconcileStaleActiveRunsAgainstSnapshot(params: {
+  preSnapshotRunIds: Iterable<string>;
+  authoritativeActiveRunIds: ReadonlySet<string> | undefined;
+  chatCtrl: Pick<ReturnType<typeof createBotChatController>, 'reconcileRunSnapshot'> | null | undefined;
+  rpc: Pick<RemoteRpcClient, 'unsubscribe'> | null | undefined;
+  deleteBatchedRun?: (runId: string) => void;
+  clearRunTarget: (runId: string) => void;
+  nowMs?: number;
+}): string[] {
+  const { preSnapshotRunIds, authoritativeActiveRunIds, chatCtrl, rpc, deleteBatchedRun, clearRunTarget } = params;
+  if (!authoritativeActiveRunIds) return [];
+  const endedAt = params.nowMs ?? Date.now();
+  const pruned: string[] = [];
+  const topicsToUnsubscribe: RemoteTopic[] = [];
+
+  for (const runId of preSnapshotRunIds) {
+    if (!runId || authoritativeActiveRunIds.has(runId)) continue;
+    const current = useRunStreamStore.getState().activeRuns[runId];
+    if (!current || !isRunStatusActive(current.status)) continue;
+
+    deleteBatchedRun?.(runId);
+    const settled: MobileActiveRunStream = chatCtrl?.reconcileRunSnapshot(runId, { status: 'succeeded', endedAt }) ?? {
+      ...current,
+      status: 'succeeded',
+      endedAt,
+    };
+    useRunStreamStore.getState().updateActiveRuns((prev) => {
+      const latest = prev[runId];
+      if (!latest || !isRunStatusActive(latest.status)) return prev;
+      return shouldApplyRunSnapshot(latest, settled) ? { ...prev, [runId]: settled } : prev;
+    });
+    clearRunTarget(runId);
+    useRunStreamStore.getState().removeActiveEntityRunByRunId(runId);
+    topicsToUnsubscribe.push(`run:${runId}` as RemoteTopic);
+    pruned.push(runId);
+  }
+
+  if (rpc && topicsToUnsubscribe.length > 0) {
+    void rpc.unsubscribe(topicsToUnsubscribe).catch(() => {});
+  }
+  return pruned;
+}
+
+/**
+ * Catches up all pre-snapshot tracked runs on reconnect and force-converges any
+ * remaining zombie runs confirmed absent from the host's authoritative snapshot.
+ */
+export async function catchUpAndReconcileReconnectRuns(params: {
+  runIds: Iterable<string>;
+  hostId: string;
+  authoritativeActiveRunIds: ReadonlySet<string> | undefined;
+  chatCtrl: ReturnType<typeof createBotChatController>;
+  rpc: RemoteRpcClient;
+  getCurrentHostId: () => string | undefined;
+  deleteBatchedRun: (runId: string) => void;
+  clearRunTarget: (runId: string) => void;
+  reconcileCaughtTerminalRun: (runId: string, caught: MobileActiveRunStream) => void;
+}): Promise<void> {
+  const preSnapshotRunIds = [...params.runIds];
+  if (preSnapshotRunIds.length === 0 || params.getCurrentHostId() !== params.hostId) return;
+  await Promise.all(
+    preSnapshotRunIds.map(async (runId) => {
+      try {
+        const caught = await params.chatCtrl.catchUpRun(runId);
+        if (caught && params.getCurrentHostId() === params.hostId) {
+          params.deleteBatchedRun(runId);
+          useRunStreamStore
+            .getState()
+            .updateActiveRuns((prev) =>
+              shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
+            );
+          params.reconcileCaughtTerminalRun(runId, caught);
+        }
+      } catch {
+        // Run may already have settled on host; snapshot reconciliation below converges stale runs.
+      }
+    }),
+  );
+  if (params.getCurrentHostId() === params.hostId && params.authoritativeActiveRunIds) {
+    reconcileStaleActiveRunsAgainstSnapshot({
+      preSnapshotRunIds,
+      authoritativeActiveRunIds: params.authoritativeActiveRunIds,
+      chatCtrl: params.chatCtrl,
+      rpc: params.rpc,
+      deleteBatchedRun: params.deleteBatchedRun,
+      clearRunTarget: params.clearRunTarget,
+    });
+  }
+}
+
+/**
+ * Reconciles pre-open active runs for a BOT against the authoritative hydrated `activeRuns` payload.
+ */
+export function reconcileStaleBotRunsAfterOpen(params: {
+  preOpenBotRunIds: readonly string[];
+  openedActiveRuns: readonly { runId?: string; status?: string }[] | undefined;
+  chatCtrl: ReturnType<typeof createBotChatController> | null;
+  rpc: RemoteRpcClient | null;
+  deleteBatchedRun: (runId: string) => void;
+  clearRunTarget: (runId: string) => void;
+}): void {
+  if (!params.openedActiveRuns || params.preOpenBotRunIds.length === 0) return;
+  const authoritativeActiveRunIds = new Set(
+    params.openedActiveRuns
+      .filter((item): item is { runId: string; status?: string } =>
+        Boolean(item.runId && isRunStatusActive(item.status)),
+      )
+      .map((item) => item.runId),
+  );
+  reconcileStaleActiveRunsAgainstSnapshot({
+    preSnapshotRunIds: params.preOpenBotRunIds,
+    authoritativeActiveRunIds,
+    chatCtrl: params.chatCtrl,
+    rpc: params.rpc,
+    deleteBatchedRun: params.deleteBatchedRun,
+    clearRunTarget: params.clearRunTarget,
+  });
+}

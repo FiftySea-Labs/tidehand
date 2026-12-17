@@ -46,6 +46,10 @@ internal object LiveActivityDelivery {
   const val CHANNEL_ID = "tidehand_live_activity"
   const val NOTIFICATION_ID = 7042
   const val MAX_SHORT_CRITICAL_TEXT_LENGTH = 7
+  const val RUNNING_TIMEOUT_MS = 3L * 60L * 1000L
+  const val ATTENTION_TIMEOUT_MS = 60L * 60L * 1000L
+  const val TERMINAL_TIMEOUT_MS = 20L * 1000L
+  const val STALE_TIMEOUT_MS = 60L * 1000L
   private const val PREFS_NAME = "tidehand_live_activity_prefs"
   private const val KEY_DISMISSED_CYCLE = "dismissed_cycle_id"
   private const val EXPIRY_REQUEST_CODE = 7043
@@ -59,6 +63,14 @@ internal object LiveActivityDelivery {
 
   const val EXPIRY_MODE_STALE = "stale"
   const val EXPIRY_MODE_CANCEL = "cancel"
+
+  private val stateLock = Any()
+
+  @Volatile
+  private var lastAppliedSeq: Long = 0L
+
+  @Volatile
+  private var activeCycleId: String? = null
 
   @Volatile
   var onDismissedCallback: ((String) -> Unit)? = null
@@ -80,16 +92,40 @@ internal object LiveActivityDelivery {
     return manager.areNotificationsEnabled()
   }
 
+  fun hasActiveNotification(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    return try {
+      manager.activeNotifications.any { it.id == NOTIFICATION_ID }
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  internal fun resolveTimeoutMs(state: LiveActivityState): Long = when {
+    state.isStale -> STALE_TIMEOUT_MS
+    state.status == "attention" -> ATTENTION_TIMEOUT_MS
+    state.status == "completed" || state.status == "failed" -> TERMINAL_TIMEOUT_MS
+    else -> RUNNING_TIMEOUT_MS
+  }
+
   fun getDismissedCycleId(context: Context): String? {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     return prefs.getString(KEY_DISMISSED_CYCLE, null)
   }
 
   fun markCycleDismissed(context: Context, cycleId: String) {
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    prefs.edit().putString(KEY_DISMISSED_CYCLE, cycleId).apply()
-    cancelExpiryAlarm(context)
-    onDismissedCallback?.invoke(cycleId)
+    val callback: ((String) -> Unit)?
+    synchronized(stateLock) {
+      val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.edit().putString(KEY_DISMISSED_CYCLE, cycleId).apply()
+      if (activeCycleId == cycleId) {
+        activeCycleId = null
+      }
+      cancelExpiryAlarm(context)
+      callback = onDismissedCallback
+    }
+    callback?.invoke(cycleId)
   }
 
   fun clearDismissedCycleIfDifferent(context: Context, nextCycleId: String) {
@@ -117,81 +153,111 @@ internal object LiveActivityDelivery {
     manager.createNotificationChannel(channel)
   }
 
-  fun showOrUpdate(context: Context, state: LiveActivityState): Boolean {
-    if (!areNotificationsEnabled(context)) return false
-    if (getDismissedCycleId(context) == state.cycleId) return false
-    clearDismissedCycleIfDifferent(context, state.cycleId)
-    ensureChannel(context)
+  fun showOrUpdate(context: Context, state: LiveActivityState, seq: Long = 0L): Boolean {
+    synchronized(stateLock) {
+      if (seq > 0L && seq < lastAppliedSeq) return true
+      if (seq > 0L) lastAppliedSeq = seq
+      if (!areNotificationsEnabled(context)) return false
+      if (getDismissedCycleId(context) == state.cycleId) return false
 
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
-    val notification = buildNotification(context, state)
-    manager.notify(NOTIFICATION_ID, notification)
+      val isTerminal = state.status == "completed" || state.status == "failed"
+      if (isTerminal && activeCycleId == null && !hasActiveNotification(context)) {
+        return false
+      }
 
-    val ttlMs = when (state.status) {
-      "attention" -> 60L * 60L * 1000L
-      "completed", "failed" -> 20L * 1000L
-      else -> 15L * 60L * 1000L
+      clearDismissedCycleIfDifferent(context, state.cycleId)
+      ensureChannel(context)
+
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+      val timeoutMs = resolveTimeoutMs(state)
+      val notification = buildNotification(context, state, timeoutMs)
+      manager.notify(NOTIFICATION_ID, notification)
+
+      if (isTerminal) {
+        activeCycleId = null
+        scheduleExpiryAlarm(context, TERMINAL_TIMEOUT_MS, state, EXPIRY_MODE_CANCEL)
+      } else {
+        activeCycleId = state.cycleId
+        // Cancel any leftover AlarmManager timer; system_server enforces `setTimeoutAfter` directly
+        // so OEM-deferred broadcasts can never resurrect an expired notification as "Stale".
+        cancelExpiryAlarm(context)
+      }
+      return true
     }
-    val mode = if (state.status == "completed" || state.status == "failed") EXPIRY_MODE_CANCEL else EXPIRY_MODE_STALE
-    scheduleExpiryAlarm(context, ttlMs, state, mode)
-    return true
   }
 
-  fun end(context: Context, state: LiveActivityState?, immediate: Boolean): Boolean {
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
-    if (immediate || state == null) {
-      cancelExpiryAlarm(context)
-      manager.cancel(NOTIFICATION_ID)
+  fun end(context: Context, state: LiveActivityState?, immediate: Boolean, seq: Long = 0L): Boolean {
+    synchronized(stateLock) {
+      if (seq > 0L && seq < lastAppliedSeq) return true
+      if (seq > 0L) lastAppliedSeq = seq
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+      activeCycleId = null
+      if (immediate || state == null) {
+        cancelExpiryAlarm(context)
+        manager.cancel(NOTIFICATION_ID)
+        return true
+      }
+      if (getDismissedCycleId(context) == state.cycleId) {
+        cancelExpiryAlarm(context)
+        manager.cancel(NOTIFICATION_ID)
+        return true
+      }
+      ensureChannel(context)
+      val terminalNotification = buildNotification(context, state, TERMINAL_TIMEOUT_MS)
+      manager.notify(NOTIFICATION_ID, terminalNotification)
+      scheduleExpiryAlarm(context, TERMINAL_TIMEOUT_MS, state, EXPIRY_MODE_CANCEL)
       return true
     }
-    if (getDismissedCycleId(context) == state.cycleId) {
-      cancelExpiryAlarm(context)
-      manager.cancel(NOTIFICATION_ID)
-      return true
-    }
-    ensureChannel(context)
-    val terminalNotification = buildNotification(context, state)
-    manager.notify(NOTIFICATION_ID, terminalNotification)
-    scheduleExpiryAlarm(context, 20L * 1000L, state, EXPIRY_MODE_CANCEL)
-    return true
   }
 
   fun markStale(context: Context, cycleId: String, entityName: String, deepLink: String) {
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    if (getDismissedCycleId(context) == cycleId) {
-      manager.cancel(NOTIFICATION_ID)
-      return
+    synchronized(stateLock) {
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      if (getDismissedCycleId(context) == cycleId) {
+        activeCycleId = null
+        manager.cancel(NOTIFICATION_ID)
+        return
+      }
+      // Never resurrect a notification that already timed out, was cancelled, or belongs to a newer cycle.
+      if (activeCycleId != cycleId || !hasActiveNotification(context)) {
+        return
+      }
+      val staleState = LiveActivityState(
+        cycleId = cycleId,
+        status = "running",
+        phaseLabel = "Stale",
+        entityName = entityName.ifBlank { "TideHand" },
+        detail = "Status may be out of date",
+        progressMode = "none",
+        runningCount = 0,
+        attentionCount = 0,
+        stepCompleted = 0,
+        stepTotal = 0,
+        deepLink = deepLink.ifBlank { "tidehand://inbox" },
+        startedAtEpochSec = 0.0,
+        isStale = true,
+        publicTitle = "TideHand",
+        publicBody = "Task status may be out of date",
+        shortCriticalText = "Stale",
+      )
+      ensureChannel(context)
+      manager.notify(NOTIFICATION_ID, buildNotification(context, staleState, STALE_TIMEOUT_MS))
+      scheduleExpiryAlarm(context, STALE_TIMEOUT_MS, staleState, EXPIRY_MODE_CANCEL)
     }
-    val staleState = LiveActivityState(
-      cycleId = cycleId,
-      status = "running",
-      phaseLabel = "Stale",
-      entityName = entityName.ifBlank { "TideHand" },
-      detail = "Status may be out of date",
-      progressMode = "none",
-      runningCount = 0,
-      attentionCount = 0,
-      stepCompleted = 0,
-      stepTotal = 0,
-      deepLink = deepLink.ifBlank { "tidehand://inbox" },
-      startedAtEpochSec = 0.0,
-      isStale = true,
-      publicTitle = "TideHand",
-      publicBody = "Task status may be out of date",
-      shortCriticalText = "Stale",
-    )
-    ensureChannel(context)
-    manager.notify(NOTIFICATION_ID, buildNotification(context, staleState))
-    scheduleExpiryAlarm(context, 60L * 1000L, staleState, EXPIRY_MODE_CANCEL)
   }
 
-  fun cancel(context: Context) {
-    cancelExpiryAlarm(context)
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    manager.cancel(NOTIFICATION_ID)
+  fun cancel(context: Context, seq: Long = 0L) {
+    synchronized(stateLock) {
+      if (seq > 0L && seq < lastAppliedSeq) return
+      if (seq > 0L) lastAppliedSeq = seq
+      activeCycleId = null
+      cancelExpiryAlarm(context)
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      manager.cancel(NOTIFICATION_ID)
+    }
   }
 
-  private fun buildNotification(context: Context, state: LiveActivityState): Notification {
+  private fun buildNotification(context: Context, state: LiveActivityState, timeoutMs: Long): Notification {
     val safeDeepLink = if (state.deepLink.startsWith("tidehand://")) state.deepLink else "tidehand://inbox"
     val contentIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeDeepLink)).apply {
       setPackage(context.packageName)
@@ -247,6 +313,7 @@ internal object LiveActivityDelivery {
         dismissPendingIntent = dismissPendingIntent,
         hasDeterminateSteps = hasDeterminateSteps,
         clampedStep = clampedStep,
+        timeoutMs = timeoutMs,
       )
     }
 
@@ -264,6 +331,7 @@ internal object LiveActivityDelivery {
       .setPublicVersion(publicNotification)
       .setContentIntent(contentPendingIntent)
       .setDeleteIntent(dismissPendingIntent)
+      .setTimeoutAfter(timeoutMs)
 
     if (state.startedAtEpochSec > 0 && state.status == "running" && !state.isStale) {
       builder.setWhen((state.startedAtEpochSec * 1000.0).toLong())
@@ -293,6 +361,7 @@ internal object LiveActivityDelivery {
     dismissPendingIntent: PendingIntent,
     hasDeterminateSteps: Boolean,
     clampedStep: Int,
+    timeoutMs: Long,
   ): Notification {
     val chip = state.shortCriticalText.ifBlank {
       when {
@@ -320,6 +389,7 @@ internal object LiveActivityDelivery {
       .setContentIntent(contentPendingIntent)
       .setDeleteIntent(dismissPendingIntent)
       .setShortCriticalText(chip)
+      .setTimeoutAfter(timeoutMs)
       .addExtras(extras)
 
     if (state.startedAtEpochSec > 0 && state.status == "running" && !state.isStale) {

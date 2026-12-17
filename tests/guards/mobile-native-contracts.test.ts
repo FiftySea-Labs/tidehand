@@ -142,3 +142,38 @@ test('Android in-app APK installer module guards OEM permission lifecycle, lock 
   assert.match(kt, /ActivityNotFoundException/);
   assert.match(kt, /prematureCancelGraceMs/);
 });
+
+test('Android Live Update native delivery, module serialization, FCM terminal cleanup, and foreground recovery ordering', () => {
+  const deliverySrc = readRepoFile(
+    'apps/mobile/modules/tidehand-live-activity/android/src/main/java/com/fiftysea/tidehand/mobile/liveactivity/LiveActivityDelivery.kt',
+  );
+  const moduleSrc = readRepoFile(
+    'apps/mobile/modules/tidehand-live-activity/android/src/main/java/com/fiftysea/tidehand/mobile/liveactivity/TideHandLiveActivityModule.kt',
+  );
+  const messagingSrc = readRepoFile(
+    'apps/mobile/modules/tidehand-push-seal/android/src/main/java/com/fiftysea/tidehand/mobile/pushseal/TideHandMessagingService.kt',
+  );
+  const osLifecycleSrc = readRepoFile('apps/mobile/src/context/remote-app/useOsAndPushLifecycle.ts');
+
+  // System-enforced setTimeoutAfter applied on both API 26-35 and API 36+ builders.
+  assert.equal((deliverySrc.match(/\.setTimeoutAfter\(timeoutMs\)/g) ?? []).length, 2);
+  assert.match(deliverySrc, /const val RUNNING_TIMEOUT_MS = 3L \* 60L \* 1000L/);
+  assert.match(deliverySrc, /const val TERMINAL_TIMEOUT_MS = 20L \* 1000L/);
+  // Serialized lock & monotonic sequence guard prevent out-of-order startOrUpdate overwriting end.
+  assert.match(deliverySrc, /synchronized\(stateLock\)/);
+  assert.match(deliverySrc, /if \(seq > 0L && seq < lastAppliedSeq\) return true/);
+  // markStale never resurrects an expired/cancelled notification.
+  assert.match(deliverySrc, /if \(activeCycleId != cycleId \|\| !hasActiveNotification\(context\)\)/);
+  // Module assigns monotonic sequence numbers and exposes hasActiveNotification.
+  assert.match(moduleSrc, /private val nextOpSeq = AtomicLong\(0L\)/);
+  assert.match(moduleSrc, /Function\("hasActiveNotification"\)/);
+  // FCM terminal push cancels stale Live Update notification ID 7042.
+  assert.match(messagingSrc, /const val LIVE_ACTIVITY_NOTIFICATION_ID = 7042/);
+  assert.match(messagingSrc, /opened\?\.kind == "run\.completed" \|\| opened\?\.kind == "run\.failed"/);
+  assert.match(messagingSrc, /manager\.cancel\(LIVE_ACTIVITY_NOTIFICATION_ID\)/);
+  // Foreground resume awaits pool recovery before firing catch-up RPCs.
+  assert.match(
+    osLifecycleSrc,
+    /\.onAppStateChange\(mapped\)[\s\S]*?\.finally\(\(\) => \{\s*if \(mounted\) onForegroundActive\(\);/,
+  );
+});

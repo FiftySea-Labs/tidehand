@@ -2,14 +2,12 @@ import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import type {
   ActiveEntityRunSummary,
   RemoteRpcClient,
-  RemoteTopic,
   UnifiedInboxSnapshot,
   WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type {
   createBotChatController,
-  MobileActiveRunStream,
   MobileBotSummary,
   MobileChatMessage,
   MobileConversationItem,
@@ -49,7 +47,9 @@ import {
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import type { createMobileSecretStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import { captureActiveBotRunIds } from './activeRunSyncHelpers';
 import { toCacheableMessages, tryLoadFirstBotSnapshot } from './helpers';
+import type { HydrateBotActiveRunsOptions } from './hydrateBotActiveRuns';
 import type { HostSummarySnapshot } from './types';
 
 export interface FetchedHostSnapshot {
@@ -401,6 +401,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     activeRuns: readonly MobileHydratedActiveRun[],
     fallbackSessionId?: string,
     rpcOverride?: RemoteRpcClient | null,
+    options?: HydrateBotActiveRunsOptions,
   ) => void;
   setHostSummary: (v: HostSummarySnapshot | null) => void;
   setAttentions: (v: MobileAttentionItem[]) => void;
@@ -499,6 +500,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   });
 
   for (const target of snapshotTargets) {
+    const preOpenBotRunIds = captureActiveBotRunIds(target.botId);
     const opened = await tryLoadFirstBotSnapshot((id) => chatCtrl.openBot(id, target.sessionId), target.botId);
     if (!opened || params.activeHostRef.current?.hostId !== hostId) return;
     const fencedSessions = sharedModelSwitchWriteFence.reconcileConversations(target.botId, opened.sessions, hostId);
@@ -514,7 +516,9 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
       params.activeBotSessionRef.current.set(target.botId, opened.activeSessionId);
     }
     if (opened.activeRuns) {
-      params.hydrateBotActiveRuns(target.botId, opened.activeRuns, opened.activeSessionId, rpc);
+      params.hydrateBotActiveRuns(target.botId, opened.activeRuns, opened.activeSessionId, rpc, {
+        preExistingBotRunIds: preOpenBotRunIds,
+      });
     }
     if (opened.activeSessionId && opened.page) {
       const sid = opened.activeSessionId;
@@ -537,53 +541,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   }
 }
 
-export function partitionHydratedBotRuns(
-  botId: string,
-  runs: readonly MobileHydratedActiveRun[],
-  fallbackSessionId: string | undefined,
-  ctrl: ReturnType<typeof createBotChatController> | null,
-  registerRunTarget: (runId: string, target: { kind: 'bot'; botId: string; sessionId: string }) => void,
-  clearRunTarget: (runId: string) => void,
-  isRunStatusActive: (status: string) => boolean,
-): {
-  seeded: MobileActiveRunStream[];
-  pausedQueuedBySession: Map<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>;
-  topicsToSubscribe: RemoteTopic[];
-  topicsToUnsubscribe: RemoteTopic[];
-} {
-  const seeded: MobileActiveRunStream[] = [];
-  const pausedQueuedBySession = new Map<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>();
-  const topicsToSubscribe: RemoteTopic[] = [];
-  const topicsToUnsubscribe: RemoteTopic[] = [];
-  for (const item of runs) {
-    const sid = item.sessionId ?? fallbackSessionId;
-    if (!item.runId || !sid) continue;
-    if (item.status === 'queued' && item.restorePaused === true) {
-      registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
-      const list = pausedQueuedBySession.get(sid) ?? [];
-      list.push({ runId: item.runId, text: item.queuedText ?? '', restorePaused: true });
-      pausedQueuedBySession.set(sid, list);
-      topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
-      continue;
-    }
-    const {
-      sessionId: _omitSessionId,
-      restorePaused: _omitRestorePaused,
-      queuedText: _omitQueuedText,
-      ...snapshot
-    } = item;
-    const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
-    if (merged.endedAt !== undefined || !isRunStatusActive(merged.status)) {
-      clearRunTarget(item.runId);
-      topicsToUnsubscribe.push(`run:${item.runId}` as RemoteTopic);
-      continue;
-    }
-    registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
-    seeded.push(merged);
-    topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
-  }
-  return { seeded, pausedQueuedBySession, topicsToSubscribe, topicsToUnsubscribe };
-}
+export { partitionHydratedBotRuns } from './hydrateBotActiveRuns';
 
 export function reconcilePendingReadQueueOnConnect(params: {
   hostId: string;

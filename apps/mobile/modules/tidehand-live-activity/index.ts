@@ -57,6 +57,7 @@ export interface LiveActivityDismissEvent {
 
 interface NativeLiveActivityModuleShape {
   getSupportInfo?: () => LiveActivitySupportInfo;
+  hasActiveNotification?: () => boolean;
   startOrUpdate?: (payload: LiveActivityPayload) => Promise<boolean>;
   end?: (payload?: Partial<LiveActivityPayload> & { immediate?: boolean }) => Promise<boolean>;
   cacheAvatarImage?: (fileName: string, sourceUri: string) => Promise<string | null>;
@@ -118,6 +119,16 @@ export function getLiveActivitySupportInfo(): LiveActivitySupportInfo {
       promotedSupported: false,
       promotedEnabled: false,
     };
+  }
+}
+
+export function hasActiveNativeLiveActivity(): boolean {
+  const mod = getNativeModule();
+  if (!mod?.hasActiveNotification) return false;
+  try {
+    return Boolean(mod.hasActiveNotification());
+  } catch {
+    return false;
   }
 }
 

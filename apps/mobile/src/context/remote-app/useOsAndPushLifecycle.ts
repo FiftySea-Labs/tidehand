@@ -129,12 +129,24 @@ export function useOsAndPushLifecycle(params: {
       lanDiscovery.setEnvironment({ appState: mapped });
       if (mapped === 'active') {
         clearFormatCaches();
-        onForegroundActive();
+        const pool = poolRef.current;
+        if (pool) {
+          // Await connection liveness probe / foreground reconnect before catching up tracked runs
+          // so catch-up RPCs never fire against a stale background socket and fail silently.
+          void pool
+            .onAppStateChange(mapped)
+            .catch(() => {})
+            .finally(() => {
+              if (mounted) onForegroundActive();
+            });
+        } else {
+          onForegroundActive();
+        }
       } else {
         void metaPersister.flushAll().catch(() => {});
         void draftStore.flushAll().catch(() => {});
+        void poolRef.current?.onAppStateChange(mapped);
       }
-      void poolRef.current?.onAppStateChange(mapped);
       if (mapped === 'active' && networkKindRef.current === 'wifi' && activeHostRef.current) {
         setTimeout(() => {
           if (activeHostRef.current) tryUpgradeLanRef.current?.(activeHostRef.current.hostId);

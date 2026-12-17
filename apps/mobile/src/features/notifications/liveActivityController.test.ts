@@ -7,7 +7,9 @@ import {
   createLiveActivityController,
   createLiveActivitySyncScheduler,
   getLiveActivityEnabled,
+  isDisconnectedForLiveActivity,
   LIVE_ACTIVITY_ENABLED_STORAGE_KEY,
+  LIVE_ACTIVITY_HEARTBEAT_MS,
   LIVE_ACTIVITY_RUNNING_THROTTLE_MS,
   resetLiveActivityPreferenceForTests,
   setLiveActivityEnabled,
@@ -979,5 +981,111 @@ test('CR P1 regressions: multi-attention localized phaseLabel, clock-skew clamp,
   ctrl.reconcile(makeBaseInput({ language: 'zh-CN', nowMs: nowMs + 5_000 }));
   assert.equal(fake.ended.length, 1);
   assert.equal(fake.ended[0]!.detail, '流程已完成 · 共 5 步');
+  ctrl.dispose();
+});
+
+test('running heartbeat renews long quiet tasks every 90s without resetting cycleId/startedAt and cancels on terminal/disconnect', () => {
+  assert.equal(LIVE_ACTIVITY_HEARTBEAT_MS, 90_000);
+  const fake = createFakeAdapter();
+  let nowVal = 1_760_000_000_000;
+  let nextTimerId = 1;
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+    now: () => nowVal,
+    heartbeatIntervalMs: LIVE_ACTIVITY_HEARTBEAT_MS,
+    scheduleTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    },
+    cancelTimer: (handle) => {
+      timers.delete(handle as unknown as number);
+    },
+  });
+
+  const makeQuietRun = () =>
+    makeBaseInput({
+      nowMs: undefined,
+      connectionState: { kind: 'online', route: 'relay', connectedAt: nowVal },
+      subscriptionMode: 'full',
+      activeRuns: {
+        'run-long': {
+          runId: 'run-long',
+          status: 'running',
+          text: '',
+          reasoningText: 'Let me search:',
+          startedAt: 1_760_000_000_000,
+          steps: [],
+          lastSeq: 2,
+        },
+      },
+      runTargets: { 'run-long': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+    });
+
+  ctrl.reconcile(makeQuietRun());
+  assert.equal(fake.started.length, 1);
+  assert.equal(timers.size, 1);
+  const initialCycleId = fake.started[0]!.cycleId;
+  const initialStartedEpoch = fake.started[0]!.startedAtEpochSec;
+  const firstTimerEntry = [...timers.entries()][0]!;
+  assert.equal(firstTimerEntry[1].ms, LIVE_ACTIVITY_HEARTBEAT_MS);
+
+  // Advance 90s and fire heartbeat -> refreshes native notification to extend Android setTimeoutAfter.
+  nowVal += LIVE_ACTIVITY_HEARTBEAT_MS;
+  timers.delete(firstTimerEntry[0]);
+  firstTimerEntry[1].fn();
+  assert.equal(fake.started.length, 2);
+  assert.equal(fake.started[1]!.cycleId, initialCycleId);
+  assert.equal(fake.started[1]!.startedAtEpochSec, initialStartedEpoch);
+  assert.equal(timers.size, 1, 'Heartbeat must re-arm while run remains active');
+
+  // Background disconnect (online connectionState + disconnected subscriptionMode) cancels heartbeat & resets without Completed banner.
+  ctrl.reconcile(
+    makeBaseInput({
+      nowMs: undefined,
+      connectionState: { kind: 'online', route: 'relay', connectedAt: 1_760_000_000_000 },
+      subscriptionMode: 'disconnected',
+      activeRuns: makeQuietRun().activeRuns,
+      runTargets: makeQuietRun().runTargets,
+    }),
+  );
+  assert.equal(isDisconnectedForLiveActivity({ kind: 'online', route: 'relay', connectedAt: 1 }, 'disconnected'), true);
+  assert.equal(timers.size, 0);
+  assert.equal(fake.ended.length, 1);
+  assert.equal(fake.ended[0]!.immediate, true);
+  assert.equal(fake.ended[0]!.status, undefined);
+  assert.equal(ctrl.getState().lastStatus, 'idle');
+
+  ctrl.dispose();
+});
+
+test('sweepOrphanIfIdle clears leftover native notification on foreground resume even after cold-start sweep', () => {
+  let nativeHasActive = false;
+  const fake = createFakeAdapter();
+  fake.adapter.hasActiveNotification = () => nativeHasActive;
+
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+  });
+
+  // Cold-start idle reconcile sweeps once.
+  ctrl.reconcile(makeBaseInput());
+  assert.equal(fake.ended.length, 1);
+
+  // Foreground resume with no native notification active must NOT spam native end.
+  nativeHasActive = false;
+  ctrl.sweepOrphanIfIdle();
+  assert.equal(fake.ended.length, 1);
+
+  // Foreground resume when an orphaned native 7042 notification is still present MUST cancel it immediately.
+  nativeHasActive = true;
+  ctrl.sweepOrphanIfIdle();
+  assert.equal(fake.ended.length, 2);
+  assert.equal(fake.ended[1]!.immediate, true);
+
   ctrl.dispose();
 });
