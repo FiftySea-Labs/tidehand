@@ -81,6 +81,7 @@ export function ProviderDetail(props: {
             conn.reportsQuota &&
             conn.enabled &&
             !conn.disconnected &&
+            conn.authStatus !== 'failed' &&
             (conn.authStatus === 'passed' || Boolean(conn.quota)),
         ),
         needsRefresh: Boolean(!conn.quota || conn.quotaStale || !hasQuotaReading(conn.quota)),
@@ -616,24 +617,30 @@ export function ProviderDetail(props: {
               </div>
               <Show
                 when={quotaWindows().length > 0 || quotaBalances().length > 0}
-                fallback={<p class="muted">{t('desktop.settingsModels.noRecentQuotaSnapshotYet')}</p>}
+                fallback={
+                  <p class="muted">
+                    {isBalanceOnlyQuota()
+                      ? t('desktop.settingsModels.noRecentBalanceSnapshotYet')
+                      : t('desktop.settingsModels.noRecentQuotaSnapshotYet')}
+                  </p>
+                }
               >
                 <Show when={quotaBalances().length > 0}>
                   <div class="quota-balances">
                     <For each={quotaBalances()}>
                       {(entry) => {
-                        const depleted = props.connection.quota?.blocked || entry.amount <= 0;
-                        const detail = balanceBreakdown(entry);
+                        const depleted = () => Boolean(props.connection.quota?.blocked) || entry.amount <= 0;
+                        const detail = () => balanceBreakdown(entry);
                         return (
                           <div class="quota-balance-row">
-                            <span class={depleted ? 'quota-balance-amount quota-low' : 'quota-balance-amount'}>
+                            <span class={depleted() ? 'quota-balance-amount quota-low' : 'quota-balance-amount'}>
                               {formatCurrencyBalance(entry.amount, entry.currency)}
                               <Show when={props.connection.quota?.blocked}>
                                 <span class="muted"> · {t('desktop.settingsModels.balanceUnavailable')}</span>
                               </Show>
                             </span>
-                            <Show when={detail}>
-                              <span class="muted quota-balance-breakdown">{detail}</span>
+                            <Show when={detail()}>
+                              <span class="muted quota-balance-breakdown">{detail()}</span>
                             </Show>
                           </div>
                         );

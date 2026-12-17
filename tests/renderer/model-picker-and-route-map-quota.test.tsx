@@ -451,5 +451,43 @@ describe('Model-scoped Antigravity quota display', () => {
     expect(detail.container.textContent).toContain('Refresh balance');
     expect(detail.container.textContent).not.toContain('100%');
     expect(detail.container.querySelector('.quota-bar')).toBeNull();
+    detail.unmount();
+
+    // Failed-auth connection with depleted stale balance must mark amount `.quota-low` and skip passive auto-refresh.
+    const failedDepletedConn = {
+      ...deepSeekConn,
+      authStatus: 'failed' as const,
+      quotaStale: true,
+      quota: {
+        observedAt: now - 3_600_000,
+        credits: false,
+        blocked: true,
+        accountBlocked: true,
+        windows: [],
+        balances: [{ currency: 'CNY', amount: 0 }],
+      },
+    };
+    const failedDetail = renderWithProviders(
+      () => (
+        <ProviderDetail
+          connection={failedDepletedConn}
+          catalog={{ ...directory, connections: [failedDepletedConn] }}
+          onEdit={() => {}}
+          onAddModel={() => {}}
+        />
+      ),
+      {
+        handlers: {
+          'models.runtimesInventory': () => ({ tools: [], platform: 'darwin', arch: 'arm64' }),
+        },
+      },
+    );
+    unmount = failedDetail.unmount;
+    await flushUi(4);
+
+    const amountEl = failedDetail.container.querySelector('.quota-balance-amount.quota-low');
+    expect(amountEl).toBeTruthy();
+    expect(amountEl?.textContent).toContain('¥0.00');
+    expect(failedDetail.bridge.calls.filter((c) => c.action === 'models.refreshQuota')).toHaveLength(0);
   });
 });

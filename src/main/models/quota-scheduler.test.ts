@@ -403,6 +403,31 @@ test('legacy DeepSeek synthetic 100% cached snapshot is sanitized and refreshed 
     assert.equal(upgraded.stale, false);
     assert.deepEqual(upgraded.quota?.windows, []);
     assert.deepEqual(upgraded.quota?.balances, [{ currency: 'CNY', amount: 88.2, toppedUp: 88.2, granted: 0 }]);
+
+    // Valid empty balance_infos responses (`windows: []`, no `balances`) must still respect autoTtlMs throttling.
+    const emptyDeepSeek = makeConnection({
+      id: 'c-ds-empty-infos',
+      name: 'DeepSeek Empty',
+      kind: 'pi',
+      presetId: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+    });
+    store.put(TABLE.connection, emptyDeepSeek);
+    let emptyProbeCalls = 0;
+    const emptyRuntime: Runtime = {
+      tools: false,
+      async run() {
+        throw new Error('unused');
+      },
+      async quota() {
+        emptyProbeCalls++;
+        return { observedAt: Date.now(), blocked: false, credits: true, windows: [] };
+      },
+    };
+    await refreshAccountQuota(store, emptyDeepSeek, emptyRuntime, { force: false });
+    await refreshAccountQuota(store, emptyDeepSeek, emptyRuntime, { force: false });
+    await refreshAccountQuota(store, emptyDeepSeek, emptyRuntime, { force: false });
+    assert.equal(emptyProbeCalls, 1, 'Valid empty balance_infos snapshot must stay throttled by autoTtlMs');
   } finally {
     cleanup();
   }

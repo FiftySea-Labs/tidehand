@@ -41,11 +41,12 @@ Production inspection on TideHand desktop revealed a misleading `100%` quota ind
 ### 3. Legacy Snapshot Sanitization, Refresh Scheduling & Routing (`src/main/models/routes.ts`, `account-quota.ts`, `quota-targets.ts`, `quota-scheduler.ts`, `usage/quotas.ts`, `strategy.ts`)
 
 - **Legacy snapshot compatibility (`routes.ts`)**:
-  - Add a pure sanitizer inside `readQuota` and `readQuotaSnapshot` for persisted `model_connection_quota` records belonging to `presetId === 'deepseek'`: if a legacy snapshot lacks `balances` and contains only unscoped synthetic window(s) (`!minutes && !resetsAt && !label && !pool && !models?.length && (remaining === 100 || remaining === 0)`), strip `windows` to `[]` and flag `stale: true` in `readQuotaSnapshot` so stale legacy caches never flash `100%` and immediately refresh to populate real `balances`.
-- **Reading-aware freshness & scoring (`account-quota.ts`, `quota-targets.ts`, `quota-scheduler.ts`)**:
-  - `account-quota.ts`: only short-circuit automatic refresh within TTL when `cached && hasQuotaReading(cached)` so stripped legacy snapshots refresh immediately.
+  - Add a pure sanitizer inside `readQuotaWithMeta` (`readQuota`) and `readQuotaSnapshot` for persisted `model_connection_quota` records belonging to `presetId === 'deepseek'`: if a legacy snapshot lacks `balances` and contains only unscoped synthetic window(s) (`!minutes && !resetsAt && !label && !pool && !models?.length && (remaining === 100 || remaining === 0)`), strip `windows` to `[]` and return `strippedLegacySyntheticWindow: true` (flagging `stale: true` in `readQuotaSnapshot`) so stale legacy caches never flash `100%` and immediately refresh to populate real `balances`.
+- **Reading-aware freshness & scoring (`account-quota.ts`, `quota-targets.ts`, `quota-scheduler.ts`, `UsageSettings.tsx`, `quotaRefreshState.ts`)**:
+  - `account-quota.ts`: inspect `readQuotaWithMeta(...)` and bypass `autoTtlMs` only when `strippedLegacySyntheticWindow` is true, preserving 4-minute TTL throttling for legitimate empty `balance_infos: []` responses while still upgrading legacy `100%` snapshots immediately.
   - `quota-targets.ts`: count both active `windows` and `balances` when scoring candidate snapshots.
   - `quota-scheduler.ts`: treat a connection as needing refresh when `snapshot.stale || !hasQuotaReading(snapshot.quota)` so fresh balance-only snapshots do not trigger redundant polls.
+  - Desktop `UsageSettings.tsx` and Mobile `quotaRefreshState.ts`: evaluate `needsRefresh` using both `windows` and `balances` (`!hasQuotaReading(item)` / `windows.length === 0 && (balances?.length ?? 0) === 0`) so fresh balance-only snapshots do not trigger redundant `refreshIfStale` requests on mount or reconnect.
 - **Usage projection & tray (`usage/quotas.ts`, `usage/index.ts`)**:
   - `queryUsageQuotas` forwards `balances` when present.
   - `getTraySummary` iterates only `conn.windows`, naturally excluding balance-only API connections from `lowestQuotaRemainingPercent`.
@@ -58,9 +59,9 @@ Production inspection on TideHand desktop revealed a misleading `100%` quota ind
 - **`ModelPicker.tsx` & `RouteFlowMap.tsx`**:
   - Continue deriving percentage labels from `quotaRemainingPercentForModel()`. Because `windows` is empty for DeepSeek API connections, no misleading `100%` badge appears on model rows or route source nodes.
 - **`ProviderDetail.tsx`**:
-  - Update `needsRefresh` to use `!hasQuotaReading(conn.quota)`.
+  - Update `needsRefresh` to use `!hasQuotaReading(conn.quota)` and exclude `authStatus === 'failed'` from passive auto-refresh (matching manual refresh and scheduler guardrails).
   - Display the section when `quotaWindows().length > 0 || quotaBalances().length > 0 || (reportsQuota && authStatus === 'passed')`, and allow manual refresh whenever `reportsQuota && authStatus !== 'failed'` (and enabled) if a snapshot exists or `authStatus === 'passed'`.
-  - When the connection has `balances` and no `windows`, title the section **Account balance** (`账户余额`) with refresh action **Refresh balance** (`刷新余额`) and render calm, borderless `tabular-nums` balance rows showing formatted total balance (tinted danger when `<= 0` or `blocked`) plus optional muted dot-separated breakdown (`Topped up … · Granted …` / `充值 … · 赠金 …`) when either breakdown component is present — with zero progress bar and zero `%`.
+  - When the connection has `balances` and no `windows`, title the section **Account balance** (`账户余额`) with refresh action **Refresh balance** (`刷新余额`), balance-specific empty fallback copy (`noRecentBalanceSnapshotYet`), and calm, borderless `tabular-nums` balance rows showing formatted total balance (with reactive `.quota-balance-amount.quota-low` danger tint when `<= 0` or `blocked`) plus optional muted dot-separated breakdown (`Topped up … · Granted …` / `充值 … · 赠金 …`) when either breakdown component is present — with zero progress bar and zero `%`.
 - **`QuotaStrip.tsx` & Mobile `UsageOverviewModal.tsx`**:
   - Update stale/empty checks to account for `balances`.
   - Render balance entries inline in a calm `tabular-nums` row (`Balance` / `余额` + formatted amount(s), tinted danger when `blocked` or `<= 0`, plus optional subtle breakdown on Mobile) without progress bars or percentage labels.

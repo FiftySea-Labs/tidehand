@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
+import { hasQuotaReading } from '../../../shared/model-routing';
 import type {
   UsageBreakdownDimension,
   UsageBreakdownRow,
@@ -185,7 +186,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
     () => (props.desktop ? dashboard.data()?.quotas : undefined),
     (quotas) => {
       if (!quotas || quotaRefreshInFlight) return;
-      const needsRefresh = quotas.some((item) => item.reportsQuota && (item.stale || item.windows.length === 0));
+      const needsRefresh = quotas.some((item) => item.reportsQuota && (item.stale || !hasQuotaReading(item)));
       if (!needsRefresh) return;
       if (Date.now() - lastQuotaRefreshAttemptAt < QUOTA_AUTO_REFRESH_MIN_GAP_MS) return;
       void refreshQuotas({ force: false });

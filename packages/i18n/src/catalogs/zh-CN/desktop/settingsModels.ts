@@ -235,6 +235,7 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.noMatchingConnections': '没有匹配的连接',
   'desktop.settingsModels.noMatchingModels': '没有匹配的模型',
   'desktop.settingsModels.noModelsInCatalogueYet': '目录中暂无模型',
+  'desktop.settingsModels.noRecentBalanceSnapshotYet': '暂无最新余额读数。',
   'desktop.settingsModels.noRecentQuotaSnapshotYet': '暂无最新额度读数。',
   'desktop.settingsModels.noRunsUsedThisRoute': '暂无用过这条路由的运行。',
   'desktop.settingsModels.noSavedReferences': '没有已保存的引用',

@@ -73,17 +73,15 @@ export function formatCurrencyBalance(amount: number | null | undefined, currenc
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—';
   const code = (currency ?? '').trim().toUpperCase();
   const prefix = CURRENCY_SYMBOLS[code] ?? (code ? `${code} ` : '');
-  const sign = amount < 0 ? '-' : '';
   const abs = Math.abs(amount);
   let formatted: string;
   if (abs === 0) {
     formatted = '0.00';
   } else if (abs < 0.01) {
     formatted = abs.toFixed(4);
-  } else if (abs < 1_000) {
-    formatted = abs.toFixed(2);
   } else {
     formatted = abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
+  const sign = amount < 0 && !/^0(?:\.0+)?$/u.test(formatted) ? '-' : '';
   return `${sign}${prefix}${formatted}`;
 }

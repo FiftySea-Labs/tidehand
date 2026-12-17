@@ -1,7 +1,6 @@
 import { HostError, type Store } from '../../shared/host';
-import { hasQuotaReading } from '../../shared/model-routing';
 import { ANTIGRAVITY_AUTO_REFRESH_TTL_MS, ANTIGRAVITY_MIN_MANUAL_REFRESH_MS } from './antigravity-quota';
-import { destination, readQuota, writeQuota } from './routes';
+import { destination, readQuota, readQuotaWithMeta, writeQuota } from './routes';
 import { failureCode, type Connection, type Runtime } from './types';
 
 type Job = { request?: Promise<void>; nextAttempt?: number; failures: number };
@@ -29,12 +28,12 @@ export function refreshAccountQuota(
   jobs.set(id, job);
   if (job.request) return job.request;
   const now = Date.now();
-  const cached = readQuota(store, connection, now);
+  const { quota: cached, strippedLegacySyntheticWindow } = readQuotaWithMeta(store, connection, now);
   const windowReset = cached?.windows.some(
     (window) => window.resetsAt && cached.observedAt < window.resetsAt && window.resetsAt <= now,
   );
   const autoTtlMs = connection.kind === 'antigravity' ? ANTIGRAVITY_AUTO_REFRESH_TTL_MS : 4 * 60_000;
-  if (!force && cached && hasQuotaReading(cached) && !windowReset && now - cached.observedAt < autoTtlMs) {
+  if (!force && cached && !strippedLegacySyntheticWindow && !windowReset && now - cached.observedAt < autoTtlMs) {
     return Promise.resolve();
   }
   // Throttle manual clicks for Antigravity CLI subprocess probes so repeated clicks reuse

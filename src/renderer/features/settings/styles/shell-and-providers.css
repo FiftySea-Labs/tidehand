@@ -730,7 +730,9 @@
 }
 .quota-balance-amount {
   font-weight: 600;
-  color: var(--text);
+}
+.quota-balance-amount.quota-low {
+  color: var(--status-danger);
 }
 .quota-balance-breakdown {
   font-size: 12px;

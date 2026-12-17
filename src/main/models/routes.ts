@@ -609,16 +609,31 @@ export function readQuotaSnapshot(store: Store, connection: Connection, now = Da
   };
 }
 
-export function readQuota(store: Store, connection: Connection, now = Date.now()): RouteQuota | undefined {
-  if (connection.kind === 'antigravity' && connection.authMode === 'api-key') return undefined;
+export function readQuotaWithMeta(
+  store: Store,
+  connection: Connection,
+  now = Date.now(),
+): { quota?: RouteQuota; strippedLegacySyntheticWindow: boolean } {
+  if (connection.kind === 'antigravity' && connection.authMode === 'api-key') {
+    return { quota: undefined, strippedLegacySyntheticWindow: false };
+  }
   const row = store.get(TABLE.quota, destination(connection));
   const storedRaw = row?.quota as RouteQuota | undefined;
-  if (!storedRaw) return undefined;
-  const { quota } = sanitizeStoredQuota(connection, storedRaw);
+  if (!storedRaw) return { quota: undefined, strippedLegacySyntheticWindow: false };
+  const { quota, strippedLegacySyntheticWindow } = sanitizeStoredQuota(connection, storedRaw);
   const ttlMs = quotaCacheTtlMs(connection);
-  if (now - quota.observedAt <= ttlMs) return quota;
+  if (now - quota.observedAt <= ttlMs) {
+    return { quota, strippedLegacySyntheticWindow };
+  }
   const blocked = quota.windows.filter((window) => window.remaining === 0 && window.resetsAt && window.resetsAt > now);
-  return blocked.length && !quota.credits ? { ...quota, windows: blocked, blocked: false } : undefined;
+  return {
+    quota: blocked.length && !quota.credits ? { ...quota, windows: blocked, blocked: false } : undefined,
+    strippedLegacySyntheticWindow,
+  };
+}
+
+export function readQuota(store: Store, connection: Connection, now = Date.now()): RouteQuota | undefined {
+  return readQuotaWithMeta(store, connection, now).quota;
 }
 
 export function writeQuota(store: Store, connection: Connection, quota: RouteQuota): void {

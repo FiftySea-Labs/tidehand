@@ -93,7 +93,7 @@ export function createMobileQuotaController(options: MobileQuotaControllerOption
 
       if (mode === 'cache' && qt?.scope === 'owner') {
         const needsRefresh = qt.connections.some(
-          (c) => c.reportsQuota !== false && (c.stale || c.windows.length === 0),
+          (c) => c.reportsQuota !== false && (c.stale || (c.windows.length === 0 && (c.balances?.length ?? 0) === 0)),
         );
         if (!needsRefresh) {
           // All cached quotas are already fresh; avoid immediate re-probing on brief iOS Control Center / Face ID resume.

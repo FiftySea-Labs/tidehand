@@ -258,6 +258,7 @@ describe('UsageSettings account quota auto-refresh & stale display', () => {
     expect(view.container.textContent).toContain('Balance exhausted');
     expect(view.container.textContent).toContain('¥0.00');
     expect(view.container.textContent).not.toContain('0%');
+    expect(view.bridge.calls.filter((c) => c.action === 'usage.quotas')).toHaveLength(0);
   });
 
   it('surfaces inline error message alongside preserved historical windows when refresh fails', async () => {

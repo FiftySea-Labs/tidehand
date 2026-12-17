@@ -589,9 +589,12 @@ test('Phase 4.3: expanded CN/Global presets and full quota refreshers parse resp
   assert.deepEqual(dsZeroBalance?.balances, [{ currency: 'CNY', amount: 0 }]);
 
   assert.equal(formatCurrencyBalance(42.5, 'CNY'), '¥42.50');
+  assert.equal(formatCurrencyBalance(999.999, 'USD'), '$1,000.00');
   assert.equal(formatCurrencyBalance(1234.5, 'USD'), '$1,234.50');
   assert.equal(formatCurrencyBalance(0, 'CNY'), '¥0.00');
   assert.equal(formatCurrencyBalance(0.0045, 'USD'), '$0.0045');
+  assert.equal(formatCurrencyBalance(-0.00001, 'CNY'), '¥0.0000');
+  assert.equal(formatCurrencyBalance(-0.0001, 'CNY'), '-¥0.0001');
   assert.equal(formatCurrencyBalance(-1.25, 'CNY'), '-¥1.25');
   assert.equal(formatCurrencyBalance(15, 'HKD'), 'HKD 15.00');
 
