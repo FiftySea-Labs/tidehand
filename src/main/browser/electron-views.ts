@@ -12,6 +12,13 @@ import type {
 } from './types';
 import { throttleIdleLiveViewEntry } from './background-input';
 import type { NormalizedImportCookie } from './cookie-import';
+import {
+  connectElectronCdpClient,
+  DEFAULT_CDP_CAPTURE_FALLBACK_TIMEOUT_MS,
+  DEFAULT_CDP_CAPTURE_TIMEOUT_MS,
+  DEFAULT_CDP_COMMAND_TIMEOUT_MS,
+  type CdpClientState,
+} from './electron-cdp-relay';
 import { buildBrowserChromeHtml, CHROME_ACTION_SCHEME, CHROME_TOOLBAR_HEIGHT } from './electron-chrome-html';
 import { createElectronDockController } from './electron-dock';
 import {
@@ -73,6 +80,7 @@ interface LiveViewEntry {
   lastUsedAt: number;
   lastUsedSeq: number;
   throttled: boolean;
+  parkedCaptureCount: number;
   hasUnsentDraft?: boolean;
 }
 
@@ -92,14 +100,7 @@ interface DormantTabEntry {
   title: string;
 }
 
-interface ClientState {
-  socket: WebSocket;
-  profileKey: string;
-  discover: boolean;
-  autoAttach: boolean;
-  attach: (entry: LiveViewEntry) => string;
-  sessions: Map<string, { entry: LiveViewEntry; nativeId?: string }>;
-}
+type ClientState = CdpClientState<LiveViewEntry>;
 
 function loadElectronRuntime(): ElectronModule | null {
   if (!process.versions.electron) return null;
@@ -124,9 +125,16 @@ export function createElectronBrowserController(options?: {
   onStateChanged?: () => void;
   pagePreloadPath?: string;
   electronRuntime?: ElectronModule;
+  cdpCommandTimeoutMs?: number;
+  cdpCaptureTimeoutMs?: number;
+  cdpCaptureFallbackTimeoutMs?: number;
 }): BrowserWindowController | null {
   const electron = options?.electronRuntime ?? loadElectronRuntime();
   if (!electron || !electron.WebContentsView || !electron.BrowserWindow || !electron.session) return null;
+
+  const cdpCommandTimeoutMs = options?.cdpCommandTimeoutMs ?? DEFAULT_CDP_COMMAND_TIMEOUT_MS;
+  const cdpCaptureTimeoutMs = options?.cdpCaptureTimeoutMs ?? DEFAULT_CDP_CAPTURE_TIMEOUT_MS;
+  const cdpCaptureFallbackTimeoutMs = options?.cdpCaptureFallbackTimeoutMs ?? DEFAULT_CDP_CAPTURE_FALLBACK_TIMEOUT_MS;
 
   const { app, BrowserWindow, WebContentsView, session: electronSession } = electron;
   const dirName = typeof __dirname === 'string' ? __dirname : undefined;
@@ -390,7 +398,9 @@ export function createElectronBrowserController(options?: {
       entry.hostMode = 'parked';
     }
     entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
-    entry.view.setVisible(false);
+    if (entry.parkedCaptureCount === 0) {
+      entry.view.setVisible(false);
+    }
     if (!entry.view.webContents.isDestroyed()) entry.view.webContents.setAudioMuted(true);
   }
 
@@ -546,6 +556,7 @@ export function createElectronBrowserController(options?: {
       lastUsedAt: Date.now(),
       lastUsedSeq: ++useSeq,
       throttled: false,
+      parkedCaptureCount: 0,
     };
     views.set(tabId, entry);
 
@@ -805,202 +816,34 @@ export function createElectronBrowserController(options?: {
   idleTimer.unref();
 
   function connectCdpClient(socket: WebSocket, profileKey: string) {
-    const sessions = new Map<string, { entry: LiveViewEntry; nativeId?: string }>();
-    const clientState: ClientState = {
+    connectElectronCdpClient(
+      {
+        cdpCommandTimeoutMs,
+        cdpCaptureTimeoutMs,
+        cdpCaptureFallbackTimeoutMs,
+        clientsByProfile,
+        views,
+        profilesByKey,
+        profileViews,
+        targetInfo,
+        touch,
+        ensureDebugger,
+        releaseDebugger,
+        mapFramePayload,
+        sendWs,
+        isProfileWindowWatched,
+        createTab: (profile, url, activate) => createTab(profile, url, activate),
+        closeTab,
+        activateTab: (key, entry) => {
+          activeTabByProfile.set(key, entry.tabId);
+          touch(entry);
+          if (visibleProfileKey === key) syncVisibleWindowLayout();
+          if (dock.isAttached() && dock.getProfileKey() === key) dock.syncDockLayout();
+        },
+      },
       socket,
       profileKey,
-      discover: false,
-      autoAttach: false,
-      attach: () => '',
-      sessions,
-    };
-    const set = clientsByProfile.get(profileKey) ?? new Set<ClientState>();
-    set.add(clientState);
-    clientsByProfile.set(profileKey, set);
-
-    const attach = (entry: LiveViewEntry) => {
-      const existing = entry.sessions.get(socket);
-      if (existing) return existing;
-      touch(entry);
-      ensureDebugger(entry);
-      const sessionId = randomUUID();
-      sessions.set(sessionId, { entry });
-      entry.sessions.set(socket, sessionId);
-      entry.sessionMaps.set(socket, sessions);
-      sendWs(socket, {
-        method: 'Target.attachedToTarget',
-        params: { sessionId, targetInfo: targetInfo(entry), waitingForDebugger: false },
-      });
-      return sessionId;
-    };
-    clientState.attach = attach;
-
-    let queue = Promise.resolve();
-    socket.on('message', (raw) => {
-      queue = queue.then(async () => {
-        let req: { id?: number; method?: string; params?: Record<string, unknown>; sessionId?: string };
-        try {
-          req = JSON.parse(raw.toString()) as typeof req;
-        } catch {
-          return;
-        }
-        const { id, method = '', params = {}, sessionId } = req;
-        const reply = (result: unknown) => {
-          sendWs(socket, { id, result, ...(sessionId ? { sessionId } : {}) });
-        };
-        const fail = (err: unknown) => {
-          sendWs(socket, {
-            id,
-            error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
-            ...(sessionId ? { sessionId } : {}),
-          });
-        };
-
-        try {
-          if (method === 'Browser.getVersion') {
-            reply({
-              protocolVersion: '1.3',
-              product: `Chrome/${process.versions.chrome || '136.0.0.0'}`,
-              userAgent: buildSessionUserAgent(process.versions.chrome),
-              jsVersion: process.versions.v8,
-            });
-            return;
-          }
-          if (method === 'Target.getBrowserContexts') {
-            reply({ browserContextIds: [profileKey] });
-            return;
-          }
-          if (method === 'Target.getTargets') {
-            reply({ targetInfos: profileViews(profileKey).map(targetInfo) });
-            return;
-          }
-          if (method === 'Target.setDiscoverTargets') {
-            clientState.discover = params.discover === true;
-            if (clientState.discover) {
-              for (const entry of profileViews(profileKey)) {
-                sendWs(socket, { method: 'Target.targetCreated', params: { targetInfo: targetInfo(entry) } });
-              }
-            }
-            reply({});
-            return;
-          }
-          if (method === 'Target.setAutoAttach') {
-            clientState.autoAttach = params.autoAttach === true;
-            if (clientState.autoAttach) {
-              for (const entry of profileViews(profileKey)) {
-                if (!entry.sessions.has(socket)) attach(entry);
-              }
-            }
-            reply({});
-            return;
-          }
-          if (method === 'Target.attachToTarget') {
-            const entry = views.get(String(params.targetId ?? ''));
-            if (!entry || entry.profileKey !== profileKey) throw new Error('Unknown target');
-            const attached = attach(entry);
-            sendWs(socket, { id, result: { sessionId: attached } });
-            return;
-          }
-          if (method === 'Target.createTarget') {
-            const profile = profilesByKey.get(profileKey);
-            if (!profile) throw new Error('Unknown browser profile');
-            const activate = shouldActivateNewBrowserTab({
-              source: 'cdp_agent',
-              isProfileWindowWatched: isProfileWindowWatched(profileKey),
-            });
-            const entry = createTab(profile, typeof params.url === 'string' ? params.url : 'about:blank', activate);
-            reply({ targetId: entry.tabId });
-            return;
-          }
-          if (method === 'Target.closeTarget') {
-            const targetId = String(params.targetId ?? '');
-            const entry = views.get(targetId);
-            if (entry && entry.profileKey === profileKey) closeTab(targetId);
-            reply({ success: true });
-            return;
-          }
-          if (method === 'Target.activateTarget') {
-            const entry = views.get(String(params.targetId ?? ''));
-            if (entry && entry.profileKey === profileKey) {
-              activeTabByProfile.set(profileKey, entry.tabId);
-              touch(entry);
-              if (visibleProfileKey === profileKey) syncVisibleWindowLayout();
-              if (dock.isAttached() && dock.getProfileKey() === profileKey) dock.syncDockLayout();
-            }
-            reply({});
-            return;
-          }
-          if (method === 'Target.detachFromTarget') {
-            const sid = String(params.sessionId ?? '');
-            const route = sessions.get(sid);
-            if (route) {
-              if (route.nativeId) {
-                await route.entry.view.webContents.debugger
-                  .sendCommand('Target.detachFromTarget', { sessionId: route.nativeId })
-                  .catch(() => {});
-                sessions.delete(sid);
-              } else {
-                route.entry.sessions.delete(socket);
-                route.entry.sessionMaps.delete(socket);
-                for (const [k, v] of [...sessions]) {
-                  if (v.entry === route.entry) sessions.delete(k);
-                }
-                releaseDebugger(route.entry);
-              }
-            }
-            reply({});
-            return;
-          }
-          if (method === 'Target.getTargetInfo') {
-            const entry = params.targetId
-              ? views.get(String(params.targetId))
-              : ((sessionId ? sessions.get(sessionId)?.entry : undefined) ?? profileViews(profileKey)[0]);
-            if (!entry || entry.profileKey !== profileKey) throw new Error('Unknown target');
-            reply({ targetInfo: targetInfo(entry) });
-            return;
-          }
-          if (
-            method === 'Browser.setDownloadBehavior' ||
-            method === 'Browser.getBrowserCommandLine' ||
-            method === 'Browser.getWindowForTarget'
-          ) {
-            reply({});
-            return;
-          }
-          if (method === 'Browser.close') {
-            socket.close();
-            return;
-          }
-          if (sessionId) {
-            const route = sessions.get(sessionId);
-            if (!route) throw new Error('Unknown target session');
-            touch(route.entry);
-            ensureDebugger(route.entry);
-            const nativeParams = { ...params };
-            if (nativeParams.frameId === route.entry.tabId) {
-              nativeParams.frameId = route.entry.mainFrameId;
-            }
-            const res = await route.entry.view.webContents.debugger.sendCommand(method, nativeParams, route.nativeId);
-            reply(mapFramePayload(route.entry, method, res));
-            return;
-          }
-          throw new Error(`Unsupported CDP method: ${method}`);
-        } catch (error) {
-          fail(error);
-        }
-      });
-    });
-
-    socket.on('close', () => {
-      for (const entry of profileViews(profileKey)) {
-        const removed = entry.sessions.delete(socket);
-        entry.sessionMaps.delete(socket);
-        if (removed) releaseDebugger(entry);
-      }
-      sessions.clear();
-      set.delete(clientState);
-      if (set.size === 0) clientsByProfile.delete(profileKey);
-    });
+    );
   }
 
   function handleChromeAction(rawUrl: string) {

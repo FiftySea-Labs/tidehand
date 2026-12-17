@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import { withTimeout } from './driver/timeout';
 
 const SCROLL_FRAME_WAIT_LIMIT_MS = 1_500;
 
@@ -203,29 +204,33 @@ export async function waitTwoAnimationFrames(
   page: Page,
   limitMs = SCROLL_FRAME_WAIT_LIMIT_MS,
 ): Promise<{ scrollX: number; scrollY: number }> {
-  return page.evaluate(
-    (maxWait: number) =>
-      new Promise<{ scrollX: number; scrollY: number }>((resolve) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          resolve({ scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
-        };
-        const timer = setTimeout(done, Math.max(50, maxWait));
-        if (typeof requestAnimationFrame !== 'function') {
-          clearTimeout(timer);
-          done();
-          return;
-        }
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
+  return withTimeout(
+    page.evaluate(
+      (maxWait: number) =>
+        new Promise<{ scrollX: number; scrollY: number }>((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve({ scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
+          };
+          const timer = setTimeout(done, Math.max(50, maxWait));
+          if (typeof requestAnimationFrame !== 'function') {
             clearTimeout(timer);
             done();
+            return;
+          }
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              clearTimeout(timer);
+              done();
+            });
           });
-        });
-      }),
-    limitMs,
+        }),
+      limitMs,
+    ),
+    Math.max(2_000, limitMs + 1_000),
+    'waitTwoAnimationFrames',
   );
 }
 
@@ -236,7 +241,7 @@ export async function waitTwoAnimationFrames(
 export function describeBrowserActionError(action: string, error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   const singleLine = raw.replace(/\s+/g, ' ').trim();
-  if (/timeout/i.test(singleLine)) {
+  if (/timed?\s*out/i.test(singleLine)) {
     if (/waiting for locator|waiting for selector|element is not visible/i.test(singleLine)) {
       return `Browser ${action} timed out because the target element did not become visible or actionable. Call browser_snapshot to refresh refs before retrying. (${singleLine.slice(0, 220)})`;
     }

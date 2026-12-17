@@ -10,7 +10,14 @@ import {
 } from '../safety';
 import type { BrowserRunContext, BrowserWindowController, ResolvedBrowserProfile } from '../types';
 import { probeVisibleSensitiveForms } from './chromium-detect';
-import { ACTION_TIMEOUT_MS, MAX_EVAL_RESULT_CHARS, NAV_TIMEOUT_MS, type ProfileRuntimeSession } from './session-types';
+import {
+  ACTION_TIMEOUT_MS,
+  EVAL_TIMEOUT_MS,
+  MAX_EVAL_RESULT_CHARS,
+  NAV_TIMEOUT_MS,
+  type ProfileRuntimeSession,
+} from './session-types';
+import { BrowserTimeoutError, withTimeout } from './timeout';
 
 export interface BrowserSecureToolsDeps {
   sessions: Map<string, ProfileRuntimeSession>;
@@ -158,10 +165,18 @@ export async function executeBrowserNavigate(
   await page.goto(navCheck.url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
   await page.waitForTimeout(200).catch(() => {});
 
-  const meta = await page.evaluate(() => ({
-    url: location.href,
-    title: document.title,
-    summary: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 3200),
+  const meta = await withTimeout(
+    page.evaluate(() => ({
+      url: location.href,
+      title: document.title,
+      summary: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 3200),
+    })),
+    EVAL_TIMEOUT_MS,
+    'browser_navigate_meta',
+  ).catch(async () => ({
+    url: page.url(),
+    title: await withTimeout(page.title(), 3_000, 'browser_navigate_title').catch(() => ''),
+    summary: '',
   }));
   const visibleForms = await probeVisibleSensitiveForms(page);
   const signals = detectPageSignals({
@@ -246,10 +261,27 @@ export async function executeBrowserEvaluate(
   }
   deps.scriptedGuard.mark(tabId, deps.currentNavGeneration(tabId));
   const expr = String(input.expression ?? '');
-  const value = await page.evaluate((code: string) => {
-    // biome-ignore lint/security/noGlobalEval: evaluates user-approved expression in isolated browser page
-    return (0, eval)(`(${code})`);
-  }, expr);
+  let value: unknown;
+  try {
+    value = await withTimeout(
+      page.evaluate((code: string) => {
+        // biome-ignore lint/security/noGlobalEval: evaluates user-approved expression in isolated browser page
+        return (0, eval)(`(${code})`);
+      }, expr),
+      EVAL_TIMEOUT_MS,
+      'browser_evaluate',
+    );
+  } catch (err) {
+    if (err instanceof BrowserTimeoutError) {
+      throw new HostError('BROWSER_ACTION_FAILED', {
+        action: 'evaluate',
+        reason: err.message,
+        timedOut: true,
+        timeoutMs: err.timeoutMs,
+      });
+    }
+    throw err;
+  }
   const postUrl = page.url();
   const postTitle = await page.title().catch(() => '');
   const visibleForms = await probeVisibleSensitiveForms(page);

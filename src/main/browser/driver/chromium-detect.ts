@@ -4,6 +4,8 @@ import { basename, join } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { HostError } from '../../../shared/host';
 import { parseBrowserElementRef, type ElementSensitivityProbe } from '../safety';
+import { PROBE_TIMEOUT_MS } from './session-types';
+import { withTimeout } from './timeout';
 
 export function chromiumBinaryCandidates(
   platform: NodeJS.Platform = process.platform,
@@ -287,39 +289,54 @@ export const PROBE_VISIBLE_SENSITIVE_FORMS_EXPR = `(() => {
  * (excluding hidden, inert, aria-hidden, zero-opacity, or offscreen SPA modals)
  * so neither login-wall detection nor payment-page guardrails fire on dormant DOM nodes.
  */
-export async function probeVisibleSensitiveForms(page: Page): Promise<{
+export async function probeVisibleSensitiveForms(
+  page: Page,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<{
   hasVisiblePasswordInput: boolean;
   hasVisiblePaymentInput: boolean;
 }> {
-  return page
-    .evaluate<{ hasVisiblePasswordInput: boolean; hasVisiblePaymentInput: boolean }>(PROBE_VISIBLE_SENSITIVE_FORMS_EXPR)
-    .catch(() => ({ hasVisiblePasswordInput: false, hasVisiblePaymentInput: false }));
+  return withTimeout(
+    page.evaluate<{ hasVisiblePasswordInput: boolean; hasVisiblePaymentInput: boolean }>(
+      PROBE_VISIBLE_SENSITIVE_FORMS_EXPR,
+    ),
+    timeoutMs,
+    'probeVisibleSensitiveForms',
+  ).catch(() => ({ hasVisiblePasswordInput: false, hasVisiblePaymentInput: false }));
 }
 
-export async function probeElement(locator: Locator, pageUrl: string): Promise<ElementSensitivityProbe> {
+export async function probeElement(
+  locator: Locator,
+  pageUrl: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<ElementSensitivityProbe> {
   try {
-    const info = await locator.evaluate((el) => {
-      const htmlEl = el as HTMLElement & { value?: string };
-      return {
-        tag: (el.tagName || '').toLowerCase(),
-        type: (el.getAttribute('type') || '').toLowerCase(),
-        role: (el.getAttribute('role') || '').toLowerCase(),
-        autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
-        name: el.getAttribute('name') || el.getAttribute('id') || '',
-        label: (
-          el.getAttribute('aria-label') ||
-          htmlEl.innerText ||
-          htmlEl.value ||
-          el.getAttribute('placeholder') ||
-          el.getAttribute('title') ||
-          ''
-        )
-          .trim()
-          .slice(0, 120),
-        href: el.getAttribute('href') || '',
-        hasDownload: el.hasAttribute('download'),
-      };
-    });
+    const info = await withTimeout(
+      locator.evaluate((el) => {
+        const htmlEl = el as HTMLElement & { value?: string };
+        return {
+          tag: (el.tagName || '').toLowerCase(),
+          type: (el.getAttribute('type') || '').toLowerCase(),
+          role: (el.getAttribute('role') || '').toLowerCase(),
+          autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
+          name: el.getAttribute('name') || el.getAttribute('id') || '',
+          label: (
+            el.getAttribute('aria-label') ||
+            htmlEl.innerText ||
+            htmlEl.value ||
+            el.getAttribute('placeholder') ||
+            el.getAttribute('title') ||
+            ''
+          )
+            .trim()
+            .slice(0, 120),
+          href: el.getAttribute('href') || '',
+          hasDownload: el.hasAttribute('download'),
+        };
+      }),
+      timeoutMs,
+      'probeElement',
+    );
     return { ...info, pageUrl };
   } catch {
     return { pageUrl };

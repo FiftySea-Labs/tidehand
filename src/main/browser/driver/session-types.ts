@@ -3,6 +3,13 @@ import type { ResolvedBrowserProfile } from '../types';
 
 export const ACTION_TIMEOUT_MS = 10_000;
 export const NAV_TIMEOUT_MS = 20_000;
+export const EVAL_TIMEOUT_MS = 15_000;
+export const PROBE_TIMEOUT_MS = 5_000;
+export const PDF_TIMEOUT_MS = 25_000;
+export const SCREENSHOT_FALLBACK_TIMEOUT_MS = 8_500;
+export const TOOL_EXECUTION_TIMEOUT_MS = 30_000;
+export const NAV_TOOL_EXECUTION_TIMEOUT_MS = 35_000;
+export const SESSION_CLOSE_TIMEOUT_MS = 2_000;
 export const IDLE_FALLBACK_TIMEOUT_MS = 10 * 60_000;
 export const MAX_SNAPSHOT_CHARS = 20_000;
 export const MAX_CONSOLE_ENTRIES = 50;
