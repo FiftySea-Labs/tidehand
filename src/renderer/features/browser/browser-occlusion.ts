@@ -131,43 +131,60 @@ export interface BrowserOcclusionGuardOptions {
  * cleanly with a live captured JPEG snapshot and never covers modals or flashes white.
  */
 const OCCLUDER_ATTRIBUTE_NAMES = new Set(['open', 'data-popover-open', 'data-modal-open', 'hidden']);
+const OCCLUDER_NODE_SELECTOR = [
+  'dialog',
+  '.unified-search-modal',
+  '[data-modal-open]',
+  '[role="dialog"]',
+  '.inspector-scrim',
+  '.nav-scrim',
+  '[data-popover-open]',
+  '.context-menu',
+  '.sidebar-context-popover',
+  '.inspector-policy-menu',
+  '.bg-cmd-popover',
+  '.session-popover-panel',
+  '.entity-action-menu',
+  '.th-toast-region',
+  '.th-toast-pill',
+  '.th-toast',
+  '[role="menu"]',
+  '[role="listbox"]',
+].join(', ');
 
-function isPotentiallyOccludingMutation(records: readonly MutationRecord[]): boolean {
+function nodeContainsOccluder(node: Node): boolean {
+  if (!(node instanceof Element)) return false;
+  if (node.matches(OCCLUDER_NODE_SELECTOR)) return true;
+  // Avoid descendant scans for leaf spans/text wrappers (e.g. streaming text chunks).
+  return node.childElementCount > 0 && node.querySelector(OCCLUDER_NODE_SELECTOR) !== null;
+}
+
+function isPotentiallyOccludingMutation(records: readonly MutationRecord[], currentlyOccluded: boolean): boolean {
   for (let i = 0; i < records.length; i += 1) {
     const record = records[i]!;
     const targetEl = record.target instanceof Element ? record.target : record.target.parentElement;
     if (!targetEl) return true;
     // Scrollable transcript mutations (streaming spans, hover classes, virtual rows) cannot occlude
-    // the browser dock unless an explicit modal/popover attribute or dialog element is involved.
+    // the browser dock unless an occluding modal/popover/menu/listbox node or attribute is involved.
     const insideTranscript = targetEl.closest('.transcript, .entity-scroll') !== null;
     if (!insideTranscript) return true;
     if (record.type === 'attributes') {
       if (record.attributeName && OCCLUDER_ATTRIBUTE_NAMES.has(record.attributeName)) return true;
+      if (record.attributeName === 'class' && targetEl.matches(OCCLUDER_NODE_SELECTOR)) return true;
       continue;
     }
     for (let j = 0; j < record.addedNodes.length; j += 1) {
-      const node = record.addedNodes[j];
-      if (
-        node instanceof Element &&
-        (node.tagName === 'DIALOG' ||
-          node.hasAttribute('data-popover-open') ||
-          node.hasAttribute('data-modal-open') ||
-          node.getAttribute('role') === 'dialog' ||
-          node.getAttribute('role') === 'menu')
-      ) {
+      if (nodeContainsOccluder(record.addedNodes[j]!)) {
         return true;
       }
     }
     for (let j = 0; j < record.removedNodes.length; j += 1) {
-      const node = record.removedNodes[j];
-      if (
-        node instanceof Element &&
-        (node.tagName === 'DIALOG' ||
-          node.hasAttribute('data-popover-open') ||
-          node.hasAttribute('data-modal-open') ||
-          node.getAttribute('role') === 'dialog' ||
-          node.getAttribute('role') === 'menu')
-      ) {
+      const removed = record.removedNodes[j]!;
+      if (nodeContainsOccluder(removed)) {
+        return true;
+      }
+      // When already occluded, re-evaluate if a subtree container is removed so native WebContentsView never stays stuck.
+      if (currentlyOccluded && removed instanceof Element && removed.childElementCount > 0) {
         return true;
       }
     }
@@ -237,7 +254,7 @@ export function createBrowserOcclusionGuard(options: BrowserOcclusionGuardOption
   const observer =
     typeof MutationObserver !== 'undefined' && doc.body
       ? new MutationObserver((records) => {
-          if (isPotentiallyOccludingMutation(records)) {
+          if (isPotentiallyOccludingMutation(records, occluded)) {
             scheduleEvaluate();
           }
         })

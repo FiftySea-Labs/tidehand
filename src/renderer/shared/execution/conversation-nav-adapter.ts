@@ -29,6 +29,13 @@ export interface ConversationNavAdapter {
   getMountedReadingCandidates(scroller: HTMLElement): readonly MountedReadingCandidate[];
 
   /**
+   * Optional broader article list (including transiently `.is-folded` or `.is-streaming` rows)
+   * registered with the viewport `IntersectionObserver` so unfolding or settling immediately
+   * restores Layer 1 navigation without waiting for a full list mutation.
+   */
+  getObservableReadingArticles?(scroller: HTMLElement): readonly HTMLElement[];
+
+  /**
    * Returns viewport-relative `clientY` top for a turn anchor, or `null` if unavailable.
    * Virtualized adapters may project unmounted item offsets into viewport coordinates so
    * `O(log N)` binary search remains exact across long unmounted histories.
@@ -70,6 +77,10 @@ function findDomMessageElement(scroller: HTMLElement, messageId: string): HTMLEl
   return scroller.querySelector<HTMLElement>(`[data-message-id="${escapeAttrValue(messageId)}"]`);
 }
 
+function queryObservableDomArticles(scroller: HTMLElement): HTMLElement[] {
+  return Array.from(scroller.querySelectorAll<HTMLElement>('article.message-bot[data-message-id]'));
+}
+
 function queryDomReadingCandidates(scroller: HTMLElement): MountedReadingCandidate[] {
   const articles = scroller.querySelectorAll<HTMLElement>(
     'article.message-bot[data-message-id]:not(.is-streaming):not(.is-folded)',
@@ -89,6 +100,7 @@ function queryDomReadingCandidates(scroller: HTMLElement): MountedReadingCandida
 export function createDomConversationNavAdapter(): ConversationNavAdapter {
   return {
     getMountedReadingCandidates: queryDomReadingCandidates,
+    getObservableReadingArticles: queryObservableDomArticles,
     getAnchorTop(scroller, messageId) {
       const node = findDomMessageElement(scroller, messageId);
       return node ? node.getBoundingClientRect().top : null;
@@ -123,6 +135,7 @@ export interface VirtualConversationBridge {
 export function createVirtualConversationNavAdapter(bridge: VirtualConversationBridge): ConversationNavAdapter {
   return {
     getMountedReadingCandidates: queryDomReadingCandidates,
+    getObservableReadingArticles: queryObservableDomArticles,
     getAnchorTop(scroller, messageId, messageIndex) {
       const mounted = findDomMessageElement(scroller, messageId);
       if (mounted) {

@@ -11,12 +11,14 @@ export { computeDesktopTableLayout, serializeTableToCsv } from './markdown-table
 let sharedTableResizeObserver: ResizeObserver | undefined;
 let sharedTableResizeCtor: typeof ResizeObserver | undefined;
 const tableResizeCallbacks = new WeakMap<Element, () => void>();
+let tableObservedCount = 0;
 
 function observeTableScrollElement(el: Element, callback: () => void): () => void {
   if (typeof ResizeObserver === 'undefined') return () => {};
   if (!sharedTableResizeObserver || sharedTableResizeCtor !== ResizeObserver) {
     sharedTableResizeObserver?.disconnect();
     sharedTableResizeCtor = ResizeObserver;
+    tableObservedCount = 0;
     sharedTableResizeObserver = new ResizeObserver((entries) => {
       for (let i = 0; i < entries.length; i += 1) {
         tableResizeCallbacks.get(entries[i]!.target)?.();
@@ -25,10 +27,16 @@ function observeTableScrollElement(el: Element, callback: () => void): () => voi
   }
   const activeObserver = sharedTableResizeObserver;
   tableResizeCallbacks.set(el, callback);
+  tableObservedCount += 1;
   activeObserver.observe(el);
   return () => {
     tableResizeCallbacks.delete(el);
-    activeObserver.unobserve(el);
+    activeObserver.unobserve?.(el);
+    tableObservedCount = Math.max(0, tableObservedCount - 1);
+    if (tableObservedCount === 0 && sharedTableResizeObserver === activeObserver) {
+      activeObserver.disconnect();
+      sharedTableResizeObserver = undefined;
+    }
   };
 }
 

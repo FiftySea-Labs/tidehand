@@ -15,13 +15,15 @@ let sharedMemoryResizeCtor: typeof ResizeObserver | undefined;
 const memoryResizeCallbacks = new WeakMap<Element, () => void>();
 const pendingMemoryMeasureTargets = new Set<Element>();
 let memoryMeasureRafId: number | undefined;
+let memoryObservedCount = 0;
 
 function flushMemoryResizeMeasures(): void {
   memoryMeasureRafId = undefined;
-  for (const target of pendingMemoryMeasureTargets) {
-    memoryResizeCallbacks.get(target)?.();
-  }
+  const targets = [...pendingMemoryMeasureTargets];
   pendingMemoryMeasureTargets.clear();
+  for (let i = 0; i < targets.length; i += 1) {
+    memoryResizeCallbacks.get(targets[i]!)?.();
+  }
 }
 
 function observeMemoryOverflowElement(el: Element, callback: () => void): () => void {
@@ -29,6 +31,7 @@ function observeMemoryOverflowElement(el: Element, callback: () => void): () => 
   if (!sharedMemoryResizeObserver || sharedMemoryResizeCtor !== ResizeObserver) {
     sharedMemoryResizeObserver?.disconnect();
     sharedMemoryResizeCtor = ResizeObserver;
+    memoryObservedCount = 0;
     sharedMemoryResizeObserver = new ResizeObserver((entries) => {
       for (let i = 0; i < entries.length; i += 1) {
         pendingMemoryMeasureTargets.add(entries[i]!.target);
@@ -43,11 +46,24 @@ function observeMemoryOverflowElement(el: Element, callback: () => void): () => 
   }
   const activeObserver = sharedMemoryResizeObserver;
   memoryResizeCallbacks.set(el, callback);
+  memoryObservedCount += 1;
   activeObserver.observe(el);
   return () => {
     memoryResizeCallbacks.delete(el);
     pendingMemoryMeasureTargets.delete(el);
-    activeObserver.unobserve(el);
+    activeObserver.unobserve?.(el);
+    memoryObservedCount = Math.max(0, memoryObservedCount - 1);
+    if (memoryObservedCount === 0) {
+      if (memoryMeasureRafId !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(memoryMeasureRafId);
+        memoryMeasureRafId = undefined;
+      }
+      pendingMemoryMeasureTargets.clear();
+      if (sharedMemoryResizeObserver === activeObserver) {
+        activeObserver.disconnect();
+        sharedMemoryResizeObserver = undefined;
+      }
+    }
   };
 }
 

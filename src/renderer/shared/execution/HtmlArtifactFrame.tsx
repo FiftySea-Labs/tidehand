@@ -116,11 +116,11 @@ export function HtmlArtifactFrame(props: {
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   });
 
-  const activeIframe = () => (expanded() ? modalIframeRef : inlineIframeRef);
+  const activeIframe = (isExpanded = untrack(expanded)) => (isExpanded ? modalIframeRef : inlineIframeRef);
 
   function pushThemeToFrame(target?: Window | null) {
     if (!target) return;
-    const payload = buildHtmlArtifactThemePayload(appearanceResolved());
+    const payload = buildHtmlArtifactThemePayload(untrack(appearanceResolved));
     target.postMessage(
       {
         type: 'artifact/theme-changed',
@@ -142,28 +142,42 @@ export function HtmlArtifactFrame(props: {
     },
   );
 
-  // Register HTML only when preview mode is active, streaming has finished, static SVG mode is not used,
-  // and the card is near the viewport (or expanded in the modal).
+  // Register a fresh sandbox view whenever preview mode becomes active (near viewport or expanded)
+  // or when `props.html` changes, and drop the cached URL when unmounting off-screen so re-entry
+  // never hits a 404 from the main process's bounded FIFO store.
+  let registeredHtml: string | undefined;
   createEffect(
     () => ({
       html: props.html,
       active: viewMode() === 'preview' && !props.streaming && !useStaticSvgImg() && (nearViewport() || expanded()),
     }),
     ({ html, active }) => {
-      if (!active || !html.trim()) return;
-      if (untrack(sandboxUrl)) return;
+      if (!active || !html.trim()) {
+        registeredHtml = undefined;
+        setSandboxUrl(undefined);
+        return;
+      }
+      if (registeredHtml === html && untrack(sandboxUrl)) {
+        return;
+      }
       let cancelled = false;
+      registeredHtml = undefined;
+      setSandboxUrl(undefined);
       setLoadError(undefined);
-      const initialCss = buildHtmlArtifactThemeCss(appearanceResolved());
+      const initialCss = buildHtmlArtifactThemeCss(untrack(appearanceResolved));
       void invoke<{ id: string; url: string }>('artifactSandbox.registerView', {
         html,
         themeCss: initialCss,
       })
         .then((res) => {
-          if (!cancelled) setSandboxUrl(res.url);
+          if (!cancelled) {
+            registeredHtml = html;
+            setSandboxUrl(res.url);
+          }
         })
         .catch((err) => {
           if (!cancelled) {
+            registeredHtml = undefined;
             setSandboxUrl(undefined);
             setLoadError(err instanceof Error ? err.message : 'ARTIFACT_UNAVAILABLE');
           }
@@ -174,20 +188,12 @@ export function HtmlArtifactFrame(props: {
     },
   );
 
-  // Reset cached sandbox URL if the HTML payload itself changes.
-  createEffect(
-    () => props.html,
-    (_, prev) => {
-      if (prev !== undefined) setSandboxUrl(undefined);
-    },
-  );
-
   // Push live theme changes across all 5 presets, 6 accents, and Light/Dark modes without reloading the iframe.
   createEffect(
     () => ({ sig: themeSignature(), url: sandboxUrl(), mode: viewMode(), exp: expanded() }),
-    ({ url, mode }) => {
+    ({ url, mode, exp }) => {
       if (!url || mode !== 'preview') return;
-      pushThemeToFrame(activeIframe()?.contentWindow);
+      pushThemeToFrame(activeIframe(exp)?.contentWindow);
     },
   );
 

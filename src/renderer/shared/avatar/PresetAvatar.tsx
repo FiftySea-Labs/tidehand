@@ -22,6 +22,7 @@ interface ScheduledAvatarEntry {
 
 const activeAvatarEntries = new Set<ScheduledAvatarEntry>();
 let sharedAvatarRafId: number | undefined;
+let inSharedAvatarFrame = false;
 let sharedAvatarVisibilityBound = false;
 
 let sharedAvatarObserver: IntersectionObserver | undefined;
@@ -46,21 +47,27 @@ function hasAnyActiveAvatar(now: number): boolean {
 function runSharedAvatarFrame(now: number): void {
   sharedAvatarRafId = undefined;
   if (typeof document !== 'undefined' && document.hidden) return;
-  const snapshot = [...activeAvatarEntries];
-  for (let i = 0; i < snapshot.length; i += 1) {
-    const entry = snapshot[i]!;
-    if (!activeAvatarEntries.has(entry)) continue;
-    if (!entry.isActive(now)) continue;
-    const keepRunning = entry.step(now);
-    if (!keepRunning) {
-      activeAvatarEntries.delete(entry);
+  inSharedAvatarFrame = true;
+  try {
+    const snapshot = [...activeAvatarEntries];
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const entry = snapshot[i]!;
+      if (!activeAvatarEntries.has(entry)) continue;
+      if (!entry.isActive(now)) continue;
+      const keepRunning = entry.step(now);
+      if (!keepRunning) {
+        activeAvatarEntries.delete(entry);
+      }
     }
+  } finally {
+    inSharedAvatarFrame = false;
   }
   if (activeAvatarEntries.size === 0) {
+    stopSharedAvatarRaf();
     unbindSharedAvatarVisibility();
     return;
   }
-  if (hasAnyActiveAvatar(now)) {
+  if (sharedAvatarRafId === undefined && hasAnyActiveAvatar(now)) {
     sharedAvatarRafId = requestAnimationFrame(runSharedAvatarFrame);
   }
 }
@@ -72,7 +79,7 @@ function syncSharedAvatarScheduler(): void {
     if (activeAvatarEntries.size === 0) unbindSharedAvatarVisibility();
     return;
   }
-  if (sharedAvatarRafId === undefined) {
+  if (!inSharedAvatarFrame && sharedAvatarRafId === undefined) {
     sharedAvatarRafId = requestAnimationFrame(runSharedAvatarFrame);
   }
 }

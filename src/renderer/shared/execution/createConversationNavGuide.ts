@@ -160,7 +160,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
   let settleCleanup: (() => void) | undefined;
   let userScrollEpoch = 0;
-  let lastScrollActivityAt = 0;
+  let lastScrollActivityAt = Number.NEGATIVE_INFINITY;
 
   // Cached scroll-invariant layout metrics to avoid per-frame forced synchronous layouts.
   let layoutDirty = true;
@@ -195,15 +195,29 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
   function syncObservedCandidates(scroller: HTMLElement) {
     candidatesDirty = false;
     if (!candidateObserver) return;
-    const fresh = adapter.getMountedReadingCandidates(scroller);
     const nextElements = new Set<HTMLElement>();
-    for (let i = 0; i < fresh.length; i += 1) {
-      const candidate = fresh[i]!;
-      nextElements.add(candidate.element);
-      const prev = observedCandidates.get(candidate.element);
-      observedCandidates.set(candidate.element, candidate);
-      if (!prev) {
-        candidateObserver.observe(candidate.element);
+    if (adapter.getObservableReadingArticles) {
+      const articles = adapter.getObservableReadingArticles(scroller);
+      for (let i = 0; i < articles.length; i += 1) {
+        const element = articles[i]!;
+        const id = element.dataset.messageId ?? '';
+        if (!id) continue;
+        nextElements.add(element);
+        if (!observedCandidates.has(element)) {
+          observedCandidates.set(element, { id, element, alignElement: element });
+          candidateObserver.observe(element);
+        }
+      }
+    } else {
+      const fresh = adapter.getMountedReadingCandidates(scroller);
+      for (let i = 0; i < fresh.length; i += 1) {
+        const candidate = fresh[i]!;
+        nextElements.add(candidate.element);
+        const prev = observedCandidates.get(candidate.element);
+        observedCandidates.set(candidate.element, candidate);
+        if (!prev) {
+          candidateObserver.observe(candidate.element);
+        }
       }
     }
     for (const element of observedCandidates.keys()) {
@@ -224,8 +238,16 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
           observedCandidates.delete(el);
           continue;
         }
+        if (el.classList.contains('is-streaming') || el.classList.contains('is-folded')) {
+          continue;
+        }
         const meta = observedCandidates.get(el);
-        if (meta) visible.push(meta);
+        if (!meta) continue;
+        const alignElement =
+          adapter.getObservableReadingArticles !== undefined
+            ? (el.querySelector<HTMLElement>('.message-bubble') ?? el)
+            : meta.alignElement;
+        visible.push({ id: meta.id, element: el, alignElement });
       }
       return visible;
     }
@@ -493,7 +515,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       setGeometricSectionIndex(-1);
       setGeometricTurnId(null);
       setVisibleTurnRange(null);
-      lastScrollActivityAt = 0;
+      lastScrollActivityAt = Number.NEGATIVE_INFINITY;
       setScrollActivityTick((n) => n + 1);
       scheduleMeasure(true, true);
     },
@@ -627,6 +649,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       if (candidateObserver && observedContent && typeof MutationObserver !== 'undefined') {
         childObserver = new MutationObserver(() => {
           syncChildObserverTargets();
+          turnScrollOffsetCache.clear();
           candidatesDirty = true;
           scheduleMeasure(false, true);
         });
