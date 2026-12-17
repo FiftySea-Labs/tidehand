@@ -308,4 +308,5 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
   'desktop.usage.fallbacksCount': '回退次数',
   'desktop.usage.throughput': '输出速率',
   'desktop.usage.pickDate': '按日期查看',
+  'desktop.usage.usageHistory': '历史用量',
 });

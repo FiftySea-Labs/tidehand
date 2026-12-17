@@ -14,57 +14,23 @@ export interface ActiveDrillFilterChip {
   onRemove: () => void;
 }
 
+/**
+ * Page-level top header housing only global controls (Manage modal & page refresh)
+ * so real-time account quotas are visually decoupled from historical filter scopes.
+ */
 export function UsageHeader(props: {
   desktop?: boolean;
   loading: boolean;
-  range: UsageRange;
-  todayKey?: string;
-  metric: UsageMetric;
-  currency: UsageDisplayCurrency;
-  executorKind: 'all' | 'bot' | 'flow';
-  harness: string;
-  availableHarnesses: readonly string[];
-  drillChips: readonly ActiveDrillFilterChip[];
-  onMetricChange: (next: UsageMetric) => void;
-  onCurrencyChange: (next: UsageDisplayCurrency) => void;
-  onRangeChange: (next: UsageRange) => void;
-  onExecutorKindChange: (next: 'all' | 'bot' | 'flow') => void;
-  onHarnessChange: (next: string) => void;
-  onClearAllFilters: () => void;
   onOpenManage: () => void;
   onRefresh: () => void;
 }) {
   const { t } = usePreferences();
-  const [dateOpen, setDateOpen] = createSignal(false);
-
-  const selectedDay = () => (props.range.startsWith('day:') ? props.range.slice(4) : null);
-  const presetValue = (): PresetRange => (props.range.startsWith('day:') ? '30d' : (props.range as PresetRange));
 
   return (
     <header class="usage-header">
       <div class="usage-header-top">
         <h2>{t('desktop.usage.usageAnalytics')}</h2>
         <div class="usage-header-controls">
-          <ChoiceGroup
-            label={t('desktop.usage.primaryMetric')}
-            value={props.metric}
-            onChange={props.onMetricChange}
-            items={[
-              { value: 'tokens', label: t('desktop.usage.tokens') },
-              { value: 'cost', label: t('desktop.usage.estCost') },
-            ]}
-          />
-          <Show when={props.desktop && props.metric === 'cost'}>
-            <ChoiceGroup<UsageDisplayCurrency>
-              label={t('desktop.usage.displayCurrency')}
-              value={props.currency}
-              onChange={props.onCurrencyChange}
-              items={[
-                { value: 'USD', label: 'USD $' },
-                { value: 'CNY', label: 'CNY ¥' },
-              ]}
-            />
-          </Show>
           <Show when={props.desktop}>
             <button
               type="button"
@@ -89,6 +55,66 @@ export function UsageHeader(props: {
           </button>
         </div>
       </div>
+    </header>
+  );
+}
+
+/**
+ * Scoped header and filter bar placed directly above historical analytics
+ * (Hero KPI, Stacked Bar Chart, Activity Heatmap, Breakdown table, Recent Runs).
+ */
+export function UsageHistoryControls(props: {
+  desktop?: boolean;
+  range: UsageRange;
+  todayKey?: string;
+  metric: UsageMetric;
+  currency: UsageDisplayCurrency;
+  executorKind: 'all' | 'bot' | 'flow';
+  harness: string;
+  availableHarnesses: readonly string[];
+  drillChips: readonly ActiveDrillFilterChip[];
+  onMetricChange: (next: UsageMetric) => void;
+  onCurrencyChange: (next: UsageDisplayCurrency) => void;
+  onRangeChange: (next: UsageRange) => void;
+  onExecutorKindChange: (next: 'all' | 'bot' | 'flow') => void;
+  onHarnessChange: (next: string) => void;
+  onClearAllFilters: () => void;
+}) {
+  const { t } = usePreferences();
+  const [dateOpen, setDateOpen] = createSignal(false);
+
+  const selectedDay = () => (props.range.startsWith('day:') ? props.range.slice(4) : null);
+  const presetValue = (): PresetRange => (props.range.startsWith('day:') ? '30d' : (props.range as PresetRange));
+
+  return (
+    <div class="usage-history-controls">
+      <header class="usage-section-head usage-history-head">
+        <div class="usage-section-title">
+          <h3>{t('desktop.usage.usageHistory')}</h3>
+        </div>
+        <div class="usage-header-controls">
+          <ChoiceGroup
+            label={t('desktop.usage.primaryMetric')}
+            value={props.metric}
+            onChange={props.onMetricChange}
+            items={[
+              { value: 'tokens', label: t('desktop.usage.tokens') },
+              { value: 'cost', label: t('desktop.usage.estCost') },
+            ]}
+          />
+          <Show when={props.desktop && props.metric === 'cost'}>
+            <ChoiceGroup<UsageDisplayCurrency>
+              label={t('desktop.usage.displayCurrency')}
+              value={props.currency}
+              onChange={props.onCurrencyChange}
+              items={[
+                { value: 'USD', label: 'USD $' },
+                { value: 'CNY', label: 'CNY ¥' },
+              ]}
+            />
+          </Show>
+        </div>
+      </header>
 
       <div class="usage-filter-bar">
         <div class="usage-filter-group">
@@ -197,7 +223,7 @@ export function UsageHeader(props: {
         </div>
       </div>
 
-      {/* P1 Active drill-down filter chips */}
+      {/* Active drill-down filter chips */}
       <Show when={props.drillChips.length > 0}>
         <div class="usage-drill-bar" role="region" aria-label={t('desktop.usage.filterByItem')}>
           <For each={props.drillChips}>
@@ -213,6 +239,6 @@ export function UsageHeader(props: {
           </button>
         </div>
       </Show>
-    </header>
+    </div>
   );
 }
