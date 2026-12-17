@@ -21,7 +21,7 @@ import { toast } from '../../ui/toast';
 import { ActivityHeatmap } from './charts/ActivityHeatmap';
 import { QuotaStrip } from './charts/QuotaStrip';
 import { UsageBreakdownSection } from './UsageBreakdownSection';
-import { type ActiveDrillFilterChip, UsageHeader } from './UsageHeader';
+import { type ActiveDrillFilterChip, UsageHeader, UsageHistoryControls } from './UsageHeader';
 import { UsageHeroStage } from './UsageHeroStage';
 import { UsageManageModal } from './UsageManageModal';
 import { UsageRunsSection } from './UsageRunsSection';
@@ -395,31 +395,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
       <UsageHeader
         desktop={props.desktop}
         loading={dashboard.loading()}
-        range={range()}
-        todayKey={dashboard.data()?.todayKey}
-        metric={metric()}
-        currency={currency()}
-        executorKind={executorKind()}
-        harness={harness()}
-        availableHarnesses={dashboard.data()?.availableHarnesses ?? []}
-        drillChips={drillChips()}
-        onMetricChange={setMetric}
-        onCurrencyChange={(next) => void updateUsagePreferences({ currency: next })}
-        onRangeChange={(next) => {
-          setRange(next);
-          setRunLimit(10);
+        canManage={Boolean(dashboard.data())}
+        onOpenManage={() => {
+          if (dashboard.data()) setManageOpen(true);
         }}
-        onExecutorKindChange={(next) => {
-          setExecutorFilter(null);
-          setExecutorKind(next);
-          setRunLimit(10);
-        }}
-        onHarnessChange={(next) => {
-          setHarness(next);
-          setRunLimit(10);
-        }}
-        onClearAllFilters={clearAllDrillFilters}
-        onOpenManage={() => setManageOpen(true)}
         onRefresh={() => {
           dashboard.refresh();
           void refreshQuotas({ force: false });
@@ -445,58 +424,88 @@ export function UsageSettings(props: { desktop?: boolean }) {
                   onRefresh={() => void refreshQuotas({ force: true })}
                 />
 
-                <Show
-                  when={hasActivity() || drillChips().length > 0 || executorKind() !== 'all' || Boolean(harness())}
-                  fallback={<Empty icon="chart" compact label={t('desktop.usage.noCompletedRunsYetUsage')} />}
-                >
-                  <UsageHeroStage
-                    totals={data().totals}
-                    budgetStatus={data().budgetStatus}
-                    seriesPoints={data().series.points}
-                    seriesLegend={data().series.legend}
-                    metric={metric()}
-                    currency={currency()}
+                <section class="usage-history-section" aria-label={t('desktop.usage.usageHistory')}>
+                  <UsageHistoryControls
+                    desktop={props.desktop}
                     range={range()}
-                    groupBy={groupBy()}
-                    bucketKind={data().bucketKind}
-                    selectedDay={selectedDay()}
-                    hasRuns={hasActivity()}
-                    onGroupByChange={setGroupBy}
-                    onSelectDay={handleDaySelect}
-                    onLegendClick={handleLegendDrillDown}
-                  />
-
-                  <ActivityHeatmap
-                    mode={data().heatmap.mode}
-                    days={data().heatmap.days}
+                    todayKey={data().todayKey}
                     metric={metric()}
                     currency={currency()}
-                    streak={data().totals.streak}
-                    selectedDay={selectedDay()}
-                    onSelectDay={handleDaySelect}
-                  />
-
-                  <UsageBreakdownSection
-                    dimension={breakdownTab()}
-                    rows={activeRows()}
-                    metric={metric()}
-                    currency={currency()}
-                    onDimensionChange={setBreakdownTab}
-                    onDrillDown={handleBreakdownDrillDown}
-                  />
-
-                  <UsageRunsSection
-                    runs={data().runs.items}
-                    total={data().runs.total}
-                    currency={currency()}
-                    failedOnly={failedOnly()}
-                    onFailedOnlyChange={(next) => {
-                      setFailedOnly(next);
+                    executorKind={executorKind()}
+                    harness={harness()}
+                    availableHarnesses={data().availableHarnesses}
+                    drillChips={drillChips()}
+                    onMetricChange={setMetric}
+                    onCurrencyChange={(next) => void updateUsagePreferences({ currency: next })}
+                    onRangeChange={(next) => {
+                      setRange(next);
                       setRunLimit(10);
                     }}
-                    onLoadMore={() => setRunLimit((n) => n + 20)}
+                    onExecutorKindChange={(next) => {
+                      setExecutorFilter(null);
+                      setExecutorKind(next);
+                      setRunLimit(10);
+                    }}
+                    onHarnessChange={(next) => {
+                      setHarness(next);
+                      setRunLimit(10);
+                    }}
+                    onClearAllFilters={clearAllDrillFilters}
                   />
-                </Show>
+
+                  <Show
+                    when={hasActivity() || drillChips().length > 0 || executorKind() !== 'all' || Boolean(harness())}
+                    fallback={<Empty icon="chart" compact label={t('desktop.usage.noCompletedRunsYetUsage')} />}
+                  >
+                    <UsageHeroStage
+                      totals={data().totals}
+                      budgetStatus={data().budgetStatus}
+                      seriesPoints={data().series.points}
+                      seriesLegend={data().series.legend}
+                      metric={metric()}
+                      currency={currency()}
+                      range={range()}
+                      groupBy={groupBy()}
+                      bucketKind={data().bucketKind}
+                      selectedDay={selectedDay()}
+                      hasRuns={hasActivity()}
+                      onGroupByChange={setGroupBy}
+                      onSelectDay={handleDaySelect}
+                      onLegendClick={handleLegendDrillDown}
+                    />
+
+                    <ActivityHeatmap
+                      mode={data().heatmap.mode}
+                      days={data().heatmap.days}
+                      metric={metric()}
+                      currency={currency()}
+                      streak={data().totals.streak}
+                      selectedDay={selectedDay()}
+                      onSelectDay={handleDaySelect}
+                    />
+
+                    <UsageBreakdownSection
+                      dimension={breakdownTab()}
+                      rows={activeRows()}
+                      metric={metric()}
+                      currency={currency()}
+                      onDimensionChange={setBreakdownTab}
+                      onDrillDown={handleBreakdownDrillDown}
+                    />
+
+                    <UsageRunsSection
+                      runs={data().runs.items}
+                      total={data().runs.total}
+                      currency={currency()}
+                      failedOnly={failedOnly()}
+                      onFailedOnlyChange={(next) => {
+                        setFailedOnly(next);
+                        setRunLimit(10);
+                      }}
+                      onLoadMore={() => setRunLimit((n) => n + 20)}
+                    />
+                  </Show>
+                </section>
 
                 {/* Collapsible data integrity footer + budget search anchor */}
                 <footer class="usage-footer">

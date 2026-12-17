@@ -316,4 +316,5 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
   'desktop.usage.fallbacksCount': 'Fallbacks',
   'desktop.usage.throughput': 'Throughput',
   'desktop.usage.pickDate': 'Pick date',
+  'desktop.usage.usageHistory': 'Usage history',
 });
