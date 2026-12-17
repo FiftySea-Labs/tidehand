@@ -2,6 +2,7 @@ import { mkdirSync, statSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright-core';
 import { HostError, type Data } from '../../shared/host';
+import { createLogger } from '../diagnostics/logger';
 import { id } from '../domains/common';
 import type { NormalizedImportCookie } from './cookie-import';
 import { releaseBackgroundFocusEmulation, type FocusEmulationSessionMap } from './background-input';
@@ -41,16 +42,47 @@ import {
   MAX_NETWORK_ENTRIES,
   MAX_RECENT_DOWNLOADS,
   NAV_TIMEOUT_MS,
+  NAV_TOOL_EXECUTION_TIMEOUT_MS,
+  SESSION_CLOSE_TIMEOUT_MS,
+  TOOL_EXECUTION_TIMEOUT_MS,
   type ConsoleLogItem,
   type NetworkLogItem,
   type ProfileRuntimeSession,
 } from './driver/session-types';
+import { withTimeout } from './driver/timeout';
 import type { BrowserLaneManager } from './lanes';
 import { buildChromeSpoofUserAgent } from './profiles';
 import { ScriptedDocumentGuard, SecretTaintTracker } from './safety';
+import { MAX_BROWSER_SCRIPT_TIMEOUT_MS } from './script-runner';
 import type { BrowserInspection, BrowserRunContext, BrowserWindowController, ResolvedBrowserProfile } from './types';
 
 export { chromiumBinaryCandidates, detectLocalChromiumBinary };
+
+const driverLog = createLogger('browser:driver', { stream: 'runtime' });
+
+function resolveToolExecutionTimeoutMs(toolName: string, input: Data, overrideMs?: number): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return overrideMs;
+  }
+  if (toolName === 'browser_open' || toolName === 'browser_navigate' || toolName === 'browser_export_pdf') {
+    return NAV_TOOL_EXECUTION_TIMEOUT_MS;
+  }
+  if (toolName === 'browser_run_script') {
+    const requested =
+      typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
+        ? Math.min(MAX_BROWSER_SCRIPT_TIMEOUT_MS, Math.max(1_000, input.timeoutMs))
+        : MAX_BROWSER_SCRIPT_TIMEOUT_MS;
+    return requested + 15_000;
+  }
+  if (toolName === 'browser_act' && input.action === 'wait') {
+    const waitMs =
+      typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
+        ? Math.min(10_000, Math.max(0, input.waitMs))
+        : 5_000;
+    return Math.max(TOOL_EXECUTION_TIMEOUT_MS, waitMs + 15_000);
+  }
+  return TOOL_EXECUTION_TIMEOUT_MS;
+}
 
 export function createPlaywrightBrowserDriver(options: {
   profileRoot: string;
@@ -58,6 +90,7 @@ export function createPlaywrightBrowserDriver(options: {
   electronController: BrowserWindowController | null;
   getSettings: () => { enabled: boolean; headless: boolean; allowLocalhost: boolean; allowedDomains: string[] };
   onActivity?: (profileKey: string) => void;
+  toolExecutionTimeoutMs?: number;
 }) {
   const sessions = new Map<string, ProfileRuntimeSession>();
   const opening = new Map<string, Promise<ProfileRuntimeSession>>();
@@ -477,6 +510,8 @@ export function createPlaywrightBrowserDriver(options: {
       return executeBrowserHandoff(secureToolsDeps, input, ctx);
     }
 
+    const executionTimeoutMs = resolveToolExecutionTimeoutMs(toolName, input, options.toolExecutionTimeoutMs);
+
     return options.lanes.runInLane(
       ctx.profile.key,
       async () => {
@@ -527,6 +562,24 @@ export function createPlaywrightBrowserDriver(options: {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
       },
       ctx.signal,
+      {
+        executionTimeoutMs,
+        onExecutionTimeout: () => {
+          driverLog.warn('Browser tool execution timed out; resetting CDP session', {
+            profileKey: ctx.profile.key,
+            toolName,
+            executionTimeoutMs,
+          });
+          // Detach native Electron debuggers to abort stuck Chromium CDP commands and
+          // evict the Playwright CDP session so the next tool call reconnects cleanly.
+          try {
+            options.electronController?.detachDebuggers?.(ctx.profile.key);
+          } catch {
+            // Best-effort debugger reset.
+          }
+          void closeProfileSession(ctx.profile.key);
+        },
+      },
     );
   }
 
@@ -563,15 +616,16 @@ export function createPlaywrightBrowserDriver(options: {
   }
 
   async function closeProfileSession(profileKey: string): Promise<void> {
+    opening.delete(profileKey);
     const sess = sessions.get(profileKey);
     if (!sess) return;
     sess.closed = true;
     sessions.delete(profileKey);
     if (sess.idleTimer) clearTimeout(sess.idleTimer);
     if (sess.browser) {
-      await sess.browser.close().catch(() => {});
+      await withTimeout(sess.browser.close(), SESSION_CLOSE_TIMEOUT_MS, 'browser.close').catch(() => {});
     } else {
-      await sess.context.close().catch(() => {});
+      await withTimeout(sess.context.close(), SESSION_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
     }
   }
 

@@ -9,7 +9,8 @@ import {
 import { runSandboxedBrowserScript } from '../script-runner';
 import type { BrowserRunContext, ResolvedBrowserProfile } from '../types';
 import { probeElement } from './chromium-detect';
-import { ACTION_TIMEOUT_MS, NAV_TIMEOUT_MS, type ProfileRuntimeSession } from './session-types';
+import { ACTION_TIMEOUT_MS, EVAL_TIMEOUT_MS, NAV_TIMEOUT_MS, type ProfileRuntimeSession } from './session-types';
+import { withTimeout } from './timeout';
 
 export interface BrowserScriptBridgeDeps {
   taint: SecretTaintTracker;
@@ -65,36 +66,40 @@ export async function executeBrowserRunScript(
       snapshot: async (opts) => {
         const rev = deps.advanceSessionRevision(sess);
         const maxChars = typeof opts?.maxChars === 'number' ? Math.min(12_000, opts.maxChars) : 8_000;
-        const domInfo = await page.evaluate((revNum: number) => {
-          const rawText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 6_000);
-          const nodes = Array.from(
-            document.querySelectorAll(
-              'a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]',
-            ),
-          ).slice(0, 60);
-          const elements = nodes.map((el, idx) => {
-            const ref = `r${revNum}:e${idx + 1}`;
-            el.setAttribute('data-tidehand-ref', ref);
-            const tag = el.tagName.toLowerCase();
-            const type = (el.getAttribute('type') || '').toLowerCase();
-            const isSecret =
-              type === 'password' || (el.getAttribute('autocomplete') || '').toLowerCase().includes('password');
-            return {
-              ref,
-              tag,
-              type: type || undefined,
-              label: (el.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '')
-                .trim()
-                .slice(0, 80),
-              value: isSecret
-                ? '[REDACTED]'
-                : 'value' in el
-                  ? String((el as HTMLInputElement).value || '').slice(0, 80)
-                  : undefined,
-            };
-          });
-          return { url: location.href, title: document.title, text: rawText, elements };
-        }, rev);
+        const domInfo = await withTimeout(
+          page.evaluate((revNum: number) => {
+            const rawText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 6_000);
+            const nodes = Array.from(
+              document.querySelectorAll(
+                'a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]',
+              ),
+            ).slice(0, 60);
+            const elements = nodes.map((el, idx) => {
+              const ref = `r${revNum}:e${idx + 1}`;
+              el.setAttribute('data-tidehand-ref', ref);
+              const tag = el.tagName.toLowerCase();
+              const type = (el.getAttribute('type') || '').toLowerCase();
+              const isSecret =
+                type === 'password' || (el.getAttribute('autocomplete') || '').toLowerCase().includes('password');
+              return {
+                ref,
+                tag,
+                type: type || undefined,
+                label: (el.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '')
+                  .trim()
+                  .slice(0, 80),
+                value: isSecret
+                  ? '[REDACTED]'
+                  : 'value' in el
+                    ? String((el as HTMLInputElement).value || '').slice(0, 80)
+                    : undefined,
+              };
+            });
+            return { url: location.href, title: document.title, text: rawText, elements };
+          }, rev),
+          EVAL_TIMEOUT_MS,
+          'browser_script_snapshot',
+        );
         return {
           revision: rev,
           url: domInfo.url,
@@ -106,13 +111,17 @@ export async function executeBrowserRunScript(
       read: async (opts) => {
         const offset = typeof opts?.offset === 'number' ? opts.offset : 0;
         const maxChars = typeof opts?.maxChars === 'number' ? Math.min(16_000, opts.maxChars) : 8_000;
-        const extracted = await page.evaluate(() => {
-          const root = document.querySelector('main, article, [role="main"]') ?? document.body;
-          const text = ((root as HTMLElement | null)?.innerText || root?.textContent || '')
-            .replace(/\n{3,}/g, '\n\n')
-            .trim();
-          return { url: location.href, title: document.title, text };
-        });
+        const extracted = await withTimeout(
+          page.evaluate(() => {
+            const root = document.querySelector('main, article, [role="main"]') ?? document.body;
+            const text = ((root as HTMLElement | null)?.innerText || root?.textContent || '')
+              .replace(/\n{3,}/g, '\n\n')
+              .trim();
+            return { url: location.href, title: document.title, text };
+          }),
+          EVAL_TIMEOUT_MS,
+          'browser_script_read',
+        );
         const end = Math.min(offset + maxChars, extracted.text.length);
         return {
           url: extracted.url,

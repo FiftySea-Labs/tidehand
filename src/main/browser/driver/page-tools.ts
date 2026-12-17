@@ -19,7 +19,16 @@ import {
   rewriteRefsWithRevision,
   sanitizeBrowserExportPdfName,
 } from './chromium-detect';
-import { ACTION_TIMEOUT_MS, MAX_SNAPSHOT_CHARS, NAV_TIMEOUT_MS, type ProfileRuntimeSession } from './session-types';
+import {
+  ACTION_TIMEOUT_MS,
+  EVAL_TIMEOUT_MS,
+  MAX_SNAPSHOT_CHARS,
+  NAV_TIMEOUT_MS,
+  PDF_TIMEOUT_MS,
+  SCREENSHOT_FALLBACK_TIMEOUT_MS,
+  type ProfileRuntimeSession,
+} from './session-types';
+import { BrowserTimeoutError, isBrowserTimeoutError, withTimeout } from './timeout';
 
 export interface BrowserPageToolsDeps {
   profileRoot: string;
@@ -72,53 +81,84 @@ export async function executeBrowserSnapshot(
   }
 
   // Collect bounded redacted text, password redaction check, and legacy selector list.
-  const domInfo = await page.evaluate((revNum: number) => {
-    const rawText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 10_000);
-    const pwdValues: string[] = [];
-    const nodes = Array.from(
-      document.querySelectorAll(
-        'a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]',
-      ),
-    ).slice(0, 80);
-    const elements = nodes.map((el, idx) => {
-      const ref = `r${revNum}:e${idx + 1}`;
-      el.setAttribute('data-tidehand-ref', ref);
-      const tag = el.tagName.toLowerCase();
-      const role =
-        el.getAttribute('role') ||
-        (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : 'textbox');
-      const type = (el.getAttribute('type') || '').toLowerCase();
-      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-      const isSecret = type === 'password' || ac.startsWith('cc-') || ac.includes('password');
-      const idAttr = el.getAttribute('id');
-      const nameAttr = el.getAttribute('name');
-      const selector = idAttr
-        ? `#${CSS.escape(idAttr)}`
-        : nameAttr
-          ? `${tag}[name=${JSON.stringify(nameAttr)}]`
-          : `[data-tidehand-ref="${ref}"]`;
-      const rawVal = 'value' in el ? String((el as HTMLInputElement).value || '') : undefined;
-      if (isSecret && rawVal && rawVal.length >= 2) pwdValues.push(rawVal);
-      return {
-        ref,
-        role,
-        tag,
-        type: type || undefined,
-        selector,
-        label: (el.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '')
-          .trim()
-          .slice(0, 120),
-        value: isSecret ? '[REDACTED]' : rawVal?.slice(0, 120),
-      };
-    });
-    return {
-      url: location.href,
-      title: document.title,
-      text: rawText,
-      elements,
-      pwdValues,
-    };
-  }, rev);
+  let domInfo: {
+    url: string;
+    title: string;
+    text: string;
+    elements: Array<{
+      ref: string;
+      role: string;
+      tag: string;
+      type: string | undefined;
+      selector: string;
+      label: string;
+      value: string | undefined;
+    }>;
+    pwdValues: string[];
+  };
+  try {
+    domInfo = await withTimeout(
+      page.evaluate((revNum: number) => {
+        const rawText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 10_000);
+        const pwdValues: string[] = [];
+        const nodes = Array.from(
+          document.querySelectorAll(
+            'a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]',
+          ),
+        ).slice(0, 80);
+        const elements = nodes.map((el, idx) => {
+          const ref = `r${revNum}:e${idx + 1}`;
+          el.setAttribute('data-tidehand-ref', ref);
+          const tag = el.tagName.toLowerCase();
+          const role =
+            el.getAttribute('role') ||
+            (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : 'textbox');
+          const type = (el.getAttribute('type') || '').toLowerCase();
+          const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+          const isSecret = type === 'password' || ac.startsWith('cc-') || ac.includes('password');
+          const idAttr = el.getAttribute('id');
+          const nameAttr = el.getAttribute('name');
+          const selector = idAttr
+            ? `#${CSS.escape(idAttr)}`
+            : nameAttr
+              ? `${tag}[name=${JSON.stringify(nameAttr)}]`
+              : `[data-tidehand-ref="${ref}"]`;
+          const rawVal = 'value' in el ? String((el as HTMLInputElement).value || '') : undefined;
+          if (isSecret && rawVal && rawVal.length >= 2) pwdValues.push(rawVal);
+          return {
+            ref,
+            role,
+            tag,
+            type: type || undefined,
+            selector,
+            label: (el.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '')
+              .trim()
+              .slice(0, 120),
+            value: isSecret ? '[REDACTED]' : rawVal?.slice(0, 120),
+          };
+        });
+        return {
+          url: location.href,
+          title: document.title,
+          text: rawText,
+          elements,
+          pwdValues,
+        };
+      }, rev),
+      EVAL_TIMEOUT_MS,
+      'browser_snapshot',
+    );
+  } catch (err) {
+    if (err instanceof BrowserTimeoutError) {
+      throw new HostError('BROWSER_ACTION_FAILED', {
+        action: 'snapshot',
+        reason: err.message,
+        timedOut: true,
+        timeoutMs: err.timeoutMs,
+      });
+    }
+    throw err;
+  }
 
   // Guarantee password values never leak into ARIA tree text either.
   let safeTree = aiTree;
@@ -279,15 +319,36 @@ export async function executeBrowserRead(
   deps: BrowserPageToolsDeps,
   sess: ProfileRuntimeSession,
   input: Data,
+  options?: { evalTimeoutMs?: number },
 ): Promise<Data> {
   const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
   const offset = typeof input.offset === 'number' ? input.offset : 0;
   const maxChars = typeof input.maxChars === 'number' ? Math.min(32_000, input.maxChars) : 16_000;
-  const extracted = await page.evaluate(() => {
-    const root = document.querySelector('main, article, [role="main"]') ?? document.body;
-    const text = ((root as HTMLElement | null)?.innerText || root?.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-    return { url: location.href, title: document.title, text };
-  });
+  const evalTimeoutMs = options?.evalTimeoutMs ?? EVAL_TIMEOUT_MS;
+  let extracted: { url: string; title: string; text: string };
+  try {
+    extracted = await withTimeout(
+      page.evaluate(() => {
+        const root = document.querySelector('main, article, [role="main"]') ?? document.body;
+        const text = ((root as HTMLElement | null)?.innerText || root?.textContent || '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+        return { url: location.href, title: document.title, text };
+      }),
+      evalTimeoutMs,
+      'browser_read',
+    );
+  } catch (err) {
+    if (err instanceof BrowserTimeoutError) {
+      throw new HostError('BROWSER_ACTION_FAILED', {
+        action: 'read',
+        reason: err.message,
+        timedOut: true,
+        timeoutMs: err.timeoutMs,
+      });
+    }
+    throw err;
+  }
   const totalChars = extracted.text.length;
   const safeOffset = Math.min(offset, totalChars);
   const end = Math.min(safeOffset + maxChars, totalChars);
@@ -321,7 +382,30 @@ export async function executeBrowserScreenshot(
 ): Promise<Data> {
   const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
   const fullPage = input.fullPage === true;
-  const png = await page.screenshot({ type: 'png', fullPage });
+  let fullPageFallback = false;
+  let png: Buffer;
+  try {
+    png = await page.screenshot({ type: 'png', fullPage });
+  } catch (err) {
+    if (fullPage && isBrowserTimeoutError(err)) {
+      try {
+        png = await page.screenshot({ type: 'png', fullPage: false, timeout: SCREENSHOT_FALLBACK_TIMEOUT_MS });
+        fullPageFallback = true;
+      } catch (fallbackErr) {
+        throw new HostError('BROWSER_ACTION_FAILED', {
+          action: 'screenshot',
+          reason: describeBrowserActionError('screenshot', fallbackErr),
+          timedOut: isBrowserTimeoutError(fallbackErr),
+        });
+      }
+    } else {
+      throw new HostError('BROWSER_ACTION_FAILED', {
+        action: 'screenshot',
+        reason: describeBrowserActionError('screenshot', err),
+        timedOut: isBrowserTimeoutError(err),
+      });
+    }
+  }
   const title = await page.title().catch(() => '');
   const url = page.url();
 
@@ -339,6 +423,7 @@ export async function executeBrowserScreenshot(
     title,
     bytes: png.byteLength,
     path: filePath,
+    ...(fullPageFallback ? { fullPageFallback: true } : {}),
     ...(staged ? { attachmentId: staged.id, attachmentName: staged.name, mimeType: staged.mimeType } : {}),
   };
 }
@@ -421,22 +506,30 @@ export async function executeBrowserExportPdf(
   // AND headed/headless Chromium contexts (Playwright's page.pdf only runs in headless Chromium).
   let cdp: Awaited<ReturnType<BrowserContext['newCDPSession']>> | undefined;
   try {
-    cdp = await sess.context.newCDPSession(page);
-    const printed = (await cdp.send('Page.printToPDF', {
-      landscape,
-      printBackground,
-      paperWidth: paper.w,
-      paperHeight: paper.h,
-      preferCSSPageSize: true,
-    })) as { data?: string };
+    cdp = await withTimeout(sess.context.newCDPSession(page), PDF_TIMEOUT_MS, 'newCDPSession');
+    const printed = (await withTimeout(
+      cdp.send('Page.printToPDF', {
+        landscape,
+        printBackground,
+        paperWidth: paper.w,
+        paperHeight: paper.h,
+        preferCSSPageSize: true,
+      }),
+      PDF_TIMEOUT_MS,
+      'Page.printToPDF',
+    )) as { data?: string };
     if (!printed?.data) throw new Error('Empty PDF payload');
     pdfBytes = Buffer.from(printed.data, 'base64');
   } catch {
-    pdfBytes = await page.pdf({
-      format: format as 'A4' | 'Letter' | 'Legal',
-      landscape,
-      printBackground,
-    });
+    pdfBytes = await withTimeout(
+      page.pdf({
+        format: format as 'A4' | 'Letter' | 'Legal',
+        landscape,
+        printBackground,
+      }),
+      PDF_TIMEOUT_MS,
+      'page.pdf',
+    );
   } finally {
     await cdp?.detach().catch(() => {});
   }

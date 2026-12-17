@@ -3,6 +3,17 @@ import type { BrowserTakeoverState } from './types';
 
 const DEFAULT_QUEUE_WAIT_MS = 30_000;
 
+export interface BrowserLaneRunOptions {
+  /** Maximum time to wait behind prior tasks in the same lane (default 30s). */
+  queueWaitMs?: number;
+  /** Maximum time the active task `fn()` may run before timing out and releasing the lane. */
+  executionTimeoutMs?: number;
+  /** Invoked when `fn()` exceeds `executionTimeoutMs` (for session/CDP recovery). */
+  onExecutionTimeout?: () => void;
+  /** Invoked when `signal` aborts while `fn()` is running. */
+  onAbort?: () => void;
+}
+
 /**
  * Per-profile FIFO serial lane coordinator and human-takeover lock manager.
  * Guarantees concurrent Bot chats and scheduled Flows sharing a profile never
@@ -93,9 +104,14 @@ export class BrowserLaneManager {
     laneKey: string,
     fn: () => Promise<T>,
     signal?: AbortSignal,
-    queueWaitMs = DEFAULT_QUEUE_WAIT_MS,
+    queueWaitOrOptions?: number | BrowserLaneRunOptions,
   ): Promise<T> {
     if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+
+    const opts: BrowserLaneRunOptions =
+      typeof queueWaitOrOptions === 'number' ? { queueWaitMs: queueWaitOrOptions } : (queueWaitOrOptions ?? {});
+    const queueWaitMs = opts.queueWaitMs ?? DEFAULT_QUEUE_WAIT_MS;
+    const executionTimeoutMs = opts.executionTimeoutMs;
 
     const previous = this.tails.get(laneKey) ?? Promise.resolve();
     let release!: () => void;
@@ -111,7 +127,12 @@ export class BrowserLaneManager {
     try {
       await waitForPrior(previous, queueWaitMs, signal);
       if (signal?.aborted) throw new HostError('RUN_CANCELLED');
-      return await fn();
+      return await runBoundedTask(fn, {
+        signal,
+        executionTimeoutMs,
+        onExecutionTimeout: opts.onExecutionTimeout,
+        onAbort: opts.onAbort,
+      });
     } finally {
       release();
       if (this.tails.get(laneKey) === nextTail) {
@@ -119,6 +140,103 @@ export class BrowserLaneManager {
       }
     }
   }
+}
+
+function runBoundedTask<T>(
+  fn: () => Promise<T>,
+  options: {
+    signal?: AbortSignal;
+    executionTimeoutMs?: number;
+    onExecutionTimeout?: () => void;
+    onAbort?: () => void;
+  },
+): Promise<T> {
+  const { signal, executionTimeoutMs, onExecutionTimeout, onAbort } = options;
+  const hasTimeout =
+    typeof executionTimeoutMs === 'number' && Number.isFinite(executionTimeoutMs) && executionTimeoutMs > 0;
+  if (!signal && !hasTimeout) {
+    return fn();
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal?.removeEventListener('abort', handleAbort);
+    };
+
+    const finishResolve = (value: T) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const handleAbort = () => {
+      if (settled) return;
+      try {
+        onAbort?.();
+      } catch {
+        // Ignore recovery hook failures on cancellation.
+      }
+      finishReject(new HostError('RUN_CANCELLED'));
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        handleAbort();
+        return;
+      }
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    if (hasTimeout) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        try {
+          onExecutionTimeout?.();
+        } catch {
+          // Ignore recovery hook failures on execution timeout.
+        }
+        finishReject(
+          new HostError('BROWSER_ACTION_FAILED', {
+            reason: `Browser tool execution timed out after ${executionTimeoutMs}ms`,
+            timeoutMs: executionTimeoutMs,
+            timedOut: true,
+          }),
+        );
+      }, executionTimeoutMs);
+      timer.unref?.();
+    }
+
+    let taskPromise: Promise<T>;
+    try {
+      taskPromise = Promise.resolve(fn());
+    } catch (err) {
+      finishReject(err);
+      return;
+    }
+
+    taskPromise.then(finishResolve, (err) => {
+      if (settled) {
+        // Task was already abandoned via abort/timeout; swallow late rejection.
+        return;
+      }
+      finishReject(err);
+    });
+  });
 }
 
 function waitForPrior(prior: Promise<void>, timeoutMs: number, signal?: AbortSignal): Promise<void> {

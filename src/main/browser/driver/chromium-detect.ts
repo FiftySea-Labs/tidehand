@@ -4,6 +4,8 @@ import { basename, join } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { HostError } from '../../../shared/host';
 import { parseBrowserElementRef, type ElementSensitivityProbe } from '../safety';
+import { PROBE_TIMEOUT_MS } from './session-types';
+import { withTimeout } from './timeout';
 
 export function chromiumBinaryCandidates(
   platform: NodeJS.Platform = process.platform,
@@ -287,13 +289,20 @@ export const PROBE_VISIBLE_SENSITIVE_FORMS_EXPR = `(() => {
  * (excluding hidden, inert, aria-hidden, zero-opacity, or offscreen SPA modals)
  * so neither login-wall detection nor payment-page guardrails fire on dormant DOM nodes.
  */
-export async function probeVisibleSensitiveForms(page: Page): Promise<{
+export async function probeVisibleSensitiveForms(
+  page: Page,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<{
   hasVisiblePasswordInput: boolean;
   hasVisiblePaymentInput: boolean;
 }> {
-  return page
-    .evaluate<{ hasVisiblePasswordInput: boolean; hasVisiblePaymentInput: boolean }>(PROBE_VISIBLE_SENSITIVE_FORMS_EXPR)
-    .catch(() => ({ hasVisiblePasswordInput: false, hasVisiblePaymentInput: false }));
+  return withTimeout(
+    page.evaluate<{ hasVisiblePasswordInput: boolean; hasVisiblePaymentInput: boolean }>(
+      PROBE_VISIBLE_SENSITIVE_FORMS_EXPR,
+    ),
+    timeoutMs,
+    'probeVisibleSensitiveForms',
+  ).catch(() => ({ hasVisiblePasswordInput: false, hasVisiblePaymentInput: false }));
 }
 
 export async function probeElement(locator: Locator, pageUrl: string): Promise<ElementSensitivityProbe> {
