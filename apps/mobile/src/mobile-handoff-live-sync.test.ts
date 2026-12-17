@@ -248,7 +248,7 @@ test('AC-3, AC-4 & CR hardening: RemoteAppContext enforces fast-settled guard, g
     .map((filePath) => readFileSync(filePath, 'utf8'))
     .join('\n');
   assert.match(src, /ev\.topic\.startsWith\('bot:'\)\s*&&\s*ev\.type\s*===\s*'sessions\.changed'/);
-  assert.match(src, /hydrateBotActiveRuns\(botId,\s*opened\.activeRuns,\s*targetId\)/);
+  assert.match(src, /hydrateBotActiveRuns\(botId,\s*opened\.activeRuns,\s*targetId\b/);
   assert.match(src, /hydrateBotActiveRuns\(\s*targetBotId,/);
   assert.match(src, /activeBotSessionRef\.current\.set\(targetBotId,\s*targetSessionId\)/);
   // Fast-settled guard & active status check

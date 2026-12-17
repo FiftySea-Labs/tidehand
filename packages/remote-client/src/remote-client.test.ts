@@ -160,9 +160,11 @@ test('createMultiHostPool switches active host, detects half-open sockets on for
   });
   assert.equal((await workspaceCache.read('mac-a'))?.bots[0]?.id, 'bot-cached-1');
 
+  let onPoolChange: (() => void) | null = null;
   const pool = createMultiHostPool({
     workspaceCache,
     staggerMs: 0,
+    onChange: () => onPoolChange?.(),
     connectHost: async (profile, mode, reason) => {
       const nextCount = (connectCounts.get(profile.hostId) ?? 0) + 1;
       connectCounts.set(profile.hostId, nextCount);
@@ -205,6 +207,20 @@ test('createMultiHostPool switches active host, detects half-open sockets on for
     // Half-open socket on foreground resume must trigger an automatic reconnect.
     macAProbeAlive = false;
     await pool.onAppStateChange('background');
+    // Reporting a closed transport while backgrounded must emit subscriptionMode: 'disconnected' once.
+    let bgClosedEmitCount = 0;
+    let bgClosedNotified = false;
+    onPoolChange = () => {
+      bgClosedEmitCount += 1;
+      const entry = pool.getSnapshot().find((item) => item.profile.hostId === 'mac-a');
+      if (entry?.subscriptionMode === 'disconnected') {
+        bgClosedNotified = true;
+      }
+    };
+    pool.reportHostClosed('mac-a', 1006, 'bg_socket_drop');
+    onPoolChange = null;
+    assert.equal(bgClosedNotified, true, 'Background reportHostClosed must notify subscribers of disconnected handle');
+    assert.equal(bgClosedEmitCount, 1, 'Background reportHostClosed must emit exactly once');
     await pool.onAppStateChange('active');
     await reconnectedAfterProbe.promise;
     assert.ok((connectCounts.get('mac-a') ?? 0) >= 2, 'Half-open foreground probe must trigger reconnect');
@@ -395,6 +411,64 @@ test('AC-2: MultiHostPool.retryHost preserves slowNetworkFloor and 429 Retry-Aft
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(seenRetryIndexes, [0, 1, 1]);
     assert.equal(pool.getSnapshot()[0]?.connectionState.kind, 'online');
+  } finally {
+    pool.stopAll();
+  }
+});
+
+test('MultiHostPool.onAppStateChange(active) awaits active host without head-of-line blocking on slow secondary hosts', async () => {
+  const workspaceCache = new WorkspaceFrameCache(createMemoryKv());
+  const bothReady = createDeferred();
+  const secondaryProbeGate = createDeferred();
+  let connected = 0;
+  let secondaryProbeStarted = false;
+
+  let onPoolChangeFg: (() => void) | null = null;
+  const pool = createMultiHostPool({
+    workspaceCache,
+    staggerMs: 0,
+    onChange: () => onPoolChangeFg?.(),
+    connectHost: async (profile, mode) => {
+      connected += 1;
+      const handle: HostPoolConnectionHandle = {
+        mode,
+        route: 'lan',
+        probeAlive: async () => {
+          if (profile.hostId === 'mac-secondary') {
+            secondaryProbeStarted = true;
+            await secondaryProbeGate.promise;
+          }
+          return true;
+        },
+        promoteToFull: async () => {},
+        demoteToPresence: async () => {},
+        close: () => {},
+      };
+      if (connected === 2) bothReady.resolve();
+      return handle;
+    },
+  });
+
+  try {
+    pool.addHost(makeProfile('mac-primary', 0));
+    pool.addHost(makeProfile('mac-secondary', 1));
+    pool.start('mac-primary');
+    await bothReady.promise;
+
+    await pool.onAppStateChange('background');
+    // Primary resolves immediately while secondary probe is still pending.
+    await pool.onAppStateChange('active');
+    assert.equal(secondaryProbeStarted, true, 'Secondary host recovery must still start concurrently');
+    secondaryProbeGate.resolve();
+
+    // Foreground reportHostClosed emits exactly once via state transition (no duplicate emit).
+    let fgClosedEmitCount = 0;
+    onPoolChangeFg = () => {
+      fgClosedEmitCount += 1;
+    };
+    pool.reportHostClosed('mac-primary', 1006, 'fg_socket_drop');
+    onPoolChangeFg = null;
+    assert.equal(fgClosedEmitCount, 1, 'Foreground reportHostClosed must emit only once via state transition');
   } finally {
     pool.stopAll();
   }

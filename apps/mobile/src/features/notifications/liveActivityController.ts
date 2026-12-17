@@ -3,6 +3,7 @@ import {
   addLiveActivityDismissListener,
   endNativeLiveActivity,
   getLiveActivitySupportInfo,
+  hasActiveNativeLiveActivity,
   openLiveActivityPromotionSettings,
   startOrUpdateNativeLiveActivity,
   type LiveActivityDismissEvent,
@@ -36,6 +37,12 @@ export {
 export const LIVE_ACTIVITY_ENABLED_STORAGE_KEY = 'tidehand.mobile.liveActivity.enabled.v1';
 export const LIVE_ACTIVITY_TERMINAL_HOLD_MS = 20_000;
 export const LIVE_ACTIVITY_RUNNING_THROTTLE_MS = 1_500;
+/**
+ * Periodic renewal interval for quiet long-running online tasks so Android's
+ * system-enforced 3-minute `setTimeoutAfter` window stays fresh while connected,
+ * while frozen/disconnected background processes auto-expire cleanly in `system_server`.
+ */
+export const LIVE_ACTIVITY_HEARTBEAT_MS = 90_000;
 
 // ---------------------------------------------------------------------------
 // Preference store (MMKV-backed, default enabled, pure-Node testable)
@@ -128,6 +135,7 @@ export function resetLiveActivityPreferenceForTests(): void {
 
 export interface LiveActivityNativeAdapter {
   getSupportInfo: () => LiveActivitySupportInfo;
+  hasActiveNotification?: () => boolean;
   startOrUpdate: (payload: LiveActivityPayload) => Promise<boolean>;
   end: (payload?: Partial<LiveActivityPayload> & { immediate?: boolean }) => Promise<boolean>;
   openPromotionSettings: () => boolean;
@@ -136,6 +144,7 @@ export interface LiveActivityNativeAdapter {
 
 export const defaultLiveActivityNativeAdapter: LiveActivityNativeAdapter = {
   getSupportInfo: getLiveActivitySupportInfo,
+  hasActiveNotification: hasActiveNativeLiveActivity,
   startOrUpdate: startOrUpdateNativeLiveActivity,
   end: endNativeLiveActivity,
   openPromotionSettings: openLiveActivityPromotionSettings,
@@ -147,12 +156,14 @@ export interface LiveActivityControllerOptions {
   isEnabled?: () => boolean;
   now?: () => number;
   terminalHoldMs?: number;
+  heartbeatIntervalMs?: number;
   scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   cancelTimer?: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
 export interface LiveActivityController {
   reconcile: (input: LiveActivityInputSnapshot) => void;
+  sweepOrphanIfIdle: () => void;
   setEnabled: (enabled: boolean) => void;
   handleNativeDismissed: (cycleId: string) => void;
   getState: () => {
@@ -212,6 +223,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   const adapter = options.adapter ?? defaultLiveActivityNativeAdapter;
   const now = options.now ?? Date.now;
   const terminalHoldMs = options.terminalHoldMs ?? LIVE_ACTIVITY_TERMINAL_HOLD_MS;
+  const heartbeatIntervalMs = Math.max(0, options.heartbeatIntervalMs ?? LIVE_ACTIVITY_HEARTBEAT_MS);
   const scheduleTimer = options.scheduleTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const cancelTimer = options.cancelTimer ?? ((handle) => clearTimeout(handle));
 
@@ -223,9 +235,11 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   let lastActivePayload: LiveActivityPayload | null = null;
   let lastFlowStepTotal = 0;
   let lastSentKey: string | null = null;
+  let lastSentAtMs = -Infinity;
   let lastStatus: LiveActivityStatus | 'idle' = 'idle';
   let orphanSweepDone = false;
   let terminalTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   const cycleRunIds = new Set<string>();
   const baselineFailedRunIds = new Set<string>();
 
@@ -234,6 +248,48 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
       cancelTimer(terminalTimer);
       terminalTimer = null;
     }
+  };
+
+  const clearHeartbeatTimer = () => {
+    if (heartbeatTimer !== null) {
+      cancelTimer(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
+
+  const scheduleHeartbeatIfNeeded = () => {
+    clearHeartbeatTimer();
+    if (
+      heartbeatIntervalMs <= 0 ||
+      !enabled ||
+      lastStatus !== 'running' ||
+      !activeCycleId ||
+      dismissedCycleId === activeCycleId ||
+      !lastActivePayload
+    ) {
+      return;
+    }
+    const elapsed = Math.max(0, now() - lastSentAtMs);
+    const delay = Math.max(1, heartbeatIntervalMs - elapsed);
+    const targetCycleId = activeCycleId;
+    heartbeatTimer = scheduleTimer(() => {
+      heartbeatTimer = null;
+      if (
+        !enabled ||
+        lastStatus !== 'running' ||
+        activeCycleId !== targetCycleId ||
+        dismissedCycleId === targetCycleId ||
+        !lastActivePayload
+      ) {
+        return;
+      }
+      const tickNow = now();
+      if (tickNow - lastSentAtMs >= heartbeatIntervalMs) {
+        lastSentAtMs = tickNow;
+        void adapter.startOrUpdate(lastActivePayload).catch(() => {});
+      }
+      scheduleHeartbeatIfNeeded();
+    }, delay);
   };
 
   const dismissSub = adapter.addDismissListener((event) => {
@@ -247,17 +303,20 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     dismissedCycleId = cycleId;
     if (activeCycleId === cycleId) {
       clearTerminalTimer();
+      clearHeartbeatTimer();
     }
   }
 
   function resetToIdle(endNativeImmediate: boolean): void {
     clearTerminalTimer();
+    clearHeartbeatTimer();
     const shouldEndNative = endNativeImmediate && (activeCycleId !== null || lastStatus !== 'idle');
     activeCycleId = null;
     cycleStartedAtMs = null;
     lastActivePayload = null;
     lastFlowStepTotal = 0;
     lastSentKey = null;
+    lastSentAtMs = -Infinity;
     lastStatus = 'idle';
     cycleRunIds.clear();
     baselineFailedRunIds.clear();
@@ -269,6 +328,15 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   function sweepOrphanOnceIfNeeded(): void {
     if (orphanSweepDone) return;
     orphanSweepDone = true;
+    void adapter.end({ immediate: true }).catch(() => {});
+  }
+
+  function sweepOrphanIfIdle(): void {
+    if (activeCycleId !== null || lastStatus !== 'idle') return;
+    orphanSweepDone = true;
+    if (typeof adapter.hasActiveNotification === 'function') {
+      if (!adapter.hasActiveNotification()) return;
+    }
     void adapter.end({ immediate: true }).catch(() => {});
   }
 
@@ -293,7 +361,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
     }
 
     // Never emit a misleading 20s "Completed" summary when the host disconnects or is unpaired.
-    if (isDisconnectedForLiveActivity(input.connectionState)) {
+    if (isDisconnectedForLiveActivity(input.connectionState, input.subscriptionMode)) {
       if (activeCycleId !== null || lastStatus !== 'idle') {
         orphanSweepDone = true;
         resetToIdle(true);
@@ -323,6 +391,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
         dismissedCycleId = null;
         lastFlowStepTotal = 0;
         lastSentKey = null;
+        lastSentAtMs = -Infinity;
         cycleRunIds.clear();
         baselineFailedRunIds.clear();
         if (input.failedRunBySession) {
@@ -350,15 +419,29 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
 
       // Respect manual swipe-dismiss for the active cycle without re-posting.
       if (dismissedCycleId === activeCycleId) {
+        clearHeartbeatTimer();
         return;
       }
 
       const nextKey = serializePayloadKey(payload);
-      if (nextKey === lastSentKey) {
+      const needsHeartbeatRefresh =
+        payload.status === 'running' && heartbeatIntervalMs > 0 && currentNow - lastSentAtMs >= heartbeatIntervalMs;
+      if (nextKey === lastSentKey && !needsHeartbeatRefresh) {
+        if (payload.status === 'running') {
+          if (heartbeatTimer === null) scheduleHeartbeatIfNeeded();
+        } else {
+          clearHeartbeatTimer();
+        }
         return;
       }
       lastSentKey = nextKey;
+      lastSentAtMs = currentNow;
       void adapter.startOrUpdate(payload).catch(() => {});
+      if (payload.status === 'running') {
+        scheduleHeartbeatIfNeeded();
+      } else {
+        clearHeartbeatTimer();
+      }
       return;
     }
 
@@ -370,6 +453,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
 
     // Idle input: if we had an active cycle, transition to a 20s terminal summary then auto-end.
     if (activeCycleId && lastActivePayload && lastStatus !== 'completed' && lastStatus !== 'failed') {
+      clearHeartbeatTimer();
       const wasDismissed = dismissedCycleId === activeCycleId;
       const failed = hasRecentFailure(input, cycleRunIds, baselineFailedRunIds);
       const lang = input.language;
@@ -416,6 +500,7 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
 
       lastStatus = terminalStatus;
       lastSentKey = serializePayloadKey(terminalPayload);
+      lastSentAtMs = currentNow;
       void adapter.end({ ...terminalPayload, immediate: false }).catch(() => {});
 
       const finishingCycleId = activeCycleId;
@@ -432,10 +517,12 @@ export function createLiveActivityController(options: LiveActivityControllerOpti
   function dispose(): void {
     dismissSub.remove();
     clearTerminalTimer();
+    clearHeartbeatTimer();
   }
 
   return {
     reconcile,
+    sweepOrphanIfIdle,
     setEnabled,
     handleNativeDismissed,
     getState: () => ({

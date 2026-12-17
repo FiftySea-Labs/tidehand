@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { cacheLiveActivityAvatarImage } from '../../modules/tidehand-live-activity';
+import { subscribeEffectiveAppState } from '../context/remote-app/appForegroundState';
 import { resolveMobileAvatarImageUri } from '../features/media/avatarCache';
 import {
   createLiveActivityController,
@@ -144,6 +145,10 @@ export function LiveActivitySyncBridge() {
         avatarFilesByAssetId[assetId] = fileName;
       }
 
+      const activePoolEntry = host.activeHost
+        ? host.hostPoolEntries.find((entry) => entry.profile.hostId === host.activeHost?.hostId)
+        : undefined;
+
       controller.reconcile({
         activeRuns: runs.activeRuns,
         runTargets: runs.runTargets,
@@ -156,6 +161,7 @@ export function LiveActivitySyncBridge() {
         unifiedInbox: attention.unifiedInbox,
         activeHostId: host.activeHost?.hostId ?? null,
         connectionState: host.connectionState,
+        subscriptionMode: activePoolEntry?.subscriptionMode,
         language: host.language,
         avatarFilesByAssetId,
       });
@@ -169,7 +175,10 @@ export function LiveActivitySyncBridge() {
     const onRunStoreChanged = () => {
       const runs = useRunStreamStore.getState();
       const host = useHostSessionStore.getState();
-      if (isDisconnectedForLiveActivity(host.connectionState)) {
+      const activePoolEntry = host.activeHost
+        ? host.hostPoolEntries.find((entry) => entry.profile.hostId === host.activeHost?.hostId)
+        : undefined;
+      if (isDisconnectedForLiveActivity(host.connectionState, activePoolEntry?.subscriptionMode)) {
         scheduler.flushNow();
         return;
       }
@@ -202,6 +211,12 @@ export function LiveActivitySyncBridge() {
       controller.setEnabled(getLiveActivityEnabled());
       scheduler.flushNow();
     });
+    const unsubAppState = subscribeEffectiveAppState((nextState) => {
+      if (nextState === 'active') {
+        controller.sweepOrphanIfIdle();
+        scheduler.flushNow();
+      }
+    });
 
     // Initial cold-start reconcile (also sweeps any orphaned Live Activity when idle).
     scheduler.flushNow();
@@ -214,6 +229,7 @@ export function LiveActivitySyncBridge() {
       unsubFlow();
       unsubHost();
       unsubPref();
+      unsubAppState();
       scheduler.dispose();
       controller.dispose();
     };

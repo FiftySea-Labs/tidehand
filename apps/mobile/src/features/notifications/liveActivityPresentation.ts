@@ -45,6 +45,7 @@ export interface LiveActivityInputSnapshot {
   unifiedInbox: UnifiedInboxSnapshot | null;
   activeHostId: string | null;
   connectionState?: ConnectionState;
+  subscriptionMode?: 'full' | 'presence' | 'disconnected';
   language: MobileLanguage;
   nowMs?: number;
   fallbackStartedAtMs?: number;
@@ -54,7 +55,13 @@ export interface LiveActivityInputSnapshot {
 
 export type LiveActivitySnapshot = Omit<LiveActivityPayload, 'cycleId'>;
 
-export function isDisconnectedForLiveActivity(connectionState?: ConnectionState): boolean {
+export function isDisconnectedForLiveActivity(
+  connectionState?: ConnectionState,
+  subscriptionMode?: 'full' | 'presence' | 'disconnected',
+): boolean {
+  if (connectionState?.kind === 'online' && subscriptionMode === 'disconnected') {
+    return true;
+  }
   if (!connectionState) return false;
   return (
     connectionState.kind === 'unpaired' ||

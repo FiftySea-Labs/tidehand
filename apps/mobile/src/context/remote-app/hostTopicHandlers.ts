@@ -50,8 +50,9 @@ import {
   useRunStreamStore,
 } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
-import { catchUpAndReconcileRun } from './activeRunSyncHelpers';
+import { captureActiveBotRunIds, catchUpAndReconcileRun } from './activeRunSyncHelpers';
 import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
+import type { HydrateBotActiveRunsOptions } from './hydrateBotActiveRuns';
 import type { HostSummarySnapshot, RunTarget } from './types';
 
 export interface HostTopicEventContext {
@@ -74,6 +75,7 @@ export interface HostTopicEventContext {
     activeRuns: readonly MobileHydratedActiveRun[] | undefined,
     fallbackSessionId?: string,
     rpcOverride?: RemoteRpcClient | null,
+    options?: HydrateBotActiveRunsOptions,
   ) => void;
   deleteBatchedRun?: (runId: string) => void;
   reconcileCaughtTerminalRun?: (runId: string, caught: MobileActiveRunStream) => void;
@@ -231,12 +233,15 @@ export function handleBotSessionsChangedTopicEvent(
         const runtimeState = sessionMeta?.runtimeSummary?.state;
         const looksRunning = runtimeState === 'running' || runtimeState === 'awaiting';
         if (looksRunning && !isRunStatusActive(activeBySession[sid]?.status)) {
+          const preOpenBotRunIds = captureActiveBotRunIds(payloadBotId);
           void ctx.chatCtrl
             .openBot(payloadBotId, sid)
             .then((opened) => {
               if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
               if (opened.activeRuns) {
-                ctx.hydrateBotActiveRuns?.(payloadBotId, opened.activeRuns, sid, ctx.rpc);
+                ctx.hydrateBotActiveRuns?.(payloadBotId, opened.activeRuns, sid, ctx.rpc, {
+                  preExistingBotRunIds: preOpenBotRunIds,
+                });
               }
               if (opened.latestFailedRun !== undefined) {
                 useRunStreamStore.getState().setSessionFailedRun(sid, opened.latestFailedRun);

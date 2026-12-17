@@ -138,6 +138,8 @@ import {
 } from './remote-app/hydrateHostSnapshot';
 import {
   buildReconnectInitialTopics,
+  captureActiveBotRunIds,
+  catchUpAndReconcileReconnectRuns,
   refreshActiveBotSessionPage,
   runForegroundSessionCatchUp,
 } from './remote-app/activeRunSyncHelpers';
@@ -621,6 +623,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           rpc: rpcOverride ?? getActiveRpc(),
           registerRunTarget,
           clearRunTarget,
+          deleteBatchedRun,
           setQueuedBySession,
         },
         botId,
@@ -629,7 +632,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         options,
       );
     },
-    [clearRunTarget, getActiveRpc, registerRunTarget],
+    [clearRunTarget, deleteBatchedRun, getActiveRpc, registerRunTarget],
   );
 
   /**
@@ -780,26 +783,18 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         hasLocalWorkspaceState: hydrationStateRef.current !== 'empty',
       });
 
-      if (activeRunCursors.size > 0 && activeHostRef.current?.hostId === hostId) {
-        await Promise.all(
-          [...activeRunCursors.keys()].map(async (runId) => {
-            try {
-              const caught = await chatCtrl.catchUpRun(runId);
-              if (caught && activeHostRef.current?.hostId === hostId) {
-                streamBatcherRef.current?.delete(runId);
-                useRunStreamStore
-                  .getState()
-                  .updateActiveRuns((prev) =>
-                    shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
-                  );
-                reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught);
-              }
-            } catch {
-              // Run may already have settled on host; conversation refresh will display final output.
-            }
-          }),
-        );
-      }
+      await catchUpAndReconcileReconnectRuns({
+        runIds: activeRunCursors.keys(),
+        hostId,
+        authoritativeActiveRunIds: fetched.activeRunIds,
+        chatCtrl,
+        rpc,
+        getCurrentHostId: () => activeHostRef.current?.hostId,
+        deleteBatchedRun,
+        clearRunTarget,
+        reconcileCaughtTerminalRun: (runId, caught) =>
+          reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught),
+      });
 
       await Promise.all([
         durableOutbox.loadHost(hostId).catch(() => []),
@@ -1054,13 +1049,18 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         pageEtags: pageEtagBySessionRef.current,
         messagesBySession: useChatStore.getState().messagesBySession,
       });
+      const preOpenBotRunIds = captureActiveBotRunIds(botId);
       const opened = await ctrl.openBot(botId, requestedSessionId, 30, etagOpts);
       if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return opened.activeSessionId;
       const convs = opened.sessions;
       if (convListSeqByBotRef.current.get(botId) === listSeq) setProjectedBotConversations(botId, convs);
       const targetId = opened.activeSessionId;
       if (targetId) activeBotSessionRef.current.set(botId, targetId);
-      if (opened.activeRuns) hydrateBotActiveRuns(botId, opened.activeRuns, targetId);
+      if (opened.activeRuns) {
+        hydrateBotActiveRuns(botId, opened.activeRuns, targetId, undefined, {
+          preExistingBotRunIds: preOpenBotRunIds,
+        });
+      }
       if (targetId && opened.latestFailedRun !== undefined) {
         useRunStreamStore.getState().setSessionFailedRun(targetId, opened.latestFailedRun);
       }

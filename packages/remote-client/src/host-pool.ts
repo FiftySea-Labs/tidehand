@@ -384,8 +384,13 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
   }
 
   function reportHostClosed(hostId: string, code: number, reason = ''): void {
-    handles.delete(hostId);
-    controllers.get(hostId)?.onTransportClosed(code, reason);
+    const hadHandle = handles.delete(hostId);
+    const controller = controllers.get(hostId);
+    const prevState = controller?.currentState;
+    controller?.onTransportClosed(code, reason);
+    // Background socket closes intentionally preserve `connectionState` until foreground resume;
+    // emit only when `onTransportClosed` did not already emit a state transition.
+    if (hadHandle && controller?.currentState === prevState) emit();
   }
 
   function reportHostRetryAfter(hostId: string, delayMs: number): void {
@@ -393,6 +398,20 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
   }
 
   async function onAppStateChange(state: MobileAppState): Promise<void> {
+    if (state === 'active' && activeHostId) {
+      const activeCtrl = controllers.get(activeHostId);
+      // Kick off secondary host recovery concurrently without letting an offline secondary host
+      // head-of-line block foreground catch-up for the active host.
+      for (const [hostId, ctrl] of controllers) {
+        if (hostId !== activeHostId) {
+          void ctrl.onAppStateChange(state).catch(() => {});
+        }
+      }
+      if (activeCtrl) {
+        await activeCtrl.onAppStateChange(state);
+      }
+      return;
+    }
     await Promise.all([...controllers.values()].map((c) => c.onAppStateChange(state)));
   }
 
