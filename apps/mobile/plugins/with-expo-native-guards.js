@@ -179,8 +179,210 @@ function resolvePackageFile(projectRoot, pkgName, relPath) {
   return targetPath;
 }
 
+const REQUIRED_IOS_FABRIC_COMPONENTS = ['RNCWebView'];
+const REQUIRED_IOS_FABRIC_MODULES = ['RNCWebViewModule'];
+
+function isNonEmptyStringMap(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length === 0) return false;
+  return entries.every(([k, v]) => k.trim().length > 0 && typeof v === 'string' && v.trim().length > 0);
+}
+
+function stripObjCComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+function resolveDependencyPackageJsonPath(projectRoot, depName) {
+  try {
+    return require.resolve(`${depName}/package.json`, { paths: [projectRoot] });
+  } catch {
+    // Fallback for packages whose `exports` map omits `./package.json` (`ERR_PACKAGE_PATH_NOT_EXPORTED`).
+    let cursor = path.resolve(projectRoot);
+    while (true) {
+      const candidate = path.join(cursor, 'node_modules', ...depName.split('/'), 'package.json');
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    return null;
+  }
+}
+
+function hasIosPodspec(pkgDir) {
+  try {
+    return fs.readdirSync(pkgDir).some((entry) => entry.endsWith('.podspec'));
+  } catch {
+    return false;
+  }
+}
+
+function extractCodegenEntries(codegenConfig) {
+  if (!codegenConfig || typeof codegenConfig !== 'object') return [];
+  if (Array.isArray(codegenConfig.libraries)) {
+    return codegenConfig.libraries.filter((entry) => entry && typeof entry === 'object');
+  }
+  return [codegenConfig];
+}
+
+/**
+ * Verifies that every iOS third-party Fabric component package in `projectRoot/package.json`
+ * (`dependencies`, `devDependencies`, `peerDependencies`) explicitly declares
+ * `codegenConfig.ios.componentProvider` with non-empty class names.
+ *
+ * React Native 0.79's fallback `.mm` crawler (`findFilesWithExtension`) skips any path
+ * containing `/.`, which silently drops Fabric component registration when building inside
+ * hidden worktree directories such as `.worktree/<slug>/`.
+ */
+function validateIosFabricCodegenConfigs(projectRoot) {
+  const pkgPath = path.join(projectRoot, 'package.json');
+  if (!fs.existsSync(pkgPath)) {
+    throw new Error(`[with-expo-native-guards] Missing package.json at ${pkgPath}`);
+  }
+  const rootPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  const depSet = new Set([
+    ...Object.keys(rootPkg?.dependencies ?? {}),
+    ...Object.keys(rootPkg?.devDependencies ?? {}),
+    ...Object.keys(rootPkg?.peerDependencies ?? {}),
+  ]);
+  const checked = [];
+  const missingProviders = [];
+
+  for (const depName of depSet) {
+    if (depName === 'react-native') continue;
+    const depPkgPath = resolveDependencyPackageJsonPath(projectRoot, depName);
+    if (!depPkgPath) continue;
+    const depPkgDir = path.dirname(depPkgPath);
+    const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf8'));
+    const entries = extractCodegenEntries(depPkg?.codegenConfig);
+    if (entries.length === 0) continue;
+
+    // Collect modules across all codegen entries, and require ios.componentProvider
+    // on component-capable packages that ship an iOS podspec.
+    const components = [];
+    const modules = [];
+    let needsIosComponentProvider = false;
+    let hasValidIosComponentProvider = false;
+    const supportsIos = hasIosPodspec(depPkgDir);
+
+    for (const entry of entries) {
+      const componentProvider = entry.ios?.componentProvider;
+      const modulesProvider = entry.ios?.modulesProvider;
+      if (isNonEmptyStringMap(componentProvider)) {
+        components.push(...Object.keys(componentProvider));
+        hasValidIosComponentProvider = true;
+      }
+      if (isNonEmptyStringMap(modulesProvider)) {
+        modules.push(...Object.keys(modulesProvider));
+      }
+      if (entry.type !== 'modules' && supportsIos) {
+        needsIosComponentProvider = true;
+      }
+    }
+
+    checked.push({
+      name: depName,
+      version: depPkg.version,
+      components,
+      modules,
+    });
+
+    if (needsIosComponentProvider && !hasValidIosComponentProvider) {
+      missingProviders.push(`${depName}@${depPkg.version ?? 'unknown'}`);
+    }
+  }
+
+  if (missingProviders.length > 0) {
+    throw new Error(
+      `[with-expo-native-guards] Third-party Fabric component package(s) missing valid codegenConfig.ios.componentProvider ` +
+        `(silently dropped by RN Codegen under hidden .worktree/ paths): ${missingProviders.join(', ')}`,
+    );
+  }
+
+  const allComponents = new Set(checked.flatMap((entry) => entry.components));
+  const allModules = new Set(checked.flatMap((entry) => entry.modules));
+  for (const requiredComponent of REQUIRED_IOS_FABRIC_COMPONENTS) {
+    if (!allComponents.has(requiredComponent)) {
+      throw new Error(
+        `[with-expo-native-guards] Required iOS Fabric component "${requiredComponent}" is missing from installed codegenConfig.ios.componentProvider mappings.`,
+      );
+    }
+  }
+  for (const requiredModule of REQUIRED_IOS_FABRIC_MODULES) {
+    if (!allModules.has(requiredModule)) {
+      throw new Error(
+        `[with-expo-native-guards] Required iOS Fabric TurboModule "${requiredModule}" is missing from installed codegenConfig.ios.modulesProvider mappings.`,
+      );
+    }
+  }
+
+  return checked;
+}
+
+/**
+ * Verifies generated React Native Codegen provider files under `platformProjectRoot/build/generated/ios/`
+ * once Codegen has executed during CocoaPods `post_install`.
+ */
+function validateGeneratedIosFabricProviders(platformProjectRoot, options = {}) {
+  const requireFiles = options.requireFiles === true;
+  const generatedDir = path.join(platformProjectRoot, 'build', 'generated', 'ios');
+  const componentsFile = path.join(generatedDir, 'RCTThirdPartyComponentsProvider.mm');
+  const modulesFile = path.join(generatedDir, 'RCTModuleProviders.mm');
+  const result = { checkedComponentsFile: false, checkedModulesFile: false };
+
+  if (!fs.existsSync(componentsFile)) {
+    if (requireFiles) {
+      throw new Error(
+        `[with-expo-native-guards] Missing generated RCTThirdPartyComponentsProvider.mm at ${componentsFile}`,
+      );
+    }
+  } else {
+    result.checkedComponentsFile = true;
+    const stripped = stripObjCComments(fs.readFileSync(componentsFile, 'utf8'));
+    const registered = new Set(
+      [...stripped.matchAll(/@"([A-Za-z0-9_]+)"\s*:\s*NSClassFromString\(@"[A-Za-z0-9_]+"\)/g)].map((m) => m[1]),
+    );
+    for (const componentName of REQUIRED_IOS_FABRIC_COMPONENTS) {
+      if (!registered.has(componentName)) {
+        throw new Error(
+          `[with-expo-native-guards] Generated RCTThirdPartyComponentsProvider.mm is missing required Fabric component "${componentName}".`,
+        );
+      }
+    }
+  }
+
+  if (!fs.existsSync(modulesFile)) {
+    if (requireFiles) {
+      throw new Error(`[with-expo-native-guards] Missing generated RCTModuleProviders.mm at ${modulesFile}`);
+    }
+  } else {
+    result.checkedModulesFile = true;
+    const stripped = stripObjCComments(fs.readFileSync(modulesFile, 'utf8'));
+    const registered = new Set([...stripped.matchAll(/@"([A-Za-z0-9_]+)"\s*:\s*@"[A-Za-z0-9_]+"/g)].map((m) => m[1]));
+    for (const moduleName of REQUIRED_IOS_FABRIC_MODULES) {
+      if (!registered.has(moduleName)) {
+        throw new Error(
+          `[with-expo-native-guards] Generated RCTModuleProviders.mm is missing required TurboModule "${moduleName}".`,
+        );
+      }
+    }
+  }
+
+  return result;
+}
+
 function patchExpoNativeGuardsInProject(projectRoot, options = {}) {
   const dryRun = options.dryRun === true;
+  const platformProjectRoot = options.platformProjectRoot || path.join(projectRoot, 'ios');
+  validateIosFabricCodegenConfigs(projectRoot);
+  if (!dryRun && options.validateGeneratedProviders !== false) {
+    validateGeneratedIosFabricProviders(platformProjectRoot, {
+      requireFiles: options.requireGeneratedProviders === true,
+    });
+  }
   const targets = [
     {
       pkgName: 'expo-sharing',
@@ -236,7 +438,7 @@ const PODFILE_EXPO_NATIVE_GUARDS_SNIPPET = `
     ${PODFILE_EXPO_NATIVE_GUARDS_MARKER}
     expo_guards_plugin = File.expand_path('../plugins/with-expo-native-guards.js', __dir__)
     raise "Missing Expo native crash guards plugin at #{expo_guards_plugin}" unless File.exist?(expo_guards_plugin)
-    ok = system('node', expo_guards_plugin, '--apply-project', File.expand_path('..', __dir__))
+    ok = system('node', expo_guards_plugin, '--apply-project', File.expand_path('..', __dir__), '--platform-root', __dir__, '--require-generated-providers')
     raise 'Failed to apply Expo iOS native crash guards' unless ok
 `;
 
@@ -260,7 +462,13 @@ function withExpoNativeGuards(config) {
   return withDangerousMod(config, [
     'ios',
     (mod) => {
-      patchExpoNativeGuardsInProject(mod.modRequest.projectRoot);
+      // During `expo prebuild` (before `pod install`), only validate installed package codegenConfig
+      // so incremental prebuilds never fail on stale pre-upgrade generated `.mm` files.
+      // CocoaPods `post_install` invokes this script with `--require-generated-providers` after Codegen.
+      patchExpoNativeGuardsInProject(mod.modRequest.projectRoot, {
+        platformProjectRoot: mod.modRequest.platformProjectRoot,
+        validateGeneratedProviders: false,
+      });
       const podfilePath = path.join(mod.modRequest.platformProjectRoot, 'Podfile');
       if (!fs.existsSync(podfilePath)) {
         throw new Error(`[with-expo-native-guards] Missing Podfile at ${podfilePath}`);
@@ -276,8 +484,15 @@ function withExpoNativeGuards(config) {
 }
 
 if (require.main === module) {
-  if (process.argv[2] === '--apply-project' && process.argv[3]) {
-    patchExpoNativeGuardsInProject(process.argv[3]);
+  const args = process.argv.slice(2);
+  const applyIdx = args.indexOf('--apply-project');
+  if (applyIdx !== -1 && args[applyIdx + 1]) {
+    const platformIdx = args.indexOf('--platform-root');
+    const platformProjectRoot = platformIdx !== -1 ? args[platformIdx + 1] : undefined;
+    patchExpoNativeGuardsInProject(args[applyIdx + 1], {
+      ...(platformProjectRoot ? { platformProjectRoot } : {}),
+      requireGeneratedProviders: args.includes('--require-generated-providers'),
+    });
   }
 }
 
@@ -289,3 +504,7 @@ module.exports.applySharingModulePatch = applySharingModulePatch;
 module.exports.applyNetworkModulePatch = applyNetworkModulePatch;
 module.exports.applyDocumentPickerPatch = applyDocumentPickerPatch;
 module.exports.patchExpoNativeGuardsInProject = patchExpoNativeGuardsInProject;
+module.exports.validateIosFabricCodegenConfigs = validateIosFabricCodegenConfigs;
+module.exports.validateGeneratedIosFabricProviders = validateGeneratedIosFabricProviders;
+module.exports.REQUIRED_IOS_FABRIC_COMPONENTS = REQUIRED_IOS_FABRIC_COMPONENTS;
+module.exports.REQUIRED_IOS_FABRIC_MODULES = REQUIRED_IOS_FABRIC_MODULES;

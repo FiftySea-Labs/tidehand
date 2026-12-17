@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,6 +16,35 @@ export const REQUIRED_IOS_CALENDAR_PLIST_KEYS = [
   'NSRemindersUsageDescription',
   'NSRemindersFullAccessUsageDescription',
 ];
+export const REQUIRED_IOS_FABRIC_COMPONENTS = ['RNCWebView'];
+export const REQUIRED_IOS_FABRIC_MODULES = ['RNCWebViewModule'];
+
+function stripObjCComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+/**
+ * Extracts registered third-party Fabric component and module names from React Native's
+ * generated `RCTThirdPartyComponentsProvider.mm` and `RCTModuleProviders.mm`.
+ */
+export function inspectIosCodegenProviders(codegenDir) {
+  const fullDir = resolve(codegenDir);
+  const componentsPath = join(fullDir, 'RCTThirdPartyComponentsProvider.mm');
+  const modulesPath = join(fullDir, 'RCTModuleProviders.mm');
+  if (!existsSync(componentsPath)) {
+    throw new Error(`RCTThirdPartyComponentsProvider.mm not found in codegen dir: ${fullDir}`);
+  }
+  if (!existsSync(modulesPath)) {
+    throw new Error(`RCTModuleProviders.mm not found in codegen dir: ${fullDir}`);
+  }
+  const componentsSrc = stripObjCComments(readFileSync(componentsPath, 'utf8'));
+  const fabricComponents = [
+    ...componentsSrc.matchAll(/@"([A-Za-z0-9_]+)"\s*:\s*NSClassFromString\(@"[A-Za-z0-9_]+"\)/g),
+  ].map((match) => match[1]);
+  const modulesSrc = stripObjCComments(readFileSync(modulesPath, 'utf8'));
+  const fabricModules = [...modulesSrc.matchAll(/@"([A-Za-z0-9_]+)"\s*:\s*@"[A-Za-z0-9_]+"/g)].map((match) => match[1]);
+  return { fabricComponents, fabricModules };
+}
 
 function resolveExtensionEntry(meta, expectedBundleId, fallbackKeyPrefix, nameHint) {
   const plistKey = `${fallbackKeyPrefix}Plist`;
@@ -168,6 +197,25 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
     }
   }
 
+  const requiredFabricComponents = options.requiredFabricComponents ?? REQUIRED_IOS_FABRIC_COMPONENTS;
+  const requiredFabricModules = options.requiredFabricModules ?? REQUIRED_IOS_FABRIC_MODULES;
+  if (Array.isArray(meta.fabricComponents) || options.requireFabricProviders === true) {
+    const registeredComponents = new Set(Array.isArray(meta.fabricComponents) ? meta.fabricComponents : []);
+    for (const name of requiredFabricComponents) {
+      if (!registeredComponents.has(name)) {
+        errors.push(`RCTThirdPartyComponentsProvider missing required iOS Fabric component "${name}".`);
+      }
+    }
+  }
+  if (Array.isArray(meta.fabricModules) || options.requireFabricProviders === true) {
+    const registeredModules = new Set(Array.isArray(meta.fabricModules) ? meta.fabricModules : []);
+    for (const name of requiredFabricModules) {
+      if (!registeredModules.has(name)) {
+        errors.push(`RCTModuleProviders missing required iOS Fabric TurboModule "${name}".`);
+      }
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
@@ -255,16 +303,25 @@ async function main() {
   const ipaIdx = args.indexOf('--ipa');
   if (ipaIdx === -1 || !args[ipaIdx + 1]) {
     throw new Error(
-      'Usage: node scripts/verify-ios-release.mjs --ipa <file.ipa> [--require-ota] [--expected-ota-url <url>] [--expected-aps production|development] [--expected-runtime <fp>]',
+      'Usage: node scripts/verify-ios-release.mjs --ipa <file.ipa> [--codegen-dir <ios/build/generated/ios>] [--require-ota] [--expected-ota-url <url>] [--expected-aps production|development] [--expected-runtime <fp>]',
     );
   }
   const readOpt = (flag) => {
     const i = args.indexOf(flag);
     return i !== -1 ? args[i + 1] : undefined;
   };
+  const hasCodegenFlag = args.includes('--codegen-dir');
+  const codegenDir = readOpt('--codegen-dir');
+  if (hasCodegenFlag && (!codegenDir || codegenDir.startsWith('--'))) {
+    throw new Error('--codegen-dir requires a non-empty directory path.');
+  }
   const meta = await inspectIosIpa(args[ipaIdx + 1]);
+  if (hasCodegenFlag) {
+    Object.assign(meta, inspectIosCodegenProviders(codegenDir));
+  }
   const verdict = evaluateIosReleaseMetadata(meta, {
     requireOta: args.includes('--require-ota'),
+    requireFabricProviders: hasCodegenFlag,
     expectedOtaUrl: readOpt('--expected-ota-url'),
     expectedApsEnvironment: readOpt('--expected-aps'),
     expectedRuntimeVersion: readOpt('--expected-runtime'),
@@ -273,9 +330,12 @@ async function main() {
   if (!verdict.ok) {
     throw new Error(`iOS IPA release verification failed:\n- ${verdict.errors.join('\n- ')}`);
   }
+  const fabricSummary = hasCodegenFlag
+    ? `, fabric=${meta.fabricComponents?.length ?? 0}c/${meta.fabricModules?.length ?? 0}m`
+    : '';
   console.info(
     `[tidehand:verify-ios] OK ${meta.mainPlist.CFBundleIdentifier} v${meta.mainPlist.CFBundleShortVersionString} (${meta.mainPlist.CFBundleVersion}), ` +
-      `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}, shareExt=${meta.shareExtensionPlist?.CFBundleIdentifier ?? 'none'}`,
+      `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}, shareExt=${meta.shareExtensionPlist?.CFBundleIdentifier ?? 'none'}${fabricSummary}`,
   );
 }
 
