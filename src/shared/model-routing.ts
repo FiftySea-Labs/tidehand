@@ -38,6 +38,8 @@ export type QuotaBalance = {
   currency: string;
   /** Total available monetary balance (`granted + toppedUp`). */
   amount: number;
+  /** Optional total credited/purchased ceiling when reported (e.g. OpenRouter credits). */
+  total?: number;
   /** Optional granted/promotional balance portion. */
   granted?: number;
   /** Optional topped-up/prepaid balance portion. */
@@ -45,7 +47,7 @@ export type QuotaBalance = {
 };
 export type RouteQuota = {
   windows: RateWindow[];
-  /** Absolute monetary balances reported by pay-as-you-go balance APIs (e.g. DeepSeek `/user/balance`). */
+  /** Absolute monetary balances reported by pay-as-you-go balance APIs (e.g. DeepSeek, OpenRouter). */
   balances?: QuotaBalance[];
   credits: boolean;
   blocked?: boolean;

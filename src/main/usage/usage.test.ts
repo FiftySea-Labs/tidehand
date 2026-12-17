@@ -518,3 +518,285 @@ test('backfills legacy runs, computes quota pace marker, and aggregates 10,000 l
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('supports 24h hourly bucketing, 7d range buckets, drill-down filters, failed-only runs, and cache savings', () => {
+  const root = tempRoot();
+  const store = openWorkspace(root);
+  try {
+    const today = new Date();
+    today.setHours(10, 15, 0, 0);
+    const ts10 = today.getTime();
+    const today14 = new Date(today.getTime());
+    today14.setHours(14, 30, 0, 0);
+    const ts14 = today14.getTime();
+    const dayKey = localDayKey(ts10);
+
+    const insert = store.db!.prepare(
+      `INSERT INTO usage_ledger (
+        run_id, device_id, occurred_at, local_day, executor_kind, executor_id, executor_name,
+        session_id, trigger_kind, parent_run_id, status, error_code,
+        connection_id, connection_name, provider_key, harness, model_id,
+        route_id, route_name, routing_reason, dispatch_decision, fallback_reason, attempt_count,
+        billing_kind, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+        total_tokens, incomplete_usage, cost_kind, cost_usd, cost_currency, pricing_source,
+        queued_ms, ttft_ms, duration_ms, generation_ms, tool_calls, tool_errors, child_runs, backfilled
+      ) VALUES (?, 'local', ?, ?, ?, ?, ?, NULL, 'bot_message', NULL, ?, NULL,
+        ?, ?, ?, ?, ?, NULL, NULL, NULL, 'initial', NULL, 1,
+        'api', ?, ?, ?, 0, 0, ?, 0, 'actual_estimate', ?, 'USD', 'catalog_bundled',
+        20, 400, 1500, 1100, 0, 0, 0, 0)`,
+    );
+
+    insert.run(
+      'r-hour-10',
+      ts10,
+      dayKey,
+      'bot',
+      'bot-a',
+      'Harbor',
+      'succeeded',
+      'c-or',
+      'OpenRouter',
+      'openrouter',
+      'pi',
+      'claude-sonnet-4-5',
+      100_000,
+      20_000,
+      500_000,
+      620_000,
+      0.75,
+    );
+    insert.run(
+      'r-hour-14',
+      ts14,
+      dayKey,
+      'bot',
+      'bot-b',
+      'Quill',
+      'failed',
+      'c-ds',
+      'DeepSeek',
+      'deepseek',
+      'pi',
+      'deepseek-chat',
+      50_000,
+      10_000,
+      0,
+      60_000,
+      0.02,
+    );
+
+    const service = createUsageService(store);
+
+    // 1. Single-day `today` range yields 24 hourly buckets populated at local hours 10 & 14.
+    const hourlyDto = service.handlers['usage.dashboard']({
+      range: 'today',
+      metric: 'tokens',
+      groupBy: 'model',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(hourlyDto.bucketKind, 'hour');
+    assert.equal(hourlyDto.series.points.length, 24);
+    assert.equal(hourlyDto.series.points[10]!.totalTokens, 620_000);
+    assert.equal(hourlyDto.series.points[14]!.totalTokens, 60_000);
+    // Conservative cache savings estimate (> $0 for 500K cached claude-sonnet-4-5 tokens)
+    assert.ok(typeof hourlyDto.totals.cacheSavingsUsd === 'number' && hourlyDto.totals.cacheSavingsUsd > 1);
+
+    // 2. `7d` range yields exactly 7 daily buckets.
+    const sevenDayDto = service.handlers['usage.dashboard']({
+      range: '7d',
+      metric: 'tokens',
+      groupBy: 'model',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(sevenDayDto.bucketKind, 'day');
+    assert.equal(sevenDayDto.series.points.length, 7);
+
+    // 3. Row drill-down filters (`modelId`, `providerKey`) narrow totals and runs accurately.
+    const modelFiltered = service.handlers['usage.dashboard']({
+      range: 'today',
+      modelId: 'deepseek-chat',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(modelFiltered.totals.runCount, 1);
+    assert.equal(modelFiltered.runs.items[0]!.runId, 'r-hour-14');
+
+    const providerFiltered = service.handlers['usage.dashboard']({
+      range: 'today',
+      providerKey: 'openrouter',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(providerFiltered.totals.runCount, 1);
+    assert.equal(providerFiltered.runs.items[0]!.runId, 'r-hour-10');
+
+    // 4. `statusFilter: 'failed'` narrows runs list without mutating totals.runCount.
+    const failedOnly = service.handlers['usage.dashboard']({
+      range: 'today',
+      statusFilter: 'failed',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(failedOnly.totals.runCount, 2);
+    assert.equal(failedOnly.runs.total, 1);
+    assert.equal(failedOnly.runs.items.length, 1);
+    assert.equal(failedOnly.runs.items[0]!.runId, 'r-hour-14');
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: providerKey + tools SQL join, full availableHarnesses, free-model cache savings, account-wide budgetStatus, and range-scoped legend', async () => {
+  const root = tempRoot();
+  const store = openWorkspace(root);
+  try {
+    const now = Date.now();
+    const today = localDayKey(now);
+    const yesterday = localDayKey(now - 86_400_000);
+
+    // Seed a run with tool steps so buildToolBreakdown executes the JOIN with `u.` alias.
+    store.put<Run>('runs', {
+      id: 'r-tool-1',
+      request: {
+        requestId: 'req-tool-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-a' },
+        target: { sessionId: 'sess-1' },
+      },
+      status: 'succeeded',
+      lastSeq: 2,
+      createdAt: now - 5_000,
+      startedAt: now - 4_000,
+      endedAt: now - 1_000,
+      text: 'ok',
+      steps: [
+        {
+          id: 'step-1',
+          kind: 'tool',
+          name: 'read_file',
+          label: 'Read file',
+          status: 'confirmed',
+          startedAt: now - 3_000,
+          endedAt: now - 2_800,
+        },
+      ],
+    });
+
+    const insert = store.db!.prepare(
+      `INSERT INTO usage_ledger (
+        run_id, device_id, occurred_at, local_day, executor_kind, executor_id, executor_name,
+        session_id, trigger_kind, parent_run_id, status, error_code,
+        connection_id, connection_name, provider_key, harness, model_id,
+        route_id, route_name, routing_reason, dispatch_decision, fallback_reason, attempt_count,
+        billing_kind, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+        total_tokens, incomplete_usage, cost_kind, cost_usd, cost_currency, pricing_source,
+        queued_ms, ttft_ms, duration_ms, generation_ms, tool_calls, tool_errors, child_runs, backfilled
+      ) VALUES (?, 'local', ?, ?, 'bot', 'bot-a', 'Harbor', NULL, 'bot_message', NULL, 'succeeded', NULL,
+        ?, ?, ?, ?, ?, NULL, NULL, NULL, 'initial', NULL, 1,
+        ?, 100000, 20000, ?, 0, 0, ?, 0, ?, ?, 'USD', 'catalog_bundled',
+        20, 400, 1500, 1100, ?, 0, 0, 0)`,
+    );
+
+    // Run 1: Today, OpenRouter (pi), tool_calls=1, high API spend ($5) exceeding $4 daily budget
+    insert.run(
+      'r-tool-1',
+      now - 1_000,
+      today,
+      'c-or',
+      'OpenRouter',
+      'openrouter',
+      'pi',
+      'claude-sonnet-4-5',
+      'api',
+      0,
+      120_000,
+      'actual_estimate',
+      5.0,
+      1,
+    );
+    // Run 2: Today, local Ollama free run with cached tokens that match a cloud model ID (must NOT produce fake $ savings)
+    insert.run(
+      'r-free-local',
+      now - 500,
+      today,
+      'c-ollama',
+      'Ollama',
+      'ollama',
+      'pi',
+      'claude-sonnet-4-5',
+      'local',
+      200_000,
+      320_000,
+      'free',
+      0,
+      0,
+    );
+    // Run 3: Yesterday, Codex harness (different harness & day to test availableHarnesses & range-scoped legend)
+    insert.run(
+      'r-codex-prev',
+      now - 86_400_000,
+      yesterday,
+      'c-codex',
+      'Codex',
+      'openai',
+      'codex',
+      'gpt-5.3-codex',
+      'subscription',
+      0,
+      120_000,
+      'subscription_value',
+      0.5,
+      0,
+    );
+
+    store.put('settings', {
+      id: 'usage_preferences_v1',
+      currency: 'USD',
+      retentionDays: 0,
+      dailyBudgetUsd: 4,
+      monthlyBudgetUsd: 100,
+    });
+
+    const service = createUsageService(store);
+
+    // P0-2: providerKey filter + tool_calls > 0 must succeed without SQL syntax error, including export
+    const providerDto = service.handlers['usage.dashboard']({
+      range: 'today',
+      providerKey: 'openrouter',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(providerDto.totals.runCount, 1);
+    assert.equal(providerDto.breakdowns.tools.length, 1);
+    assert.equal(providerDto.breakdowns.tools[0]!.label, 'read_file');
+
+    const exported = (await service.handlers['usage.export']({
+      format: 'json',
+      range: 'today',
+      providerKey: 'openrouter',
+    })) as { rows: number };
+    assert.equal(exported.rows, 1);
+
+    // P0-3: filtering by harness keeps full availableHarnesses so user can switch back to All engines
+    const harnessDto = service.handlers['usage.dashboard']({
+      range: '30d',
+      harness: 'codex',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.deepEqual(harnessDto.availableHarnesses, ['codex', 'pi']);
+
+    // P1-1: local free run with cache_read_tokens does NOT emit bogus cacheSavingsUsd
+    const localDto = service.handlers['usage.dashboard']({
+      range: 'today',
+      providerKey: 'ollama',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(localDto.totals.cacheSavingsUsd, null);
+
+    // P1-2: account-wide budgetStatus stays exceeded ($5 / $4) even when drilling into a $0 local provider
+    assert.equal(localDto.budgetStatus.dailySpentUsd, 5);
+    assert.equal(localDto.budgetStatus.dailyState, 'exceeded');
+
+    // P1-3: today's series.legend scopes strictly to active range (does not include yesterday's gpt-5.3-codex)
+    const todayDto = service.handlers['usage.dashboard']({
+      range: 'today',
+      groupBy: 'model',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.deepEqual(
+      todayDto.series.legend.map((l) => l.label),
+      ['claude-sonnet-4-5'],
+    );
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

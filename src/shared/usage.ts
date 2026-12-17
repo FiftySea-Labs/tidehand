@@ -49,7 +49,10 @@ export interface UsageQueryFilter {
   executorId?: string;
   principalId?: string;
   harness?: string;
+  modelId?: string;
+  providerKey?: string;
   trigger?: string;
+  statusFilter?: 'all' | 'failed';
   groupBy?: UsageGroupBy;
   metric?: UsageMetric;
   limit?: number;
@@ -87,6 +90,7 @@ export interface UsageTotalsView {
   cacheWriteTokens: number;
   reasoningTokens: number;
   cacheHitRate: number | null;
+  cacheSavingsUsd?: number | null;
   apiCostUsd: number;
   todayApiCostUsd: number;
   subscriptionValueUsd: number;
@@ -165,6 +169,7 @@ export interface UsageBreakdownRow {
   reasoningTokens: number;
   share: number;
   cacheHitRate: number | null;
+  cacheSavingsUsd?: number | null;
   apiCostUsd: number;
   subscriptionValueUsd: number;
   unpricedRuns: number;
@@ -222,7 +227,7 @@ export interface UsageDashboardDto {
   range: UsageRange;
   metric: UsageMetric;
   groupBy: UsageGroupBy;
-  bucketKind: 'day' | 'week' | 'month';
+  bucketKind: 'hour' | 'day' | 'week' | 'month';
   totals: UsageTotalsView;
   integrity: UsageIntegrityView;
   heatmap: {

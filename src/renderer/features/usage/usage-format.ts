@@ -1,8 +1,26 @@
-import { formatCompactTokens as formatSharedCompactTokens } from '@tidehand/i18n';
+import {
+  formatCompactTokens as formatSharedCompactTokens,
+  formatQuotaBalance,
+  type QuotaBalanceLike,
+} from '@tidehand/i18n';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import type { CostKind, UsageDisplayCurrency } from '../../../shared/usage';
 
-const CNY_PER_USD = 7.2;
+export const CNY_PER_USD = 7.2;
+
+export { formatQuotaBalance, type QuotaBalanceLike };
+
+export function currencySymbol(currency: UsageDisplayCurrency = 'USD'): string {
+  return currency === 'CNY' ? '¥' : '$';
+}
+
+export function usdToDisplayCurrency(usd: number, currency: UsageDisplayCurrency = 'USD'): number {
+  return currency === 'CNY' ? usd * CNY_PER_USD : usd;
+}
+
+export function displayCurrencyToUsd(amount: number, currency: UsageDisplayCurrency = 'USD'): number {
+  return currency === 'CNY' ? amount / CNY_PER_USD : amount;
+}
 
 export function formatCompactTokens(value: number | null | undefined): string {
   return formatSharedCompactTokens(value, {
@@ -24,8 +42,8 @@ export function formatUsd(
   currency: UsageDisplayCurrency = 'USD',
 ): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  const symbol = currency === 'CNY' ? '¥' : '$';
-  const converted = currency === 'CNY' ? value * CNY_PER_USD : value;
+  const symbol = currencySymbol(currency);
+  const converted = usdToDisplayCurrency(value, currency);
   if (converted === 0) return `${symbol}0.00`;
   if (converted < 0.01) return compact ? `<${symbol}0.01` : `${symbol}${converted.toFixed(4)}`;
   if (converted < 1_000) return `${symbol}${converted.toFixed(2)}`;
@@ -38,15 +56,15 @@ export function formatRunCost(
   t: DesktopTranslate,
   currency: UsageDisplayCurrency = 'USD',
 ): { primary: string; secondary?: string } {
-  const zero = currency === 'CNY' ? '¥0.00' : '$0.00';
+  const zero = `${currencySymbol(currency)}0.00`;
   if (costKind === 'free') return { primary: zero, secondary: t('desktop.usage.local') };
   if (costKind === 'subscription_value') {
     return {
-      primary: zero,
+      primary: t('desktop.usage.plan2'),
       secondary:
         costUsd !== null && costUsd !== undefined
           ? t('desktop.usage.incl', { p0: formatUsd(costUsd, false, currency) })
-          : t('desktop.usage.plan2'),
+          : undefined,
     };
   }
   if (costKind === 'actual_estimate' && costUsd !== null && costUsd !== undefined) {

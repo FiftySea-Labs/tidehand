@@ -6,9 +6,9 @@ import { _electron as electron } from 'playwright';
 import { openWorkspace } from '../src/main/storage/sqlite.ts';
 import { TABLE, writeQuota } from '../src/main/models/routes.ts';
 import { localDayKey } from '../src/main/usage/ledger.ts';
-import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
+import { resolveElectronLaunchSpec } from './e2e/resolve-app.mjs';
 
-const executablePath = resolvePackagedAppExecutable();
+const launchSpec = resolveElectronLaunchSpec();
 const evidenceDir = resolve(process.env.TIDEHAND_EVIDENCE ?? 'out/acceptance/usage-analytics-p0');
 mkdirSync(evidenceDir, { recursive: true });
 
@@ -92,13 +92,40 @@ const ollamaConn = {
 store.put(TABLE.connection, codexConn);
 store.put(TABLE.connection, orConn);
 store.put(TABLE.connection, ollamaConn);
+const deepseekConn = {
+  id: 'conn-deepseek',
+  version: 1,
+  name: 'DeepSeek',
+  kind: 'pi',
+  presetId: 'deepseek',
+  authMode: 'api-key',
+  baseUrl: 'https://api.deepseek.com',
+  enabled: true,
+  identityEpoch: 1,
+  configStatus: 'passed',
+  catalogStatus: 'passed',
+  authStatus: 'passed',
+};
+store.put(TABLE.connection, deepseekConn);
 writeQuota(store, codexConn, {
   observedAt: now,
   credits: false,
   windows: [
     { remaining: 74, minutes: 300, resetsAt: now + 135 * 60_000 },
-    { remaining: 62, minutes: 10080, resetsAt: now + 4 * 86_400_000 },
+    { remaining: 42, minutes: 10080, resetsAt: now + 4 * 86_400_000 },
   ],
+});
+writeQuota(store, orConn, {
+  observedAt: now,
+  credits: true,
+  windows: [{ remaining: 73 }],
+  balances: [{ currency: 'USD', amount: 14.6, total: 20 }],
+});
+writeQuota(store, deepseekConn, {
+  observedAt: now,
+  credits: true,
+  windows: [],
+  balances: [{ currency: 'CNY', amount: 48.2 }],
 });
 
 store.put('settings', {
@@ -289,9 +316,9 @@ const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 
 const app = await electron.launch({
-  executablePath,
+  executablePath: launchSpec.executablePath,
   env,
-  args: [`--tidehand-test-data=${userData}`, '--use-mock-keychain'],
+  args: [...launchSpec.baseArgs, `--tidehand-test-data=${userData}`, '--use-mock-keychain'],
 });
 
 const pageErrors = [];
@@ -322,11 +349,13 @@ try {
     location.hash = '#/settings/usage';
   });
   await win.reload();
-  await win.waitForSelector('.usage-kpi-strip', { timeout: 10_000 });
+  await win.waitForSelector('.usage-hero-stage', { timeout: 10_000 });
   await win.waitForTimeout(500);
 
   const stats = await win.evaluate(() => {
-    const svgShapes = document.querySelectorAll('.usage-recharts-wrap svg path, .usage-recharts-wrap svg rect').length;
+    const svgShapes = document.querySelectorAll(
+      '.usage-svg-chart-wrap svg path, .usage-svg-chart-wrap svg rect',
+    ).length;
     const heatCells = document.querySelectorAll('.usage-heat-cell:not(.empty)').length;
     const heatScroll = document.querySelector('.usage-heatmap-scroll');
     const alignedRight =
@@ -335,16 +364,29 @@ try {
     return { svgShapes, heatCells, alignedRight, overflow };
   });
   console.log('LIGHT_EN_STATS', JSON.stringify(stats));
-  assert.ok(stats.svgShapes >= 5, `Expected solid-recharts SVG shapes >= 5, got ${stats.svgShapes}`);
+  assert.ok(stats.svgShapes >= 5, `Expected pure SVG bar chart shapes >= 5, got ${stats.svgShapes}`);
   assert.ok(stats.heatCells >= 180, `Expected heatmap cells >= 180, got ${stats.heatCells}`);
   assert.equal(stats.alignedRight, true, 'Expected heatmap to align to latest dates on right');
   assert.equal(stats.overflow, false, 'Expected zero horizontal overflow at 1280px Light EN');
 
   await win.screenshot({ path: join(evidenceDir, 'usage-light-en.png') });
 
-  // Verify interactive heatmap click syncs date filter and clear chip restores 30d
+  // Scroll to capture the pure SVG chart, Activity Heatmap, and Breakdown table with an expanded L1 row detail
+  await win.locator('.usage-trend-block').scrollIntoViewIfNeeded();
+  await win.waitForTimeout(300);
+  const firstBreakdownRow = win.locator('tr.usage-expandable-row').first();
+  await firstBreakdownRow.click();
+  await win.waitForTimeout(320);
+  await win.screenshot({ path: join(evidenceDir, 'usage-light-en-chart-breakdown.png') });
+  await firstBreakdownRow.click();
+  await win.waitForTimeout(200);
+
+  // Verify interactive heatmap click syncs date filter and switches chart to 24h hourly buckets
   await win.locator('.usage-heat-cell[data-level="4"], .usage-heat-cell[data-level="3"]').first().click();
   await win.waitForSelector('.usage-clear-day', { timeout: 5_000 });
+  await win.locator('.usage-trend-block').scrollIntoViewIfNeeded();
+  await win.waitForTimeout(250);
+  await win.screenshot({ path: join(evidenceDir, 'usage-light-en-hourly.png') });
   await win.locator('.usage-clear-day').click();
   await win.waitForTimeout(250);
 
@@ -359,9 +401,9 @@ try {
     localStorage.setItem('tidehand.preferences', JSON.stringify({ language: 'zh-CN', theme: 'dark' }));
   });
   await win.reload();
-  await win.waitForSelector('.usage-kpi-strip', { timeout: 10_000 });
+  await win.waitForSelector('.usage-hero-stage', { timeout: 10_000 });
   await win.waitForTimeout(450);
-  await win.getByRole('button', { name: '估算费用' }).click();
+  await win.getByRole('group', { name: '统计口径' }).getByRole('button', { name: '估算费用' }).click();
   await win.waitForTimeout(450);
   await win.screenshot({ path: join(evidenceDir, 'usage-dark-zh.png') });
 
@@ -370,8 +412,11 @@ try {
   await win.waitForTimeout(300);
   await win.screenshot({ path: join(evidenceDir, 'usage-dark-zh-tables.png') });
 
-  // Click jump link to our seeded RunDetail (`run-or-0`)
-  await win.locator('a[href="#/runs/run-or-0"]').first().click();
+  // Hover row to reveal jump link and click through to seeded RunDetail (`run-or-0`)
+  const targetRunLink = win.locator('a[href="#/runs/run-or-0"]').first();
+  await targetRunLink.locator('xpath=ancestor::tr').hover();
+  await win.waitForTimeout(150);
+  await targetRunLink.click();
   await win.waitForSelector('.run-canvas', { timeout: 8_000 });
   await win.locator('.run-disclosure-strip.is-audit').click();
   await win.waitForTimeout(350);
@@ -384,7 +429,7 @@ try {
     location.hash = '#/settings/usage';
   });
   await win.setViewportSize({ width: 420, height: 840 });
-  await win.waitForSelector('.usage-kpi-strip', { timeout: 8_000 });
+  await win.waitForSelector('.usage-hero-stage', { timeout: 8_000 });
   await win.waitForTimeout(350);
   const narrowOverflow = await win.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
   console.log('NARROW_420_OVERFLOW', narrowOverflow);

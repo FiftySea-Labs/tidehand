@@ -33,6 +33,8 @@ export {
   formatCompactDuration,
   formatCompactTokens,
   formatCurrencyBalance,
+  formatQuotaBalance,
+  type QuotaBalanceLike,
 } from './compact-format';
 export {
   type ErrorCatalogKey,

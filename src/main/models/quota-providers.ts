@@ -118,6 +118,13 @@ export function parseOpenRouterCredits(payload: unknown, observedAt = Date.now()
   const accountBlocked = remaining <= 0;
   return {
     windows: [{ remaining: remainingPct }],
+    balances: [
+      {
+        currency: 'USD',
+        amount: Math.round(remaining * 10_000) / 10_000,
+        total: Math.round(total * 10_000) / 10_000,
+      },
+    ],
     observedAt,
     credits: remaining > 0,
     blocked: accountBlocked,

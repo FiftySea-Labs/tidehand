@@ -61,13 +61,17 @@ function parseFilter(input: Data): UsageQueryFilter {
       : 'model';
   const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.round(input.limit) : 25;
   const offset = typeof input.offset === 'number' && Number.isFinite(input.offset) ? Math.round(input.offset) : 0;
+  const statusFilter = input.statusFilter === 'failed' ? 'failed' : 'all';
   return {
     range: parseRange(input.range),
     executorKind,
     ...(typeof input.executorId === 'string' && input.executorId ? { executorId: input.executorId } : {}),
     ...(typeof input.principalId === 'string' && input.principalId ? { principalId: input.principalId } : {}),
     ...(typeof input.harness === 'string' && input.harness ? { harness: input.harness } : {}),
+    ...(typeof input.modelId === 'string' && input.modelId ? { modelId: input.modelId } : {}),
+    ...(typeof input.providerKey === 'string' && input.providerKey ? { providerKey: input.providerKey } : {}),
     ...(typeof input.trigger === 'string' && input.trigger ? { trigger: input.trigger } : {}),
+    ...(statusFilter === 'failed' ? { statusFilter } : {}),
     metric,
     groupBy,
     limit,

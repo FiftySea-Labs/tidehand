@@ -1,4 +1,5 @@
 import type { Store } from '../../shared/host';
+import { hasQuotaReading } from '../../shared/model-routing';
 import { supportsAccountFingerprintDedupe } from '../../shared/runtime-descriptors';
 import { supportsConnectionQuota } from './quota-providers';
 import { readQuotaSnapshot, type StoredQuotaSnapshot, TABLE } from './routes';
@@ -56,10 +57,10 @@ export function selectQuotaCandidates(
     ) {
       continue;
     }
-    const activeReadingCount = (quota?.windows.length ?? 0) + (quota?.balances?.length ?? 0);
+    const hasReading = hasQuotaReading(quota);
     const score =
       (conn.authStatus === 'passed' ? 1000 : 0) +
-      (!snapshot.stale && activeReadingCount > 0 ? 200 : activeReadingCount > 0 ? 100 : 0) +
+      (!snapshot.stale && hasReading ? 200 : hasReading ? 100 : 0) +
       (quota?.observedAt ? 10 : 0);
     candidates.push({
       entry: { connection: conn, reportsQuota, snapshot },

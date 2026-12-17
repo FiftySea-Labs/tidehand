@@ -11,7 +11,6 @@ import type {
   UsageGroupBy,
   UsageHeatmapDay,
   UsageMetric,
-  UsagePreferences,
   UsagePricingStatus,
   UsageQueryFilter,
   UsageRange,
@@ -21,92 +20,28 @@ import type {
   UsageTotalsView,
 } from '../../shared/usage';
 import type { Connection } from '../models/types';
+import {
+  addWeighted,
+  buildUsageFilterClause,
+  computeCacheHitRate,
+  computeStreak,
+  DEFAULT_USAGE_PREFERENCES,
+  dayDiff,
+  evaluateBudgetState,
+  percentile,
+  rangeBounds,
+  readUsagePreferences,
+  resolveCurrentExecutorNames,
+  shiftDay,
+  weekStart,
+  weightedPercentile,
+} from './analytics-helpers';
 import { readPricingCatalogMeta } from './catalog-sync';
 import { localDayKey } from './ledger';
-import { countUserPriceOverrides } from './pricing';
+import { CNY_PER_USD, countUserPriceOverrides, loadCachedPricingCatalog, resolveModelTariff } from './pricing';
 import { computeQuotaPaceRemaining, queryUsageQuotas } from './quotas';
 
-export { computeQuotaPaceRemaining, queryUsageQuotas };
-
-export const DEFAULT_USAGE_PREFERENCES: UsagePreferences = {
-  currency: 'USD',
-  retentionDays: 0,
-  dailyBudgetUsd: null,
-  monthlyBudgetUsd: null,
-};
-
-export function readUsagePreferences(store: Store): UsagePreferences {
-  const row = store.get<Item & Partial<UsagePreferences>>('settings', 'usage_preferences_v1');
-  if (!row) return { ...DEFAULT_USAGE_PREFERENCES };
-  const currency = row.currency === 'CNY' ? 'CNY' : 'USD';
-  const retentionDays =
-    row.retentionDays === 30 || row.retentionDays === 90 || row.retentionDays === 365 ? row.retentionDays : 0;
-  const dailyBudgetUsd =
-    typeof row.dailyBudgetUsd === 'number' && Number.isFinite(row.dailyBudgetUsd) && row.dailyBudgetUsd > 0
-      ? Math.round(row.dailyBudgetUsd * 10_000) / 10_000
-      : null;
-  const monthlyBudgetUsd =
-    typeof row.monthlyBudgetUsd === 'number' && Number.isFinite(row.monthlyBudgetUsd) && row.monthlyBudgetUsd > 0
-      ? Math.round(row.monthlyBudgetUsd * 10_000) / 10_000
-      : null;
-  return { currency, retentionDays, dailyBudgetUsd, monthlyBudgetUsd };
-}
-
-function percentile(values: readonly number[], p: number, decimals = 0): number | null {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  if (sorted.length === 1) {
-    const scale = 10 ** decimals;
-    return Math.round(sorted[0]! * scale) / scale;
-  }
-  const idx = (sorted.length - 1) * p;
-  const lo = Math.floor(idx);
-  const hi = Math.ceil(idx);
-  const weight = idx - lo;
-  const raw = sorted[lo]! * (1 - weight) + sorted[hi]! * weight;
-  const scale = 10 ** decimals;
-  return Math.round(raw * scale) / scale;
-}
-
-/**
- * Exact linear-interpolated percentile over a value -> frequency map produced by SQL GROUP BY.
- */
-function weightedPercentile(buckets: ReadonlyMap<number, number> | undefined, p: number, decimals = 0): number | null {
-  if (!buckets || buckets.size === 0) return null;
-  const pairs = [...buckets.entries()].sort((a, b) => a[0] - b[0]);
-  let total = 0;
-  for (const [, count] of pairs) total += count;
-  if (total <= 0) return null;
-  const scale = 10 ** decimals;
-  if (total === 1) return Math.round(pairs[0]![0] * scale) / scale;
-
-  const idx = (total - 1) * p;
-  const lo = Math.floor(idx);
-  const hi = Math.ceil(idx);
-  const weight = idx - lo;
-
-  const valueAt = (rank: number): number => {
-    let seen = 0;
-    for (const [val, count] of pairs) {
-      seen += count;
-      if (rank < seen) return val;
-    }
-    return pairs[pairs.length - 1]![0];
-  };
-  const raw = valueAt(lo) * (1 - weight) + valueAt(hi) * weight;
-  return Math.round(raw * scale) / scale;
-}
-
-function addWeighted(target: Map<number, number>, value: number, count: number): void {
-  target.set(value, (target.get(value) ?? 0) + count);
-}
-
-function evaluateBudgetState(spent: number, budget: number | null): 'ok' | 'warning' | 'exceeded' {
-  if (!budget || budget <= 0) return 'ok';
-  if (spent >= budget) return 'exceeded';
-  if (spent >= budget * 0.8) return 'warning';
-  return 'ok';
-}
+export { computeQuotaPaceRemaining, DEFAULT_USAGE_PREFERENCES, queryUsageQuotas, readUsagePreferences };
 
 type LedgerRow = {
   run_id: string;
@@ -150,74 +85,6 @@ type LedgerRow = {
 const MAX_SERIES_KEYS = 6;
 const OTHER_SERIES_KEY = '__other__';
 
-function shiftDay(dayKey: string, deltaDays: number): string {
-  const [y, m, d] = dayKey.split('-').map(Number);
-  const date = new Date(y, (m ?? 1) - 1, (d ?? 1) + deltaDays);
-  return localDayKey(date.getTime());
-}
-
-function dayDiff(startDay: string, endDay: string): number {
-  const a = Date.parse(`${startDay}T12:00:00Z`);
-  const b = Date.parse(`${endDay}T12:00:00Z`);
-  return Math.round((b - a) / 86_400_000);
-}
-
-function computeCacheHitRate(input: number, cacheRead: number, cacheWrite: number): number | null {
-  const denom = input + cacheRead + cacheWrite;
-  return denom > 0 ? cacheRead / denom : null;
-}
-
-function computeStreak(activeDays: Set<string>, todayKey: string): { current: number; longest: number } {
-  if (activeDays.size === 0) return { current: 0, longest: 0 };
-  const sorted = [...activeDays].sort();
-  let longest = 0;
-  let run = 0;
-  let prev: string | null = null;
-  for (const day of sorted) {
-    if (prev && dayDiff(prev, day) === 1) run++;
-    else run = 1;
-    if (run > longest) longest = run;
-    prev = day;
-  }
-  let current = 0;
-  let cursor = activeDays.has(todayKey) ? todayKey : shiftDay(todayKey, -1);
-  while (activeDays.has(cursor)) {
-    current++;
-    cursor = shiftDay(cursor, -1);
-  }
-  return { current, longest };
-}
-
-function rangeBounds(range: UsageRange, todayKey: string): { startDay?: string; endDay?: string } {
-  if (range === 'all') return {};
-  if (range === 'today') return { startDay: todayKey, endDay: todayKey };
-  if (range.startsWith('day:')) {
-    const day = range.slice(4);
-    return { startDay: day, endDay: day };
-  }
-  const days = range === '7d' ? 7 : 30;
-  return { startDay: shiftDay(todayKey, -(days - 1)), endDay: todayKey };
-}
-
-function resolveCurrentExecutorNames(store: Store): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const bot of store.list<Item & { name?: string }>('bots')) {
-    if (typeof bot.name === 'string' && bot.name.trim()) map.set(`bot:${bot.id}`, bot.name.trim());
-  }
-  for (const flow of store.list<Item & { name?: string }>('flows')) {
-    if (typeof flow.name === 'string' && flow.name.trim()) map.set(`flow:${flow.id}`, flow.name.trim());
-  }
-  return map;
-}
-
-function weekStart(dayKey: string): string {
-  const [y, m, d] = dayKey.split('-').map(Number);
-  const date = new Date(y, (m ?? 1) - 1, d ?? 1);
-  const dow = (date.getDay() + 6) % 7; // Monday = 0
-  date.setDate(date.getDate() - dow);
-  return localDayKey(date.getTime());
-}
-
 export function queryUsageDashboard(
   db: DatabaseSync,
   store: Store,
@@ -236,31 +103,13 @@ export function queryUsageDashboard(
   const limit = Math.max(1, Math.min(filter.limit ?? 25, 200));
   const offset = Math.max(0, filter.offset ?? 0);
 
-  // Build entity/harness/trigger WHERE clause (applied consistently to heatmap, chart, tables & runs).
-  const scopeConds: string[] = [];
-  const scopeParams: Array<string | number> = [];
-  if (filter.executorKind && filter.executorKind !== 'all') {
-    scopeConds.push('executor_kind = ?');
-    scopeParams.push(filter.executorKind);
-  }
-  if (filter.executorId) {
-    scopeConds.push('executor_id = ?');
-    scopeParams.push(filter.executorId);
-  }
-  if (filter.principalId) {
-    scopeConds.push('principal_id = ?');
-    scopeParams.push(filter.principalId);
-  }
-  if (filter.harness) {
-    scopeConds.push('harness = ?');
-    scopeParams.push(filter.harness);
-  }
-  if (filter.trigger) {
-    scopeConds.push('trigger_kind = ?');
-    scopeParams.push(filter.trigger);
-  }
+  const bounds = rangeBounds(range, todayKey);
+  const { conds: scopeConds, params: scopeParams } = buildUsageFilterClause(filter);
+  const { conds: rangeConds, params: rangeParams } = buildUsageFilterClause(filter, { includeRange: true, bounds });
   const scopeWhere = scopeConds.length ? `WHERE ${scopeConds.join(' AND ')}` : '';
   const scopeAnd = scopeConds.length ? `WHERE ${scopeConds.join(' AND ')} AND` : 'WHERE';
+  const rangeWhere = rangeConds.length ? `WHERE ${rangeConds.join(' AND ')}` : '';
+  const rangeAnd = rangeConds.length ? `WHERE ${rangeConds.join(' AND ')} AND` : 'WHERE';
 
   const executorNames = resolveCurrentExecutorNames(store);
   const resolveExecName = (kind: string, id: string, fallback: string) =>
@@ -336,62 +185,58 @@ export function queryUsageDashboard(
           ? 'trigger_kind'
           : "COALESCE(model_id, 'unknown')";
 
-  // Query 2: Global series group totals + available filter facets in a single SQL rollup.
-  const facetGroupRows = db
-    .prepare(
-      `SELECT ${groupKeySql} AS g_key,
-              ${groupLabelSql} AS g_label,
-              harness,
-              trigger_kind,
-              COALESCE(SUM(total_tokens), 0) AS tokens,
-              COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS cost_usd
-       FROM usage_ledger ${scopeWhere}
-       GROUP BY g_key, harness, trigger_kind`,
-    )
-    .all(...scopeParams) as Array<{
-    g_key: string;
-    g_label: string;
-    harness: string | null;
-    trigger_kind: string;
-    tokens: number;
-    cost_usd: number;
-  }>;
+  // Query 2a: Available filter facets (exclude `filter.harness` so selecting an engine never collapses the dropdown).
+  const facetConds: string[] = [];
+  const facetParams: Array<string | number> = [];
+  if (filter.principalId) {
+    facetConds.push('principal_id = ?');
+    facetParams.push(filter.principalId);
+  }
+  const facetWhere = facetConds.length ? `WHERE ${facetConds.join(' AND ')}` : '';
+  const facetRows = db
+    .prepare(`SELECT DISTINCT harness, trigger_kind FROM usage_ledger ${facetWhere}`)
+    .all(...facetParams) as Array<{ harness: string | null; trigger_kind: string | null }>;
 
   const harnessSet = new Set<string>();
   const triggerSet = new Set<string>();
-  const globalGroupMap = new Map<string, { key: string; label: string; tokens: number; costUsd: number }>();
-  for (const row of facetGroupRows) {
+  for (const row of facetRows) {
     if (row.harness) harnessSet.add(row.harness);
     if (row.trigger_kind) triggerSet.add(row.trigger_kind);
-    const existing = globalGroupMap.get(row.g_key) ?? { key: row.g_key, label: row.g_label, tokens: 0, costUsd: 0 };
-    existing.tokens += Number(row.tokens ?? 0);
-    existing.costUsd += Number(row.cost_usd ?? 0);
-    globalGroupMap.set(row.g_key, existing);
   }
   const availableHarnesses = [...harnessSet].sort();
   const availableTriggers = [...triggerSet].sort();
 
-  const sortedGroups = [...globalGroupMap.values()].sort((a, b) =>
+  // Query 2b: Active-range series group totals so chart colors & legend align 1:1 with the active breakdown table.
+  const rangeGroupRows = db
+    .prepare(
+      `SELECT ${groupKeySql} AS g_key,
+              ${groupLabelSql} AS g_label,
+              COALESCE(SUM(total_tokens), 0) AS tokens,
+              COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS cost_usd
+       FROM usage_ledger ${rangeWhere}
+       GROUP BY g_key`,
+    )
+    .all(...rangeParams) as Array<{
+    g_key: string;
+    g_label: string;
+    tokens: number;
+    cost_usd: number;
+  }>;
+
+  const rangeGroupMap = new Map<string, { key: string; label: string; tokens: number; costUsd: number }>();
+  for (const row of rangeGroupRows) {
+    const existing = rangeGroupMap.get(row.g_key) ?? { key: row.g_key, label: row.g_label, tokens: 0, costUsd: 0 };
+    existing.tokens += Number(row.tokens ?? 0);
+    existing.costUsd += Number(row.cost_usd ?? 0);
+    rangeGroupMap.set(row.g_key, existing);
+  }
+
+  const sortedGroups = [...rangeGroupMap.values()].sort((a, b) =>
     metric === 'cost' ? b.costUsd - a.costUsd || b.tokens - a.tokens : b.tokens - a.tokens || b.costUsd - a.costUsd,
   );
   const topGroups = sortedGroups.slice(0, MAX_SERIES_KEYS);
   const topKeySet = new Set(topGroups.map((g) => g.key));
   const hasOther = sortedGroups.length > MAX_SERIES_KEYS;
-
-  // Build active range WHERE clause pushed down to SQL.
-  const bounds = rangeBounds(range, todayKey);
-  const rangeConds = [...scopeConds];
-  const rangeParams: Array<string | number> = [...scopeParams];
-  if (bounds.startDay) {
-    rangeConds.push('local_day >= ?');
-    rangeParams.push(bounds.startDay);
-  }
-  if (bounds.endDay) {
-    rangeConds.push('local_day <= ?');
-    rangeParams.push(bounds.endDay);
-  }
-  const rangeWhere = rangeConds.length ? `WHERE ${rangeConds.join(' AND ')}` : '';
-  const rangeAnd = rangeConds.length ? `WHERE ${rangeConds.join(' AND ')} AND` : 'WHERE';
 
   // Query 3: Single composite SQL GROUP BY serving Totals AND all 6 breakdowns in one scan.
   type CompositeRow = {
@@ -411,6 +256,7 @@ export function queryUsageDashboard(
     input_tokens: number;
     output_tokens: number;
     cache_read_tokens: number;
+    billable_cache_read_tokens: number;
     cache_write_tokens: number;
     reasoning_tokens: number;
     api_cost_usd: number;
@@ -453,6 +299,7 @@ export function queryUsageDashboard(
               COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS input_tokens,
               COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS output_tokens,
               COALESCE(SUM(COALESCE(cache_read_tokens, 0)), 0) AS cache_read_tokens,
+              COALESCE(SUM(CASE WHEN cost_kind != 'free' THEN COALESCE(cache_read_tokens, 0) ELSE 0 END), 0) AS billable_cache_read_tokens,
               COALESCE(SUM(COALESCE(cache_write_tokens, 0)), 0) AS cache_write_tokens,
               COALESCE(SUM(COALESCE(reasoning_tokens, 0)), 0) AS reasoning_tokens,
               COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS api_cost_usd,
@@ -510,16 +357,51 @@ export function queryUsageDashboard(
   let fallbackRuns = 0;
   const distinctModels = new Set<string>();
 
+  const cachedPricingCatalog = loadCachedPricingCatalog(options.root);
+  const tariffCache = new Map<string, { inputUsd: number; cacheReadUsd: number } | null>();
+  const resolveSavingsRates = (providerKey: string | null, harnessName: string | null, modelId: string | null) => {
+    if (!modelId) return null;
+    const key = `${providerKey ?? ''}:${harnessName ?? ''}:${modelId}`;
+    if (tariffCache.has(key)) return tariffCache.get(key) ?? null;
+    const tariff = resolveModelTariff({
+      store,
+      modelId,
+      cachedCatalog: cachedPricingCatalog,
+    });
+    if (!tariff || tariff.input <= 0) {
+      tariffCache.set(key, null);
+      return null;
+    }
+    const factor = tariff.currency === 'CNY' ? 1 / CNY_PER_USD : 1;
+    const inputUsd = tariff.input * factor;
+    const cacheReadUsd = (tariff.cacheRead ?? tariff.input * 0.1) * factor;
+    const resolved = { inputUsd, cacheReadUsd };
+    tariffCache.set(key, resolved);
+    return resolved;
+  };
+
+  let cacheSavingsUsdTotal = 0;
+  let hasCacheSavingsEstimate = false;
+
   for (const r of compositeRows) {
     runCount += Number(r.runs ?? 0);
     totalTokens += Number(r.total_tokens ?? 0);
     inputTokens += Number(r.input_tokens ?? 0);
     outputTokens += Number(r.output_tokens ?? 0);
-    cacheReadTokens += Number(r.cache_read_tokens ?? 0);
+    const rowCacheRead = Number(r.cache_read_tokens ?? 0);
+    const rowBillableCacheRead = Number(r.billable_cache_read_tokens ?? 0);
+    cacheReadTokens += rowCacheRead;
     cacheWriteTokens += Number(r.cache_write_tokens ?? 0);
     reasoningTokens += Number(r.reasoning_tokens ?? 0);
     apiCostUsd += Number(r.api_cost_usd ?? 0);
     subscriptionValueUsd += Number(r.subscription_value_usd ?? 0);
+    if (rowBillableCacheRead > 0) {
+      const rates = resolveSavingsRates(r.provider_key, r.harness, r.model_id);
+      if (rates && rates.inputUsd > rates.cacheReadUsd) {
+        cacheSavingsUsdTotal += (rowBillableCacheRead / 1_000_000) * (rates.inputUsd - rates.cacheReadUsd);
+        hasCacheSavingsEstimate = true;
+      }
+    }
     unpricedCount += Number(r.unpriced_runs ?? 0);
     incompleteCount += Number(r.incomplete_count ?? 0);
     backfilledCount += Number(r.backfilled_count ?? 0);
@@ -637,6 +519,7 @@ export function queryUsageDashboard(
     cacheWriteTokens,
     reasoningTokens,
     cacheHitRate: computeCacheHitRate(inputTokens, cacheReadTokens, cacheWriteTokens),
+    cacheSavingsUsd: hasCacheSavingsEstimate ? Math.round(cacheSavingsUsdTotal * 10_000) / 10_000 : null,
     apiCostUsd,
     todayApiCostUsd,
     subscriptionValueUsd,
@@ -662,15 +545,42 @@ export function queryUsageDashboard(
     fallbackRate: routedRuns > 0 ? fallbackRuns / routedRuns : null,
   };
 
-  // Query 6: Build trend chart series via SQL GROUP BY local_day, g_key.
-  const chartStart =
-    range === 'all' && earliestDay && dayDiff(earliestDay, todayKey) > 29 ? earliestDay : shiftDay(todayKey, -29);
-  const chartSpan = dayDiff(chartStart, todayKey);
-  const bucketKind: 'day' | 'week' | 'month' =
-    range === 'all' && chartSpan > 150 ? 'month' : range === 'all' && chartSpan > 45 ? 'week' : 'day';
+  // Query 6: Build trend chart series aligned strictly to the active range
+  // (`today` / `day:*` -> 24 hourly buckets; `7d` -> 7 days; `30d` -> 30 days; `all` -> adaptive day/week/month).
+  const singleDayKey = range === 'today' ? todayKey : range.startsWith('day:') ? range.slice(4) : null;
+  const chartStart = singleDayKey
+    ? singleDayKey
+    : range === '7d'
+      ? shiftDay(todayKey, -6)
+      : range === 'all' && earliestDay && dayDiff(earliestDay, todayKey) > 29
+        ? earliestDay
+        : shiftDay(todayKey, -29);
+  const chartEnd = singleDayKey ?? todayKey;
+  const chartSpan = Math.max(0, dayDiff(chartStart, chartEnd));
+  const bucketKind: 'hour' | 'day' | 'week' | 'month' = singleDayKey
+    ? 'hour'
+    : range === 'all' && chartSpan > 150
+      ? 'month'
+      : range === 'all' && chartSpan > 45
+        ? 'week'
+        : 'day';
 
   const bucketMap = new Map<string, UsageSeriesPoint>();
-  if (bucketKind === 'day') {
+  if (bucketKind === 'hour') {
+    for (let h = 0; h < 24; h++) {
+      const hh = String(h).padStart(2, '0');
+      const key = `${singleDayKey}T${hh}`;
+      bucketMap.set(key, {
+        bucket: key,
+        label: `${hh}:00`,
+        startDay: singleDayKey!,
+        endDay: singleDayKey!,
+        totalTokens: 0,
+        totalCostUsd: 0,
+        values: {},
+      });
+    }
+  } else if (bucketKind === 'day') {
     for (let i = 0; i <= chartSpan; i++) {
       const day = shiftDay(chartStart, i);
       bucketMap.set(day, {
@@ -685,13 +595,13 @@ export function queryUsageDashboard(
     }
   } else if (bucketKind === 'week') {
     let cursor = weekStart(chartStart);
-    while (cursor <= todayKey) {
+    while (cursor <= chartEnd) {
       const end = shiftDay(cursor, 6);
       bucketMap.set(cursor, {
         bucket: cursor,
         label: cursor.slice(5),
         startDay: cursor,
-        endDay: end > todayKey ? todayKey : end,
+        endDay: end > chartEnd ? chartEnd : end,
         totalTokens: 0,
         totalCostUsd: 0,
         values: {},
@@ -700,7 +610,7 @@ export function queryUsageDashboard(
     }
   } else {
     let [y, m] = chartStart.split('-').map(Number);
-    const [endY, endM] = todayKey.split('-').map(Number);
+    const [endY, endM] = chartEnd.split('-').map(Number);
     while (y < endY || (y === endY && m <= endM)) {
       const key = `${y}-${String(m).padStart(2, '0')}`;
       const startDay = `${key}-01`;
@@ -710,7 +620,7 @@ export function queryUsageDashboard(
         bucket: key,
         label: key,
         startDay,
-        endDay: endDay > todayKey ? todayKey : endDay,
+        endDay: endDay > chartEnd ? chartEnd : endDay,
         totalTokens: 0,
         totalCostUsd: 0,
         values: {},
@@ -723,38 +633,68 @@ export function queryUsageDashboard(
     }
   }
 
-  const seriesRows = db
-    .prepare(
-      `SELECT local_day,
-              ${groupKeySql} AS g_key,
-              COALESCE(SUM(total_tokens), 0) AS tokens,
-              COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS api_cost_usd
-       FROM usage_ledger ${scopeAnd} local_day >= ? AND local_day <= ?
-       GROUP BY local_day, g_key`,
-    )
-    .all(...scopeParams, chartStart, todayKey) as Array<{
-    local_day: string;
-    g_key: string;
-    tokens: number;
-    api_cost_usd: number;
-  }>;
+  if (bucketKind === 'hour') {
+    const hourlyRows = db
+      .prepare(
+        `SELECT occurred_at,
+                ${groupKeySql} AS g_key,
+                total_tokens AS tokens,
+                CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END AS api_cost_usd
+         FROM usage_ledger ${scopeAnd} local_day = ?`,
+      )
+      .all(...scopeParams, singleDayKey!) as Array<{
+      occurred_at: number;
+      g_key: string;
+      tokens: number;
+      api_cost_usd: number;
+    }>;
 
-  for (const row of seriesRows) {
-    const bKey =
-      bucketKind === 'day'
-        ? row.local_day
-        : bucketKind === 'week'
-          ? weekStart(row.local_day)
-          : row.local_day.slice(0, 7);
-    const point = bucketMap.get(bKey);
-    if (!point) continue;
-    const tokens = Number(row.tokens ?? 0);
-    const apiCost = Number(row.api_cost_usd ?? 0);
-    const seriesKey = topKeySet.has(row.g_key) ? row.g_key : OTHER_SERIES_KEY;
-    const val = metric === 'cost' ? apiCost : tokens;
-    point.totalTokens += tokens;
-    point.totalCostUsd += apiCost;
-    point.values[seriesKey] = (point.values[seriesKey] ?? 0) + val;
+    for (const row of hourlyRows) {
+      const hour = String(new Date(Number(row.occurred_at)).getHours()).padStart(2, '0');
+      const point = bucketMap.get(`${singleDayKey}T${hour}`);
+      if (!point) continue;
+      const tokens = Number(row.tokens ?? 0);
+      const apiCost = Number(row.api_cost_usd ?? 0);
+      const seriesKey = topKeySet.has(row.g_key) ? row.g_key : OTHER_SERIES_KEY;
+      const val = metric === 'cost' ? apiCost : tokens;
+      point.totalTokens += tokens;
+      point.totalCostUsd += apiCost;
+      point.values[seriesKey] = (point.values[seriesKey] ?? 0) + val;
+    }
+  } else {
+    const seriesRows = db
+      .prepare(
+        `SELECT local_day,
+                ${groupKeySql} AS g_key,
+                COALESCE(SUM(total_tokens), 0) AS tokens,
+                COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS api_cost_usd
+         FROM usage_ledger ${scopeAnd} local_day >= ? AND local_day <= ?
+         GROUP BY local_day, g_key`,
+      )
+      .all(...scopeParams, chartStart, chartEnd) as Array<{
+      local_day: string;
+      g_key: string;
+      tokens: number;
+      api_cost_usd: number;
+    }>;
+
+    for (const row of seriesRows) {
+      const bKey =
+        bucketKind === 'day'
+          ? row.local_day
+          : bucketKind === 'week'
+            ? weekStart(row.local_day)
+            : row.local_day.slice(0, 7);
+      const point = bucketMap.get(bKey);
+      if (!point) continue;
+      const tokens = Number(row.tokens ?? 0);
+      const apiCost = Number(row.api_cost_usd ?? 0);
+      const seriesKey = topKeySet.has(row.g_key) ? row.g_key : OTHER_SERIES_KEY;
+      const val = metric === 'cost' ? apiCost : tokens;
+      point.totalTokens += tokens;
+      point.totalCostUsd += apiCost;
+      point.values[seriesKey] = (point.values[seriesKey] ?? 0) + val;
+    }
   }
 
   const legend: UsageSeriesLegendItem[] = topGroups.map((g, index) => ({
@@ -785,7 +725,12 @@ export function queryUsageDashboard(
       durations: number[];
     };
     const byTool = new Map<string, ToolAcc>();
-    const joinConds = ["r.scope = 'runs'", 'u.tool_calls > 0', ...rangeConds.map((c) => `u.${c}`)];
+    const { conds: aliasedRangeConds, params: aliasedRangeParams } = buildUsageFilterClause(filter, {
+      alias: 'u',
+      includeRange: true,
+      bounds,
+    });
+    const joinConds = ["r.scope = 'runs'", 'u.tool_calls > 0', ...aliasedRangeConds];
     const runRows = db
       .prepare(
         `SELECT r.body
@@ -793,7 +738,7 @@ export function queryUsageDashboard(
          INNER JOIN usage_ledger u ON u.run_id = r.id
          WHERE ${joinConds.join(' AND ')}`,
       )
-      .all(...rangeParams) as Array<{ body: string }>;
+      .all(...aliasedRangeParams) as Array<{ body: string }>;
     for (const row of runRows) {
       let parsed: {
         steps?: Array<{ kind?: string; name?: string; status?: string; startedAt?: number; endedAt?: number }>;
@@ -1016,7 +961,23 @@ export function queryUsageDashboard(
     }));
   };
 
-  // Fetch only the requested page of runs via SQL LIMIT / OFFSET.
+  // Fetch only the requested page of runs via SQL LIMIT / OFFSET (supporting optional failed-only filter).
+  const runsConds = [...rangeConds];
+  if (filter.statusFilter === 'failed') {
+    runsConds.push("status IN ('failed', 'interrupted')");
+  }
+  const runsWhere = runsConds.length ? `WHERE ${runsConds.join(' AND ')}` : '';
+  const runsTotal =
+    filter.statusFilter === 'failed'
+      ? Number(
+          (
+            db.prepare(`SELECT COUNT(*) AS count FROM usage_ledger ${runsWhere}`).get(...rangeParams) as
+              | { count?: number }
+              | undefined
+          )?.count ?? 0,
+        )
+      : runCount;
+
   const pagedLedgerRows = db
     .prepare(
       `SELECT run_id, occurred_at, local_day, executor_kind, executor_id, executor_name, session_id,
@@ -1025,7 +986,7 @@ export function queryUsageDashboard(
               cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, incomplete_usage,
               cost_kind, cost_usd, pricing_source, ttft_ms, duration_ms, generation_ms,
               tool_calls, tool_errors, child_runs, backfilled
-       FROM usage_ledger ${rangeWhere}
+       FROM usage_ledger ${runsWhere}
        ORDER BY occurred_at DESC
        LIMIT ? OFFSET ?`,
     )
@@ -1082,13 +1043,34 @@ export function queryUsageDashboard(
       : new Date(now).toISOString();
 
   const preferences = readUsagePreferences(store);
+  // Compute account-wide daily & monthly API spend independent of drill-down filters so
+  // inspecting a single model or provider never masks a real account-level budget alert.
+  const monthStartDay = `${monthPrefix}-01`;
+  const budgetScopeConds = ['local_day >= ?'];
+  const budgetScopeParams: Array<string | number> = [monthStartDay];
+  if (filter.principalId) {
+    budgetScopeConds.push('principal_id = ?');
+    budgetScopeParams.push(filter.principalId);
+  }
+  const budgetSpendRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN local_day = ? AND cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS daily_spent,
+         COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS monthly_spent
+       FROM usage_ledger
+       WHERE ${budgetScopeConds.join(' AND ')}`,
+    )
+    .get(todayKey, ...budgetScopeParams) as { daily_spent?: number; monthly_spent?: number } | undefined;
+  const accountDailySpentUsd = Number(budgetSpendRow?.daily_spent ?? 0);
+  const accountMonthlySpentUsd = Number(budgetSpendRow?.monthly_spent ?? 0);
+
   const budgetStatus: UsageBudgetStatus = {
-    dailySpentUsd: todayApiCostUsd,
-    monthlySpentUsd: monthApiCostUsd,
+    dailySpentUsd: accountDailySpentUsd,
+    monthlySpentUsd: accountMonthlySpentUsd,
     dailyBudgetUsd: preferences.dailyBudgetUsd,
     monthlyBudgetUsd: preferences.monthlyBudgetUsd,
-    dailyState: evaluateBudgetState(todayApiCostUsd, preferences.dailyBudgetUsd),
-    monthlyState: evaluateBudgetState(monthApiCostUsd, preferences.monthlyBudgetUsd),
+    dailyState: evaluateBudgetState(accountDailySpentUsd, preferences.dailyBudgetUsd),
+    monthlyState: evaluateBudgetState(accountMonthlySpentUsd, preferences.monthlyBudgetUsd),
   };
   const catalogMeta = readPricingCatalogMeta(options.root);
   const overrideCount = countUserPriceOverrides(store);
@@ -1136,7 +1118,7 @@ export function queryUsageDashboard(
       tools: buildBreakdown('tools'),
     },
     runs: {
-      total: runCount,
+      total: runsTotal,
       items: pagedRuns,
     },
     quotas: queryUsageQuotas(store, options.reportsQuotaFor, now),

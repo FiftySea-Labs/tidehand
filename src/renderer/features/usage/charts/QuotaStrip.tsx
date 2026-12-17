@@ -1,10 +1,17 @@
-import { formatCurrencyBalance } from '@tidehand/i18n';
-import { For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import type { UsageQuotaConnectionView } from '../../../../shared/usage';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
-import { formatQuotaAge, formatQuotaUpdatedAt, formatResetIn } from '../usage-format';
+import { formatQuotaAge, formatQuotaBalance, formatQuotaUpdatedAt, formatResetIn } from '../usage-format';
+
+function isBalanceOnlySnapshot(item: UsageQuotaConnectionView): boolean {
+  if (!item.balances || item.balances.length === 0) return false;
+  if (item.windows.length === 0) return true;
+  // OpenRouter reports both structured monetary credit balance (`amount / total`) and a
+  // single unlabeled percentage window for routing; render the rich balance readout once.
+  return item.windows.length === 1 && !item.windows[0]!.minutes && !item.windows[0]!.resetsAt;
+}
 
 export function QuotaStrip(props: {
   quotas: UsageQuotaConnectionView[];
@@ -13,6 +20,7 @@ export function QuotaStrip(props: {
   onRefresh: () => void;
 }) {
   const { t } = usePreferences();
+  const [showPace, setShowPace] = createSignal(true);
   const now = () => Date.now();
 
   function errorLabel(code?: string): string | undefined {
@@ -41,9 +49,12 @@ export function QuotaStrip(props: {
     return latest;
   };
 
+  const hasAnyPaceWindow = () =>
+    props.quotas.some((item) => item.windows.some((win) => win.paceRemainingPercent !== null));
+
   return (
     <Show when={props.quotas.length > 0}>
-      <section class="usage-section usage-quota-section" aria-label={t('desktop.usage.accountQuotas')}>
+      <section class="usage-quota-section" aria-label={t('desktop.usage.accountQuotas')}>
         <header class="usage-section-head">
           <div class="usage-section-title">
             <h3>{t('desktop.usage.accountQuotas')}</h3>
@@ -59,22 +70,36 @@ export function QuotaStrip(props: {
             </Show>
           </div>
           <div class="usage-section-actions">
+            <Show when={hasAnyPaceWindow()}>
+              <button
+                type="button"
+                class={`usage-ghost-btn${showPace() ? ' active' : ''}`}
+                aria-pressed={showPace() ? 'true' : 'false'}
+                title={t('desktop.usage.linearTimeRemainingMarker')}
+                onClick={() => setShowPace((v) => !v)}
+              >
+                <Icon name={showPace() ? 'eye' : 'eyeOff'} size="sm" />
+                <span>{t('desktop.usage.paceLines')}</span>
+              </button>
+            </Show>
             <a class="text-link usage-subtle-link" href={href('settings/models')}>
               {t('desktop.usage.manageProviders')}
             </a>
             <button
               type="button"
-              class={`icon-button outlined${props.refreshing ? ' usage-refresh-spinning' : ''}`}
+              class={`usage-probe-btn${props.refreshing ? ' usage-refresh-spinning' : ''}`}
               disabled={props.refreshing}
               aria-label={t('desktop.usage.refreshQuotas')}
               title={t('desktop.usage.refreshQuotas')}
               onClick={props.onRefresh}
             >
-              <Icon name="refresh" />
+              <Icon name="refresh" size="sm" />
+              <span>{t('desktop.usage.probeNow')}</span>
             </button>
           </div>
         </header>
-        <div class="usage-quota-list">
+
+        <div class={`usage-quota-grid${props.quotas.length === 1 ? ' single' : ''}`}>
           <For each={props.quotas}>
             {(item) => {
               const errText = () =>
@@ -82,85 +107,148 @@ export function QuotaStrip(props: {
               const balances = () => item.balances ?? [];
               const hasReadings = () => item.windows.length > 0 || balances().length > 0;
               const isBalanceOnly = () => item.windows.length === 0 && balances().length > 0;
+              const hideSyntheticWindow = () => isBalanceOnlySnapshot(item);
+
               return (
-                <div class="usage-quota-row">
-                  <div class="usage-quota-identity">
-                    <strong>{item.connectionName}</strong>
-                    <Show when={item.accountLabel}>
-                      <span class="muted">{item.accountLabel}</span>
-                    </Show>
-                    <Show when={item.stale && item.observedAt && hasReadings()}>
-                      <span class="usage-quota-age">{formatQuotaAge(item.observedAt, now(), t)}</span>
-                    </Show>
-                    <Show when={item.blocked}>
-                      <span class="usage-badge danger">
-                        {isBalanceOnly() ? t('desktop.usage.balanceExhausted') : t('desktop.usage.limitReached')}
-                      </span>
-                    </Show>
+                <article class="usage-quota-card">
+                  <div class="usage-quota-card-head">
+                    <div class="usage-quota-identity">
+                      <strong class="usage-quota-name" title={item.connectionName}>
+                        {item.connectionName}
+                      </strong>
+                      <Show when={item.accountLabel}>
+                        <span class="usage-quota-account muted" title={item.accountLabel}>
+                          {item.accountLabel}
+                        </span>
+                      </Show>
+                    </div>
+                    <div class="usage-quota-status">
+                      <Show
+                        when={item.blocked}
+                        fallback={
+                          <Show when={item.stale && item.observedAt && hasReadings()}>
+                            <span class="usage-dot-status">
+                              <span class="usage-dot warning" aria-hidden="true" />
+                              <span class="usage-quota-age">{formatQuotaAge(item.observedAt, now(), t)}</span>
+                            </span>
+                          </Show>
+                        }
+                      >
+                        <span class="usage-dot-status">
+                          <span class="usage-dot danger" aria-hidden="true" />
+                          <span>
+                            {isBalanceOnly() ? t('desktop.usage.balanceExhausted') : t('desktop.usage.limitReached')}
+                          </span>
+                        </span>
+                      </Show>
+                    </div>
                   </div>
+
                   <Show
                     when={hasReadings()}
                     fallback={
-                      <span class={errText() ? 'danger-link usage-quota-empty' : 'muted usage-quota-empty'}>
+                      <p class={errText() ? 'danger-link usage-quota-empty' : 'muted usage-quota-empty'}>
                         {errText() ??
                           (props.refreshing && item.reportsQuota
                             ? t('desktop.usage.refreshingQuotas')
                             : item.reportsQuota
                               ? t('desktop.usage.clickRefreshToReadLive')
                               : t('desktop.usage.quotaNotReported'))}
-                      </span>
+                      </p>
                     }
                   >
-                    <div class="usage-quota-windows-wrap">
-                      <div class="usage-quota-windows">
-                        <Show when={balances().length > 0}>
-                          <div
-                            class="usage-quota-window usage-quota-balance"
-                            data-tone={item.blocked || balances().every((b) => b.amount <= 0) ? 'danger' : 'normal'}
-                          >
-                            <span class="usage-quota-win-label">{t('desktop.usage.balance')}</span>
-                            <strong class="usage-quota-pct usage-quota-balance-value">
-                              {balances()
-                                .map((entry) => formatCurrencyBalance(entry.amount, entry.currency))
-                                .join(' · ')}
-                            </strong>
-                          </div>
-                        </Show>
-                        <For each={item.windows}>
-                          {(win) => {
-                            const tone = () =>
-                              win.remaining <= 10 ? 'danger' : win.remaining <= 25 ? 'warning' : 'normal';
-                            return (
-                              <div class="usage-quota-window" data-tone={tone()}>
-                                <span class="usage-quota-win-label">{win.label}</span>
-                                <span class="usage-quota-track" aria-hidden="true">
-                                  <span
-                                    class="usage-quota-fill"
-                                    style={{ width: `${Math.max(0, Math.min(100, win.remaining))}%` }}
-                                  />
-                                  <Show when={win.paceRemainingPercent !== null}>
+                    <div class="usage-quota-body">
+                      {/* Monetary balance readout (DeepSeek, OpenRouter, prepaid credits) */}
+                      <Show when={balances().length > 0}>
+                        <div class="usage-quota-balances">
+                          <For each={balances()}>
+                            {(bal) => {
+                              const pct = () =>
+                                typeof bal.total === 'number' && bal.total > 0
+                                  ? Math.max(0, Math.min(100, (bal.amount / bal.total) * 100))
+                                  : null;
+                              const tone = () => {
+                                if (item.blocked || bal.amount <= 0) return 'danger';
+                                const p = pct();
+                                if (p !== null && p <= 10) return 'danger';
+                                if (p !== null && p <= 25) return 'warning';
+                                if (p !== null && p <= 50) return 'moderate';
+                                return 'healthy';
+                              };
+                              return (
+                                <div class="usage-balance-row" data-tone={tone()}>
+                                  <span class="usage-dot-status">
                                     <span
-                                      class="usage-quota-pace"
-                                      style={{ left: `${win.paceRemainingPercent}%` }}
-                                      title={t('desktop.usage.linearTimeRemainingMarker')}
+                                      class={`usage-dot ${bal.amount > 0 ? 'success' : 'danger'}`}
+                                      aria-hidden="true"
                                     />
+                                    <span class="muted">
+                                      {bal.amount > 0
+                                        ? t('desktop.usage.balanceAvailable')
+                                        : t('desktop.usage.balanceDepleted')}
+                                    </span>
+                                  </span>
+                                  <strong class="usage-balance-amount">{formatQuotaBalance(bal)}</strong>
+                                  <Show when={pct() !== null}>
+                                    <span class="usage-quota-track usage-balance-track" aria-hidden="true">
+                                      <span class="usage-quota-fill" style={{ width: `${pct()!}%` }} />
+                                    </span>
                                   </Show>
-                                </span>
-                                <strong class="usage-quota-pct">{Math.round(win.remaining)}%</strong>
-                                <Show when={win.resetsAt}>
-                                  <span class="muted usage-quota-reset">{formatResetIn(win.resetsAt, now(), t)}</span>
-                                </Show>
-                              </div>
-                            );
-                          }}
-                        </For>
-                      </div>
+                                </div>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </Show>
+
+                      {/* Rolling time-window quotas (aligned 4-column grid) */}
+                      <Show when={item.windows.length > 0 && !hideSyntheticWindow()}>
+                        <div class="usage-quota-window-grid">
+                          <For each={item.windows}>
+                            {(win) => {
+                              const tone = () =>
+                                win.remaining <= 10
+                                  ? 'danger'
+                                  : win.remaining <= 25
+                                    ? 'warning'
+                                    : win.remaining <= 50
+                                      ? 'moderate'
+                                      : 'healthy';
+                              return (
+                                <div class="usage-quota-window-row" data-tone={tone()}>
+                                  <span class="usage-quota-win-label" title={win.label}>
+                                    {win.label}
+                                  </span>
+                                  <span class="usage-quota-track" aria-hidden="true">
+                                    <span
+                                      class="usage-quota-fill"
+                                      style={{ width: `${Math.max(0, Math.min(100, win.remaining))}%` }}
+                                    />
+                                    <Show when={showPace() && win.paceRemainingPercent !== null}>
+                                      <span
+                                        class="usage-quota-pace"
+                                        style={{ left: `${win.paceRemainingPercent}%` }}
+                                        title={t('desktop.usage.linearTimeRemainingMarker')}
+                                      />
+                                    </Show>
+                                  </span>
+                                  <strong class="usage-quota-pct">{Math.round(win.remaining)}%</strong>
+                                  <span class="muted usage-quota-reset">
+                                    {win.resetsAt ? formatResetIn(win.resetsAt, now(), t) : ''}
+                                  </span>
+                                </div>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </Show>
+
                       <Show when={errText()}>
                         {(msg) => <span class="danger-link usage-quota-inline-error">{msg()}</span>}
                       </Show>
                     </div>
                   </Show>
-                </div>
+                </article>
               );
             }}
           </For>
