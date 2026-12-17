@@ -574,8 +574,5 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryRetiredHint': 'This memory is retired. Restore it in the Memory tab or save to update.',
   'mobile.bots.pastedFileTooLarge': 'Pasted file exceeds the {maxMb} MB limit.',
   'mobile.bots.pasteReadFailed': 'Could not read the pasted image or file.',
-  'mobile.bots.quotaBalanceLabel': 'Account balance',
-  'mobile.bots.quotaBalanceAvailable': 'Balance available',
-  'mobile.bots.quotaBalanceDepleted': 'Balance depleted',
   'mobile.bots.subscriptionRefValue': 'Plan ≈{value}',
 });

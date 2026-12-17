@@ -175,7 +175,7 @@ export function UsageHeader(props: {
               { value: 'flow', label: t('desktop.nav.flow') },
             ]}
           />
-          <Show when={props.availableHarnesses.length > 1}>
+          <Show when={props.availableHarnesses.length > 1 || Boolean(props.harness)}>
             <SelectMenu
               variant="compact"
               align="end"
@@ -184,10 +184,12 @@ export function UsageHeader(props: {
               value={props.harness}
               options={[
                 { value: '', label: t('desktop.usage.allEngines') },
-                ...props.availableHarnesses.map((item) => ({
-                  value: item,
-                  label: harnessLabel(item, t),
-                })),
+                ...Array.from(new Set([...props.availableHarnesses, ...(props.harness ? [props.harness] : [])]))
+                  .sort()
+                  .map((item) => ({
+                    value: item,
+                    label: harnessLabel(item, t),
+                  })),
               ]}
               onChange={props.onHarnessChange}
             />

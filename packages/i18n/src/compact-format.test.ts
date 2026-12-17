@@ -29,8 +29,9 @@ test('formatCompactTokens formats small, K, and M ranges consistently', () => {
   assert.equal(formatCompactTokens(1_250_000, { millionDecimals: 2 }), '1.25M');
 });
 
-test('formatQuotaBalance formats monetary balances with and without credit ceilings', () => {
+test('formatQuotaBalance formats monetary balances with negative signs and credit ceilings', () => {
   assert.equal(formatQuotaBalance({ currency: 'CNY', amount: 48.2 }), '¥48.20');
+  assert.equal(formatQuotaBalance({ currency: 'CNY', amount: -1.25 }), '-¥1.25');
   assert.equal(formatQuotaBalance({ currency: 'USD', amount: 14.6, total: 20 }), '$14.60 / $20.00');
   assert.equal(formatQuotaBalance({ currency: 'USD', amount: 0 }), '$0.00');
   assert.equal(formatQuotaBalance({ currency: 'EUR', amount: 12.5 }), '€12.50');

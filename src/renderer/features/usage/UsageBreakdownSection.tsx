@@ -311,9 +311,17 @@ export function UsageBreakdownSection(props: {
                       <>
                         <tr
                           class={`usage-expandable-row${isExpanded() ? ' expanded' : ''}${hoveredKey() === row.key ? ' highlighted' : ''}`}
+                          tabindex={0}
+                          aria-expanded={isExpanded() ? 'true' : 'false'}
                           onPointerEnter={() => setHoveredKey(row.key)}
                           onPointerLeave={() => setHoveredKey(null)}
                           onClick={() => setExpandedKey((cur) => (cur === row.key ? null : row.key))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setExpandedKey((cur) => (cur === row.key ? null : row.key));
+                            }
+                          }}
                         >
                           <td class="col-name">
                             <span class="usage-name-cell">
@@ -366,6 +374,7 @@ export function UsageBreakdownSection(props: {
                         <tr
                           class={`usage-detail-row${isExpanded() ? ' open' : ''}`}
                           aria-hidden={isExpanded() ? 'false' : 'true'}
+                          inert={!isExpanded()}
                         >
                           <td colspan={6}>
                             <div class="usage-detail-collapse">

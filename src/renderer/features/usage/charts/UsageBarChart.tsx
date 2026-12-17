@@ -11,11 +11,13 @@ import { usePreferences } from '../../../i18n/preferences';
 import { ChoiceGroup } from '../../../ui/components';
 import {
   chartColorVar,
+  currencySymbol,
   formatCompactTokens,
   formatExactTokens,
   formatUsd,
   harnessLabel,
   triggerLabel,
+  usdToDisplayCurrency,
 } from '../usage-format';
 
 const DEFAULT_SVG_WIDTH = 700;
@@ -118,9 +120,12 @@ export function UsageBarChart(props: {
     props.points.some((point) => (props.metric === 'cost' ? point.totalCostUsd > 0 : point.totalTokens > 0)),
   );
 
+  const toAxisAmount = (rawValue: number) =>
+    props.metric === 'cost' ? usdToDisplayCurrency(rawValue, props.currency) : rawValue;
+
   const scale = createMemo(() => {
     const maxVal = props.points.reduce((m, point) => {
-      const total = props.metric === 'cost' ? point.totalCostUsd : point.totalTokens;
+      const total = toAxisAmount(props.metric === 'cost' ? point.totalCostUsd : point.totalTokens);
       return total > m ? total : m;
     }, 0);
     return computeNiceScale(maxVal);
@@ -145,8 +150,10 @@ export function UsageBarChart(props: {
         .filter((seg) => seg.value > 0);
 
       const segGap = rawSegs.length > 1 ? 1.5 : 0;
+      const availablePlotH = Math.max(24, PLOT_H - Math.max(0, rawSegs.length - 1) * segGap);
       const segments = rawSegs.map((seg, segIdx) => {
-        const segH = Math.max(2, (seg.value / maxVal) * PLOT_H);
+        const scaledVal = toAxisAmount(seg.value);
+        const segH = Math.max(2, (scaledVal / maxVal) * availablePlotH);
         const topGap = segIdx > 0 ? segGap : 0;
         const bottom = cursorY - topGap;
         const y = Math.max(PAD_TOP, bottom - segH);
@@ -163,7 +170,7 @@ export function UsageBarChart(props: {
       });
 
       const totalVal = props.metric === 'cost' ? point.totalCostUsd : point.totalTokens;
-      const intensity = maxVal > 0 ? Math.min(1, totalVal / maxVal) : 0;
+      const intensity = maxVal > 0 ? Math.min(1, toAxisAmount(totalVal) / maxVal) : 0;
 
       return {
         index,
@@ -192,8 +199,14 @@ export function UsageBarChart(props: {
     return set;
   });
 
-  const formatYAxis = (value: number) =>
-    props.metric === 'cost' ? formatUsd(value, true, props.currency) : formatCompactTokens(value);
+  const formatYAxis = (value: number) => {
+    if (props.metric !== 'cost') return formatCompactTokens(value);
+    const sym = currencySymbol(props.currency);
+    if (value === 0) return `${sym}0`;
+    if (value < 0.01) return `<${sym}0.01`;
+    if (value >= 10 && Number.isInteger(value)) return `${sym}${value.toLocaleString()}`;
+    return `${sym}${value.toFixed(value >= 1 ? 2 : 3).replace(/\.?0+$/u, (m) => (m === '.' ? '' : m))}`;
+  };
 
   const formatTooltipVal = (value: number) =>
     props.metric === 'cost' ? formatUsd(value, false, props.currency) : `${formatExactTokens(value)} tok`;
@@ -214,29 +227,26 @@ export function UsageBarChart(props: {
     if (props.range === '7d') {
       return props.metric === 'cost' ? t('desktop.usage.dailyApiEstimate7d') : t('desktop.usage.dailyTokens7d');
     }
+    if (props.range === 'all') {
+      return props.metric === 'cost' ? t('desktop.usage.dailyApiEstimateAll') : t('desktop.usage.dailyTokensAll');
+    }
     return props.metric === 'cost' ? t('desktop.usage.dailyApiEstimate30d') : t('desktop.usage.dailyTokens30d');
   };
 
-  const activeBar = createMemo(() => {
+  const activeTooltip = createMemo(() => {
     const idx = hoveredIdx();
     if (idx === null) return null;
-    return barGeometry()[idx] ?? null;
-  });
-
-  const tooltipEntries = createMemo(() => {
-    const bar = activeBar();
-    if (!bar) return [];
-    return Object.entries(bar.point.values)
+    const bar = barGeometry()[idx];
+    if (!bar) return null;
+    const entries = Object.entries(bar.point.values)
       .filter(([, v]) => typeof v === 'number' && v > 0)
       .map(([key, value]) => ({ key, value }))
       .sort((a, b) => b.value - a.value);
-  });
-
-  const tooltipPosition = createMemo(() => {
-    const bar = activeBar();
-    if (!bar) return { leftPct: 50, alignRight: false };
+    if (entries.length === 0) return null;
     const centerPct = ((bar.slotX + bar.slotW / 2) / svgWidth()) * 100;
     return {
+      bar,
+      entries,
       leftPct: Math.max(8, Math.min(92, centerPct)),
       alignRight: centerPct > 64,
     };
@@ -249,7 +259,7 @@ export function UsageBarChart(props: {
       <header class="usage-trend-head">
         <div class="usage-section-title">
           <h3>{bucketTitle()}</h3>
-          <Show when={props.selectedDay}>
+          <Show when={props.selectedDay && props.bucketKind !== 'hour'}>
             <span class="usage-meta-pill">{t('desktop.usage.focused', { selectedDay: props.selectedDay ?? '' })}</span>
           </Show>
         </div>
@@ -384,21 +394,21 @@ export function UsageBarChart(props: {
           </svg>
 
           {/* Floating L3 tooltip */}
-          <Show when={activeBar() && tooltipEntries().length > 0}>
-            {(bar) => (
+          <Show when={activeTooltip()}>
+            {(tip) => (
               <div
-                class={`usage-chart-tooltip usage-chart-tooltip-floating${tooltipPosition().alignRight ? ' align-right' : ''}`}
-                style={{ left: `${tooltipPosition().leftPct}%` }}
+                class={`usage-chart-tooltip usage-chart-tooltip-floating${tip().alignRight ? ' align-right' : ''}`}
+                style={{ left: `${tip().leftPct}%` }}
                 role="status"
               >
                 <div class="usage-chart-tooltip-title">
                   {props.bucketKind === 'hour'
-                    ? `${activeBar()!.point.startDay} · ${activeBar()!.point.label}`
+                    ? `${tip().bar.point.startDay} · ${tip().bar.point.label}`
                     : props.bucketKind === 'week'
-                      ? `${activeBar()!.point.startDay} – ${activeBar()!.point.endDay.slice(5)}`
-                      : activeBar()!.point.bucket}
+                      ? `${tip().bar.point.startDay} – ${tip().bar.point.endDay.slice(5)}`
+                      : tip().bar.point.bucket}
                 </div>
-                <For each={tooltipEntries()}>
+                <For each={tip().entries}>
                   {(entry) => {
                     const meta = () => legendMap().get(entry.key);
                     return (
@@ -415,10 +425,10 @@ export function UsageBarChart(props: {
                     );
                   }}
                 </For>
-                <Show when={tooltipEntries().length > 1}>
+                <Show when={tip().entries.length > 1}>
                   <div class="usage-chart-tooltip-row usage-chart-tooltip-total">
                     <span>{t('desktop.usage.total')}</span>
-                    <span class="usage-num">{formatTooltipVal(activeBar()!.total)}</span>
+                    <span class="usage-num">{formatTooltipVal(tip().bar.total)}</span>
                   </div>
                 </Show>
                 <Show when={canClickDay()}>
@@ -429,7 +439,7 @@ export function UsageBarChart(props: {
           </Show>
         </div>
 
-        {/* Interactive legend: hover isolates series, click filters dashboard */}
+        {/* Interactive legend: hover isolates series (including Other), click filters dashboard */}
         <div class="usage-legend">
           <For each={props.legend}>
             {(item) => {
@@ -439,7 +449,7 @@ export function UsageBarChart(props: {
                 <button
                   type="button"
                   class={`usage-legend-item${isIsolated() ? ' isolated' : ''}${isolatedKey() && !isIsolated() ? ' dimmed' : ''}`}
-                  disabled={!clickable()}
+                  aria-disabled={!clickable() ? 'true' : undefined}
                   onPointerEnter={() => setIsolatedKey(item.key)}
                   onPointerLeave={() => setIsolatedKey(null)}
                   onFocus={() => setIsolatedKey(item.key)}

@@ -110,7 +110,7 @@ export function UsageManageModal(props: {
           </div>
 
           <div class="setting-row usage-budget-setting-row">
-            <span>{t('desktop.usage.softApiBudgetAlertsUsd')}</span>
+            <span>{t('desktop.usage.softApiBudgetAlertsCurrency', { currency: currency() })}</span>
             <div class="usage-budget-inputs">
               <input
                 type="number"

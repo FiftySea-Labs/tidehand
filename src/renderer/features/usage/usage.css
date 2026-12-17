@@ -798,11 +798,11 @@
     background-color var(--motion-fast) var(--ease-out);
 }
 
-.usage-legend-item:disabled {
+.usage-legend-item[aria-disabled="true"] {
   cursor: default;
 }
 
-.usage-legend-item:hover:not(:disabled),
+.usage-legend-item:hover,
 .usage-legend-item.isolated {
   background: var(--hover);
   color: var(--text);

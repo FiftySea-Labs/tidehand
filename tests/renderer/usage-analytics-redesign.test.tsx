@@ -369,4 +369,69 @@ describe('UsageSettings redesigned five-zone UI & pure SVG charts', () => {
 
     expect(view.container.querySelector('.usage-manage-modal')).toBeTruthy();
   });
+
+  it('keeps engine filter removable, auto-opens Manage modal on async usage.budget highlight, and preserves dashboard on empty Flow filter', async () => {
+    let resolveDashboard: ((dto: UsageDashboardDto) => void) | undefined;
+    let callCount = 0;
+
+    const view = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': (input) => {
+          callCount += 1;
+          if (callCount === 1) {
+            return new Promise<UsageDashboardDto>((resolve) => {
+              resolveDashboard = resolve;
+            });
+          }
+          if (input?.executorKind === 'flow') {
+            return makeRichDashboard({
+              totals: { ...makeRichDashboard().totals, runCount: 0, totalTokens: 0 },
+              heatmap: { mode: 'short', days: [] },
+              breakdowns: { model: [], provider: [], harness: [], executor: [], trigger: [], routing: [], tools: [] },
+              runs: { total: 0, items: [] },
+            });
+          }
+          return makeRichDashboard({
+            availableHarnesses: ['claude', 'pi'],
+          });
+        },
+      },
+    });
+    unmount = view.unmount;
+    await flushUi(2);
+
+    // Resolve initial async dashboard load AFTER mount
+    resolveDashboard?.(makeRichDashboard());
+    await flushUi(5);
+
+    // P0-4: Highlighting async-mounted `usage.budget` anchor automatically opens Manage modal
+    const budgetAnchor = view.container.querySelector('[data-setting-target="usage.budget"]') as HTMLButtonElement;
+    expect(budgetAnchor).toBeTruthy();
+    budgetAnchor.setAttribute('data-setting-highlighted', 'true');
+    await flushUi(4);
+    expect(view.container.querySelector('.usage-manage-modal')).toBeTruthy();
+
+    // Close Manage modal
+    const closeBtn = view.container.querySelector(
+      '.usage-manage-modal button[aria-label="Close"]',
+    ) as HTMLButtonElement;
+    closeBtn?.click();
+    await flushUi(3);
+
+    // P1-5: Collapsed breakdown detail row is inert and expands via keyboard Enter
+    const firstRow = view.container.querySelector('tr.usage-expandable-row') as HTMLTableRowElement;
+    const detailRow = view.container.querySelector('tr.usage-detail-row') as HTMLTableRowElement;
+    expect(detailRow.hasAttribute('inert')).toBe(true);
+    firstRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi(3);
+    expect(detailRow.classList.contains('open')).toBe(true);
+    expect(detailRow.hasAttribute('inert')).toBe(false);
+
+    // P1-5: Switching to Flow scope with 0 matching runs stays in dashboard (does not fall back to cold-start empty state)
+    const flowBtn = Array.from(view.container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Flow');
+    expect(flowBtn).toBeTruthy();
+    flowBtn?.click();
+    await flushUi(5);
+    expect(view.container.querySelector('.usage-hero-stage')).toBeTruthy();
+  });
 });

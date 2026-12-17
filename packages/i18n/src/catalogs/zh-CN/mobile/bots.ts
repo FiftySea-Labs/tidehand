@@ -561,8 +561,5 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.memoryRetiredHint': '该记忆当前已归档停用，可在记忆面板中恢复。',
   'mobile.bots.pastedFileTooLarge': '粘贴的文件超过 {maxMb} MB 上限。',
   'mobile.bots.pasteReadFailed': '无法读取粘贴的图片或文件。',
-  'mobile.bots.quotaBalanceLabel': '账户余额',
-  'mobile.bots.quotaBalanceAvailable': '余额可用',
-  'mobile.bots.quotaBalanceDepleted': '余额已耗尽',
   'mobile.bots.subscriptionRefValue': '订阅折算 ≈{value}',
 });
