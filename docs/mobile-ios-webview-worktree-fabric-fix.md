@@ -36,22 +36,22 @@ Investigation of the compiled `ReactCodegen` archive artifacts and React Native 
   ```
 
   and avoids the accidental `@typescript/native-preview` runtime dependency introduced upstream in `13.16.2+`.
-- Verify whether `RNCWebView.mm` in `13.16.1` forwards `backgroundColor` to the inner `RNCWebViewImpl`/`WKWebView`; if not, preserve dark-mode first-paint hygiene cleanly via `SandboxedWebView` / native guard without breaking opaque rendering.
+- Verified `react-native-webview@13.16.1`'s `RNCWebView.mm` against React Native `0.79.2` `RCTViewComponentView.mm`: `RNCWebView.mm` still does not override `setBackgroundColor:` or forward `backgroundColor` to its child `RNCWebViewImpl`. Because `buildSandboxedArtifactDocument` injects host `--th-bg` / explicit HTML theme styling once the document loads, this does not cause blank screens; native `backgroundColor` forwarding to `RNCWebViewImpl` is intentionally left out of scope here to avoid patching upstream ObjC++ unnecessarily and can be followed up separately if any dark-mode first-paint flash is observed on device.
 
 ### 2. Build-Time Fabric Codegen & Registration Guard (`apps/mobile/plugins/with-expo-native-guards.js`)
 
 Extend `with-expo-native-guards.js` with two deterministic build-time checks executed during both `expo prebuild` (`withDangerousMod('ios', ...)`) and CocoaPods `post_install` (`--apply-project`):
 
 1. **`validateIosFabricCodegenConfigs(projectRoot)`**:
-   - Inspects every direct dependency in `apps/mobile/package.json` whose installed `package.json` declares `codegenConfig` with a component-capable type (`type !== 'modules'`).
-   - Fails fast with an actionable error if any such package lacks a non-empty `codegenConfig.ios.componentProvider` mapping (preventing future dependency upgrades or additions from silently breaking under `.worktree/` builds).
-2. **`validateGeneratedIosFabricProviders(platformProjectRoot)`**:
-   - When `ios/build/generated/ios/RCTThirdPartyComponentsProvider.mm` exists (during CocoaPods `post_install` after React Native Codegen has run), asserts that required Fabric components (`RNCWebView`) are registered in `thirdPartyFabricComponents`.
-   - When `ios/build/generated/ios/RCTModuleProviders.mm` exists, asserts that `RNCWebViewModule` is registered.
+   - Inspects every dependency across `dependencies`, `devDependencies`, and `peerDependencies` in `apps/mobile/package.json` (falling back to walking `node_modules/<pkg>/package.json` when Node `exports` omits `./package.json`), supporting both single-object `codegenConfig` and legacy `codegenConfig.libraries` arrays.
+   - For every iOS package (shipping a `.podspec`) that declares a component-capable `codegenConfig` (`type !== 'modules'`), fails fast with an actionable error if `codegenConfig.ios.componentProvider` is absent or contains empty class-name values (preventing future dependency upgrades or additions from silently breaking under `.worktree/` builds).
+2. **`validateGeneratedIosFabricProviders(platformProjectRoot, { requireFiles })`**:
+   - During `expo prebuild` (`withDangerousMod('ios')`), `validateGeneratedProviders` is disabled so incremental prebuilds never fail on stale pre-upgrade `.mm` files before `pod install` runs Codegen.
+   - During CocoaPods `post_install` (`--apply-project ... --platform-root ... --require-generated-providers`), asserts that both `RCTThirdPartyComponentsProvider.mm` and `RCTModuleProviders.mm` exist and — after stripping Objective-C `//` and `/* ... */` comments — register non-empty class mappings for required Fabric components (`RNCWebView`) and TurboModules (`RNCWebViewModule`).
 
 ### 3. Release Verification Gate (`scripts/verify-ios-release.mjs`)
 
-- Extend `evaluateIosReleaseMetadata(meta, options)` and `scripts/verify-ios-release.mjs` with optional Fabric registration metadata (`fabricComponents`, `fabricModules`) and a `--codegen-dir <path>` CLI option (reading `RCTThirdPartyComponentsProvider.mm` and `RCTModuleProviders.mm` from the build's generated codegen directory) so release verification fails if `RNCWebView` or `RNCWebViewModule` is ever missing from an iOS release build.
+- Extend `evaluateIosReleaseMetadata(meta, options)` and `scripts/verify-ios-release.mjs` with optional Fabric registration metadata (`fabricComponents`, `fabricModules`) and a strict `--codegen-dir <path>` CLI option (failing fast on empty/missing flag values, requiring both `RCTThirdPartyComponentsProvider.mm` and `RCTModuleProviders.mm`, stripping Objective-C comments before matching non-empty class names, and logging `fabric=<c>c/<m>m` on success) so release verification fails if `RNCWebView` or `RNCWebViewModule` is ever missing from an iOS release build.
 
 ### 4. Version Bump for Native iOS Cold Release
 

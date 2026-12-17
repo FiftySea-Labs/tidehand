@@ -1,4 +1,5 @@
-import { deepEqual, equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok, throws } from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -351,22 +352,54 @@ test('AC-APPLE-7: verify-ios-release enforces bundle IDs, shared Keychain entitl
   );
   equal(validFabric.ok, true);
 
+  // `requireFabricProviders: true` without provider arrays must fail closed.
+  const omittedFabric = evaluateIosReleaseMetadata(multiExtMeta, { requireOta: true, requireFabricProviders: true });
+  equal(omittedFabric.ok, false);
+  ok(omittedFabric.errors.some((e: string) => e.includes('RNCWebView')));
+  ok(omittedFabric.errors.some((e: string) => e.includes('RNCWebViewModule')));
+
   const codegenDir = mkdtempSync(join(tmpdir(), 'tidehand-ios-codegen-verify-'));
   try {
+    throws(() => inspectIosCodegenProviders(codegenDir), /RCTThirdPartyComponentsProvider\.mm not found/);
+
     writeFileSync(
       join(codegenDir, 'RCTThirdPartyComponentsProvider.mm'),
-      'thirdPartyComponents = @{ @"RNSScreen": NSClassFromString(@"RNSScreenView"), @"RNCWebView": NSClassFromString(@"RNCWebView") };\n',
+      [
+        'thirdPartyComponents = @{',
+        '  // @"CommentedOut": NSClassFromString(@"CommentedOut"),',
+        '  /* @"BlockCommented": NSClassFromString(@"BlockCommented"), */',
+        '  @"EmptyClass": NSClassFromString(@""),',
+        '  @"RNSScreen": NSClassFromString(@"RNSScreenView"),',
+        '  @"RNCWebView": NSClassFromString(@"RNCWebView"),',
+        '};',
+      ].join('\n'),
       'utf8',
     );
+    throws(() => inspectIosCodegenProviders(codegenDir), /RCTModuleProviders\.mm not found/);
+
     writeFileSync(
       join(codegenDir, 'RCTModuleProviders.mm'),
-      'moduleMapping = @{ @"RNCWebViewModule": @"RNCWebViewModule" };\n',
+      'moduleMapping = @{ /* @"CommentedMod": @"CommentedMod", */ @"RNCWebViewModule": @"RNCWebViewModule" };\n',
       'utf8',
     );
     deepEqual(inspectIosCodegenProviders(codegenDir), {
       fabricComponents: ['RNSScreen', 'RNCWebView'],
       fabricModules: ['RNCWebViewModule'],
     });
+
+    // CLI `--codegen-dir ""` must fail closed instead of silently skipping Fabric verification.
+    let cliFailed = false;
+    try {
+      execFileSync(
+        process.execPath,
+        [join(process.cwd(), 'scripts', 'verify-ios-release.mjs'), '--ipa', 'nonexistent.ipa', '--codegen-dir', ''],
+        { encoding: 'utf8', stdio: 'pipe' },
+      );
+    } catch (err) {
+      const stderr = String((err as { stderr?: Buffer | string }).stderr ?? '');
+      cliFailed = stderr.includes('--codegen-dir requires a non-empty directory path');
+    }
+    equal(cliFailed, true);
   } finally {
     rmSync(codegenDir, { recursive: true, force: true });
   }
