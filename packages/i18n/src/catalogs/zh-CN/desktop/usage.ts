@@ -22,6 +22,8 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
   'desktop.usage.automaticallyExcludedForYourPrivacy': '以下隐私内容永不包含在诊断包中：',
   'desktop.usage.availableInTheDesktopApp': '仅桌面端支持导出压缩包。',
   'desktop.usage.backupRestoredPleaseQuitAnd': '备份已还原，请退出并重新打开搭把手以加载还原后的数据。',
+  'desktop.usage.balance': '余额',
+  'desktop.usage.balanceExhausted': '余额不足',
   'desktop.usage.binaryCrashpadMinidumpDmpInspecting': '原生 Crashpad 二进制崩溃转储（.dmp），不支持纯文本预览。',
   'desktop.usage.botChat': '助手对话',
   'desktop.usage.botFlow': '助手/ 流程',

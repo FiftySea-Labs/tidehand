@@ -298,6 +298,12 @@ export type MobileUsageQuotasResult =
           resetsAt?: number;
           paceRemainingPercent?: number | null;
         }>;
+        balances?: Array<{
+          currency: string;
+          amount: number;
+          granted?: number;
+          toppedUp?: number;
+        }>;
       }>;
     }
   | {

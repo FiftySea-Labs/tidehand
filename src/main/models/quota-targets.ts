@@ -56,10 +56,10 @@ export function selectQuotaCandidates(
     ) {
       continue;
     }
-    const activeWindowCount = quota?.windows.length ?? 0;
+    const activeReadingCount = (quota?.windows.length ?? 0) + (quota?.balances?.length ?? 0);
     const score =
       (conn.authStatus === 'passed' ? 1000 : 0) +
-      (!snapshot.stale && activeWindowCount > 0 ? 200 : activeWindowCount > 0 ? 100 : 0) +
+      (!snapshot.stale && activeReadingCount > 0 ? 200 : activeReadingCount > 0 ? 100 : 0) +
       (quota?.observedAt ? 10 : 0);
     candidates.push({
       entry: { connection: conn, reportsQuota, snapshot },

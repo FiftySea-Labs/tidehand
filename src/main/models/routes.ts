@@ -540,6 +540,40 @@ export function quotaCacheTtlMs(connection: Pick<Connection, 'kind'>): number {
 }
 
 /**
+ * Strips legacy synthetic 100%/0% windows persisted by older builds for balance-only
+ * DeepSeek API connections so UI and routing never display or score a fake percentage
+ * before the next balance refresh populates `balances`.
+ */
+function sanitizeStoredQuota(
+  connection: Pick<Connection, 'presetId'>,
+  raw: RouteQuota,
+): { quota: RouteQuota; strippedLegacySyntheticWindow: boolean } {
+  const preset = (connection.presetId ?? '').toLowerCase();
+  const hasBalances = Array.isArray(raw.balances) && raw.balances.length > 0;
+  if (preset === 'deepseek' && !hasBalances && Array.isArray(raw.windows) && raw.windows.length > 0) {
+    const allLegacySynthetic = raw.windows.every(
+      (w) =>
+        w.minutes === undefined &&
+        w.resetsAt === undefined &&
+        !w.label &&
+        !w.pool &&
+        !(Array.isArray(w.models) && w.models.length > 0) &&
+        (w.remaining === 100 || w.remaining === 0),
+    );
+    if (allLegacySynthetic) {
+      return {
+        quota: {
+          ...raw,
+          windows: [],
+        },
+        strippedLegacySyntheticWindow: true,
+      };
+    }
+  }
+  return { quota: raw, strippedLegacySyntheticWindow: false };
+}
+
+/**
  * Reads the persisted quota snapshot for UI display without discarding stale entries.
  * Windows whose `resetsAt` has already passed are stripped while preserving `observedAt`
  * and flagging `stale: true` so surfaces can show the last valid reading while refreshing.
@@ -550,8 +584,9 @@ export function readQuotaSnapshot(store: Store, connection: Connection, now = Da
     return { quota: undefined, stale: false, ttlMs };
   }
   const row = store.get(TABLE.quota, destination(connection));
-  const raw = row?.quota as RouteQuota | undefined;
-  if (!raw) return { quota: undefined, stale: true, ttlMs };
+  const storedRaw = row?.quota as RouteQuota | undefined;
+  if (!storedRaw) return { quota: undefined, stale: true, ttlMs };
+  const { quota: raw, strippedLegacySyntheticWindow } = sanitizeStoredQuota(connection, storedRaw);
   const crossedReset = raw.windows.some(
     (window) => window.resetsAt && raw.observedAt < window.resetsAt && window.resetsAt <= now,
   );
@@ -562,26 +597,43 @@ export function readQuotaSnapshot(store: Store, connection: Connection, now = Da
       ? true
       : activeWindows.length > 0
         ? Boolean(raw.blocked && activeWindows.some((window) => window.remaining <= 0))
-        : false;
+        : Boolean(raw.blocked && Array.isArray(raw.balances) && raw.balances.length > 0);
   return {
     quota: {
       ...raw,
       windows: activeWindows,
       blocked: stillBlocked,
     },
-    stale: expired || crossedReset,
+    stale: expired || crossedReset || strippedLegacySyntheticWindow,
     ttlMs,
   };
 }
 
-export function readQuota(store: Store, connection: Connection, now = Date.now()): RouteQuota | undefined {
-  if (connection.kind === 'antigravity' && connection.authMode === 'api-key') return undefined;
+export function readQuotaWithMeta(
+  store: Store,
+  connection: Connection,
+  now = Date.now(),
+): { quota?: RouteQuota; strippedLegacySyntheticWindow: boolean } {
+  if (connection.kind === 'antigravity' && connection.authMode === 'api-key') {
+    return { quota: undefined, strippedLegacySyntheticWindow: false };
+  }
   const row = store.get(TABLE.quota, destination(connection));
-  const quota = row?.quota as RouteQuota | undefined;
+  const storedRaw = row?.quota as RouteQuota | undefined;
+  if (!storedRaw) return { quota: undefined, strippedLegacySyntheticWindow: false };
+  const { quota, strippedLegacySyntheticWindow } = sanitizeStoredQuota(connection, storedRaw);
   const ttlMs = quotaCacheTtlMs(connection);
-  if (!quota || now - quota.observedAt <= ttlMs) return quota;
+  if (now - quota.observedAt <= ttlMs) {
+    return { quota, strippedLegacySyntheticWindow };
+  }
   const blocked = quota.windows.filter((window) => window.remaining === 0 && window.resetsAt && window.resetsAt > now);
-  return blocked.length && !quota.credits ? { ...quota, windows: blocked, blocked: false } : undefined;
+  return {
+    quota: blocked.length && !quota.credits ? { ...quota, windows: blocked, blocked: false } : undefined,
+    strippedLegacySyntheticWindow,
+  };
+}
+
+export function readQuota(store: Store, connection: Connection, now = Date.now()): RouteQuota | undefined {
+  return readQuotaWithMeta(store, connection, now).quota;
 }
 
 export function writeQuota(store: Store, connection: Connection, quota: RouteQuota): void {

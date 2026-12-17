@@ -159,6 +159,47 @@ test('passive cache read never preempts an in-flight force probe and offline->re
   assert.deepEqual(requests[1], { forceRefresh: false });
 });
 
+test('fresh balance-only owner quotas skip redundant refreshIfStale on cache load and brief foreground resume', async () => {
+  const requests: MobileUsageQuotasRequest[] = [];
+  let clock = 5_000_000;
+  const freshBalanceQuotas: MobileUsageQuotasResult = {
+    scope: 'owner',
+    connections: [
+      {
+        connectionId: 'c-ds',
+        connectionName: 'DeepSeek',
+        harness: 'pi',
+        reportsQuota: true,
+        observedAt: clock - 10_000,
+        stale: false,
+        credits: true,
+        blocked: false,
+        windows: [],
+        balances: [{ currency: 'CNY', amount: 42.5, toppedUp: 32.5, granted: 10 }],
+      },
+    ],
+  };
+
+  const controller = createMobileQuotaController({
+    now: () => clock,
+    fetchQuotas: async (req) => {
+      requests.push(req);
+      return freshBalanceQuotas;
+    },
+    formatError: () => 'err',
+    onChange: () => {},
+  });
+
+  await controller.load('cache');
+  assert.deepEqual(requests, [{ forceRefresh: false }]);
+  assert.equal(controller.getState().refreshing, false);
+
+  // Brief foreground resume (e.g. Control Center / Face ID) must stay throttled.
+  clock += 30_000;
+  await controller.onForegroundResume();
+  assert.deepEqual(requests, [{ forceRefresh: false }]);
+});
+
 test('demoEngine returns populated usage.quotas and updates observedAt on forceRefresh', async () => {
   const handle = createDemoRpcHandle('zh-CN');
   const initial = await handle.rpc.invoke<MobileUsageQuotasResult>('usage.quotas', { forceRefresh: false });

@@ -241,6 +241,10 @@
   font-weight: 600;
 }
 
+.usage-quota-balance[data-tone="danger"] .usage-quota-balance-value {
+  color: var(--status-danger);
+}
+
 .usage-quota-reset,
 .usage-quota-empty {
   font-size: 12px;

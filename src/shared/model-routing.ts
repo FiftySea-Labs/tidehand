@@ -33,14 +33,36 @@ export type RateWindow = {
   pool?: QuotaPool;
   models?: string[];
 };
+export type QuotaBalance = {
+  /** ISO-4217 currency code (e.g. 'CNY', 'USD') or uppercase unit code. */
+  currency: string;
+  /** Total available monetary balance (`granted + toppedUp`). */
+  amount: number;
+  /** Optional granted/promotional balance portion. */
+  granted?: number;
+  /** Optional topped-up/prepaid balance portion. */
+  toppedUp?: number;
+};
 export type RouteQuota = {
   windows: RateWindow[];
+  /** Absolute monetary balances reported by pay-as-you-go balance APIs (e.g. DeepSeek `/user/balance`). */
+  balances?: QuotaBalance[];
   credits: boolean;
   blocked?: boolean;
   /** Account-level hard block (e.g. spend control or depleted credits) that window resets cannot clear. */
   accountBlocked?: boolean;
   observedAt: number;
 };
+
+/**
+ * Returns true when a quota snapshot carries at least one percentage window or monetary balance entry.
+ */
+export function hasQuotaReading(quota?: Pick<RouteQuota, 'windows' | 'balances'> | null): boolean {
+  return (
+    (Array.isArray(quota?.windows) && quota.windows.length > 0) ||
+    (Array.isArray(quota?.balances) && quota.balances.length > 0)
+  );
+}
 
 const SCOPED_MODEL_PREFIX_RE = /^(?:antigravity|google|models|anthropic|openai|vertex|publishers\/google\/models)\//u;
 

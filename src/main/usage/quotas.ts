@@ -59,6 +59,7 @@ export function queryUsageQuotas(
       blocked: quota?.blocked,
       credits: quota?.credits,
       windows,
+      ...(quota?.balances?.length ? { balances: quota.balances } : {}),
     };
   });
 }

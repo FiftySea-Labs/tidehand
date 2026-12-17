@@ -715,6 +715,28 @@
   display: grid;
   gap: 12px;
 }
+.quota-balances {
+  display: grid;
+  gap: 8px;
+}
+.quota-balance-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.quota-balance-amount {
+  font-weight: 600;
+}
+.quota-balance-amount.quota-low {
+  color: var(--status-danger);
+}
+.quota-balance-breakdown {
+  font-size: 12px;
+}
 .quota-meter {
   display: grid;
   gap: 6px;

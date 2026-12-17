@@ -41,7 +41,7 @@ import {
   parseOpenRouterCredits,
 } from './quota-providers';
 import { resolve as resolveRoute, TABLE } from './routes';
-import { quotaMetrics } from './strategy';
+import { pickRoute, quotaMetrics } from './strategy';
 import { RunError, validModelId, type Connection, type Kind, type Model, type Runtime, type Secrets } from './types';
 
 function memorySecrets(): Secrets {
@@ -125,8 +125,50 @@ test('R6-08: Codex spendControlReached and credits_depleted hard blocks persist 
     now,
   );
   assert.ok(deepSeekZero);
+  assert.deepEqual(deepSeekZero.windows, []);
+  assert.deepEqual(deepSeekZero.balances, [{ currency: 'USD', amount: 0 }]);
   assert.equal(deepSeekZero.accountBlocked, true);
   assert.equal(quotaMetrics(deepSeekZero, now, 'deepseek-chat').blocked, true);
+
+  // Funded pay-as-you-go DeepSeek balance must NOT pretend to be an included 0-cost subscription or 100% headroom.
+  const deepSeekFunded = parseDeepSeekBalance(
+    { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '42.50' }] },
+    now,
+  );
+  assert.ok(deepSeekFunded);
+  const dsMetrics = quotaMetrics(deepSeekFunded, now, 'deepseek-chat', 10);
+  assert.equal(dsMetrics.blocked, false);
+  assert.equal(dsMetrics.belowReserve, false);
+  assert.equal(dsMetrics.included, false);
+  assert.equal(dsMetrics.headroom, undefined);
+
+  const subQuota = {
+    observedAt: now,
+    credits: false,
+    blocked: false,
+    windows: [{ remaining: 80, minutes: 300, resetsAt: future }],
+  };
+  const cheapestPick = pickRoute(
+    [
+      { key: 'ds-api', weight: 1, running: 0, quota: deepSeekFunded, modelId: 'deepseek-chat', cost: 2 },
+      { key: 'sub', weight: 1, running: 0, quota: subQuota, modelId: 'gpt-5.4', cost: 10 },
+    ],
+    'cheapest',
+    {},
+    now,
+  );
+  assert.equal(cheapestPick.picked, 'sub', 'cheapest must prefer included subscription over pay-as-you-go balance API');
+
+  const headroomPick = pickRoute(
+    [
+      { key: 'ds-api', weight: 1, running: 0, quota: deepSeekFunded, modelId: 'deepseek-chat' },
+      { key: 'sub', weight: 1, running: 0, quota: subQuota, modelId: 'gpt-5.4' },
+    ],
+    'headroom',
+    {},
+    now,
+  );
+  assert.equal(headroomPick.picked, 'sub', 'headroom must prefer real subscription percentage over balance-only API');
 
   // Legacy unscoped snapshot with blocked=true and non-exhausted active windows stays blocked.
   const legacyHealthyWindowHardBlock = {

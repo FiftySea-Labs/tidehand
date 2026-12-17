@@ -15,7 +15,7 @@
  */
 
 import { HostError } from '../../shared/host';
-import type { RateWindow, RouteQuota } from '../../shared/model-routing';
+import type { QuotaBalance, RateWindow, RouteQuota } from '../../shared/model-routing';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
@@ -394,21 +394,36 @@ export function parseGitHubCopilotQuota(payload: unknown, observedAt = Date.now(
 
 /**
  * Parses DeepSeek `/user/balance` account balance response.
+ * DeepSeek reports absolute monetary balances without a percentage cap, so we
+ * persist structured `balances` instead of synthesizing a misleading 100% window.
  */
 export function parseDeepSeekBalance(payload: unknown, observedAt = Date.now()): RouteQuota | null {
   if (!payload || typeof payload !== 'object') return null;
   const root = payload as Record<string, unknown>;
   if (typeof root.is_available !== 'boolean') return null;
   const infos = Array.isArray(root.balance_infos) ? root.balance_infos : [];
-  let totalBalance = 0;
+  const balances: QuotaBalance[] = [];
   for (const item of infos) {
     if (!item || typeof item !== 'object') continue;
-    const amount = toFiniteNumber((item as Record<string, unknown>).total_balance);
-    if (amount !== undefined && amount > 0) totalBalance += amount;
+    const rec = item as Record<string, unknown>;
+    const granted = toFiniteNumber(rec.granted_balance);
+    const toppedUp = toFiniteNumber(rec.topped_up_balance);
+    const total =
+      toFiniteNumber(rec.total_balance) ??
+      (granted !== undefined || toppedUp !== undefined ? (granted ?? 0) + (toppedUp ?? 0) : undefined);
+    if (total === undefined) continue;
+    const rawCurrency = typeof rec.currency === 'string' ? rec.currency.trim().toUpperCase() : '';
+    balances.push({
+      currency: rawCurrency || 'USD',
+      amount: total,
+      ...(granted !== undefined ? { granted } : {}),
+      ...(toppedUp !== undefined ? { toppedUp } : {}),
+    });
   }
-  const available = root.is_available && (infos.length === 0 || totalBalance > 0);
+  const available = root.is_available && (balances.length === 0 || balances.some((entry) => entry.amount > 0));
   return {
-    windows: [{ remaining: available ? 100 : 0 }],
+    windows: [],
+    ...(balances.length > 0 ? { balances } : {}),
     observedAt,
     credits: available,
     blocked: !available,
