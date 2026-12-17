@@ -28,7 +28,7 @@ End-to-end audit across the Swift WidgetKit extension, ActivityKit native module
 ### 1. Widget Extension (`apps/mobile/plugins/live-activity-widget/TideHandLiveActivityWidget.swift`)
 
 - Replace all `Color(UIColor(dynamicProvider:))` helpers with pure value-type SwiftUI `Color(red:green:blue:opacity:)` parameterized by `@Environment(\.colorScheme)`.
-- Lift `.activityBackgroundTint`, `.activitySystemActionForegroundColor`, and `.widgetURL` onto a dedicated root `TideHandActivityBannerRoot` view (passing `nil` tint/action foreground for `.small` Watch Smart Stack presentation).
+- Lift `.activityBackgroundTint`, `.activitySystemActionForegroundColor`, and `.widgetURL` onto dedicated root banner containers (`AdaptiveLiveActivityBannerRoot` on iOS 18+ and `LegacyLockScreenBannerRoot` on iOS 16.2–17, passing `nil` tint/action foreground for `.small` Watch Smart Stack presentation).
 - Implement tolerant `init(from decoder: Decoder)` on `TideHandLiveActivityAttributes.ContentState` using `decodeIfPresent` with safe non-empty defaults.
 - Clamp `startedDate(from:)` to finite positive timestamps `<= Date()` and use a bounded 24-hour `timerInterval` (`startedAt...startedAt.addingTimeInterval(24 * 60 * 60)`).
 - Replace `GeometryReader` in `TideHandFlowProgressRail` with native linear `ProgressView(value:total:)`.
@@ -38,7 +38,7 @@ End-to-end audit across the Swift WidgetKit extension, ActivityKit native module
 ### 2. Native ActivityKit Module (`apps/mobile/modules/tidehand-live-activity/ios/`)
 
 - Mirror the identical tolerant `init(from decoder: Decoder)` in `TideHandLiveActivityAttributes.swift`.
-- Replace the unbounded serial task chain in `LiveActivityCoordinator` with a latest-wins coalescing drain loop: while an ActivityKit async call is in flight, newer `startOrUpdate` inputs supersede pending stale updates (resolving superseded waiters cleanly), newer `end` operations discard stale pending updates, and newer `startOrUpdate` inputs supersede pending `end` operations.
+- Replace the unbounded serial task chain in `LiveActivityCoordinator` with a latest-wins coalescing drain loop guarded by a monotonic call sequence (`nextOpSeq` / `latestEnqueuedSeq`) and disposal guard (`isDisposed`): out-of-order unstructured `Task` invocations are dropped cleanly, newer `startOrUpdate` inputs supersede pending stale updates (resolving superseded waiters cleanly), newer `end` operations discard stale pending updates, and `endedByAppIds` is only populated while a dismissal observer task is active.
 - Use `staleDate: nil` for terminal `performEnd` content and skip activities already in `.dismissed` state.
 - Trim and guard `entityName` (fallback `"TideHand"`) and validate `startedAtEpochSec.isFinite && > 0` in `LiveActivityInput`.
 - Write cached avatar PNGs with `[.atomic, .completeFileProtectionUntilFirstUserAuthentication]`.

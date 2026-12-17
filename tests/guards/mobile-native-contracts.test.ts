@@ -9,25 +9,47 @@ function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
-test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unavailable WidgetBundleBuilder branches, and never exposes lock-screen L1 approval actions', () => {
+test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unavailable WidgetBundleBuilder branches, enforces anti-blank archiving invariants, and never exposes lock-screen L1 approval actions', () => {
   const widgetSwift = readRepoFile('apps/mobile/plugins/live-activity-widget/TideHandLiveActivityWidget.swift');
+  const widgetCode = widgetSwift.replace(/\/\/.*$/gm, '');
   assert.match(widgetSwift, /\.privacySensitive\(\)/);
   assert.match(widgetSwift, /\.widgetURL\(/);
   assert.doesNotMatch(widgetSwift, /quickAction|AllowOnceIntent|ApproveIntent/);
   assert.doesNotMatch(widgetSwift, /@WidgetBundleBuilder/);
   assert.doesNotMatch(widgetSwift, /if #unavailable/);
-  assert.match(widgetSwift, /@main\s+struct TideHandLiveActivityWidget:\s*Widget/);
+  assert.match(widgetSwift, /struct TideHandLiveActivityWidget:\s*Widget/);
+  assert.match(widgetSwift, /@main\s+struct TideHandLiveActivityWidgetBundle:\s*WidgetBundle/);
   assert.match(widgetSwift, /@MainActor\s+private func makeTideHandActivityConfiguration\(/);
   assert.match(widgetSwift, /if #available\(iOSApplicationExtension 18\.0, \*\)/);
   assert.match(widgetSwift, /\.supplementalActivityFamilies\(\[\.small\]\)/);
   assert.doesNotMatch(widgetSwift, /if #available\(iOS 18\.0/);
   assert.doesNotMatch(widgetSwift, /if #available\(iOS 16\.2/);
+  // Anti-blank Lock Screen invariants: no dynamic UIColor closures, GeometryReader, or unbounded Date.distantFuture.
+  assert.doesNotMatch(widgetCode, /UIColor\s*\{/);
+  assert.doesNotMatch(widgetCode, /\bGeometryReader\b/);
+  assert.doesNotMatch(widgetCode, /Date\.distantFuture/);
+  assert.match(widgetSwift, /@Environment\(\\\.colorScheme\)/);
+  assert.match(widgetSwift, /NSCache<NSString,\s*UIImage>/);
+  assert.match(widgetSwift, /public init\(from decoder: Decoder\) throws/);
+
+  const attrsSwift = readRepoFile(
+    'apps/mobile/modules/tidehand-live-activity/ios/TideHandLiveActivityAttributes.swift',
+  );
+  assert.match(attrsSwift, /public init\(from decoder: Decoder\) throws/);
 
   const liveActivityModuleSwift = readRepoFile(
     'apps/mobile/modules/tidehand-live-activity/ios/TideHandLiveActivityModule.swift',
   );
   assert.doesNotMatch(liveActivityModuleSwift, /\benqueueSerial\b|\bresultBox\b/);
   assert.match(liveActivityModuleSwift, /private actor LiveActivityCoordinator/);
+  assert.match(liveActivityModuleSwift, /private enum PendingOperation/);
+  assert.match(liveActivityModuleSwift, /private var latestEnqueuedSeq:\s*UInt64/);
+  assert.match(liveActivityModuleSwift, /private var isDisposed = false/);
+  assert.match(
+    liveActivityModuleSwift,
+    /ActivityContent\(state:\s*makeContentState\(from:\s*\$0\),\s*staleDate:\s*nil\)/,
+  );
+  assert.match(liveActivityModuleSwift, /\.completeFileProtectionUntilFirstUserAuthentication/);
   assert.match(
     liveActivityModuleSwift,
     /if observerTasks\[matching\.id\] == nil \{\s*observeDismissal\(for: matching\)/,
