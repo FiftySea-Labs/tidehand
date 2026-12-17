@@ -543,7 +543,8 @@ test('missing stream.startedAt pins cycleStartedAtMs across ticks so deduplicati
   ctrl.dispose();
 });
 
-test('createLiveActivitySyncScheduler throttles bursty running updates to 250ms while keeping flushNow immediate', () => {
+test('createLiveActivitySyncScheduler throttles bursty running updates to 1500ms while keeping flushNow immediate', () => {
+  assert.equal(LIVE_ACTIVITY_RUNNING_THROTTLE_MS, 1_500);
   let nowVal = 10_000;
   let flushCount = 0;
   let pendingFn: (() => void) | null = null;
@@ -570,22 +571,22 @@ test('createLiveActivitySyncScheduler throttles bursty running updates to 250ms 
   assert.equal(flushCount, 1);
   assert.equal(pendingFn, null);
 
-  // Burst of rapid token ticks within 250ms coalesces into a single trailing timer.
-  nowVal += 50;
+  // Burst of rapid token ticks within 1500ms coalesces into a single trailing timer.
+  nowVal += 250;
   scheduler.scheduleRunning();
-  nowVal += 50;
+  nowVal += 250;
   scheduler.scheduleRunning();
   assert.equal(flushCount, 1);
-  assert.equal(pendingDelay, 200);
+  assert.equal(pendingDelay, 1_250);
   assert.ok(pendingFn);
 
   // Trailing timer fires once.
-  nowVal += 200;
+  nowVal += 1_250;
   (pendingFn as () => void)();
   assert.equal(flushCount, 2);
 
   // Attention / terminal flushNow cancels any pending timer and executes immediately.
-  nowVal += 20;
+  nowVal += 100;
   scheduler.scheduleRunning();
   assert.ok(pendingFn);
   scheduler.flushNow();
