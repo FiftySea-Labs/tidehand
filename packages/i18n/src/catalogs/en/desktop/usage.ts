@@ -22,6 +22,8 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
   'desktop.usage.availableInTheDesktopApp': 'Available in the desktop app.',
   'desktop.usage.backupRestoredPleaseQuitAnd':
     'Backup restored. Please quit and reopen TideHand to load the restored workspace.',
+  'desktop.usage.balance': 'Balance',
+  'desktop.usage.balanceExhausted': 'Balance exhausted',
   'desktop.usage.binaryCrashpadMinidumpDmpInspecting':
     'Binary Crashpad minidump (.dmp). Inspecting binary contents is not shown inline.',
   'desktop.usage.botChat': 'BOT chat',

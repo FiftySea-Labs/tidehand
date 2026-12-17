@@ -1,7 +1,8 @@
+import { formatCurrencyBalance } from '@tidehand/i18n';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
-import { computeQuotaPaceRemainingPercent } from '../../../shared/model-routing';
+import { computeQuotaPaceRemainingPercent, hasQuotaReading, type QuotaBalance } from '../../../shared/model-routing';
 import {
   isManagedRuntime,
   type ManagedRuntime,
@@ -76,9 +77,13 @@ export function ProviderDetail(props: {
         id: conn.id,
         epoch: conn.identityEpoch,
         eligible: Boolean(
-          !remote.isRemote() && conn.reportsQuota && conn.enabled && !conn.disconnected && conn.authStatus === 'passed',
+          !remote.isRemote() &&
+            conn.reportsQuota &&
+            conn.enabled &&
+            !conn.disconnected &&
+            (conn.authStatus === 'passed' || Boolean(conn.quota)),
         ),
-        needsRefresh: Boolean(!conn.quota || conn.quotaStale || conn.quota.windows.length === 0),
+        needsRefresh: Boolean(!conn.quota || conn.quotaStale || !hasQuotaReading(conn.quota)),
       };
     },
     (state) => {
@@ -189,6 +194,24 @@ export function ProviderDetail(props: {
     );
   const quotaWindows = () =>
     props.connection.quota?.windows.filter((window) => !window.resetsAt || window.resetsAt > Date.now()) ?? [];
+  const quotaBalances = (): QuotaBalance[] => props.connection.quota?.balances ?? [];
+  const isBalanceOnlyQuota = () =>
+    quotaWindows().length === 0 &&
+    (quotaBalances().length > 0 || (props.connection.presetId ?? '').toLowerCase() === 'deepseek');
+  const balanceBreakdown = (entry: QuotaBalance) => {
+    const parts: string[] = [];
+    if (typeof entry.toppedUp === 'number' && Number.isFinite(entry.toppedUp)) {
+      parts.push(
+        t('desktop.settingsModels.balanceToppedUp', { amount: formatCurrencyBalance(entry.toppedUp, entry.currency) }),
+      );
+    }
+    if (typeof entry.granted === 'number' && Number.isFinite(entry.granted)) {
+      parts.push(
+        t('desktop.settingsModels.balanceGranted', { amount: formatCurrencyBalance(entry.granted, entry.currency) }),
+      );
+    }
+    return parts.join(' · ');
+  };
   const activeConnections = () => props.catalog.connections.filter((row) => !row.removed);
   const isFirst = () => activeConnections()[0]?.id === props.connection.id;
   const isLast = () => activeConnections().at(-1)?.id === props.connection.id;
@@ -552,68 +575,109 @@ export function ProviderDetail(props: {
 
           <Show
             when={
-              quotaWindows().length > 0 || (props.connection.reportsQuota && props.connection.authStatus === 'passed')
+              quotaWindows().length > 0 ||
+              quotaBalances().length > 0 ||
+              (props.connection.reportsQuota && props.connection.authStatus === 'passed')
             }
           >
             <div class="provider-section">
               <div class="provider-section-head">
                 <div class="provider-quota-title">
-                  <h4>{t('desktop.settingsModels.remainingQuota')}</h4>
+                  <h4>
+                    {isBalanceOnlyQuota()
+                      ? t('desktop.settingsModels.accountBalance')
+                      : t('desktop.settingsModels.remainingQuota')}
+                  </h4>
                   <Show when={props.connection.quota?.observedAt}>
                     {(ts) => (
                       <span class="muted provider-quota-updated">{formatQuotaUpdatedAt(ts(), Date.now(), t)}</span>
                     )}
                   </Show>
                 </div>
-                <Show when={props.connection.reportsQuota && props.connection.authStatus === 'passed'}>
+                <Show
+                  when={
+                    props.connection.reportsQuota &&
+                    (props.connection.authStatus === 'passed' ||
+                      quotaWindows().length > 0 ||
+                      quotaBalances().length > 0) &&
+                    props.connection.authStatus !== 'failed'
+                  }
+                >
                   <Action
                     icon="refresh"
                     disabled={action.pending() || !props.connection.enabled}
                     onClick={() => run('models.refreshQuota')}
                   >
-                    {t('desktop.settingsModels.refreshQuota')}
+                    {isBalanceOnlyQuota()
+                      ? t('desktop.settingsModels.refreshBalance')
+                      : t('desktop.settingsModels.refreshQuota')}
                   </Action>
                 </Show>
               </div>
               <Show
-                when={quotaWindows().length > 0}
+                when={quotaWindows().length > 0 || quotaBalances().length > 0}
                 fallback={<p class="muted">{t('desktop.settingsModels.noRecentQuotaSnapshotYet')}</p>}
               >
-                <div class="quota-meters">
-                  <For each={quotaWindows()}>
-                    {(win) => {
-                      const pct = Math.max(0, Math.min(100, Math.round(win.remaining)));
-                      const pacePct = computeQuotaPaceRemainingPercent(win.resetsAt, win.minutes);
-                      return (
-                        <div class="quota-meter">
-                          <div class="quota-meter-head">
-                            <span class={pct <= 15 ? 'quota-low' : ''}>
-                              <Show when={win.label}>
-                                <span class="muted">{win.label} · </span>
+                <Show when={quotaBalances().length > 0}>
+                  <div class="quota-balances">
+                    <For each={quotaBalances()}>
+                      {(entry) => {
+                        const depleted = props.connection.quota?.blocked || entry.amount <= 0;
+                        const detail = balanceBreakdown(entry);
+                        return (
+                          <div class="quota-balance-row">
+                            <span class={depleted ? 'quota-balance-amount quota-low' : 'quota-balance-amount'}>
+                              {formatCurrencyBalance(entry.amount, entry.currency)}
+                              <Show when={props.connection.quota?.blocked}>
+                                <span class="muted"> · {t('desktop.settingsModels.balanceUnavailable')}</span>
                               </Show>
-                              {pct}%
                             </span>
-                            <Show when={win.resetsAt}>
-                              <span class="muted">
-                                {t('desktop.settingsModels.resets')} · {timestamp(win.resetsAt, language())}
+                            <Show when={detail}>
+                              <span class="muted quota-balance-breakdown">{detail}</span>
+                            </Show>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+                <Show when={quotaWindows().length > 0}>
+                  <div class="quota-meters">
+                    <For each={quotaWindows()}>
+                      {(win) => {
+                        const pct = Math.max(0, Math.min(100, Math.round(win.remaining)));
+                        const pacePct = computeQuotaPaceRemainingPercent(win.resetsAt, win.minutes);
+                        return (
+                          <div class="quota-meter">
+                            <div class="quota-meter-head">
+                              <span class={pct <= 15 ? 'quota-low' : ''}>
+                                <Show when={win.label}>
+                                  <span class="muted">{win.label} · </span>
+                                </Show>
+                                {pct}%
                               </span>
-                            </Show>
+                              <Show when={win.resetsAt}>
+                                <span class="muted">
+                                  {t('desktop.settingsModels.resets')} · {timestamp(win.resetsAt, language())}
+                                </span>
+                              </Show>
+                            </div>
+                            <div class="quota-bar">
+                              <div class={['quota-bar-fill', { 'is-low': pct <= 15 }]} style={{ width: `${pct}%` }} />
+                              <Show when={pacePct !== undefined && pacePct > 0 && pacePct < 100}>
+                                <span
+                                  class="quota-bar-pace"
+                                  style={{ left: `${pacePct}%` }}
+                                  title={t('desktop.settingsModels.windowTimeLeft', { p0: Math.round(pacePct!) })}
+                                />
+                              </Show>
+                            </div>
                           </div>
-                          <div class="quota-bar">
-                            <div class={['quota-bar-fill', { 'is-low': pct <= 15 }]} style={{ width: `${pct}%` }} />
-                            <Show when={pacePct !== undefined && pacePct > 0 && pacePct < 100}>
-                              <span
-                                class="quota-bar-pace"
-                                style={{ left: `${pacePct}%` }}
-                                title={t('desktop.settingsModels.windowTimeLeft', { p0: Math.round(pacePct!) })}
-                              />
-                            </Show>
-                          </div>
-                        </div>
-                      );
-                    }}
-                  </For>
-                </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
               </Show>
             </div>
           </Show>

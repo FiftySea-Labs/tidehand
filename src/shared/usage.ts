@@ -1,4 +1,4 @@
-import type { RateWindow } from './model-routing';
+import type { QuotaBalance, RateWindow } from './model-routing';
 
 export type BillingKind = 'api' | 'subscription' | 'local' | 'unknown';
 export type CostKind = 'actual_estimate' | 'subscription_value' | 'free' | 'unpriced';
@@ -75,6 +75,7 @@ export interface UsageQuotaConnectionView {
   credits?: boolean;
   refreshError?: string;
   windows: UsageQuotaWindowView[];
+  balances?: QuotaBalance[];
 }
 
 export interface UsageTotalsView {

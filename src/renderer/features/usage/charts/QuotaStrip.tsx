@@ -1,3 +1,4 @@
+import { formatCurrencyBalance } from '@tidehand/i18n';
 import { For, Show } from 'solid-js';
 import type { UsageQuotaConnectionView } from '../../../../shared/usage';
 import { href } from '../../../app/navigation';
@@ -78,6 +79,9 @@ export function QuotaStrip(props: {
             {(item) => {
               const errText = () =>
                 errorLabel(props.errors?.[item.connectionId] ?? props.errors?.__all__ ?? item.refreshError);
+              const balances = () => item.balances ?? [];
+              const hasReadings = () => item.windows.length > 0 || balances().length > 0;
+              const isBalanceOnly = () => item.windows.length === 0 && balances().length > 0;
               return (
                 <div class="usage-quota-row">
                   <div class="usage-quota-identity">
@@ -85,15 +89,17 @@ export function QuotaStrip(props: {
                     <Show when={item.accountLabel}>
                       <span class="muted">{item.accountLabel}</span>
                     </Show>
-                    <Show when={item.stale && item.observedAt && item.windows.length > 0}>
+                    <Show when={item.stale && item.observedAt && hasReadings()}>
                       <span class="usage-quota-age">{formatQuotaAge(item.observedAt, now(), t)}</span>
                     </Show>
                     <Show when={item.blocked}>
-                      <span class="usage-badge danger">{t('desktop.usage.limitReached')}</span>
+                      <span class="usage-badge danger">
+                        {isBalanceOnly() ? t('desktop.usage.balanceExhausted') : t('desktop.usage.limitReached')}
+                      </span>
                     </Show>
                   </div>
                   <Show
-                    when={item.windows.length > 0}
+                    when={hasReadings()}
                     fallback={
                       <span class={errText() ? 'danger-link usage-quota-empty' : 'muted usage-quota-empty'}>
                         {errText() ??
@@ -107,6 +113,19 @@ export function QuotaStrip(props: {
                   >
                     <div class="usage-quota-windows-wrap">
                       <div class="usage-quota-windows">
+                        <Show when={balances().length > 0}>
+                          <div
+                            class="usage-quota-window usage-quota-balance"
+                            data-tone={item.blocked || balances().every((b) => b.amount <= 0) ? 'danger' : 'normal'}
+                          >
+                            <span class="usage-quota-win-label">{t('desktop.usage.balance')}</span>
+                            <strong class="usage-quota-pct usage-quota-balance-value">
+                              {balances()
+                                .map((entry) => formatCurrencyBalance(entry.amount, entry.currency))
+                                .join(' · ')}
+                            </strong>
+                          </div>
+                        </Show>
                         <For each={item.windows}>
                           {(win) => {
                             const tone = () =>

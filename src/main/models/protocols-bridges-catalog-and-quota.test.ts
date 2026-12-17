@@ -4,8 +4,9 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { formatHostError } from '@tidehand/i18n';
+import { formatCurrencyBalance, formatHostError } from '@tidehand/i18n';
 import { HostError, type Data } from '../../shared/host';
+import { hasQuotaReading, quotaRemainingPercentForModel } from '../../shared/model-routing';
 import { modelProtocols, providerPreset, providerPresets } from '../../shared/provider-presets';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
 import {
@@ -552,11 +553,47 @@ test('Phase 4.3: expanded CN/Global presets and full quota refreshers parse resp
   assert.equal(copilotQuota?.windows[0]?.remaining, 82.5);
 
   const dsQuota = parseDeepSeekBalance(
-    { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '42.50' }] },
+    {
+      is_available: true,
+      balance_infos: [
+        { currency: 'CNY', total_balance: '42.50', granted_balance: '10.00', topped_up_balance: '32.50' },
+        { currency: 'USD', total_balance: '5.25' },
+      ],
+    },
     now,
   );
   assert.equal(dsQuota?.credits, true);
   assert.equal(dsQuota?.blocked, false);
+  assert.deepEqual(dsQuota?.windows, []);
+  assert.deepEqual(dsQuota?.balances, [
+    { currency: 'CNY', amount: 42.5, granted: 10, toppedUp: 32.5 },
+    { currency: 'USD', amount: 5.25 },
+  ]);
+  assert.equal(hasQuotaReading(dsQuota), true);
+  assert.equal(quotaRemainingPercentForModel(dsQuota, 'deepseek-chat', now), undefined);
+
+  const dsEmptyInfos = parseDeepSeekBalance({ is_available: true, balance_infos: [] }, now);
+  assert.equal(dsEmptyInfos?.credits, true);
+  assert.equal(dsEmptyInfos?.blocked, false);
+  assert.deepEqual(dsEmptyInfos?.windows, []);
+  assert.equal(dsEmptyInfos?.balances, undefined);
+
+  const dsZeroBalance = parseDeepSeekBalance(
+    { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '0.00' }] },
+    now,
+  );
+  assert.equal(dsZeroBalance?.credits, false);
+  assert.equal(dsZeroBalance?.blocked, true);
+  assert.equal(dsZeroBalance?.accountBlocked, true);
+  assert.deepEqual(dsZeroBalance?.windows, []);
+  assert.deepEqual(dsZeroBalance?.balances, [{ currency: 'CNY', amount: 0 }]);
+
+  assert.equal(formatCurrencyBalance(42.5, 'CNY'), '¥42.50');
+  assert.equal(formatCurrencyBalance(1234.5, 'USD'), '$1,234.50');
+  assert.equal(formatCurrencyBalance(0, 'CNY'), '¥0.00');
+  assert.equal(formatCurrencyBalance(0.0045, 'USD'), '$0.0045');
+  assert.equal(formatCurrencyBalance(-1.25, 'CNY'), '-¥1.25');
+  assert.equal(formatCurrencyBalance(15, 'HKD'), 'HKD 15.00');
 
   const zhipuQuota = parseZhipuCodingQuota(
     { data: { limits: [{ type: 'TOKENS_LIMIT', percentage: 15, nextResetTime: now + 3_600_000 }] } },

@@ -14,6 +14,7 @@
  */
 
 import type { Run, Store } from '../../shared/host';
+import { hasQuotaReading } from '../../shared/model-routing';
 import { supportsConnectionQuota } from './quota-providers';
 import { selectQuotaCandidates } from './quota-targets';
 import { readQuotaSnapshot, TABLE } from './routes';
@@ -120,7 +121,7 @@ export function createQuotaRefreshScheduler(options: QuotaRefreshSchedulerOption
     const targets = candidates.filter(({ connection, snapshot }) => {
       if (!includeAntigravity && connection.kind === 'antigravity') return false;
       if (force) return true;
-      return snapshot.stale || (snapshot.quota?.windows.length ?? 0) === 0;
+      return snapshot.stale || !hasQuotaReading(snapshot.quota);
     });
     if (targets.length === 0) return errors;
 

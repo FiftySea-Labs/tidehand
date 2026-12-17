@@ -184,7 +184,8 @@ describe('UsageSettings account quota auto-refresh & stale display', () => {
         observedAt: now,
         stale: false,
         credits: true,
-        windows: [{ label: 'Limit', remaining: 100, paceRemainingPercent: null }],
+        windows: [],
+        balances: [{ currency: 'CNY', amount: 42.5, toppedUp: 32.5, granted: 10 }],
       },
     ];
 
@@ -221,7 +222,42 @@ describe('UsageSettings account quota auto-refresh & stale display', () => {
     const quotaCalls = view.bridge.calls.filter((c) => c.action === 'usage.quotas');
     expect(quotaCalls.length).toBeGreaterThanOrEqual(1);
     expect(quotaCalls[0]?.input).toEqual({ refreshIfStale: true });
-    expect(view.container.textContent).toContain('100%');
+    expect(view.container.textContent).toContain('Balance');
+    expect(view.container.textContent).toContain('¥42.50');
+    expect(view.container.textContent).not.toContain('100%');
+    expect(view.container.querySelector('.usage-quota-track')).toBeNull();
+  });
+
+  it('renders exhausted balance badge instead of limit reached for depleted pay-as-you-go accounts', async () => {
+    const now = Date.now();
+    const depletedQuotas: UsageQuotaConnectionView[] = [
+      {
+        connectionId: 'c-ds-empty',
+        connectionName: 'DeepSeek',
+        harness: 'pi',
+        reportsQuota: true,
+        observedAt: now,
+        stale: false,
+        blocked: true,
+        credits: false,
+        windows: [],
+        balances: [{ currency: 'CNY', amount: 0 }],
+      },
+    ];
+
+    const view = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': () => makeDashboard(depletedQuotas),
+        'usage.quotas': () => depletedQuotas,
+      },
+    });
+    unmount = view.unmount;
+
+    await flushUi(5);
+
+    expect(view.container.textContent).toContain('Balance exhausted');
+    expect(view.container.textContent).toContain('¥0.00');
+    expect(view.container.textContent).not.toContain('0%');
   });
 
   it('surfaces inline error message alongside preserved historical windows when refresh fails', async () => {

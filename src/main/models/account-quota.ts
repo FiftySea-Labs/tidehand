@@ -1,4 +1,5 @@
 import { HostError, type Store } from '../../shared/host';
+import { hasQuotaReading } from '../../shared/model-routing';
 import { ANTIGRAVITY_AUTO_REFRESH_TTL_MS, ANTIGRAVITY_MIN_MANUAL_REFRESH_MS } from './antigravity-quota';
 import { destination, readQuota, writeQuota } from './routes';
 import { failureCode, type Connection, type Runtime } from './types';
@@ -33,7 +34,9 @@ export function refreshAccountQuota(
     (window) => window.resetsAt && cached.observedAt < window.resetsAt && window.resetsAt <= now,
   );
   const autoTtlMs = connection.kind === 'antigravity' ? ANTIGRAVITY_AUTO_REFRESH_TTL_MS : 4 * 60_000;
-  if (!force && cached && !windowReset && now - cached.observedAt < autoTtlMs) return Promise.resolve();
+  if (!force && cached && hasQuotaReading(cached) && !windowReset && now - cached.observedAt < autoTtlMs) {
+    return Promise.resolve();
+  }
   // Throttle manual clicks for Antigravity CLI subprocess probes so repeated clicks reuse
   // a recent snapshot instead of spawning redundant `agy -p /usage` processes.
   if (

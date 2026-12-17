@@ -1,4 +1,4 @@
-import { formatCompactTokens } from '@tidehand/i18n';
+import { formatCompactTokens, formatCurrencyBalance } from '@tidehand/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type {
@@ -451,6 +451,9 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
               ) : null}
               {quotas.connections.map((conn) => {
                 const connErr = quotaErrorMessage(conn.refreshError, props.language);
+                const balances = conn.balances ?? [];
+                const hasReadings = conn.windows.length > 0 || balances.length > 0;
+                const isBalanceOnly = conn.windows.length === 0 && balances.length > 0;
                 return (
                   <View key={conn.connectionId} style={{ gap: 6 }}>
                     <View style={styles.rowBetween}>
@@ -463,15 +466,18 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
                       </Text>
                       {conn.blocked ? (
                         <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5, fontWeight: '600' }}>
-                          {tMobile(props.language, 'mobile.bots.quotaLimitReached')}
+                          {tMobile(
+                            props.language,
+                            isBalanceOnly ? 'mobile.bots.balanceExhausted' : 'mobile.bots.quotaLimitReached',
+                          )}
                         </Text>
-                      ) : conn.stale && conn.observedAt && conn.windows.length > 0 ? (
+                      ) : conn.stale && conn.observedAt && hasReadings ? (
                         <Text style={[styles.tabularText, { color: theme.colors.muted, fontSize: 11.5 }]}>
                           {formatQuotaAge(conn.observedAt, now, props.language)}
                         </Text>
                       ) : null}
                     </View>
-                    {conn.windows.length === 0 ? (
+                    {!hasReadings ? (
                       <Text
                         style={{
                           color: connErr ? theme.colors.dangerFg : theme.colors.muted,
@@ -488,6 +494,50 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
                       </Text>
                     ) : (
                       <>
+                        {balances.map((entry, idx) => {
+                          const depleted = conn.blocked || entry.amount <= 0;
+                          const breakdownParts: string[] = [];
+                          if (typeof entry.toppedUp === 'number' && Number.isFinite(entry.toppedUp)) {
+                            breakdownParts.push(
+                              tMobile(props.language, 'mobile.bots.balanceToppedUp', {
+                                amount: formatCurrencyBalance(entry.toppedUp, entry.currency),
+                              }),
+                            );
+                          }
+                          if (typeof entry.granted === 'number' && Number.isFinite(entry.granted)) {
+                            breakdownParts.push(
+                              tMobile(props.language, 'mobile.bots.balanceGranted', {
+                                amount: formatCurrencyBalance(entry.granted, entry.currency),
+                              }),
+                            );
+                          }
+                          return (
+                            <View key={`${conn.connectionId}:bal:${entry.currency}:${idx}`} style={{ gap: 2 }}>
+                              <View style={styles.rowBetween}>
+                                <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
+                                  {tMobile(props.language, 'mobile.bots.balance')}
+                                </Text>
+                                <Text
+                                  style={[
+                                    styles.tabularText,
+                                    {
+                                      color: depleted ? theme.colors.dangerFg : theme.colors.text,
+                                      fontSize: 12.5,
+                                      fontWeight: '600',
+                                    },
+                                  ]}
+                                >
+                                  {formatCurrencyBalance(entry.amount, entry.currency)}
+                                </Text>
+                              </View>
+                              {breakdownParts.length > 0 ? (
+                                <Text style={[styles.tabularText, { color: theme.colors.muted, fontSize: 11 }]}>
+                                  {breakdownParts.join(' · ')}
+                                </Text>
+                              ) : null}
+                            </View>
+                          );
+                        })}
                         {conn.windows.map((win, idx) => {
                           const resetText = formatQuotaResetIn(win.resetsAt, now, props.language);
                           const pacePct =

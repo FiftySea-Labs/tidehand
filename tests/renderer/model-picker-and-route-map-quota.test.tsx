@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { ModelPicker } from '../../src/renderer/features/settings/ModelPicker';
+import { ProviderDetail } from '../../src/renderer/features/settings/ProviderDetail';
 import { RouteFlowMap } from '../../src/renderer/features/settings/RouteFlowMap';
 import type { ModelDirectory } from '../../src/renderer/features/settings/model-types';
 import { flushUi, renderWithProviders } from './render-helper';
@@ -347,5 +348,108 @@ describe('Model-scoped Antigravity quota display', () => {
     // Gemini models display 72%, while Claude models omit `%` instead of leaking Gemini's 72%.
     expect(rowQuotas.get('Orchestrator (Argon)')).toBe('72%');
     expect(rowQuotas.get('Claude Opus 5.5')).toBeUndefined();
+  });
+
+  it('omits % for balance-only DeepSeek API connections in ModelPicker and RouteFlowMap, and renders real monetary balance in ProviderDetail', async () => {
+    const now = Date.now();
+    const deepSeekConn = {
+      id: 'conn-ds',
+      version: 1,
+      name: 'DeepSeek',
+      kind: 'pi' as const,
+      presetId: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      enabled: true,
+      identityEpoch: 1,
+      hasCredential: true,
+      configStatus: 'passed' as const,
+      catalogStatus: 'passed' as const,
+      authStatus: 'unverified' as const,
+      reportsQuota: true,
+      quota: {
+        observedAt: now - 15_000,
+        credits: true,
+        blocked: false,
+        windows: [],
+        balances: [{ currency: 'CNY', amount: 42.5, toppedUp: 32.5, granted: 10 }],
+      },
+    };
+    const directory: ModelDirectory = {
+      connections: [deepSeekConn],
+      models: [
+        {
+          id: 'deepseek-chat',
+          connectionId: 'conn-ds',
+          name: 'DeepSeek Chat',
+          modelKey: 'deepseek/deepseek-chat',
+          available: true,
+          tools: true,
+        },
+      ],
+      routes: [
+        {
+          id: 'route-ds',
+          version: 1,
+          name: 'DeepSeek Route',
+          kind: 'modelRoute',
+          strategy: 'order',
+          autoFallback: true,
+          enabled: true,
+          candidates: [{ connectionId: 'conn-ds', modelId: 'deepseek-chat', enabled: true }],
+        },
+      ],
+    };
+
+    const picker = renderWithProviders(
+      () => (
+        <ModelPicker
+          label="Model"
+          emptyLabel="Default"
+          autoOpen={true}
+          selection={{ kind: 'direct', connectionId: 'conn-ds', modelId: 'deepseek-chat' }}
+          onChange={() => {}}
+        />
+      ),
+      { handlers: { 'models.list': () => directory } },
+    );
+    unmount = picker.unmount;
+    await flushUi(4);
+
+    const dsRow = [...picker.container.querySelectorAll('.picker-option-row')].find((row) =>
+      row.querySelector('strong')?.textContent?.includes('DeepSeek Chat'),
+    );
+    expect(dsRow).toBeTruthy();
+    expect(dsRow?.querySelector('.picker-option-end small')).toBeNull();
+    expect(dsRow?.textContent).not.toContain('100%');
+    picker.unmount();
+
+    const map = renderWithProviders(
+      () => <RouteFlowMap catalog={directory} routes={directory.routes} onSelectRoute={() => {}} />,
+      {},
+    );
+    unmount = map.unmount;
+    await flushUi(2);
+    const sourceNode = map.container.querySelector('.route-flow-source');
+    expect(sourceNode?.querySelector('small')).toBeNull();
+    expect(sourceNode?.textContent).not.toContain('100%');
+    map.unmount();
+
+    const detail = renderWithProviders(
+      () => <ProviderDetail connection={deepSeekConn} catalog={directory} onEdit={() => {}} onAddModel={() => {}} />,
+      {
+        handlers: {
+          'models.runtimesInventory': () => ({ tools: [], platform: 'darwin', arch: 'arm64' }),
+        },
+      },
+    );
+    unmount = detail.unmount;
+    await flushUi(4);
+
+    expect(detail.container.textContent).toContain('Account balance');
+    expect(detail.container.textContent).toContain('¥42.50');
+    expect(detail.container.textContent).toContain('Topped up ¥32.50 · Granted ¥10.00');
+    expect(detail.container.textContent).toContain('Refresh balance');
+    expect(detail.container.textContent).not.toContain('100%');
+    expect(detail.container.querySelector('.quota-bar')).toBeNull();
   });
 });

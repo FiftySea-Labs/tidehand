@@ -152,7 +152,13 @@ test('usage.quotas supports refreshIfStale, suppresses passive backoff errors, a
       },
       async quota() {
         if (probeShouldFail) throw new HostError('MODEL_RATE_LIMITED');
-        return { observedAt: Date.now(), blocked: false, credits: true, windows: [{ remaining: 100 }] };
+        return {
+          observedAt: Date.now(),
+          blocked: false,
+          credits: true,
+          windows: [],
+          balances: [{ currency: 'CNY', amount: 42.5, toppedUp: 32.5, granted: 10 }],
+        };
       },
     };
 
@@ -172,10 +178,19 @@ test('usage.quotas supports refreshIfStale, suppresses passive backoff errors, a
       connectionId: string;
       stale?: boolean;
       windows: Array<{ remaining: number }>;
+      balances?: Array<{ currency: string; amount: number; toppedUp?: number; granted?: number }>;
     }>;
     assert.deepEqual(refreshed, [{ id: 'c-stale', force: false }]);
-    assert.equal(afterStale.find((c) => c.connectionId === 'c-stale')?.stale, false);
-    assert.equal(afterStale.find((c) => c.connectionId === 'c-stale')?.windows[0]?.remaining, 100);
+    const dsView = afterStale.find((c) => c.connectionId === 'c-stale');
+    assert.equal(dsView?.stale, false);
+    assert.deepEqual(dsView?.windows, []);
+    assert.deepEqual(dsView?.balances, [{ currency: 'CNY', amount: 42.5, toppedUp: 32.5, granted: 10 }]);
+
+    // Fresh balance-only snapshot must NOT trigger redundant refreshIfStale probes and keeps tray summary unaffected.
+    refreshed.length = 0;
+    await usage.handlers['usage.quotas']!({ refreshIfStale: true });
+    assert.deepEqual(refreshed, []);
+    assert.equal(usage.getTraySummary().lowestQuotaRemainingPercent, 80);
 
     // 2. Put a new connection into failure backoff, then verify passive refreshIfStale suppresses backoff error
     // while explicit forceRefresh surfaces the upstream error code.
@@ -319,4 +334,76 @@ test('QuotaRefreshScheduler warms up on start, excludes Antigravity from periodi
 
 test('remote action contract grants extended 35s timeout for usage.quotas', () => {
   assert.equal(REMOTE_ACTION_CONTRACTS['usage.quotas'].timeoutMs, 35_000);
+});
+
+test('legacy DeepSeek synthetic 100% cached snapshot is sanitized and refreshed into monetary balances', async () => {
+  const { store, cleanup } = makeTempWorkspace();
+  try {
+    const now = Date.now();
+    const deepseek = makeConnection({
+      id: 'c-ds-legacy',
+      name: 'DeepSeek',
+      kind: 'pi',
+      presetId: 'deepseek',
+      authStatus: 'unverified',
+      baseUrl: 'https://api.deepseek.com/v1',
+    });
+    store.put(TABLE.connection, deepseek);
+
+    // Seed a fresh legacy snapshot written by older versions (`windows: [{ remaining: 100 }]`, no `balances`).
+    writeQuota(store, deepseek, {
+      observedAt: now - 30_000,
+      blocked: false,
+      credits: true,
+      windows: [{ remaining: 100 }],
+    });
+
+    const snap = readQuotaSnapshot(store, deepseek, now);
+    assert.equal(
+      snap.stale,
+      true,
+      'Legacy synthetic 100% DeepSeek snapshot must be marked stale for immediate refresh',
+    );
+    assert.deepEqual(snap.quota?.windows, [], 'Legacy synthetic 100% window must be stripped from UI snapshot');
+
+    const routingQuota = readQuota(store, deepseek, now);
+    assert.deepEqual(routingQuota?.windows, [], 'Legacy synthetic 100% window must be stripped from routing quota');
+
+    const runtime: Runtime = {
+      tools: false,
+      async run() {
+        throw new Error('unused');
+      },
+      async quota() {
+        return {
+          observedAt: Date.now(),
+          blocked: false,
+          credits: true,
+          windows: [],
+          balances: [{ currency: 'CNY', amount: 88.2, toppedUp: 88.2, granted: 0 }],
+        };
+      },
+    };
+    let refreshCount = 0;
+    await refreshAccountQuota(
+      store,
+      deepseek,
+      {
+        ...runtime,
+        async quota(conn) {
+          refreshCount++;
+          return runtime.quota!(conn);
+        },
+      },
+      { force: false },
+    );
+    assert.equal(refreshCount, 1, 'refreshAccountQuota must not skip stripped legacy snapshot even within TTL');
+
+    const upgraded = readQuotaSnapshot(store, deepseek, Date.now());
+    assert.equal(upgraded.stale, false);
+    assert.deepEqual(upgraded.quota?.windows, []);
+    assert.deepEqual(upgraded.quota?.balances, [{ currency: 'CNY', amount: 88.2, toppedUp: 88.2, granted: 0 }]);
+  } finally {
+    cleanup();
+  }
 });
