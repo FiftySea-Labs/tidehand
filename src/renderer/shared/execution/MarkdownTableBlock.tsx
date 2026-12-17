@@ -7,6 +7,39 @@ import { computeDesktopTableLayout, serializeTableToCsv, type TableAlign } from 
 export type { DesktopTableColumnSpec, DesktopTableLayoutPlan, TableAlign } from './markdown-table-layout';
 export { computeDesktopTableLayout, serializeTableToCsv } from './markdown-table-layout';
 
+// Shared singleton ResizeObserver across all mounted Markdown tables.
+let sharedTableResizeObserver: ResizeObserver | undefined;
+let sharedTableResizeCtor: typeof ResizeObserver | undefined;
+const tableResizeCallbacks = new WeakMap<Element, () => void>();
+let tableObservedCount = 0;
+
+function observeTableScrollElement(el: Element, callback: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  if (!sharedTableResizeObserver || sharedTableResizeCtor !== ResizeObserver) {
+    sharedTableResizeObserver?.disconnect();
+    sharedTableResizeCtor = ResizeObserver;
+    tableObservedCount = 0;
+    sharedTableResizeObserver = new ResizeObserver((entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        tableResizeCallbacks.get(entries[i]!.target)?.();
+      }
+    });
+  }
+  const activeObserver = sharedTableResizeObserver;
+  tableResizeCallbacks.set(el, callback);
+  tableObservedCount += 1;
+  activeObserver.observe(el);
+  return () => {
+    tableResizeCallbacks.delete(el);
+    activeObserver.unobserve?.(el);
+    tableObservedCount = Math.max(0, tableObservedCount - 1);
+    if (tableObservedCount === 0 && sharedTableResizeObserver === activeObserver) {
+      activeObserver.disconnect();
+      sharedTableResizeObserver = undefined;
+    }
+  };
+}
+
 /**
  * L2 editorial GFM table container with protected column sizing, horizontal scroll edge fades,
  * one-click CSV/Markdown copy, and a fullscreen sticky-header inspection modal.
@@ -32,6 +65,7 @@ export function MarkdownTableBlock(props: {
   const [fadeRight, setFadeRight] = createSignal(false);
   let scrollEl: HTMLDivElement | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollFadeRaf: number | undefined;
 
   const layout = createMemo(() => computeDesktopTableLayout(props.headers, props.rows));
 
@@ -48,23 +82,38 @@ export function MarkdownTableBlock(props: {
     setFadeRight(el.scrollLeft < maxScroll - 4);
   }
 
+  function scheduleScrollFadeUpdate() {
+    if (scrollFadeRaf !== undefined) return;
+    if (typeof requestAnimationFrame === 'function') {
+      scrollFadeRaf = requestAnimationFrame(() => {
+        scrollFadeRaf = undefined;
+        updateScrollFades();
+      });
+    } else {
+      updateScrollFades();
+    }
+  }
+
   createEffect(
     () => ({ minW: layout().minTableWidth, rowCount: props.rows.length }),
     () => {
       const el = scrollEl;
       if (!el) return;
       const raf = requestAnimationFrame(updateScrollFades);
-      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollFades) : undefined;
-      ro?.observe(el);
+      const stopResize = observeTableScrollElement(el, scheduleScrollFadeUpdate);
       return () => {
         cancelAnimationFrame(raf);
-        ro?.disconnect();
+        stopResize();
       };
     },
   );
 
   onCleanup(() => {
     if (copyTimer) clearTimeout(copyTimer);
+    if (scrollFadeRaf !== undefined && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollFadeRaf);
+      scrollFadeRaf = undefined;
+    }
   });
 
   async function handleCopy(kind: 'csv' | 'md') {
@@ -166,7 +215,7 @@ export function MarkdownTableBlock(props: {
           },
         ]}
       >
-        <div ref={scrollEl} class="md-table-wrap" onScroll={updateScrollFades}>
+        <div ref={scrollEl} class="md-table-wrap" onScroll={scheduleScrollFadeUpdate}>
           {renderSemanticTable(false)}
         </div>
       </div>

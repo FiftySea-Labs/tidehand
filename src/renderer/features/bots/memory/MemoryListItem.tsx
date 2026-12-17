@@ -9,6 +9,64 @@ export type MemoryFilter = 'active' | 'essential' | 'searchable' | 'retired';
 
 const BODY_CLICK_EXPAND_DELAY_MS = 180;
 
+// Shared singleton ResizeObserver across all mounted memory rows to avoid per-item observer overhead.
+let sharedMemoryResizeObserver: ResizeObserver | undefined;
+let sharedMemoryResizeCtor: typeof ResizeObserver | undefined;
+const memoryResizeCallbacks = new WeakMap<Element, () => void>();
+const pendingMemoryMeasureTargets = new Set<Element>();
+let memoryMeasureRafId: number | undefined;
+let memoryObservedCount = 0;
+
+function flushMemoryResizeMeasures(): void {
+  memoryMeasureRafId = undefined;
+  const targets = [...pendingMemoryMeasureTargets];
+  pendingMemoryMeasureTargets.clear();
+  for (let i = 0; i < targets.length; i += 1) {
+    memoryResizeCallbacks.get(targets[i]!)?.();
+  }
+}
+
+function observeMemoryOverflowElement(el: Element, callback: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  if (!sharedMemoryResizeObserver || sharedMemoryResizeCtor !== ResizeObserver) {
+    sharedMemoryResizeObserver?.disconnect();
+    sharedMemoryResizeCtor = ResizeObserver;
+    memoryObservedCount = 0;
+    sharedMemoryResizeObserver = new ResizeObserver((entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        pendingMemoryMeasureTargets.add(entries[i]!.target);
+      }
+      if (memoryMeasureRafId !== undefined) return;
+      if (typeof requestAnimationFrame === 'function') {
+        memoryMeasureRafId = requestAnimationFrame(flushMemoryResizeMeasures);
+      } else {
+        flushMemoryResizeMeasures();
+      }
+    });
+  }
+  const activeObserver = sharedMemoryResizeObserver;
+  memoryResizeCallbacks.set(el, callback);
+  memoryObservedCount += 1;
+  activeObserver.observe(el);
+  return () => {
+    memoryResizeCallbacks.delete(el);
+    pendingMemoryMeasureTargets.delete(el);
+    activeObserver.unobserve?.(el);
+    memoryObservedCount = Math.max(0, memoryObservedCount - 1);
+    if (memoryObservedCount === 0) {
+      if (memoryMeasureRafId !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(memoryMeasureRafId);
+        memoryMeasureRafId = undefined;
+      }
+      pendingMemoryMeasureTargets.clear();
+      if (sharedMemoryResizeObserver === activeObserver) {
+        activeObserver.disconnect();
+        sharedMemoryResizeObserver = undefined;
+      }
+    }
+  };
+}
+
 function hasTextSelection(): boolean {
   if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
   return Boolean(window.getSelection()?.toString().trim());
@@ -87,10 +145,8 @@ export function MemoryListItem(props: {
   createEffect(
     () => textEl(),
     (el) => {
-      if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(() => measureOverflow(el));
-      observer.observe(el);
-      return () => observer.disconnect();
+      if (!el) return;
+      return observeMemoryOverflowElement(el, () => measureOverflow(el));
     },
   );
 

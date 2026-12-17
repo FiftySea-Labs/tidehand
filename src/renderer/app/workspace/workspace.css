@@ -123,6 +123,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
+  contain: size layout style;
 }
 .entity-scroll.is-full-bleed {
   display: flex;
@@ -375,6 +376,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
+  contain: layout style;
   padding: 0 16px 20px;
 }
 .inspector-scroll:has(> .workspace-files-panel) {

@@ -28,7 +28,11 @@ import {
 } from '@tidehand/composer-kit';
 import { createEffect, createSignal, onCleanup, untrack } from 'solid-js';
 import type { ChatScrollController } from './chat-scroll';
-import { type ConversationNavAdapter, createDomConversationNavAdapter } from './conversation-nav-adapter';
+import {
+  type ConversationNavAdapter,
+  createDomConversationNavAdapter,
+  type MountedReadingCandidate,
+} from './conversation-nav-adapter';
 import {
   extractRenderedHeadings,
   prefersReducedMotion,
@@ -38,6 +42,8 @@ import {
 
 const SECTION_JUMP_LOCK_MS = 900;
 const TURN_JUMP_LOCK_MS = 2_500;
+const SCROLL_ACTIVITY_THROTTLE_MS = 300;
+const CANDIDATE_OBSERVER_ROOT_MARGIN = '120px 0px';
 const RAIL_TOP_INSET_PX = 48;
 const RAIL_BOTTOM_INSET_PX = 16;
 const JUMP_HEADING_OFFSET_PX = 16;
@@ -154,6 +160,110 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
   let settleCleanup: (() => void) | undefined;
   let userScrollEpoch = 0;
+  let lastScrollActivityAt = Number.NEGATIVE_INFINITY;
+
+  // Cached scroll-invariant layout metrics to avoid per-frame forced synchronous layouts.
+  let layoutDirty = true;
+  let candidatesDirty = true;
+  let cachedGeometry:
+    | {
+        stageRect: DOMRect;
+        scrollerRect: DOMRect;
+        contentWidth: number;
+        findBarRect: ReadingBand | null;
+        scrollHeight: number;
+        clientHeight: number;
+      }
+    | undefined;
+  const turnScrollOffsetCache = new Map<string, number>();
+
+  // Viewport-scoped Layer 1 candidate tracking so scrolling never forces layout on off-screen
+  // `content-visibility: auto` message articles.
+  let candidateObserver: IntersectionObserver | undefined;
+  let candidateObserverDelivered = false;
+  const observedCandidates = new Map<HTMLElement, MountedReadingCandidate>();
+  const intersectingCandidates = new Set<HTMLElement>();
+
+  function resetCandidateObserverState() {
+    candidateObserver?.disconnect();
+    observedCandidates.clear();
+    intersectingCandidates.clear();
+    candidateObserverDelivered = false;
+    candidatesDirty = true;
+  }
+
+  function syncObservedCandidates(scroller: HTMLElement) {
+    candidatesDirty = false;
+    if (!candidateObserver) return;
+    const nextElements = new Set<HTMLElement>();
+    if (adapter.getObservableReadingArticles) {
+      const articles = adapter.getObservableReadingArticles(scroller);
+      for (let i = 0; i < articles.length; i += 1) {
+        const element = articles[i]!;
+        const id = element.dataset.messageId ?? '';
+        if (!id) continue;
+        nextElements.add(element);
+        if (!observedCandidates.has(element)) {
+          observedCandidates.set(element, { id, element, alignElement: element });
+          candidateObserver.observe(element);
+        }
+      }
+    } else {
+      const fresh = adapter.getMountedReadingCandidates(scroller);
+      for (let i = 0; i < fresh.length; i += 1) {
+        const candidate = fresh[i]!;
+        nextElements.add(candidate.element);
+        const prev = observedCandidates.get(candidate.element);
+        observedCandidates.set(candidate.element, candidate);
+        if (!prev) {
+          candidateObserver.observe(candidate.element);
+        }
+      }
+    }
+    for (const element of observedCandidates.keys()) {
+      if (!nextElements.has(element) || !element.isConnected) {
+        candidateObserver.unobserve(element);
+        observedCandidates.delete(element);
+        intersectingCandidates.delete(element);
+      }
+    }
+  }
+
+  function resolveReadingCandidates(scroller: HTMLElement): readonly MountedReadingCandidate[] {
+    if (candidateObserver && candidateObserverDelivered) {
+      const visible: MountedReadingCandidate[] = [];
+      for (const el of intersectingCandidates) {
+        if (!el.isConnected) {
+          intersectingCandidates.delete(el);
+          observedCandidates.delete(el);
+          continue;
+        }
+        if (el.classList.contains('is-streaming') || el.classList.contains('is-folded')) {
+          continue;
+        }
+        const meta = observedCandidates.get(el);
+        if (!meta) continue;
+        const alignElement =
+          adapter.getObservableReadingArticles !== undefined
+            ? (el.querySelector<HTMLElement>('.message-bubble') ?? el)
+            : meta.alignElement;
+        visible.push({ id: meta.id, element: el, alignElement });
+      }
+      return visible;
+    }
+    return adapter.getMountedReadingCandidates(scroller);
+  }
+
+  function invalidateGeometry(invalidateHeadings: boolean, invalidateCandidates = false) {
+    layoutDirty = true;
+    turnScrollOffsetCache.clear();
+    if (invalidateCandidates) {
+      candidatesDirty = true;
+    }
+    if (invalidateHeadings) {
+      headingsCache = new WeakMap();
+    }
+  }
 
   function clearSectionLock() {
     if (sectionLockTimer !== undefined) {
@@ -197,13 +307,57 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     return fresh;
   }
 
+  function readLayoutGeometry(scroller: HTMLElement, stage: HTMLElement) {
+    if (!layoutDirty && cachedGeometry) {
+      return cachedGeometry;
+    }
+    const stageRect = stage.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    const contentWidth = adapter.getContentWidth?.(scroller) ?? Math.min(scrollerRect.width, 700);
+    const findBarEl = scroller.querySelector<HTMLElement>('.chat-find-bar');
+    const findBarRect = findBarEl
+      ? (() => {
+          const r = findBarEl.getBoundingClientRect();
+          return r.height > 0
+            ? {
+                top: r.top - stageRect.top,
+                bottom: r.bottom - stageRect.top,
+                left: r.left - stageRect.left,
+                right: r.right - stageRect.left,
+              }
+            : null;
+        })()
+      : null;
+    const geometry = {
+      stageRect,
+      scrollerRect,
+      contentWidth,
+      findBarRect,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    };
+    // Only cache when layout has resolved non-zero viewport dimensions.
+    if (scrollerRect.width > 0 && scrollerRect.height > 0) {
+      cachedGeometry = geometry;
+      layoutDirty = false;
+    } else {
+      cachedGeometry = undefined;
+    }
+    return geometry;
+  }
+
   function measureFrame() {
     rafId = 0;
     const scroller = untrack(scrollerEl);
     if (!scroller) return;
     const stage = untrack(stageEl) ?? scroller;
-    const stageRect = stage.getBoundingClientRect();
-    const scrollerRect = scroller.getBoundingClientRect();
+    if (candidatesDirty) {
+      syncObservedCandidates(scroller);
+    }
+    const { stageRect, scrollerRect, contentWidth, findBarRect, scrollHeight, clientHeight } = readLayoutGeometry(
+      scroller,
+      stage,
+    );
     cachedStageLeft = stageRect.left;
 
     const band: ReadingBand = {
@@ -219,23 +373,8 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     let nextSection = -1;
     let nextArticle: HTMLElement | null = null;
 
-    if (bandHeight > 0 && scroller.scrollHeight > scroller.clientHeight + READING_PILL_GAP_PX) {
-      const findBarEl = scroller.querySelector<HTMLElement>('.chat-find-bar');
-      const findBarRect = findBarEl
-        ? (() => {
-            const r = findBarEl.getBoundingClientRect();
-            return r.height > 0
-              ? {
-                  top: r.top - stageRect.top,
-                  bottom: r.bottom - stageRect.top,
-                  left: r.left - stageRect.left,
-                  right: r.right - stageRect.left,
-                }
-              : null;
-          })()
-        : null;
-
-      const candidates = adapter.getMountedReadingCandidates(scroller);
+    if (bandHeight > 0 && scrollHeight > clientHeight + READING_PILL_GAP_PX) {
+      const candidates = resolveReadingCandidates(scroller);
       for (let i = 0; i < candidates.length; i += 1) {
         const candidate = candidates[i]!;
         const article = candidate.element;
@@ -289,7 +428,6 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
 
     // --- Layer 2: Conversation turn navigator ---
     const turnList = untrack(options.turns);
-    const contentWidth = adapter.getContentWidth?.(scroller) ?? Math.min(scrollerRect.width, 700);
     const roomOk = hasTurnRailRoom(scrollerRect.width, contentWidth);
     const availHeight = Math.max(0, scrollerRect.height - RAIL_TOP_INSET_PX - RAIL_BOTTOM_INSET_PX);
     setRailHasRoom(roomOk);
@@ -302,13 +440,26 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       return;
     }
 
+    const currentScrollTop = scroller.scrollTop;
+    const canUseOffsetCache = !layoutDirty && cachedGeometry !== undefined;
     const topCache = new Map<number, number | null>();
     const getTurnTopAt = (idx: number): number | null => {
       const cached = topCache.get(idx);
       if (cached !== undefined) return cached;
       const entry = turnList[idx];
       if (!entry) return null;
+      if (canUseOffsetCache) {
+        const storedOffset = turnScrollOffsetCache.get(entry.id);
+        if (storedOffset !== undefined) {
+          const projectedTop = scrollerRect.top + storedOffset - currentScrollTop;
+          topCache.set(idx, projectedTop);
+          return projectedTop;
+        }
+      }
       const top = adapter.getAnchorTop(scroller, entry.id, entry.messageIndex);
+      if (top !== null && Number.isFinite(top) && canUseOffsetCache) {
+        turnScrollOffsetCache.set(entry.id, top - scrollerRect.top + currentScrollTop);
+      }
       topCache.set(idx, top);
       return top;
     };
@@ -336,9 +487,11 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     }
   }
 
-  function scheduleMeasure(invalidateHeadings = false) {
+  function scheduleMeasure(invalidateHeadings = false, invalidateCandidates = invalidateHeadings) {
     if (invalidateHeadings) {
-      headingsCache = new WeakMap();
+      invalidateGeometry(true, invalidateCandidates);
+    } else if (invalidateCandidates) {
+      candidatesDirty = true;
     }
     if (rafId) return;
     rafId = requestAnimationFrame(measureFrame);
@@ -353,7 +506,8 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
         lastKeptMessageId = null;
         adapter.keepMessageMounted?.(null);
       }
-      headingsCache = new WeakMap();
+      cachedGeometry = undefined;
+      invalidateGeometry(true, true);
       clearSectionLock();
       clearTurnLock();
       clearSettleTimer();
@@ -361,8 +515,9 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       setGeometricSectionIndex(-1);
       setGeometricTurnId(null);
       setVisibleTurnRange(null);
+      lastScrollActivityAt = Number.NEGATIVE_INFINITY;
       setScrollActivityTick((n) => n + 1);
-      scheduleMeasure(true);
+      scheduleMeasure(true, true);
     },
   );
 
@@ -376,11 +531,11 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       refresh: options.refreshKey?.(),
     }),
     () => {
-      scheduleMeasure(true);
+      scheduleMeasure(true, true);
     },
   );
 
-  // Attach single ResizeObserver + conditional scroll listener to active scroller.
+  // Attach single ResizeObserver, viewport candidate IntersectionObserver, and conditional scroll listener.
   createEffect(
     () => ({
       scroller: scrollerEl(),
@@ -392,8 +547,12 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
 
       let scrollAttached = false;
       const onScroll = () => {
-        setScrollActivityTick((n) => n + 1);
-        scheduleMeasure(false);
+        const now = performance.now();
+        if (now - lastScrollActivityAt >= SCROLL_ACTIVITY_THROTTLE_MS) {
+          lastScrollActivityAt = now;
+          setScrollActivityTick((n) => n + 1);
+        }
+        scheduleMeasure(false, false);
       };
       const onKeyDown = (event: KeyboardEvent) => {
         if (SCROLL_KEYS.has(event.key) && !isEditableTarget(event.target)) {
@@ -413,6 +572,32 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
         }
       };
 
+      if (typeof IntersectionObserver !== 'undefined' && adapter.useViewportCandidateObserver !== false) {
+        candidateObserver = new IntersectionObserver(
+          (entries) => {
+            candidateObserverDelivered = true;
+            let changed = false;
+            for (let i = 0; i < entries.length; i += 1) {
+              const entry = entries[i]!;
+              const target = entry.target as HTMLElement;
+              if (entry.isIntersecting) {
+                if (!intersectingCandidates.has(target)) {
+                  intersectingCandidates.add(target);
+                  changed = true;
+                }
+              } else if (intersectingCandidates.delete(target)) {
+                changed = true;
+              }
+            }
+            if (changed) {
+              scheduleMeasure(false, false);
+            }
+          },
+          { root: scroller, rootMargin: CANDIDATE_OBSERVER_ROOT_MARGIN },
+        );
+        candidatesDirty = true;
+      }
+
       scroller.addEventListener('wheel', handleUserScrollIntent, { passive: true });
       scroller.addEventListener('pointerdown', handleUserScrollIntent, { passive: true });
       scroller.addEventListener('touchstart', handleUserScrollIntent, { passive: true });
@@ -420,24 +605,60 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
 
       const onWindowResize = () => {
         syncScrollAttachment();
-        scheduleMeasure(true);
+        scheduleMeasure(true, true);
       };
       window.addEventListener('resize', onWindowResize);
 
       const observedContent = adapter.getObservedContentElement?.(scroller) ?? null;
       const ro =
         typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => {
+          ? new ResizeObserver((entries) => {
               syncScrollAttachment();
-              scheduleMeasure(true);
+              const viewportResized = entries.some((entry) => entry.target === scroller || entry.target === stage);
+              if (viewportResized) {
+                scheduleMeasure(true, true);
+                return;
+              }
+              // Content-only height growth (e.g. `content-visibility: auto` settling during scroll):
+              // invalidate cached turn offsets & scrollHeight without wiping heading caches or re-querying all articles.
+              turnScrollOffsetCache.clear();
+              if (cachedGeometry) {
+                cachedGeometry.scrollHeight = scroller.scrollHeight;
+              } else {
+                layoutDirty = true;
+              }
+              scheduleMeasure(false, false);
             })
           : undefined;
       ro?.observe(scroller);
       if (observedContent && observedContent !== scroller) ro?.observe(observedContent);
       if (stage && stage !== scroller && stage !== observedContent) ro?.observe(stage);
 
+      // Watch shallow childList changes on the transcript/virtual-list host so virtualized rows
+      // mounting into view are registered with `candidateObserver` without subtree attribute noise.
+      let childObserver: MutationObserver | undefined;
+      let observedVirtualRoot: Element | null = null;
+      const syncChildObserverTargets = () => {
+        if (!childObserver || !observedContent) return;
+        const virtualRoot = observedContent.querySelector('.transcript-virtual-list');
+        if (virtualRoot && virtualRoot !== observedVirtualRoot) {
+          observedVirtualRoot = virtualRoot;
+          childObserver.observe(virtualRoot, { childList: true });
+        }
+      };
+      if (candidateObserver && observedContent && typeof MutationObserver !== 'undefined') {
+        childObserver = new MutationObserver(() => {
+          syncChildObserverTargets();
+          turnScrollOffsetCache.clear();
+          candidatesDirty = true;
+          scheduleMeasure(false, true);
+        });
+        childObserver.observe(observedContent, { childList: true });
+        syncChildObserverTargets();
+      }
+
       syncScrollAttachment();
-      scheduleMeasure(true);
+      scheduleMeasure(true, true);
 
       return () => {
         if (scrollAttached) scroller.removeEventListener('scroll', onScroll);
@@ -447,6 +668,9 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
         scroller.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('resize', onWindowResize);
         ro?.disconnect();
+        childObserver?.disconnect();
+        resetCandidateObserverState();
+        candidateObserver = undefined;
       };
     },
   );

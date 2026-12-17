@@ -64,6 +64,7 @@
   width: 100%;
   height: 100%;
   color: var(--text);
+  contain: layout paint style;
 }
 .entity-avatar-svg,
 .entity-avatar-photo {

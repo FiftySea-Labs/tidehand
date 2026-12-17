@@ -1,5 +1,5 @@
 import { isThemeAwareSvgMarkup } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
@@ -12,6 +12,48 @@ const DEFAULT_HEIGHT = 280;
 const MIN_HEIGHT = 120;
 const MAX_HEIGHT = 720;
 const SEND_MESSAGE_COOLDOWN_MS = 1500;
+const ARTIFACT_VIEWPORT_ROOT_MARGIN = '400px 0px';
+
+// Shared singleton IntersectionObserver so off-screen HTML artifact cards defer sandbox iframe
+// mounting until approaching the viewport while preserving their height placeholder.
+let sharedArtifactObserver: IntersectionObserver | undefined;
+let sharedArtifactObserverCtor: typeof IntersectionObserver | undefined;
+const artifactVisibilityCallbacks = new WeakMap<Element, (near: boolean) => void>();
+let artifactObservedCount = 0;
+
+function observeArtifactNearViewport(el: Element, onChange: (near: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    onChange(true);
+    return () => {};
+  }
+  if (!sharedArtifactObserver || sharedArtifactObserverCtor !== IntersectionObserver) {
+    sharedArtifactObserver?.disconnect();
+    sharedArtifactObserverCtor = IntersectionObserver;
+    sharedArtifactObserver = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i]!;
+          artifactVisibilityCallbacks.get(entry.target)?.(entry.isIntersecting);
+        }
+      },
+      { rootMargin: ARTIFACT_VIEWPORT_ROOT_MARGIN },
+    );
+    artifactObservedCount = 0;
+  }
+  const observer = sharedArtifactObserver;
+  artifactVisibilityCallbacks.set(el, onChange);
+  artifactObservedCount += 1;
+  observer.observe(el);
+  return () => {
+    artifactVisibilityCallbacks.delete(el);
+    observer.unobserve?.(el);
+    artifactObservedCount = Math.max(0, artifactObservedCount - 1);
+    if (artifactObservedCount === 0 && sharedArtifactObserver === observer) {
+      observer.disconnect();
+      sharedArtifactObserver = undefined;
+    }
+  };
+}
 
 /**
  * Zero-egress sandboxed preview card for model-generated HTML/CSS/SVG/JS artifacts.
@@ -47,9 +89,19 @@ export function HtmlArtifactFrame(props: {
   const [copied, setCopied] = createSignal(false);
   const [pendingLink, setPendingLink] = createSignal<string>();
   const [pendingMessage, setPendingMessage] = createSignal<string>();
+  const [cardEl, setCardEl] = createSignal<HTMLElement | undefined>(undefined);
+  const [nearViewport, setNearViewport] = createSignal(typeof IntersectionObserver === 'undefined');
   let inlineIframeRef: HTMLIFrameElement | undefined;
   let modalIframeRef: HTMLIFrameElement | undefined;
   let lastMessagePromptAt = 0;
+
+  createEffect(
+    () => cardEl(),
+    (el) => {
+      if (!el) return;
+      return observeArtifactNearViewport(el, setNearViewport);
+    },
+  );
 
   const useStaticSvgImg = createMemo(() => props.lang === 'svg' && !staticSvgError() && isStaticSvgMarkup(props.html));
   const useLightSvgCanvas = createMemo(
@@ -64,11 +116,11 @@ export function HtmlArtifactFrame(props: {
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   });
 
-  const activeIframe = () => (expanded() ? modalIframeRef : inlineIframeRef);
+  const activeIframe = (isExpanded = untrack(expanded)) => (isExpanded ? modalIframeRef : inlineIframeRef);
 
   function pushThemeToFrame(target?: Window | null) {
     if (!target) return;
-    const payload = buildHtmlArtifactThemePayload(appearanceResolved());
+    const payload = buildHtmlArtifactThemePayload(untrack(appearanceResolved));
     target.postMessage(
       {
         type: 'artifact/theme-changed',
@@ -90,23 +142,42 @@ export function HtmlArtifactFrame(props: {
     },
   );
 
-  // Register HTML only when preview mode is active, streaming has finished, and static SVG image mode is not used.
+  // Register a fresh sandbox view whenever preview mode becomes active (near viewport or expanded)
+  // or when `props.html` changes, and drop the cached URL when unmounting off-screen so re-entry
+  // never hits a 404 from the main process's bounded FIFO store.
+  let registeredHtml: string | undefined;
   createEffect(
-    () => ({ html: props.html, active: viewMode() === 'preview' && !props.streaming && !useStaticSvgImg() }),
+    () => ({
+      html: props.html,
+      active: viewMode() === 'preview' && !props.streaming && !useStaticSvgImg() && (nearViewport() || expanded()),
+    }),
     ({ html, active }) => {
-      if (!active || !html.trim()) return;
+      if (!active || !html.trim()) {
+        registeredHtml = undefined;
+        setSandboxUrl(undefined);
+        return;
+      }
+      if (registeredHtml === html && untrack(sandboxUrl)) {
+        return;
+      }
       let cancelled = false;
+      registeredHtml = undefined;
+      setSandboxUrl(undefined);
       setLoadError(undefined);
-      const initialCss = buildHtmlArtifactThemeCss(appearanceResolved());
+      const initialCss = buildHtmlArtifactThemeCss(untrack(appearanceResolved));
       void invoke<{ id: string; url: string }>('artifactSandbox.registerView', {
         html,
         themeCss: initialCss,
       })
         .then((res) => {
-          if (!cancelled) setSandboxUrl(res.url);
+          if (!cancelled) {
+            registeredHtml = html;
+            setSandboxUrl(res.url);
+          }
         })
         .catch((err) => {
           if (!cancelled) {
+            registeredHtml = undefined;
             setSandboxUrl(undefined);
             setLoadError(err instanceof Error ? err.message : 'ARTIFACT_UNAVAILABLE');
           }
@@ -120,9 +191,9 @@ export function HtmlArtifactFrame(props: {
   // Push live theme changes across all 5 presets, 6 accents, and Light/Dark modes without reloading the iframe.
   createEffect(
     () => ({ sig: themeSignature(), url: sandboxUrl(), mode: viewMode(), exp: expanded() }),
-    ({ url, mode }) => {
+    ({ url, mode, exp }) => {
       if (!url || mode !== 'preview') return;
-      pushThemeToFrame(activeIframe()?.contentWindow);
+      pushThemeToFrame(activeIframe(exp)?.contentWindow);
     },
   );
 
@@ -227,7 +298,7 @@ export function HtmlArtifactFrame(props: {
   }
 
   return (
-    <section class="artifact-card" aria-label={props.title}>
+    <section ref={setCardEl} class="artifact-card" aria-label={props.title}>
       <div class="artifact-head">
         <span class="artifact-title">
           <Icon name="sparkles" />
@@ -337,6 +408,8 @@ export function HtmlArtifactFrame(props: {
                       src={src()}
                       alt={props.title}
                       class="artifact-static-svg-img"
+                      loading="lazy"
+                      decoding="async"
                       onError={() => setStaticSvgError(true)}
                     />
                   </div>
@@ -344,7 +417,14 @@ export function HtmlArtifactFrame(props: {
               </Show>
             }
           >
-            <Show when={!expanded() && sandboxUrl()}>
+            <Show
+              when={!expanded() && nearViewport() && sandboxUrl()}
+              fallback={
+                <Show when={!expanded()}>
+                  <div class="artifact-iframe-placeholder" style={{ height: `${height()}px` }} aria-hidden="true" />
+                </Show>
+              }
+            >
               {(url) => (
                 <iframe
                   ref={inlineIframeRef}

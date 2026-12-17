@@ -640,9 +640,15 @@ export function MessageItem(props: {
   const assistantSummary = createMemo(() =>
     assistantCollapsible() ? buildAssistantFoldSummary(props.message.text) : undefined,
   );
-  const canReadAloud = createMemo(() => isSpeechTtsSupported() && Boolean(stripMarkdownForSpeech(props.message.text)));
+  const hasRawReadableText = () => isSpeechTtsSupported() && Boolean(props.message.text.trim());
+  const hasOtherBotOverflowActions = () => Boolean(props.onSideQuestion || !props.archived || props.message.runId);
+  // Defer regex-heavy Markdown stripping until the overflow menu opens (or only when Read Aloud
+  // would be the sole item in an archived message's overflow menu so we never open an empty menu).
+  const canReadAloud = createMemo(
+    () => moreOpen() && hasRawReadableText() && Boolean(stripMarkdownForSpeech(props.message.text)),
+  );
   const hasBotOverflow = () =>
-    Boolean(canReadAloud() || props.onSideQuestion || !props.archived || props.message.runId);
+    hasOtherBotOverflowActions() || (hasRawReadableText() && Boolean(stripMarkdownForSpeech(props.message.text)));
 
   const speechState = useSpeechTtsState();
   const isSpeakingThis = () => speechState().messageId === props.message.id && speechState().status !== 'idle';

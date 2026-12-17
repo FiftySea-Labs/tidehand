@@ -219,7 +219,7 @@ export function GroupChatPage(props: {
     refreshKey: () => {
       const items = transcript();
       const tail = items.at(-1);
-      return `${items.length}:${activeRuns().length}:${tail?.id ?? ''}:${tail?.text.length ?? 0}`;
+      return `${items.length}:${activeRuns().length}:${tail?.id ?? ''}`;
     },
   });
 

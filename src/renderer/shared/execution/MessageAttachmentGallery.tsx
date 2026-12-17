@@ -1,17 +1,12 @@
 import { getFileVisualKind } from '@tidehand/composer-kit';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { AttachmentMeta, ObjectRef } from '../../../shared/host';
-import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { fileVisualToDesktopIcon } from '../icons/web-brand-icons';
 import { Icon } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { formatBytes } from './AttachmentPreviewModal';
-
-type AttachmentReadPayload = {
-  meta: AttachmentMeta;
-  dataUrl?: string;
-};
+import { useAttachmentPreviewSrc } from './attachment-preview-url';
 
 function isImageAttachmentMeta(att: AttachmentMeta): boolean {
   if (att.kind === 'image') return true;
@@ -35,12 +30,12 @@ function InlineAttachmentImageTile(props: {
   const { t } = usePreferences();
   const [decodeFailed, setDecodeFailed] = createSignal(false);
 
-  const payload = createHostQuery<AttachmentReadPayload>('attachments.read', () => ({
-    owner: props.owner,
-    attachmentId: props.attachment.id,
-    variant: 'preview',
-    maxEdge: props.single ? 1024 : 512,
-  }));
+  const preview = useAttachmentPreviewSrc({
+    owner: () => props.owner,
+    attachmentId: () => props.attachment.id,
+    variant: () => 'preview',
+    maxEdge: () => (props.single ? 1024 : 512),
+  });
 
   createKeyedEffect(
     () => props.attachment.id,
@@ -49,8 +44,8 @@ function InlineAttachmentImageTile(props: {
     },
   );
 
-  const dataUrl = () => payload.data()?.dataUrl;
-  const isError = () => decodeFailed() || Boolean(payload.error()) || (!payload.loading() && !dataUrl());
+  const imageSrc = () => preview.src();
+  const isError = () => decodeFailed() || Boolean(preview.error()) || (!preview.loading() && !imageSrc());
   const aspectRatio = () => (props.single ? clampedAspectRatio(props.attachment) : undefined);
   const metaLabel = () => {
     const dims =
@@ -63,7 +58,7 @@ function InlineAttachmentImageTile(props: {
   function handleRetry(e: MouseEvent) {
     e.stopPropagation();
     setDecodeFailed(false);
-    payload.refresh();
+    preview.refresh();
   }
 
   return (
@@ -105,7 +100,7 @@ function InlineAttachmentImageTile(props: {
           onClick={() => props.onPreview(props.attachment)}
         >
           <Show
-            when={dataUrl()}
+            when={imageSrc()}
             fallback={
               <div class="msg-img-skeleton" aria-label={t('common.media.loadingImage')}>
                 <Icon name="image" size="md" />
@@ -118,7 +113,12 @@ function InlineAttachmentImageTile(props: {
                 alt={props.attachment.caption || props.attachment.name}
                 class="msg-img-el"
                 loading="lazy"
-                onError={() => setDecodeFailed(true)}
+                decoding="async"
+                onError={() => {
+                  if (!preview.handleDecodeError()) {
+                    setDecodeFailed(true);
+                  }
+                }}
               />
             )}
           </Show>

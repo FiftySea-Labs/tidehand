@@ -303,14 +303,24 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     props.onVirtualizerReady?.(undefined);
   });
 
-  const sessionA2uiBlocks = createMemo(() =>
-    collectA2uiBlocksFromMessages(
-      unifiedItems().map((entry) => ({
-        text: entry.message.text,
-        uiBlocks: entry.message.uiBlocks ?? entry.run?.uiBlocks,
+  // Derive A2UI lookup blocks solely from persisted transcript entries with structural sharing so
+  // high-frequency streaming deltas or new `runsById` Maps never invalidate user bubble memos.
+  const sessionA2uiBlocks = createMemo<ReturnType<typeof collectA2uiBlocksFromMessages>>((prev) => {
+    const next = collectA2uiBlocksFromMessages(
+      props.transcript.map((message) => ({
+        text: message.text,
+        uiBlocks: message.uiBlocks ?? (message.runId ? props.runsById.get(message.runId)?.uiBlocks : undefined),
       })),
-    ),
-  );
+    );
+    if (
+      prev &&
+      prev.length === next.length &&
+      prev.every((item, idx) => item.surfaceId === next[idx]?.surfaceId && item.messages === next[idx]?.messages)
+    ) {
+      return prev;
+    }
+    return next;
+  });
 
   const renderMessageItem = (item: () => UnifiedBotTranscriptItem) => (
     <MessageItem
@@ -318,7 +328,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
       botsById={props.botsById}
       sessionId={props.sessionId}
       message={item().message}
-      sessionA2uiBlocks={sessionA2uiBlocks()}
+      sessionA2uiBlocks={item().message.role === 'user' ? sessionA2uiBlocks() : undefined}
       run={item().run}
       streaming={item().streaming}
       settledFromStream={item().settledFromStream}

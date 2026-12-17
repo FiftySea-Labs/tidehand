@@ -12,6 +12,129 @@ import { isIdleMotionPausedByInactivity, subscribeIdleMotionActivity } from './i
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+// Shared singleton IntersectionObserver + single rAF animation scheduler across all active
+// PresetAvatar instances to eliminate per-avatar rAF loops and duplicate document listeners.
+interface ScheduledAvatarEntry {
+  isActive: (now: number) => boolean;
+  step: (now: number) => boolean;
+  resetClock: () => void;
+}
+
+const activeAvatarEntries = new Set<ScheduledAvatarEntry>();
+let sharedAvatarRafId: number | undefined;
+let inSharedAvatarFrame = false;
+let sharedAvatarVisibilityBound = false;
+
+let sharedAvatarObserver: IntersectionObserver | undefined;
+let sharedAvatarObserverCtor: typeof IntersectionObserver | undefined;
+const avatarVisibilityListeners = new Map<Element, (visible: boolean) => void>();
+
+function stopSharedAvatarRaf(): void {
+  if (sharedAvatarRafId !== undefined) {
+    cancelAnimationFrame(sharedAvatarRafId);
+    sharedAvatarRafId = undefined;
+  }
+}
+
+function hasAnyActiveAvatar(now: number): boolean {
+  if (typeof document !== 'undefined' && document.hidden) return false;
+  for (const entry of activeAvatarEntries) {
+    if (entry.isActive(now)) return true;
+  }
+  return false;
+}
+
+function runSharedAvatarFrame(now: number): void {
+  sharedAvatarRafId = undefined;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  inSharedAvatarFrame = true;
+  try {
+    const snapshot = [...activeAvatarEntries];
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const entry = snapshot[i]!;
+      if (!activeAvatarEntries.has(entry)) continue;
+      if (!entry.isActive(now)) continue;
+      const keepRunning = entry.step(now);
+      if (!keepRunning) {
+        activeAvatarEntries.delete(entry);
+      }
+    }
+  } finally {
+    inSharedAvatarFrame = false;
+  }
+  if (activeAvatarEntries.size === 0) {
+    stopSharedAvatarRaf();
+    unbindSharedAvatarVisibility();
+    return;
+  }
+  if (sharedAvatarRafId === undefined && hasAnyActiveAvatar(now)) {
+    sharedAvatarRafId = requestAnimationFrame(runSharedAvatarFrame);
+  }
+}
+
+function syncSharedAvatarScheduler(): void {
+  const now = performance.now();
+  if (activeAvatarEntries.size === 0 || !hasAnyActiveAvatar(now)) {
+    stopSharedAvatarRaf();
+    if (activeAvatarEntries.size === 0) unbindSharedAvatarVisibility();
+    return;
+  }
+  if (!inSharedAvatarFrame && sharedAvatarRafId === undefined) {
+    sharedAvatarRafId = requestAnimationFrame(runSharedAvatarFrame);
+  }
+}
+
+function handleSharedAvatarVisibilityChange(): void {
+  for (const entry of activeAvatarEntries) {
+    entry.resetClock();
+  }
+  syncSharedAvatarScheduler();
+}
+
+function bindSharedAvatarVisibility(): void {
+  if (sharedAvatarVisibilityBound || typeof document === 'undefined') return;
+  sharedAvatarVisibilityBound = true;
+  document.addEventListener('visibilitychange', handleSharedAvatarVisibilityChange);
+}
+
+function unbindSharedAvatarVisibility(): void {
+  if (!sharedAvatarVisibilityBound || typeof document === 'undefined') return;
+  sharedAvatarVisibilityBound = false;
+  document.removeEventListener('visibilitychange', handleSharedAvatarVisibilityChange);
+}
+
+function observeAvatarVisibility(el: Element, onVisible: (visible: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {};
+  if (!sharedAvatarObserver || sharedAvatarObserverCtor !== IntersectionObserver) {
+    sharedAvatarObserver?.disconnect();
+    sharedAvatarObserverCtor = IntersectionObserver;
+    sharedAvatarObserver = new IntersectionObserver((entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        if (entry.target) {
+          avatarVisibilityListeners.get(entry.target)?.(entry.isIntersecting);
+        } else {
+          // Support simplified test stubs that emit `{ isIntersecting }` without a `target` field.
+          for (const listener of avatarVisibilityListeners.values()) {
+            listener(entry.isIntersecting);
+          }
+        }
+      }
+    });
+  }
+  const observer = sharedAvatarObserver;
+  avatarVisibilityListeners.set(el, onVisible);
+  observer.observe(el);
+  return () => {
+    avatarVisibilityListeners.delete(el);
+    observer.unobserve?.(el);
+    if (avatarVisibilityListeners.size === 0 && sharedAvatarObserver === observer) {
+      observer.disconnect();
+      sharedAvatarObserver = undefined;
+    }
+  };
+}
+
 function svgPath() {
   return document.createElementNS(SVG_NS, 'path');
 }
@@ -148,7 +271,6 @@ export function PresetAvatar(props: {
 
       let disposed = false;
       let visible = typeof IntersectionObserver === 'undefined';
-      let request: number | undefined;
       let last: number | undefined;
 
       function shouldPauseIdle(now = performance.now()) {
@@ -162,60 +284,57 @@ export function PresetAvatar(props: {
         return 1000 / 18;
       }
 
-      function tick(now: number) {
-        request = undefined;
-        if (!visible || document.hidden || shouldPauseIdle(now)) return;
-        if (last === undefined) last = now;
-        const interval = currentInterval(now);
-        let activePokeAge = currentPokeAge(now);
-        if (now - last >= interval - 1) {
-          const dt = (now - last) / 1000;
-          last = now;
-          elapsed += dt;
-          age += dt;
-          activePokeAge = paint(now);
-        }
-        if (animate || age < 0.8 || activePokeAge !== undefined) {
-          request = requestAnimationFrame(tick);
-        } else {
+      const scheduledEntry: ScheduledAvatarEntry = {
+        isActive(now: number) {
+          return !disposed && visible && !shouldPauseIdle(now);
+        },
+        resetClock() {
+          last = undefined;
+        },
+        step(now: number) {
+          if (disposed || !visible || shouldPauseIdle(now)) return true;
+          if (last === undefined) last = now;
+          const interval = currentInterval(now);
+          let activePokeAge = currentPokeAge(now);
+          if (now - last >= interval - 1) {
+            const dt = (now - last) / 1000;
+            last = now;
+            elapsed += dt;
+            age += dt;
+            activePokeAge = paint(now);
+          }
+          if (animate || age < 0.8 || activePokeAge !== undefined) {
+            return true;
+          }
           dispose();
-        }
-      }
+          return false;
+        },
+      };
 
       function sync() {
         if (disposed) return;
-        if (request !== undefined) {
-          cancelAnimationFrame(request);
-          request = undefined;
-        }
         last = undefined;
-        if (visible && !document.hidden && !shouldPauseIdle()) {
-          request = requestAnimationFrame(tick);
-        }
+        syncSharedAvatarScheduler();
       }
 
-      const observer =
-        typeof IntersectionObserver === 'undefined'
-          ? undefined
-          : new IntersectionObserver((entries) => {
-              visible = entries.at(-1)?.isIntersecting ?? false;
-              sync();
-            });
+      const stopVisibilityObserver = observeAvatarVisibility(svg, (nextVisible) => {
+        visible = nextVisible;
+        sync();
+      });
       const unsubscribeIdle = idleMotion && !busy ? subscribeIdleMotionActivity(sync) : undefined;
 
       function dispose() {
+        if (disposed) return;
         disposed = true;
         visible = false;
-        observer?.disconnect();
+        activeAvatarEntries.delete(scheduledEntry);
+        stopVisibilityObserver();
         unsubscribeIdle?.();
-        document.removeEventListener('visibilitychange', sync);
-        if (request !== undefined) {
-          cancelAnimationFrame(request);
-          request = undefined;
-        }
+        syncSharedAvatarScheduler();
       }
-      observer?.observe(svg);
-      document.addEventListener('visibilitychange', sync);
+
+      activeAvatarEntries.add(scheduledEntry);
+      bindSharedAvatarVisibility();
       sync();
       return dispose;
     },

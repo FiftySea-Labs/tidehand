@@ -14,6 +14,63 @@ function extLabel(name: string): string {
 const MAX_CACHE_ENTRIES = 120;
 const MAX_CONCURRENT_FETCHES = 4;
 
+// Shared singleton IntersectionObserver across all mounted library cards.
+let sharedLibraryObserver: IntersectionObserver | undefined;
+let sharedLibraryObserverCtor: typeof IntersectionObserver | undefined;
+const libraryVisibilityCallbacks = new WeakMap<Element, () => void>();
+let libraryObservedCount = 0;
+
+function observeLibraryCardVisibleOnce(el: Element, onVisible: () => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    onVisible();
+    return () => {};
+  }
+  if (!sharedLibraryObserver || sharedLibraryObserverCtor !== IntersectionObserver) {
+    sharedLibraryObserver?.disconnect();
+    sharedLibraryObserverCtor = IntersectionObserver;
+    sharedLibraryObserver = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i]!;
+          if (!entry.isIntersecting) continue;
+          const cb = libraryVisibilityCallbacks.get(entry.target);
+          if (cb) {
+            libraryVisibilityCallbacks.delete(entry.target);
+            sharedLibraryObserver?.unobserve?.(entry.target);
+            libraryObservedCount = Math.max(0, libraryObservedCount - 1);
+            cb();
+          }
+        }
+        if (libraryObservedCount === 0 && sharedLibraryObserver) {
+          sharedLibraryObserver.disconnect();
+          sharedLibraryObserver = undefined;
+        }
+      },
+      { rootMargin: '160px' },
+    );
+    libraryObservedCount = 0;
+  }
+  const observer = sharedLibraryObserver;
+  let active = true;
+  libraryVisibilityCallbacks.set(el, () => {
+    active = false;
+    onVisible();
+  });
+  libraryObservedCount += 1;
+  observer.observe(el);
+  return () => {
+    if (!active) return;
+    active = false;
+    libraryVisibilityCallbacks.delete(el);
+    observer.unobserve?.(el);
+    libraryObservedCount = Math.max(0, libraryObservedCount - 1);
+    if (libraryObservedCount === 0 && sharedLibraryObserver === observer) {
+      observer.disconnect();
+      sharedLibraryObserver = undefined;
+    }
+  };
+}
+
 const previewCache = new Map<string, LibraryPreviewPayload | null>();
 const inflightRequests = new Map<string, Promise<LibraryPreviewPayload | null>>();
 const pendingQueue: Array<() => void> = [];
@@ -160,21 +217,11 @@ export function LibraryGridCard(props: { item: LibraryItem; selected: boolean; o
     () => props.item.id,
     () => {
       const el = cardRef;
-      if (!el || typeof IntersectionObserver === 'undefined') {
+      if (!el) {
         setVisible(true);
         return;
       }
-      const observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            setVisible(true);
-            observer.disconnect();
-          }
-        },
-        { rootMargin: '160px' },
-      );
-      observer.observe(el);
-      return () => observer.disconnect();
+      return observeLibraryCardVisibleOnce(el, () => setVisible(true));
     },
     { skipInitial: false },
   );
