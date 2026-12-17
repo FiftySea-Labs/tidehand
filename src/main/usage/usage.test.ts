@@ -518,3 +518,123 @@ test('backfills legacy runs, computes quota pace marker, and aggregates 10,000 l
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('supports 24h hourly bucketing, 7d range buckets, drill-down filters, failed-only runs, and cache savings', () => {
+  const root = tempRoot();
+  const store = openWorkspace(root);
+  try {
+    const today = new Date();
+    today.setHours(10, 15, 0, 0);
+    const ts10 = today.getTime();
+    const today14 = new Date(today.getTime());
+    today14.setHours(14, 30, 0, 0);
+    const ts14 = today14.getTime();
+    const dayKey = localDayKey(ts10);
+
+    const insert = store.db!.prepare(
+      `INSERT INTO usage_ledger (
+        run_id, device_id, occurred_at, local_day, executor_kind, executor_id, executor_name,
+        session_id, trigger_kind, parent_run_id, status, error_code,
+        connection_id, connection_name, provider_key, harness, model_id,
+        route_id, route_name, routing_reason, dispatch_decision, fallback_reason, attempt_count,
+        billing_kind, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+        total_tokens, incomplete_usage, cost_kind, cost_usd, cost_currency, pricing_source,
+        queued_ms, ttft_ms, duration_ms, generation_ms, tool_calls, tool_errors, child_runs, backfilled
+      ) VALUES (?, 'local', ?, ?, ?, ?, ?, NULL, 'bot_message', NULL, ?, NULL,
+        ?, ?, ?, ?, ?, NULL, NULL, NULL, 'initial', NULL, 1,
+        'api', ?, ?, ?, 0, 0, ?, 0, 'actual_estimate', ?, 'USD', 'catalog_bundled',
+        20, 400, 1500, 1100, 0, 0, 0, 0)`,
+    );
+
+    insert.run(
+      'r-hour-10',
+      ts10,
+      dayKey,
+      'bot',
+      'bot-a',
+      'Harbor',
+      'succeeded',
+      'c-or',
+      'OpenRouter',
+      'openrouter',
+      'pi',
+      'claude-sonnet-4-5',
+      100_000,
+      20_000,
+      500_000,
+      620_000,
+      0.75,
+    );
+    insert.run(
+      'r-hour-14',
+      ts14,
+      dayKey,
+      'bot',
+      'bot-b',
+      'Quill',
+      'failed',
+      'c-ds',
+      'DeepSeek',
+      'deepseek',
+      'pi',
+      'deepseek-chat',
+      50_000,
+      10_000,
+      0,
+      60_000,
+      0.02,
+    );
+
+    const service = createUsageService(store);
+
+    // 1. Single-day `today` range yields 24 hourly buckets populated at local hours 10 & 14.
+    const hourlyDto = service.handlers['usage.dashboard']({
+      range: 'today',
+      metric: 'tokens',
+      groupBy: 'model',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(hourlyDto.bucketKind, 'hour');
+    assert.equal(hourlyDto.series.points.length, 24);
+    assert.equal(hourlyDto.series.points[10]!.totalTokens, 620_000);
+    assert.equal(hourlyDto.series.points[14]!.totalTokens, 60_000);
+    // Conservative cache savings estimate (> $0 for 500K cached claude-sonnet-4-5 tokens)
+    assert.ok(typeof hourlyDto.totals.cacheSavingsUsd === 'number' && hourlyDto.totals.cacheSavingsUsd > 1);
+
+    // 2. `7d` range yields exactly 7 daily buckets.
+    const sevenDayDto = service.handlers['usage.dashboard']({
+      range: '7d',
+      metric: 'tokens',
+      groupBy: 'model',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(sevenDayDto.bucketKind, 'day');
+    assert.equal(sevenDayDto.series.points.length, 7);
+
+    // 3. Row drill-down filters (`modelId`, `providerKey`) narrow totals and runs accurately.
+    const modelFiltered = service.handlers['usage.dashboard']({
+      range: 'today',
+      modelId: 'deepseek-chat',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(modelFiltered.totals.runCount, 1);
+    assert.equal(modelFiltered.runs.items[0]!.runId, 'r-hour-14');
+
+    const providerFiltered = service.handlers['usage.dashboard']({
+      range: 'today',
+      providerKey: 'openrouter',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(providerFiltered.totals.runCount, 1);
+    assert.equal(providerFiltered.runs.items[0]!.runId, 'r-hour-10');
+
+    // 4. `statusFilter: 'failed'` narrows runs list without mutating totals.runCount.
+    const failedOnly = service.handlers['usage.dashboard']({
+      range: 'today',
+      statusFilter: 'failed',
+    }) as ReturnType<typeof queryUsageDashboard>;
+    assert.equal(failedOnly.totals.runCount, 2);
+    assert.equal(failedOnly.runs.total, 1);
+    assert.equal(failedOnly.runs.items.length, 1);
+    assert.equal(failedOnly.runs.items[0]!.runId, 'r-hour-14');
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

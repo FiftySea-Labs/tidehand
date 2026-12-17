@@ -85,3 +85,21 @@ export function formatCurrencyBalance(amount: number | null | undefined, currenc
   const sign = amount < 0 && !/^0(?:\.0+)?$/u.test(formatted) ? '-' : '';
   return `${sign}${prefix}${formatted}`;
 }
+
+export interface QuotaBalanceLike {
+  currency: string;
+  amount: number;
+  total?: number;
+}
+
+/**
+ * Formats a structured monetary quota balance (e.g. `¥48.20`, `-¥1.25`, or `$14.60 / $20.00`)
+ * consistently across Desktop and Mobile surfaces by delegating to `formatCurrencyBalance`.
+ */
+export function formatQuotaBalance(balance: QuotaBalanceLike): string {
+  const amount = formatCurrencyBalance(balance.amount, balance.currency);
+  if (typeof balance.total === 'number' && Number.isFinite(balance.total) && balance.total > 0) {
+    return `${amount} / ${formatCurrencyBalance(balance.total, balance.currency)}`;
+  }
+  return amount;
+}

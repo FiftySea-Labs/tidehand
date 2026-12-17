@@ -201,6 +201,7 @@ export interface MobileUsageSummary {
     cacheHitRate?: number | null;
     apiCostUsd?: number;
     todayApiCostUsd?: number;
+    subscriptionValueUsd?: number;
     runCount?: number;
     succeededCount?: number;
     failedCount?: number;
@@ -301,6 +302,7 @@ export type MobileUsageQuotasResult =
         balances?: Array<{
           currency: string;
           amount: number;
+          total?: number;
           granted?: number;
           toppedUp?: number;
         }>;

@@ -23,7 +23,7 @@ import type {
 import type { Connection } from '../models/types';
 import { readPricingCatalogMeta } from './catalog-sync';
 import { localDayKey } from './ledger';
-import { countUserPriceOverrides } from './pricing';
+import { CNY_PER_USD, countUserPriceOverrides, loadCachedPricingCatalog, resolveModelTariff } from './pricing';
 import { computeQuotaPaceRemaining, queryUsageQuotas } from './quotas';
 
 export { computeQuotaPaceRemaining, queryUsageQuotas };
@@ -254,6 +254,14 @@ export function queryUsageDashboard(
   if (filter.harness) {
     scopeConds.push('harness = ?');
     scopeParams.push(filter.harness);
+  }
+  if (filter.modelId) {
+    scopeConds.push('model_id = ?');
+    scopeParams.push(filter.modelId);
+  }
+  if (filter.providerKey) {
+    scopeConds.push("COALESCE(provider_key, harness, 'unknown') = ?");
+    scopeParams.push(filter.providerKey);
   }
   if (filter.trigger) {
     scopeConds.push('trigger_kind = ?');
@@ -510,16 +518,50 @@ export function queryUsageDashboard(
   let fallbackRuns = 0;
   const distinctModels = new Set<string>();
 
+  const cachedPricingCatalog = loadCachedPricingCatalog(options.root);
+  const tariffCache = new Map<string, { inputUsd: number; cacheReadUsd: number } | null>();
+  const resolveSavingsRates = (providerKey: string | null, harnessName: string | null, modelId: string | null) => {
+    if (!modelId) return null;
+    const key = `${providerKey ?? ''}:${harnessName ?? ''}:${modelId}`;
+    if (tariffCache.has(key)) return tariffCache.get(key) ?? null;
+    const tariff = resolveModelTariff({
+      store,
+      modelId,
+      cachedCatalog: cachedPricingCatalog,
+    });
+    if (!tariff || tariff.input <= 0) {
+      tariffCache.set(key, null);
+      return null;
+    }
+    const factor = tariff.currency === 'CNY' ? 1 / CNY_PER_USD : 1;
+    const inputUsd = tariff.input * factor;
+    const cacheReadUsd = (tariff.cacheRead ?? tariff.input * 0.1) * factor;
+    const resolved = { inputUsd, cacheReadUsd };
+    tariffCache.set(key, resolved);
+    return resolved;
+  };
+
+  let cacheSavingsUsdTotal = 0;
+  let hasCacheSavingsEstimate = false;
+
   for (const r of compositeRows) {
     runCount += Number(r.runs ?? 0);
     totalTokens += Number(r.total_tokens ?? 0);
     inputTokens += Number(r.input_tokens ?? 0);
     outputTokens += Number(r.output_tokens ?? 0);
-    cacheReadTokens += Number(r.cache_read_tokens ?? 0);
+    const rowCacheRead = Number(r.cache_read_tokens ?? 0);
+    cacheReadTokens += rowCacheRead;
     cacheWriteTokens += Number(r.cache_write_tokens ?? 0);
     reasoningTokens += Number(r.reasoning_tokens ?? 0);
     apiCostUsd += Number(r.api_cost_usd ?? 0);
     subscriptionValueUsd += Number(r.subscription_value_usd ?? 0);
+    if (rowCacheRead > 0) {
+      const rates = resolveSavingsRates(r.provider_key, r.harness, r.model_id);
+      if (rates && rates.inputUsd > rates.cacheReadUsd) {
+        cacheSavingsUsdTotal += (rowCacheRead / 1_000_000) * (rates.inputUsd - rates.cacheReadUsd);
+        hasCacheSavingsEstimate = true;
+      }
+    }
     unpricedCount += Number(r.unpriced_runs ?? 0);
     incompleteCount += Number(r.incomplete_count ?? 0);
     backfilledCount += Number(r.backfilled_count ?? 0);
@@ -637,6 +679,7 @@ export function queryUsageDashboard(
     cacheWriteTokens,
     reasoningTokens,
     cacheHitRate: computeCacheHitRate(inputTokens, cacheReadTokens, cacheWriteTokens),
+    cacheSavingsUsd: hasCacheSavingsEstimate ? Math.round(cacheSavingsUsdTotal * 10_000) / 10_000 : null,
     apiCostUsd,
     todayApiCostUsd,
     subscriptionValueUsd,
@@ -662,15 +705,42 @@ export function queryUsageDashboard(
     fallbackRate: routedRuns > 0 ? fallbackRuns / routedRuns : null,
   };
 
-  // Query 6: Build trend chart series via SQL GROUP BY local_day, g_key.
-  const chartStart =
-    range === 'all' && earliestDay && dayDiff(earliestDay, todayKey) > 29 ? earliestDay : shiftDay(todayKey, -29);
-  const chartSpan = dayDiff(chartStart, todayKey);
-  const bucketKind: 'day' | 'week' | 'month' =
-    range === 'all' && chartSpan > 150 ? 'month' : range === 'all' && chartSpan > 45 ? 'week' : 'day';
+  // Query 6: Build trend chart series aligned strictly to the active range
+  // (`today` / `day:*` -> 24 hourly buckets; `7d` -> 7 days; `30d` -> 30 days; `all` -> adaptive day/week/month).
+  const singleDayKey = range === 'today' ? todayKey : range.startsWith('day:') ? range.slice(4) : null;
+  const chartStart = singleDayKey
+    ? singleDayKey
+    : range === '7d'
+      ? shiftDay(todayKey, -6)
+      : range === 'all' && earliestDay && dayDiff(earliestDay, todayKey) > 29
+        ? earliestDay
+        : shiftDay(todayKey, -29);
+  const chartEnd = singleDayKey ?? todayKey;
+  const chartSpan = Math.max(0, dayDiff(chartStart, chartEnd));
+  const bucketKind: 'hour' | 'day' | 'week' | 'month' = singleDayKey
+    ? 'hour'
+    : range === 'all' && chartSpan > 150
+      ? 'month'
+      : range === 'all' && chartSpan > 45
+        ? 'week'
+        : 'day';
 
   const bucketMap = new Map<string, UsageSeriesPoint>();
-  if (bucketKind === 'day') {
+  if (bucketKind === 'hour') {
+    for (let h = 0; h < 24; h++) {
+      const hh = String(h).padStart(2, '0');
+      const key = `${singleDayKey}T${hh}`;
+      bucketMap.set(key, {
+        bucket: key,
+        label: `${hh}:00`,
+        startDay: singleDayKey!,
+        endDay: singleDayKey!,
+        totalTokens: 0,
+        totalCostUsd: 0,
+        values: {},
+      });
+    }
+  } else if (bucketKind === 'day') {
     for (let i = 0; i <= chartSpan; i++) {
       const day = shiftDay(chartStart, i);
       bucketMap.set(day, {
@@ -685,13 +755,13 @@ export function queryUsageDashboard(
     }
   } else if (bucketKind === 'week') {
     let cursor = weekStart(chartStart);
-    while (cursor <= todayKey) {
+    while (cursor <= chartEnd) {
       const end = shiftDay(cursor, 6);
       bucketMap.set(cursor, {
         bucket: cursor,
         label: cursor.slice(5),
         startDay: cursor,
-        endDay: end > todayKey ? todayKey : end,
+        endDay: end > chartEnd ? chartEnd : end,
         totalTokens: 0,
         totalCostUsd: 0,
         values: {},
@@ -700,7 +770,7 @@ export function queryUsageDashboard(
     }
   } else {
     let [y, m] = chartStart.split('-').map(Number);
-    const [endY, endM] = todayKey.split('-').map(Number);
+    const [endY, endM] = chartEnd.split('-').map(Number);
     while (y < endY || (y === endY && m <= endM)) {
       const key = `${y}-${String(m).padStart(2, '0')}`;
       const startDay = `${key}-01`;
@@ -710,7 +780,7 @@ export function queryUsageDashboard(
         bucket: key,
         label: key,
         startDay,
-        endDay: endDay > todayKey ? todayKey : endDay,
+        endDay: endDay > chartEnd ? chartEnd : endDay,
         totalTokens: 0,
         totalCostUsd: 0,
         values: {},
@@ -723,38 +793,68 @@ export function queryUsageDashboard(
     }
   }
 
-  const seriesRows = db
-    .prepare(
-      `SELECT local_day,
-              ${groupKeySql} AS g_key,
-              COALESCE(SUM(total_tokens), 0) AS tokens,
-              COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS api_cost_usd
-       FROM usage_ledger ${scopeAnd} local_day >= ? AND local_day <= ?
-       GROUP BY local_day, g_key`,
-    )
-    .all(...scopeParams, chartStart, todayKey) as Array<{
-    local_day: string;
-    g_key: string;
-    tokens: number;
-    api_cost_usd: number;
-  }>;
+  if (bucketKind === 'hour') {
+    const hourlyRows = db
+      .prepare(
+        `SELECT occurred_at,
+                ${groupKeySql} AS g_key,
+                total_tokens AS tokens,
+                CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END AS api_cost_usd
+         FROM usage_ledger ${scopeAnd} local_day = ?`,
+      )
+      .all(...scopeParams, singleDayKey!) as Array<{
+      occurred_at: number;
+      g_key: string;
+      tokens: number;
+      api_cost_usd: number;
+    }>;
 
-  for (const row of seriesRows) {
-    const bKey =
-      bucketKind === 'day'
-        ? row.local_day
-        : bucketKind === 'week'
-          ? weekStart(row.local_day)
-          : row.local_day.slice(0, 7);
-    const point = bucketMap.get(bKey);
-    if (!point) continue;
-    const tokens = Number(row.tokens ?? 0);
-    const apiCost = Number(row.api_cost_usd ?? 0);
-    const seriesKey = topKeySet.has(row.g_key) ? row.g_key : OTHER_SERIES_KEY;
-    const val = metric === 'cost' ? apiCost : tokens;
-    point.totalTokens += tokens;
-    point.totalCostUsd += apiCost;
-    point.values[seriesKey] = (point.values[seriesKey] ?? 0) + val;
+    for (const row of hourlyRows) {
+      const hour = String(new Date(Number(row.occurred_at)).getHours()).padStart(2, '0');
+      const point = bucketMap.get(`${singleDayKey}T${hour}`);
+      if (!point) continue;
+      const tokens = Number(row.tokens ?? 0);
+      const apiCost = Number(row.api_cost_usd ?? 0);
+      const seriesKey = topKeySet.has(row.g_key) ? row.g_key : OTHER_SERIES_KEY;
+      const val = metric === 'cost' ? apiCost : tokens;
+      point.totalTokens += tokens;
+      point.totalCostUsd += apiCost;
+      point.values[seriesKey] = (point.values[seriesKey] ?? 0) + val;
+    }
+  } else {
+    const seriesRows = db
+      .prepare(
+        `SELECT local_day,
+                ${groupKeySql} AS g_key,
+                COALESCE(SUM(total_tokens), 0) AS tokens,
+                COALESCE(SUM(CASE WHEN cost_kind = 'actual_estimate' AND cost_usd IS NOT NULL THEN cost_usd ELSE 0 END), 0) AS api_cost_usd
+         FROM usage_ledger ${scopeAnd} local_day >= ? AND local_day <= ?
+         GROUP BY local_day, g_key`,
+      )
+      .all(...scopeParams, chartStart, chartEnd) as Array<{
+      local_day: string;
+      g_key: string;
+      tokens: number;
+      api_cost_usd: number;
+    }>;
+
+    for (const row of seriesRows) {
+      const bKey =
+        bucketKind === 'day'
+          ? row.local_day
+          : bucketKind === 'week'
+            ? weekStart(row.local_day)
+            : row.local_day.slice(0, 7);
+      const point = bucketMap.get(bKey);
+      if (!point) continue;
+      const tokens = Number(row.tokens ?? 0);
+      const apiCost = Number(row.api_cost_usd ?? 0);
+      const seriesKey = topKeySet.has(row.g_key) ? row.g_key : OTHER_SERIES_KEY;
+      const val = metric === 'cost' ? apiCost : tokens;
+      point.totalTokens += tokens;
+      point.totalCostUsd += apiCost;
+      point.values[seriesKey] = (point.values[seriesKey] ?? 0) + val;
+    }
   }
 
   const legend: UsageSeriesLegendItem[] = topGroups.map((g, index) => ({
@@ -1016,7 +1116,23 @@ export function queryUsageDashboard(
     }));
   };
 
-  // Fetch only the requested page of runs via SQL LIMIT / OFFSET.
+  // Fetch only the requested page of runs via SQL LIMIT / OFFSET (supporting optional failed-only filter).
+  const runsConds = [...rangeConds];
+  if (filter.statusFilter === 'failed') {
+    runsConds.push("status IN ('failed', 'interrupted')");
+  }
+  const runsWhere = runsConds.length ? `WHERE ${runsConds.join(' AND ')}` : '';
+  const runsTotal =
+    filter.statusFilter === 'failed'
+      ? Number(
+          (
+            db.prepare(`SELECT COUNT(*) AS count FROM usage_ledger ${runsWhere}`).get(...rangeParams) as
+              | { count?: number }
+              | undefined
+          )?.count ?? 0,
+        )
+      : runCount;
+
   const pagedLedgerRows = db
     .prepare(
       `SELECT run_id, occurred_at, local_day, executor_kind, executor_id, executor_name, session_id,
@@ -1025,7 +1141,7 @@ export function queryUsageDashboard(
               cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, incomplete_usage,
               cost_kind, cost_usd, pricing_source, ttft_ms, duration_ms, generation_ms,
               tool_calls, tool_errors, child_runs, backfilled
-       FROM usage_ledger ${rangeWhere}
+       FROM usage_ledger ${runsWhere}
        ORDER BY occurred_at DESC
        LIMIT ? OFFSET ?`,
     )
@@ -1136,7 +1252,7 @@ export function queryUsageDashboard(
       tools: buildBreakdown('tools'),
     },
     runs: {
-      total: runCount,
+      total: runsTotal,
       items: pagedRuns,
     },
     quotas: queryUsageQuotas(store, options.reportsQuotaFor, now),

@@ -1,0 +1,372 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { UsageSettings } from '../../src/renderer/features/usage/UsageSettings';
+import type { UsageDashboardDto } from '../../src/shared/usage';
+import { flushUi, renderWithProviders } from './render-helper';
+
+function makeRichDashboard(overrides: Partial<UsageDashboardDto> = {}): UsageDashboardDto {
+  const now = Date.now();
+  return {
+    todayKey: '2026-12-17',
+    generatedAt: now,
+    range: '7d',
+    metric: 'tokens',
+    groupBy: 'model',
+    bucketKind: 'day',
+    totals: {
+      todayTokens: 420_000,
+      totalTokens: 2_850_000,
+      inputTokens: 900_000,
+      outputTokens: 350_000,
+      cacheReadTokens: 1_500_000,
+      cacheWriteTokens: 100_000,
+      reasoningTokens: 80_000,
+      cacheHitRate: 0.6,
+      cacheSavingsUsd: 4.05,
+      apiCostUsd: 0,
+      todayApiCostUsd: 0,
+      subscriptionValueUsd: 28.6,
+      runCount: 42,
+      succeededCount: 40,
+      failedCount: 2,
+      cancelledCount: 0,
+      successRate: 40 / 42,
+      avgTtftMs: 950,
+      p50TtftMs: 880,
+      p95TtftMs: 1_900,
+      avgDurationMs: 4_200,
+      avgTokensPerSec: 65,
+      p50TokensPerSec: 68.4,
+      p95TokensPerSec: 94.2,
+      modelCount: 2,
+      streak: { current: 6, longest: 14 },
+      toolCalls: 12,
+      toolErrors: 1,
+      childRuns: 0,
+      routedRuns: 10,
+      fallbackRuns: 1,
+      fallbackRate: 0.1,
+    },
+    integrity: {
+      collectionStartedAt: '2026-12-01',
+      earliestDay: '2026-12-01',
+      unpricedCount: 1,
+      incompleteCount: 0,
+      backfilledCount: 0,
+      pricingSourceLabel: 'models.dev cached catalog',
+      overrideCount: 0,
+    },
+    heatmap: {
+      mode: 'short',
+      days: [
+        { day: '2026-12-16', tokens: 1_200_000, apiCostUsd: 1.5, runs: 18 },
+        { day: '2026-12-17', tokens: 420_000, apiCostUsd: 0.5, runs: 8 },
+      ],
+    },
+    series: {
+      legend: [
+        {
+          key: 'claude:claude-sonnet-4-5',
+          label: 'claude-sonnet-4-5',
+          colorIndex: 1,
+          totalTokens: 2_000_000,
+          totalCostUsd: 0,
+        },
+        { key: 'pi:deepseek-chat', label: 'deepseek-chat', colorIndex: 2, totalTokens: 850_000, totalCostUsd: 2.1 },
+      ],
+      points: [
+        {
+          bucket: '2026-12-16',
+          label: '12-16',
+          startDay: '2026-12-16',
+          endDay: '2026-12-16',
+          totalTokens: 1_200_000,
+          totalCostUsd: 1.5,
+          values: { 'claude:claude-sonnet-4-5': 800_000, 'pi:deepseek-chat': 400_000 },
+        },
+        {
+          bucket: '2026-12-17',
+          label: '12-17',
+          startDay: '2026-12-17',
+          endDay: '2026-12-17',
+          totalTokens: 420_000,
+          totalCostUsd: 0.5,
+          values: { 'claude:claude-sonnet-4-5': 300_000, 'pi:deepseek-chat': 120_000 },
+        },
+      ],
+    },
+    breakdowns: {
+      model: [
+        {
+          key: 'claude:claude-sonnet-4-5',
+          label: 'claude-sonnet-4-5',
+          secondary: 'Claude Pro',
+          harness: 'claude',
+          colorIndex: 1,
+          runs: 30,
+          todayTokens: 300_000,
+          totalTokens: 2_000_000,
+          inputTokens: 600_000,
+          outputTokens: 250_000,
+          cacheReadTokens: 1_100_000,
+          cacheWriteTokens: 50_000,
+          reasoningTokens: 50_000,
+          share: 0.7,
+          cacheHitRate: 0.62,
+          apiCostUsd: 0,
+          subscriptionValueUsd: 28.6,
+          unpricedRuns: 0,
+          avgTtftMs: 900,
+          p50TtftMs: 850,
+          p95TtftMs: 1_800,
+          avgDurationMs: 4_000,
+          p50TokensPerSec: 70,
+          p95TokensPerSec: 95,
+          successRate: 1,
+          errorCount: 0,
+          fallbackCount: 0,
+        },
+        {
+          key: 'pi:deepseek-chat',
+          label: 'deepseek-chat',
+          secondary: 'DeepSeek',
+          harness: 'pi',
+          colorIndex: 2,
+          runs: 12,
+          todayTokens: 120_000,
+          totalTokens: 850_000,
+          inputTokens: 300_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 400_000,
+          cacheWriteTokens: 50_000,
+          reasoningTokens: 30_000,
+          share: 0.3,
+          cacheHitRate: 0.53,
+          apiCostUsd: 2.1,
+          subscriptionValueUsd: 0,
+          unpricedRuns: 0,
+          avgTtftMs: 1_050,
+          p50TtftMs: 920,
+          p95TtftMs: 2_100,
+          avgDurationMs: 4_500,
+          p50TokensPerSec: 64,
+          p95TokensPerSec: 88,
+          successRate: 10 / 12,
+          errorCount: 2,
+          fallbackCount: 1,
+        },
+      ],
+      provider: [],
+      harness: [],
+      executor: [],
+      trigger: [],
+      routing: [],
+      tools: [
+        {
+          key: 'tool:shell',
+          label: 'shell',
+          secondary: '1 failed',
+          colorIndex: 1,
+          runs: 12,
+          todayTokens: 0,
+          totalTokens: 12,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          share: 1,
+          cacheHitRate: null,
+          apiCostUsd: 0,
+          subscriptionValueUsd: 0,
+          unpricedRuns: 0,
+          avgTtftMs: null,
+          p50TtftMs: 320,
+          p95TtftMs: 980,
+          avgDurationMs: 410,
+          p50TokensPerSec: null,
+          p95TokensPerSec: null,
+          successRate: 11 / 12,
+          errorCount: 1,
+        },
+      ],
+    },
+    runs: {
+      total: 1,
+      items: [
+        {
+          runId: 'run-1',
+          occurredAt: now - 60_000,
+          localDay: '2026-12-17',
+          executorKind: 'bot',
+          executorId: 'bot-1',
+          executorName: 'Harbor',
+          sessionId: 'sess-1',
+          triggerKind: 'bot_message',
+          status: 'succeeded',
+          connectionName: 'Claude Pro',
+          harness: 'claude',
+          modelId: 'claude-sonnet-4-5',
+          billingKind: 'subscription',
+          inputTokens: 20_000,
+          outputTokens: 4_000,
+          cacheReadTokens: 10_000,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 34_000,
+          incompleteUsage: false,
+          costKind: 'subscription_value',
+          costUsd: 0.12,
+          pricingSource: 'catalog_bundled',
+          ttftMs: 850,
+          durationMs: 3_200,
+          tokensPerSec: 68.4,
+          toolCalls: 1,
+          toolErrors: 0,
+          childRuns: 0,
+        },
+      ],
+    },
+    quotas: [
+      {
+        connectionId: 'c-ds',
+        connectionName: 'DeepSeek',
+        harness: 'pi',
+        reportsQuota: true,
+        observedAt: now,
+        stale: false,
+        credits: true,
+        windows: [],
+        balances: [{ currency: 'CNY', amount: 48.2 }],
+      },
+      {
+        connectionId: 'c-or',
+        connectionName: 'OpenRouter',
+        harness: 'pi',
+        reportsQuota: true,
+        observedAt: now,
+        stale: false,
+        credits: true,
+        windows: [{ label: 'Limit', remaining: 73, paceRemainingPercent: null }],
+        balances: [{ currency: 'USD', amount: 14.6, total: 20 }],
+      },
+    ],
+    preferences: {
+      currency: 'CNY',
+      retentionDays: 90,
+      dailyBudgetUsd: 5,
+      monthlyBudgetUsd: 50,
+    },
+    budgetStatus: {
+      dailySpentUsd: 1,
+      monthlySpentUsd: 12.5,
+      dailyBudgetUsd: 5,
+      monthlyBudgetUsd: 50,
+      dailyState: 'ok',
+      monthlyState: 'ok',
+    },
+    pricingStatus: {
+      source: 'cached',
+      updatedAt: '2026-12-16T12:00:00Z',
+      modelCount: 240,
+      overrideCount: 0,
+      unpricedRuns: 1,
+    },
+    availableHarnesses: ['claude', 'pi'],
+    availableTriggers: ['bot_message'],
+    ...overrides,
+  };
+}
+
+let unmount: (() => void) | undefined;
+
+afterEach(() => {
+  unmount?.();
+  unmount = undefined;
+});
+
+describe('UsageSettings redesigned five-zone UI & pure SVG charts', () => {
+  it('renders monetary balances without fake 100%, pure SVG stacked chart, Hero cache savings, and budget progress', async () => {
+    const view = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': () => makeRichDashboard(),
+      },
+    });
+    unmount = view.unmount;
+    await flushUi(5);
+
+    // 1. Monetary balances: DeepSeek shows ¥48.20 (no 100%), OpenRouter shows $14.60 / $20.00 (no duplicate Limit bar)
+    const quotaText = view.container.querySelector('.usage-quota-grid')?.textContent ?? '';
+    expect(quotaText).toContain('¥48.20');
+    expect(quotaText).toContain('$14.60 / $20.00');
+    expect(quotaText).not.toContain('100%');
+    expect(quotaText).not.toContain('Limit');
+    expect(view.container.querySelector('.usage-balance-row[data-tone="healthy"]')).toBeTruthy();
+
+    // Breakdown share bars encode usage concentration tiers (`dominant` >= 50%, `significant` 25-49%)
+    expect(view.container.querySelector('.usage-share-fill[data-tier="dominant"]')).toBeTruthy();
+    expect(view.container.querySelector('.usage-share-fill[data-tier="significant"]')).toBeTruthy();
+
+    // 2. Pure SVG stacked bar chart rendered with zero solid-recharts wrapper
+    expect(view.container.querySelector('svg.usage-svg-chart')).toBeTruthy();
+    expect(view.container.querySelector('.recharts-wrapper')).toBeNull();
+
+    // 3. Hero stage shows CNY-converted cache savings & budget progress meters
+    const heroText = view.container.querySelector('.usage-hero-stage')?.textContent ?? '';
+    expect(heroText).toContain('2.85M');
+    expect(heroText).toContain('¥29.16'); // 4.05 * 7.2
+    expect(heroText).toContain('20%'); // daily budget 1/5
+    expect(heroText).toContain('25%'); // monthly budget 12.5/50
+
+    // 4. ActivityHeatmap integrates streak
+    const heatText = view.container.querySelector('.usage-heatmap-card')?.textContent ?? '';
+    expect(heatText).toContain('Streak 6d (best 14d)');
+  });
+
+  it('supports expandable breakdown detail drawer, row drill-down filtering, failed-only runs, and Manage modal', async () => {
+    const view = renderWithProviders(() => <UsageSettings desktop />, {
+      handlers: {
+        'usage.dashboard': () => makeRichDashboard(),
+      },
+    });
+    unmount = view.unmount;
+    await flushUi(5);
+
+    // Click first breakdown row to expand L1 detail drawer
+    const firstRow = view.container.querySelector('tr.usage-expandable-row') as HTMLTableRowElement;
+    expect(firstRow).toBeTruthy();
+    firstRow.click();
+    await flushUi(3);
+
+    const openDetail = view.container.querySelector('tr.usage-detail-row.open');
+    expect(openDetail).toBeTruthy();
+    expect(openDetail?.textContent).toContain('600K'); // Input tokens
+    expect(openDetail?.textContent).toContain('70 tok/s');
+
+    // Click "Filter dashboard" inside detail drawer -> passes `modelId` to usage.dashboard and shows drill chip
+    const drillBtn = openDetail?.querySelector('button.usage-ghost-btn') as HTMLButtonElement;
+    expect(drillBtn).toBeTruthy();
+    drillBtn.click();
+    await flushUi(4);
+
+    const dashboardCalls = view.bridge.calls.filter((c) => c.action === 'usage.dashboard');
+    expect(dashboardCalls[dashboardCalls.length - 1]?.input).toMatchObject({ modelId: 'claude-sonnet-4-5' });
+    expect(view.container.querySelector('.usage-drill-chip')?.textContent).toContain('claude-sonnet-4-5');
+
+    // Toggle "Failed only" in Recent Runs -> passes `statusFilter: 'failed'`
+    const failedToggle = view.container.querySelector('button.usage-toggle-pill') as HTMLButtonElement;
+    expect(failedToggle).toBeTruthy();
+    failedToggle.click();
+    await flushUi(4);
+
+    const afterFailedCalls = view.bridge.calls.filter((c) => c.action === 'usage.dashboard');
+    expect(afterFailedCalls[afterFailedCalls.length - 1]?.input).toMatchObject({ statusFilter: 'failed' });
+
+    // Open Manage modal via header Manage button
+    const manageBtn = view.container.querySelector('button.usage-manage-btn') as HTMLButtonElement;
+    expect(manageBtn).toBeTruthy();
+    manageBtn.click();
+    await flushUi(4);
+
+    expect(view.container.querySelector('.usage-manage-modal')).toBeTruthy();
+  });
+});

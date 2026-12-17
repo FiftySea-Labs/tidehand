@@ -1,4 +1,4 @@
-import { formatCompactTokens, formatCurrencyBalance } from '@tidehand/i18n';
+import { formatCompactTokens, formatCurrencyBalance, formatQuotaBalance } from '@tidehand/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type {
@@ -321,6 +321,13 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
               <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: '700' }}>
                 {formatUsd(totals?.apiCostUsd)}
               </Text>
+              {typeof totals?.subscriptionValueUsd === 'number' && totals.subscriptionValueUsd > 0 ? (
+                <Text style={[styles.tabularText, { color: theme.colors.muted, fontSize: 11.5 }]}>
+                  {tMobile(props.language, 'mobile.bots.subscriptionRefValue', {
+                    value: formatUsd(totals.subscriptionValueUsd),
+                  })}
+                </Text>
+              ) : null}
             </View>
             <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
@@ -454,6 +461,9 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
                 const balances = conn.balances ?? [];
                 const hasReadings = conn.windows.length > 0 || balances.length > 0;
                 const isBalanceOnly = conn.windows.length === 0 && balances.length > 0;
+                const hideSyntheticWindow =
+                  balances.length > 0 &&
+                  (conn.windows.length === 0 || (conn.windows.length === 1 && !conn.windows[0]?.resetsAt));
                 return (
                   <View key={conn.connectionId} style={{ gap: 6 }}>
                     <View style={styles.rowBetween}>
@@ -527,7 +537,7 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
                                     },
                                   ]}
                                 >
-                                  {formatCurrencyBalance(entry.amount, entry.currency)}
+                                  {formatQuotaBalance(entry)}
                                 </Text>
                               </View>
                               {breakdownParts.length > 0 ? (
@@ -538,62 +548,73 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
                             </View>
                           );
                         })}
-                        {conn.windows.map((win, idx) => {
-                          const resetText = formatQuotaResetIn(win.resetsAt, now, props.language);
-                          const pacePct =
-                            typeof win.paceRemainingPercent === 'number' && Number.isFinite(win.paceRemainingPercent)
-                              ? Math.max(2, Math.min(98, win.paceRemainingPercent))
-                              : null;
-                          return (
-                            <View key={`${conn.connectionId}:${idx}`} style={{ gap: 4 }}>
-                              <View style={styles.rowBetween}>
-                                <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{win.label}</Text>
-                                <View style={styles.quotaWinRight}>
-                                  {resetText ? (
-                                    <Text style={[styles.tabularText, { color: theme.colors.muted, fontSize: 11.5 }]}>
-                                      {resetText}
-                                    </Text>
-                                  ) : null}
-                                  <Text
+                        {!hideSyntheticWindow
+                          ? conn.windows.map((win, idx) => {
+                              const resetText = formatQuotaResetIn(win.resetsAt, now, props.language);
+                              const pacePct =
+                                typeof win.paceRemainingPercent === 'number' &&
+                                Number.isFinite(win.paceRemainingPercent)
+                                  ? Math.max(2, Math.min(98, win.paceRemainingPercent))
+                                  : null;
+                              return (
+                                <View key={`${conn.connectionId}:${idx}`} style={{ gap: 4 }}>
+                                  <View style={styles.rowBetween}>
+                                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{win.label}</Text>
+                                    <View style={styles.quotaWinRight}>
+                                      {resetText ? (
+                                        <Text
+                                          style={[styles.tabularText, { color: theme.colors.muted, fontSize: 11.5 }]}
+                                        >
+                                          {resetText}
+                                        </Text>
+                                      ) : null}
+                                      <Text
+                                        style={[
+                                          styles.tabularText,
+                                          { color: theme.colors.text, fontSize: 12, fontWeight: '600' },
+                                        ]}
+                                      >
+                                        {Math.round(win.remaining)}%
+                                      </Text>
+                                    </View>
+                                  </View>
+                                  <View
                                     style={[
-                                      styles.tabularText,
-                                      { color: theme.colors.text, fontSize: 12, fontWeight: '600' },
+                                      styles.barTrack,
+                                      styles.quotaBarTrack,
+                                      { backgroundColor: theme.colors.quiet },
                                     ]}
                                   >
-                                    {Math.round(win.remaining)}%
-                                  </Text>
+                                    <View
+                                      style={[
+                                        styles.barFill,
+                                        {
+                                          backgroundColor:
+                                            win.remaining <= 10
+                                              ? theme.colors.danger
+                                              : win.remaining <= 25
+                                                ? theme.colors.warning
+                                                : win.remaining <= 50
+                                                  ? theme.colors.info
+                                                  : theme.colors.success,
+                                          width: `${Math.max(0, Math.min(100, Math.round(win.remaining)))}%`,
+                                        },
+                                      ]}
+                                    />
+                                    {pacePct !== null ? (
+                                      <View
+                                        pointerEvents="none"
+                                        style={[
+                                          styles.quotaPaceMarker,
+                                          { left: `${pacePct}%`, backgroundColor: theme.colors.text },
+                                        ]}
+                                      />
+                                    ) : null}
+                                  </View>
                                 </View>
-                              </View>
-                              <View
-                                style={[styles.barTrack, styles.quotaBarTrack, { backgroundColor: theme.colors.quiet }]}
-                              >
-                                <View
-                                  style={[
-                                    styles.barFill,
-                                    {
-                                      backgroundColor:
-                                        win.remaining <= 15
-                                          ? theme.colors.danger
-                                          : win.remaining <= 35
-                                            ? theme.colors.warning
-                                            : theme.colors.accent,
-                                      width: `${Math.max(0, Math.min(100, Math.round(win.remaining)))}%`,
-                                    },
-                                  ]}
-                                />
-                                {pacePct !== null ? (
-                                  <View
-                                    pointerEvents="none"
-                                    style={[
-                                      styles.quotaPaceMarker,
-                                      { left: `${pacePct}%`, backgroundColor: theme.colors.text },
-                                    ]}
-                                  />
-                                ) : null}
-                              </View>
-                            </View>
-                          );
-                        })}
+                              );
+                            })
+                          : null}
                         {connErr ? (
                           <Text style={{ color: theme.colors.dangerFg, fontSize: 12, lineHeight: 17 }}>{connErr}</Text>
                         ) : null}

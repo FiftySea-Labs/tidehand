@@ -107,9 +107,6 @@ importers:
       solid-js:
         specifier: 2.0.4
         version: 2.0.4
-      solid-recharts:
-        specifier: 2.0.0-beta.1
-        version: 2.0.0-beta.1(@solidjs/web@2.0.4(solid-js@2.0.4))(solid-js@2.0.4)
       ssh-config:
         specifier: ^5.3.2
         version: 5.3.2
@@ -2879,12 +2876,6 @@ packages:
   solid-js@2.0.4:
     resolution: {integrity: sha512-RaBVDtzYGgQEAcMa9QgyT8UdzOayFgXJ1w1/f8vz7aoeF5tQDZwrHLfM1PDTIuprb8RdMWFGZwwyKCXtXEUX0w==}
     engines: {node: '>=22.12.0'}
-
-  solid-recharts@2.0.0-beta.1:
-    resolution: {integrity: sha512-SOdQNVw6U+wO/UibueXWV6+BnySC44jJB3p1HXqy4ic2XO/Dc5B3Zra800NS2gbzGywrwL30+701MZE6zbwnWg==}
-    peerDependencies:
-      '@solidjs/web': ^2.0.0-beta.17
-      solid-js: ^2.0.0-beta.17
 
   source-map-js@1.2.4:
     resolution: {integrity: sha512-J7ZjMvHd9O1fcT/5V09QWaaSl2BbWx3F6O08spde82Namf9UB0GxRVIPiNbVsdKkoizHiSpTodo3vp2bAy91MA==}
@@ -6108,13 +6099,6 @@ snapshots:
       '@solidjs/signals': 2.0.4
       seroval: 1.8.2
       seroval-plugins: 1.8.0(seroval@1.8.2)
-
-  solid-recharts@2.0.0-beta.1(@solidjs/web@2.0.4(solid-js@2.0.4))(solid-js@2.0.4):
-    dependencies:
-      '@solidjs/web': 2.0.4(solid-js@2.0.4)
-      d3-scale: 4.0.3
-      d3-shape: 3.2.1
-      solid-js: 2.0.4
 
   source-map-js@1.2.4: {}
 

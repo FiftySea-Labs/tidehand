@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
-import type { UsageHeatmapDay, UsageMetric } from '../../../../shared/usage';
+import type { UsageDisplayCurrency, UsageHeatmapDay, UsageMetric } from '../../../../shared/usage';
 import { usePreferences } from '../../../i18n/preferences';
 import { formatCompactTokens, formatUsd } from '../usage-format';
 
@@ -28,15 +28,16 @@ export function ActivityHeatmap(props: {
   mode: 'short' | 'year';
   days: UsageHeatmapDay[];
   metric: UsageMetric;
+  currency: UsageDisplayCurrency;
+  streak: { current: number; longest: number };
   selectedDay?: string | null;
   onSelectDay: (day: string) => void;
 }) {
-  const { language, t } = usePreferences();
-  const [hovered, setHovered] = createSignal<UsageHeatmapDay | null>(null);
+  const { t } = usePreferences();
+  const [hovered, setHovered] = createSignal<{ day: UsageHeatmapDay; colPct: number } | null>(null);
   let scrollRef: HTMLDivElement | undefined;
   const locale = () => t('desktop.operations.enUs');
 
-  // Always align the heatmap viewport to the latest dates on the right edge.
   createEffect(
     () => [props.days.length, props.mode] as const,
     () => {
@@ -56,7 +57,7 @@ export function ActivityHeatmap(props: {
     if (rows === 7 && days.length > 0) {
       const first = days[0]!;
       const [y, m, d] = first.day.split('-').map(Number);
-      const pad = (new Date(y, (m ?? 1) - 1, d ?? 1).getDay() + 6) % 7; // Mon=0
+      const pad = (new Date(y, (m ?? 1) - 1, d ?? 1).getDay() + 6) % 7;
       const padded: Array<UsageHeatmapDay | null> = [...Array<null>(pad).fill(null), ...days];
       for (let i = 0; i < padded.length; i += 7) {
         const col = padded.slice(i, i + 7);
@@ -95,100 +96,109 @@ export function ActivityHeatmap(props: {
   const metricValue = (day: UsageHeatmapDay) => (props.metric === 'cost' ? day.apiCostUsd : day.tokens);
 
   return (
-    <section class="usage-section">
-      <header class="usage-section-head">
+    <section class="usage-heatmap-card" aria-label={t('desktop.usage.activity')}>
+      <header class="usage-heatmap-head">
         <div class="usage-section-title">
           <h3>{t('desktop.usage.activity')}</h3>
-          <span class="muted">
+          <span class="muted usage-heatmap-meta">
             {t('desktop.usage.activeDaysRange', {
               count: grid().activeCount,
               range: t(props.mode === 'year' ? 'desktop.usage.range52Weeks' : 'desktop.usage.rangeRecent7Months'),
             })}
+            {' · '}
+            {t('desktop.usage.streakDBestD', {
+              current: props.streak.current,
+              longest: props.streak.longest,
+            })}
           </span>
         </div>
-        <Show
-          when={hovered()}
-          fallback={
-            <div class="usage-heatmap-legend" aria-hidden="true">
-              <span class="muted">{t('desktop.usage.less')}</span>
-              <For each={[0, 1, 2, 3, 4] as const}>
-                {(level) => <span class="usage-heat-swatch" data-level={level} />}
-              </For>
-              <span class="muted">{t('desktop.usage.more')}</span>
-            </div>
-          }
-        >
-          {(day) => (
-            <div class="usage-heatmap-readout" role="status">
-              <strong>{fullDateLabel(day().day, locale())}</strong>
-              <span>{formatCompactTokens(day().tokens)} tokens</span>
-              <Show when={day().apiCostUsd > 0}>
-                <span>{formatUsd(day().apiCostUsd)}</span>
+        <div class="usage-heatmap-legend" aria-hidden="true">
+          <span class="muted">{t('desktop.usage.less')}</span>
+          <For each={[0, 1, 2, 3, 4] as const}>{(level) => <span class="usage-heat-swatch" data-level={level} />}</For>
+          <span class="muted">{t('desktop.usage.more')}</span>
+        </div>
+      </header>
+
+      <div class="usage-heatmap-stage" onPointerLeave={() => setHovered(null)}>
+        <div ref={scrollRef} class="usage-heatmap-scroll">
+          <div
+            class="usage-heatmap-months"
+            style={{ 'grid-template-columns': `repeat(${grid().cols.length}, minmax(8px, 1fr))` }}
+            aria-hidden="true"
+          >
+            <For each={grid().months}>
+              {(m) => (
+                <span class="usage-heatmap-month" style={{ 'grid-column': `${m.col + 1} / span 3` }}>
+                  {m.label}
+                </span>
+              )}
+            </For>
+          </div>
+          <div
+            class="usage-heatmap-grid"
+            style={{
+              'grid-template-columns': `repeat(${grid().cols.length}, minmax(8px, 1fr))`,
+              'grid-template-rows': `repeat(${grid().rows}, 12px)`,
+            }}
+          >
+            <For each={grid().cols}>
+              {(col, colIdx) => (
+                <For each={col}>
+                  {(cell, rowIdx) => (
+                    <Show
+                      when={cell}
+                      fallback={
+                        <span
+                          class="usage-heat-cell empty"
+                          style={{ 'grid-column': colIdx() + 1, 'grid-row': rowIdx() + 1 }}
+                          aria-hidden="true"
+                        />
+                      }
+                    >
+                      {(day) => {
+                        const level = () => heatLevel(metricValue(day()), grid().max);
+                        const selected = () => props.selectedDay === day().day;
+                        const colPct = () => ((colIdx() + 0.5) / Math.max(1, grid().cols.length)) * 100;
+                        return (
+                          <button
+                            type="button"
+                            class="usage-heat-cell"
+                            style={{ 'grid-column': colIdx() + 1, 'grid-row': rowIdx() + 1 }}
+                            data-level={level()}
+                            aria-pressed={selected() ? 'true' : 'false'}
+                            aria-label={`${fullDateLabel(day().day, locale())} · ${formatCompactTokens(day().tokens)} tokens`}
+                            onPointerEnter={() => setHovered({ day: day(), colPct: colPct() })}
+                            onFocus={() => setHovered({ day: day(), colPct: colPct() })}
+                            onBlur={() => setHovered((cur) => (cur?.day.day === day().day ? null : cur))}
+                            onClick={() => props.onSelectDay(day().day)}
+                          />
+                        );
+                      }}
+                    </Show>
+                  )}
+                </For>
+              )}
+            </For>
+          </div>
+        </div>
+
+        {/* Non-shifting L3 floating readout anchored above the grid */}
+        <Show when={hovered()}>
+          {(entry) => (
+            <div
+              class={`usage-heatmap-tooltip${entry().colPct > 70 ? ' align-right' : entry().colPct < 24 ? ' align-left' : ''}`}
+              style={{ left: `${Math.max(6, Math.min(94, entry().colPct))}%` }}
+              role="status"
+            >
+              <strong>{fullDateLabel(entry().day.day, locale())}</strong>
+              <span class="usage-num">{formatCompactTokens(entry().day.tokens)} tok</span>
+              <Show when={entry().day.apiCostUsd > 0}>
+                <span class="usage-num">{formatUsd(entry().day.apiCostUsd, false, props.currency)}</span>
               </Show>
-              <span class="muted">{t('desktop.usage.runs2', { runs: day().runs })}</span>
+              <span class="muted">{t('desktop.usage.runs2', { runs: entry().day.runs })}</span>
             </div>
           )}
         </Show>
-      </header>
-      <div ref={scrollRef} class="usage-heatmap-scroll">
-        <div
-          class="usage-heatmap-months"
-          style={{ 'grid-template-columns': `repeat(${grid().cols.length}, minmax(12px, 1fr))` }}
-          aria-hidden="true"
-        >
-          <For each={grid().months}>
-            {(m) => (
-              <span class="usage-heatmap-month" style={{ 'grid-column': `${m.col + 1} / span 3` }}>
-                {m.label}
-              </span>
-            )}
-          </For>
-        </div>
-        <div
-          class="usage-heatmap-grid"
-          style={{
-            'grid-template-columns': `repeat(${grid().cols.length}, minmax(12px, 1fr))`,
-            'grid-template-rows': `repeat(${grid().rows}, 12px)`,
-          }}
-          onPointerLeave={() => setHovered(null)}
-        >
-          <For each={grid().cols}>
-            {(col, colIdx) => (
-              <For each={col}>
-                {(cell, rowIdx) => (
-                  <Show
-                    when={cell}
-                    fallback={
-                      <span
-                        class="usage-heat-cell empty"
-                        style={{ 'grid-column': colIdx() + 1, 'grid-row': rowIdx() + 1 }}
-                        aria-hidden="true"
-                      />
-                    }
-                  >
-                    {(day) => {
-                      const level = () => heatLevel(metricValue(day()), grid().max);
-                      const selected = () => props.selectedDay === day().day;
-                      return (
-                        <button
-                          type="button"
-                          class="usage-heat-cell"
-                          style={{ 'grid-column': colIdx() + 1, 'grid-row': rowIdx() + 1 }}
-                          data-level={level()}
-                          aria-pressed={selected() ? 'true' : 'false'}
-                          aria-label={`${fullDateLabel(day().day, locale())} · ${formatCompactTokens(day().tokens)} tokens`}
-                          onPointerEnter={() => setHovered(day())}
-                          onFocus={() => setHovered(day())}
-                          onClick={() => props.onSelectDay(day().day)}
-                        />
-                      );
-                    }}
-                  </Show>
-                )}
-              </For>
-            )}
-          </For>
-        </div>
       </div>
     </section>
   );
