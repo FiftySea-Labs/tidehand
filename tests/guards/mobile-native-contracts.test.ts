@@ -150,6 +150,9 @@ test('Android Live Update native delivery, module serialization, FCM terminal cl
   const moduleSrc = readRepoFile(
     'apps/mobile/modules/tidehand-live-activity/android/src/main/java/com/fiftysea/tidehand/mobile/liveactivity/TideHandLiveActivityModule.kt',
   );
+  const expirySrc = readRepoFile(
+    'apps/mobile/modules/tidehand-live-activity/android/src/main/java/com/fiftysea/tidehand/mobile/liveactivity/LiveActivityExpiryReceiver.kt',
+  );
   const messagingSrc = readRepoFile(
     'apps/mobile/modules/tidehand-push-seal/android/src/main/java/com/fiftysea/tidehand/mobile/pushseal/TideHandMessagingService.kt',
   );
@@ -159,21 +162,33 @@ test('Android Live Update native delivery, module serialization, FCM terminal cl
   assert.equal((deliverySrc.match(/\.setTimeoutAfter\(timeoutMs\)/g) ?? []).length, 2);
   assert.match(deliverySrc, /const val RUNNING_TIMEOUT_MS = 3L \* 60L \* 1000L/);
   assert.match(deliverySrc, /const val TERMINAL_TIMEOUT_MS = 20L \* 1000L/);
-  // Serialized lock & monotonic sequence guard prevent out-of-order startOrUpdate overwriting end.
+  // Process-scoped monotonic sequence & stateLock live together in LiveActivityDelivery singleton.
+  assert.match(deliverySrc, /private val nextOpSeq = AtomicLong\(0L\)/);
+  assert.match(deliverySrc, /fun nextSeq\(\): Long = nextOpSeq\.incrementAndGet\(\)/);
   assert.match(deliverySrc, /synchronized\(stateLock\)/);
   assert.match(deliverySrc, /if \(seq > 0L && seq < lastAppliedSeq\) return true/);
-  // markStale never resurrects an expired/cancelled notification.
+  assert.match(deliverySrc, /it\.id == NOTIFICATION_ID && it\.tag == null/);
+  // Non-resurrection guards on end(), markStale(), and expectedCycleId-scoped cancel().
+  assert.match(deliverySrc, /if \(!areNotificationsEnabled\(context\) \|\| !currentlyShown\)/);
   assert.match(deliverySrc, /if \(activeCycleId != cycleId \|\| !hasActiveNotification\(context\)\)/);
-  // Module assigns monotonic sequence numbers and exposes hasActiveNotification.
-  assert.match(moduleSrc, /private val nextOpSeq = AtomicLong\(0L\)/);
+  assert.match(
+    deliverySrc,
+    /if \(expectedCycleId != null && activeCycleId != null && activeCycleId != expectedCycleId\)/,
+  );
+  assert.match(expirySrc, /LiveActivityDelivery\.cancel\(appCtx, expectedCycleId = cycleId\.ifBlank \{ null \}\)/);
+  // Module delegates sequence generation to singleton and exposes hasActiveNotification.
+  assert.doesNotMatch(moduleSrc, /private val nextOpSeq/);
+  assert.match(moduleSrc, /LiveActivityDelivery\.nextSeq\(\)/);
   assert.match(moduleSrc, /Function\("hasActiveNotification"\)/);
-  // FCM terminal push cancels stale Live Update notification ID 7042.
+  // FCM terminal push cancels single-run 7042 banner while preserving multi-run/attention metadata.
+  assert.match(deliverySrc, /const val EXTRA_META_STATUS = "tidehand_la_status"/);
   assert.match(messagingSrc, /const val LIVE_ACTIVITY_NOTIFICATION_ID = 7042/);
-  assert.match(messagingSrc, /opened\?\.kind == "run\.completed" \|\| opened\?\.kind == "run\.failed"/);
+  assert.match(messagingSrc, /shouldCancelLiveActivityForTerminalPush\(manager\)/);
+  assert.match(messagingSrc, /status == "attention" \|\| attentionCount > 0 \|\| runningCount > 1/);
   assert.match(messagingSrc, /manager\.cancel\(LIVE_ACTIVITY_NOTIFICATION_ID\)/);
-  // Foreground resume awaits pool recovery before firing catch-up RPCs.
+  // Foreground resume awaits pool recovery and guards against stale/re-entrant background transitions.
   assert.match(
     osLifecycleSrc,
-    /\.onAppStateChange\(mapped\)[\s\S]*?\.finally\(\(\) => \{\s*if \(mounted\) onForegroundActive\(\);/,
+    /\.onAppStateChange\(mapped\)[\s\S]*?\.finally\(\(\) => \{\s*if \(mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef\.current === pool\) \{\s*onForegroundActive\(\);/,
   );
 });

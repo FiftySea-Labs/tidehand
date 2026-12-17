@@ -1089,3 +1089,94 @@ test('sweepOrphanIfIdle clears leftover native notification on foreground resume
 
   ctrl.dispose();
 });
+
+test('heartbeat skips redundant renewal when regular updates arrive and cancels cleanly on attention, dismiss, disable, and dispose', () => {
+  const fake = createFakeAdapter();
+  let nowVal = 1_760_000_000_000;
+  let nextTimerId = 1;
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+
+  const ctrl = createLiveActivityController({
+    adapter: fake.adapter,
+    isEnabled: () => true,
+    now: () => nowVal,
+    heartbeatIntervalMs: LIVE_ACTIVITY_HEARTBEAT_MS,
+    scheduleTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    },
+    cancelTimer: (handle) => {
+      timers.delete(handle as unknown as number);
+    },
+  });
+
+  const runInput = (stepTitle: string, waitingApproval = false) =>
+    makeBaseInput({
+      nowMs: undefined,
+      activeRuns: {
+        'run-hb': {
+          runId: 'run-hb',
+          status: waitingApproval ? 'waiting_approval' : 'running',
+          text: '',
+          reasoningText: '',
+          startedAt: 1_760_000_000_000,
+          steps: [{ id: 's1', title: stepTitle, status: 'running' }],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-hb': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+      attentions: waitingApproval
+        ? [
+            {
+              id: 'att-hb',
+              runId: 'run-hb',
+              kind: 'approval',
+              status: 'pending',
+              createdAt: nowVal,
+              version: 1,
+              details: { toolName: 'run_shell' },
+            },
+          ]
+        : [],
+    });
+
+  // Initial running update arms heartbeat for 90s.
+  ctrl.reconcile(runInput('Step 1'));
+  assert.equal(fake.started.length, 1);
+  assert.equal(timers.size, 1);
+
+  // Regular update at +40s reschedules heartbeat without issuing a redundant heartbeat.
+  nowVal += 40_000;
+  ctrl.reconcile(runInput('Step 2'));
+  assert.equal(fake.started.length, 2);
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0]!.ms, LIVE_ACTIVITY_HEARTBEAT_MS);
+
+  // Transition to attention cancels running heartbeat.
+  nowVal += 10_000;
+  ctrl.reconcile(runInput('Step 2', true));
+  assert.equal(timers.size, 0);
+
+  // Back to running re-arms heartbeat; manual swipe-dismiss cancels it.
+  nowVal += 10_000;
+  ctrl.reconcile(runInput('Step 3'));
+  assert.equal(timers.size, 1);
+  fake.emitDismiss(fake.started.at(-1)!.cycleId);
+  assert.equal(timers.size, 0);
+
+  // New cycle after idle -> disable cancels heartbeat.
+  nowVal += 10_000;
+  ctrl.reconcile(makeBaseInput({ nowMs: undefined }));
+  ctrl.reconcile(runInput('Step 4'));
+  assert.equal(timers.size, 1);
+  ctrl.setEnabled(false);
+  assert.equal(timers.size, 0);
+
+  // Re-enable -> running -> dispose cancels heartbeat cleanly.
+  ctrl.setEnabled(true);
+  ctrl.reconcile(runInput('Step 5'));
+  assert.equal(timers.size, 1);
+  ctrl.dispose();
+  assert.equal(timers.size, 0);
+});

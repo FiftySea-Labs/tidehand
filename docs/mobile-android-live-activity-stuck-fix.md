@@ -32,24 +32,26 @@ End-to-end audit across the Android native Live Activity module, Android FCM pus
 
 - **System-enforced `setTimeoutAfter(...)` (`LiveActivityDelivery.kt`)**:
   - Apply `builder.setTimeoutAfter(timeoutMs)` in both `buildNotification` (API 26–35) and `buildPromotedApi36Notification` (API 36+):
-    - `running`: `RUNNING_TIMEOUT_MS = 180_000L` (3 minutes, enforced directly by Android `system_server` `NotificationManagerService` with zero app wakeup required; legitimately long online runs are renewed via JS heartbeat every 90s).
+    - `running`: `RUNNING_TIMEOUT_MS = 180_000L` (3 minutes, enforced directly by Android `system_server` `NotificationManagerService` with zero app wakeup required; legitimately long foreground/active runs are renewed via JS heartbeat every 90s. Trade-off note: on Android, React Native's `JavaTimerManager.onHostPause()` pauses JS `setTimeout` while backgrounded, so a backgrounded run with zero stream events for >3 minutes intentionally auto-clears via `setTimeoutAfter` rather than risking a 39-minute zombie notification, and resumes cleanly on the next stream event or on foreground return via `needsHeartbeatRefresh`).
     - `attention`: `ATTENTION_TIMEOUT_MS = 3_600_000L` (60 minutes).
     - `completed` / `failed`: `TERMINAL_TIMEOUT_MS = 20_000L` (20 seconds).
     - `stale`: `STALE_TIMEOUT_MS = 60_000L` (60 seconds).
   - Cancel any pending `AlarmManager` expiry alarm for `running` / `attention` states (relying on `setTimeoutAfter` so OEM-deferred alarms can never resurrect an expired notification as `"Stale"`). Keep `EXPIRY_MODE_CANCEL` alarm only as a belt-and-suspenders guard on terminal `completed`/`failed` banners.
   - Guard `markStale` (retained for compatibility) so it only posts if `cycleId == activeCycleId` and `hasActiveNotification(context)` is `true`.
-- **Serialized monotonic sequence protection (`TideHandLiveActivityModule.kt` + `LiveActivityDelivery.kt`)**:
-  - Track `nextOpSeq: AtomicLong` in `TideHandLiveActivityModule` and pass monotonic `seq` into `LiveActivityDelivery.showOrUpdate`, `end`, and `cancel`.
+- **Serialized process-scoped monotonic sequence protection (`LiveActivityDelivery.kt` + `TideHandLiveActivityModule.kt` + `LiveActivityExpiryReceiver.kt`)**:
+  - Host `nextOpSeq: AtomicLong` inside process-level singleton `object LiveActivityDelivery` (exposed via `LiveActivityDelivery.nextSeq()`) so `nextOpSeq` and `lastAppliedSeq` share the exact same lifecycle across React Native reloads / Activity recreations.
   - Synchronize all state transitions and `NotificationManager` calls under a dedicated `stateLock` monitor in `LiveActivityDelivery`.
   - Drop out-of-order calls where `seq > 0L && seq < lastAppliedSeq`.
-  - Track `activeCycleId`; refuse to post a brand-new `completed`/`failed` notification when `activeCycleId == null`, and clear `activeCycleId` on `end`/`cancel`.
+  - Track `activeCycleId`; refuse to post a brand-new `completed`/`failed` notification in `showOrUpdate` when `activeCycleId == null`, and guard `end(..., immediate = false)` so terminal banners are never resurrected if `NOTIFICATION_ID = 7042` has already expired or been cancelled in the notification shade.
+  - Pass `expectedCycleId` from `LiveActivityExpiryReceiver` into `LiveActivityDelivery.cancel(...)` so a delayed prior-cycle alarm can never cancel a newer cycle's active notification.
 - **Native active notification probe (`hasActiveNotification`)**:
-  - Expose synchronous `Function("hasActiveNotification")` on Android (`NotificationManager.activeNotifications.any { it.id == NOTIFICATION_ID }` on API 23+) and iOS (`Activity<TideHandLiveActivityAttributes>.activities.contains { $0.activityState != .dismissed }`).
+  - Expose synchronous `Function("hasActiveNotification")` on Android (`NotificationManager.activeNotifications.any { it.id == NOTIFICATION_ID && it.tag == null }` on API 23+) and iOS (`Activity<TideHandLiveActivityAttributes>.activities.contains { $0.activityState != .dismissed }`).
   - Export `hasActiveNativeLiveActivity()` in `apps/mobile/modules/tidehand-live-activity/index.ts`.
 
 ### 2. Android FCM Terminal Push Cleanup (`apps/mobile/modules/tidehand-push-seal/`)
 
-- In `TideHandMessagingService.kt`, when a decrypted sealed push has `opened?.kind == "run.completed" || opened?.kind == "run.failed"`, call `manager.cancel(LIVE_ACTIVITY_NOTIFICATION_ID)` (`7042`) on `NotificationManager` before/alongside posting the result alert. No cross-module Gradle dependency is introduced; non-GMS devices continue to rely on `setTimeoutAfter` and foreground/reconnect reconciliation without requiring FCM.
+- `LiveActivityDelivery` attaches lightweight notification extras (`tidehand_la_status`, `tidehand_la_running_count`, `tidehand_la_attention_count`) to both API 26–35 and API 36+ builders.
+- In `TideHandMessagingService.kt`, when a decrypted sealed push has `opened?.kind == "run.completed" || opened?.kind == "run.failed"`, inspect active notification `7042` extras on API 23+: preserve the banner if `status == "attention"`, `attentionCount > 0`, or `runningCount > 1`, and cancel `LIVE_ACTIVITY_NOTIFICATION_ID = 7042` for single-run progress banners. No cross-module Gradle dependency is introduced; non-GMS devices continue to rely on `setTimeoutAfter` and foreground/reconnect reconciliation without requiring FCM.
 
 ### 3. Mobile JS Heartbeat Renewal, Foreground Orphan Sweep & Background Disconnect Detection
 
@@ -65,12 +67,13 @@ End-to-end audit across the Android native Live Activity module, Android FCM pus
 ### 4. Authoritative Reconnect, Foreground Resume & BOT Hydration Reconciliation
 
 - **Reconnect stale `activeRuns` pruning (`activeRunSyncHelpers.ts` + `RemoteAppContext.tsx`)**:
-  - Add `reconcileStaleActiveRunsAgainstSnapshot(...)`: after reconnect `remote.syncSnapshot` + `catchUpRun` attempts, any run that existed in `preSnapshotRunIds` (captured before `fetchHostSnapshotOrLegacy` started) that is still `isRunStatusActive` in `useRunStreamStore.activeRuns` and absent from authoritative `fetched.activeRunIds` is force-converged to terminal (`status: 'succeeded'`, `endedAt: now`), cleared from `streamBatcher` and `runTargets`, and unsubscribed from `run:<id>`.
+  - Add `reconcileStaleActiveRunsAgainstSnapshot(...)`: after reconnect `remote.syncSnapshot` + `catchUpRun` attempts, any run that existed in `preSnapshotRunIds` (captured before `fetchHostSnapshotOrLegacy` started) that is still `isRunStatusActive` in `useRunStreamStore.activeRuns` and absent from authoritative `fetched.activeRunIds` is force-converged to terminal (`status: 'succeeded'`, `endedAt: now`, preserving `lastSeq >= current.lastSeq` so `shouldApplyRunSnapshot` never rejects the write against a freshly recreated `chatCtrl`), cleared from `streamBatcher` and `runTargets`, and unsubscribed from `run:<id>`.
   - Intersecting with `preSnapshotRunIds` guarantees newly-triggered runs started concurrently during reconnect are never pruned.
 - **`conversations.openBot` empty/partial active run reconciliation (`hydrateBotActiveRuns.ts` + `RemoteAppContext.tsx`)**:
-  - Capture `preOpenBotRunIds` (currently active `bot` runs belonging to `botId`) before invoking `conversations.openBot`, and pass them into `applyHydratedBotActiveRuns` (or reconcile in `hydrateBotActiveRuns`). Any pre-existing active run for `botId` absent from `opened.activeRuns` (including when `opened.activeRuns` is `[]`) is converged cleanly.
-- **Foreground resume ordering (`useOsAndPushLifecycle.ts`)**:
-  - On `AppState -> active`, await `poolRef.current?.onAppStateChange('active')` (with a safe fallback when `poolRef.current` is null) before calling `onForegroundActive()`, ensuring `runForegroundSessionCatchUp` always runs against a verified-live or freshly reconnected RPC client.
+  - Capture `preOpenBotRunIds` (currently active `bot` runs belonging to `botId`) before invoking `conversations.openBot`, and pass `{ preExistingBotRunIds: preOpenBotRunIds }` into `hydrateBotActiveRuns` / `applyHydratedBotActiveRuns`. Any pre-existing active run for `botId` absent from `opened.activeRuns` (including when `opened.activeRuns` is `[]`) is converged cleanly.
+- **Foreground resume ordering (`useOsAndPushLifecycle.ts` + `packages/remote-client/src/host-pool.ts`)**:
+  - On `AppState -> active`, `host-pool.ts` awaits the active host's foreground probe/reconnect while launching secondary host recovery concurrently in the background (preventing offline secondary hosts from head-of-line blocking active-host recovery).
+  - `useOsAndPushLifecycle.ts` awaits `poolRef.current?.onAppStateChange('active')` and verifies `mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef.current === pool` before calling `onForegroundActive()`, preventing stale or duplicate catch-ups during rapid foreground/background toggles.
 
 ## Failure Handling & Acceptance Criteria
 

@@ -124,20 +124,26 @@ export function useOsAndPushLifecycle(params: {
       }
     });
 
+    let appStateSeq = 0;
+    let latestMappedState = mapAppState(AppState.currentState);
     const offAppState = subscribeEffectiveAppState((next) => {
       const mapped = mapAppState(next);
+      const seq = ++appStateSeq;
+      latestMappedState = mapped;
       lanDiscovery.setEnvironment({ appState: mapped });
       if (mapped === 'active') {
         clearFormatCaches();
         const pool = poolRef.current;
         if (pool) {
-          // Await connection liveness probe / foreground reconnect before catching up tracked runs
+          // Await active-host liveness probe / foreground reconnect before catching up tracked runs
           // so catch-up RPCs never fire against a stale background socket and fail silently.
           void pool
             .onAppStateChange(mapped)
             .catch(() => {})
             .finally(() => {
-              if (mounted) onForegroundActive();
+              if (mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef.current === pool) {
+                onForegroundActive();
+              }
             });
         } else {
           onForegroundActive();

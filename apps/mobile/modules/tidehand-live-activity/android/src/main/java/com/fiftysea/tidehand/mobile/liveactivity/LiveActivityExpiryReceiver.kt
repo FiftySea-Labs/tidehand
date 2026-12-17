@@ -19,6 +19,6 @@ class LiveActivityExpiryReceiver : BroadcastReceiver() {
       LiveActivityDelivery.markStale(appCtx, cycleId, entityName, deepLink)
       return
     }
-    LiveActivityDelivery.cancel(appCtx)
+    LiveActivityDelivery.cancel(appCtx, expectedCycleId = cycleId.ifBlank { null })
   }
 }

@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class LiveActivityState(
   val cycleId: String,
@@ -60,11 +61,15 @@ internal object LiveActivityDelivery {
   const val EXTRA_EXPIRY_MODE = "expiryMode"
   const val EXTRA_ENTITY_NAME = "entityName"
   const val EXTRA_DEEP_LINK = "deepLink"
+  const val EXTRA_META_STATUS = "tidehand_la_status"
+  const val EXTRA_META_RUNNING_COUNT = "tidehand_la_running_count"
+  const val EXTRA_META_ATTENTION_COUNT = "tidehand_la_attention_count"
 
   const val EXPIRY_MODE_STALE = "stale"
   const val EXPIRY_MODE_CANCEL = "cancel"
 
   private val stateLock = Any()
+  private val nextOpSeq = AtomicLong(0L)
 
   @Volatile
   private var lastAppliedSeq: Long = 0L
@@ -74,6 +79,8 @@ internal object LiveActivityDelivery {
 
   @Volatile
   var onDismissedCallback: ((String) -> Unit)? = null
+
+  fun nextSeq(): Long = nextOpSeq.incrementAndGet()
 
   fun isPromotedSupported(): Boolean = Build.VERSION.SDK_INT >= 36
 
@@ -96,7 +103,7 @@ internal object LiveActivityDelivery {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
     return try {
-      manager.activeNotifications.any { it.id == NOTIFICATION_ID }
+      manager.activeNotifications.any { it.id == NOTIFICATION_ID && it.tag == null }
     } catch (_: Throwable) {
       false
     }
@@ -191,6 +198,7 @@ internal object LiveActivityDelivery {
       if (seq > 0L && seq < lastAppliedSeq) return true
       if (seq > 0L) lastAppliedSeq = seq
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+      val hadActive = activeCycleId != null
       activeCycleId = null
       if (immediate || state == null) {
         cancelExpiryAlarm(context)
@@ -198,6 +206,18 @@ internal object LiveActivityDelivery {
         return true
       }
       if (getDismissedCycleId(context) == state.cycleId) {
+        cancelExpiryAlarm(context)
+        manager.cancel(NOTIFICATION_ID)
+        return true
+      }
+      // Never resurrect a terminal "Completed"/"Failed" banner if the notification already timed out,
+      // was cancelled by FCM, or was never shown in the shade.
+      val currentlyShown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        hasActiveNotification(context)
+      } else {
+        hadActive
+      }
+      if (!areNotificationsEnabled(context) || !currentlyShown) {
         cancelExpiryAlarm(context)
         manager.cancel(NOTIFICATION_ID)
         return true
@@ -246,9 +266,12 @@ internal object LiveActivityDelivery {
     }
   }
 
-  fun cancel(context: Context, seq: Long = 0L) {
+  fun cancel(context: Context, seq: Long = 0L, expectedCycleId: String? = null) {
     synchronized(stateLock) {
       if (seq > 0L && seq < lastAppliedSeq) return
+      if (expectedCycleId != null && activeCycleId != null && activeCycleId != expectedCycleId) {
+        return
+      }
       if (seq > 0L) lastAppliedSeq = seq
       activeCycleId = null
       cancelExpiryAlarm(context)
@@ -317,6 +340,12 @@ internal object LiveActivityDelivery {
       )
     }
 
+    val metaExtras = Bundle().apply {
+      putString(EXTRA_META_STATUS, state.status)
+      putInt(EXTRA_META_RUNNING_COUNT, state.runningCount)
+      putInt(EXTRA_META_ATTENTION_COUNT, state.attentionCount)
+    }
+
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(smallIconRes)
       .setContentTitle(title)
@@ -332,6 +361,7 @@ internal object LiveActivityDelivery {
       .setContentIntent(contentPendingIntent)
       .setDeleteIntent(dismissPendingIntent)
       .setTimeoutAfter(timeoutMs)
+      .addExtras(metaExtras)
 
     if (state.startedAtEpochSec > 0 && state.status == "running" && !state.isStale) {
       builder.setWhen((state.startedAtEpochSec * 1000.0).toLong())
@@ -373,6 +403,9 @@ internal object LiveActivityDelivery {
 
     val extras = Bundle().apply {
       putBoolean("android.requestPromotedOngoing", true)
+      putString(EXTRA_META_STATUS, state.status)
+      putInt(EXTRA_META_RUNNING_COUNT, state.runningCount)
+      putInt(EXTRA_META_ATTENTION_COUNT, state.attentionCount)
     }
 
     val builder = Notification.Builder(context, CHANNEL_ID)

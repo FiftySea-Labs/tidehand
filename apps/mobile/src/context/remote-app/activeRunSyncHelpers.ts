@@ -377,10 +377,17 @@ export function reconcileStaleActiveRunsAgainstSnapshot(params: {
     if (!current || !isRunStatusActive(current.status)) continue;
 
     deleteBatchedRun?.(runId);
-    const settled: MobileActiveRunStream = chatCtrl?.reconcileRunSnapshot(runId, { status: 'succeeded', endedAt }) ?? {
-      ...current,
+    const reconciled = chatCtrl?.reconcileRunSnapshot(runId, {
       status: 'succeeded',
       endedAt,
+      lastSeq: current.lastSeq,
+    });
+    const settled: MobileActiveRunStream = {
+      ...current,
+      ...(reconciled ?? {}),
+      status: 'succeeded',
+      endedAt,
+      lastSeq: Math.max(current.lastSeq ?? 0, reconciled?.lastSeq ?? 0),
     };
     useRunStreamStore.getState().updateActiveRuns((prev) => {
       const latest = prev[runId];
@@ -444,33 +451,4 @@ export async function catchUpAndReconcileReconnectRuns(params: {
       clearRunTarget: params.clearRunTarget,
     });
   }
-}
-
-/**
- * Reconciles pre-open active runs for a BOT against the authoritative hydrated `activeRuns` payload.
- */
-export function reconcileStaleBotRunsAfterOpen(params: {
-  preOpenBotRunIds: readonly string[];
-  openedActiveRuns: readonly { runId?: string; status?: string }[] | undefined;
-  chatCtrl: ReturnType<typeof createBotChatController> | null;
-  rpc: RemoteRpcClient | null;
-  deleteBatchedRun: (runId: string) => void;
-  clearRunTarget: (runId: string) => void;
-}): void {
-  if (!params.openedActiveRuns || params.preOpenBotRunIds.length === 0) return;
-  const authoritativeActiveRunIds = new Set(
-    params.openedActiveRuns
-      .filter((item): item is { runId: string; status?: string } =>
-        Boolean(item.runId && isRunStatusActive(item.status)),
-      )
-      .map((item) => item.runId),
-  );
-  reconcileStaleActiveRunsAgainstSnapshot({
-    preSnapshotRunIds: params.preOpenBotRunIds,
-    authoritativeActiveRunIds,
-    chatCtrl: params.chatCtrl,
-    rpc: params.rpc,
-    deleteBatchedRun: params.deleteBatchedRun,
-    clearRunTarget: params.clearRunTarget,
-  });
 }

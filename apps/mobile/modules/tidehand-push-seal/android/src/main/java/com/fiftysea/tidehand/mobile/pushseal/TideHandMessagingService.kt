@@ -97,12 +97,33 @@ class TideHandMessagingService : FirebaseMessagingService() {
     }
 
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    if (opened?.kind == "run.completed" || opened?.kind == "run.failed") {
-      // Clear any lingering Live Update progress banner when a terminal run push arrives.
+    if (
+      (opened?.kind == "run.completed" || opened?.kind == "run.failed") &&
+      shouldCancelLiveActivityForTerminalPush(manager)
+    ) {
+      // Clear a single-run Live Update progress banner when a terminal run push arrives,
+      // while preserving active multi-run progress or pending attention items.
       manager.cancel(LIVE_ACTIVITY_NOTIFICATION_ID)
     }
     val notificationId = (opened?.collapseId ?: message.messageId ?: System.currentTimeMillis().toString()).hashCode()
     manager.notify(notificationId, builder.build())
+  }
+
+  private fun shouldCancelLiveActivityForTerminalPush(manager: NotificationManager): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+    val active = try {
+      manager.activeNotifications.firstOrNull { it.id == LIVE_ACTIVITY_NOTIFICATION_ID && it.tag == null }
+    } catch (_: Throwable) {
+      return true
+    } ?: return false
+    val extras = active.notification?.extras ?: return true
+    val status = extras.getString(LIVE_ACTIVITY_EXTRA_STATUS)
+    val runningCount = extras.getInt(LIVE_ACTIVITY_EXTRA_RUNNING_COUNT, 0)
+    val attentionCount = extras.getInt(LIVE_ACTIVITY_EXTRA_ATTENTION_COUNT, 0)
+    if (status == "attention" || attentionCount > 0 || runningCount > 1) {
+      return false
+    }
+    return true
   }
 
   private fun ensureChannels() {
@@ -126,5 +147,8 @@ class TideHandMessagingService : FirebaseMessagingService() {
     const val CHANNEL_ATTENTION = "tidehand_attention"
     const val CHANNEL_RUNS = "tidehand_runs"
     const val LIVE_ACTIVITY_NOTIFICATION_ID = 7042
+    const val LIVE_ACTIVITY_EXTRA_STATUS = "tidehand_la_status"
+    const val LIVE_ACTIVITY_EXTRA_RUNNING_COUNT = "tidehand_la_running_count"
+    const val LIVE_ACTIVITY_EXTRA_ATTENTION_COUNT = "tidehand_la_attention_count"
   }
 }

@@ -18,7 +18,8 @@ import {
 import { applyHydratedBotActiveRuns } from './hydrateBotActiveRuns';
 import { handleBotSessionsChangedTopicEvent, type HostTopicEventContext } from './hostTopicHandlers';
 import { resetAllRemoteStores, useRunStreamStore } from '../../stores/remoteStores';
-import type { MobileActiveRunStream } from '../../features/bots/botChatStore';
+import { createBotChatController, type MobileActiveRunStream } from '../../features/bots/botChatStore';
+import { computeLiveActivitySnapshot } from '../../features/notifications/liveActivityPresentation';
 import type { RunTarget } from './types';
 
 test('buildReconnectInitialTopics includes viewed BOT and Group session topics alongside core and active run topics', () => {
@@ -514,7 +515,7 @@ test('applyHydratedBotActiveRuns reconciles stale bot runs when hydrated activeR
   }
 });
 
-test('catchUpAndReconcileReconnectRuns converges zombie runs even when catchUpRun throws', async () => {
+test('catchUpAndReconcileReconnectRuns converges zombie runs with real createBotChatController even when catchUpRun throws', async () => {
   resetAllRemoteStores();
   try {
     useRunStreamStore.getState().syncRuns(
@@ -535,39 +536,119 @@ test('catchUpAndReconcileReconnectRuns converges zombie runs even when catchUpRu
 
     const cleared: string[] = [];
     const unsubscribed: string[][] = [];
-    await catchUpAndReconcileReconnectRuns({
-      runIds: ['run-thrown'],
-      hostId: 'host-1',
-      authoritativeActiveRunIds: new Set(),
-      chatCtrl: {
-        catchUpRun: async () => {
-          throw new Error('RUN_NOT_FOUND');
+    const fakeRpc = {
+      subscribe: async (topics: RemoteTopic[]) => ({ topics }),
+      unsubscribe: async (topics: RemoteTopic[]) => {
+        unsubscribed.push(topics);
+        return { topics };
+      },
+      onTopicEvent: () => () => {},
+      invoke: async () => {
+        throw new Error('RUN_NOT_FOUND');
+      },
+    } as unknown as RemoteRpcClient;
+    // Fresh controller created on reconnect has an empty internal activeRuns map (lastSeq 0).
+    const realChatCtrl = createBotChatController(fakeRpc);
+
+    try {
+      await catchUpAndReconcileReconnectRuns({
+        runIds: ['run-thrown'],
+        hostId: 'host-1',
+        authoritativeActiveRunIds: new Set(),
+        chatCtrl: realChatCtrl,
+        rpc: fakeRpc,
+        getCurrentHostId: () => 'host-1',
+        deleteBatchedRun: () => {},
+        clearRunTarget: (runId) => {
+          cleared.push(runId);
+          useRunStreamStore.getState().updateRunTargets((prev) => {
+            const next = { ...prev };
+            delete next[runId];
+            return next;
+          });
         },
-        reconcileRunSnapshot: (runId: string, raw: Record<string, unknown>) => ({
-          runId,
-          status: String(raw.status),
+        reconcileCaughtTerminalRun: () => {},
+      });
+
+      const converged = useRunStreamStore.getState().activeRuns['run-thrown'];
+      assert.equal(converged?.status, 'succeeded');
+      assert.equal(converged?.lastSeq, 5);
+      assert.deepEqual(cleared, ['run-thrown']);
+      assert.deepEqual(unsubscribed, [['run:run-thrown']]);
+      const liveSnap = computeLiveActivitySnapshot({
+        activeRuns: useRunStreamStore.getState().activeRuns,
+        runTargets: useRunStreamStore.getState().runTargets,
+        bots: [{ id: 'bot-bao', name: '豹总管' }],
+        flows: [],
+        groupChats: [],
+        attentions: [],
+        allPendingAttentions: [],
+        unifiedInbox: null,
+        activeHostId: 'host-1',
+        language: 'zh-CN',
+      });
+      assert.equal(liveSnap, null, 'Converged zombie run must not continue generating a running Live Activity');
+    } finally {
+      realChatCtrl.dispose();
+    }
+  } finally {
+    resetAllRemoteStores();
+  }
+});
+
+test('applyHydratedBotActiveRuns with real fresh createBotChatController converges lastSeq>0 zombie run on empty activeRuns', () => {
+  resetAllRemoteStores();
+  try {
+    useRunStreamStore.getState().syncRuns(
+      {
+        'run-bao-empty': {
+          runId: 'run-bao-empty',
+          status: 'running',
           text: '',
           reasoningText: 'Let me search:',
           steps: [],
-          lastSeq: 5,
-          endedAt: Number(raw.endedAt),
-        }),
-      } as never,
-      rpc: {
-        unsubscribe: async (topics: RemoteTopic[]) => {
-          unsubscribed.push(topics);
-          return { topics };
+          lastSeq: 7,
         },
-      } as unknown as RemoteRpcClient,
-      getCurrentHostId: () => 'host-1',
-      deleteBatchedRun: () => {},
-      clearRunTarget: (runId) => cleared.push(runId),
-      reconcileCaughtTerminalRun: () => {},
-    });
+      },
+      {
+        'run-bao-empty': { kind: 'bot', botId: 'bot-bao', sessionId: 'sess-1' },
+      },
+    );
+    const fakeRpc = {
+      subscribe: async (topics: RemoteTopic[]) => ({ topics }),
+      unsubscribe: async (topics: RemoteTopic[]) => ({ topics }),
+      onTopicEvent: () => () => {},
+      invoke: async () => [],
+    } as unknown as RemoteRpcClient;
+    const realChatCtrl = createBotChatController(fakeRpc);
+    try {
+      const preExistingBotRunIds = captureActiveBotRunIds('bot-bao');
+      applyHydratedBotActiveRuns(
+        {
+          ctrl: realChatCtrl,
+          rpc: fakeRpc,
+          registerRunTarget: () => {},
+          clearRunTarget: (runId) => {
+            useRunStreamStore.getState().updateRunTargets((prev) => {
+              const next = { ...prev };
+              delete next[runId];
+              return next;
+            });
+          },
+          setQueuedBySession: () => {},
+        },
+        'bot-bao',
+        [],
+        'sess-1',
+        { preExistingBotRunIds },
+      );
 
-    assert.equal(useRunStreamStore.getState().activeRuns['run-thrown']?.status, 'succeeded');
-    assert.deepEqual(cleared, ['run-thrown']);
-    assert.deepEqual(unsubscribed, [['run:run-thrown']]);
+      const converged = useRunStreamStore.getState().activeRuns['run-bao-empty'];
+      assert.equal(converged?.status, 'succeeded');
+      assert.equal(converged?.lastSeq, 7);
+    } finally {
+      realChatCtrl.dispose();
+    }
   } finally {
     resetAllRemoteStores();
   }

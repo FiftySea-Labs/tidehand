@@ -140,7 +140,6 @@ import {
   buildReconnectInitialTopics,
   captureActiveBotRunIds,
   catchUpAndReconcileReconnectRuns,
-  reconcileStaleBotRunsAfterOpen,
   refreshActiveBotSessionPage,
   runForegroundSessionCatchUp,
 } from './remote-app/activeRunSyncHelpers';
@@ -1057,15 +1056,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (convListSeqByBotRef.current.get(botId) === listSeq) setProjectedBotConversations(botId, convs);
       const targetId = opened.activeSessionId;
       if (targetId) activeBotSessionRef.current.set(botId, targetId);
-      if (opened.activeRuns) hydrateBotActiveRuns(botId, opened.activeRuns, targetId);
-      reconcileStaleBotRunsAfterOpen({
-        preOpenBotRunIds,
-        openedActiveRuns: opened.activeRuns,
-        chatCtrl: ctrl,
-        rpc: getActiveRpc(),
-        deleteBatchedRun,
-        clearRunTarget,
-      });
+      if (opened.activeRuns) {
+        hydrateBotActiveRuns(botId, opened.activeRuns, targetId, undefined, {
+          preExistingBotRunIds: preOpenBotRunIds,
+        });
+      }
       if (targetId && opened.latestFailedRun !== undefined) {
         useRunStreamStore.getState().setSessionFailedRun(targetId, opened.latestFailedRun);
       }
