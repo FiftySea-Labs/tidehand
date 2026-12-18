@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { compareSemver } from '../../shared/update-policy';
 
 export const UPDATE_HANDOVER_FILE = 'update-handover.json';
 export const UPDATE_INSTALL_RECORD_FILE = 'update-install.json';
@@ -33,10 +34,17 @@ export interface FailedUpdateState {
   lastFailedAt: number;
 }
 
+export interface SucceededUpgradeInfo {
+  fromVersion: string;
+  targetVersion: string;
+  completedAt: number;
+}
+
 export interface PreviousInstallOutcome {
   failedVersion: string | null;
   failureCount: number;
   autoInstallSuppressed: boolean;
+  succeededUpgrade?: SucceededUpgradeInfo;
 }
 
 export function macShipItDirectory(homeDir: string = homedir()): string {
@@ -202,11 +210,23 @@ export function reconcilePreviousUpdateInstall(
     };
   }
 
-  // Version changed or no matching record: clear stale markers.
+  const succeededUpgrade: SucceededUpgradeInfo | undefined =
+    record?.fromVersion && record.fromVersion !== currentVersion
+      ? {
+          fromVersion: record.fromVersion,
+          targetVersion: record.targetVersion || currentVersion,
+          completedAt: now,
+        }
+      : undefined;
+
+  // Version changed or no matching record: clear stale markers (including older failed versions superseded by upgrade).
   try {
     rmSync(installPath, { force: true });
     const prev = readUpdateFailureState(userDataDir);
-    if (prev && prev.version === currentVersion) {
+    if (
+      prev &&
+      (succeededUpgrade || prev.version === currentVersion || compareSemver(currentVersion, prev.version) >= 0)
+    ) {
       rmSync(failuresPath, { force: true });
     }
   } catch {
@@ -219,7 +239,47 @@ export function reconcilePreviousUpdateInstall(
       failedVersion: existing.version,
       failureCount: existing.attempts,
       autoInstallSuppressed: existing.attempts >= MAX_AUTO_INSTALL_FAILURES_PER_VERSION,
+      ...(succeededUpgrade ? { succeededUpgrade } : {}),
     };
   }
-  return { failedVersion: null, failureCount: 0, autoInstallSuppressed: false };
+  return {
+    failedVersion: null,
+    failureCount: 0,
+    autoInstallSuppressed: false,
+    ...(succeededUpgrade ? { succeededUpgrade } : {}),
+  };
+}
+
+/**
+ * Inspects whether a macOS `.app` bundle carries a valid non-ad-hoc code signature
+ * required by Squirrel.Mac for unattended in-place updates.
+ * Returns `true` on non-macOS platforms or when a Developer ID / Authority chain is present.
+ */
+export function isMacAppBundleProperlySigned(
+  options: {
+    execPath?: string;
+    platform?: NodeJS.Platform;
+    runCodesign?: (bundlePath: string) => { status: number | null; stdout: string; stderr: string };
+  } = {},
+): boolean {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'darwin') return true;
+  const execPath = options.execPath ?? process.execPath;
+  const appIdx = execPath.indexOf('.app/');
+  if (appIdx === -1) return false;
+  const bundlePath = execPath.slice(0, appIdx + 4);
+  try {
+    const res = options.runCodesign
+      ? options.runCodesign(bundlePath)
+      : spawnSync('/usr/bin/codesign', ['-dv', bundlePath], {
+          encoding: 'utf8',
+          timeout: 3_000,
+        });
+    if (res.status !== 0) return false;
+    const output = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+    if (/Signature=adhoc/i.test(output)) return false;
+    return /Authority=/i.test(output);
+  } catch {
+    return false;
+  }
 }

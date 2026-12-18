@@ -10,6 +10,8 @@ export type UpdateBlockerReason =
   | 'active_runs'
   | 'active_file_transfers'
   | 'runtime_download'
+  | 'active_terminals'
+  | 'browser_takeover'
   | 'remote_interactive_session'
   | 'updater_busy'
   | 'move_to_applications_required';
@@ -18,6 +20,8 @@ export interface UpdateReadinessInput {
   activeRunCount: number;
   activeFileTransferCount: number;
   activeRuntimeDownloadCount: number;
+  activeTerminalCount?: number;
+  browserTakeoverActive?: boolean;
   remoteInteractiveActive: boolean;
   updaterBusy: boolean;
   isMacApplicationsFolderOk: boolean;
@@ -31,6 +35,8 @@ export interface UpdateReadinessResult {
   activeRunCount: number;
   activeFileTransferCount: number;
   activeRuntimeDownloadCount: number;
+  activeTerminalCount: number;
+  browserTakeoverActive: boolean;
 }
 
 export const AUTO_UPDATE_IDLE_THRESHOLD_SECONDS = 10 * 60;
@@ -67,11 +73,15 @@ export interface IdleAutoInstallInput {
 
 /** Evaluates all active desktop workloads that must not be abruptly killed by an update restart. */
 export function evaluateUpdateReadiness(input: UpdateReadinessInput): UpdateReadinessResult {
+  const activeTerminalCount = Math.max(0, input.activeTerminalCount ?? 0);
+  const browserTakeoverActive = input.browserTakeoverActive === true;
   const reasons: UpdateBlockerReason[] = [];
   if (!input.isMacApplicationsFolderOk) reasons.push('move_to_applications_required');
   if (input.activeRunCount > 0) reasons.push('active_runs');
   if (input.activeFileTransferCount > 0) reasons.push('active_file_transfers');
   if (input.activeRuntimeDownloadCount > 0) reasons.push('runtime_download');
+  if (activeTerminalCount > 0) reasons.push('active_terminals');
+  if (browserTakeoverActive) reasons.push('browser_takeover');
   if (input.unattended && input.remoteInteractiveActive) reasons.push('remote_interactive_session');
   if (input.updaterBusy) reasons.push('updater_busy');
   return {
@@ -80,6 +90,8 @@ export function evaluateUpdateReadiness(input: UpdateReadinessInput): UpdateRead
     activeRunCount: input.activeRunCount,
     activeFileTransferCount: input.activeFileTransferCount,
     activeRuntimeDownloadCount: input.activeRuntimeDownloadCount,
+    activeTerminalCount,
+    browserTakeoverActive,
   };
 }
 

@@ -53,6 +53,7 @@ import { beginStartAttempts, type StartAttemptsTracker } from './desktop/start-a
 import { trustSystemCertificates } from './desktop/system-certificates';
 import { createDesktopTray, type DesktopTray } from './desktop/tray';
 import {
+  isMacAppBundleProperlySigned,
   isShipItInstallInProgress,
   reconcilePreviousUpdateInstall,
   writeUpdateHandover,
@@ -814,6 +815,8 @@ async function startDesktopApp() {
           updateHooks: {
             isMacApplicationsFolderOk: () =>
               process.platform !== 'darwin' || !app.isPackaged || app.isInApplicationsFolder(),
+            isMacCodeSigned: () => process.platform !== 'darwin' || !app.isPackaged || isMacAppBundleProperlySigned(),
+            getActiveTerminalCount: () => workbench.getActiveTerminalCount(),
             getSystemIdle: () => {
               try {
                 const state = powerMonitor.getSystemIdleState(600) as UpdateSystemIdleState;
@@ -862,6 +865,7 @@ async function startDesktopApp() {
               quittingForUpdate = true;
             },
             previousFailedVersion: previousUpdateOutcome.failedVersion,
+            succeededUpgrade: previousUpdateOutcome.succeededUpgrade,
             autoInstallSuppressed: previousUpdateOutcome.autoInstallSuppressed,
             officialMirrorUrl,
             policyBaseUrl,

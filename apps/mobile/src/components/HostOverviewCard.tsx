@@ -19,6 +19,7 @@ interface HostOverviewCardProps {
   onRefresh: () => void;
   onOpenUsage?: () => void;
   onOpenCapabilities?: () => void;
+  onOpenHostUpdate?: () => void;
 }
 
 function formatAttentionTitle(language: MobileLanguage, item: RemoteOverviewAttentionItem): string {
@@ -83,6 +84,7 @@ export function HostOverviewCard({
   onRefresh,
   onOpenUsage,
   onOpenCapabilities,
+  onOpenHostUpdate,
 }: HostOverviewCardProps) {
   const { theme } = useMobileTheme();
   const [expanded, setExpanded] = useState(false);
@@ -154,11 +156,13 @@ export function HostOverviewCard({
               ? theme.colors.warning
               : theme.colors.info;
         const canOpenUsage = item.code === 'usage_budget_alert' && Boolean(onOpenUsage);
+        const canOpenHostUpdate = item.code === 'app_update_ready' && Boolean(onOpenHostUpdate);
+        const canPress = canOpenUsage || canOpenHostUpdate;
         return (
           <Pressable
             key={item.id}
-            disabled={!canOpenUsage}
-            onPress={canOpenUsage ? onOpenUsage : undefined}
+            disabled={!canPress}
+            onPress={canOpenUsage ? onOpenUsage : canOpenHostUpdate ? onOpenHostUpdate : undefined}
             style={[
               styles.row,
               { borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
@@ -168,7 +172,7 @@ export function HostOverviewCard({
             <Text style={[styles.attentionText, { color: theme.colors.text }]} numberOfLines={2}>
               {formatAttentionTitle(language, item)}
             </Text>
-            {canOpenUsage ? (
+            {canPress ? (
               <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
             ) : (
               <Text style={[styles.desktopHint, { color: theme.colors.muted }]} numberOfLines={1}>

@@ -21,7 +21,11 @@ export type RemoteAuditEventType =
   | 'device.paused'
   | 'device.resumed'
   | 'remote.toggled'
-  | 'acl.updated';
+  | 'acl.updated'
+  | 'host_update.checked'
+  | 'host_update.downloaded'
+  | 'host_update.install_requested'
+  | 'host_update.drain_cancelled';
 
 export interface RemoteAuditRecord extends Item {
   id: string;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { HOST_UPDATE_CAPABILITY, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import {
   ConnectionDot,
   mobileConnectionBadgeColors,
@@ -21,7 +21,9 @@ import {
   getAclRoleLabel,
   isOwnerAcl,
 } from '../../security/aclPermissions';
+import { isHostUpdateRestarting, useHostUpdateStore } from '../../updates/hostUpdateStore';
 import { SettingsActionRow, SettingsInfoRow, SettingsSection } from '../components/SettingsPrimitives';
+import { HostUpdateSection } from './HostUpdateSection';
 import { useSettingsRemoteDataStore, useSyncHostSettingsRemoteData } from '../settingsDataStore';
 
 export interface HostSectionContentProps {
@@ -63,6 +65,10 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
   const [nameDraft, setNameDraft] = useState('');
   const [savingName, setSavingName] = useState(false);
   const [profileNotice, setProfileNotice] = useState<{ text: string; tone: 'success' | 'danger' } | null>(null);
+  const [hostUpdateFocusTrigger, setHostUpdateFocusTrigger] = useState(0);
+  const hostUpdateEntry = useHostUpdateStore((s) => (activeHost?.hostId ? s.byHost[activeHost.hostId] : undefined));
+  const isHostRestarting = isHostUpdateRestarting(hostUpdateEntry);
+  const supportsHostUpdate = hostCapabilities.has(HOST_UPDATE_CAPABILITY);
 
   useEffect(() => {
     let active = true;
@@ -194,10 +200,13 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);
   const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
   const indicator = resolveClientConnectionIndicator(connectionState);
-  const badgePalette = mobileConnectionBadgeColors(theme, indicator.status);
+  const badgeStatus = isHostRestarting && !isOnline ? 'connecting' : indicator.status;
+  const badgePalette = mobileConnectionBadgeColors(theme, badgeStatus);
   const hostHealthLine = formatHostHealthSummary(hostSummary, language);
 
-  let routeEndpoint = translateMobile(language, 'statusHostOffline');
+  let routeEndpoint = isHostRestarting
+    ? tMobile(language, 'mobile.settings.hostUpdateStatusRestartingHint')
+    : translateMobile(language, 'statusHostOffline');
   if (activeHost) {
     const activeEntry = hostPoolEntries.find((e) => e.profile.hostId === activeHost.hostId);
     const activeLanAddr = activeEntry?.profile.dynamicLanHint ?? activeHost.lanHint;
@@ -266,9 +275,11 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
             ) : null}
           </View>
           <View style={[styles.statusBadge, { backgroundColor: badgePalette.bg, borderRadius: theme.radius.pill }]}>
-            <ConnectionDot status={indicator.status} size={7} />
+            <ConnectionDot status={badgeStatus} size={7} />
             <Text style={[styles.statusBadgeText, { color: badgePalette.fg }]}>
-              {mobileConnectionStatusLabel(language, indicator.status)}
+              {isHostRestarting && !isOnline
+                ? tMobile(language, 'mobile.settings.hostUpdateStatusRestartingBadge')
+                : mobileConnectionStatusLabel(language, indicator.status)}
             </Text>
           </View>
         </View>
@@ -304,8 +315,11 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
           onRefresh={refreshOverview}
           onOpenUsage={allowViewUsage ? onOpenUsage : undefined}
           onOpenCapabilities={allowInspectCaps ? onOpenCapabilities : undefined}
+          onOpenHostUpdate={supportsHostUpdate ? () => setHostUpdateFocusTrigger((n) => n + 1) : undefined}
         />
       ) : null}
+
+      <HostUpdateSection focusTrigger={hostUpdateFocusTrigger} />
 
       {ownerAccess && displayedChannels.length > 0 ? (
         <SettingsSection

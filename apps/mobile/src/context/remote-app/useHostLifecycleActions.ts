@@ -38,6 +38,7 @@ import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
 import { clearSessionLocationGrantsForHost } from '../../features/location/locationPreferences';
+import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
 import { stopMobileSpeechTts } from '../../features/media/mobileSpeechTts';
@@ -452,6 +453,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       workspaceCache.invalidateHost(hostId);
       deferredPageWritesRef.current.delete(hostId);
       clearSessionLocationGrantsForHost(hostId);
+      useHostUpdateStore.getState().resetHost(hostId);
       const connBeforeUnregister = connectionsByHostRef.current.get(hostId);
       await unregisterHostSealedPush({
         hostId,

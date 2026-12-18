@@ -2,6 +2,9 @@ import type React from 'react';
 import { useCallback, useMemo, useRef } from 'react';
 import {
   buildLegacyInboxSnapshot,
+  HOST_UPDATE_CAPABILITY,
+  parseRemoteHostUpdateInstallResult,
+  parseRemoteHostUpdateState,
   parseRemoteSettingsOverview,
   RemoteProtocolError,
   rhythmToCadence,
@@ -18,12 +21,16 @@ import {
   type LegacyAttentionInput,
   type ProactiveConfigPublic,
   type QuietHoursConfig,
+  type RemoteHostUpdateInstallRequest,
+  type RemoteHostUpdateInstallResult,
+  type RemoteHostUpdateState,
   type RemoteRpcClient,
   type RemoteSettingsOverviewSnapshot,
   type UnifiedInboxSnapshot,
   type WebhookDeliveryLogPublic,
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
+import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { DEMO_HOST_ID } from '../../features/demo/demoFixtures';
 import type { createBotChatController, MobileBotSummary } from '../../features/bots/botChatStore';
 import type { MobileFlowRetrospectiveListResponse } from '../../features/flows/flowRetrospective';
@@ -123,6 +130,94 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     },
     [getActiveRpc],
   );
+
+  const getHostUpdateState = useCallback(async (): Promise<RemoteHostUpdateState | null> => {
+    const rpc = getActiveRpc();
+    const hostId = activeHostRef.current?.hostId;
+    if (!rpc || !hostId || !rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)) return null;
+    useHostUpdateStore.getState().setFlags(hostId, { loading: true });
+    try {
+      const res = await rpc.invoke<unknown>('hostUpdates.getState', {});
+      const parsed = parseRemoteHostUpdateState(res);
+      if (parsed) useHostUpdateStore.getState().setHostState(hostId, parsed);
+      else useHostUpdateStore.getState().setFlags(hostId, { loading: false });
+      return parsed;
+    } catch {
+      useHostUpdateStore.getState().setFlags(hostId, { loading: false });
+      return null;
+    }
+  }, [activeHostRef, getActiveRpc]);
+
+  const checkHostUpdates = useCallback(async (): Promise<RemoteHostUpdateState | null> => {
+    const rpc = getActiveRpc();
+    const hostId = activeHostRef.current?.hostId;
+    if (!rpc || !hostId) throw new RemoteProtocolError('HOST_OFFLINE');
+    useHostUpdateStore.getState().setFlags(hostId, { checking: true, lastErrorCode: null });
+    try {
+      const res = await rpc.invoke<unknown>('hostUpdates.check', {}, 95_000);
+      const parsed = parseRemoteHostUpdateState(res);
+      if (parsed) useHostUpdateStore.getState().setHostState(hostId, parsed);
+      else useHostUpdateStore.getState().setFlags(hostId, { checking: false });
+      return parsed;
+    } catch (error) {
+      const code = error instanceof RemoteProtocolError ? error.code : 'UPDATE_CHECK_FAILED';
+      useHostUpdateStore.getState().setFlags(hostId, { checking: false, lastErrorCode: code });
+      throw error;
+    }
+  }, [activeHostRef, getActiveRpc]);
+
+  const downloadHostUpdate = useCallback(async (): Promise<RemoteHostUpdateState | null> => {
+    const rpc = getActiveRpc();
+    const hostId = activeHostRef.current?.hostId;
+    if (!rpc || !hostId) throw new RemoteProtocolError('HOST_OFFLINE');
+    const res = await rpc.invoke<unknown>('hostUpdates.download', {}, 30_000);
+    const parsed = parseRemoteHostUpdateState(res);
+    if (parsed) useHostUpdateStore.getState().setHostState(hostId, parsed);
+    return parsed;
+  }, [activeHostRef, getActiveRpc]);
+
+  const installHostUpdate = useCallback(
+    async (input: RemoteHostUpdateInstallRequest): Promise<RemoteHostUpdateInstallResult> => {
+      const rpc = getActiveRpc();
+      const hostId = activeHostRef.current?.hostId;
+      if (!rpc || !hostId) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<unknown>(
+        'hostUpdates.install',
+        {
+          expectedVersion: input.expectedVersion,
+          mode: input.mode,
+          ...(input.confirmForce === true ? { confirmForce: true } : {}),
+        },
+        30_000,
+      );
+      const parsed = parseRemoteHostUpdateInstallResult(res);
+      if (!parsed) throw new RemoteProtocolError('INVALID_MESSAGE');
+      useHostUpdateStore.getState().setHostState(hostId, parsed.state);
+      if (parsed.phase === 'restarting') {
+        useHostUpdateStore.getState().armRestartTracker(hostId, {
+          fromVersion: parsed.state.currentVersion,
+          targetVersion: parsed.targetVersion,
+        });
+      }
+      return parsed;
+    },
+    [activeHostRef, getActiveRpc],
+  );
+
+  const cancelPendingHostRestart = useCallback(async (): Promise<{
+    cancelled: boolean;
+    state: RemoteHostUpdateState;
+  } | null> => {
+    const rpc = getActiveRpc();
+    const hostId = activeHostRef.current?.hostId;
+    if (!rpc || !hostId) throw new RemoteProtocolError('HOST_OFFLINE');
+    const res = await rpc.invoke<{ cancelled?: unknown; state?: unknown }>('hostUpdates.cancelPendingRestart', {});
+    const parsedState = parseRemoteHostUpdateState(res?.state);
+    if (!parsedState) return null;
+    useHostUpdateStore.getState().setHostState(hostId, parsedState);
+    useHostUpdateStore.getState().clearRestartTracker(hostId);
+    return { cancelled: res?.cancelled === true, state: parsedState };
+  }, [activeHostRef, getActiveRpc]);
 
   const setQuietHours = useCallback(
     async (patch: Partial<QuietHoursConfig>): Promise<QuietHoursConfig | null> => {
@@ -683,6 +778,11 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       setPushNotificationLevel,
       getQuietHours,
       getSettingsOverview,
+      getHostUpdateState,
+      checkHostUpdates,
+      downloadHostUpdate,
+      installHostUpdate,
+      cancelPendingHostRestart,
       setQuietHours,
       getProactiveConfig,
       listProactiveAuditLogs,
@@ -723,6 +823,11 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       setPushNotificationLevel,
       getQuietHours,
       getSettingsOverview,
+      getHostUpdateState,
+      checkHostUpdates,
+      downloadHostUpdate,
+      installHostUpdate,
+      cancelPendingHostRestart,
       setQuietHours,
       getProactiveConfig,
       listProactiveAuditLogs,
