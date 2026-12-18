@@ -344,4 +344,7 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.hostUpdatePreviousFailed': '上次更新至 v{version} 未生效，可重试或在电脑端手动更新。',
   'mobile.settings.hostUpdateManageHint': '可更新 v{version}',
   'mobile.settings.hostUpdateListSeparator': '、',
+  'mobile.settings.hostUpdateReleaseNotes': '更新说明（v{version}）',
+  'mobile.settings.hostUpdateShowMoreNotes': '展开全部',
+  'mobile.settings.hostUpdateHideNotes': '收起',
 });

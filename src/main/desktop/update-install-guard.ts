@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { compareSemver } from '../../shared/update-policy';
 
 export const UPDATE_HANDOVER_FILE = 'update-handover.json';
 export const UPDATE_INSTALL_RECORD_FILE = 'update-install.json';
@@ -218,11 +219,14 @@ export function reconcilePreviousUpdateInstall(
         }
       : undefined;
 
-  // Version changed or no matching record: clear stale markers.
+  // Version changed or no matching record: clear stale markers (including older failed versions superseded by upgrade).
   try {
     rmSync(installPath, { force: true });
     const prev = readUpdateFailureState(userDataDir);
-    if (prev && prev.version === currentVersion) {
+    if (
+      prev &&
+      (succeededUpgrade || prev.version === currentVersion || compareSemver(currentVersion, prev.version) >= 0)
+    ) {
       rmSync(failuresPath, { force: true });
     }
   } catch {

@@ -204,7 +204,9 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
   const badgePalette = mobileConnectionBadgeColors(theme, badgeStatus);
   const hostHealthLine = formatHostHealthSummary(hostSummary, language);
 
-  let routeEndpoint = translateMobile(language, 'statusHostOffline');
+  let routeEndpoint = isHostRestarting
+    ? tMobile(language, 'mobile.settings.hostUpdateStatusRestartingHint')
+    : translateMobile(language, 'statusHostOffline');
   if (activeHost) {
     const activeEntry = hostPoolEntries.find((e) => e.profile.hostId === activeHost.hostId);
     const activeLanAddr = activeEntry?.profile.dynamicLanHint ?? activeHost.lanHint;

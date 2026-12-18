@@ -444,7 +444,148 @@ test('AC-RHU-6: resolveHostUpdateSupport classifies unsupported host installatio
       targetVersion: '0.1.25',
       completedAt: 2_000,
     });
+
+    // P1-6 regression: failed 0.1.25 marker is cleared after a later successful upgrade to 0.1.26.
+    writeUpdateInstallRecord(dir, '0.1.24', '0.1.25', 3_000);
+    const failedOnce = reconcilePreviousUpdateInstall(dir, '0.1.24', 4_000);
+    assert.equal(failedOnce.failedVersion, '0.1.25');
+    writeUpdateInstallRecord(dir, '0.1.24', '0.1.26', 5_000);
+    const upgradedLater = reconcilePreviousUpdateInstall(dir, '0.1.26', 6_000);
+    assert.equal(upgradedLater.failedVersion, null);
+    assert.equal(upgradedLater.succeededUpgrade?.targetVersion, '0.1.26');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions (P0-1..P0-4, P1-1..P1-3, P2-3): delayed relaunch failure/fallback, confirmForce gate, superseding survival, event-bus fail-closed, and immediate download failure', async () => {
+  const dir = makeTempDir('tidehand-rhu-cr-');
+  const store = openWorkspace(dir);
+  try {
+    // 1. P1-1: event-bus fails closed when device capabilities are not set.
+    const aclStore = createRemoteAclStore(store);
+    const eventBus = createRemoteEventBus({ store, aclStore });
+    const uncapEvents: RemoteMessage[] = [];
+    const uncapSink = (m: RemoteMessage) => uncapEvents.push(m);
+    eventBus.registerSink('dev-nocaps', uncapSink);
+    eventBus.subscribe('dev-nocaps', uncapSink, ['host:status']);
+    eventBus.emitHostUpdateState({
+      currentVersion: '0.1.24',
+      platform: 'darwin',
+      channel: 'stable',
+      status: 'up_to_date',
+      nativeSupported: true,
+      readiness: {
+        safeToRestart: true,
+        reasons: [],
+        activeRunCount: 0,
+        activeFileTransferCount: 0,
+        activeRuntimeDownloadCount: 0,
+        activeTerminalCount: 0,
+        browserTakeoverActive: false,
+      },
+    });
+    assert.equal(uncapEvents.length, 0, 'device without negotiated capabilities must not receive host.update_state');
+    eventBus.close();
+
+    // 2. P0-3 + P0-1: mode:'now' without confirmForce downgrades cleanly on busy, never force-kills in 400ms window,
+    //    pauses scheduler during 400ms grace delay, and falls back to draining if blocked inside 400ms window.
+    let activeRuns = 0;
+    let schedulerPaused = false;
+    let quitCalled = 0;
+    let releaseDownload!: () => void;
+    const downloadGate = new Promise<void>((r) => {
+      releaseDownload = r;
+    });
+    let nextCheckVer = '0.1.25';
+    const updater = createUpdateService({
+      store,
+      currentVersion: '0.1.24',
+      isPackaged: true,
+      getActiveRunCount: () => activeRuns,
+      isMacApplicationsFolderOk: () => true,
+      openExternalUrl: async () => {},
+      backend: {
+        nativeInstallSupported: true,
+        async check() {
+          return { available: true, downloaded: false, release: { version: nextCheckVer } };
+        },
+        async download() {
+          await downloadGate;
+          return { release: { version: nextCheckVer } };
+        },
+        quitAndInstall() {
+          quitCalled += 1;
+        },
+      },
+    });
+    // Turn off autoDownload so check stops at `available`.
+    updater.handlers['updates.setPreferences']!({ autoDownload: false });
+    await updater.checkForUpdates();
+    assert.equal(updater.getState().status, 'available');
+
+    const hostUpdates = createHostUpdateService({
+      updater,
+      isPackaged: true,
+      platform: 'darwin',
+      execPath: '/Applications/TideHand.app/Contents/MacOS/TideHand',
+      isMacCodeSigned: () => true,
+      isMacApplicationsFolderOk: () => true,
+      pauseScheduler: () => {
+        schedulerPaused = true;
+      },
+      resumeScheduler: () => {
+        schedulerPaused = false;
+      },
+      applyDelayMs: 30,
+      drainPollMs: 20,
+      drainQuietMs: 0,
+    });
+
+    // Install with mode:'now' (without confirmForce) while idle & status='available'.
+    const installRes = (await hostUpdates.handlers['hostUpdates.install']!({
+      expectedVersion: '0.1.25',
+      mode: 'now',
+    })) as { accepted: boolean; phase: string };
+    assert.equal(installRes.accepted, true);
+    assert.equal(installRes.phase, 'downloading');
+
+    // Host becomes busy during download -> must downgrade to draining (never force-kill!).
+    activeRuns = 1;
+    releaseDownload();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hostUpdates.getState().pendingRestart?.phase, 'draining');
+    assert.equal(hostUpdates.getState().pendingRestart?.mode, 'when_idle');
+    assert.equal(hostUpdates.isSchedulerPausedForUpdate(), true);
+    assert.equal(schedulerPaused, true);
+
+    // P0-4: manual check while draining is rejected with UPDATE_DRAIN_IN_PROGRESS.
+    await assert.rejects(
+      () => Promise.resolve(hostUpdates.handlers['hostUpdates.check']!({})),
+      (err: unknown) => err instanceof HostError && err.code === 'UPDATE_DRAIN_IN_PROGRESS',
+    );
+
+    // P0-4: background superseding does NOT kill draining plan prematurely.
+    updater.applyNativeEvent('superseding', { version: '0.1.26' });
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(hostUpdates.getState().pendingRestart?.phase, 'draining');
+    assert.equal(schedulerPaused, true);
+    // Restore downloaded 0.1.25, then clear runs to trigger 400ms relaunch window, then inject a run inside window -> falls back to draining without force-kill!
+    updater.applyNativeEvent('downloaded', { version: '0.1.25' });
+    activeRuns = 0;
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(hostUpdates.getState().pendingRestart?.phase, 'restarting');
+    assert.ok(hostUpdates.getState().pendingRestart?.restartingStartedAt);
+    activeRuns = 2;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(quitCalled, 0, 'unconfirmed mode:now must NEVER force-kill new active runs inside 400ms delay');
+    assert.equal(hostUpdates.getState().pendingRestart?.phase, 'draining');
+    assert.equal(schedulerPaused, true);
+
+    hostUpdates.dispose();
+    updater.dispose();
+  } finally {
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

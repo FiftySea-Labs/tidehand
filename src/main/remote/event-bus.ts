@@ -892,7 +892,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
 
   function isOwnerHostUpdateSubscriber(deviceId: string, state: DeviceSubscriptionState): boolean {
     if (!state.topics.has('host:status')) return false;
-    if (state.capabilities && !state.capabilities.has(HOST_UPDATE_CAPABILITY)) return false;
+    if (!state.capabilities?.has(HOST_UPDATE_CAPABILITY)) return false;
     if (options?.aclStore) {
       const policy = resolvePolicyForDevice(deviceId);
       if (!policy || !isOwnerPolicy(policy)) return false;

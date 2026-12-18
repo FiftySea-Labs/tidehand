@@ -66,6 +66,7 @@ export type HostUpdateBlockerReason =
   | 'runtime_download'
   | 'active_terminals'
   | 'browser_takeover'
+  | 'remote_interactive_session'
   | 'updater_busy'
   | 'move_to_applications_required';
 
@@ -77,6 +78,7 @@ export interface RemoteHostUpdatePendingRestart {
   phase: 'downloading' | 'draining' | 'restarting';
   requestedByDeviceName?: string;
   requestedAt: number;
+  restartingStartedAt?: number;
   waitingReasons: HostUpdateBlockerReason[];
 }
 
@@ -150,7 +152,7 @@ Implemented in `src/main/desktop/host-update-drain.ts`:
 
 ## 6. Mobile Client Experience & Reconnect Verification
 
-1. **State Controller (`apps/mobile/src/features/updates/hostUpdateController.ts`)**:
+1. **State Store (`apps/mobile/src/features/updates/hostUpdateStore.ts`)**:
    - Per-host store holding live `RemoteHostUpdateState` and an active `pendingRestartTracker` (`hostId`, `fromVersion`, `targetVersion`, `startedAt`, `deadlineAt = startedAt + 180_000`).
    - On `host.restarting` (or `install` returning `phase: 'restarting'`), arms `pendingRestartTracker`.
    - While `pendingRestartTracker` is active and the host socket closes/reconnects, Mobile renders a calm **"Updating & restarting host (vX → vY)..."** transition state rather than an alarming red offline error.

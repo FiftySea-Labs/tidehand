@@ -49,6 +49,7 @@ interface PendingPlan {
   confirmForce: boolean;
   requestedByDeviceName?: string;
   requestedAt: number;
+  restartingStartedAt?: number;
   waitingReasons: HostUpdateBlockerReason[];
   quietSinceMs: number | null;
 }
@@ -203,6 +204,7 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
       phase: plan.phase,
       ...(plan.requestedByDeviceName ? { requestedByDeviceName: plan.requestedByDeviceName } : {}),
       requestedAt: plan.requestedAt,
+      ...(plan.restartingStartedAt !== undefined ? { restartingStartedAt: plan.restartingStartedAt } : {}),
       waitingReasons: [...plan.waitingReasons],
     };
   }
@@ -286,14 +288,19 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
   function triggerDelayedRelaunch(plan: PendingPlan): void {
     if (disposed) return;
     clearDrainTimer();
+    // Pause new scheduled triggers across the 400 ms pre-quit grace delay even when entering from idle.
+    pauseSchedulerForDrain();
     plan.phase = 'restarting';
     plan.waitingReasons = [];
     const currentVersion = options.updater.getState().currentVersion;
     const startedAt = now();
+    plan.restartingStartedAt = startedAt;
+    const forceRestart = plan.mode === 'now' && plan.confirmForce;
     options.onLog?.('info', 'Remote host update relaunch scheduled', {
       fromVersion: currentVersion,
       targetVersion: plan.targetVersion,
       mode: plan.mode,
+      force: forceRestart,
       requestedBy: plan.requestedByDeviceName,
     });
     options.onRestartingBroadcast?.({
@@ -309,11 +316,17 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
       applyTimer = undefined;
       if (disposed || pendingPlan !== plan) return;
       void options.updater
-        .installAndRestart({ force: plan.mode === 'now' })
+        .installAndRestart({ force: forceRestart })
         .then((res) => {
-          if (!res.started && pendingPlan === plan) {
-            failPendingPlan(res.reason ?? 'UPDATE_INSTALL_BLOCKED');
+          if (res.started || pendingPlan !== plan) return;
+          const blockedReasons = (res.reasons ?? []) as HostUpdateBlockerReason[];
+          if (res.blocked && !forceRestart && !blockedReasons.includes('move_to_applications_required')) {
+            plan.mode = 'when_idle';
+            plan.restartingStartedAt = undefined;
+            startDraining(plan, blockedReasons);
+            return;
           }
+          failPendingPlan(res.reason ?? 'UPDATE_INSTALL_BLOCKED');
         })
         .catch((error) => {
           if (pendingPlan === plan) {
@@ -332,8 +345,18 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
       return;
     }
     const snap = buildState();
+    if (snap.status === 'superseding') {
+      // Wait for background superseding check/download to settle instead of killing the drain plan.
+      plan.quietSinceMs = null;
+      return;
+    }
     if (snap.status !== 'downloaded') {
       failPendingPlan(snap.errorCode ?? 'UPDATE_NOT_READY');
+      return;
+    }
+    const downloadedVersion = snap.downloadedRelease?.version ?? snap.availableRelease?.version;
+    if (downloadedVersion && downloadedVersion !== plan.targetVersion) {
+      failPendingPlan('UPDATE_VERSION_CHANGED');
       return;
     }
     if (snap.unsupportedReason === 'move_to_applications_required' || !snap.nativeSupported) {
@@ -387,6 +410,10 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
     if (snap.readiness.safeToRestart || (plan.mode === 'now' && plan.confirmForce)) {
       triggerDelayedRelaunch(plan);
       return;
+    }
+    // Downgrade unconfirmed `now` requests to graceful `when_idle` so force-kill never fires without confirmForce.
+    if (plan.mode === 'now' && !plan.confirmForce) {
+      plan.mode = 'when_idle';
     }
     startDraining(plan, snap.readiness.reasons);
   }
@@ -450,6 +477,9 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
     if (base.status === 'installing' || pendingPlan?.phase === 'restarting') {
       throw new HostError('UPDATE_ALREADY_RESTARTING');
     }
+    if (base.status === 'checking') {
+      throw new HostError('UPDATE_CHECK_IN_PROGRESS');
+    }
 
     const support = resolveSupport(base);
     if (support.unsupportedReason === 'move_to_applications_required') {
@@ -477,10 +507,9 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
       });
     }
 
-    // Replace any earlier non-restarting drain plan cleanly.
+    // Replace any earlier non-restarting drain plan without prematurely resuming scheduler before evaluating next phase.
     clearDrainTimer();
     clearApplyTimer();
-    resumeSchedulerAfterDrain();
 
     const plan: PendingPlan = {
       mode,
@@ -497,11 +526,15 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
     if (base.status === 'downloaded') {
       advanceDownloadedPlan(plan);
     } else {
+      resumeSchedulerAfterDrain();
       plan.phase = 'downloading';
       broadcastState(true);
       if (base.status !== 'downloading' && base.status !== 'superseding') {
         void options.updater.downloadAvailableUpdate(false);
         await Promise.resolve();
+        if (pendingPlan !== plan) {
+          throw new HostError(lastOutcome?.errorCode ?? 'UPDATE_DOWNLOAD_FAILED');
+        }
       }
     }
 
@@ -532,6 +565,12 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
   const handlers: Handlers = {
     'hostUpdates.getState': () => buildState(),
     'hostUpdates.check': async () => {
+      if (pendingPlan?.phase === 'restarting' || options.updater.getState().status === 'installing') {
+        throw new HostError('UPDATE_ALREADY_RESTARTING');
+      }
+      if (pendingPlan?.phase === 'draining') {
+        throw new HostError('UPDATE_DRAIN_IN_PROGRESS');
+      }
       await options.updater.checkForUpdates();
       broadcastState(true);
       return buildState();
@@ -553,6 +592,7 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
   return {
     handlers,
     getState: () => buildState(),
+    isSchedulerPausedForUpdate: () => schedulerPausedByDrain,
     dispose,
   };
 }

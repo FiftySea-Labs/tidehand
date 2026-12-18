@@ -113,5 +113,49 @@ test('AC-RHU-7: host update topic events, calm restarting transition, reconnect 
   assert.equal(sanitized?.availableRelease?.releaseUrl, undefined);
   assert.deepEqual(sanitized?.readiness.reasons, ['active_runs']);
 
+  // 7. P0-1 regression: if host fails/aborts inside 400ms relaunch delay and emits error state, restartTracker clears immediately.
+  useHostUpdateStore
+    .getState()
+    .armRestartTracker(hostId, { fromVersion: '0.1.24', targetVersion: '0.1.25', startedAt: startTs }, startTs);
+  const aborted = useHostUpdateStore.getState().setHostState(
+    hostId,
+    sampleState({
+      status: 'error',
+      errorCode: 'UPDATE_INSTALL_FAILED',
+      lastOutcome: {
+        kind: 'failed',
+        fromVersion: '0.1.24',
+        targetVersion: '0.1.25',
+        errorCode: 'UPDATE_INSTALL_FAILED',
+        at: startTs + 500,
+      },
+    }),
+    startTs + 500,
+  );
+  assert.equal(aborted.clearedAbortedRestart?.errorCode, 'UPDATE_INSTALL_FAILED');
+  assert.equal(useHostUpdateStore.getState().byHost[hostId]?.restartTracker, null);
+  assert.equal(isHostUpdateRestarting(useHostUpdateStore.getState().byHost[hostId], startTs + 500), false);
+
+  // 8. P0-2 regression: long drain (> 3 min) uses restartingStartedAt / local nowMs, NOT stale requestedAt.
+  const longDrainRequestedAt = 1_000_000;
+  const restartMoment = longDrainRequestedAt + 240_000;
+  useHostUpdateStore.getState().setHostState(
+    hostId,
+    sampleState({
+      status: 'downloaded',
+      pendingRestart: {
+        mode: 'when_idle',
+        targetVersion: '0.1.25',
+        phase: 'restarting',
+        requestedAt: longDrainRequestedAt,
+        restartingStartedAt: restartMoment,
+        waitingReasons: [],
+      },
+    }),
+    restartMoment,
+  );
+  assert.equal(isHostUpdateRestarting(useHostUpdateStore.getState().byHost[hostId], restartMoment + 10_000), true);
+  assert.deepEqual(useHostUpdateStore.getState().checkTimeouts(restartMoment + 10_000), []);
+
   useHostUpdateStore.getState().resetAll();
 });

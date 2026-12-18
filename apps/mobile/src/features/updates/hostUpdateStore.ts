@@ -25,6 +25,12 @@ export interface HostUpdateEntry {
   restartTracker: HostRestartTracker | null;
 }
 
+export interface SetHostStateResult {
+  clearedAbortedRestart?: {
+    errorCode?: string;
+  };
+}
+
 export type ReconnectVersionOutcome =
   | { outcome: 'none' }
   | { outcome: 'succeeded'; fromVersion: string; newVersion: string; targetVersion: string }
@@ -41,7 +47,7 @@ const EMPTY_ENTRY: HostUpdateEntry = {
 
 interface HostUpdateStoreState {
   byHost: Record<string, HostUpdateEntry>;
-  setHostState: (hostId: string, state: RemoteHostUpdateState) => void;
+  setHostState: (hostId: string, state: RemoteHostUpdateState, nowMs?: number) => SetHostStateResult;
   setFlags: (
     hostId: string,
     patch: Partial<Pick<HostUpdateEntry, 'loading' | 'checking' | 'installing' | 'lastErrorCode'>>,
@@ -75,20 +81,36 @@ export function isHostUpdateRestarting(entry: HostUpdateEntry | undefined, nowMs
 export const useHostUpdateStore = create<HostUpdateStoreState>((set, get) => ({
   byHost: {},
 
-  setHostState(hostId, state) {
+  setHostState(hostId, state, nowMs = Date.now()) {
+    let result: SetHostStateResult = {};
     set((prev) => {
       const current = getEntry(prev.byHost, hostId);
       let restartTracker = current.restartTracker;
+      const isHostActivelyRestarting = state.pendingRestart?.phase === 'restarting' || state.status === 'installing';
+
       if (state.pendingRestart?.phase === 'restarting' && restartTracker?.status !== 'restarting') {
-        const startedAt = state.pendingRestart.requestedAt || Date.now();
+        const startedAt = state.pendingRestart.restartingStartedAt || nowMs;
         restartTracker = {
           fromVersion: state.currentVersion,
           targetVersion: state.pendingRestart.targetVersion,
           startedAt,
-          deadlineAt: startedAt + HOST_UPDATE_RESTART_TIMEOUT_MS,
+          deadlineAt: Math.max(startedAt, nowMs) + HOST_UPDATE_RESTART_TIMEOUT_MS,
           status: 'restarting',
         };
+      } else if (restartTracker && !isHostActivelyRestarting) {
+        // Host aborted/rolled back the delayed relaunch (e.g. install error or fell back to draining).
+        restartTracker = null;
+        if (state.lastOutcome?.kind === 'failed' || state.status === 'error') {
+          result = {
+            clearedAbortedRestart: {
+              errorCode: state.lastOutcome?.errorCode ?? state.errorCode ?? 'UPDATE_INSTALL_FAILED',
+            },
+          };
+        } else {
+          result = { clearedAbortedRestart: {} };
+        }
       }
+
       return {
         byHost: {
           ...prev.byHost,
@@ -97,13 +119,14 @@ export const useHostUpdateStore = create<HostUpdateStoreState>((set, get) => ({
             state,
             loading: false,
             checking: state.status === 'checking',
-            installing: state.status === 'installing',
+            installing: isHostActivelyRestarting,
             lastErrorCode: state.errorCode ?? null,
             restartTracker,
           },
         },
       };
     });
+    return result;
   },
 
   setFlags(hostId, patch) {

@@ -46,6 +46,7 @@ export interface HostUpdatesBridge {
   updates: UpdateService;
   hostUpdates: HostUpdateService;
   handlers: Handlers;
+  isSchedulerPausedForUpdate: () => boolean;
   dispose: () => void;
 }
 
@@ -126,6 +127,7 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
       ...updates.handlers,
       ...hostUpdates.handlers,
     },
+    isSchedulerPausedForUpdate: () => hostUpdates.isSchedulerPausedForUpdate(),
     dispose() {
       hostUpdates.dispose();
       updates.dispose();

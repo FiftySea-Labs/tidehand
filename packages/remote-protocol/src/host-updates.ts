@@ -69,6 +69,7 @@ export interface RemoteHostUpdatePendingRestart {
   phase: HostUpdatePendingPhase;
   requestedByDeviceName?: string;
   requestedAt: number;
+  restartingStartedAt?: number;
   waitingReasons: HostUpdateBlockerReason[];
 }
 
@@ -231,12 +232,19 @@ function parsePendingRestart(raw: unknown): RemoteHostUpdatePendingRestart | und
   const targetVersion = cleanShortString(obj.targetVersion, 64);
   if (!mode || !phase || !targetVersion) return undefined;
   const requestedByDeviceName = cleanShortString(obj.requestedByDeviceName, 80);
+  const restartingStartedAt =
+    typeof obj.restartingStartedAt === 'number' &&
+    Number.isFinite(obj.restartingStartedAt) &&
+    obj.restartingStartedAt > 0
+      ? Math.floor(obj.restartingStartedAt)
+      : undefined;
   return {
     mode,
     targetVersion,
     phase,
     ...(requestedByDeviceName ? { requestedByDeviceName } : {}),
     requestedAt: nonNegInt(obj.requestedAt),
+    ...(restartingStartedAt !== undefined ? { restartingStartedAt } : {}),
     waitingReasons: parseBlockerList(obj.waitingReasons),
   };
 }

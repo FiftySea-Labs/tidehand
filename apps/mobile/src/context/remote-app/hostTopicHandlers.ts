@@ -8,6 +8,8 @@ import {
   type UnifiedInboxSnapshot,
   type WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
+import { mobileToast } from '../../components/toast/toastStore';
+import { currentMobileI18n } from '../../i18n';
 import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type {
@@ -104,11 +106,21 @@ export interface HostTopicEventContext {
 export function handleHostUpdateTopicEvent(
   hostId: string,
   ev: { topic: string; type: string; payload: Record<string, unknown> },
+  hostLabel?: string,
 ): boolean {
   if (ev.topic !== 'host:status') return false;
   if (ev.type === 'host.update_state') {
     const parsed = parseRemoteHostUpdateState(ev.payload);
-    if (parsed) useHostUpdateStore.getState().setHostState(hostId, parsed);
+    if (parsed) {
+      const outcome = useHostUpdateStore.getState().setHostState(hostId, parsed);
+      const errCode = outcome.clearedAbortedRestart?.errorCode;
+      if (errCode) {
+        const msg = currentMobileI18n().t('mobile.settings.hostUpdateErrorToast', { code: errCode });
+        mobileToast.error(hostLabel ? `${hostLabel} · ${msg}` : msg, {
+          id: `host-update-result:${hostId}`,
+        });
+      }
+    }
     return true;
   }
   if (ev.type === 'host.restarting') {

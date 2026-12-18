@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   HOST_UPDATE_CAPABILITY,
   RemoteProtocolError,
@@ -96,14 +96,14 @@ function formatSpeed(bytesPerSecond: number): string {
 }
 
 export interface HostUpdateSectionProps {
-  /** Monotonic trigger bumped by parent (e.g. HostOverviewCard tap) to open the install flow or refresh. */
+  /** Monotonic trigger bumped by parent (e.g. HostOverviewCard tap) to open the install confirmation flow. */
   focusTrigger?: number;
 }
 
 /**
  * Owner-only remote host app update controls for `/settings/host` (`host-update-v1`).
- * Supports check, live download progress, graceful drain with cancel, two-step install
- * confirmation, and calm post-restart reconnect tracking without nested card boxes.
+ * Supports check, release notes preview, live download progress, graceful drain with cancel,
+ * two-step install confirmation, and calm post-restart reconnect tracking without nested card boxes.
  */
 export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) {
   const { theme } = useMobileTheme();
@@ -118,6 +118,8 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
   const hostId = activeHost?.hostId ?? '';
   const entry = useHostUpdateStore((s) => (hostId ? s.byHost[hostId] : undefined));
   const [submitting, setSubmitting] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const lastHandledFocusRef = useRef(0);
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
@@ -125,20 +127,18 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
   const restartTracker = entry?.restartTracker ?? null;
   const isRestarting = isHostUpdateRestarting(entry);
 
+  // Reset local interactive state when switching paired hosts.
+  useEffect(() => {
+    setSubmitting(false);
+    setNotesExpanded(false);
+    lastHandledFocusRef.current = focusTrigger;
+  }, [hostId]);
+
   // Sync initial snapshot when online and eligible.
   useEffect(() => {
     if (!hostId || !isOnline || !ownerAccess || !supportsHostUpdate) return;
     void getHostUpdateState();
-  }, [focusTrigger, getHostUpdateState, hostId, isOnline, ownerAccess, supportsHostUpdate]);
-
-  // Periodically check the 180s restart timeout while waiting for the host to return.
-  useEffect(() => {
-    if (!hostId || restartTracker?.status !== 'restarting') return;
-    const timer = setInterval(() => {
-      useHostUpdateStore.getState().checkTimeouts();
-    }, 5_000);
-    return () => clearInterval(timer);
-  }, [hostId, restartTracker?.status]);
+  }, [getHostUpdateState, hostId, isOnline, ownerAccess, supportsHostUpdate]);
 
   const executeInstall = useCallback(
     async (expectedVersion: string, mode: 'when_idle' | 'now', confirmForce = false) => {
@@ -226,6 +226,28 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
     [executeInstall, language],
   );
 
+  // Act immediately when HostOverviewCard's `app_update_ready` alert is tapped.
+  useEffect(() => {
+    if (focusTrigger <= lastHandledFocusRef.current) return;
+    lastHandledFocusRef.current = focusTrigger;
+    if (!hostId || !isOnline || !ownerAccess || !supportsHostUpdate) return;
+    void getHostUpdateState().then((fresh) => {
+      if (!fresh) return;
+      const target = fresh.downloadedRelease?.version ?? fresh.availableRelease?.version;
+      const installable =
+        fresh.nativeSupported &&
+        fresh.unsupportedReason !== 'move_to_applications_required' &&
+        Boolean(target) &&
+        !fresh.pendingRestart &&
+        fresh.status !== 'downloading' &&
+        fresh.status !== 'superseding' &&
+        fresh.status !== 'installing';
+      if (installable) {
+        promptInstall(fresh);
+      }
+    });
+  }, [focusTrigger, getHostUpdateState, hostId, isOnline, ownerAccess, promptInstall, supportsHostUpdate]);
+
   // Strictly hidden for non-owners and legacy hosts (unless showing an active restart transition).
   if (!hostId || !ownerAccess || (!supportsHostUpdate && !restartTracker)) {
     return null;
@@ -235,7 +257,9 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
   const checking = entry?.checking === true || state?.status === 'checking';
   const downloading = state?.status === 'downloading' || state?.status === 'superseding';
   const pendingRestart = state?.pendingRestart ?? null;
-  const targetVersion = state?.downloadedRelease?.version ?? state?.availableRelease?.version ?? null;
+  const release = state?.downloadedRelease ?? state?.availableRelease ?? null;
+  const targetVersion = release?.version ?? null;
+  const releaseNotes = release?.notes?.trim() ?? '';
   const canRemoteInstall =
     Boolean(state) &&
     state!.nativeSupported &&
@@ -418,6 +442,29 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
         />
       ) : null}
 
+      {!isRestarting && targetVersion && releaseNotes ? (
+        <View style={styles.statusBlock} testID="settings.hostUpdate.releaseNotes">
+          <Text style={[styles.notesHeading, { color: theme.colors.textSecondary }]}>
+            {tMobile(language, 'mobile.settings.hostUpdateReleaseNotes', { version: targetVersion })}
+          </Text>
+          <Text
+            style={[styles.statusMeta, { color: theme.colors.muted }]}
+            numberOfLines={notesExpanded ? undefined : 3}
+          >
+            {releaseNotes}
+          </Text>
+          {releaseNotes.length > 120 || releaseNotes.includes('\n') ? (
+            <Pressable onPress={() => setNotesExpanded((v) => !v)} hitSlop={6}>
+              <Text style={[styles.notesToggle, { color: theme.colors.accent }]}>
+                {notesExpanded
+                  ? tMobile(language, 'mobile.settings.hostUpdateHideNotes')
+                  : tMobile(language, 'mobile.settings.hostUpdateShowMoreNotes')}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
       {!isRestarting && !pendingRestart && !downloading && targetVersion && canRemoteInstall && state ? (
         <>
           {state.status === 'available' ? (
@@ -440,7 +487,7 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
         </>
       ) : null}
 
-      {!isRestarting && !pendingRestart && !downloading && (!targetVersion || !canRemoteInstall) ? (
+      {!isRestarting && !pendingRestart && !downloading ? (
         <SettingsActionRow
           icon="refresh"
           title={
@@ -448,7 +495,7 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
               ? tMobile(language, 'mobile.settings.hostUpdateStatusChecking')
               : tMobile(language, 'mobile.settings.hostUpdateCheckNow')
           }
-          tone="accent"
+          tone={targetVersion && canRemoteInstall ? 'default' : 'accent'}
           disabled={!isOnline || checking || submitting}
           onPress={handleCheck}
           testID="settings.hostUpdate.check"
@@ -491,6 +538,15 @@ const styles = StyleSheet.create({
   statusMeta: {
     fontSize: 12.5,
     lineHeight: 17,
+  },
+  notesHeading: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  notesToggle: {
+    fontSize: 12,
+    fontWeight: '600',
+    alignSelf: 'flex-start',
   },
   progressTrack: {
     height: 4,

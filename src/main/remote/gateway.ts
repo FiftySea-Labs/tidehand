@@ -540,12 +540,22 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
                 : action === 'hostUpdates.cancelPendingRestart'
                   ? 'host_update.drain_cancelled'
                   : 'host_update.install_requested';
-          const targetVer =
-            typeof sanitizedInput.expectedVersion === 'string' && sanitizedInput.expectedVersion.trim()
-              ? ` v${sanitizedInput.expectedVersion.trim()}`
+          const cleanVer =
+            typeof sanitizedInput.expectedVersion === 'string'
+              ? sanitizedInput.expectedVersion
+                  .replace(/[\r\n\t\x00-\x1f]/g, '')
+                  .trim()
+                  .slice(0, 64)
               : '';
+          const targetVer = cleanVer ? ` v${cleanVer}` : '';
           const modeLabel =
-            sanitizedInput.mode === 'now' ? ' (now)' : sanitizedInput.mode === 'when_idle' ? ' (when_idle)' : '';
+            sanitizedInput.mode === 'now'
+              ? sanitizedInput.confirmForce === true
+                ? ' (now, force)'
+                : ' (now)'
+              : sanitizedInput.mode === 'when_idle'
+                ? ' (when_idle)'
+                : '';
           deps.audit?.record({
             deviceId: device.deviceId,
             deviceName: device.deviceName,

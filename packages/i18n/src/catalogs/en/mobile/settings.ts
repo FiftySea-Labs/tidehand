@@ -361,4 +361,7 @@ export const enMobileSettings = defineMessages('mobile.settings', {
     'Previous update to v{version} did not complete. Retry or update on desktop.',
   'mobile.settings.hostUpdateManageHint': 'Update v{version}',
   'mobile.settings.hostUpdateListSeparator': ', ',
+  'mobile.settings.hostUpdateReleaseNotes': 'Release notes (v{version})',
+  'mobile.settings.hostUpdateShowMoreNotes': 'Show more',
+  'mobile.settings.hostUpdateHideNotes': 'Show less',
 });

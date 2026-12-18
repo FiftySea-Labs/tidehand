@@ -1101,7 +1101,9 @@ export function createCoreHost(
     scheduler.reconcile(true);
     if (epoch !== awakeEpoch || closed) return;
     awake = true;
-    scheduler.resume();
+    if (!updatesBridge.isSchedulerPausedForUpdate()) {
+      scheduler.resume();
+    }
     runtime.resume();
     reconcileRunPowerBlocker();
     if (alsoResumeNetwork && !networkResumed) resumeNetwork();

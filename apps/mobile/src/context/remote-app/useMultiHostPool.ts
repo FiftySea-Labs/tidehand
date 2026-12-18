@@ -394,11 +394,13 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         const updateReconnect = useHostUpdateStore
           .getState()
           .reconcileReconnectVersion(profile.hostId, conn.ready.hostVersion);
+        const isBackgroundHost = activeHostRef.current?.hostId !== profile.hostId;
+        const hostNamePrefix = isBackgroundHost && profile.alias ? `${profile.alias} · ` : '';
         if (updateReconnect.outcome === 'succeeded') {
           mobileToast.success(
-            currentMobileI18n().t('mobile.settings.hostUpdateSucceededToast', {
+            `${hostNamePrefix}${currentMobileI18n().t('mobile.settings.hostUpdateSucceededToast', {
               version: updateReconnect.newVersion,
-            }),
+            })}`,
             { id: `host-update-result:${profile.hostId}` },
           );
           if (conn.ready.effectiveAcl?.isOwner && conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)) {
@@ -412,9 +414,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           }
         } else if (updateReconnect.outcome === 'unchanged') {
           mobileToast.error(
-            currentMobileI18n().t('mobile.settings.hostUpdateUnchangedToast', {
+            `${hostNamePrefix}${currentMobileI18n().t('mobile.settings.hostUpdateUnchangedToast', {
               version: updateReconnect.fromVersion,
-            }),
+            })}`,
             { id: `host-update-result:${profile.hostId}` },
           );
           if (conn.ready.effectiveAcl?.isOwner && conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)) {
@@ -475,7 +477,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           }, 300);
         };
         const offPresenceInbox = conn.rpc.onTopicEvent((ev) => {
-          if (handleHostUpdateTopicEvent(profile.hostId, ev)) {
+          const hostLabel = activeHostRef.current?.hostId !== profile.hostId ? profile.alias : undefined;
+          if (handleHostUpdateTopicEvent(profile.hostId, ev, hostLabel)) {
             return;
           }
           const relayUpdate = parseRelayEndpointTopicEvent(ev);
@@ -1081,6 +1084,30 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       workspaceCache,
     ],
   );
+
+  // App-wide on-demand timeout watcher for restarting hosts (active only while a host is restarting).
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const syncTimer = () => {
+      const hasRestarting = Object.values(useHostUpdateStore.getState().byHost).some(
+        (entry) => entry.restartTracker?.status === 'restarting',
+      );
+      if (hasRestarting && !timer) {
+        timer = setInterval(() => {
+          useHostUpdateStore.getState().checkTimeouts();
+        }, 5_000);
+      } else if (!hasRestarting && timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    syncTimer();
+    const unsub = useHostUpdateStore.subscribe(syncTimer);
+    return () => {
+      unsub();
+      if (timer) clearInterval(timer);
+    };
+  }, []);
 
   return { rebuildMultiHostPool };
 }
