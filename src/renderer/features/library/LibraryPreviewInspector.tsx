@@ -39,6 +39,8 @@ export function LibraryPreviewInspector(props: {
   const [busyMode, setBusyMode] = createSignal<string>();
   const [imageError, setImageError] = createSignal(false);
   const [pdfPreviewUrl, setPdfPreviewUrl] = createSignal<string>();
+  const [videoPreviewUrl, setVideoPreviewUrl] = createSignal<string>();
+  const [videoError, setVideoError] = createSignal(false);
 
   createKeyedEffect(
     () => props.item.id,
@@ -49,6 +51,8 @@ export function LibraryPreviewInspector(props: {
       setActionError(undefined);
       setImageError(false);
       setPdfPreviewUrl(undefined);
+      setVideoPreviewUrl(undefined);
+      setVideoError(false);
     },
   );
 
@@ -95,6 +99,51 @@ export function LibraryPreviewInspector(props: {
         })
         .catch(() => {
           if (!cancelled) setPdfPreviewUrl(undefined);
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  createEffect(
+    () => ({
+      itemId: props.item.id,
+      status: props.item.status,
+      previewKind: preview.data()?.previewKind,
+      previewUrl: preview.data()?.previewUrl,
+      loading: preview.loading(),
+      isRemote: remote.isRemote(),
+    }),
+    ({ itemId, status, previewKind, previewUrl, loading, isRemote }) => {
+      if (status !== 'available' || previewKind !== 'video') {
+        setVideoPreviewUrl(undefined);
+        setVideoError(false);
+        return;
+      }
+      if (previewUrl) {
+        setVideoError(false);
+        setVideoPreviewUrl(previewUrl);
+        return;
+      }
+      if (isRemote) {
+        setVideoPreviewUrl(undefined);
+        if (!loading) {
+          setVideoError(true);
+        }
+        return;
+      }
+      let cancelled = false;
+      setVideoError(false);
+      void invoke<{ id: string; url: string }>('previewProtocol.registerLibraryItem', { itemId })
+        .then((res) => {
+          if (!cancelled && res?.url) setVideoPreviewUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setVideoPreviewUrl(undefined);
+            setVideoError(true);
+          }
         });
       return () => {
         cancelled = true;
@@ -161,6 +210,39 @@ export function LibraryPreviewInspector(props: {
                 }}
               />
             </div>
+          </Show>
+        </Match>
+
+        <Match when={data.previewKind === 'video'}>
+          <Show
+            when={inModal || !fullscreen()}
+            fallback={<p class="library-preview-note">{t('common.action.preview')}</p>}
+          >
+            <Show
+              when={videoPreviewUrl() && !videoError()}
+              fallback={
+                <Show when={videoError()} fallback={<Loading active />}>
+                  <div class="attachment-image-error-card" role="alert">
+                    <Icon name="alertCircle" size="md" />
+                    <div class="attachment-image-error-copy">
+                      <strong>{data.item.name}</strong>
+                      <span class="muted">{t('common.media.videoDecodeFailed')}</span>
+                    </div>
+                  </div>
+                </Show>
+              }
+            >
+              <div class={inModal ? 'attachment-video-stage' : 'library-preview-video-wrap'}>
+                <video
+                  class={inModal ? 'attachment-video-player' : 'library-preview-video'}
+                  src={videoPreviewUrl()}
+                  controls
+                  preload="metadata"
+                  playsinline
+                  onError={() => setVideoError(true)}
+                />
+              </div>
+            </Show>
           </Show>
         </Match>
 

@@ -8,12 +8,15 @@ import {
   SCHEDULE_AUTO_SESSION_CAPABILITY,
   VIDEO_PREVIEW_CAPABILITY,
 } from '@tidehand/remote-protocol';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
+import { isInlinePlayableVideo } from '../domains/file-preview';
 import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST } from '../remote-client/capabilities';
 import type { DesktopRemoteClientPool } from '../remote-client/pool';
 import { downloadArtifactFromRemoteHost, downloadAttachmentFromRemoteHost } from '../remote-client/transfers';
+import { registerPreviewBuffer } from './preview-protocol';
 
 export { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST };
 
@@ -187,6 +190,25 @@ export async function tryHandleDesktopRemoteBridgeAction(
           },
         };
       }
+      if (isInlinePlayableVideo(downloaded.name, mimeType) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+        try {
+          const registered = registerPreviewBuffer({
+            bytes: downloaded.bytes,
+            name: downloaded.name,
+            mimeType,
+          });
+          return {
+            ok: true,
+            value: {
+              meta,
+              previewKind: 'video',
+              previewUrl: registered.url,
+            },
+          };
+        } catch {
+          // Unsupported container MIME falls back cleanly to generic file metadata.
+        }
+      }
       return { ok: true, value: { meta } };
     } catch (error) {
       return mapError(error);
@@ -276,7 +298,7 @@ export async function tryHandleDesktopRemoteBridgeAction(
         preview &&
         preview.reason === 'TRANSFER_REQUIRED' &&
         !preview.dataUrl &&
-        (preview.previewKind === 'image' || preview.previewKind === 'pdf')
+        (preview.previewKind === 'image' || preview.previewKind === 'pdf' || preview.previewKind === 'video')
       ) {
         if (
           preview.previewKind === 'image' &&
@@ -324,6 +346,42 @@ export async function tryHandleDesktopRemoteBridgeAction(
             transport: session.route,
           });
           downloadedBytes = dl.bytes;
+        }
+        if (preview.previewKind === 'video') {
+          if (downloadedBytes && downloadedBytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+            const resolvedName = preview.item?.name || 'video.mp4';
+            const resolvedMime = classifyAttachment(resolvedName, downloadedMime || preview.item?.mimeType).mimeType;
+            if (isInlinePlayableVideo(resolvedName, resolvedMime)) {
+              try {
+                const registered = registerPreviewBuffer({
+                  bytes: downloadedBytes,
+                  name: resolvedName,
+                  mimeType: resolvedMime,
+                });
+                const { reason: _dropReason, ...rest } = preview;
+                return {
+                  ok: true,
+                  value: {
+                    ...rest,
+                    previewKind: 'video',
+                    previewUrl: registered.url,
+                  },
+                };
+              } catch {
+                // Unsupported video container falls through to clean unsupported downgrade below.
+              }
+            }
+          }
+          // Never return a dangling remote `previewKind: 'video'` without `previewUrl` (e.g. `ws:*` docs or unsupported containers).
+          const { reason: _dropReason, ...rest } = preview;
+          return {
+            ok: true,
+            value: {
+              ...rest,
+              previewKind: 'unsupported',
+              reason: 'BINARY_PREVIEW_UNSUPPORTED',
+            },
+          };
         }
         if (downloadedBytes && downloadedBytes.byteLength <= 15 * 1024 * 1024) {
           const mime =

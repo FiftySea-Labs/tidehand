@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   clearPreviewEntries,
+  getPreviewBufferByteTotal,
   handlePreviewRequest,
+  MAX_TOTAL_PREVIEW_BUFFER_BYTES,
   PREVIEW_SCHEME,
   registerPreviewBuffer,
   registerPreviewFile,
@@ -63,5 +65,86 @@ test('preview-protocol serves PDF inline and enforces sandbox CSP on SVG documen
   } finally {
     clearPreviewEntries();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preview-protocol streams video files and buffers with HTTP HEAD and Range 206 support', async () => {
+  clearPreviewEntries();
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-preview-video-'));
+  try {
+    const payload = Buffer.from('0123456789ABCDEF', 'ascii');
+    const mp4Path = join(dir, 'clip.mp4');
+    writeFileSync(mp4Path, payload);
+
+    const fileReg = registerPreviewFile({ filePath: mp4Path, name: 'clip.mp4', mimeType: 'video/mp4' });
+    const headRes = await handlePreviewRequest(new Request(fileReg.url, { method: 'HEAD' }));
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('content-type'), 'video/mp4');
+    assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(headRes.headers.get('content-length'), '16');
+
+    const partialRes = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: 'bytes=4-9' } }));
+    assert.equal(partialRes.status, 206);
+    assert.equal(partialRes.headers.get('content-range'), 'bytes 4-9/16');
+    assert.equal(partialRes.headers.get('content-length'), '6');
+    assert.equal(await partialRes.text(), '456789');
+
+    const suffixRes = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: 'bytes=-4' } }));
+    assert.equal(suffixRes.status, 206);
+    assert.equal(suffixRes.headers.get('content-range'), 'bytes 12-15/16');
+    assert.equal(await suffixRes.text(), 'CDEF');
+
+    const invalidRange = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: 'bytes=100-200' } }));
+    assert.equal(invalidRange.status, 416);
+    assert.equal(invalidRange.headers.get('content-range'), 'bytes */16');
+
+    // Remote video buffer also supports Range streaming.
+    const bufReg = registerPreviewBuffer({ bytes: payload, name: 'remote.webm', mimeType: 'video/webm' });
+    const openRange = await handlePreviewRequest(new Request(bufReg.url, { headers: { Range: 'bytes=10-' } }));
+    assert.equal(openRange.status, 206);
+    assert.equal(openRange.headers.get('content-type'), 'video/webm');
+    assert.equal(openRange.headers.get('content-range'), 'bytes 10-15/16');
+    assert.equal(await openRange.text(), 'ABCDEF');
+
+    // Non-GET/HEAD HTTP methods return 405 Method Not Allowed.
+    const postRes = await handlePreviewRequest(new Request(fileReg.url, { method: 'POST' }));
+    assert.equal(postRes.status, 405);
+    assert.equal(postRes.headers.get('allow'), 'GET, HEAD');
+
+    // RFC 9110 strict decimal Range validation rejects scientific/hex/signed syntax.
+    for (const badRange of ['bytes=1e1-15', 'bytes=0x0-5', 'bytes=+0-5', 'bytes=-1e1']) {
+      const badRes = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: badRange } }));
+      assert.equal(badRes.status, 416, `expected 416 for ${badRange}`);
+    }
+
+    // Repeated registration of identical bytes deduplicates instead of inflating RAM.
+    const dedupReg = registerPreviewBuffer({
+      bytes: Buffer.from(payload),
+      name: 'remote-copy.webm',
+      mimeType: 'video/webm',
+    });
+    assert.equal(dedupReg.id, bufReg.id);
+  } finally {
+    clearPreviewEntries();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preview-protocol enforces aggregate in-memory buffer byte cap via FIFO eviction', async () => {
+  clearPreviewEntries();
+  try {
+    const chunkBytes = 45 * 1024 * 1024;
+    const regs: Array<{ id: string; url: string }> = [];
+    for (let i = 0; i < 4; i++) {
+      const buf = Buffer.alloc(chunkBytes, i + 1);
+      regs.push(registerPreviewBuffer({ bytes: buf, name: `vid-${i}.mp4`, mimeType: 'video/mp4' }));
+    }
+    assert.ok(getPreviewBufferByteTotal() <= MAX_TOTAL_PREVIEW_BUFFER_BYTES);
+    const evictedRes = await handlePreviewRequest(new Request(regs[0]!.url, { method: 'HEAD' }));
+    assert.equal(evictedRes.status, 404);
+    const newestRes = await handlePreviewRequest(new Request(regs[3]!.url, { method: 'HEAD' }));
+    assert.equal(newestRes.status, 200);
+  } finally {
+    clearPreviewEntries();
   }
 });

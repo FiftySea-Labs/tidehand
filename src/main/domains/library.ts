@@ -45,7 +45,7 @@ import type { ArtifactRecord } from '../storage/artifacts';
 import { classifyAttachment, MAX_ATTACHMENT_BYTES, type Attachments } from './attachments';
 import { isDefaultBotWorkspace } from './bot-workspace';
 import { integer, optionalText, text } from './common';
-import { buildUnifiedFilePreview } from './file-preview';
+import { buildUnifiedFilePreview, isInlinePlayableVideo } from './file-preview';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
 
@@ -1106,6 +1106,26 @@ export function createLibrary(options: LibraryDomainOptions) {
       const isRemote = input.remote === true;
       const thumbnail = input.thumbnail === true;
       const policy = resolvePolicy(principalId);
+      if (!thumbnail) {
+        if (policy && !isOwnerPolicy(policy) && !policy.capabilities.artifactDownload) {
+          throw new HostError('ACL_FORBIDDEN', { capability: 'artifactDownload' });
+        }
+        const metaItem = resolveSingleItemMeta(itemId, policy);
+        const normalizedMime = classifyAttachment(metaItem.name, metaItem.mimeType).mimeType;
+        if (isInlinePlayableVideo(metaItem.name, normalizedMime)) {
+          if (metaItem.status !== 'available') {
+            throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+          }
+          const item = normalizedMime !== metaItem.mimeType ? { ...metaItem, mimeType: normalizedMime } : metaItem;
+          if (item.bytes > MAX_ATTACHMENT_BYTES) {
+            return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+          }
+          if (isRemote) {
+            return { item, previewKind: 'video', reason: 'TRANSFER_REQUIRED' };
+          }
+          return { item, previewKind: 'video' };
+        }
+      }
       const resolved = resolveSingleItemWithBytes(itemId, policy, true);
       return buildPreviewPayload(resolved.item, resolved.bytes, sheet, isRemote, thumbnail);
     },

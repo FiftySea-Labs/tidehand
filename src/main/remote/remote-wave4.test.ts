@@ -519,7 +519,18 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
     );
     assert.equal(gateway.transfers.activeTransferCount(), 0);
 
-    // AC-M13-4: > 20 MiB rejected with ATTACHMENT_TOO_LARGE; tampered final hash rejected with CHECKSUM_MISMATCH.
+    // AC-M13-4 (aligned to 50 MiB): 25 MiB init succeeds; > 50 MiB rejected with ATTACHMENT_TOO_LARGE; tampered final hash rejected with CHECKSUM_MISMATCH.
+    const mediumInit = await rpc.invoke<{ transferId: string; totalChunks: number }>('remote.transferInit', {
+      direction: 'upload',
+      owner: { kind: 'bot', id: 'bot-1' },
+      name: 'clip.mp4',
+      mimeType: 'video/mp4',
+      bytes: 25 * 1024 * 1024,
+      sha256: '1'.repeat(64),
+    });
+    assert.ok(mediumInit.transferId);
+    await rpc.invoke('remote.transferCancel', { transferId: mediumInit.transferId });
+
     await assert.rejects(
       () =>
         rpc.invoke('remote.transferInit', {
@@ -527,10 +538,13 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
           owner: { kind: 'bot', id: 'bot-1' },
           name: 'huge.bin',
           mimeType: 'application/octet-stream',
-          bytes: 21 * 1024 * 1024,
+          bytes: 51 * 1024 * 1024,
           sha256: '0'.repeat(64),
         }),
-      (err: unknown) => err instanceof RemoteProtocolError && err.code === 'ATTACHMENT_TOO_LARGE',
+      (err: unknown) =>
+        err instanceof RemoteProtocolError &&
+        err.code === 'ATTACHMENT_TOO_LARGE' &&
+        err.details?.maxBytes === 50 * 1024 * 1024,
     );
 
     const tamperInit = await rpc.invoke<{ transferId: string }>('remote.transferInit', {

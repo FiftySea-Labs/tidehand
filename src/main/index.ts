@@ -103,7 +103,7 @@ const SHUTDOWN_TIMEOUT_MS = 8_000;
 protocol.registerSchemesAsPrivileged([
   { scheme: MCP_APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
   { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
-  { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
+  { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false, stream: true } },
 ]);
 
 const RENDERER_DEV_SERVER_URL = process.env.TIDEHAND_RENDERER_DEV_URL?.trim() || undefined;

@@ -233,6 +233,17 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runs.get(input.runId)) {
         throw new HostError('INVALID_INPUT');
       }
+      const artifactRecord = store.get<{ id: string; runId: string; name: string }>(
+        STORE_TABLES.artifacts,
+        input.artifactId,
+      );
+      if (artifactRecord && artifactRecord.runId === input.runId) {
+        const diskPath = artifacts.filePath(artifactRecord.id);
+        if (diskPath && existsSync(diskPath)) {
+          const { mimeType } = classifyAttachment(artifactRecord.name);
+          return registerPreviewFile({ filePath: diskPath, name: artifactRecord.name, mimeType });
+        }
+      }
       const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
       const { mimeType } = classifyAttachment(artifact.name);
       return registerPreviewBuffer({ bytes, name: artifact.name, mimeType });
@@ -320,7 +331,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         throw new HostError('RESOURCE_UNREADABLE');
       }
       if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
-      const maxWorkspacePreviewBytes = 30 * 1024 * 1024;
+      const maxWorkspacePreviewBytes = 50 * 1024 * 1024;
       if (info.size > maxWorkspacePreviewBytes) {
         throw new HostError('FILE_TOO_LARGE', { maxBytes: maxWorkspacePreviewBytes });
       }

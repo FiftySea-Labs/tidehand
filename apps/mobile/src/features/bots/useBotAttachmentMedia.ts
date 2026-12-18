@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Linking, Platform, type TextInput } from 'react-native';
 import {
   MOBILE_CONTEXT_CAPABILITY,
+  RemoteProtocolError,
   type EffectiveAclView,
   type MobileLocationPrecision,
   type MobileLocationSnapshot,
 } from '@tidehand/remote-protocol';
 import type { PastedNativeError, PastedNativeFile } from '../../../modules/tidehand-composer-paste';
 import { cacheAttachmentThumbnailUri } from '../../components/ChatAttachmentGallery';
+import type { MobileToastTone } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileLanguage } from '../../i18n';
 import { tMobile, translateMobile } from '../../i18n';
@@ -23,18 +25,20 @@ import {
   MAX_PASTED_FILE_BYTES,
   normalizePastedNativeFiles,
 } from '../media/composerPasteHelpers';
+import { getLocalFileSize } from '../media/nativeFileIo';
 import {
   readPickedFileBytes,
   selectDocumentFile,
+  selectMediaFromLibrary,
   selectPhotoFromCamera,
-  selectPhotosFromLibrary,
   type PickedMobileAssetMeta,
 } from '../media/pickerClient';
 import { fetchMostRecentScreenshotAsset, useScreenshotQuickAttachEnabled } from '../media/screenshotQuickAttach';
+import { MOBILE_MAX_UPLOAD_BYTES } from '../media/transferClient';
 import { cleanupPreprocessedTempUri, preprocessMobileImageForUpload } from '../media/uploadImagePreprocess';
 import { stopMobileSpeechTts } from '../media/mobileSpeechTts';
 import { createVoiceDictationController, type VoiceDictationController } from '../media/voiceInput';
-import { canCreateBotSession, canUploadBotAttachment } from '../security/aclPermissions';
+import { canCreateBotSession, canUploadBotAttachment, formatRemoteErrorMessage } from '../security/aclPermissions';
 import {
   consumeIncomingShareForBot,
   formatIncomingShareText,
@@ -61,7 +65,7 @@ export interface UseBotAttachmentMediaOptions {
   setDraft: React.Dispatch<React.SetStateAction<string>>;
   setSessionId: React.Dispatch<React.SetStateAction<string | undefined>>;
   setShowAttachSheet: React.Dispatch<React.SetStateAction<boolean>>;
-  flashNotice: (text: string) => void;
+  flashNotice: (text: string, tone?: MobileToastTone) => void;
 }
 
 export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
@@ -170,6 +174,14 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           tempOutputUri = prepared.uri;
         }
         if (isStale()) return;
+        const preflightSize =
+          (typeof prepared.size === 'number' && prepared.size > 0 ? prepared.size : undefined) ??
+          (typeof asset.fileSize === 'number' && asset.fileSize > 0 ? asset.fileSize : undefined) ??
+          (await getLocalFileSize(prepared.uri));
+        if (isStale()) return;
+        if (typeof preflightSize === 'number' && preflightSize > MOBILE_MAX_UPLOAD_BYTES) {
+          throw new RemoteProtocolError('ATTACHMENT_TOO_LARGE', { maxBytes: MOBILE_MAX_UPLOAD_BYTES });
+        }
         const bytes = await readPickedFileBytes(prepared.uri);
         if (isStale()) return;
         setAttachments((prev) =>
@@ -216,14 +228,17 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         );
       } catch (err) {
         if (isStale()) return;
-        const reason =
-          err instanceof Error && err.message ? err.message : translateMobile(language, 'chatUploadFailed');
+        const formatted = formatRemoteErrorMessage(err, language);
+        const reason = formatted || translateMobile(language, 'chatUploadFailed');
         setAttachments((prev) =>
           prev.map((item) =>
             item.localId === localId ? { ...item, status: 'error', errorMessage: reason, abort: undefined } : item,
           ),
         );
-        flashNotice(`${translateMobile(language, 'chatUploadFailed')}: ${reason}`);
+        const isKnownFriendly =
+          err instanceof RemoteProtocolError ||
+          (err instanceof Error && (err.message === 'ATTACHMENT_TOO_LARGE' || err.message === 'ATTACHMENT_EMPTY'));
+        flashNotice(isKnownFriendly ? reason : `${translateMobile(language, 'chatUploadFailed')}: ${reason}`, 'error');
       } finally {
         if (tempOutputUri) {
           void cleanupPreprocessedTempUri(tempOutputUri);
@@ -239,12 +254,12 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       if (!targetBotId || !mountedRef.current) return;
       const remaining = computeRemainingAttachmentSlots(attachmentsRef.current.length);
       if (remaining <= 0) {
-        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'warning');
         return;
       }
       const batch = assets.slice(0, remaining);
       if (assets.length > remaining) {
-        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'warning');
       }
 
       const queued = batch.map((picked) => ({
@@ -290,7 +305,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         return;
       }
       if (!locationPrefs.enabled) {
-        flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'));
+        flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'), 'info');
         return;
       }
       if (locatingAttachment) return;
@@ -315,7 +330,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           );
           return;
         }
-        flashNotice(tMobile(language, 'mobile.bots.locationFailed'));
+        flashNotice(tMobile(language, 'mobile.bots.locationFailed'), 'error');
       } finally {
         setLocatingAttachment(false);
       }
@@ -359,10 +374,10 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         return;
       }
       if (result.code === 'LIMITED_LIBRARY') {
-        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'));
+        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'), 'info');
         return;
       }
-      flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'));
+      flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'), 'error');
       return;
     }
     await enqueuePickedAssets([result.asset]);
@@ -412,6 +427,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           tMobile(language, 'mobile.bots.pastedFileTooLarge', {
             maxMb: Math.round(MAX_PASTED_FILE_BYTES / (1024 * 1024)),
           }),
+          'error',
         );
       }
       if (normalized.accepted.length === 0) return;
@@ -433,10 +449,11 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           tMobile(language, 'mobile.bots.pastedFileTooLarge', {
             maxMb: Math.round(MAX_PASTED_FILE_BYTES / (1024 * 1024)),
           }),
+          'error',
         );
         return;
       }
-      flashNotice(tMobile(language, 'mobile.bots.pasteReadFailed'));
+      flashNotice(tMobile(language, 'mobile.bots.pasteReadFailed'), 'error');
     },
     [flashNotice, language],
   );
@@ -447,13 +464,13 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       if (!botId) return;
       const remaining = computeRemainingAttachmentSlots(attachments.length);
       if (remaining <= 0) {
-        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'warning');
         return;
       }
       let pickedList: PickedMobileAssetMeta[] = [];
       try {
         if (kind === 'library') {
-          pickedList = await selectPhotosFromLibrary(Math.min(4, remaining));
+          pickedList = await selectMediaFromLibrary(Math.min(4, remaining));
         } else {
           const single =
             kind === 'camera'
@@ -466,9 +483,14 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       } catch (err) {
         const code = err instanceof Error ? err.message : '';
         if (code === 'CLIPBOARD_NO_IMAGE') {
-          flashNotice(tMobile(language, 'mobile.bots.noImageFoundInClipboard'));
+          flashNotice(tMobile(language, 'mobile.bots.noImageFoundInClipboard'), 'info');
+        } else if (code === 'DOCUMENT_PICKER_BUSY') {
+          flashNotice(tMobile(language, 'mobile.bots.documentPickerBusy'), 'info');
         } else {
-          flashNotice(code || translateMobile(language, 'chatUploadFailed'));
+          flashNotice(
+            formatRemoteErrorMessage(err, language) || translateMobile(language, 'chatUploadFailed'),
+            'error',
+          );
         }
         return;
       }
@@ -627,11 +649,11 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       onError: (err) => {
         if (!mountedRef.current) return;
         if (err instanceof Error) {
-          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'), 'error');
           return;
         }
         if (err.error !== 'aborted' && err.error !== 'no-speech') {
-          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'), 'error');
         }
       },
     });

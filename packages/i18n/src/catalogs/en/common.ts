@@ -598,6 +598,9 @@ export const enCommon = defineMessages('common', {
   'common.media.imageDecodeFailed': 'Could not display this image. The file may be corrupted or unsupported.',
   'common.media.loadingImage': 'Loading image…',
   'common.media.pdfUnavailable': 'Could not open PDF preview.',
+  'common.media.videoDecodeFailed':
+    'Could not play this video in-app. The codec may be unsupported—try opening it externally.',
+  'common.media.videoUnavailable': 'Could not load video preview.',
   'common.media.artifactHtmlOmitted':
     'HTML preview exceeded the compact sync limit. Open this run on Desktop to inspect the full artifact.',
   'common.media.loadRemoteImage': 'Load image',

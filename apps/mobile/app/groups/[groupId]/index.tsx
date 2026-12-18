@@ -314,9 +314,12 @@ export default function GroupChatScreen() {
   const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
   useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
-  const flashNotice = useCallback((text: string) => {
-    mobileToast.neutral(text);
-  }, []);
+  const flashNotice = useCallback(
+    (text: string, tone: 'neutral' | 'info' | 'success' | 'warning' | 'error' = 'neutral') => {
+      mobileToast.show(text, { tone });
+    },
+    [],
+  );
 
   function handleSelectSlashCommand(cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) {
     const keepDraft = Boolean(options?.preserveDraft) && cmd.id !== 'new';
@@ -329,7 +332,7 @@ export default function GroupChatScreen() {
           .then((created) => {
             if (created) setSessionId(created.id);
           })
-          .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+          .catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'));
       }
       return;
     }
@@ -368,7 +371,7 @@ export default function GroupChatScreen() {
       },
       onError: (err) => {
         if (err instanceof Error) {
-          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'), 'error');
           return;
         }
         if (err.error !== 'aborted' && err.error !== 'no-speech') {
@@ -480,7 +483,7 @@ export default function GroupChatScreen() {
             if (sendGate.rollback(gateDecision.token)) {
               postSendGuardRef.current?.disarm();
             }
-            flashNotice(formatRemoteErrorMessage(err, language));
+            flashNotice(formatRemoteErrorMessage(err, language), 'error');
           },
         });
       } finally {
@@ -676,7 +679,7 @@ export default function GroupChatScreen() {
   }, []);
   const handleRetryBotReply = useCallback(
     (rid: string) => {
-      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'));
     },
     [flashNotice, language, retryGroupMemberRun],
   );
@@ -1105,7 +1108,7 @@ export default function GroupChatScreen() {
             })
             .catch((err) => {
               if (!guard.isCurrent(seq)) return;
-              flashNotice(formatRemoteErrorMessage(err, language));
+              flashNotice(formatRemoteErrorMessage(err, language), 'error');
             });
         }}
         onCreateSession={async () => {
@@ -1120,7 +1123,7 @@ export default function GroupChatScreen() {
             }
           } catch (err) {
             if (!guard.isCurrent(seq)) return;
-            flashNotice(formatRemoteErrorMessage(err, language));
+            flashNotice(formatRemoteErrorMessage(err, language), 'error');
           }
         }}
         onRenameSession={async (sid, title) => {

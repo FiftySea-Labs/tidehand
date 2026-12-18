@@ -102,8 +102,9 @@ export interface LibraryPreviewPptxData {
 
 export type LibraryPreviewPayload = {
   item: LibraryItem;
-  previewKind: 'image' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
+  previewKind: 'image' | 'video' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
   dataUrl?: string;
+  previewUrl?: string;
   text?: string;
   language?: string;
   truncated?: boolean;

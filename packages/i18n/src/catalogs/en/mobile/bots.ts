@@ -574,5 +574,11 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryRetiredHint': 'This memory is retired. Restore it in the Memory tab or save to update.',
   'mobile.bots.pastedFileTooLarge': 'Pasted file exceeds the {maxMb} MB limit.',
   'mobile.bots.pasteReadFailed': 'Could not read the pasted image or file.',
+  'mobile.bots.attachmentTooLarge': 'File exceeds the {maxMb} MB upload limit.',
+  'mobile.bots.attachmentEmpty': 'Selected file is empty and cannot be uploaded.',
+  'mobile.bots.cameraPermissionDenied': 'Allow camera access in Settings to take photos.',
+  'mobile.bots.photoLibraryPermissionDenied': 'Allow photo library access in Settings to attach photos or videos.',
+  'mobile.bots.documentPickerBusy': 'File picker is already open. Please finish or dismiss it first.',
+  'mobile.bots.pickerOpenFailed': 'Could not open the picker. Please try again.',
   'mobile.bots.subscriptionRefValue': 'Plan ≈{value}',
 });

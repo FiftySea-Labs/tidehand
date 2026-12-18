@@ -290,6 +290,22 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
       return tMobile(lang, 'mobile.library.errorUnreadable');
     case 'DEMO_REQUIRES_MAC':
       return tMobile(lang, 'mobile.demo.requiresMacMessage');
+    case 'ATTACHMENT_TOO_LARGE': {
+      const rawMaxBytes =
+        typeof details?.maxBytes === 'number' && details.maxBytes > 0 ? details.maxBytes : 50 * 1024 * 1024;
+      const maxMb = Math.max(1, Math.round(rawMaxBytes / (1024 * 1024)));
+      return tMobile(lang, 'mobile.bots.attachmentTooLarge', { maxMb });
+    }
+    case 'ATTACHMENT_EMPTY':
+      return tMobile(lang, 'mobile.bots.attachmentEmpty');
+    case 'CAMERA_PERMISSION_DENIED':
+      return tMobile(lang, 'mobile.bots.cameraPermissionDenied');
+    case 'PHOTO_PERMISSION_DENIED':
+      return tMobile(lang, 'mobile.bots.photoLibraryPermissionDenied');
+    case 'DOCUMENT_PICKER_BUSY':
+      return tMobile(lang, 'mobile.bots.documentPickerBusy');
+    case 'PICKER_OPEN_FAILED':
+      return tMobile(lang, 'mobile.bots.pickerOpenFailed');
     default:
       return code || tMobile(lang, 'mobile.settings.requestFailedPleaseTryAgain');
   }

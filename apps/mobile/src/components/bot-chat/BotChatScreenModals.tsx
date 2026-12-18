@@ -6,6 +6,8 @@ import type { Href, Router } from 'expo-router';
 import type { EffectiveAclView, MobileLocationPrecision } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { BotAttachSheet } from '../../features/bots/BotAttachSheet';
+import { requiresAttachSheetDismissBeforePick } from '../../features/media/pickerHelpers';
+import type { MobileToastTone } from '../toast';
 import { BotMessageActionSheet } from '../../features/bots/BotMessageActionSheet';
 import { BotSearchModal } from '../../features/bots/BotSearchModal';
 import { BotSideQuestionSheet } from '../../features/bots/BotSideQuestionSheet';
@@ -94,7 +96,7 @@ export interface BotChatScreenModalsProps {
   inputRef: React.RefObject<TextInput | null>;
   nearBottomRef: React.MutableRefObject<boolean>;
   sessionGuardRef: React.MutableRefObject<SessionSwitchGuard | null>;
-  flashNotice: (text: string) => void;
+  flashNotice: (text: string, tone?: MobileToastTone) => void;
   queueModalAfterDismiss: (openNext: () => void) => void;
   handleModalDismissed: () => void;
 
@@ -1079,7 +1081,14 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         locationEnabled={locationEnabled}
         onClose={() => setShowAttachSheet(false)}
         onDismiss={handleModalDismissed}
-        onPickAttachment={onPickAttachment}
+        onPickAttachment={(kind) => {
+          setShowAttachSheet(false);
+          if (requiresAttachSheetDismissBeforePick(kind)) {
+            queueModalAfterDismiss(() => onPickAttachment(kind));
+          } else {
+            onPickAttachment(kind);
+          }
+        }}
         onAttachLocation={onAttachLocation}
         onTriggerSlash={
           onOpenComposerShortcut
