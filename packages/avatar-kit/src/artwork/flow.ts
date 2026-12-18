@@ -1,9 +1,25 @@
-import type { VectorPen } from './vector';
+import type { AvatarPreset } from '../presets';
+import { flowSymbols } from './flow-symbols';
 import { type AvatarPose, flowInteraction, mix, TAU, sin, cos } from './pose';
 import { studioPen } from './shapes';
+import type { VectorPen } from './vector';
 
-export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
-  const { rect: R, disk: D, path: P, oval: O, line: L, local: T } = studioPen(c);
+// Original badges use four eight-symbol rows. Additional symbols are keyed by stable preset ID.
+const rowOffsets: Partial<Record<AvatarPreset['group'], number>> = {
+  control: 0,
+  triggers: 8,
+  content: 16,
+  delivery: 24,
+};
+const toneIndex = { coral: 4, cobalt: 0, sage: 2, amber: 3, violet: 1, teal: 6, rose: 7, ink: 5 };
+
+export function drawFlow(c: VectorPen, p: AvatarPose, preset: AvatarPreset) {
+  const symbol = flowSymbols[preset.id];
+  const offset = rowOffsets[preset.group];
+  const n = offset !== undefined && preset.index < 8 ? offset + preset.index : -1;
+  if (!symbol && n === -1) throw new RangeError('Missing Flow symbol ' + preset.id);
+  const pen = studioPen(c);
+  const { rect: R, disk: D, path: P, oval: O, line: L, local: T } = pen;
   const { state: s, dark, size, age, still, effort } = p;
   const accent = ['#2b73c2', '#7856c9', '#248779', '#d36c24', '#c74e4c', '#4b68b8', '#18869c', '#ac5181'];
   const order = [
@@ -12,7 +28,7 @@ export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
     [6, 3, 5, 1, 2, 4, 0, 7],
     [1, 0, 2, 5, 3, 7, 6, 4],
   ];
-  const base = accent[order[n >> 3][n % 8]];
+  const base = accent[symbol ? toneIndex[preset.tone] : order[n >> 3][n % 8]];
   const a = dark ? mix(base, '#ffffff', 0.34) : base;
   const b = dark ? mix(base, '#ffffff', 0.05) : mix(base, '#ffffff', 0.48);
   const w = dark ? '#1e2230' : '#ffffff',
@@ -346,6 +362,8 @@ export function drawFlow(c: VectorPen, p: AvatarPose, n: number) {
       );
       P('M43 38L50 45L63 32', w, 5.5);
       break;
+    default:
+      symbol?.({ ...pen, a, b, strong, w, f, turn });
   }
   c.restore();
   if (think) for (let j = 0; j < 3; j++) D(41 + 9 * j, 89, 2.8 + (still ? 0 : 0.8 * cos(t * 4 - j * 1.6)), strong);

@@ -75,8 +75,10 @@ describe('Desktop avatars', () => {
       const { container } = view;
       const cells = Array.from(container.querySelectorAll<HTMLButtonElement>('.avatar-picker-cell'));
       const catalog = avatarPresets(entity, 'default');
-      expect(cells).toHaveLength(entity === 'bot' ? 64 : 32);
-      expect(container.querySelectorAll('.avatar-picker-library section')).toHaveLength(cells.length / 8);
+      expect(cells).toHaveLength(entity === 'bot' ? 128 : 64);
+      expect(container.querySelectorAll('.avatar-picker-library section')).toHaveLength(entity === 'bot' ? 12 : 6);
+      const lastLabel = entity === 'bot' ? '墨水瓶' : '告警';
+      expect(cells.at(-1)?.getAttribute('aria-label')).toBe(lastLabel);
       expect(cells.map((cell) => cell.querySelector('svg')?.getAttribute('data-preset'))).toEqual(
         catalog.map((preset) => preset.id),
       );
@@ -190,7 +192,7 @@ describe('Desktop avatars', () => {
     button.click();
     await flushUi();
     const panel = document.querySelector('.avatar-popover-panel');
-    expect(panel?.querySelectorAll('.avatar-picker-cell')).toHaveLength(32);
+    expect(panel?.querySelectorAll('.avatar-picker-cell')).toHaveLength(64);
     panel?.querySelector<HTMLButtonElement>('.avatar-picker-cell:nth-child(2)')?.click();
     expect(change).toHaveBeenCalledWith(presetAvatar('split'));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
