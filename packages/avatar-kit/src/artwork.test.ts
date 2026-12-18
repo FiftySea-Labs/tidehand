@@ -58,13 +58,31 @@ test('both pickers provide the full ordered library in four-column groups and ke
       }
     }
     for (const { group, items, title } of sections) {
-      assert.equal(items.length, expandedGroups.has(group) ? 12 : 8, group);
+      assert.equal(items.length, group === 'people' ? 24 : expandedGroups.has(group) ? 12 : 8, group);
       for (const [i, item] of items.entries()) {
         assert.equal(item.index, i);
         assert.equal(item.group, group);
         assert.equal(item.groupKey, title);
         assert.notEqual(shufflePreset(kind, presetAvatar(item.id)).id, item.id);
       }
+    }
+  }
+});
+
+test('People share profession labels across both pickers and keep Flow frames fixed', () => {
+  const portraits = (kind: 'bot' | 'flow') =>
+    groupedAvatarPresets(kind, 'default').find(({ group }) => group === 'people')!.items;
+  const bots = portraits('bot');
+  const flows = portraits('flow');
+  assert.equal(new Set(bots.map((item) => item.nameKey)).size, 24);
+  for (const [i, badge] of flows.entries()) {
+    assert.equal(badge.nameKey, bots[i].nameKey);
+    assert.equal(badge.id, `f-${bots[i].id}`);
+    const options = { size: 32, dark: false, hero: true };
+    const still = avatarFrame(badge.id, { ...options, state: 'idle', still: true });
+    for (const state of AVATAR_LIVE_STATES) {
+      const frame = avatarFrame(badge.id, { ...options, state, t: 0.36, age: 0.2 });
+      assert.deepEqual(frame.slice(0, 2), still.slice(0, 2), badge.id);
     }
   }
 });
@@ -171,8 +189,8 @@ test('all 96 non-default presets animate across every state (hero idle, active l
 test('all BOT and Flow presets animate in hero idle with staggered phases, hover wake, poke pulse, and Reduce Motion freeze', () => {
   const bots = avatarPresets('bot');
   const flows = avatarPresets('flow');
-  assert.equal(bots.length, 192);
-  assert.equal(flows.length, 96);
+  assert.equal(bots.length, 216);
+  assert.equal(flows.length, 120);
 
   // Verify natural blink timing covers both normal blinks and double-blink beats.
   assert.ok(sampleIdleBlink(2.3) > 0.9);

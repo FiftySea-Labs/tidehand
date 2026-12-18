@@ -3,6 +3,33 @@ import type { AvatarToneId } from './tones';
 
 export type AvatarStyleId = 'default' | 'editorial' | 'origami' | 'bauhaus' | 'signal';
 
+export const people = [
+  ['person-engineer', 'amber'],
+  ['person-doctor', 'teal'],
+  ['person-chef', 'coral'],
+  ['person-astronaut', 'violet'],
+  ['person-florist', 'rose'],
+  ['person-pilot', 'cobalt'],
+  ['person-coder', 'teal'],
+  ['person-teacher', 'amber'],
+  ['person-firefighter', 'coral'],
+  ['person-violinist', 'violet'],
+  ['person-scientist', 'teal'],
+  ['person-photographer', 'ink'],
+  ['person-nurse', 'cobalt'],
+  ['person-painter', 'rose'],
+  ['person-mechanic', 'amber'],
+  ['person-sailor', 'cobalt'],
+  ['person-dj', 'violet'],
+  ['person-farmer', 'sage'],
+  ['person-detective', 'ink'],
+  ['person-courier', 'coral'],
+  ['person-librarian', 'sage'],
+  ['person-diver', 'teal'],
+  ['person-director', 'ink'],
+  ['person-magician', 'violet'],
+] as const;
+
 // Keep the order within each family stable. The artwork uses the family-local index.
 const families = [
   {
@@ -216,6 +243,12 @@ const families = [
       ['scissors', 'violet'],
       ['inkpot', 'ink'],
     ],
+  },
+  {
+    group: 'people',
+    style: 'default',
+    entity: 'bot',
+    entries: people,
   },
   {
     group: 'editorial-people',
@@ -444,6 +477,12 @@ const families = [
     ],
   },
   {
+    group: 'people',
+    style: 'default',
+    entity: 'flow',
+    entries: people.map(([id, tone]) => [`f-${id}`, tone] as const),
+  },
+  {
     group: 'flow-editorial',
     style: 'editorial',
     entity: 'flow',
@@ -507,6 +546,13 @@ const families = [
 
 type Family = (typeof families)[number];
 type PresetId = Family['entries'][number][0];
+type FlowPortraitId = `f-${(typeof people)[number][0]}`;
+
+// Both formats use the same localized profession name.
+function isFlowPortrait(id: PresetId): id is FlowPortraitId {
+  return id.startsWith('f-person-');
+}
+
 export interface AvatarPreset {
   readonly id: PresetId;
   readonly entity: AvatarEntityKind;
@@ -514,7 +560,7 @@ export interface AvatarPreset {
   readonly styleKey: `common.avatar.style.${AvatarStyleId}`;
   readonly group: Family['group'];
   readonly groupKey: `common.avatar.group.${Family['group']}`;
-  readonly nameKey: `common.avatar.preset.${PresetId}`;
+  readonly nameKey: `common.avatar.preset.${Exclude<PresetId, FlowPortraitId>}`;
   readonly index: number;
   readonly tone: AvatarToneId;
 }
@@ -569,7 +615,7 @@ for (const { group, style, entity, entries } of families) {
       index,
       tone,
       groupKey: title,
-      nameKey: `common.avatar.preset.${id}`,
+      nameKey: `common.avatar.preset.${isFlowPortrait(id) ? people[index][0] : id}`,
     };
     directory.set(id, entry);
     items.push(entry);

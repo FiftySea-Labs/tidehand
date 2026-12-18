@@ -13,6 +13,7 @@ import { gadgets } from './gadgets';
 import { drawGarden } from './garden';
 import { nature } from './nature';
 import { drawOrigami } from './origami';
+import { drawPerson } from './people';
 import { drawPixel } from './pixel';
 import { TAU, sin, cos, mix, type AvatarPose } from './pose';
 import { drawTide } from './shore';
@@ -191,6 +192,12 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     return c.layers;
   }
   switch (group) {
+    case 'people':
+      // Leave room for tall hats during the upward poke impulse.
+      c.translate(4, 7);
+      c.scale(0.92, 0.92);
+      drawPerson(c, p);
+      break;
     case 'shore':
       drawTide(c, p, index);
       break;
