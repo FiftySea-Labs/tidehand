@@ -1102,6 +1102,9 @@
   background: var(--quiet);
   align-self: center;
 }
+.cold-start-banner.is-readonly {
+  padding: 5px 12px;
+}
 .cold-start-copy {
   display: inline-flex;
   align-items: center;

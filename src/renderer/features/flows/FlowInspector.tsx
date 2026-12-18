@@ -333,6 +333,7 @@ export function FlowInspector(props: {
                       executor={executor()}
                       selection={props.flow.selection}
                       archived={props.flow.archived}
+                      readOnly={remote.isRemote() && !remote.canManage()}
                       onSave={(selection) => saveFlowPatch({ selection })}
                     />
                     <PermissionPolicySection
@@ -340,6 +341,7 @@ export function FlowInspector(props: {
                       executorKind="flow"
                       policy={policy()}
                       archived={props.flow.archived}
+                      readOnly={remote.isRemote() && !remote.canManage()}
                       onChange={(permissionPolicy) => saveFlowPatch({ permissionPolicy })}
                     />
                     <WorkspaceSummaryRow

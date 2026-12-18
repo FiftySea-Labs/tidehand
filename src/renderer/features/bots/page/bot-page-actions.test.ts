@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dispatchBotA2uiAction, exportBotSessionMarkdown, resolveAttachmentsWithBurnIn } from './bot-page-actions';
+import {
+  dispatchBotA2uiAction,
+  exportBotSessionMarkdown,
+  isStepCommittedSelection,
+  resolveAttachmentsWithBurnIn,
+  resolveBotModelSetupBannerMode,
+} from './bot-page-actions';
+import type { ModelDirectory } from '../../settings/model-types';
 
 test('resolveAttachmentsWithBurnIn bypasses unannotated items and stages burned copies for annotated attachments', async () => {
   const calls: Array<{ action: string; input?: Record<string, unknown> }> = [];
@@ -112,4 +119,156 @@ test('dispatchBotA2uiAction records host-tracked blocks and skips md-a2ui epheme
     invoke,
   });
   assert.deepEqual(actions, ['conversations.send']);
+});
+
+test('resolveBotModelSetupBannerMode distinguishes local, remote owner, offline fallback, and ACL-scrubbed non-owner sessions', () => {
+  const emptyDir: ModelDirectory = { connections: [], models: [], routes: [] };
+  const scrubbedDir: ModelDirectory = {
+    connections: [],
+    connectionsScrubbed: true,
+    models: [],
+    routes: [],
+  };
+  const disabledOnlyDir: ModelDirectory = {
+    connections: [
+      {
+        id: 'c-removed',
+        version: 1,
+        name: 'Removed',
+        kind: 'pi',
+        enabled: true,
+        removed: true,
+        identityEpoch: 1,
+        hasCredential: true,
+      },
+      {
+        id: 'c-paused',
+        version: 1,
+        name: 'Paused',
+        kind: 'pi',
+        enabled: false,
+        identityEpoch: 1,
+        hasCredential: true,
+      },
+    ],
+    models: [],
+    routes: [],
+  };
+  const activeDir: ModelDirectory = {
+    connections: [
+      {
+        id: 'c-live',
+        version: 1,
+        name: 'Live',
+        kind: 'pi',
+        enabled: true,
+        identityEpoch: 1,
+        hasCredential: true,
+      },
+    ],
+    models: [],
+    routes: [],
+  };
+
+  // Loading / undefined directory never flashes the banner.
+  assert.equal(resolveBotModelSetupBannerMode({ directory: undefined, isRemote: false, canManage: true }), 'none');
+  // Local mode: 0 active connections -> local setup banner with link; >=1 active -> none.
+  assert.equal(resolveBotModelSetupBannerMode({ directory: emptyDir, isRemote: false, canManage: true }), 'local');
+  assert.equal(
+    resolveBotModelSetupBannerMode({ directory: disabledOnlyDir, isRemote: false, canManage: true }),
+    'local',
+  );
+  assert.equal(resolveBotModelSetupBannerMode({ directory: activeDir, isRemote: false, canManage: true }), 'none');
+
+  // Remote non-owner (Scoped Member): NEVER show banner, whether connectionsScrubbed is present (new host) or omitted (legacy host).
+  assert.equal(
+    resolveBotModelSetupBannerMode({
+      directory: scrubbedDir,
+      isRemote: true,
+      canManage: false,
+      hostOnline: true,
+      offlineFallback: false,
+    }),
+    'none',
+  );
+  assert.equal(
+    resolveBotModelSetupBannerMode({
+      directory: emptyDir,
+      isRemote: true,
+      canManage: false,
+      hostOnline: true,
+      offlineFallback: false,
+    }),
+    'none',
+  );
+
+  // Remote owner while offline/reconnecting or using degraded offlineFallback: never flash false empty-provider banner.
+  assert.equal(
+    resolveBotModelSetupBannerMode({
+      directory: emptyDir,
+      isRemote: true,
+      canManage: true,
+      hostOnline: false,
+      offlineFallback: false,
+    }),
+    'none',
+  );
+  assert.equal(
+    resolveBotModelSetupBannerMode({
+      directory: emptyDir,
+      isRemote: true,
+      canManage: true,
+      hostOnline: true,
+      offlineFallback: true,
+    }),
+    'none',
+  );
+
+  // Remote owner online with genuinely 0 active host connections -> calm read-only remote notice (no local settings link).
+  assert.equal(
+    resolveBotModelSetupBannerMode({
+      directory: emptyDir,
+      isRemote: true,
+      canManage: true,
+      hostOnline: true,
+      offlineFallback: false,
+    }),
+    'remote_owner',
+  );
+  assert.equal(
+    resolveBotModelSetupBannerMode({
+      directory: activeDir,
+      isRemote: true,
+      canManage: true,
+      hostOnline: true,
+      offlineFallback: false,
+    }),
+    'none',
+  );
+});
+
+test('isStepCommittedSelection supports both owner connection capabilities and ACL-scrubbed non-owner model hints', () => {
+  const scrubbed: ModelDirectory = {
+    connections: [],
+    connectionsScrubbed: true,
+    models: [
+      {
+        id: 'acp-model',
+        modelId: 'acp-model',
+        connectionId: 'conn-acp',
+        name: 'ACP Agent',
+        modelKey: 'acp-model',
+        streamingMode: 'step-committed',
+      },
+    ],
+    routes: [],
+  };
+  assert.equal(
+    isStepCommittedSelection(scrubbed, undefined, { kind: 'direct', connectionId: 'conn-acp', modelId: 'acp-model' }),
+    true,
+  );
+  assert.equal(
+    isStepCommittedSelection(scrubbed, undefined, { kind: 'direct', connectionId: 'conn-other', modelId: 'gpt-4o' }),
+    false,
+  );
 });

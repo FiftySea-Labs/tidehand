@@ -1,7 +1,8 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
+import { canEditBotConfigForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -30,6 +31,9 @@ export function PermissionPolicyPill(props: {
   const effectiveSessionId = () => props.sessionId ?? props.session?.id;
   const effectivePlanMode = () => props.planMode ?? props.session?.planMode === true;
   const currentPolicy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
+  const canEditPolicy = createMemo(
+    () => !props.disabled && canEditBotConfigForHost(remote.activeHost(), props.bot, remote.canManage()),
+  );
   const sessionApprovals = createHostQuery<{ scopes: SessionScopeItem[] }>(
     'attention.sessionApprovals',
     () => (!remote.isRemote() && effectiveSessionId() ? { sessionId: effectiveSessionId() } : undefined),
@@ -97,7 +101,7 @@ export function PermissionPolicyPill(props: {
   }
 
   function handleSelect(next: ExecutorPermissionPolicy) {
-    if (props.disabled || next === currentPolicy()) {
+    if (!canEditPolicy() || next === currentPolicy()) {
       setOpen(false);
       return;
     }
@@ -140,12 +144,17 @@ export function PermissionPolicyPill(props: {
       <div ref={wrapRef} class="composer-policy-wrap">
         <button
           type="button"
-          class={['model-link composer-policy-pill', { 'is-trusted': currentPolicy() === 'trusted' }]}
-          disabled={props.disabled || action.pending()}
-          aria-expanded={open() ? 'true' : 'false'}
-          aria-haspopup="menu"
+          class={[
+            'model-link composer-policy-pill',
+            { 'is-trusted': currentPolicy() === 'trusted', 'is-readonly': !canEditPolicy() },
+          ]}
+          disabled={!canEditPolicy() || action.pending()}
+          aria-expanded={canEditPolicy() && open() ? 'true' : undefined}
+          aria-haspopup={canEditPolicy() ? 'menu' : undefined}
           title={t('desktop.bots.permissionPolicy')}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            if (canEditPolicy()) setOpen((v) => !v);
+          }}
         >
           <Icon name="shield" size="sm" />
           <span>{shortLabel()}</span>
@@ -154,7 +163,7 @@ export function PermissionPolicyPill(props: {
           </Show>
         </button>
 
-        <Show when={open()}>
+        <Show when={canEditPolicy() && open()}>
           <div role="menu" class="action-popover composer-policy-menu">
             <div class="composer-policy-scope-hint muted">{t('desktop.bots.policyMenuScopeHint')}</div>
             <Show when={effectivePlanMode()}>

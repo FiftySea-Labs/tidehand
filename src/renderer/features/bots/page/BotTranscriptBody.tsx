@@ -4,6 +4,8 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import type { ControlActionRecord, Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
 import { createHostAction, HostFailure, invoke, refreshHostViews } from '../../../app/host';
+import { useRemoteContext } from '../../../app/remote-context';
+import { canSwitchBotModelForHost } from '../../../app/remote-privilege-gates';
 import { useI18n, usePreferences } from '../../../i18n/preferences';
 import {
   collectA2uiBlocksFromMessages,
@@ -24,6 +26,7 @@ import {
 import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
 import type { DesktopConversationShareController } from '../../../shared/execution/ConversationShareOverlay';
 import { resolveDesktopFailedTurnEditableUserMessage } from '../../../shared/execution/failedTurnRecovery';
+import type { ModelSetupBannerMode } from './bot-page-actions';
 import { persistFailedTurnDismiss } from './dismissFailedBotTurn';
 import { Action, Empty } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
@@ -104,7 +107,7 @@ export interface BotTranscriptBodyProps {
   onInsertDraft: (text: string) => void;
   onDismissFailedRun: (runId: string) => void;
   onNotice: (text: string) => void;
-  needsModelSetup?: boolean;
+  modelSetupBannerMode?: ModelSetupBannerMode;
   share?: DesktopConversationShareController;
   onStepsCollapse?: () => void;
   getScrollElement?: () => HTMLElement | undefined;
@@ -118,6 +121,7 @@ export interface BotTranscriptBodyProps {
 
 export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const { formatError } = useI18n();
   const resetRetryAction = createHostAction();
 
@@ -261,7 +265,13 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
 
   createEffect(
     () =>
-      [virtualizer.isVirtualized(), props.hasOlder, props.loading, props.needsModelSetup, props.splitActive] as const,
+      [
+        virtualizer.isVirtualized(),
+        props.hasOlder,
+        props.loading,
+        props.modelSetupBannerMode,
+        props.splitActive,
+      ] as const,
     () => {
       queueMicrotask(syncScrollMargin);
     },
@@ -389,16 +399,25 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
 
   return (
     <>
-      <Show when={props.needsModelSetup}>
-        <div class="cold-start-banner" role="status">
+      <Show when={props.modelSetupBannerMode && props.modelSetupBannerMode !== 'none'}>
+        <div
+          class={['cold-start-banner', { 'is-readonly': props.modelSetupBannerMode === 'remote_owner' }]}
+          role="status"
+        >
           <span class="cold-start-copy">
             <Icon name="cpu" />
-            <span>{t('desktop.bots.connectAnAiModelProvider')}</span>
+            <span>
+              {props.modelSetupBannerMode === 'remote_owner'
+                ? t('desktop.bots.remoteHostNoModelProvider')
+                : t('desktop.bots.connectAnAiModelProvider')}
+            </span>
           </span>
-          <a class="cold-start-link" href={href('settings/models')}>
-            <span>{t('desktop.bots.configureModel')}</span>
-            <Icon name="next" />
-          </a>
+          <Show when={props.modelSetupBannerMode === 'local'}>
+            <a class="cold-start-link" href={href('settings/models')}>
+              <span>{t('desktop.bots.configureModel')}</span>
+              <Icon name="next" />
+            </a>
+          </Show>
         </div>
       </Show>
       <div
@@ -501,7 +520,10 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                   retrying={props.actionPending || resetRetryAction.pending()}
                   hasSessionModelOverride={Boolean(props.session?.modelOverride)}
                   onResetModelAndRetry={
-                    props.bot.archived || props.session?.archived || !props.session?.id
+                    props.bot.archived ||
+                    props.session?.archived ||
+                    !props.session?.id ||
+                    !canSwitchBotModelForHost(remote.activeHost(), props.bot, remote.canManage())
                       ? undefined
                       : () => {
                           const sid = props.session!.id;

@@ -49,6 +49,7 @@ export interface ModelConnection {
 
 export interface ModelChoice {
   id: string;
+  modelId?: string;
   connectionId: string;
   name: string;
   modelKey: string;
@@ -67,6 +68,7 @@ export interface ModelChoice {
   price?: ModelPrice;
   supplierLabel?: string;
   opaqueRoute?: boolean;
+  streamingMode?: 'token' | 'step-committed';
 }
 
 export interface ModelRoute {
@@ -94,6 +96,8 @@ export interface PickerPrefs {
 
 export interface ModelDirectory {
   connections: ModelConnection[];
+  /** True when the remote host intentionally scrubbed owner connections under non-owner ACL. */
+  connectionsScrubbed?: boolean;
   models: ModelChoice[];
   routes: ModelRoute[];
   selection?: ModelSelection;

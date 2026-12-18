@@ -362,6 +362,7 @@ test('R7-09: reconcileHostQueryResponse preserves live SWR cache and mounted sta
       prev: { key: coldScopedKey, loading: true },
     });
     assert.deepEqual(afterColdOffline.data, offlineColdBots);
+    assert.equal(afterColdOffline.offlineFallback, true);
     const coldEntry = getQueryCacheEntry<typeof offlineColdBots>('bots.list', paramsKey, coldScope);
     assert.deepEqual(coldEntry?.data, offlineColdBots);
     assert.equal(coldEntry?.fromOfflineDisk, true);

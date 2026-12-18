@@ -1062,6 +1062,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             });
       return {
         connections: [],
+        connectionsScrubbed: true,
         models: filteredModels,
         routes: [],
       };

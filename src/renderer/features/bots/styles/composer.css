@@ -525,10 +525,13 @@
     background-color var(--motion-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out);
 }
-.model-link:hover,
+.model-link:hover:not(:disabled):not(.is-readonly),
 .model-link[aria-expanded="true"] {
   background: var(--quiet);
   color: var(--text);
+}
+.model-link.is-readonly {
+  cursor: default;
 }
 .model-link > span:not(.icon) {
   overflow: hidden;

@@ -14,6 +14,10 @@ export function buildRemoteHostAclSignature(effectiveAcl: EffectiveAclView | nul
   return JSON.stringify(effectiveAcl ?? null);
 }
 
+function isBotWritableGrantMode(mode: string | undefined): boolean {
+  return mode === 'chat_isolated' || mode === 'chat_shared' || mode === 'dedicated';
+}
+
 export function canEditBotAvatarForHost(
   host: RemoteHostPublicEntry | undefined,
   bot?: { id: string; archived: boolean; dedicatedPrincipalId?: string },
@@ -26,8 +30,71 @@ export function canEditBotAvatarForHost(
   if (!bot) return acl.capabilities.canCreateDedicatedBot === true;
   const mode = acl.botModes[bot.id];
   return Boolean(
-    mode && mode !== 'read_only' && bot.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId,
+    isBotWritableGrantMode(mode) && bot.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId,
   );
+}
+
+/**
+ * Whether the active user may edit BOT-level configuration (such as permission policy,
+ * instructions, or default model) on the active host.
+ * Matches server-side `remote.botUpdate` ACL: owner has full access; non-owners may only
+ * mutate their own dedicated BOTs, never shared BOTs.
+ */
+export function canEditBotConfigForHost(
+  host: RemoteHostPublicEntry | undefined,
+  bot?: { id: string; archived?: boolean; dedicatedPrincipalId?: string },
+  canManage?: boolean,
+): boolean {
+  if (bot?.archived) return false;
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return canManage === true;
+  if (acl.isOwner) return true;
+  if (!bot) return false;
+  const mode = acl.botModes[bot.id];
+  return Boolean(
+    isBotWritableGrantMode(mode) && bot.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId,
+  );
+}
+
+/**
+ * Whether the active user may switch the session model override for a BOT conversation.
+ * Mirrors Mobile `canSwitchBotModel` and server-side `conversations.setModelOverride` ACL.
+ */
+export function canSwitchBotModelForHost(
+  host: RemoteHostPublicEntry | undefined,
+  bot?: { id: string; archived?: boolean },
+  canManage?: boolean,
+): boolean {
+  if (bot?.archived) return false;
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return canManage === true;
+  if (acl.isOwner) return true;
+  if (bot && !isBotWritableGrantMode(acl.botModes[bot.id])) return false;
+  return acl.capabilities.canSelectBotModel === true;
+}
+
+/**
+ * Whether the active user may modify a BOT's persisted default model (`bot.selection`).
+ */
+export function canEditBotDefaultModelForHost(
+  host: RemoteHostPublicEntry | undefined,
+  bot?: { id: string; archived?: boolean; dedicatedPrincipalId?: string },
+  canManage?: boolean,
+): boolean {
+  return canEditBotConfigForHost(host, bot, canManage) && canSwitchBotModelForHost(host, bot, canManage);
+}
+
+/**
+ * Whether host-level model settings / routing pages are accessible for the active host.
+ * Non-owner remote members receive scrubbed provider connections and cannot view or manage
+ * host provider/route settings.
+ */
+export function canConfigureHostModelsForHost(host: RemoteHostPublicEntry | undefined, canManage?: boolean): boolean {
+  if (!host) return true;
+  if (!host.effectiveAcl) return canManage === true;
+  return host.effectiveAcl.isOwner === true;
 }
 
 export function canElevatePrivilegeForHost(host: RemoteHostPublicEntry | undefined, canManage: boolean): boolean {

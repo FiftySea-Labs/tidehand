@@ -137,6 +137,7 @@ export interface HostQueryState<T> {
   data?: T;
   error?: unknown;
   loading: boolean;
+  offlineFallback?: boolean;
 }
 
 /**
@@ -168,7 +169,14 @@ export function reconcileHostQueryResponse<T>(params: {
       return { key: scopedKey, data: stabilized, loading: false };
     }
     if (prev.key === scopedKey && prev.data !== undefined) {
-      return prev.loading || prev.error !== undefined ? { key: scopedKey, data: prev.data, loading: false } : prev;
+      return prev.loading || prev.error !== undefined
+        ? {
+            key: scopedKey,
+            data: prev.data,
+            loading: false,
+            ...(prev.offlineFallback ? { offlineFallback: true } : {}),
+          }
+        : prev;
     }
     if (swrEnabled) {
       setQueryCacheEntry(action, paramsKey, raw, {
@@ -179,7 +187,7 @@ export function reconcileHostQueryResponse<T>(params: {
         notify: false,
       });
     }
-    return { key: scopedKey, data: raw, loading: false };
+    return { key: scopedKey, data: raw, loading: false, offlineFallback: true };
   }
 
   if (swrEnabled) {
@@ -187,7 +195,13 @@ export function reconcileHostQueryResponse<T>(params: {
   }
   const hasPrevForKey = prev.key === scopedKey && prev.data !== undefined;
   const stabilized = hasPrevForKey ? stabilizeQueryData(prev.data, raw) : raw;
-  if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
+  if (
+    prev.key === scopedKey &&
+    prev.data === stabilized &&
+    prev.error === undefined &&
+    !prev.loading &&
+    !prev.offlineFallback
+  ) {
     return prev;
   }
   return { key: scopedKey, data: stabilized, loading: false };
@@ -202,7 +216,7 @@ export function createHostQuery<T>(
   const hostScoped = options?.hostScoped ?? !isClientLocalQueryAction(action);
   const [hostScope, setHostScope] = createSignal(hostScoped ? getQueryCacheHostScope() : 'local');
   const unsubScope = hostScoped ? subscribeQueryCacheHostScope((next) => setHostScope(next)) : undefined;
-  const [state, setState] = createSignal<{ key?: string; data?: T; error?: unknown; loading: boolean }>({
+  const [state, setState] = createSignal<HostQueryState<T>>({
     loading: false,
   });
   const [generation, setGeneration] = createSignal(0);
@@ -290,10 +304,21 @@ export function createHostQuery<T>(
               prev.key === scopedKey && prev.data !== undefined
                 ? stabilizeQueryData(prev.data, entry.data as T)
                 : (entry.data as T);
-            if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
+            if (
+              prev.key === scopedKey &&
+              prev.data === stabilized &&
+              prev.error === undefined &&
+              !prev.loading &&
+              Boolean(prev.offlineFallback) === Boolean(entry.fromOfflineDisk)
+            ) {
               return prev;
             }
-            return { key: scopedKey, data: stabilized, loading: false };
+            return {
+              key: scopedKey,
+              data: stabilized,
+              loading: false,
+              ...(entry.fromOfflineDisk ? { offlineFallback: true } : {}),
+            };
           });
         });
       }
@@ -305,7 +330,12 @@ export function createHostQuery<T>(
               prev.key === scopedKey && prev.data !== undefined
                 ? stabilizeQueryData(prev.data, cached.data)
                 : cached.data;
-            return { key: scopedKey, data: stabilized, loading: false };
+            return {
+              key: scopedKey,
+              data: stabilized,
+              loading: false,
+              ...(cached.fromOfflineDisk ? { offlineFallback: true } : {}),
+            };
           });
         } else if (isNewKey) {
           setState({ key: scopedKey, loading: true });
@@ -319,17 +349,33 @@ export function createHostQuery<T>(
             prev.key === scopedKey && prev.data !== undefined
               ? stabilizeQueryData(prev.data, cached.data)
               : cached.data;
-          if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
+          if (
+            prev.key === scopedKey &&
+            prev.data === stabilized &&
+            prev.error === undefined &&
+            !prev.loading &&
+            Boolean(prev.offlineFallback) === Boolean(cached.fromOfflineDisk)
+          ) {
             return prev;
           }
-          return { key: scopedKey, data: stabilized, loading: false };
+          return {
+            key: scopedKey,
+            data: stabilized,
+            loading: false,
+            ...(cached.fromOfflineDisk ? { offlineFallback: true } : {}),
+          };
         });
         return;
       }
 
       if (isNewKey) {
         if (cached) {
-          setState({ key: scopedKey, data: cached.data, loading: false });
+          setState({
+            key: scopedKey,
+            data: cached.data,
+            loading: false,
+            ...(cached.fromOfflineDisk ? { offlineFallback: true } : {}),
+          });
         } else {
           setState({ key: scopedKey, loading: true });
         }
@@ -395,6 +441,17 @@ export function createHostQuery<T>(
         return false;
       }
       return true;
+    },
+    offlineFallback: () => {
+      const sk = currentScopedKey();
+      if (sk === undefined) return false;
+      const s = state();
+      if (s.key === sk && s.data !== undefined) return s.offlineFallback === true;
+      const input = params();
+      if (isSwrForInput(input)) {
+        return getQueryCacheEntry<T>(action, stableQueryKey(input!), hostScope())?.fromOfflineDisk === true;
+      }
+      return false;
     },
     refresh,
   };

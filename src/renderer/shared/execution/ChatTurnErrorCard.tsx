@@ -5,6 +5,8 @@ import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
+import { canConfigureHostModelsForHost } from '../../app/remote-privilege-gates';
 import { MessageTriggerAttribution } from '../../features/bots/MessageTriggerAttribution';
 import { SwitchOfferBanner } from '../../features/operations/SwitchOfferBanner';
 import { useI18n } from '../../i18n/preferences';
@@ -62,6 +64,7 @@ export function ChatTurnErrorCard(props: {
   onSwitched?: (runId: string) => void;
 }) {
   const { t, language, formatError } = useI18n();
+  const remote = useRemoteContext();
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [copiedSummary, setCopiedSummary] = createSignal(false);
   let cardRef: HTMLElement | undefined;
@@ -88,6 +91,8 @@ export function ChatTurnErrorCard(props: {
   const osPermission = () => props.run.errorDetail?.osPermission;
   const isOsPermissionError = () => Boolean(osPermission() || errorCode() === 'OS_PERMISSION_REQUIRED');
   const isModelConfigError = () => isModelConfigErrorCode(errorCode());
+  const canOpenModelSettings = () =>
+    isModelConfigError() && canConfigureHostModelsForHost(remote.activeHost(), remote.canManage());
   const showResetModelAndRetry = () =>
     Boolean(
       props.hasSessionModelOverride && props.onResetModelAndRetry && isModelConfigError() && isRetryableTrigger(),
@@ -237,7 +242,7 @@ export function ChatTurnErrorCard(props: {
               </button>
             </Show>
 
-            <Show when={isModelConfigError()}>
+            <Show when={canOpenModelSettings()}>
               <a
                 class={showResetModelAndRetry() ? 'chat-error-btn is-secondary' : 'chat-error-btn is-primary'}
                 href={href('settings/models')}
@@ -251,7 +256,7 @@ export function ChatTurnErrorCard(props: {
               <button
                 type="button"
                 class={
-                  isModelConfigError() || isOsPermissionError()
+                  canOpenModelSettings() || isOsPermissionError()
                     ? 'chat-error-btn is-secondary'
                     : 'chat-error-btn is-primary'
                 }

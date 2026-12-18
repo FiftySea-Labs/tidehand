@@ -933,6 +933,7 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
       : [];
     return {
       connections,
+      ...(raw.connectionsScrubbed === true ? { connectionsScrubbed: true } : {}),
       models: sanitizeGenericValue(filteredModels),
       routes: sanitizeGenericValue(filteredRoutes),
       selection: sanitizeGenericValue(raw.selection),

@@ -4,27 +4,17 @@ import { selectionsEqual } from '../../../../shared/model-selection';
 import { createHostAction, invoke, refreshHostViews } from '../../../app/host';
 import { href } from '../../../app/navigation';
 import { useRemoteContext } from '../../../app/remote-context';
-import { canEditBotAvatarForHost } from '../../../app/remote-privilege-gates';
+import {
+  canConfigureHostModelsForHost,
+  canEditBotDefaultModelForHost,
+  canSwitchBotModelForHost,
+} from '../../../app/remote-privilege-gates';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
-import { modelLabel, ModelPicker } from '../../settings/ModelPicker';
+import { isModelSelectionUnavailable, modelLabel, ModelPicker } from '../../settings/ModelPicker';
 import type { ModelDirectory } from '../../settings/model-types';
 import type { Bot, Conversation } from '../live-types';
-
-function isSelectionUnavailable(models: ModelDirectory | undefined, sel: ModelSelection | undefined): boolean {
-  if (!models || !sel) return false;
-  if (sel.kind === 'direct') {
-    const conn = models.connections.find((c) => c.id === sel.connectionId);
-    if (!conn || !conn.enabled || conn.disconnected) return true;
-    const matched = models.models.find(
-      (m) => m.connectionId === sel.connectionId && m.id === sel.modelId && m.available !== false && !m.disabled,
-    );
-    return !matched;
-  }
-  const route = models.routes.find((r) => r.id === sel.routeId && r.kind === sel.kind);
-  return !route || !route.enabled;
-}
 
 /**
  * Conversation-scoped temporary model control rendered inside the Desktop chat composer.
@@ -47,7 +37,15 @@ export function ComposerModelControl(props: {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const modelAction = createHostAction();
-  const canPromoteToDefault = createMemo(() => canEditBotAvatarForHost(remote.activeHost(), props.bot));
+  const canSwitchModel = createMemo(
+    () => !props.disabled && canSwitchBotModelForHost(remote.activeHost(), props.bot, remote.canManage()),
+  );
+  const canPromoteToDefault = createMemo(() =>
+    canEditBotDefaultModelForHost(remote.activeHost(), props.bot, remote.canManage()),
+  );
+  const canOpenRoutingSettings = createMemo(() =>
+    canConfigureHostModelsForHost(remote.activeHost(), remote.canManage()),
+  );
 
   // Discard unsaved draft override whenever switching BOTs or attaching to a persisted session.
   createEffect(
@@ -70,7 +68,7 @@ export function ComposerModelControl(props: {
   const activeOverride = createMemo(() => (props.session ? props.session.modelOverride : props.draftOverride));
   const effectiveSelection = createMemo(() => activeOverride() ?? defaultSelection());
   const hasOverride = createMemo(() => Boolean(activeOverride()));
-  const unavailable = createMemo(() => isSelectionUnavailable(props.models, activeOverride()));
+  const unavailable = createMemo(() => isModelSelectionUnavailable(props.models, activeOverride()));
 
   const defaultLabel = () => modelLabel(props.models, defaultSelection()) || t('desktop.base.workspaceDefault');
   const activeLabel = () => modelLabel(props.models, effectiveSelection()) || t('desktop.base.workspaceDefault');
@@ -151,46 +149,56 @@ export function ComposerModelControl(props: {
         fallback={
           <button
             type="button"
-            class="model-link"
-            disabled={props.disabled}
-            aria-expanded={props.open ? 'true' : 'false'}
-            onClick={() => props.onOpenChange(!props.open)}
+            class={['model-link', { 'is-readonly': !canSwitchModel() }]}
+            disabled={!canSwitchModel()}
+            aria-expanded={canSwitchModel() && props.open ? 'true' : undefined}
+            onClick={() => {
+              if (canSwitchModel()) props.onOpenChange(!props.open);
+            }}
           >
             <Icon name="sparkles" size="sm" />
             <span>{activeLabel()}</span>
             <Show when={effectiveSelection()?.effort}>{(eff) => <small class="model-effort-pill">{eff()}</small>}</Show>
-            <Icon name="down" size="xs" />
+            <Show when={canSwitchModel()}>
+              <Icon name="down" size="xs" />
+            </Show>
           </button>
         }
       >
         <div class={['composer-model-override', { 'is-unavailable': unavailable() }]}>
           <button
             type="button"
-            class="model-link is-override"
-            disabled={props.disabled}
-            aria-expanded={props.open ? 'true' : 'false'}
+            class={['model-link is-override', { 'is-readonly': !canSwitchModel() }]}
+            disabled={!canSwitchModel()}
+            aria-expanded={canSwitchModel() && props.open ? 'true' : undefined}
             title={t('desktop.bots.sessionModelOverrideHint', { defaultModel: defaultLabel() })}
-            onClick={() => props.onOpenChange(!props.open)}
+            onClick={() => {
+              if (canSwitchModel()) props.onOpenChange(!props.open);
+            }}
           >
             <Icon name={unavailable() ? 'alertCircle' : 'sparkles'} size="sm" />
             <span>{activeLabel()}</span>
             <Show when={effectiveSelection()?.effort}>{(eff) => <small class="model-effort-pill">{eff()}</small>}</Show>
-            <Icon name="down" size="xs" />
+            <Show when={canSwitchModel()}>
+              <Icon name="down" size="xs" />
+            </Show>
           </button>
-          <button
-            type="button"
-            class="composer-model-reset-btn"
-            disabled={props.disabled || modelAction.pending()}
-            title={t('desktop.bots.sessionModelResetLabel', { defaultModel: defaultLabel() })}
-            aria-label={t('desktop.bots.sessionModelResetLabel', { defaultModel: defaultLabel() })}
-            onClick={() => applySessionOverride(undefined)}
-          >
-            <Icon name="close" size="xs" />
-          </button>
+          <Show when={canSwitchModel()}>
+            <button
+              type="button"
+              class="composer-model-reset-btn"
+              disabled={props.disabled || modelAction.pending()}
+              title={t('desktop.bots.sessionModelResetLabel', { defaultModel: defaultLabel() })}
+              aria-label={t('desktop.bots.sessionModelResetLabel', { defaultModel: defaultLabel() })}
+              onClick={() => applySessionOverride(undefined)}
+            >
+              <Icon name="close" size="xs" />
+            </button>
+          </Show>
         </div>
       </Show>
 
-      <Show when={props.open}>
+      <Show when={canSwitchModel() && props.open}>
         <Modal title={t('desktop.bots.sessionModelTitle')} class="modal-wide" onClose={() => props.onOpenChange(false)}>
           <div class="live-stack">
             <p class="composer-model-scope-hint">
@@ -216,13 +224,15 @@ export function ComposerModelControl(props: {
                     {t('desktop.bots.setAsBotDefault')}
                   </button>
                 </Show>
-                <a
-                  class="text-link"
-                  href={href(`settings/models/routes/${props.bot.id}`)}
-                  onClick={() => props.onOpenChange(false)}
-                >
-                  {t('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
-                </a>
+                <Show when={canOpenRoutingSettings()}>
+                  <a
+                    class="text-link"
+                    href={href(`settings/models/routes/${props.bot.id}`)}
+                    onClick={() => props.onOpenChange(false)}
+                  >
+                    {t('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
+                  </a>
+                </Show>
               </div>
               <Action primary onClick={() => props.onOpenChange(false)}>
                 {t('common.action.done')}

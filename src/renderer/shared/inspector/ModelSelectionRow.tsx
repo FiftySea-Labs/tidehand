@@ -2,6 +2,8 @@ import { createSignal, Show } from 'solid-js';
 import type { ModelSelection, ObjectRef } from '../../../shared/host';
 import { createHostQuery } from '../../app/host';
 import { href } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
+import { canConfigureHostModelsForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -16,12 +18,16 @@ export function ModelSelectionRow(props: {
   executor: ObjectRef;
   selection?: ModelSelection;
   archived?: boolean;
+  readOnly?: boolean;
   embedded?: boolean;
   onSave: (next: ModelSelection | null) => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const [open, setOpen] = createSignal(false);
   const catalog = createHostQuery<ModelDirectory>('models.list');
+  const isInteractive = () => !props.archived && !props.readOnly;
+  const canOpenRoutingSettings = () => canConfigureHostModelsForHost(remote.activeHost(), remote.canManage());
 
   const fallbackSelection = () =>
     props.executor.kind === 'bot'
@@ -34,7 +40,14 @@ export function ModelSelectionRow(props: {
       : href('settings/models/routes');
 
   const row = () => (
-    <button type="button" class="inspector-group-row" disabled={props.archived} onClick={() => setOpen(true)}>
+    <button
+      type="button"
+      class="inspector-group-row"
+      disabled={!isInteractive()}
+      onClick={() => {
+        if (isInteractive()) setOpen(true);
+      }}
+    >
       <span class="inspector-group-label">
         <Icon name="sparkles" />
         <span>{t('desktop.base.model')}</span>
@@ -43,7 +56,9 @@ export function ModelSelectionRow(props: {
         <span>
           {modelLabel(catalog.data(), props.selection ?? fallbackSelection()) || t('desktop.base.workspaceDefault')}
         </span>
-        <Icon name="down" />
+        <Show when={isInteractive()}>
+          <Icon name="down" />
+        </Show>
       </span>
     </button>
   );
@@ -57,7 +72,7 @@ export function ModelSelectionRow(props: {
         </section>
       </Show>
 
-      <Show when={open()}>
+      <Show when={isInteractive() && open()}>
         <Modal title={t('desktop.bots.modelReasoning')} class="modal-wide" onClose={() => setOpen(false)}>
           <div class="live-stack">
             <ModelPicker
@@ -69,9 +84,11 @@ export function ModelSelectionRow(props: {
               onChange={(next) => props.onSave(next ?? null)}
             />
             <div class="dialog-footer-actions">
-              <a class="text-link" href={routingHref()} onClick={() => setOpen(false)}>
-                {t('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
-              </a>
+              <Show when={canOpenRoutingSettings()}>
+                <a class="text-link" href={routingHref()} onClick={() => setOpen(false)}>
+                  {t('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
+                </a>
+              </Show>
               <Action primary onClick={() => setOpen(false)}>
                 {t('common.action.done')}
               </Action>
