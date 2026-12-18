@@ -61,6 +61,8 @@ export interface UpdateState {
   activeRunCount: number;
   activeFileTransferCount: number;
   activeRuntimeDownloadCount: number;
+  activeTerminalCount: number;
+  browserTakeoverActive: boolean;
   blockerReasons: UpdateBlockerReason[];
   previousFailedVersion?: string | null;
   autoInstallSuppressed?: boolean;
@@ -74,6 +76,8 @@ export interface UpdateServiceOptions {
   getActiveRunCount: () => number;
   getActiveFileTransferCount?: () => number;
   getActiveRuntimeDownloadCount?: () => number;
+  getActiveTerminalCount?: () => number;
+  isBrowserTakeoverActive?: () => boolean;
   isRemoteInteractiveActive?: () => boolean;
   isMacApplicationsFolderOk?: () => boolean;
   getSystemIdle?: () => { state: UpdateSystemIdleState; idleSeconds: number };
@@ -179,6 +183,20 @@ export function createUpdateService(options: UpdateServiceOptions) {
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let lastBusyAtMs: number | null = null;
   let lastResumeAtMs: number | null = null;
+  const stateListeners = new Set<(state: UpdateState) => void>();
+
+  function notifyChange(): void {
+    options.onChange?.();
+    if (stateListeners.size === 0) return;
+    const snap = getState();
+    for (const listener of stateListeners) {
+      try {
+        listener(snap);
+      } catch {
+        // Isolate subscriber errors from updater orchestration.
+      }
+    }
+  }
 
   function readPreferences(): StoredUpdatePreferences {
     const stored = options.store.get<StoredUpdatePreferences>('settings', PREFS_RECORD_ID);
@@ -208,19 +226,43 @@ export function createUpdateService(options: UpdateServiceOptions) {
   }
 
   function computeReadiness(unattended = false) {
+    const safeCount = (fn?: () => number): number => {
+      if (!fn) return 0;
+      try {
+        const value = fn();
+        return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+      } catch {
+        // Fail closed when workload counters are unreadable.
+        return 1;
+      }
+    };
+    const safeBool = (fn?: () => boolean, failClosedValue = true): boolean => {
+      if (!fn) return false;
+      try {
+        return Boolean(fn());
+      } catch {
+        return failClosedValue;
+      }
+    };
     const readiness = evaluateUpdateReadiness({
-      activeRunCount: options.getActiveRunCount(),
-      activeFileTransferCount: options.getActiveFileTransferCount?.() ?? 0,
-      activeRuntimeDownloadCount: options.getActiveRuntimeDownloadCount?.() ?? 0,
-      remoteInteractiveActive: options.isRemoteInteractiveActive?.() ?? false,
+      activeRunCount: safeCount(options.getActiveRunCount),
+      activeFileTransferCount: safeCount(options.getActiveFileTransferCount),
+      activeRuntimeDownloadCount: safeCount(options.getActiveRuntimeDownloadCount),
+      activeTerminalCount: safeCount(options.getActiveTerminalCount),
+      browserTakeoverActive: safeBool(options.isBrowserTakeoverActive, true),
+      remoteInteractiveActive: safeBool(options.isRemoteInteractiveActive, false),
       updaterBusy: status === 'checking' || status === 'downloading' || status === 'superseding' || installing,
-      isMacApplicationsFolderOk: options.isMacApplicationsFolderOk?.() ?? true,
+      isMacApplicationsFolderOk: options.isMacApplicationsFolderOk
+        ? safeBool(options.isMacApplicationsFolderOk, false)
+        : true,
       unattended,
     });
     if (
       readiness.activeRunCount > 0 ||
       readiness.activeFileTransferCount > 0 ||
-      readiness.activeRuntimeDownloadCount > 0
+      readiness.activeRuntimeDownloadCount > 0 ||
+      readiness.activeTerminalCount > 0 ||
+      readiness.browserTakeoverActive
     ) {
       lastBusyAtMs = now();
     }
@@ -251,6 +293,8 @@ export function createUpdateService(options: UpdateServiceOptions) {
       activeRunCount: readiness.activeRunCount,
       activeFileTransferCount: readiness.activeFileTransferCount,
       activeRuntimeDownloadCount: readiness.activeRuntimeDownloadCount,
+      activeTerminalCount: readiness.activeTerminalCount,
+      browserTakeoverActive: readiness.browserTakeoverActive,
       blockerReasons: readiness.reasons,
       ...(options.previousFailedVersion ? { previousFailedVersion: options.previousFailedVersion } : {}),
       ...(options.autoInstallSuppressed ? { autoInstallSuppressed: true } : {}),
@@ -292,14 +336,14 @@ export function createUpdateService(options: UpdateServiceOptions) {
     downloadProgress = { percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 };
     errorMessage = undefined;
     errorCode = undefined;
-    options.onChange?.();
+    notifyChange();
 
     downloadingPromise = (async () => {
       try {
         const result = await withTimeout(
           backend.download!(buildBackendConfig(prefs), (progress) => {
             downloadProgress = progress;
-            options.onChange?.();
+            notifyChange();
           }),
           downloadTimeoutMs,
           'UPDATE_DOWNLOAD_TIMEOUT',
@@ -330,7 +374,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
         }
       } finally {
         downloadingPromise = undefined;
-        options.onChange?.();
+        notifyChange();
       }
       return getState();
     })();
@@ -347,7 +391,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
       status = 'checking';
       errorMessage = undefined;
       errorCode = undefined;
-      options.onChange?.();
+      notifyChange();
     }
 
     checkingPromise = (async () => {
@@ -380,7 +424,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
               status = 'downloaded';
             } else if (prefs.autoDownload && backend.download && backend.nativeInstallSupported) {
               checkingPromise = undefined;
-              options.onChange?.();
+              notifyChange();
               return await downloadAvailableUpdate(true);
             }
           }
@@ -391,7 +435,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
             status = 'downloaded';
           } else if (prefs.autoDownload && backend.download && backend.nativeInstallSupported) {
             checkingPromise = undefined;
-            options.onChange?.();
+            notifyChange();
             return await downloadAvailableUpdate(false);
           } else {
             status = 'available';
@@ -425,7 +469,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
         }
       } finally {
         checkingPromise = undefined;
-        options.onChange?.();
+        notifyChange();
       }
       return getState();
     })();
@@ -473,7 +517,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
 
     installing = true;
     status = 'installing';
-    options.onChange?.();
+    notifyChange();
     const targetVersion = downloadedRelease?.version ?? availableRelease?.version ?? 'latest';
     try {
       await backend.prepareInstall?.();
@@ -485,7 +529,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
       status = 'error';
       errorCode = error instanceof HostError ? error.code : 'UPDATE_INSTALL_FAILED';
       errorMessage = error instanceof Error ? error.message : 'UPDATE_INSTALL_FAILED';
-      options.onChange?.();
+      notifyChange();
       throw error;
     }
   }
@@ -586,7 +630,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
         status = options.isPackaged || options.backend ? 'idle' : 'unsupported';
       }
 
-      options.onChange?.();
+      notifyChange();
       return getState();
     },
     'updates.check': () => checkForUpdates(),
@@ -612,6 +656,12 @@ export function createUpdateService(options: UpdateServiceOptions) {
     startBackgroundPolling,
     onSystemResume,
     dispose,
+    subscribe(listener: (state: UpdateState) => void): () => void {
+      stateListeners.add(listener);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    },
     maybeAutoCheck(): void {
       if (!options.isPackaged && !options.backend) return;
       const prefs = readPreferences();
@@ -635,7 +685,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
       if (nextStatus === 'up_to_date' || nextStatus === 'available' || nextStatus === 'downloaded') {
         lastCheckedAt = now();
       }
-      options.onChange?.();
+      notifyChange();
     },
   };
 }

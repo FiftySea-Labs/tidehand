@@ -1,0 +1,450 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  HOST_UPDATE_CAPABILITY,
+  type RemoteHostRestartingEventPayload,
+  type RemoteHostUpdateState,
+  type RemoteMessage,
+} from '@tidehand/remote-protocol';
+import { HostError, type Data } from '../../shared/host';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../remote/acl';
+import { createRemoteAuditStore } from '../remote/audit';
+import { createRemoteEventBus } from '../remote/event-bus';
+import { createRemoteGateway, type RemoteDeviceContext } from '../remote/gateway';
+import { openWorkspace } from '../storage/sqlite';
+import { createHostUpdateService, resolveHostUpdateSupport } from './host-update-drain';
+import { reconcilePreviousUpdateInstall, writeUpdateInstallRecord } from './update-install-guard';
+import { createUpdateService, type UpdateBackend } from './updater';
+
+function makeTempDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function makeFakeBackend(opts: {
+  nextVersion?: string;
+  onQuitAndInstall?: () => void;
+  downloadPromise?: () => Promise<void>;
+  nativeInstallSupported?: boolean;
+}): UpdateBackend {
+  return {
+    nativeInstallSupported: opts.nativeInstallSupported ?? true,
+    async check() {
+      if (!opts.nextVersion) return { available: false };
+      return {
+        available: true,
+        downloaded: false,
+        release: {
+          version: opts.nextVersion,
+          releaseUrl: `https://github.com/FiftySea-Labs/tidehand/releases/tag/v${opts.nextVersion}`,
+          notes: 'Release notes',
+        },
+      };
+    },
+    async download(_cfg, onProgress) {
+      onProgress?.({ percent: 25, transferredBytes: 250, totalBytes: 1000, bytesPerSecond: 100 });
+      if (opts.downloadPromise) {
+        await opts.downloadPromise();
+      }
+      onProgress?.({ percent: 100, transferredBytes: 1000, totalBytes: 1000, bytesPerSecond: 200 });
+      return {
+        release: {
+          version: opts.nextVersion ?? '0.2.0',
+          releaseUrl: `https://github.com/FiftySea-Labs/tidehand/releases/tag/v${opts.nextVersion ?? '0.2.0'}`,
+        },
+      };
+    },
+    quitAndInstall() {
+      opts.onQuitAndInstall?.();
+    },
+  };
+}
+
+test('AC-RHU-1 & AC-RHU-2: hostUpdates.* enforces Owner-only ACL, capability gate, audit logging, and Owner-only event bus isolation', async () => {
+  const dir = makeTempDir('tidehand-rhu-acl-');
+  const store = openWorkspace(dir);
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const audit = createRemoteAuditStore(store);
+    const eventBus = createRemoteEventBus({ store, aclStore });
+
+    const familyPrincipal = aclStore.savePrincipal({
+      displayName: 'Family Member',
+      preset: 'family',
+    });
+
+    const updater = createUpdateService({
+      store,
+      currentVersion: '0.1.24',
+      isPackaged: true,
+      getActiveRunCount: () => 0,
+      openExternalUrl: async () => {},
+      backend: makeFakeBackend({ nextVersion: '0.1.25' }),
+    });
+    const hostUpdates = createHostUpdateService({
+      updater,
+      isPackaged: true,
+      platform: 'darwin',
+      execPath: '/Applications/TideHand.app/Contents/MacOS/TideHand',
+      isMacCodeSigned: () => true,
+      isMacApplicationsFolderOk: () => true,
+      onStateBroadcast: (state) => eventBus.emitHostUpdateState(state),
+      onRestartingBroadcast: (payload) => eventBus.emitHostRestarting(payload),
+    });
+
+    const gateway = createRemoteGateway({
+      store,
+      aclStore,
+      audit,
+      eventBus,
+      getHostIdentity: async () => ({ hostId: 'host-test', hostName: 'Test Mac' }),
+      hostVersion: '0.1.24',
+      isEnabled: () => true,
+      invokeHostAction: async (action, input) => {
+        const handler = hostUpdates.handlers[action];
+        if (!handler) return { ok: false, error: { code: 'ACTION_UNAVAILABLE' } };
+        try {
+          return { ok: true, value: await handler((input ?? {}) as Data) };
+        } catch (error) {
+          if (error instanceof HostError) {
+            return { ok: false, error: { code: error.code, details: error.details } };
+          }
+          return { ok: false, error: { code: 'APPLICATION_ERROR' } };
+        }
+      },
+      stagingRoot: dir,
+    });
+
+    const ownerEvents: RemoteMessage[] = [];
+    const familyEvents: RemoteMessage[] = [];
+    const legacyOwnerEvents: RemoteMessage[] = [];
+
+    store.put('remote_devices', {
+      id: 'dev-owner',
+      version: 1,
+      name: 'Owner iPhone',
+      principalId: OWNER_PRINCIPAL_ID,
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    store.put('remote_devices', {
+      id: 'dev-family',
+      version: 1,
+      name: 'Guest iPhone',
+      principalId: familyPrincipal.id,
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    store.put('remote_devices', {
+      id: 'dev-legacy',
+      version: 1,
+      name: 'Old Owner iPhone',
+      principalId: OWNER_PRINCIPAL_ID,
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const ownerSink = (m: RemoteMessage) => ownerEvents.push(m);
+    eventBus.registerSink('dev-owner', ownerSink);
+    eventBus.setDeviceCapabilities('dev-owner', new Set([HOST_UPDATE_CAPABILITY]));
+    eventBus.subscribe('dev-owner', ownerSink, ['host:status']);
+
+    const familySink = (m: RemoteMessage) => familyEvents.push(m);
+    eventBus.registerSink('dev-family', familySink);
+    eventBus.setDeviceCapabilities('dev-family', new Set([HOST_UPDATE_CAPABILITY]));
+    eventBus.subscribe('dev-family', familySink, ['host:status']);
+
+    const legacySink = (m: RemoteMessage) => legacyOwnerEvents.push(m);
+    eventBus.registerSink('dev-legacy', legacySink);
+    eventBus.setDeviceCapabilities('dev-legacy', new Set(['settings-overview-v1']));
+    eventBus.subscribe('dev-legacy', legacySink, ['host:status']);
+
+    const ownerDevice: RemoteDeviceContext = {
+      deviceId: 'dev-owner',
+      deviceName: 'Owner iPhone',
+      platform: 'ios',
+      principalId: OWNER_PRINCIPAL_ID,
+      transportMode: 'relay',
+      capabilities: new Set([HOST_UPDATE_CAPABILITY]),
+    };
+    const familyDevice: RemoteDeviceContext = {
+      deviceId: 'dev-family',
+      deviceName: 'Guest iPhone',
+      platform: 'ios',
+      principalId: familyPrincipal.id,
+      transportMode: 'relay',
+      capabilities: new Set([HOST_UPDATE_CAPABILITY]),
+    };
+    const legacyOwnerDevice: RemoteDeviceContext = {
+      deviceId: 'dev-legacy',
+      deviceName: 'Old Owner iPhone',
+      platform: 'ios',
+      principalId: OWNER_PRINCIPAL_ID,
+      transportMode: 'lan',
+      capabilities: new Set(['settings-overview-v1']),
+    };
+
+    // 1. Legacy client without host-update-v1 capability is rejected cleanly.
+    const legacyRes = await gateway.dispatchInvoke(legacyOwnerDevice, 'hostUpdates.getState', {});
+    assert.equal(legacyRes.ok, false);
+    assert.equal(legacyRes.error?.code, 'REMOTE_ACTION_NOT_ALLOWED');
+
+    // 2. Non-owner principal is rejected with ACL_FORBIDDEN on every hostUpdates.* action.
+    for (const action of [
+      'hostUpdates.getState',
+      'hostUpdates.check',
+      'hostUpdates.download',
+      'hostUpdates.install',
+      'hostUpdates.cancelPendingRestart',
+    ]) {
+      const denied = await gateway.dispatchInvoke(familyDevice, action, {
+        expectedVersion: '0.1.25',
+        mode: 'when_idle',
+      });
+      assert.equal(denied.ok, false, `non-owner must be denied ${action}`);
+      assert.equal(denied.error?.code, 'ACL_FORBIDDEN');
+    }
+
+    // 3. Owner principal succeeds, emits Owner-only push events, and records audit entries.
+    const checkRes = await gateway.dispatchInvoke(ownerDevice, 'hostUpdates.check', {});
+    assert.equal(checkRes.ok, true);
+    const snap = checkRes.value as RemoteHostUpdateState;
+    assert.equal(snap.availableRelease?.version, '0.1.25');
+
+    assert.ok(ownerEvents.some((m) => m.kind === 'topic.event' && m.type === 'host.update_state'));
+    assert.equal(
+      familyEvents.filter((m) => m.kind === 'topic.event' && m.type === 'host.update_state').length,
+      0,
+      'non-owner must never receive host.update_state events',
+    );
+    assert.equal(
+      legacyOwnerEvents.filter((m) => m.kind === 'topic.event' && m.type === 'host.update_state').length,
+      0,
+      'legacy clients without host-update-v1 must not receive host.update_state events',
+    );
+
+    const auditRows = audit.list({ deviceId: 'dev-owner' });
+    assert.ok(auditRows.some((r) => r.event === 'host_update.checked' && r.outcome === 'ok'));
+
+    hostUpdates.dispose();
+    updater.dispose();
+    eventBus.close();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC-RHU-3, AC-RHU-4, AC-RHU-5: optimistic version lock, graceful drain with scheduler pause/cancel, force gate, and delayed relaunch ACK', async () => {
+  const dir = makeTempDir('tidehand-rhu-drain-');
+  const store = openWorkspace(dir);
+  try {
+    let clock = 10_000;
+    let activeRuns = 1;
+    let activeTerminals = 0;
+    let browserTakeover = false;
+    let schedulerPaused = false;
+    let quitCalled = 0;
+    let beforeInstallVersion: string | null = null;
+    const restartingEvents: RemoteHostRestartingEventPayload[] = [];
+
+    const updater = createUpdateService({
+      store,
+      currentVersion: '0.1.24',
+      isPackaged: true,
+      getActiveRunCount: () => activeRuns,
+      getActiveTerminalCount: () => activeTerminals,
+      isBrowserTakeoverActive: () => browserTakeover,
+      isMacApplicationsFolderOk: () => true,
+      beforeInstall: async (v) => {
+        beforeInstallVersion = v;
+      },
+      openExternalUrl: async () => {},
+      backend: makeFakeBackend({
+        nextVersion: '0.1.25',
+        onQuitAndInstall: () => {
+          quitCalled += 1;
+        },
+      }),
+      now: () => clock,
+    });
+
+    const hostUpdates = createHostUpdateService({
+      updater,
+      isPackaged: true,
+      platform: 'darwin',
+      execPath: '/Applications/TideHand.app/Contents/MacOS/TideHand',
+      isMacCodeSigned: () => true,
+      isMacApplicationsFolderOk: () => true,
+      pauseScheduler: () => {
+        schedulerPaused = true;
+      },
+      resumeScheduler: () => {
+        schedulerPaused = false;
+      },
+      onRestartingBroadcast: (p) => restartingEvents.push(p),
+      applyDelayMs: 25,
+      drainPollMs: 20,
+      drainQuietMs: 0,
+      now: () => clock,
+    });
+
+    // Check + auto-download (default autoDownload=true) reaches downloaded state.
+    await hostUpdates.handlers['hostUpdates.check']!({});
+    assert.equal(hostUpdates.getState().status, 'downloaded');
+
+    // 1. Optimistic version lock rejects stale expectedVersion.
+    await assert.rejects(
+      () =>
+        Promise.resolve(
+          hostUpdates.handlers['hostUpdates.install']!({
+            expectedVersion: '0.1.24',
+            mode: 'when_idle',
+          }),
+        ),
+      (err: unknown) => err instanceof HostError && err.code === 'UPDATE_VERSION_CHANGED',
+    );
+
+    // 2. Force mode while busy rejects without confirmForce: true.
+    await assert.rejects(
+      () =>
+        Promise.resolve(
+          hostUpdates.handlers['hostUpdates.install']!({
+            expectedVersion: '0.1.25',
+            mode: 'now',
+          }),
+        ),
+      (err: unknown) => err instanceof HostError && err.code === 'UPDATE_FORCE_CONFIRM_REQUIRED',
+    );
+
+    // 3. when_idle while busy enters draining and pauses scheduler.
+    activeTerminals = 1;
+    browserTakeover = true;
+    const drainRes = (await hostUpdates.handlers['hostUpdates.install']!({
+      expectedVersion: '0.1.25',
+      mode: 'when_idle',
+      _deviceName: 'Owner iPhone',
+    })) as { accepted: boolean; phase: string; state: RemoteHostUpdateState };
+    assert.equal(drainRes.accepted, true);
+    assert.equal(drainRes.phase, 'draining');
+    assert.equal(schedulerPaused, true);
+    assert.ok(drainRes.state.readiness.reasons.includes('active_runs'));
+    assert.ok(drainRes.state.readiness.reasons.includes('active_terminals'));
+    assert.ok(drainRes.state.readiness.reasons.includes('browser_takeover'));
+
+    // 4. Cancelling pending drain resumes scheduler cleanly.
+    const cancelRes = (await hostUpdates.handlers['hostUpdates.cancelPendingRestart']!({})) as {
+      cancelled: boolean;
+      state: RemoteHostUpdateState;
+    };
+    assert.equal(cancelRes.cancelled, true);
+    assert.equal(schedulerPaused, false);
+    assert.equal(cancelRes.state.pendingRestart, undefined);
+
+    // 5. Start drain again, then clear blockers -> transitions to restarting, broadcasts host.restarting, and installs after delay.
+    await hostUpdates.handlers['hostUpdates.install']!({
+      expectedVersion: '0.1.25',
+      mode: 'when_idle',
+      _deviceName: 'Owner iPhone',
+    });
+    assert.equal(schedulerPaused, true);
+    activeRuns = 0;
+    activeTerminals = 0;
+    browserTakeover = false;
+    clock += 5_000;
+
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(restartingEvents.length, 1);
+    assert.equal(restartingEvents[0]?.fromVersion, '0.1.24');
+    assert.equal(restartingEvents[0]?.targetVersion, '0.1.25');
+    assert.equal(restartingEvents[0]?.requestedByDeviceName, 'Owner iPhone');
+    assert.equal(beforeInstallVersion, '0.1.25');
+    assert.equal(quitCalled, 1);
+
+    // 6. Once restarting/installing, cancelPendingRestart is rejected.
+    assert.throws(
+      () => hostUpdates.handlers['hostUpdates.cancelPendingRestart']!({}),
+      (err: unknown) => err instanceof HostError && err.code === 'UPDATE_ALREADY_RESTARTING',
+    );
+
+    hostUpdates.dispose();
+    updater.dispose();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC-RHU-6: resolveHostUpdateSupport classifies unsupported host installations and reconcilePreviousUpdateInstall reports succeeded upgrades', () => {
+  assert.deepEqual(
+    resolveHostUpdateSupport({
+      isPackaged: false,
+      updaterNativeSupported: false,
+      platform: 'darwin',
+      execPath: '/Users/dev/electron',
+      env: {},
+      blockerReasons: [],
+    }),
+    { nativeSupported: false, unsupportedReason: 'dev_build' },
+  );
+
+  assert.deepEqual(
+    resolveHostUpdateSupport({
+      isPackaged: true,
+      updaterNativeSupported: true,
+      platform: 'darwin',
+      execPath: '/Applications/TideHand.app/Contents/MacOS/TideHand',
+      env: {},
+      isMacCodeSigned: false,
+      blockerReasons: [],
+    }),
+    { nativeSupported: false, unsupportedReason: 'unsigned_build' },
+  );
+
+  assert.deepEqual(
+    resolveHostUpdateSupport({
+      isPackaged: true,
+      updaterNativeSupported: true,
+      platform: 'darwin',
+      execPath: '/opt/homebrew/Caskroom/tidehand/TideHand.app/Contents/MacOS/TideHand',
+      env: {},
+      isMacCodeSigned: true,
+      blockerReasons: [],
+    }),
+    { nativeSupported: false, unsupportedReason: 'package_manager_managed' },
+  );
+
+  assert.deepEqual(
+    resolveHostUpdateSupport({
+      isPackaged: true,
+      updaterNativeSupported: true,
+      platform: 'darwin',
+      execPath: '/Volumes/TideHand/TideHand.app/Contents/MacOS/TideHand',
+      env: {},
+      isMacCodeSigned: true,
+      isMacApplicationsFolderOk: false,
+      blockerReasons: ['move_to_applications_required'],
+    }),
+    { nativeSupported: true, unsupportedReason: 'move_to_applications_required' },
+  );
+
+  // Cold-start reconciliation reports succeededUpgrade when version advances.
+  const dir = makeTempDir('tidehand-rhu-guard-');
+  try {
+    writeUpdateInstallRecord(dir, '0.1.24', '0.1.25', 1_000);
+    const outcome = reconcilePreviousUpdateInstall(dir, '0.1.25', 2_000);
+    assert.equal(outcome.failedVersion, null);
+    assert.deepEqual(outcome.succeededUpgrade, {
+      fromVersion: '0.1.24',
+      targetVersion: '0.1.25',
+      completedAt: 2_000,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

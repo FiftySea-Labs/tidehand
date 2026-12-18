@@ -1,11 +1,14 @@
 import type React from 'react';
-import type {
-  EffectiveAclView,
-  RemoteRpcClient,
-  RemoteTopic,
-  UnifiedInboxSnapshot,
-  WorkspaceFrameCache,
+import {
+  parseRemoteHostRestartingEvent,
+  parseRemoteHostUpdateState,
+  type EffectiveAclView,
+  type RemoteRpcClient,
+  type RemoteTopic,
+  type UnifiedInboxSnapshot,
+  type WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
+import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type {
   createBotChatController,
@@ -96,6 +99,24 @@ export interface HostTopicEventContext {
   setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
   setHasMoreBySession: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   runPageCacheWrite: (hostId: string, write: () => Promise<void>) => void;
+}
+
+export function handleHostUpdateTopicEvent(
+  hostId: string,
+  ev: { topic: string; type: string; payload: Record<string, unknown> },
+): boolean {
+  if (ev.topic !== 'host:status') return false;
+  if (ev.type === 'host.update_state') {
+    const parsed = parseRemoteHostUpdateState(ev.payload);
+    if (parsed) useHostUpdateStore.getState().setHostState(hostId, parsed);
+    return true;
+  }
+  if (ev.type === 'host.restarting') {
+    const parsed = parseRemoteHostRestartingEvent(ev.payload);
+    if (parsed) useHostUpdateStore.getState().armRestartTracker(hostId, parsed);
+    return true;
+  }
+  return false;
 }
 
 export function handleHostStatusTopicEvent(

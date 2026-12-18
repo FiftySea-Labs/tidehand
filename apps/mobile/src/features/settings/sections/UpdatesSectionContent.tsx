@@ -1,8 +1,12 @@
 import { StyleSheet, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { HOST_UPDATE_CAPABILITY } from '@tidehand/remote-protocol';
 import { useMobileUpdates } from '../../../context/MobileUpdateContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
 import { formatMobileClientBuild, formatRemoteHostBuild } from '../../diagnostics/buildInfo';
+import { isOwnerAcl } from '../../security/aclPermissions';
+import { isHostUpdateRestarting, useHostUpdateStore } from '../../updates/hostUpdateStore';
 import {
   formatApkInstallStageLabel,
   resolveUpdatesInlineMessage,
@@ -20,8 +24,15 @@ import {
  * Software version, OTA bundle status, manual update check/apply, and auto-OTA preference.
  */
 export function UpdatesSectionContent() {
+  const router = useRouter();
   const language = useHostSessionStore((s) => s.language);
+  const activeHost = useHostSessionStore((s) => s.activeHost);
   const hostSummary = useHostSessionStore((s) => s.hostSummary);
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
+  const hostUpdateEntry = useHostUpdateStore((s) => (activeHost?.hostId ? s.byHost[activeHost.hostId] : undefined));
+  const canManageHostUpdate =
+    Boolean(activeHost?.hostId) && isOwnerAcl(effectiveAcl) && hostCapabilities.has(HOST_UPDATE_CAPABILITY);
   const {
     snapshot: updateSnapshot,
     checkNow: checkMobileUpdates,
@@ -39,6 +50,13 @@ export function UpdatesSectionContent() {
       ? `${translateMobile(language, 'updateOtaPatch')} ${updateSnapshot.currentUpdateId.slice(0, 8)}`
       : translateMobile(language, 'updateOtaEmbedded');
   const remoteHostBuildLabel = formatRemoteHostBuild(hostSummary);
+  const hostAvailableVersion =
+    hostUpdateEntry?.state?.downloadedRelease?.version ?? hostUpdateEntry?.state?.availableRelease?.version;
+  const hostUpdateBadge = isHostUpdateRestarting(hostUpdateEntry)
+    ? tMobile(language, 'mobile.settings.hostUpdateStatusRestartingBadge')
+    : hostAvailableVersion
+      ? tMobile(language, 'mobile.settings.hostUpdateManageHint', { version: hostAvailableVersion })
+      : undefined;
   const inlineStatusMessage = resolveUpdatesInlineMessage(language, updateSnapshot);
 
   return (
@@ -51,10 +69,20 @@ export function UpdatesSectionContent() {
         />
         <SettingsInfoRow label={tMobile(language, 'mobile.settings.otaChannelLabel')} value={otaTagLabel} />
         {remoteHostBuildLabel ? (
-          <SettingsInfoRow
-            label={tMobile(language, 'mobile.settings.connectedHostVersionLabel')}
-            value={remoteHostBuildLabel}
-          />
+          canManageHostUpdate ? (
+            <SettingsActionRow
+              title={tMobile(language, 'mobile.settings.connectedHostVersionLabel')}
+              value={hostUpdateBadge ? `${remoteHostBuildLabel} · ${hostUpdateBadge}` : remoteHostBuildLabel}
+              tone={hostUpdateBadge ? 'accent' : 'default'}
+              onPress={() => router.push('/settings/host')}
+              testID="settings.updates.hostVersionAction"
+            />
+          ) : (
+            <SettingsInfoRow
+              label={tMobile(language, 'mobile.settings.connectedHostVersionLabel')}
+              value={remoteHostBuildLabel}
+            />
+          )
         ) : null}
       </SettingsSection>
 

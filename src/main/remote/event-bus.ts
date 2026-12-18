@@ -1,9 +1,12 @@
 import {
+  HOST_UPDATE_CAPABILITY,
   isTerminalRunStatus,
   isValidRunStatus,
   MAX_TOPICS_PER_DEVICE,
   RemoteProtocolError,
   type EffectiveAclView,
+  type RemoteHostRestartingEventPayload,
+  type RemoteHostUpdateState,
   type RemoteMessage,
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
@@ -887,6 +890,46 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     }
   }
 
+  function isOwnerHostUpdateSubscriber(deviceId: string, state: DeviceSubscriptionState): boolean {
+    if (!state.topics.has('host:status')) return false;
+    if (state.capabilities && !state.capabilities.has(HOST_UPDATE_CAPABILITY)) return false;
+    if (options?.aclStore) {
+      const policy = resolvePolicyForDevice(deviceId);
+      if (!policy || !isOwnerPolicy(policy)) return false;
+    }
+    return true;
+  }
+
+  /** Broadcasts sanitized host app update status strictly to Owner devices supporting `host-update-v1`. */
+  function emitHostUpdateState(payload: RemoteHostUpdateState): void {
+    const sanitized = projectRemoteResult('hostUpdates.getState', payload) as Record<string, unknown>;
+    for (const [deviceId, state] of devices.entries()) {
+      if (!isOwnerHostUpdateSubscriber(deviceId, state)) continue;
+      state.sink({
+        kind: 'topic.event',
+        topic: 'host:status',
+        seq: nextSyntheticSeq(state, 'host:status'),
+        type: 'host.update_state',
+        payload: sanitized,
+      });
+    }
+  }
+
+  /** Broadcasts an imminent host update restart notice strictly to Owner devices supporting `host-update-v1`. */
+  function emitHostRestarting(payload: RemoteHostRestartingEventPayload): void {
+    const sanitized = projectRemoteResult('hostUpdates.install', payload) as Record<string, unknown>;
+    for (const [deviceId, state] of devices.entries()) {
+      if (!isOwnerHostUpdateSubscriber(deviceId, state)) continue;
+      state.sink({
+        kind: 'topic.event',
+        topic: 'host:status',
+        seq: nextSyntheticSeq(state, 'host:status'),
+        type: 'host.restarting',
+        payload: sanitized,
+      });
+    }
+  }
+
   function close(): void {
     if (sidebarChangedTimer) {
       clearTimeout(sidebarChangedTimer);
@@ -952,6 +995,8 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitScheduleSelfHealed,
     emitScheduleRunChanged,
     emitHostStatus,
+    emitHostUpdateState,
+    emitHostRestarting,
     subscriberCount,
     close,
   };

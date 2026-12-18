@@ -5,6 +5,7 @@ import {
   computeAllowlistHash,
   DEVICE_LOCATION_REQUEST_TYPE,
   evaluateHandshakeCompatibility,
+  HOST_UPDATE_CAPABILITY,
   isValidPayloadValue,
   MAX_FRAME_BYTES,
   MIN_SUPPORTED_MOBILE_VERSION,
@@ -174,6 +175,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     'settings-overview-v1',
     'onboarding-v1',
     'device-oauth-v1',
+    HOST_UPDATE_CAPABILITY,
     MOBILE_ACTION_HANDOFF_CAPABILITY,
     SCHEDULE_AUTO_SESSION_CAPABILITY,
     REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
@@ -397,8 +399,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       return { ok: false, error: { code: 'INVALID_INPUT' } };
     }
 
-    // Strip any client-supplied origin before ACL evaluation or host dispatch (M18 §4 Layer 4).
-    const { origin: _untrustedOrigin, ...sanitizedInput } = rawInput;
+    // Strip any client-supplied origin or internal host-update metadata before ACL evaluation or dispatch (M18 §4 Layer 4).
+    const { origin: _untrustedOrigin, _deviceName: _untrustedDeviceName, ...sanitizedInput } = rawInput;
     const policy = resolvePolicyForDevice(device);
 
     const aclCheck = aclEnforcer.authorizeRpc(policy, action, sanitizedInput);
@@ -443,6 +445,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       }
       effectiveInput = check.normalizedInput;
       privilegeElevation = check.privilegeElevation;
+    }
+
+    if (action === 'hostUpdates.install') {
+      effectiveInput = {
+        ...effectiveInput,
+        _deviceName: device.deviceName,
+      };
     }
 
     if (action === 'conversations.send' && Object.hasOwn(effectiveInput, 'clientContext')) {
@@ -520,6 +529,30 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             event: 'run.started',
             action,
             summary: `Triggered ${action}`,
+            outcome: response.ok ? 'ok' : 'error',
+          });
+        } else if (action.startsWith('hostUpdates.')) {
+          const auditEvent =
+            action === 'hostUpdates.check'
+              ? 'host_update.checked'
+              : action === 'hostUpdates.download'
+                ? 'host_update.downloaded'
+                : action === 'hostUpdates.cancelPendingRestart'
+                  ? 'host_update.drain_cancelled'
+                  : 'host_update.install_requested';
+          const targetVer =
+            typeof sanitizedInput.expectedVersion === 'string' && sanitizedInput.expectedVersion.trim()
+              ? ` v${sanitizedInput.expectedVersion.trim()}`
+              : '';
+          const modeLabel =
+            sanitizedInput.mode === 'now' ? ' (now)' : sanitizedInput.mode === 'when_idle' ? ' (when_idle)' : '';
+          deps.audit?.record({
+            deviceId: device.deviceId,
+            deviceName: device.deviceName,
+            route: device.transportMode,
+            event: auditEvent,
+            action,
+            summary: `Remote host update ${action}${targetVer}${modeLabel}`,
             outcome: response.ok ? 'ok' : 'error',
           });
         } else if (privilegeElevation) {

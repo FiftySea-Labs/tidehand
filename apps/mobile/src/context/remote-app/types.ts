@@ -19,6 +19,9 @@ import type {
   ProactiveConfigPublic,
   QuietHoursConfig,
   RelayEnvironment,
+  RemoteHostUpdateInstallRequest,
+  RemoteHostUpdateInstallResult,
+  RemoteHostUpdateState,
   RemoteSettingsOverviewSnapshot,
   UnifiedInboxSnapshot,
   WebhookDeliveryLogPublic,
@@ -758,6 +761,11 @@ export interface RemoteAppContextValue {
   getQuietHours: () => Promise<QuietHoursConfig | null>;
   setQuietHours: (patch: Partial<QuietHoursConfig>) => Promise<QuietHoursConfig | null>;
   getSettingsOverview: (includeUsage7d?: boolean) => Promise<RemoteSettingsOverviewSnapshot | null>;
+  getHostUpdateState: () => Promise<RemoteHostUpdateState | null>;
+  checkHostUpdates: () => Promise<RemoteHostUpdateState | null>;
+  downloadHostUpdate: () => Promise<RemoteHostUpdateState | null>;
+  installHostUpdate: (input: RemoteHostUpdateInstallRequest) => Promise<RemoteHostUpdateInstallResult>;
+  cancelPendingHostRestart: () => Promise<{ cancelled: boolean; state: RemoteHostUpdateState } | null>;
   getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;
   listProactiveAuditLogs: (
     botId: string,

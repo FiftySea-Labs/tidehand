@@ -8,6 +8,7 @@
  * compatibility sets, maps, and allowlist hashes directly from this registry.
  */
 
+import { HOST_UPDATE_CAPABILITY } from './host-updates';
 import { ATTACHMENT_PREVIEW_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
 
 export type ActionAccessTier = 'remote_read' | 'remote_write' | 'remote_capability' | 'local_only';
@@ -382,6 +383,13 @@ const REMOTE_ACTION_SPECS = {
   'models.oauthStatus': capRead('device-oauth-v1'),
   'models.cancelOAuth': capWrite('device-oauth-v1'),
   'models.commitOAuthConnection': capWrite('device-oauth-v1'),
+
+  // Owner-only remote host app update control (host-update-v1)
+  'hostUpdates.getState': capRead(HOST_UPDATE_CAPABILITY, { coalescable: true }),
+  'hostUpdates.check': capWrite(HOST_UPDATE_CAPABILITY, { timeoutMs: 95_000 }),
+  'hostUpdates.download': capWrite(HOST_UPDATE_CAPABILITY, { timeoutMs: 30_000 }),
+  'hostUpdates.install': capWrite(HOST_UPDATE_CAPABILITY, { timeoutMs: 30_000 }),
+  'hostUpdates.cancelPendingRestart': capWrite(HOST_UPDATE_CAPABILITY),
 } as const satisfies Record<string, RemoteContractEntrySpec>;
 
 export const SKILL_OWNER_RPC_ACTIONS = [

@@ -69,7 +69,12 @@ import {
 import type { AppearanceService } from '../appearance';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
-import { createUpdateService, type UpdateBackend } from '../desktop/updater';
+import type { UpdateBackend } from '../desktop/updater';
+import {
+  createHostUpdatesBridge,
+  isBrowserHumanTakeoverActive,
+  type HostUpdateHooksConfig,
+} from './host/updates-bridge';
 import { createHostCompactionSummarizer } from './host/compaction-summarizer';
 import {
   bindRemoteDomainHooks,
@@ -155,15 +160,7 @@ export type CoreHostAdapters = {
   onLanguageChange?: (language: 'en' | 'zh-CN') => void;
   onLocalRunEvent?: (event: LocalRuntimeRunEvent) => void;
   updateBackend?: UpdateBackend;
-  updateHooks?: {
-    beforeInstall?: (targetVersion: string) => Promise<void>;
-    isMacApplicationsFolderOk?: () => boolean;
-    getSystemIdle?: () => { state: 'active' | 'idle' | 'locked' | 'unknown'; idleSeconds: number };
-    previousFailedVersion?: string | null;
-    autoInstallSuppressed?: boolean;
-    officialMirrorUrl?: string;
-    policyBaseUrl?: string;
-  };
+  updateHooks?: HostUpdateHooksConfig;
   pushGatewayDeliver?: (payload: OutboundPushDispatch) => Promise<{ unregistered?: boolean } | void>;
   diagnostics?: {
     logDir: string;
@@ -677,8 +674,7 @@ export function createCoreHost(
     },
   });
 
-  const updatesLog = createLogger('updates');
-  const updates = createUpdateService({
+  const updatesBridge = createHostUpdatesBridge({
     store,
     currentVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
     isPackaged: adapters.diagnostics?.isPackaged ?? false,
@@ -688,34 +684,24 @@ export function createCoreHost(
       (models.activeRuntimeDownloadCount?.() ?? 0) +
       (dictation.isDownloading() ? 1 : 0) +
       (speech.isDownloading() ? 1 : 0),
-    isRemoteInteractiveActive: () => {
-      const connected = new Set<string>([
+    isBrowserTakeoverActive: () => isBrowserHumanTakeoverActive(domains.handlers['browser.settings']),
+    isRemoteInteractiveActive: () =>
+      new Set<string>([
         ...(remoteService.lanServer?.activeDeviceIds() ?? []),
         ...(remoteService.relayClient?.activeDeviceIds() ?? []),
-      ]);
-      return connected.size > 0;
+      ]).size > 0,
+    openExternalUrl: platform.openExternalUrl,
+    updateBackend: adapters.updateBackend,
+    updateHooks: adapters.updateHooks,
+    pauseScheduler: () => scheduler.pause(),
+    resumeScheduler: () => {
+      if (awake && !closed) scheduler.resume();
     },
-    isMacApplicationsFolderOk: adapters.updateHooks?.isMacApplicationsFolderOk,
-    getSystemIdle: adapters.updateHooks?.getSystemIdle,
-    beforeInstall: adapters.updateHooks?.beforeInstall,
-    previousFailedVersion: adapters.updateHooks?.previousFailedVersion,
-    autoInstallSuppressed: adapters.updateHooks?.autoInstallSuppressed,
-    officialMirrorUrl: adapters.updateHooks?.officialMirrorUrl,
-    policyBaseUrl: adapters.updateHooks?.policyBaseUrl,
-    openExternalUrl: async (url) => {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
-      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(parsed.href);
-    },
-    backend: adapters.updateBackend,
+    emitHostUpdateState: (state) => remoteEventBus.emitHostUpdateState(state),
+    emitHostRestarting: (payload) => remoteEventBus.emitHostRestarting(payload),
     onChange,
-    onLog: (level, message, data) => {
-      if (level === 'error') updatesLog.error(message, data);
-      else if (level === 'warn') updatesLog.warn(message, data);
-      else updatesLog.info(message, data);
-    },
   });
+  const updates = updatesBridge.updates;
 
   runtime.onAttention({
     onCreated: (record) => {
@@ -1011,7 +997,7 @@ export function createCoreHost(
       ...channels.handlers,
       ...localApi.handlers,
       ...remoteService.handlers,
-      ...updates.handlers,
+      ...updatesBridge.handlers,
       ...models.handlers,
       ...modelAndAuthWrappers,
       'remote.openDesktopSettings': (input) => {
@@ -1184,7 +1170,7 @@ export function createCoreHost(
         if (updateTimer) clearTimeout(updateTimer);
         retentionPruner.stop();
         releaseRunPowerBlocker();
-        updates.dispose();
+        updatesBridge.dispose();
         remotePush.close();
         await remoteService.close();
         remoteGateway.close();

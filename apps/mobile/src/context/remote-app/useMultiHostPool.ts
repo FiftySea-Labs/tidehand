@@ -4,7 +4,9 @@ import { Platform } from 'react-native';
 import * as Network from 'expo-network';
 import {
   computeAdaptiveRelayTimeouts,
+  HOST_UPDATE_CAPABILITY,
   isIosAtsSafeDirectEndpoint,
+  parseRemoteHostUpdateState,
   RemoteProtocolError,
   type EffectiveAclView,
   type MobileNetworkKind,
@@ -35,6 +37,7 @@ import { dismissDeliveredNotificationsForHost } from '../../features/notificatio
 import { unregisterHostSealedPush } from '../../features/notifications/pushRegistration';
 import type { createMobileHostManager } from '../../features/security/hostManager';
 import { loadMobileTestRelayEnv, resolveMobileEffectiveRelayUrl } from '../../features/testing/testEnvironment';
+import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { currentMobileI18n } from '../../i18n';
 import { useAttentionStore } from '../../stores/remoteStores';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
@@ -42,6 +45,7 @@ import type { LanDiscoveryCoordinator } from '../../transport/lanDiscovery';
 import { isPinnedTransportAvailable } from '../../transport/pinnedTransport';
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import { handleHostUpdateTopicEvent } from './hostTopicHandlers';
 import {
   credToProfile,
   detachActiveHostConnection,
@@ -387,6 +391,43 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           void applyMobileRelayEndpointUpdate(conn.ready.relayEndpoint, conn.route === 'relay');
         }
 
+        const updateReconnect = useHostUpdateStore
+          .getState()
+          .reconcileReconnectVersion(profile.hostId, conn.ready.hostVersion);
+        if (updateReconnect.outcome === 'succeeded') {
+          mobileToast.success(
+            currentMobileI18n().t('mobile.settings.hostUpdateSucceededToast', {
+              version: updateReconnect.newVersion,
+            }),
+            { id: `host-update-result:${profile.hostId}` },
+          );
+          if (conn.ready.effectiveAcl?.isOwner && conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)) {
+            void conn.rpc
+              .invoke<unknown>('hostUpdates.getState', {})
+              .then((raw) => {
+                const parsed = parseRemoteHostUpdateState(raw);
+                if (parsed) useHostUpdateStore.getState().setHostState(profile.hostId, parsed);
+              })
+              .catch(() => {});
+          }
+        } else if (updateReconnect.outcome === 'unchanged') {
+          mobileToast.error(
+            currentMobileI18n().t('mobile.settings.hostUpdateUnchangedToast', {
+              version: updateReconnect.fromVersion,
+            }),
+            { id: `host-update-result:${profile.hostId}` },
+          );
+          if (conn.ready.effectiveAcl?.isOwner && conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)) {
+            void conn.rpc
+              .invoke<unknown>('hostUpdates.getState', {})
+              .then((raw) => {
+                const parsed = parseRemoteHostUpdateState(raw);
+                if (parsed) useHostUpdateStore.getState().setHostState(profile.hostId, parsed);
+              })
+              .catch(() => {});
+          }
+        }
+
         if (
           cred &&
           conn.ready.hostName &&
@@ -434,6 +475,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           }, 300);
         };
         const offPresenceInbox = conn.rpc.onTopicEvent((ev) => {
+          if (handleHostUpdateTopicEvent(profile.hostId, ev)) {
+            return;
+          }
           const relayUpdate = parseRelayEndpointTopicEvent(ev);
           if (relayUpdate) {
             void applyMobileRelayEndpointUpdate(relayUpdate.relayEndpoint, relayUpdate.cutoverImminent);

@@ -276,6 +276,9 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
       }
       return ptyManager.handleIpcAction(action, input, resolveBotWorkspaceCwd);
     },
+    getActiveTerminalCount(): number {
+      return ptyManager.activeCount();
+    },
     dispose() {
       if (overlaySyncTimer !== null) {
         clearTimeout(overlaySyncTimer);
