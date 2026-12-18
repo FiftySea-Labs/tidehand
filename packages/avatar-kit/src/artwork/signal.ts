@@ -1,5 +1,6 @@
-import { type AvatarPose, cos, mix, pulseOnce, sin, TAU } from './pose';
+import { type AvatarPose, cos, mix, sin, TAU } from './pose';
 import { studioPen } from './shapes';
+import { styleMotion } from './style-motion';
 import type { VectorPen } from './vector';
 
 const SIGNAL_ACCENTS = [
@@ -32,7 +33,7 @@ function chassis(c: VectorPen, x: number, y: number, w: number, h: number, r: nu
 }
 
 export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
-  const { state: s, t, age, hero, still, dark, effort, dx } = p;
+  const { state: s, hero, dark, dx } = p;
   const { disk, rect, line, path } = studioPen(c);
 
   const base0 = SIGNAL_ACCENTS[slot] ?? p.color;
@@ -55,28 +56,18 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
   const err = s === 'error';
   const off = s === 'offline';
 
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.0) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.84) * effort : 0;
-  const phase = still ? 0.35 : (t / 1.6) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
+  const { idleBreath, sway, beat, phase, pop, peek, shake } = styleMotion(p, 'signal');
 
   const doneColor = p.greeting ? acc : ok;
   const statusLed = off ? '#5a5a60' : err ? danger : done ? doneColor : wait ? warn : acc;
 
   c.save();
   c.translate(
-    50 + shake * 2.8,
-    50 -
-      pop * (hero ? 4.0 : 2.5) -
-      peek * (hero ? 2.4 : 1.5) -
-      idleBreath * 0.9 +
-      (think ? sway * 1.4 : 0) +
-      (off ? 2.2 : 0),
+    50 + shake * 4.5 + sway * 3.2,
+    50 - pop * (hero ? 5 : 4) - peek * 3.8 - idleBreath * 2.8 - beat * 2.2 + (think ? sway * 1.4 : 0) + (off ? 2.2 : 0),
   );
-  c.scale(1 + pop * 0.04, 1 + pop * 0.04 - (off ? 0.04 : 0));
+  const zoom = 1 + pop * 0.065 + idleBreath * 0.038 + beat * 0.03;
+  c.scale(zoom, zoom - (off ? 0.04 : 0));
   c.translate(-50, -50);
 
   switch (slot) {
@@ -84,7 +75,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       // sig-core: matte dark hardware module with OLED LED eyes
       chassis(c, 12, 16, 76, 68, 16, bodyDark, rimDark);
       rect(22, 26, 56, 32, 7, screen);
-      const sx = dx * 0.55;
+      const sx = dx * 1.1;
       if (off) {
         line(32, 42, 42, 42, 2.5, '#585a62');
         line(58, 42, 68, 42, 2.5, '#585a62');
@@ -97,7 +88,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
         path('M32 43L37 38L42 43', doneColor, 3.0);
         path('M58 43L63 38L68 43', doneColor, 3.0);
       } else {
-        const h = work ? 5 + Math.abs(beat) * 5 : wait ? 14 : 12;
+        const h = (work ? 9 + beat * 5 : wait ? 14 : 12) * (1 - 0.78 * p.blink);
         const col = wait ? warn : keyLight;
         rect(33 + sx, 42 - h / 2, 7, h, 3.5, col);
         rect(60 + sx, 42 - h / 2, 7, h, 3.5, col);
@@ -105,7 +96,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       disk(28, 71, 4.5, statusLed);
       disk(42, 71, 4, '#7a7976');
       rect(54, 67.5, 22, 7, 3.5, '#4c4b4e');
-      const barW = off ? 4 : work ? 8 + phase * 14 : think ? 11 + sway * 5 : done ? 22 : 11 + idleBreath * 2;
+      const barW = off ? 4 : work ? 8 + phase * 14 : think ? 11 + sway * 5 : done ? 22 : 11 + idleBreath * 5;
       rect(54, 67.5, Math.max(4, barW), 7, 3.5, keyLight);
       break;
     }
@@ -115,8 +106,8 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       rect(20, 24, 60, 34, 7, screen);
       line(24, 41, 76, 41, 1.4, '#30363d');
       if (!off) {
-        const amp = err ? 2 : work ? 11 : think ? 7 : wait ? 9 : done ? 6 : 5 + idleBreath * 2;
-        const shift = work ? beat * 6 : think ? sway * 5 : 0;
+        const amp = err ? 2 : work ? 10 + beat * 4 : think ? 8 + sway * 4 : wait ? 9 : done ? 6 : 6 + idleBreath * 3;
+        const shift = work ? beat * 13 : think ? sway * 10 : idleBreath * 5;
         const col = err ? danger : done ? doneColor : wait ? warn : acc;
         path(
           `M24 41L33 41L${39 + shift * 0.3} ${41 - amp}L${47 + shift * 0.3} ${41 + amp}L${55 + shift * 0.3} ${41 - amp * 0.7}L63 ${41 + amp * 0.4}L76 41`,
@@ -151,7 +142,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
             ? -0.8 + sway * 1.1
             : done
               ? -Math.PI / 2
-              : -0.6 + idleBreath * 0.15;
+              : -0.6 + idleBreath * 0.65;
       if (!off) {
         const col = err ? danger : acc;
         line(50, 50, 50 + 27 * cos(ang), 50 + 27 * sin(ang), 2.6, col);
@@ -190,15 +181,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       chassis(c, 14, 14, 72, 72, 18, bodyDark, rimDark);
       disk(50, 50, 25, '#202226');
       disk(50, 50, 19, screen);
-      const iris = off
-        ? 6
-        : work
-          ? 10 + Math.abs(beat) * 4.5
-          : think
-            ? 11 + sway * 3
-            : wait
-              ? 14
-              : 11 + idleBreath * 1.4;
+      const iris = off ? 6 : work ? 12 + beat * 6 : think ? 11 + sway * 5 : wait ? 14 : 11 + idleBreath * 3.6;
       disk(50, 50, iris, err ? danger : acc);
       disk(50, 50, iris * 0.45, screen);
       if (!off) disk(50 + iris * 0.32, 50 - iris * 0.32, 2.5, keyLight);
@@ -226,7 +209,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       // sig-cube: precision compute monolith cube
       chassis(c, 16, 16, 68, 68, 16, bodyDark, rimDark);
       rect(28, 28, 44, 44, 10, screen);
-      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.8 : idleBreath * 0.15;
+      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.8 : idleBreath * 0.65;
       c.save();
       c.translate(50, 50);
       c.rotate(rot);
@@ -254,7 +237,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
             ? -0.9 + sway * 1.1
             : done
               ? -Math.PI / 2
-              : -1.0 + idleBreath * 0.12;
+              : -1.0 + idleBreath * 0.48;
       line(50, 50, 50 + 16 * cos(ang), 50 + 16 * sin(ang), 3.6, statusLed);
       disk(50, 50, 4.5, keyLight);
       disk(50, 18, 3.2, statusLed);
@@ -264,7 +247,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       // sig-tape: compact reel-to-reel data cassette module
       chassis(c, 12, 22, 76, 56, 14, bodyDark, rimDark);
       rect(22, 32, 56, 26, 6, screen);
-      const spin = off ? 0 : work ? phase * TAU : think ? sway * 1.4 : idleBreath * 0.2;
+      const spin = off ? 0 : work ? phase * TAU : think ? sway * 1.4 : idleBreath * 0.6;
       for (const rx of [37, 63]) {
         c.save();
         c.translate(rx, 45);
@@ -289,7 +272,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
             ? 0.5 + 0.5 * Math.abs(sin(phase * TAU + i * 0.9))
             : think
               ? 0.65 + 0.25 * sin(sway * 2 + i)
-              : 0.7 + idleBreath * 0.12;
+              : 0.7 + idleBreath * 0.32;
         const h = Math.max(4, heights[i] * mod);
         rect(29 + i * 9.5, 44 - h / 2, 5.5, h, 2.75, err ? danger : done ? doneColor : acc);
       }
@@ -307,7 +290,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
           : work
             ? 1 + Math.floor((0.5 + 0.5 * sin(phase * TAU + i * 1.3)) * 3.9)
             : think
-              ? 2 + (i % 2)
+              ? 2 + (i % 2) + Math.round(sway * (i % 2 ? 1 : -1))
               : done
                 ? 4
                 : 2;
@@ -323,7 +306,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       // sig-gyro: precision digital gyroscope compass
       disk(50, 50, 38, bodyDark);
       disk(50, 50, 30, screen);
-      const ang = off ? 0 : work ? phase * TAU : think ? sway * 1.1 : done ? 0 : idleBreath * 0.12;
+      const ang = off ? 0 : work ? phase * TAU : think ? sway * 1.1 : done ? 0 : idleBreath * 0.48;
       c.save();
       c.translate(50, 50);
       c.rotate(ang);
@@ -346,7 +329,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       path('M28 84L38 18H62L72 84Z', bodyLight);
       path('M28 84L38 18H62L72 84Z', rimLight, 2.4);
       rect(44, 24, 12, 52, 4, screen);
-      const swing = off ? 0 : work ? beat * 0.42 : think ? sway * 0.25 : err ? 0.35 : idleBreath * 0.08;
+      const swing = off ? 0 : work ? beat * 0.42 : think ? sway * 0.25 : err ? 0.35 : idleBreath * 0.22;
       c.save();
       c.translate(50, 74);
       c.rotate(swing);
@@ -361,7 +344,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       rect(20, 26, 60, 38, 7, screen);
       path('M29 38L37 45L29 52', err ? danger : acc, 3.2);
       const blinkOn = off ? false : work ? Math.floor(phase * 4) % 2 === 0 : true;
-      if (blinkOn) rect(43, 49, 14 + (work ? beat * 3 : 0), 4.5, 2, keyLight);
+      if (blinkOn) rect(43, 49, 16 + beat * 8 + sway * 9 + idleBreath * 6, 4.5, 2, keyLight);
       disk(26, 72, 3.5, statusLed);
       disk(38, 72, 3.5, '#686870');
       break;
@@ -369,7 +352,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
     case 14: {
       // sig-sensor: twin ultrasonic sensor pod
       chassis(c, 12, 22, 76, 56, 18, bodyLight, rimLight);
-      const pulse = off ? 0 : work ? Math.abs(beat) * 3 : think ? Math.abs(sway) * 2 : idleBreath * 1;
+      const pulse = off ? 0 : work ? beat * 5 : think ? sway * 4 : idleBreath * 3;
       for (const cx of [33, 67]) {
         disk(cx, 50, 15, bodyDark);
         disk(cx, 50, 10, screen);
@@ -388,7 +371,7 @@ export function drawSignal(c: VectorPen, p: AvatarPose, slot: number) {
       }
       chassis(c, 22, 22, 56, 56, 12, bodyDark, rimDark);
       rect(33, 33, 34, 34, 7, screen);
-      const core = off ? 8 : work ? 13 + Math.abs(beat) * 4 : think ? 12 + sway * 2 : 12 + idleBreath * 1.2;
+      const core = off ? 8 : work ? 15 + beat * 7 : think ? 12 + sway * 6 : 12 + idleBreath * 4;
       rect(50 - core / 2, 50 - core / 2, core, core, 3.5, statusLed);
       break;
     }

@@ -1,5 +1,6 @@
 import { type AvatarPose, mix, pulseOnce, sin, TAU } from './pose';
 import { studioPen } from './shapes';
+import { styleMotion } from './style-motion';
 import type { VectorPen } from './vector';
 
 const EDITORIAL_SPOTS_LIGHT = [
@@ -115,8 +116,8 @@ function drawPortraitFace(
   const err = s === 'error';
   const off = s === 'offline';
 
-  const lookX = dx * 0.45;
-  const lookY = dy * 0.4 + (off ? 2.2 : 0);
+  const lookX = dx * 0.78;
+  const lookY = dy * 0.64 + (off ? 2.2 : 0);
   const eyeY = opts.eyeY;
   const sp = opts.eyeSpread;
 
@@ -158,7 +159,7 @@ function drawPortraitFace(
     }
   }
 
-  const pxShift = lookX * 0.42;
+  const pxShift = lookX * 0.55;
   const pyShift = lookY * 0.36;
   for (const k of [-1, 1]) {
     const ex = 50 + k * sp + pxShift;
@@ -188,7 +189,7 @@ function drawPortraitFace(
   }
 
   if (!small && opts.glasses && work) {
-    const sheen = still ? 0 : sin((t * TAU) / 1.1) * 1.6 * effort;
+    const sheen = still ? 0 : sin((t * TAU) / 1.1) * 2.8 * effort;
     for (const k of [-1, 1]) {
       const gx = 50 + k * sp - 2.4 + sheen;
       line(gx, eyeY - 3.3, gx + 2.4, eyeY - 1.1, 1.4, pal.spot);
@@ -217,7 +218,7 @@ function drawPortraitFace(
 function drawEditorialPerson(c: VectorPen, p: AvatarPose, index: number) {
   const pal = paletteFor(p, index);
   const { ink, paper, spot, sw, small } = pal;
-  const { state: s, t, age, hero, still, effort } = p;
+  const { state: s, hero } = p;
   const { line, disk, path } = studioPen(c);
 
   const think = s === 'thinking';
@@ -227,36 +228,29 @@ function drawEditorialPerson(c: VectorPen, p: AvatarPose, index: number) {
   const err = s === 'error';
   const off = s === 'offline';
 
-  // Gentle alive idle breath only when focused/hero; list rows stay calm at 0 fps.
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.4) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.82) * effort : 0;
-  const nod = done ? pulseOnce(still, age, 0.62, 2) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
+  const { idleBreath, sway, beat, peek, shake } = styleMotion(p, 'editorial');
+  const nod = done ? pulseOnce(p.still, p.age, 0.62, 2) : 0;
 
   const drawShoulders = (fill: string) => {
     strokeAndFill(c, 'M24 88C25.5 74 36 69.5 50 69.5C64 69.5 74.5 74 76 88Z', fill, ink, sw);
   };
 
   c.save();
-  c.translate(
-    50 + shake * 2.8,
-    86 - Math.abs(nod) * (hero ? 3.8 : 2.2) - peek * (hero ? 2.6 : 1.5) - idleBreath * 0.9 + (off ? 2.4 : 0),
-  );
+  c.translate(50 + shake * 4.5, 86 - nod * 5 - peek * 4 - idleBreath * 2.6 + beat * 2.4 + (off ? 2.4 : 0));
   c.rotate(
     (think
-      ? -0.05 + 0.065 * sway
+      ? -0.05 + 0.135 * sway
       : wait
-        ? 0.055 - 0.095 * peek
+        ? 0.055 - 0.16 * peek
         : done
-          ? -0.04 * nod
+          ? -0.105 * nod
           : err
             ? -0.055 + 0.05 * shake
             : work
-              ? 0.026 * beat
-              : idleBreath * 0.018) * (hero ? 1 : 0.72),
+              ? 0.078 * beat
+              : idleBreath * 0.06) * (hero ? 1 : 0.72),
   );
+  c.scale(1 + idleBreath * 0.016, 1 + idleBreath * 0.027 - beat * 0.03);
   c.translate(-50, -86);
 
   switch (index) {
@@ -297,7 +291,7 @@ function drawEditorialPerson(c: VectorPen, p: AvatarPose, index: number) {
       );
       c.save();
       c.translate(50, 34);
-      c.rotate(0.045 * sway + 0.035 * beat - 0.06 * peek - 0.05 * nod);
+      c.rotate(0.08 * sway + 0.07 * beat + 0.035 * idleBreath - 0.06 * peek - 0.05 * nod);
       c.translate(-50, -34);
       strokeAndFill(c, 'M25 36C27 21 41 15 57 17C69 19 75 26 73 35C61 30 39 30 25 36Z', spot, ink, sw);
       line(50, 17, 51.8, 12, sw * 0.92, ink);
@@ -467,7 +461,7 @@ function drawEditorialPerson(c: VectorPen, p: AvatarPose, index: number) {
 function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
   const pal = paletteFor(p, 8 + index);
   const { ink, paper, soft, spot, sw, small } = pal;
-  const { state: s, t, age, hero, still, effort } = p;
+  const { state: s, hero } = p;
   const { line, disk, path } = studioPen(c);
 
   const think = s === 'thinking';
@@ -477,24 +471,19 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
   const err = s === 'error';
   const off = s === 'offline';
 
-  // Gentle focused idle animation only on hero avatars; lists remain 0 fps when idle.
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.2) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.88) * effort : 0;
-  const phase = still ? 0.35 : (t / 1.8) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
+  const { idleBreath, sway, beat, phase, pop, peek, shake } = styleMotion(p, 'editorial');
 
   c.save();
-  c.translate(50 + shake * 2.8, 50 - pop * (hero ? 4.4 : 2.8) - peek * (hero ? 2.8 : 1.8) - idleBreath * 1.1);
-  c.scale(1 + pop * 0.045, 1 + pop * 0.045);
+  c.translate(50 + shake * 4.5 + sway * 3.5, 50 - pop * (hero ? 5 : 4) - peek * 4 - idleBreath * 3.5 - beat * 2.6);
+  c.rotate(idleBreath * 0.042 + sway * 0.06 + beat * 0.035);
+  const zoom = 1 + pop * 0.045 + idleBreath * 0.027 + beat * 0.03;
+  c.scale(zoom, zoom);
   c.translate(-50, -50);
 
   switch (index) {
     case 0: {
       // ink-nib: tilted fountain pen nib + amber collar + writing motion
-      const wx = work ? beat * 4.6 : think ? sway * 2.6 : 0;
+      const wx = work ? beat * 7.6 : think ? sway * 2.6 : 0;
       const wy = work ? Math.abs(beat) * -2.4 : 0;
       c.save();
       c.translate(50 + wx, 52 + wy);
@@ -541,7 +530,7 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
       // ink-compass: circular ink compass with rotating cobalt needle
       circleShape(c, 50, 52, 34, paper, ink, sw);
       if (!small) circleShape(c, 50, 52, 27.5, 'none', soft, 1.8);
-      circleShape(c, 50, 14, 5.5, paper, ink, sw * 0.88);
+      circleShape(c, 50, 16, 5.5, paper, ink, sw * 0.88);
       line(50, 22, 50, 27, sw * 0.8, done ? spot : ink);
       line(50, 77, 50, 82, sw * 0.8, ink);
       line(20, 52, 25, 52, sw * 0.8, ink);
@@ -558,7 +547,7 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
                 ? 2.15 + shake * 0.25
                 : done
                   ? 0
-                  : -0.45 + idleBreath * 0.08;
+                  : -0.45 + idleBreath * 0.38;
       c.save();
       c.translate(50, 52);
       c.rotate(angle);
@@ -616,7 +605,7 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
                 ? 0.26 + shake * 0.08
                 : done
                   ? -0.14
-                  : idleBreath * 0.04;
+                  : idleBreath * 0.095;
       path('M42 75L28 50L50 28', ink, sw * 1.05);
       circleShape(c, 28, 50, 4.2, paper, ink, sw * 0.86);
       c.save();
@@ -639,7 +628,7 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
       const flap = off
         ? -6
         : work
-          ? beat * 8.5
+          ? beat * 11
           : think
             ? sway * 5.0
             : done
@@ -648,7 +637,7 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
                 ? 4 + peek * 6
                 : err
                   ? -4
-                  : idleBreath * 2.2;
+                  : idleBreath * 5;
       const bob = off ? 4 : work ? -beat * 2.4 : think ? sway * 2.2 : 0;
       c.save();
       c.translate(50, 54 + bob);
@@ -669,7 +658,7 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
       c.rotate(err ? -0.12 + shake * 0.07 : think ? sway * 0.04 : 0);
       c.translate(-46, -70);
       if (!off && !err) {
-        const rise = work ? phase * 8 : think ? sway * 3.8 : idleBreath * 2.2;
+        const rise = work ? phase * 12 : think ? sway * 3.8 : idleBreath * 5;
         const amp = work ? 3.8 * beat : think ? 2.6 * sway : wait ? 2.2 + peek * 2 : 1.5;
         path(`M38 ${32 - rise * 0.4}Q${34 + amp} 24 39 ${16 - rise * 0.3}`, ink, sw * 0.82);
         path(`M53 ${30 - rise * 0.4}Q${57 - amp} 22 52 ${14 - rise * 0.3}`, spot, sw * 0.82);
@@ -699,7 +688,7 @@ function drawEditorialDesk(c: VectorPen, p: AvatarPose, index: number) {
                 ? -6
                 : done
                   ? 3
-                  : idleBreath * 1.8;
+                  : idleBreath * 4;
       if (!off) line(10, 58, 34, 48 + rayShift * 0.25, sw * 0.86, ink);
       if (!off && !err) {
         line(64, 48, 89, 36 + rayShift, sw * 0.86, spot);

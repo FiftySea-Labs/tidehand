@@ -2,21 +2,42 @@ import { AVATAR_POKE_DURATION_SECONDS, sampleIdleBlink } from '../motion';
 import { avatarPreset } from '../presets';
 import type { AvatarLiveState } from '../state';
 import { drawBauhaus } from './bauhaus';
+import { companionPen, type CompanionArt } from './companion';
 import { drawDevice } from './device';
 import { drawEditorial } from './editorial';
+import { fantasy } from './fantasy';
 import { drawFauna } from './fauna';
 import { drawFlow } from './flow';
 import { drawFlowStyle } from './flow-styles';
+import { gadgets } from './gadgets';
 import { drawGarden } from './garden';
+import { nature } from './nature';
 import { drawOrigami } from './origami';
 import { drawPixel } from './pixel';
 import { TAU, sin, cos, mix, type AvatarPose } from './pose';
 import { drawTide } from './shore';
 import { drawSignal } from './signal';
+import { studio } from './studio';
+import { treats } from './treats';
+import { weather } from './weather';
 import { VectorPen, type AvatarLayer } from './vector';
 
+const companions: CompanionArt = { ...nature, ...gadgets, ...treats, ...weather, ...fantasy, ...studio };
 const signature = ['#e35a42', '#4686d9', '#329b81', '#567cc5', '#419970', '#d75a4c', '#e46941', '#6485b2'];
-const pixelColors = ['#48a271', '#8b69d0', '#f8bc3e', '#d75843', '#5999cd', '#efa82b', '#b6566c', '#479da2'];
+const pixelColors = [
+  '#48a271',
+  '#8b69d0',
+  '#f8bc3e',
+  '#d75843',
+  '#5999cd',
+  '#efa82b',
+  '#b6566c',
+  '#479da2',
+  '#39b9ad',
+  '#9673ce',
+  '#75bb55',
+  '#eaa63e',
+];
 // Keep moving stems, hands, and antennae inside the source artboard at full excursion.
 const opticalFit: Record<string, number> = {
   fourleaf: 0.965,
@@ -25,6 +46,14 @@ const opticalFit: Record<string, number> = {
   custard: 0.915,
   satellite: 0.9,
   saturn: 0.96,
+  lifebuoy: 0.93,
+  manta: 0.96,
+  radish: 0.93,
+  sunbeam: 0.89,
+  candy: 0.95,
+  'bubble-tea': 0.91,
+  sprite: 0.94,
+  easel: 0.94,
 };
 
 export interface AvatarFrameOptions {
@@ -65,8 +94,10 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
   const rawAge = still ? 100 : (options.age ?? 100);
   const rawT = still ? 0 : (options.t ?? 0);
   const t = idleAlive ? rawT + phase : rawT;
-  const age = isBot && (poking || hoverGreeting) ? 100 : rawAge;
-  const effectiveState: AvatarLiveState = isBot && (poking || hoverGreeting) ? 'done' : state;
+  // Keep the live idle pose on styled previews so hovering never stops moving parts.
+  const greetWithSmile = isBot && (poking || (isDefaultBot && hoverGreeting));
+  const age = greetWithSmile ? 100 : rawAge;
+  const effectiveState: AvatarLiveState = greetWithSmile ? 'done' : state;
   const effort = still ? 0 : hero || hoverGreeting || poking ? 1 : 0.63;
   const think = effectiveState === 'thinking',
     work = effectiveState === 'working';
@@ -81,7 +112,7 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     dy = 2.7 + (still ? 0 : 0.85 * sin((t * TAU) / 0.6));
   } else if (effectiveState === 'waiting') {
     dy = -1.7;
-  } else if (isBot && idleAlive && !poking && !hoverGreeting) {
+  } else if (isBot && idleAlive && !greetWithSmile) {
     dx = 1.65 * sin((TAU * t) / 9.4) * sin((TAU * t) / 14.7);
     dy = 0.55 * cos((TAU * t) / 11.2);
   }
@@ -90,10 +121,10 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     ? 0
     : think || work
       ? Math.max(0, 1 - Math.abs(elapsed - 2.88) / 0.112)
-      : isBot && idleAlive && !poking && !hoverGreeting
+      : isBot && idleAlive && !greetWithSmile
         ? sampleIdleBlink(t)
         : 0;
-  let color = (group === 'pixel' ? pixelColors : signature)[index];
+  let color = group === 'pixel' ? pixelColors[index] : signature[index % signature.length];
   if (dark) color = mix(color, '#ffffff', 0.19);
   const p: AvatarPose = {
     color,
@@ -130,7 +161,12 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     c.rotate(sin(u * TAU) * 0.055);
     c.scale(1 - hop * 0.028, 1 + hop * 0.048);
     c.translate(-50, -84);
-  } else if (isBot && hoverGreeting) {
+  } else if (isBot && hoverGreeting && !isDefaultBot) {
+    // Styled BOTs continue their own idle loop under the greeting expression.
+    c.translate(50, 50);
+    c.rotate(0.045);
+    c.translate(-50, -50);
+  } else if (isDefaultBot && hoverGreeting) {
     const breath = sin((TAU * t) / 4.6);
     c.translate(50, 84);
     c.translate(0, -1.4 - breath * 0.7);
@@ -144,6 +180,15 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     c.rotate(breath * 0.018);
     c.scale(1 - breath * 0.011, 1 + breath * 0.014);
     c.translate(-50, -84);
+  }
+  const companion = companions[preset.id];
+  if (companion) {
+    companion(companionPen(c, p));
+    return c.layers;
+  }
+  if (entity === 'flow' && style === 'default') {
+    drawFlow(c, p, preset);
+    return c.layers;
   }
   switch (group) {
     case 'shore':
@@ -179,12 +224,6 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     case 'signal-modules':
     case 'signal-meters':
       drawSignal(c, p, index + (group === 'signal-modules' ? 0 : 8));
-      break;
-    case 'control':
-    case 'triggers':
-    case 'content':
-    case 'delivery':
-      drawFlow(c, p, index + { control: 0, triggers: 8, content: 16, delivery: 24 }[group]);
       break;
     case 'flow-editorial':
       drawFlowStyle(c, p, 'editorial', index);

@@ -5,24 +5,31 @@ import {
   type AvatarEntityKind,
   type AvatarStyleId,
   type EntityAvatarConfig,
+  type PresetSection,
 } from '@tidehand/avatar-kit';
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  PRESET_CELL_HEIGHT,
+  PRESET_COLUMNS,
+  PRESET_HEADER_HEIGHT,
+  presetLayouts,
+  presetScrollOffset,
+} from '../../features/avatar/presetLayout';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { MobileEntityAvatar } from '../EntityAvatar';
 
-const SECTION_HEIGHT = 200;
-type PresetSection = ReturnType<typeof groupedAvatarPresets>[number];
-
 const PresetSectionView = memo(function PresetSectionView({
   section,
+  height,
   entity,
   language,
   selected,
   onSelect,
 }: {
   section: PresetSection;
+  height: number;
   entity: AvatarEntityKind;
   language: MobileLanguage;
   selected?: string;
@@ -30,7 +37,7 @@ const PresetSectionView = memo(function PresetSectionView({
 }) {
   const { theme } = useMobileTheme();
   return (
-    <View style={{ height: SECTION_HEIGHT }}>
+    <View style={{ height }}>
       <Text accessibilityRole="header" style={[styles.title, { color: theme.colors.textSecondary }]} numberOfLines={1}>
         {tMobile(language, section.title)}
       </Text>
@@ -95,8 +102,12 @@ export function PresetGrid({
   const { theme } = useMobileTheme();
   const packs = avatarStylePacks(entity);
   const sections = groupedAvatarPresets(entity, style);
+  const layouts = useMemo(() => presetLayouts(sections), [sections]);
+  const [listHeight, setListHeight] = useState(0);
   const current = value.kind === 'preset' ? value.id : undefined;
   const active = sections.findIndex((section) => section.items.some((item) => item.id === current));
+  const selectedIndex = sections[active]?.items.findIndex((item) => item.id === current) ?? -1;
+  const offset = active < 0 ? 0 : presetScrollOffset(layouts[active].offset, selectedIndex, listHeight);
   const viewport = useRef<FlatList<PresetSection>>(null);
   const styleBar = useRef<ScrollView>(null);
   const styleBarWidth = useRef(0);
@@ -113,13 +124,14 @@ export function PresetGrid({
 
   // Reveal externally selected presets on open, style switch, reset, or shuffle. Tapping a tile keeps the scroll position.
   useEffect(() => {
+    if (!listHeight) return;
     const styleChanged = prevStyle.current !== style;
     prevStyle.current = style;
     if (styleChanged || chosenInGrid.current !== current) {
-      viewport.current?.scrollToOffset({ offset: Math.max(active, 0) * SECTION_HEIGHT, animated: false });
+      viewport.current?.scrollToOffset({ offset, animated: false });
     }
     chosenInGrid.current = undefined;
-  }, [active, current, style]);
+  }, [offset, current, style, listHeight]);
 
   useEffect(() => {
     revealStylePill(style);
@@ -183,13 +195,15 @@ export function PresetGrid({
         data={sections}
         initialNumToRender={2}
         initialScrollIndex={Math.max(active, 0)}
+        onLayout={(event) => setListHeight(event.nativeEvent.layout.height)}
         keyExtractor={(item) => item.group}
-        getItemLayout={(_, index) => ({ length: SECTION_HEIGHT, offset: index * SECTION_HEIGHT, index })}
+        getItemLayout={(_, index) => layouts[index]}
         windowSize={3}
         style={fillHeight ? styles.listFill : styles.list}
         renderItem={({ item, index }) => (
           <PresetSectionView
             section={item}
+            height={layouts[index].length}
             entity={entity}
             language={language}
             selected={index === active ? current : undefined}
@@ -219,11 +233,11 @@ const styles = StyleSheet.create({
   },
   list: { maxHeight: 356, flexShrink: 1 },
   listFill: { flex: 1 },
-  title: { fontSize: 14, fontWeight: '600', lineHeight: 32, height: 32 },
+  title: { fontSize: 14, fontWeight: '600', lineHeight: PRESET_HEADER_HEIGHT, height: PRESET_HEADER_HEIGHT },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   cell: {
-    width: '25%',
-    height: 80,
+    width: `${100 / PRESET_COLUMNS}%`,
+    height: PRESET_CELL_HEIGHT,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,

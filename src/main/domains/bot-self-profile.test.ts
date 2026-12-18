@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { avatarPresets } from '@tidehand/avatar-kit';
+import { findProductHelp } from '../capabilities/product-catalog';
+import { botAvatarConfigSchema } from './bots/avatar-tool-input';
 import { HostError, type ControlActionRecord, type Data, type Execution } from '../../shared/host';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
@@ -304,6 +307,19 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
     }
   });
 
+  it('lists the complete BOT preset directory on demand and rejects Flow or unknown IDs', () => {
+    const guide = findProductHelp('entity-avatars');
+    assert.ok(guide);
+    const listed = new Set(guide.content.split(/[\s,]+/));
+    for (const { id } of avatarPresets('bot')) {
+      assert.ok(listed.has(id), id);
+      assert.ok(botAvatarConfigSchema.safeParse({ kind: 'preset', id }).success, id);
+    }
+    for (const id of ['unknown-preset', ...avatarPresets('flow').map((preset) => preset.id)]) {
+      assert.equal(botAvatarConfigSchema.safeParse({ kind: 'preset', id }).success, false, id);
+    }
+  });
+
   it('accepts version-free avatar inputs in create_bot/update_bot, strips legacy version:2, normalizes tone aliases, and preserves oneOf schemas', async () => {
     // 1. Advertised schemas omit internal `version` / `const: 2` and preserve lossless `oneOf` branches.
     for (const spec of [CREATE_BOT_SPEC, UPDATE_BOT_SPEC]) {
@@ -319,7 +335,12 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
       const presetBranch = (avatarSchema.oneOf as Data[]).find(
         (b) => ((b.properties as Data)?.kind as Data)?.const === 'preset',
       );
-      assert.deepEqual(presetBranch?.required, ['kind', 'id']);
+      assert.ok(presetBranch);
+      assert.deepEqual(presetBranch.required, ['kind', 'id']);
+      const idSchema = (presetBranch.properties as Data).id as Data;
+      assert.equal(idSchema.type, 'string');
+      assert.equal(idSchema.enum, undefined);
+      assert.match(String(idSchema.description), /entity-avatars/);
     }
 
     const dir = mkdtempSync(join(tmpdir(), 'tidehand-bot-avatar-contract-'));

@@ -19,7 +19,22 @@ import {
 
 const all = [...avatarPresets('bot'), ...avatarPresets('flow')];
 
-test('both pickers provide the full ordered library in groups of eight and keep style-scoped shuffles distinct', () => {
+const expandedGroups = new Set([
+  'shore',
+  'woods',
+  'ocean',
+  'garden',
+  'breakfast',
+  'retro',
+  'space',
+  'pixel',
+  'control',
+  'triggers',
+  'content',
+  'delivery',
+]);
+
+test('both pickers provide the full ordered library in four-column groups and keep style-scoped shuffles distinct', () => {
   for (const kind of ['bot', 'flow'] as const) {
     const sections = groupedAvatarPresets(kind);
     assert.deepEqual(
@@ -43,7 +58,7 @@ test('both pickers provide the full ordered library in groups of eight and keep 
       }
     }
     for (const { group, items, title } of sections) {
-      assert.equal(items.length, 8);
+      assert.equal(items.length, expandedGroups.has(group) ? 12 : 8, group);
       for (const [i, item] of items.entries()) {
         assert.equal(item.index, i);
         assert.equal(item.group, group);
@@ -65,7 +80,11 @@ test('artwork emits valid vector layers in all seven poses, at small and large s
           assert.ok(layers.length > 0, id);
           const data = JSON.stringify(layers);
           assert.doesNotMatch(data, /NaN|Infinity|undefined|null/, id);
-          if (state === 'idle' && size === 42 && !dark) silhouettes.add(data);
+          if (state === 'idle' && size === 42 && !dark) {
+            const geometry = JSON.stringify(layers.map(({ d, transform }) => [d, transform]));
+            assert.ok(!silhouettes.has(geometry), `Duplicate drawing for ${id}`);
+            silhouettes.add(geometry);
+          }
           for (const layer of layers) {
             assert.ok(layer.d.startsWith('M'), id);
             assert.ok(layer.fill !== 'none' || layer.stroke !== 'none', id);
@@ -96,7 +115,30 @@ test('only thinking and working animate continuously in lists and Reduce Motion 
   }
 });
 
-test('all 96 new style-pack presets animate across every state (hero idle, active loops, transition arrivals, and distinct offline)', () => {
+test('styled presets move visibly at 32px while the badge frame and inactive rows stay still', () => {
+  for (const { id, style, entity } of all) {
+    if (style === 'default') continue;
+    for (const state of ['idle', 'thinking', 'working'] as const) {
+      const options = { state, dark: false, size: 32, hero: state === 'idle' };
+      const frames = Array.from({ length: 17 }, (_, i) => avatarFrame(id, { ...options, t: i / 4 }));
+      const layer = entity === 'flow' ? 2 : 0;
+      // Measure a point on the drawing in display pixels, independent of color or blinking.
+      const centers = frames.map((frame) => {
+        const [a, b, c, d, e, f] = frame[layer].transform.slice(7, -1).split(' ').map(Number);
+        return [(50 * (a + c) + e) * 0.32, (50 * (b + d) + f) * 0.32];
+      });
+      const excursion = Math.max(...centers.flatMap(([x, y]) => centers.map(([u, v]) => Math.hypot(x - u, y - v))));
+      assert.ok(excursion >= 1, `${id} ${state} moved only ${excursion.toFixed(2)}px`);
+      if (entity === 'flow') {
+        for (const frame of frames) assert.deepEqual(frame.slice(0, 2), frames[0].slice(0, 2), id);
+      }
+    }
+    const hover = { state: 'idle' as const, dark: true, size: 38, hovered: true };
+    assert.notDeepEqual(avatarFrame(id, { ...hover, t: 0 }), avatarFrame(id, { ...hover, t: 0.8 }), id);
+  }
+});
+
+test('all 96 non-default presets animate across every state (hero idle, active loops, transition arrivals, and distinct offline)', () => {
   const newStyles = ['editorial', 'origami', 'bauhaus', 'signal'] as const;
   for (const kind of ['bot', 'flow'] as const) {
     for (const style of newStyles) {
@@ -126,11 +168,11 @@ test('all 96 new style-pack presets animate across every state (hero idle, activ
   }
 });
 
-test('all 192 BOT and Flow presets animate in hero idle with staggered phases, hover wake, poke pulse, and Reduce Motion freeze', () => {
+test('all BOT and Flow presets animate in hero idle with staggered phases, hover wake, poke pulse, and Reduce Motion freeze', () => {
   const bots = avatarPresets('bot');
   const flows = avatarPresets('flow');
-  assert.equal(bots.length, 128);
-  assert.equal(flows.length, 64);
+  assert.equal(bots.length, 192);
+  assert.equal(flows.length, 96);
 
   // Verify natural blink timing covers both normal blinks and double-blink beats.
   assert.ok(sampleIdleBlink(2.3) > 0.9);
@@ -150,7 +192,7 @@ test('all 192 BOT and Flow presets animate in hero idle with staggered phases, h
   assert.notEqual(delayA, delayB);
 
   for (const { id, entity } of [...bots, ...flows]) {
-    // 1. Focused hero idle animates smoothly across all 192 BOT and Flow presets.
+    // 1. Focused hero idle animates smoothly across all BOT and Flow presets.
     const heroFrames = [0, 0.9, 2.3, 3.4].map((t) =>
       JSON.stringify(avatarFrame(id, { size: 48, dark: false, state: 'idle', hero: true, t })),
     );

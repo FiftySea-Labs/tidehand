@@ -6,7 +6,7 @@
 
 import {
   AVATAR_TONE_IDS,
-  avatarPresets,
+  isAvatarPreset,
   normalizeAvatarTone,
   normalizeEntityAvatarConfig,
   type AvatarToneId,
@@ -17,12 +17,16 @@ import { HostError, type Data } from '../../../shared/host';
 
 export const avatarToneSchema = z.enum(AVATAR_TONE_IDS as unknown as [AvatarToneId, ...AvatarToneId[]]);
 
-const BOT_PRESET_IDS = avatarPresets('bot').map((preset) => preset.id) as [string, ...string[]];
+const presetIdHelp =
+  'BOT preset ID (e.g. breaker). List IDs via app_capabilities({scope:"help",capabilityId:"entity-avatars"}).';
 
 export const botAvatarConfigSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('preset'),
-    id: z.enum(BOT_PRESET_IDS),
+    id: z
+      .string()
+      .refine((id) => isAvatarPreset(id, 'bot'), presetIdHelp)
+      .describe(presetIdHelp),
   }),
   z.strictObject({
     kind: z.literal('emoji'),

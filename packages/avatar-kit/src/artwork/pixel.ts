@@ -181,6 +181,45 @@ export function drawPixel(c: VectorPen, p: AvatarPose, n: number) {
       }
       face(6, 8, 6, w);
       break;
+    case 8:
+      box(2, 11, 16, 6);
+      box(4, 8 - beat, 12, 7 + beat);
+      box(6, 6 - beat, 8, 2);
+      box(7, 7 - beat, 3, 1, h);
+      box(3, 16, 14, 1, b);
+      face(6, 10, 6);
+      break;
+    case 9:
+      for (const x of [1, 14]) {
+        box(x, 6 - beat, 5, 7, b);
+        box(x + 1, 5 - beat, 3, 9, b);
+      }
+      box(5, 7, 10, 9);
+      box(5, 4, 3, 3);
+      box(12, 4, 3, 3);
+      face(6, 8, 6, w);
+      box(8, 13, 1, 2, w);
+      box(11, 13, 1, 2, w);
+      break;
+    case 10:
+      box(2, 8, 16, 8);
+      for (const x of [3, 11]) {
+        box(x, 4 - beat, 6, 7);
+        box(x + 1, 5 - beat, 4, 5, w);
+      }
+      face(5, 6 - beat, 8);
+      box(5, 13, 10, 3, h);
+      box(8, 12, 4, 1, ink);
+      break;
+    case 11:
+      box(2, 5 - beat, 16, 11 + beat, b);
+      box(3, 4 - beat, 14, 4);
+      box(2, 8 - beat, 16, 4 + beat, d);
+      face(6, 8 - beat, 6, w);
+      box(2, 12, 16, 1, h);
+      box(9, 12, 2, 3, y);
+      box(2, 16, 16, 1, d);
+      break;
   }
   c.restore();
 }

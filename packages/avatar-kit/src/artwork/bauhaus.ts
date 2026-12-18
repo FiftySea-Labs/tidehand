@@ -1,5 +1,6 @@
-import { type AvatarPose, cos, mix, pulseOnce, sin, TAU } from './pose';
+import { type AvatarPose, cos, mix, sin, TAU } from './pose';
 import { studioPen } from './shapes';
+import { styleMotion } from './style-motion';
 import type { VectorPen } from './vector';
 
 const BAUHAUS_ACCENTS = [
@@ -46,7 +47,7 @@ function drawGeoPupil(c: VectorPen, x: number, y: number, r: number, p: AvatarPo
 }
 
 export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
-  const { state: s, t, age, hero, still, dark, effort, dx, dy } = p;
+  const { state: s, hero, dark, dx, dy } = p;
   const { disk, rect, path, line } = studioPen(c);
   const ink = dark ? '#eae6df' : '#222120';
   const warm = dark ? '#383633' : '#f4efe6';
@@ -63,24 +64,20 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
   const err = s === 'error';
   const off = s === 'offline';
 
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.4) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.88) * effort : 0;
-  const phase = still ? 0.35 : (t / 1.8) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
+  const { idleBreath, sway, beat, phase, pop, peek, shake } = styleMotion(p, 'bauhaus');
 
   c.save();
   c.translate(
-    50 + shake * 2.8,
-    50 - pop * (hero ? 4.2 : 2.6) - peek * (hero ? 2.6 : 1.6) - idleBreath * 1.0 + (off ? 2.5 : 0),
+    50 + shake * 4.5 + sway * 3.2,
+    50 - pop * (hero ? 5 : 4) - peek * 4 - idleBreath * 3.2 - beat * 2.8 + (off ? 2.5 : 0),
   );
-  c.rotate((think ? sway * 0.06 : err ? -0.07 + shake * 0.05 : idleBreath * 0.018) * (hero ? 1 : 0.72));
+  c.rotate(think ? sway * 0.125 : err ? -0.07 + shake * 0.07 : idleBreath * 0.043 + beat * 0.05);
+  const stretch = idleBreath * 0.035 + beat * 0.055;
+  c.scale(1 - stretch * 0.6 + pop * 0.06, 1 + stretch + pop * 0.06);
   c.translate(-50, -50);
 
-  const gx = dx * 0.42;
-  const gy = dy * 0.38;
+  const gx = dx * 0.94;
+  const gy = dy * 0.75;
 
   switch (slot) {
     case 0: {
@@ -100,7 +97,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
       // geo-arch: cobalt architectural arch guardian with rising amber sun
       path('M22 86V44A28 28 0 0 1 78 44V86Z', primary);
       path('M33 86V55A17 17 0 0 1 67 55V86Z', ink);
-      const sunY = off ? 42 : work ? 34 - Math.abs(beat) * 4 : wait ? 30 - peek * 3 : 34;
+      const sunY = off ? 42 : work ? 34 - beat * 7 : wait ? 30 - peek * 3 : 34 - idleBreath * 4;
       disk(50, sunY, 10.5, secondary);
       drawGeoPupil(c, 42 + gx * 0.5, 56 + gy * 0.5, 3.8, p, warm);
       drawGeoPupil(c, 58 + gx * 0.5, 56 + gy * 0.5, 3.8, p, warm);
@@ -109,16 +106,16 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 2: {
       // geo-totem: Clasp Tide interlocking 2x2 Bauhaus totem
-      const shift = work ? beat * 2.4 : think ? sway * 2 : 0;
+      const shift = work ? beat * 9 : think ? sway * 7 : idleBreath * 5;
       rect(18 - shift * 0.4, 18, 32, 32, 16, primary);
       rect(50 + shift * 0.4, 50, 32, 32, 16, tertiary);
       rect(50, 18 - shift * 0.3, 32, 32, 4, ink);
       rect(18, 50 + shift * 0.3, 32, 32, 4, warm);
-      disk(34, 34, 6, warm);
-      disk(66, 34, 6, warm);
-      drawGeoPupil(c, 66 + gx * 0.5, 34 + gy * 0.5, 2.8, p, ink);
-      line(24, 66, 44, 66, 5, ink);
-      disk(66, 66, 5, ink);
+      disk(34 - shift * 0.4, 34, 6, warm);
+      disk(66, 34 - shift * 0.3, 6, warm);
+      drawGeoPupil(c, 66 + gx * 0.5, 34 - shift * 0.3 + gy * 0.5, 2.8, p, ink);
+      line(24, 66 + shift * 0.3, 44, 66 + shift * 0.3, 5, ink);
+      disk(66 + shift * 0.4, 66, 5, ink);
       break;
     }
     case 3: {
@@ -148,7 +145,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
     case 5: {
       // geo-crescent: amber geometric crescent herald
       path('M60 16C33 16 16 32 16 50C16 68 33 84 60 84C42 78 36 65 36 50C36 35 42 22 60 16Z', primary);
-      const orbY = off ? 58 : work ? 48 + beat * 5 : think ? 48 + sway * 4 : 48;
+      const orbY = off ? 58 : work ? 48 + beat * 11 : think ? 48 + sway * 8 : 48 + idleBreath * 6;
       disk(66, orbY, 13, ink);
       drawGeoPupil(c, 66 + gx * 0.5, orbY + gy * 0.5, 4.2, p, warm);
       rect(23, 46, 10, 8, 4, warm);
@@ -179,7 +176,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
       path('M24 64A26 26 0 0 1 76 64Z', primary);
       disk(44, 48, 11, warm);
       drawGeoPupil(c, 46 + gx * 0.6, 48 + gy * 0.6, 4.5, p, ink);
-      const ang = off ? 0.5 : work ? phase * TAU : think ? -0.6 + sway * 0.7 : -0.7 + idleBreath * 0.1;
+      const ang = off ? 0.5 : work ? phase * TAU : think ? -0.6 + sway * 0.7 : -0.7 + idleBreath * 0.45;
       disk(50 + 26 * cos(ang), 44 + 22 * sin(ang), 9.5, red);
       rect(28, 72, 24, 6, 3, warm);
       disk(68, 75, 3.5, red);
@@ -188,7 +185,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
     case 9: {
       // geo-prism: cobalt modernist triangle + overlapping half-disc
       path('M50 14L84 80H16Z', primary);
-      const shift = work ? beat * 4.5 : think ? sway * 3.2 : 0;
+      const shift = work ? beat * 9 : think ? sway * 7 : idleBreath * 4;
       path('M50 38A21 21 0 0 1 50 80Z', ink);
       disk(46 + shift, 56, 11, secondary);
       disk(46 + shift * 0.6, 56, 4.5, warm);
@@ -198,7 +195,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
       // geo-portal: sage revolving geometric portal
       rect(18, 18, 64, 64, 10, warm);
       path('M18 18H50V82H18Z', primary);
-      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.8 : done ? pop * 1.2 : idleBreath * 0.1;
+      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.8 : done ? pop * 1.2 : idleBreath * 0.45;
       c.save();
       c.translate(50, 50);
       c.rotate(rot);
@@ -215,14 +212,14 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
       rect(26, 48 - lift * 0.4, 48, 18, 4, primary);
       rect(36, 28 - lift * 0.8, 28, 18, 4, secondary);
       disk(50, 18 - lift, 7.5, red);
-      rect(34, 54, 12, 6, 3, warm);
-      rect(54, 54, 12, 6, 3, warm);
+      rect(34, 54 - lift * 0.4, 12, 6, 3, warm);
+      rect(54, 54 - lift * 0.4, 12, 6, 3, warm);
       break;
     }
     case 12: {
       // geo-balance: coral Bauhaus kinetic seesaw balance
       path('M50 56L66 84H34Z', ink);
-      const tilt = off ? 0.18 : work ? beat * 0.22 : think ? sway * 0.16 : err ? -0.28 : done ? 0 : idleBreath * 0.04;
+      const tilt = off ? 0.18 : work ? beat * 0.35 : think ? sway * 0.24 : err ? -0.28 : done ? 0 : idleBreath * 0.16;
       c.save();
       c.translate(50, 54);
       c.rotate(tilt);
@@ -236,7 +233,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
       // geo-arcade: teal double-arch colonnade
       path('M16 84V44A17 17 0 0 1 50 44V84Z', primary);
       path('M50 84V44A17 17 0 0 1 84 44V84Z', ink);
-      const hop = work ? beat * 4 : think ? sway * 3 : 0;
+      const hop = work ? beat * 10 : think ? sway * 7 : idleBreath * 5;
       disk(33, 52 - hop, 8.5, warm);
       disk(67, 52 + hop, 8.5, secondary);
       rect(14, 18, 72, 9, 4.5, red);
@@ -255,7 +252,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
               ? -0.25 + peek * 0.3
               : err
                 ? 0.4
-                : idleBreath * 0.08;
+                : idleBreath * 0.25;
       c.save();
       c.translate(50, 24);
       c.rotate(ang);
@@ -267,7 +264,7 @@ export function drawBauhaus(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 15: {
       // geo-twin: cobalt dual interlocking discs
-      const sep = work ? beat * 4 : think ? sway * 3 : done ? 0 : 2;
+      const sep = work ? beat * 8 : think ? sway * 6 : done ? 0 : 2 + idleBreath * 4;
       disk(38 - sep, 50, 22, primary);
       disk(62 + sep, 50, 22, ink);
       disk(38 - sep, 50, 8, warm);
