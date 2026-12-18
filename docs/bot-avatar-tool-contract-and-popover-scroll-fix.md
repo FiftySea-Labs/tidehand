@@ -85,3 +85,7 @@ Production diagnostics surfaced two user-facing issues across TideHand's built-i
 5. `buildRunErrorDetail` + `formatHostError` render `create_bot` loop aborts with localized tool name (`创建助手` / `Create BOT`) instead of the last step's instance label (`Create BOT: 瓦里斯`), while preserving MCP `toolLabel` (`Notion · notion-create-file-upload`) and existing tests.
 6. `resolveAnchoredPortalScrollAction` and `resolveAnchoredPortalResizeAction` ignore unrelated container scrolls (e.g. streaming `.entity-scroll`), reposition `role="dialog"` popovers on resize/ancestor scroll (closing only if anchor leaves viewport or disconnects), and close `role="menu"` popovers when their own ancestor scrolls.
 7. `pnpm check:system-skills`, `pnpm check:code-health`, `pnpm check:i18n`, `pnpm check:agent-context`, `pnpm typecheck` / `tsc --noEmit`, and targeted + renderer test suites all pass.
+
+## Preset discovery for the expanded avatar library
+
+Both BOT tools advertise a required string ID with an example. For the full list by style, request `app_capabilities({scope:"help", capabilityId:"entity-avatars"})`. The guide and runtime validation use the same avatar directory. Unknown IDs and Flow badges fail validation before any change. The complete list stays out of both tool schemas so the expanded library fits the existing context budget.

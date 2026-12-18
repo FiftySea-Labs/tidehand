@@ -1,3 +1,4 @@
+import { avatarPresets, avatarStylePacks } from '@tidehand/avatar-kit';
 import { readSystemSkillReference } from '../skills/system-skill-references';
 
 export interface ProductCapabilityEntry {
@@ -116,6 +117,13 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       'Automatic assignment includes archived BOTs. On a shared host, members can edit their own dedicated BOT avatar when authorized. Use an updated client to choose a new avatar.',
       'Preview Editorial Ink, Origami, Bauhaus, and Signal by hovering or focusing a tile with the keyboard on Desktop, or selecting it on Mobile. Look for nods, moving folds, shifting geometric shapes, and sweeping gauges. Flow symbols move inside a stationary frame.',
       'Focused BOT and Flow avatars gently breathe while idle (BOTs also blink and glance softly), pinned tiles breathe softly in the dock, and hovering or poking an idle avatar gives a brief response. Expressions and symbols show live activity, small marks call out waiting, completion, and errors, and Reduce Motion in Appearance switches all avatars to static poses.',
+      'BOT preset IDs for create_bot and update_bot',
+      ...avatarStylePacks('bot').map(
+        ({ id }) =>
+          `${id}: ${avatarPresets('bot', id)
+            .map((preset) => preset.id)
+            .join(', ')}`,
+      ),
     ].join('\n'),
   },
   {
