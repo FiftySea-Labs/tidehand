@@ -127,9 +127,29 @@ export function extractDispatchCutoffDetails(diagDetails: Data | undefined, erro
             : {}),
           ...(typeof error.details.actualBytes === 'number' ? { actualBytes: error.details.actualBytes } : {}),
           ...(typeof error.details.maxBytes === 'number' ? { maxBytes: error.details.maxBytes } : {}),
+          ...(Array.isArray(error.details.activeTools)
+            ? (() => {
+                const safeTools = error.details.activeTools.filter(
+                  (item): item is string => typeof item === 'string' && item.trim().length > 0,
+                );
+                return safeTools.length > 0 ? { activeTools: safeTools } : {};
+              })()
+            : {}),
         }
       : {}),
   };
+}
+
+/**
+ * Returns true when `MODEL_TURN_STALL_TIMEOUT` fired while one or more tools were
+ * actively executing (`activeTools.length > 0`). Switching to another LLM candidate
+ * cannot unblock a hung local/external tool invocation and would only burn a fresh
+ * watchdog cycle on the same stalled tool.
+ */
+export function isActiveToolStallCutoff(code: string, details: Data | undefined): boolean {
+  if (code !== 'MODEL_TURN_STALL_TIMEOUT') return false;
+  const activeTools = details?.activeTools;
+  return Array.isArray(activeTools) && activeTools.some((item) => typeof item === 'string' && item.trim().length > 0);
 }
 
 export function isDeterministicReadOnlySafeCutoffCode(code: string): boolean {
