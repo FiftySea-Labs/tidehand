@@ -18,7 +18,7 @@ const easProjectId = process.env.EAS_PROJECT_ID?.trim() || '';
 const easOwner = process.env.EAS_OWNER?.trim() || '';
 const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand-mobile';
 const MOBILE_RELEASE_META = {
-  version: '0.1.12',
+  version: '0.1.13',
   iosVersion: '0.1.2',
 } as const;
 const targetPlatform =
@@ -74,7 +74,7 @@ export default {
     updates: updatesConfig,
     ios: {
       bundleIdentifier: BUNDLE_ID,
-      buildNumber: '80',
+      buildNumber: '81',
       supportsTablet: true,
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
@@ -118,7 +118,7 @@ export default {
     },
     android: {
       package: ANDROID_PACKAGE,
-      versionCode: 55,
+      versionCode: 56,
       edgeToEdgeEnabled: true,
       softwareKeyboardLayoutMode: 'resize',
       ...(googleServicesFile ? { googleServicesFile } : {}),
