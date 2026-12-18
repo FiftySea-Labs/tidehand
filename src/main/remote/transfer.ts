@@ -10,10 +10,11 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { resolveAttachmentUploaderPrincipalId } from './acl/grants';
 import { OWNER_PRINCIPAL_ID } from './acl/types';
 
-export const MAX_REMOTE_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const MAX_REMOTE_UPLOAD_BYTES = MAX_ATTACHMENT_BYTES;
 export const DEFAULT_REMOTE_CHUNK_SIZE = 256 * 1024;
 export const MAX_CONCURRENT_TRANSFERS_PER_DEVICE = 3;
 export const TRANSFER_STAGING_TTL_MS = 5 * 60 * 1000;
@@ -99,7 +100,7 @@ function contiguousResumeIndex(received: Map<number, Buffer>, total: number): nu
  * End-to-end encrypted chunked attachment transfer manager (M13).
  *
  * Enforces:
- * - 20 MiB single-file upload limit & max 3 concurrent transfers per device;
+ * - 50 MiB single-file upload limit & max 3 concurrent transfers per device;
  * - 256 KiB chunked `bulk.chunk` / `bulk.ack` streaming with resume-from-index;
  * - Full SHA-256 verification before atomic commit into `attachments.stageFromData`;
  * - Immediate staging cleanup on cancel, checksum mismatch, disconnect, or 5-min TTL.

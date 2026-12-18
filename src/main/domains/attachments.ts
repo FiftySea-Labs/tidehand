@@ -137,6 +137,13 @@ const MIME_BY_EXT: Record<string, string> = {
   '.js': 'text/javascript',
   '.py': 'text/x-python',
   '.zip': 'application/zip',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/x-m4v',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.ogv': 'video/ogg',
+  '.avi': 'video/x-msvideo',
 };
 
 function sha256(content: Buffer): string {

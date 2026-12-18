@@ -314,9 +314,12 @@ export default function GroupChatScreen() {
   const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
   useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
-  const flashNotice = useCallback((text: string) => {
-    mobileToast.neutral(text);
-  }, []);
+  const flashNotice = useCallback(
+    (text: string, tone: 'neutral' | 'info' | 'success' | 'warning' | 'error' = 'neutral') => {
+      mobileToast.show(text, { tone });
+    },
+    [],
+  );
 
   function handleSelectSlashCommand(cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) {
     const keepDraft = Boolean(options?.preserveDraft) && cmd.id !== 'new';

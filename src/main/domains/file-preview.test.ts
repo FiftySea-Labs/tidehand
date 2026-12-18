@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { classifyAttachment } from './attachments';
 import { buildUnifiedFilePreview } from './file-preview';
 
 test('buildUnifiedFilePreview returns image dataUrl + UTF-8 source for SVG files', () => {
@@ -63,4 +64,30 @@ test('buildUnifiedFilePreview keeps local PDFs up to 30 MiB previewable without 
     isRemote: false,
   });
   assert.equal(rejected.previewKind, 'unsupported');
+});
+
+test('buildUnifiedFilePreview and classifyAttachment handle video files for local and remote previews', () => {
+  assert.equal(classifyAttachment('clip.mp4').mimeType, 'video/mp4');
+  assert.equal(classifyAttachment('capture.mov').mimeType, 'video/quicktime');
+  assert.equal(classifyAttachment('walk.webm').mimeType, 'video/webm');
+  assert.equal(classifyAttachment('recording.mkv').mimeType, 'video/x-matroska');
+
+  const sampleVideo = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+  const localVideo = buildUnifiedFilePreview({ name: 'clip.mp4', mimeType: 'video/mp4' }, sampleVideo, {
+    isRemote: false,
+  });
+  assert.equal(localVideo.previewKind, 'video');
+  assert.equal(localVideo.reason, undefined);
+
+  const remoteVideo = buildUnifiedFilePreview({ name: 'clip.mp4', mimeType: 'video/mp4' }, sampleVideo, {
+    isRemote: true,
+  });
+  assert.equal(remoteVideo.previewKind, 'video');
+  assert.equal(remoteVideo.reason, 'TRANSFER_REQUIRED');
+
+  const thumbVideo = buildUnifiedFilePreview({ name: 'clip.mp4', mimeType: 'video/mp4' }, sampleVideo, {
+    isRemote: true,
+    thumbnail: true,
+  });
+  assert.equal(thumbVideo.previewKind, 'unsupported');
 });

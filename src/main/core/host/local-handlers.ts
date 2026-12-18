@@ -320,7 +320,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         throw new HostError('RESOURCE_UNREADABLE');
       }
       if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
-      const maxWorkspacePreviewBytes = 30 * 1024 * 1024;
+      const maxWorkspacePreviewBytes = 50 * 1024 * 1024;
       if (info.size > maxWorkspacePreviewBytes) {
         throw new HostError('FILE_TOO_LARGE', { maxBytes: maxWorkspacePreviewBytes });
       }

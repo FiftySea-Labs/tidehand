@@ -1,7 +1,8 @@
 import { RemoteProtocolError, type RemoteRpcClient, type TransportMode } from '@tidehand/remote-protocol';
 import { mobileCryptoProvider } from '../../transport/mobileCrypto';
+import { computeMobileSha256Hex } from './nativeFileIo';
 
-export const MOBILE_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const MOBILE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 export const MOBILE_DEFAULT_CHUNK_SIZE = 256 * 1024;
 export const MOBILE_DIRECT_BULK_WINDOW_SIZE = 4;
 export const MOBILE_RELAY_BULK_WINDOW_SIZE = 2;
@@ -37,19 +38,7 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
-  // Prefer WebCrypto / native SubtleCrypto when available to avoid blocking the JS thread on multi-MB photos.
-  try {
-    const subtle = (globalThis as { crypto?: { subtle?: SubtleCrypto } }).crypto?.subtle;
-    if (subtle && typeof subtle.digest === 'function') {
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const digest = await subtle.digest('SHA-256', copy.buffer);
-      return bytesToHex(new Uint8Array(digest));
-    }
-  } catch {
-    // Fall back to pure-JS noble SHA-256.
-  }
-  return bytesToHex(mobileCryptoProvider.sha256(bytes));
+  return computeMobileSha256Hex(bytes);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

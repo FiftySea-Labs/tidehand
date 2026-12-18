@@ -429,6 +429,23 @@
   border: 1px solid var(--line);
   border-radius: 12px;
 }
+.attachment-video-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  overflow: hidden;
+}
+.attachment-video-player {
+  display: block;
+  width: 100%;
+  max-height: 62vh;
+  background: var(--surface-l2);
+  outline: none;
+}
 
 /* Rich interactive UI blocks (Google A2UI + Official MCP Apps) */
 .message-ui-blocks {

@@ -598,6 +598,8 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.media.imageDecodeFailed': '无法显示该图片，文件可能已损坏或格式不受支持。',
   'common.media.loadingImage': '正在加载图片…',
   'common.media.pdfUnavailable': '无法打开 PDF 预览。',
+  'common.media.videoDecodeFailed': '无法在应用内播放此视频，编码格式可能不受支持，可尝试导出或在系统中打开。',
+  'common.media.videoUnavailable': '无法加载视频预览。',
   'common.media.artifactHtmlOmitted': '该 HTML 预览超出精简同步体积上限，请在桌面端打开此运行查看完整内容。',
   'common.media.loadRemoteImage': '加载图片',
   'common.cardAction.expandItems': '展开全部（共 {count} 项）',

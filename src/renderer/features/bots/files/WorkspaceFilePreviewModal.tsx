@@ -15,7 +15,7 @@ import { ErrorNotice, Loading } from '../../../ui/live';
 import { toast } from '../../../ui/toast';
 import { formatFileBytes, formatFullFileTimestamp, utf8ToBase64, type WorkspaceTreeEntry } from './file-format';
 
-type PreviewKind = 'image' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
+type PreviewKind = 'image' | 'video' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
 
 export interface WorkspaceFilePreviewData {
   path: string;
@@ -67,6 +67,8 @@ export function WorkspaceFilePreviewModal(props: {
   const [imageError, setImageError] = createSignal(false);
   const [pdfUrl, setPdfUrl] = createSignal<string>();
   const [pdfError, setPdfError] = createSignal(false);
+  const [videoUrl, setVideoUrl] = createSignal<string>();
+  const [videoError, setVideoError] = createSignal(false);
   const saveAction = createHostAction();
 
   let fetchEpoch = 0;
@@ -181,6 +183,40 @@ export function WorkspaceFilePreviewModal(props: {
           if (!cancelled) {
             setPdfUrl(undefined);
             setPdfError(true);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  // Register local videos via `tidehand-preview://` for smooth HTTP Range streaming up to 50 MiB.
+  createEffect(
+    () => ({
+      kind: data()?.previewKind,
+      path: data()?.path,
+      isRemote: remote.isRemote(),
+    }),
+    ({ kind, path, isRemote }) => {
+      if (kind !== 'video' || isRemote || !path) {
+        setVideoUrl(undefined);
+        setVideoError(false);
+        return;
+      }
+      let cancelled = false;
+      setVideoError(false);
+      void invoke<{ url: string }>('previewProtocol.registerWorkspaceFile', {
+        botId: props.botId,
+        path,
+      })
+        .then((res) => {
+          if (!cancelled) setVideoUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setVideoUrl(undefined);
+            setVideoError(true);
           }
         });
       return () => {
@@ -407,6 +443,34 @@ export function WorkspaceFilePreviewModal(props: {
                           alt={file().name}
                           class="workspace-preview-image"
                           onError={() => setImageError(true)}
+                        />
+                      </div>
+                    </Show>
+                  </Match>
+
+                  <Match when={file().previewKind === 'video'}>
+                    <Show
+                      when={videoUrl() && !videoError()}
+                      fallback={
+                        <Show when={videoError()} fallback={<Loading active />}>
+                          <div class="attachment-image-error-card" role="alert">
+                            <Icon name="alertCircle" size="md" />
+                            <div class="attachment-image-error-copy">
+                              <strong>{file().name}</strong>
+                              <span class="muted">{t('common.media.videoDecodeFailed')}</span>
+                            </div>
+                          </div>
+                        </Show>
+                      }
+                    >
+                      <div class="attachment-video-stage">
+                        <video
+                          class="attachment-video-player"
+                          src={videoUrl()}
+                          controls
+                          preload="metadata"
+                          playsinline
+                          onError={() => setVideoError(true)}
                         />
                       </div>
                     </Show>

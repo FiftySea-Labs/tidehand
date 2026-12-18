@@ -19,15 +19,60 @@ interface ExpoCryptoDigestModule {
 }
 
 interface ExpoNextFileSystemModule {
-  File?: new (uri: string) => { write?: (content: Uint8Array | string) => void | Promise<void> };
+  File?: new (
+    uri: string,
+  ) => {
+    write?: (content: Uint8Array | string) => void | Promise<void>;
+    bytes?: () => Uint8Array | Promise<Uint8Array>;
+    size?: number | null;
+  };
 }
 
 interface ExpoLegacyFileSystemModule {
   EncodingType?: { Base64?: string };
+  readAsStringAsync?: (uri: string, options?: { encoding?: string }) => Promise<string>;
   writeAsStringAsync?: (uri: string, content: string, options?: { encoding?: string }) => Promise<void>;
   moveAsync?: (options: { from: string; to: string }) => Promise<void>;
   deleteAsync?: (uri: string, options?: { idempotent?: boolean }) => Promise<void>;
   getInfoAsync?: (uri: string) => Promise<{ exists: boolean; isDirectory?: boolean; size?: number }>;
+}
+
+const B64_LOOKUP = (() => {
+  const table = new Uint8Array(128).fill(255);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < chars.length; i++) table[chars.charCodeAt(i)] = i;
+  return table;
+})();
+
+/**
+ * Fast base64 decoder using a lookup table without intermediate binary strings.
+ * Yields periodically on multi-MB payloads so iOS/Android UI animations stay responsive.
+ */
+export async function decodeBase64ToBytesAsync(raw: string): Promise<Uint8Array> {
+  if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(raw, 'base64'));
+  const clean = raw.replace(/[\r\n\s]/g, '');
+  const len = clean.length;
+  let padding = 0;
+  if (len >= 2 && clean.charCodeAt(len - 1) === 61) padding++;
+  if (len >= 2 && clean.charCodeAt(len - 2) === 61) padding++;
+  const outLen = Math.max(0, ((len * 3) >> 2) - padding);
+  const out = new Uint8Array(outLen);
+  let outIdx = 0;
+  const YIELD_STEP = 262_144; // ~192 KiB decoded per micro-slice
+  for (let i = 0; i < len; i += 4) {
+    if (i > 0 && i % YIELD_STEP === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    const c0 = B64_LOOKUP[clean.charCodeAt(i)] ?? 0;
+    const c1 = B64_LOOKUP[clean.charCodeAt(i + 1)] ?? 0;
+    const c2 = B64_LOOKUP[clean.charCodeAt(i + 2)] ?? 0;
+    const c3 = B64_LOOKUP[clean.charCodeAt(i + 3)] ?? 0;
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (outIdx < outLen) out[outIdx++] = (triple >> 16) & 0xff;
+    if (outIdx < outLen) out[outIdx++] = (triple >> 8) & 0xff;
+    if (outIdx < outLen) out[outIdx++] = triple & 0xff;
+  }
+  return out;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -163,6 +208,68 @@ export async function readExistingCachedFileInfo(targetUri: string): Promise<{ u
   } catch {
     return null;
   }
+}
+
+/**
+ * Returns the local file byte size without reading file contents into JS memory.
+ * Prefers `expo-file-system/next` `File.size` and falls back to legacy `FileSystem.getInfoAsync`.
+ */
+export async function getLocalFileSize(uri: string): Promise<number | null> {
+  try {
+    const nextFs = require('expo-file-system/next') as ExpoNextFileSystemModule;
+    if (typeof nextFs?.File === 'function') {
+      const file = new nextFs.File(uri);
+      if (typeof file.size === 'number' && Number.isFinite(file.size) && file.size >= 0) {
+        return file.size;
+      }
+    }
+  } catch {
+    // Fall back to legacy FileSystem.getInfoAsync.
+  }
+
+  try {
+    const legacyFs = require('expo-file-system') as ExpoLegacyFileSystemModule;
+    if (typeof legacyFs?.getInfoAsync === 'function') {
+      const info = await legacyFs.getInfoAsync(uri);
+      if (info.exists && !info.isDirectory && typeof info.size === 'number' && Number.isFinite(info.size)) {
+        return info.size;
+      }
+    }
+  } catch {
+    // Best-effort stat only.
+  }
+  return null;
+}
+
+/**
+ * Reads a local file into a `Uint8Array`, preferring `expo-file-system/next`'s direct native
+ * `File.bytes()` (avoiding intermediate Base64 strings on large videos) and falling back to
+ * legacy `FileSystem.readAsStringAsync(..., Base64)`.
+ */
+export async function readLocalFileBytes(uri: string): Promise<Uint8Array> {
+  try {
+    const nextFs = require('expo-file-system/next') as ExpoNextFileSystemModule;
+    if (typeof nextFs?.File === 'function') {
+      const file = new nextFs.File(uri);
+      if (typeof file.bytes === 'function') {
+        const direct = await file.bytes();
+        if (direct instanceof Uint8Array) {
+          return direct;
+        }
+      }
+    }
+  } catch {
+    // Fall back cleanly to legacy Base64 FileSystem read (e.g. content:// URIs or older runtimes).
+  }
+
+  const legacyFs = require('expo-file-system') as ExpoLegacyFileSystemModule;
+  if (typeof legacyFs?.readAsStringAsync !== 'function') {
+    throw new Error('FILE_READ_UNAVAILABLE');
+  }
+  const b64 = await legacyFs.readAsStringAsync(uri, {
+    encoding: legacyFs.EncodingType?.Base64 ?? 'base64',
+  });
+  return decodeBase64ToBytesAsync(b64);
 }
 
 /**

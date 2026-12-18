@@ -17,11 +17,12 @@ import { MarkdownContent } from './MarkdownContent';
 
 type AttachmentPayload = {
   meta: AttachmentMeta;
-  previewKind?: 'image' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
+  previewKind?: 'image' | 'video' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
   text?: string;
   language?: string;
   truncated?: boolean;
   dataUrl?: string;
+  previewUrl?: string;
   sheet?: LibraryPreviewSheetData;
   docx?: LibraryPreviewDocxData;
   pptx?: LibraryPreviewPptxData;
@@ -68,6 +69,9 @@ export function AttachmentPreviewModal(props: {
   const [imageError, setImageError] = createSignal(false);
   const [pdfPreviewUrl, setPdfPreviewUrl] = createSignal<string>();
   const [pdfPreviewError, setPdfPreviewError] = createSignal(false);
+  const [videoPreviewUrl, setVideoPreviewUrl] = createSignal<string>();
+  const [videoPreviewError, setVideoPreviewError] = createSignal(false);
+  const [videoDecodeError, setVideoDecodeError] = createSignal(false);
   const [selectedSheet, setSelectedSheet] = createSignal<string | undefined>(undefined);
   const [markdownMode, setMarkdownMode] = createSignal<'rendered' | 'source'>('rendered');
   const [svgMode, setSvgMode] = createSignal<'preview' | 'source'>('preview');
@@ -80,6 +84,9 @@ export function AttachmentPreviewModal(props: {
       setImageError(false);
       setPdfPreviewUrl(undefined);
       setPdfPreviewError(false);
+      setVideoPreviewUrl(undefined);
+      setVideoPreviewError(false);
+      setVideoDecodeError(false);
       setSelectedSheet(undefined);
       setMarkdownMode('rendered');
       setSvgMode('preview');
@@ -179,6 +186,72 @@ export function AttachmentPreviewModal(props: {
           if (!cancelled) {
             setPdfPreviewUrl(undefined);
             setPdfPreviewError(true);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
+  // Stream video attachments/artifacts over the isolated `tidehand-preview://` Range protocol.
+  createEffect(
+    () => ({
+      kind: effectivePreviewKind(),
+      previewUrl: payload().data()?.previewUrl,
+      loading: payload().loading(),
+      isRemote: remote.isRemote(),
+      attId: props.attachment?.id,
+      owner: resolvedOwner(),
+      artId: props.artifact?.id,
+      artRunId: props.artifact?.runId,
+    }),
+    ({ kind, previewUrl, loading, isRemote, attId, owner, artId, artRunId }) => {
+      if (kind !== 'video') {
+        setVideoPreviewUrl(undefined);
+        setVideoPreviewError(false);
+        setVideoDecodeError(false);
+        return;
+      }
+      if (previewUrl) {
+        setVideoPreviewError(false);
+        setVideoDecodeError(false);
+        setVideoPreviewUrl(previewUrl);
+        return;
+      }
+      if (isRemote) {
+        if (!loading) {
+          setVideoPreviewUrl(undefined);
+          setVideoPreviewError(true);
+        }
+        return;
+      }
+      let cancelled = false;
+      setVideoPreviewError(false);
+      setVideoDecodeError(false);
+      const register = async (): Promise<{ url: string }> => {
+        if (artId && artRunId) {
+          return invoke<{ id: string; url: string }>('previewProtocol.registerArtifact', {
+            runId: artRunId,
+            artifactId: artId,
+          });
+        }
+        if (attId && owner) {
+          return invoke<{ id: string; url: string }>('previewProtocol.registerAttachment', {
+            owner,
+            attachmentId: attId,
+          });
+        }
+        throw new Error('VIDEO_UNAVAILABLE');
+      };
+      void register()
+        .then((res) => {
+          if (!cancelled) setVideoPreviewUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setVideoPreviewUrl(undefined);
+            setVideoPreviewError(true);
           }
         });
       return () => {
@@ -505,6 +578,47 @@ export function AttachmentPreviewModal(props: {
                 </pre>
                 <Show when={data().truncated}>
                   <p class="muted">{t('desktop.execution.previewTruncatedForDisplay')}</p>
+                </Show>
+              </Show>
+
+              <Show when={effectivePreviewKind() === 'video'}>
+                <Show
+                  when={videoPreviewUrl() && !videoDecodeError()}
+                  fallback={
+                    <Show when={videoPreviewError() || videoDecodeError()} fallback={<Loading active />}>
+                      <div class="attachment-image-error-card" role="alert">
+                        <Icon name="alertCircle" size="md" />
+                        <div class="attachment-image-error-copy">
+                          <strong>{data().meta.name}</strong>
+                          <span class="muted">
+                            {videoDecodeError()
+                              ? t('common.media.videoDecodeFailed')
+                              : t('common.media.videoUnavailable')}
+                          </span>
+                        </div>
+                        <Action
+                          onClick={() => {
+                            setVideoDecodeError(false);
+                            setVideoPreviewError(false);
+                            payload().refresh();
+                          }}
+                        >
+                          {t('common.action.retry')}
+                        </Action>
+                      </div>
+                    </Show>
+                  }
+                >
+                  <div class="attachment-video-stage">
+                    <video
+                      class="attachment-video-player"
+                      src={videoPreviewUrl()}
+                      controls
+                      preload="metadata"
+                      playsinline
+                      onError={() => setVideoDecodeError(true)}
+                    />
+                  </div>
                 </Show>
               </Show>
 

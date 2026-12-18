@@ -14,7 +14,9 @@ import {
 } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative } from 'node:path';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { HostError, type Handlers } from '../../shared/host';
+import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import { classifyAttachment } from './attachments';
 import { optionalText, text } from './common';
@@ -153,10 +155,20 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
 
       const isPdf = classified.mimeType === 'application/pdf' || ext === '.pdf';
       const isImage = classified.kind === 'image';
+      const isVideo = isVideoMimeOrExt(classified.mimeType, name);
       const isOffice = ext === '.xlsx' || ext === '.csv' || ext === '.tsv' || ext === '.docx' || ext === '.pptx';
 
       let body: UnifiedFilePreviewBody;
-      if (isPdf) {
+      if (isVideo) {
+        if (!isRemote && info.size <= MAX_ATTACHMENT_BYTES) {
+          body = { previewKind: 'video' };
+        } else {
+          body = {
+            previewKind: 'unsupported',
+            reason: info.size > MAX_ATTACHMENT_BYTES ? 'FILE_TOO_LARGE_FOR_PREVIEW' : 'BINARY_PREVIEW_UNSUPPORTED',
+          };
+        }
+      } else if (isPdf) {
         if (!isRemote) {
           body =
             info.size <= MAX_LOCAL_PDF_PREVIEW_BYTES

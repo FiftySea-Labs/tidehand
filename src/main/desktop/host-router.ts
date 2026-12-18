@@ -6,9 +6,11 @@ import {
   type LegacyAttentionInput,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { HostError, type Data, type HostResponse, type ObjectRef } from '../../shared/host';
 import { isLocalAlwaysHostAction } from '../../shared/local-host-actions';
 import { classifyAttachment } from '../domains/attachments';
+import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import {
   downloadArtifactFromRemoteHost,
   uploadBufferToRemoteHost,
@@ -16,6 +18,7 @@ import {
   type DesktopRemoteClientPool,
   type RemoteStartupTarget,
 } from '../remote-client';
+import { registerPreviewBuffer } from './preview-protocol';
 import {
   buildMentionCatalogFallback,
   DESKTOP_REMOTE_CAPABILITIES,
@@ -542,6 +545,25 @@ export function createHostRouter(options: HostRouterOptions) {
               dataUrl: `data:${mimeType};base64,${base64}`,
             },
           };
+        }
+        if (isVideoMimeOrExt(mimeType, downloaded.name) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+          try {
+            const registered = registerPreviewBuffer({
+              bytes: downloaded.bytes,
+              name: downloaded.name,
+              mimeType,
+            });
+            return {
+              ok: true,
+              value: {
+                meta,
+                previewKind: 'video',
+                previewUrl: registered.url,
+              },
+            };
+          } catch {
+            // Unsupported video container falls back cleanly.
+          }
         }
         return { ok: true, value: { meta } };
       } catch (error) {

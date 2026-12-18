@@ -1,4 +1,5 @@
 import { extname } from 'node:path';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import {
   classifyLibraryCategory,
   type LibraryCategory,
@@ -6,6 +7,7 @@ import {
   type LibraryPreviewPptxData,
   type LibraryPreviewSheetData,
 } from '../../shared/library';
+import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { previewDocxBuffer, previewPptxBuffer, previewSpreadsheetBuffer } from './office-docs-tools';
 
 export const MAX_INLINE_TEXT_PREVIEW_BYTES = 256 * 1024;
@@ -49,6 +51,7 @@ export const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = {
 
 export type UnifiedFilePreviewKind =
   | 'image'
+  | 'video'
   | 'pdf'
   | 'markdown'
   | 'text'
@@ -61,6 +64,7 @@ export type UnifiedFilePreviewKind =
 export interface UnifiedFilePreviewBody {
   previewKind: UnifiedFilePreviewKind;
   dataUrl?: string;
+  previewUrl?: string;
   text?: string;
   language?: string;
   truncated?: boolean;
@@ -125,6 +129,19 @@ export function buildUnifiedFilePreview(
       return { previewKind: 'image', reason: 'TRANSFER_REQUIRED' };
     }
     return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+  }
+
+  if (isVideoMimeOrExt(meta.mimeType, meta.name)) {
+    if (thumbnail) {
+      return { previewKind: 'unsupported', reason: 'BINARY_PREVIEW_UNSUPPORTED' };
+    }
+    if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
+      return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+    }
+    if (isRemote) {
+      return { previewKind: 'video', reason: 'TRANSFER_REQUIRED' };
+    }
+    return { previewKind: 'video' };
   }
 
   if (category === 'pdf') {

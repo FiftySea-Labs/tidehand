@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
 
 export const PREVIEW_SCHEME = 'tidehand-preview';
-export const MAX_PREVIEW_PROTOCOL_BYTES = 30 * 1024 * 1024;
+export const MAX_PREVIEW_PROTOCOL_BYTES = MAX_ATTACHMENT_BYTES;
 const MAX_STORED_PREVIEW_ENTRIES = 128;
 const PREVIEW_TTL_MS = 30 * 60 * 1000;
+/** Cap open-ended `bytes=N-` range reads so video seeking streams smoothly without buffering 50 MiB per request. */
+const MAX_OPEN_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
 
 const ALLOWED_PREVIEW_MIMES = new Set([
   'application/pdf',
@@ -17,6 +20,12 @@ const ALLOWED_PREVIEW_MIMES = new Set([
   'image/gif',
   'image/avif',
   'image/svg+xml',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/ogg',
+  'video/x-matroska',
 ]);
 
 type PreviewEntry =
@@ -100,7 +109,7 @@ export function registerPreviewFile(params: { filePath: string; name: string; mi
 }
 
 /**
- * Registers an in-memory binary payload (such as a remote-fetched PDF or image)
+ * Registers an in-memory binary payload (such as a remote-fetched PDF, image, or video)
  * for read-only preview over `tidehand-preview://asset/<token>/<name>`.
  */
 export function registerPreviewBuffer(params: { bytes: Buffer; name: string; mimeType: string; maxBytes?: number }): {
@@ -145,12 +154,14 @@ export function registerPreviewFromDataUrl(params: { dataUrl: string; name: stri
   return registerPreviewBuffer({ bytes, name: params.name, mimeType, maxBytes });
 }
 
-function buildResponseHeaders(mimeType: string): Record<string, string> {
+function buildResponseHeaders(mimeType: string, extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': mimeType,
+    'Accept-Ranges': 'bytes',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': mimeType === 'application/pdf' ? 'no-store' : 'private, max-age=300',
+    ...extra,
   };
   if (mimeType === 'application/pdf') {
     headers['Content-Disposition'] = 'inline';
@@ -162,8 +173,62 @@ function buildResponseHeaders(mimeType: string): Record<string, string> {
   return headers;
 }
 
+type ParsedByteRange = { ok: true; start: number; end: number } | { ok: false };
+
+function parseSingleByteRange(header: string, totalSize: number): ParsedByteRange | null {
+  const trimmed = header.trim();
+  if (!trimmed.toLowerCase().startsWith('bytes=')) return null;
+  const spec = trimmed.slice(6).trim();
+  // Reject multi-range requests cleanly by falling back or returning unsatisfiable.
+  if (!spec || spec.includes(',')) return null;
+  const dashIdx = spec.indexOf('-');
+  if (dashIdx === -1) return { ok: false };
+  const startRaw = spec.slice(0, dashIdx).trim();
+  const endRaw = spec.slice(dashIdx + 1).trim();
+  if (!startRaw && !endRaw) return { ok: false };
+
+  if (!startRaw) {
+    // Suffix range: `bytes=-N` returns the last N bytes.
+    const suffixLen = Number(endRaw);
+    if (!Number.isInteger(suffixLen) || suffixLen <= 0) return { ok: false };
+    const start = Math.max(0, totalSize - suffixLen);
+    return { ok: true, start, end: totalSize - 1 };
+  }
+
+  const start = Number(startRaw);
+  if (!Number.isInteger(start) || start < 0 || start >= totalSize) return { ok: false };
+
+  if (!endRaw) {
+    const end = Math.min(totalSize - 1, start + MAX_OPEN_RANGE_CHUNK_BYTES - 1);
+    return { ok: true, start, end };
+  }
+
+  const requestedEnd = Number(endRaw);
+  if (!Number.isInteger(requestedEnd) || requestedEnd < start) return { ok: false };
+  const end = Math.min(totalSize - 1, requestedEnd);
+  return { ok: true, start, end };
+}
+
+async function readFileRange(filePath: string, start: number, end: number): Promise<Uint8Array<ArrayBuffer>> {
+  const length = end - start + 1;
+  const handle = await open(filePath, 'r');
+  try {
+    const out = new Uint8Array(length);
+    let offset = 0;
+    while (offset < length) {
+      const { bytesRead } = await handle.read(out, offset, length - offset, start + offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return offset === length ? out : out.slice(0, offset);
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
- * Serves token-registered read-only previews over Electron's `tidehand-preview://` protocol.
+ * Serves token-registered read-only previews over Electron's `tidehand-preview://` protocol,
+ * including HTTP `HEAD` and `Range: bytes=...` (`206 Partial Content`) streaming for video playback.
  */
 export async function handlePreviewRequest(request: Request): Promise<Response> {
   try {
@@ -182,22 +247,62 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
       return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
 
-    let bytes: Buffer;
-    if (entry.kind === 'buffer') {
-      bytes = entry.bytes;
-    } else {
-      bytes = await readFile(entry.filePath);
-      if (bytes.length > entry.maxBytes) {
-        return new Response('Payload Too Large', {
-          status: 413,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    const totalSize = entry.kind === 'buffer' ? entry.bytes.byteLength : (await stat(entry.filePath)).size;
+    if (entry.kind === 'file' && totalSize > entry.maxBytes) {
+      return new Response('Payload Too Large', {
+        status: 413,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+
+    const method = request.method.toUpperCase();
+    const rangeHeader = request.headers.get('range');
+    if (rangeHeader && totalSize > 0) {
+      const parsedRange = parseSingleByteRange(rangeHeader, totalSize);
+      if (parsedRange) {
+        if (!parsedRange.ok) {
+          return new Response(null, {
+            status: 416,
+            headers: buildResponseHeaders(entry.mimeType, {
+              'Content-Range': `bytes */${totalSize}`,
+            }),
+          });
+        }
+        const { start, end } = parsedRange;
+        const sliceLen = end - start + 1;
+        const rangeHeaders = buildResponseHeaders(entry.mimeType, {
+          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+          'Content-Length': String(sliceLen),
         });
+        if (method === 'HEAD') {
+          return new Response(null, { status: 206, headers: rangeHeaders });
+        }
+        const slice: Uint8Array<ArrayBuffer> =
+          entry.kind === 'buffer'
+            ? new Uint8Array(entry.bytes.subarray(start, end + 1))
+            : await readFileRange(entry.filePath, start, end);
+        return new Response(slice, { status: 206, headers: rangeHeaders });
       }
+    }
+
+    if (method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: buildResponseHeaders(entry.mimeType, { 'Content-Length': String(totalSize) }),
+      });
+    }
+
+    const bytes = entry.kind === 'buffer' ? entry.bytes : await readFile(entry.filePath);
+    if (entry.kind === 'file' && bytes.length > entry.maxBytes) {
+      return new Response('Payload Too Large', {
+        status: 413,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
     }
 
     return new Response(new Uint8Array(bytes), {
       status: 200,
-      headers: buildResponseHeaders(entry.mimeType),
+      headers: buildResponseHeaders(entry.mimeType, { 'Content-Length': String(bytes.byteLength) }),
     });
   } catch {
     return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

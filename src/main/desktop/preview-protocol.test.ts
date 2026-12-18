@@ -65,3 +65,46 @@ test('preview-protocol serves PDF inline and enforces sandbox CSP on SVG documen
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('preview-protocol streams video files and buffers with HTTP HEAD and Range 206 support', async () => {
+  clearPreviewEntries();
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-preview-video-'));
+  try {
+    const payload = Buffer.from('0123456789ABCDEF', 'ascii');
+    const mp4Path = join(dir, 'clip.mp4');
+    writeFileSync(mp4Path, payload);
+
+    const fileReg = registerPreviewFile({ filePath: mp4Path, name: 'clip.mp4', mimeType: 'video/mp4' });
+    const headRes = await handlePreviewRequest(new Request(fileReg.url, { method: 'HEAD' }));
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('content-type'), 'video/mp4');
+    assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(headRes.headers.get('content-length'), '16');
+
+    const partialRes = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: 'bytes=4-9' } }));
+    assert.equal(partialRes.status, 206);
+    assert.equal(partialRes.headers.get('content-range'), 'bytes 4-9/16');
+    assert.equal(partialRes.headers.get('content-length'), '6');
+    assert.equal(await partialRes.text(), '456789');
+
+    const suffixRes = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: 'bytes=-4' } }));
+    assert.equal(suffixRes.status, 206);
+    assert.equal(suffixRes.headers.get('content-range'), 'bytes 12-15/16');
+    assert.equal(await suffixRes.text(), 'CDEF');
+
+    const invalidRange = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: 'bytes=100-200' } }));
+    assert.equal(invalidRange.status, 416);
+    assert.equal(invalidRange.headers.get('content-range'), 'bytes */16');
+
+    // Remote video buffer also supports Range streaming.
+    const bufReg = registerPreviewBuffer({ bytes: payload, name: 'remote.webm', mimeType: 'video/webm' });
+    const openRange = await handlePreviewRequest(new Request(bufReg.url, { headers: { Range: 'bytes=10-' } }));
+    assert.equal(openRange.status, 206);
+    assert.equal(openRange.headers.get('content-type'), 'video/webm');
+    assert.equal(openRange.headers.get('content-range'), 'bytes 10-15/16');
+    assert.equal(await openRange.text(), 'ABCDEF');
+  } finally {
+    clearPreviewEntries();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
