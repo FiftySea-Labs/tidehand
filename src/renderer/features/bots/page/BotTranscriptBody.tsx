@@ -523,7 +523,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                     props.bot.archived ||
                     props.session?.archived ||
                     !props.session?.id ||
-                    !canSwitchBotModelForHost(remote.activeHost(), props.bot, remote.canManage())
+                    !canSwitchBotModelForHost(remote.activeHost(), props.bot, props.session)
                       ? undefined
                       : () => {
                           const sid = props.session!.id;

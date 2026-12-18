@@ -130,7 +130,7 @@ export function PermissionPolicySection(props: {
         </section>
       </Show>
 
-      <Show when={pendingPolicy()}>
+      <Show when={isInteractive() ? pendingPolicy() : undefined}>
         {(targetPolicy) => (
           <Modal
             title={

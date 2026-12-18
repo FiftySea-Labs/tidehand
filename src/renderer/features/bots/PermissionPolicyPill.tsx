@@ -31,9 +31,7 @@ export function PermissionPolicyPill(props: {
   const effectiveSessionId = () => props.sessionId ?? props.session?.id;
   const effectivePlanMode = () => props.planMode ?? props.session?.planMode === true;
   const currentPolicy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
-  const canEditPolicy = createMemo(
-    () => !props.disabled && canEditBotConfigForHost(remote.activeHost(), props.bot, remote.canManage()),
-  );
+  const canEditPolicy = createMemo(() => !props.disabled && canEditBotConfigForHost(remote.activeHost(), props.bot));
   const sessionApprovals = createHostQuery<{ scopes: SessionScopeItem[] }>(
     'attention.sessionApprovals',
     () => (!remote.isRemote() && effectiveSessionId() ? { sessionId: effectiveSessionId() } : undefined),
@@ -85,7 +83,7 @@ export function PermissionPolicyPill(props: {
 
   function commitPolicy(next: ExecutorPermissionPolicy) {
     setOpen(false);
-    if (props.disabled || next === currentPolicy()) return;
+    if (!canEditPolicy() || next === currentPolicy()) return;
     const isElevating = policyRank(next) > policyRank(currentPolicy());
     void action.execute(
       () =>
@@ -196,7 +194,7 @@ export function PermissionPolicyPill(props: {
         </Show>
       </div>
 
-      <Show when={pendingPolicy()}>
+      <Show when={canEditPolicy() ? pendingPolicy() : undefined}>
         {(targetPolicy) => (
           <Modal
             title={

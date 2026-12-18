@@ -8,6 +8,8 @@ import type { RemoteHostPublicEntry } from '../../src/renderer/features/remote/r
 import { isModelSelectionUnavailable, modelLabel } from '../../src/renderer/features/settings/ModelPicker';
 import type { ModelDirectory } from '../../src/renderer/features/settings/model-types';
 import { ChatTurnErrorCard } from '../../src/renderer/shared/execution/ChatTurnErrorCard';
+import { FlowStartModal } from '../../src/renderer/features/flows/FlowStartModal';
+import type { Flow } from '../../src/renderer/features/flows/live-types';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 function makeScopedMemberHost(canSelectBotModel: boolean): RemoteHostPublicEntry {
@@ -209,11 +211,17 @@ describe('Remote shared BOT model setup banner and ACL gates', () => {
     expect(modelLabel(SCRUBBED_MODELS, selectedOverride)).toBe('GPT-4o');
     expect(isModelSelectionUnavailable(SCRUBBED_MODELS, selectedOverride)).toBe(false);
 
+    const sessionOwnedByMember: Conversation = {
+      ...SESSION,
+      ownerPrincipalId: 'member:alice',
+      modelOverride: selectedOverride,
+    };
+
     view = renderWithProviders(
       () => (
         <ComposerModelControl
           bot={SHARED_BOT}
-          session={{ ...SESSION, modelOverride: selectedOverride }}
+          session={sessionOwnedByMember}
           models={SCRUBBED_MODELS}
           draftOverride={undefined}
           onDraftOverrideChange={() => {}}
@@ -239,9 +247,125 @@ describe('Remote shared BOT model setup banner and ACL gates', () => {
     const options = [...document.querySelectorAll('.picker-option-btn')].map((el) => el.textContent?.trim() ?? '');
     expect(options.some((text) => text.includes('GPT-4o'))).toBe(true);
     expect(options.some((text) => text.includes('Claude Sonnet'))).toBe(true);
-    // Routing settings link and local-only favorite star are hidden for remote non-owners.
+    // Routing settings link, local-only favorite star, and scrubbed-irrelevant toggles are hidden.
     expect(document.querySelector('a[href*="settings/models/routes"]')).toBeNull();
     expect(document.querySelector('.picker-star-btn')).toBeNull();
+    expect(document.querySelector('.model-picker-toggles')).toBeNull();
+  });
+
+  it('keeps ComposerModelControl read-only on owner-created shared sessions and avoids false unavailable warning', async () => {
+    const ownerSharedSession: Conversation = {
+      ...SESSION,
+      ownerPrincipalId: 'owner',
+      modelOverride: { kind: 'direct', connectionId: 'conn-owner-9', modelId: 'claude-opus' },
+    };
+    view = renderWithProviders(
+      () => (
+        <ComposerModelControl
+          bot={SHARED_BOT}
+          session={ownerSharedSession}
+          models={{ connections: [], connectionsScrubbed: true, models: [], routes: [] }}
+          draftOverride={undefined}
+          onDraftOverrideChange={() => {}}
+          open={false}
+          onOpenChange={() => {}}
+        />
+      ),
+      {
+        remoteHost: {
+          ...makeScopedMemberHost(true),
+          effectiveAcl: {
+            ...makeScopedMemberHost(true).effectiveAcl!,
+            botModes: { 'bot-shared': 'chat_shared' },
+          },
+        },
+        canManage: false,
+      },
+    );
+    await flushUi();
+
+    const overrideGroup = view.container.querySelector('.composer-model-override');
+    expect(overrideGroup).not.toBeNull();
+    expect(overrideGroup?.classList.contains('is-unavailable')).toBe(false);
+    const btn = overrideGroup?.querySelector<HTMLButtonElement>('.model-link');
+    expect(btn?.disabled).toBe(true);
+    expect(overrideGroup?.querySelector('.composer-model-reset-btn')).toBeNull();
+  });
+
+  it('omits projected name and role when promoting session model to BOT default over remote', async () => {
+    const ownerHost: RemoteHostPublicEntry = {
+      ...makeScopedMemberHost(true),
+      effectiveAcl: {
+        ...makeScopedMemberHost(true).effectiveAcl!,
+        principalId: 'owner',
+        preset: 'owner',
+        isOwner: true,
+      },
+    };
+    const savePayloads: Array<Record<string, unknown>> = [];
+    view = renderWithProviders(
+      () => (
+        <ComposerModelControl
+          bot={{ ...SHARED_BOT, role: 'Read /Users/<user>/notes.md' }}
+          session={{
+            ...SESSION,
+            modelOverride: { kind: 'direct', connectionId: 'conn-owner-1', modelId: 'gpt-4o' },
+          }}
+          models={SCRUBBED_MODELS}
+          draftOverride={undefined}
+          onDraftOverrideChange={() => {}}
+          open
+          onOpenChange={() => {}}
+        />
+      ),
+      {
+        remoteHost: ownerHost,
+        canManage: true,
+        handlers: {
+          'models.list': () => SCRUBBED_MODELS,
+          'bots.save': (input) => {
+            savePayloads.push((input ?? {}) as Record<string, unknown>);
+            return SHARED_BOT;
+          },
+          'conversations.setModelOverride': () => SESSION,
+        },
+      },
+    );
+    await flushUi();
+
+    const promoteBtn = [...document.querySelectorAll<HTMLButtonElement>('.composer-model-footer-links button')][0];
+    expect(promoteBtn).toBeDefined();
+    promoteBtn!.click();
+    await flushUi();
+
+    expect(savePayloads.length).toBe(1);
+    expect(savePayloads[0]).not.toHaveProperty('name');
+    expect(savePayloads[0]).not.toHaveProperty('role');
+    expect(savePayloads[0]?.selection).toEqual({ kind: 'direct', connectionId: 'conn-owner-1', modelId: 'gpt-4o' });
+  });
+
+  it('hides FlowStartModal model override when scoped member lacks canSelectBotModel', async () => {
+    const flow: Flow = {
+      id: 'flow-1',
+      version: 1,
+      name: 'Digest',
+      goal: 'Summarize links',
+      output: 'Summary markdown',
+      completion: 'All links summarized',
+      archived: false,
+      updatedAt: 1_700_000_000_000,
+      inputFields: [],
+      steps: [],
+    };
+    const host = makeScopedMemberHost(false);
+    host.effectiveAcl!.flowModes = { 'flow-1': 'run' };
+    view = renderWithProviders(() => <FlowStartModal flow={flow} onClose={() => {}} onStart={() => {}} />, {
+      remoteHost: host,
+      canManage: false,
+    });
+    await flushUi();
+
+    expect(document.querySelector('.flow-start-override')).toBeNull();
   });
 
   it('hides Model Settings dead-end link in ChatTurnErrorCard for remote non-owners', async () => {

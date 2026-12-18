@@ -27,7 +27,7 @@ export function ModelSelectionRow(props: {
   const [open, setOpen] = createSignal(false);
   const catalog = createHostQuery<ModelDirectory>('models.list');
   const isInteractive = () => !props.archived && !props.readOnly;
-  const canOpenRoutingSettings = () => canConfigureHostModelsForHost(remote.activeHost(), remote.canManage());
+  const canOpenRoutingSettings = () => canConfigureHostModelsForHost(remote.activeHost());
 
   const fallbackSelection = () =>
     props.executor.kind === 'bot'

@@ -207,6 +207,27 @@ export function reconcileHostQueryResponse<T>(params: {
   return { key: scopedKey, data: stabilized, loading: false };
 }
 
+/**
+ * Applies a failed host query response while preserving `offlineFallback` whenever
+ * previous degraded data is retained so transient online refetch failures never
+ * misclassify stale offline stubs as authoritative live responses.
+ */
+export function reconcileHostQueryError<T>(params: {
+  scopedKey: string;
+  error: unknown;
+  shouldPurgeCached: boolean;
+  prev: HostQueryState<T>;
+}): HostQueryState<T> {
+  const { scopedKey, error, shouldPurgeCached, prev } = params;
+  const keepPrevData = !shouldPurgeCached && prev.key === scopedKey && prev.data !== undefined;
+  return {
+    key: scopedKey,
+    ...(keepPrevData ? { data: prev.data, ...(prev.offlineFallback ? { offlineFallback: true } : {}) } : {}),
+    error,
+    loading: false,
+  };
+}
+
 export function createHostQuery<T>(
   action: string,
   params: () => Data | undefined = () => ({}),
@@ -404,12 +425,14 @@ export function createHostQuery<T>(
           if (shouldPurgeCached && swrEnabled) {
             deleteQueryCacheEntry(action, paramsKey, scope);
           }
-          setState((prev) => ({
-            key: scopedKey,
-            ...(!shouldPurgeCached && prev.key === scopedKey && prev.data !== undefined ? { data: prev.data } : {}),
-            error,
-            loading: false,
-          }));
+          setState((prev) =>
+            reconcileHostQueryError({
+              scopedKey,
+              error,
+              shouldPurgeCached,
+              prev,
+            }),
+          );
         },
       );
     },

@@ -77,6 +77,7 @@ export interface Conversation {
   botId: string;
   title: string;
   purpose: 'chat' | 'schedule' | 'call' | 'channel';
+  ownerPrincipalId?: string;
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
   planMode?: boolean;

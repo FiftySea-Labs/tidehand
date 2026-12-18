@@ -30,7 +30,7 @@ import {
   canEnableWorkspaceSkillTrustForHost,
   canManageWorkspaceSkillTrustForHost,
 } from '../../renderer/app/remote-privilege-gates';
-import { reconcileHostQueryResponse, type HostQueryState } from '../../renderer/app/host';
+import { reconcileHostQueryError, reconcileHostQueryResponse, type HostQueryState } from '../../renderer/app/host';
 import { createChannels } from '../channels';
 import type { ChannelDriver, ChannelDriverCallbacks } from '../channels/types';
 import { createHostRouter } from '../desktop/host-router';
@@ -363,6 +363,15 @@ test('R7-09: reconcileHostQueryResponse preserves live SWR cache and mounted sta
     });
     assert.deepEqual(afterColdOffline.data, offlineColdBots);
     assert.equal(afterColdOffline.offlineFallback, true);
+    // Transient refetch failure while retaining offlineFallback data MUST preserve offlineFallback: true.
+    const afterTransientErr = reconcileHostQueryError({
+      scopedKey: coldScopedKey,
+      error: new Error('RPC_TIMEOUT'),
+      shouldPurgeCached: false,
+      prev: afterColdOffline,
+    });
+    assert.deepEqual(afterTransientErr.data, offlineColdBots);
+    assert.equal(afterTransientErr.offlineFallback, true);
     const coldEntry = getQueryCacheEntry<typeof offlineColdBots>('bots.list', paramsKey, coldScope);
     assert.deepEqual(coldEntry?.data, offlineColdBots);
     assert.equal(coldEntry?.fromOfflineDisk, true);

@@ -91,8 +91,7 @@ export function ChatTurnErrorCard(props: {
   const osPermission = () => props.run.errorDetail?.osPermission;
   const isOsPermissionError = () => Boolean(osPermission() || errorCode() === 'OS_PERMISSION_REQUIRED');
   const isModelConfigError = () => isModelConfigErrorCode(errorCode());
-  const canOpenModelSettings = () =>
-    isModelConfigError() && canConfigureHostModelsForHost(remote.activeHost(), remote.canManage());
+  const canOpenModelSettings = () => isModelConfigError() && canConfigureHostModelsForHost(remote.activeHost());
   const showResetModelAndRetry = () =>
     Boolean(
       props.hasSessionModelOverride && props.onResetModelAndRetry && isModelConfigError() && isRetryableTrigger(),

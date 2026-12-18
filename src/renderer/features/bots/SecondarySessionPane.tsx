@@ -642,7 +642,7 @@ export function SecondarySessionPane(props: {
                       onResetModelAndRetry={
                         props.bot.archived ||
                         session()?.archived ||
-                        !canSwitchBotModelForHost(remote.activeHost(), props.bot, remote.canManage())
+                        !canSwitchBotModelForHost(remote.activeHost(), props.bot, session())
                           ? undefined
                           : () => resetModelAndRetryRun(failed().id)
                       }

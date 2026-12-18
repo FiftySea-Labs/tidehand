@@ -5,6 +5,8 @@ import {
   canConfigureHostModelsForHost,
   canEditBotConfigForHost,
   canEditBotDefaultModelForHost,
+  canEditFlowConfigForHost,
+  canSelectFlowRunModelForHost,
   canSwitchBotModelForHost,
 } from './remote-privilege-gates';
 
@@ -119,4 +121,29 @@ test('Desktop remote privilege gates fail closed for scoped members on shared BO
   assert.equal(canEditBotConfigForHost(memberWithModelHost, dedicatedBot), true);
   assert.equal(canEditBotDefaultModelForHost(memberWithModelHost, dedicatedBot), true);
   assert.equal(canConfigureHostModelsForHost(memberWithModelHost), false);
+
+  // CR P1-1: chat_shared session ownership enforcement (matches SESSION_OWNER_REQUIRED).
+  const sharedModeMemberHost = makeHost({
+    effectiveAcl: {
+      ...memberWithModelHost.effectiveAcl!,
+      botModes: { 'bot-shared': 'chat_shared' },
+      flowModes: { 'flow-run': 'run', 'flow-view': 'view_results' },
+    },
+  });
+  assert.equal(canSwitchBotModelForHost(sharedModeMemberHost, sharedBot, { ownerPrincipalId: 'member-1' }), true);
+  assert.equal(canSwitchBotModelForHost(sharedModeMemberHost, sharedBot, { ownerPrincipalId: 'owner' }), false);
+  assert.equal(canSwitchBotModelForHost(sharedModeMemberHost, sharedBot, {}), false);
+  assert.equal(canSwitchBotModelForHost(ownerHost, sharedBot, { ownerPrincipalId: 'member-1' }), true);
+
+  // Flow config & per-run model override gates.
+  assert.equal(canEditFlowConfigForHost(undefined), true);
+  assert.equal(canEditFlowConfigForHost(noAclHost), false);
+  assert.equal(canEditFlowConfigForHost(ownerHost), true);
+  assert.equal(canEditFlowConfigForHost(sharedModeMemberHost), false);
+  assert.equal(canSelectFlowRunModelForHost(undefined, 'flow-run'), true);
+  assert.equal(canSelectFlowRunModelForHost(noAclHost, 'flow-run'), false);
+  assert.equal(canSelectFlowRunModelForHost(ownerHost, 'flow-run'), true);
+  assert.equal(canSelectFlowRunModelForHost(sharedModeMemberHost, 'flow-run'), true);
+  assert.equal(canSelectFlowRunModelForHost(sharedModeMemberHost, 'flow-view'), false);
+  assert.equal(canSelectFlowRunModelForHost(memberNoModelHost, 'flow-run'), false);
 });

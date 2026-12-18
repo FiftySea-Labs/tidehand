@@ -193,7 +193,7 @@ export function BotInspector(props: {
               executor={executor()}
               selection={props.bot.selection}
               archived={props.bot.archived}
-              readOnly={!canEditBotDefaultModelForHost(remote.activeHost(), props.bot, remote.canManage())}
+              readOnly={!canEditBotDefaultModelForHost(remote.activeHost(), props.bot)}
               onSave={(selection) => saveBotPatch({ selection })}
             />
             <div class="inspector-group-row" data-inspector-target="extended-context">
@@ -213,7 +213,7 @@ export function BotInspector(props: {
               executorKind="bot"
               policy={policy()}
               archived={props.bot.archived}
-              readOnly={!canEditBotConfigForHost(remote.activeHost(), props.bot, remote.canManage())}
+              readOnly={!canEditBotConfigForHost(remote.activeHost(), props.bot)}
               onChange={(permissionPolicy) => saveBotPatch({ permissionPolicy })}
             />
             <WorkspaceSummaryRow

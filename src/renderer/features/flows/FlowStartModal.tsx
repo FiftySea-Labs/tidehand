@@ -1,6 +1,8 @@
 import { createSignal, For, Show } from 'solid-js';
 import type { Data, ModelSelection } from '../../../shared/host';
 import { invoke, requestId } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
+import { canSelectFlowRunModelForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { Modal } from '../../ui/components';
 import { LiveForm } from '../../ui/live';
@@ -23,6 +25,8 @@ export function FlowStartModal(props: {
   onStart: (runId: string) => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
+  const canSelectModel = () => canSelectFlowRunModelForHost(remote.activeHost(), props.flow.id);
   const [values, setValues] = createSignal<Record<string, string>>(
     Object.fromEntries(Object.entries(props.previousInput ?? {}).map(([key, value]) => [key, encodeInput(value)])),
   );
@@ -47,7 +51,7 @@ export function FlowStartModal(props: {
         label={t('desktop.base.run')}
         onSubmit={() => {
           const input = gatherInputs(props.flow.inputFields, values());
-          const override = modelOverride();
+          const override = canSelectModel() ? modelOverride() : undefined;
           return props.previousRunId
             ? invoke<{ runId: string }>('flows.rerun', {
                 runId: props.previousRunId,
@@ -106,20 +110,22 @@ export function FlowStartModal(props: {
         <Show when={!props.flow.inputFields.length}>
           <p class="live-wrap">{props.flow.goal}</p>
         </Show>
-        <div class="flow-start-override">
-          <button type="button" class="text-link" onClick={() => setShowOverride((v) => !v)}>
-            {showOverride() ? t('desktop.flows.hideModelOverride') : t('desktop.flows.overrideModelForThisRun')}
-          </button>
-          <Show when={showOverride()}>
-            <ModelPicker
-              label={t('desktop.base.modelOverride')}
-              emptyLabel={t('desktop.base.inheritDefault')}
-              excludeOptInEfforts
-              selection={modelOverride()}
-              onChange={setModelOverride}
-            />
-          </Show>
-        </div>
+        <Show when={canSelectModel()}>
+          <div class="flow-start-override">
+            <button type="button" class="text-link" onClick={() => setShowOverride((v) => !v)}>
+              {showOverride() ? t('desktop.flows.hideModelOverride') : t('desktop.flows.overrideModelForThisRun')}
+            </button>
+            <Show when={showOverride()}>
+              <ModelPicker
+                label={t('desktop.base.modelOverride')}
+                emptyLabel={t('desktop.base.inheritDefault')}
+                excludeOptInEfforts
+                selection={modelOverride()}
+                onChange={setModelOverride}
+              />
+            </Show>
+          </div>
+        </Show>
       </LiveForm>
     </Modal>
   );

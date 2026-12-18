@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
 import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
@@ -152,7 +152,7 @@ export function ModelPicker(props: {
   const [open, setOpen] = createSignal(props.autoOpen === true);
   const [browsed, setBrowsed] = createSignal<string>();
   const [search, setSearch] = createSignal('');
-  const [direct, setDirect] = createSignal(props.selection?.kind === 'direct');
+  const [direct, setDirect] = createSignal(untrack(() => props.selection?.kind === 'direct'));
   const [hidden, setHidden] = createSignal(false);
   const scrubbedCatalog = () => isScrubbedModelDirectory(catalog.data());
   const compatible = (model: ModelChoice) =>
@@ -170,7 +170,8 @@ export function ModelPicker(props: {
           : model.supplierLabel,
       );
     }
-    if (model.name !== model.id) parts.push(model.id);
+    const mid = resolvedModelId(model);
+    if (mid && model.name !== mid) parts.push(mid);
     return parts.length ? parts.join(' · ') : undefined;
   }
 
@@ -419,7 +420,7 @@ export function ModelPicker(props: {
           [
             choice.label,
             choice.sourceName ?? '',
-            ...choice.models.flatMap((model) => [model.id, model.supplierLabel ?? '']),
+            ...choice.models.flatMap((model) => [resolvedModelId(model) ?? '', model.supplierLabel ?? '']),
           ].some((label) => label.toLocaleLowerCase().includes(term))),
     );
   };
@@ -609,29 +610,31 @@ export function ModelPicker(props: {
                 </For>
               </div>
 
-              <div class="model-picker-toggles">
-                <Show when={hasAutoMerged() || direct()}>
+              <Show when={!scrubbedCatalog()}>
+                <div class="model-picker-toggles">
+                  <Show when={hasAutoMerged() || direct()}>
+                    <button
+                      type="button"
+                      class="picker-toggle-chip"
+                      aria-pressed={direct() ? 'true' : 'false'}
+                      onClick={() => {
+                        setDirect(!direct());
+                        if (!sources().some((item) => item.key === source())) setBrowsed(sources()[0]?.key);
+                      }}
+                    >
+                      {t('desktop.settingsModels.specifySource')}
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="picker-toggle-chip"
-                    aria-pressed={direct() ? 'true' : 'false'}
-                    onClick={() => {
-                      setDirect(!direct());
-                      if (!sources().some((item) => item.key === source())) setBrowsed(sources()[0]?.key);
-                    }}
+                    aria-pressed={hidden() ? 'true' : 'false'}
+                    onClick={() => setHidden(!hidden())}
                   >
-                    {t('desktop.settingsModels.specifySource')}
+                    {t('desktop.settingsModels.hiddenModels')}
                   </button>
-                </Show>
-                <button
-                  type="button"
-                  class="picker-toggle-chip"
-                  aria-pressed={hidden() ? 'true' : 'false'}
-                  onClick={() => setHidden(!hidden())}
-                >
-                  {t('desktop.settingsModels.hiddenModels')}
-                </button>
-              </div>
+                </div>
+              </Show>
             </div>
 
             <ul class="model-picker-options" aria-label={t('desktop.base.model')}>

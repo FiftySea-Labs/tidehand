@@ -68,7 +68,7 @@ export function ErrorNotice(props: {
       props.showCode !== false &&
       !props.onRetry &&
       !isOnModelSettingsRoute() &&
-      canConfigureHostModelsForHost(remote.activeHost(), remote.canManage()) &&
+      canConfigureHostModelsForHost(remote.activeHost()) &&
       ((code.startsWith('MODEL_RUNTIME_') && code !== 'MODEL_RUNTIME_CANCELLED') ||
         code === 'MODEL_NO_ELIGIBLE_CANDIDATE' ||
         code === 'MODEL_SELECTION_REQUIRED' ||

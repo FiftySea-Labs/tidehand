@@ -12,7 +12,12 @@ import {
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
-import { isModelSelectionUnavailable, modelLabel, ModelPicker } from '../../settings/ModelPicker';
+import {
+  isModelSelectionUnavailable,
+  isScrubbedModelDirectory,
+  modelLabel,
+  ModelPicker,
+} from '../../settings/ModelPicker';
 import type { ModelDirectory } from '../../settings/model-types';
 import type { Bot, Conversation } from '../live-types';
 
@@ -38,14 +43,10 @@ export function ComposerModelControl(props: {
   const remote = useRemoteContext();
   const modelAction = createHostAction();
   const canSwitchModel = createMemo(
-    () => !props.disabled && canSwitchBotModelForHost(remote.activeHost(), props.bot, remote.canManage()),
+    () => !props.disabled && canSwitchBotModelForHost(remote.activeHost(), props.bot, props.session),
   );
-  const canPromoteToDefault = createMemo(() =>
-    canEditBotDefaultModelForHost(remote.activeHost(), props.bot, remote.canManage()),
-  );
-  const canOpenRoutingSettings = createMemo(() =>
-    canConfigureHostModelsForHost(remote.activeHost(), remote.canManage()),
-  );
+  const canPromoteToDefault = createMemo(() => canEditBotDefaultModelForHost(remote.activeHost(), props.bot));
+  const canOpenRoutingSettings = createMemo(() => canConfigureHostModelsForHost(remote.activeHost()));
 
   // Discard unsaved draft override whenever switching BOTs or attaching to a persisted session.
   createEffect(
@@ -68,7 +69,12 @@ export function ComposerModelControl(props: {
   const activeOverride = createMemo(() => (props.session ? props.session.modelOverride : props.draftOverride));
   const effectiveSelection = createMemo(() => activeOverride() ?? defaultSelection());
   const hasOverride = createMemo(() => Boolean(activeOverride()));
-  const unavailable = createMemo(() => isModelSelectionUnavailable(props.models, activeOverride()));
+  const unavailable = createMemo(() => {
+    // Non-owner members who cannot switch models receive an ACL-scrubbed catalog that may not
+    // include every active override on legacy hosts; never falsely flag a read-only override unavailable.
+    if (!canSwitchModel() && isScrubbedModelDirectory(props.models)) return false;
+    return isModelSelectionUnavailable(props.models, activeOverride());
+  });
 
   const defaultLabel = () => modelLabel(props.models, defaultSelection()) || t('desktop.base.workspaceDefault');
   const activeLabel = () => modelLabel(props.models, effectiveSelection()) || t('desktop.base.workspaceDefault');
@@ -120,8 +126,7 @@ export function ComposerModelControl(props: {
         await invoke('bots.save', {
           id: props.bot.id,
           expectedVersion: props.bot.version,
-          name: props.bot.name,
-          role: props.bot.role,
+          ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
           selection: target,
         });
         if (props.session) {

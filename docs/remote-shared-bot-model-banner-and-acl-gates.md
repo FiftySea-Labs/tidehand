@@ -57,38 +57,50 @@ Active connection definition: `!c.removed && !c.disconnected && c.enabled !== fa
 
 Add pure, unit-tested helpers mirroring `apps/mobile/src/features/security/aclPermissions.ts` and server-side `rpc-policies.ts`:
 
-- `canSwitchBotModelForHost(host, bot)`:
+- **`canSwitchBotModelForHost(host, bot, session)`**:
   - Local (`!host`): `true`.
-  - Remote: `false` if `!host.effectiveAcl`; `true` if `isOwner`; otherwise requires writable bot grant (`chat_isolated` | `chat_shared` | `dedicated`) AND `capabilities.canSelectBotModel === true`.
-- `canEditBotConfigForHost(host, bot)`:
+  - Remote: `false` if `!host.effectiveAcl` (strict fail-closed); `true` if `isOwner`; otherwise requires writable bot grant (`chat_isolated` | `chat_shared` | `dedicated`), `capabilities.canSelectBotModel === true`, AND when viewing a persisted `session`, `(session.ownerPrincipalId || 'owner') === acl.principalId` (matching server-side `SESSION_OWNER_REQUIRED`).
+- **`canEditBotConfigForHost(host, bot)`**:
   - Local (`!host`): `true`.
-  - Remote: `false` if `!host.effectiveAcl`; `true` if `isOwner`; otherwise requires writable bot grant AND `Boolean(bot?.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId)`.
-- `canEditBotDefaultModelForHost(host, bot)`:
+  - Remote: `false` if `!host.effectiveAcl` (strict fail-closed); `true` if `isOwner`; otherwise requires writable bot grant AND `Boolean(bot?.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId)`.
+- **`canEditBotDefaultModelForHost(host, bot)`**:
   - Local (`!host`): `true`.
   - Remote: `canEditBotConfigForHost(host, bot) && canSwitchBotModelForHost(host, bot)`.
-- `canConfigureHostModelsForHost(host)`:
+- **`canEditFlowConfigForHost(host)`**:
   - Local (`!host`): `true`.
-  - Remote: `Boolean(host.effectiveAcl?.isOwner)`.
+  - Remote: `host.effectiveAcl?.isOwner === true`.
+- **`canSelectFlowRunModelForHost(host, flowId)`**:
+  - Local (`!host`): `true`.
+  - Remote: `false` if `!host.effectiveAcl`; `true` if `isOwner`; otherwise requires `flowModes[flowId] === 'run'` and `capabilities.canSelectBotModel === true`.
+- **`canConfigureHostModelsForHost(host)`**:
+  - Local (`!host`): `true`.
+  - Remote: `host.effectiveAcl?.isOwner === true`.
 
-### 5. Composer, ModelPicker, Inspector, and Error Recovery Alignment
+### 5. Composer, ModelPicker, Inspector, Flow Launch, and Error Recovery Alignment
 
 - **`ComposerModelControl`**:
-  - Gate model switching with `canSwitchBotModelForHost(remote.activeHost(), props.bot)` and promotion-to-default with `canEditBotDefaultModelForHost(remote.activeHost(), props.bot)`.
-  - When read-only (`!canSwitchModel`), render a calm non-interactive pill (no chevron, no click/modal, no reset `×` button).
+  - Gate model switching with `canSwitchBotModelForHost(remote.activeHost(), props.bot, props.session)` and promotion-to-default with `canEditBotDefaultModelForHost(remote.activeHost(), props.bot)`.
+  - When promoting a session model to BOT default over remote, omit projected `name`/`role` fields so host instructions with redacted paths are never overwritten.
+  - When read-only (`!canSwitchModel`), render a calm non-interactive pill (no chevron, no click/modal, no reset `×` button) and never flag a read-only override unavailable against an ACL-scrubbed catalog.
   - Hide `openSmartRoutingSettings` link when `!canConfigureHostModelsForHost(remote.activeHost())`.
   - Update `isSelectionUnavailable` to support ACL-scrubbed catalogs (`connections.length === 0 && (connectionsScrubbed || models.length > 0)`) by validating against `models` rather than falsely failing on missing `connections`.
 - **`ModelPicker` & `modelLabel`**:
   - `modelLabel`: match `model.id === selection.modelId || model.modelId === selection.modelId`; when `connection` is scrubbed, display `model?.name || selection.modelId` cleanly instead of dropping the model display name.
-  - When `directory.connections.length === 0 && directory.models.length > 0` (ACL-scrubbed remote member with `canSelectBotModel: true`), synthesize a single selectable source group from active compatible `directory.models` so the member can pick a session override model without seeing an empty picker.
+  - When `directory.connections.length === 0 && directory.models.length > 0` (ACL-scrubbed remote member with `canSelectBotModel: true`), synthesize a single selectable source group from active compatible `directory.models` so the member can pick a session override model without seeing an empty picker, and hide source-specific toggles (`Specify source` / `Hidden models`) in scrubbed mode.
   - Fix `unavailable()` to validate scrubbed direct selections against `directory.models`.
   - Suppress local-only favorite star toggles and `models.recordRecent` RPCs in remote mode.
 - **`isStepCommittedSelection` (`bot-page-actions.ts`)**:
   - Fall back to `model.streamingMode === 'step-committed'` when `dir.connections` does not contain the connection (ACL-scrubbed non-owner responses already forward `streamingMode`).
-- **`PermissionPolicyPill` & Inspector Controls**:
-  - Gate `PermissionPolicyPill` interactivity with `canEditBotConfigForHost(remote.activeHost(), props.bot)` so shared BOT members see the active policy as a calm read-only pill without a broken dropdown.
-  - Pass `readOnly` to `ModelSelectionRow` and `PermissionPolicySection` in `BotInspector` (via `canEditBotDefaultModelForHost` / `canEditBotConfigForHost`) and `FlowInspector` (owner-only remotely).
+- **`PermissionPolicyPill`, Inspector Controls, and `FlowStartModal`**:
+  - Gate `PermissionPolicyPill` interactivity (and confirmation modal visibility / commit) with `canEditBotConfigForHost(remote.activeHost(), props.bot)` so shared BOT members see the active policy as a calm read-only pill without a broken dropdown.
+  - Pass `readOnly` to `ModelSelectionRow` and `PermissionPolicySection` in `BotInspector` (via `canEditBotDefaultModelForHost` / `canEditBotConfigForHost`) and `FlowInspector` (via `canEditFlowConfigForHost`).
+  - Gate `FlowStartModal` per-run model override section and payload submission with `canSelectFlowRunModelForHost(remote.activeHost(), props.flow.id)`.
+- **`models.list` Non-Owner Session Override Display (`result-filters.ts`)**:
+  - When `canSelectBotModel === false`, include readable sessions' `modelOverride.modelId` alongside authorized BOTs' `selection.modelId` in `usedModelIds` so read-only session overrides display human-readable model names.
+- **Offline Fallback Error Preservation (`host.ts`)**:
+  - Preserve `offlineFallback: true` in `reconcileHostQueryError` whenever transient refetch failures retain degraded offline data.
 - **Error Recovery Links (`ChatTurnErrorCard` & `ErrorNotice`)**:
-  - Hide `settings/models` navigation links when `remote.isRemote() && !remote.canManage()`.
+  - Hide `settings/models` navigation links when `!canConfigureHostModelsForHost(remote.activeHost())`.
 
 ## Failure Handling & Safety
 
