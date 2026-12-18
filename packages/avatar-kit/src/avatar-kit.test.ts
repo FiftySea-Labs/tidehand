@@ -35,17 +35,17 @@ describe('@tidehand/avatar-kit', () => {
     assert.equal(normalizeAvatarTone(''), undefined);
   });
 
-  it('keeps all 288 IDs unique, exposes five unified style packs, and allocates unused default presets before reusing one', () => {
+  it('keeps all 336 IDs unique, exposes five unified style packs, and allocates unused default presets before reusing one', () => {
     const expectedStyles = ['default', 'editorial', 'origami', 'bauhaus', 'signal'] as const;
     const bots = avatarPresets('bot');
     const defaultBots = avatarPresets('bot', 'default');
     const flows = avatarPresets('flow');
     const defaultFlows = avatarPresets('flow', 'default');
-    assert.equal(bots.length, 192);
-    assert.equal(defaultBots.length, 128);
-    assert.equal(flows.length, 96);
-    assert.equal(defaultFlows.length, 64);
-    assert.equal(new Set([...bots, ...flows].map(({ id }) => id)).size, 288);
+    assert.equal(bots.length, 216);
+    assert.equal(defaultBots.length, 152);
+    assert.equal(flows.length, 120);
+    assert.equal(defaultFlows.length, 88);
+    assert.equal(new Set([...bots, ...flows].map(({ id }) => id)).size, 336);
     for (const kind of ['bot', 'flow'] as const) {
       assert.deepEqual(
         avatarStylePacks(kind).map((pack) => pack.id),

@@ -39,7 +39,7 @@ export function companionPen(c: VectorPen, p: AvatarPose) {
             const height = (state === 'working' ? 3.4 : round ? 6.4 : 5.5) * (1 - p.blink * 0.82);
             oval(0, 0, 4.4, height, color);
             if (worried) pen.line(-4, -9 - side * 1.6, 4, -9 + side * 1.6, 2.8, color);
-            if (p.size > 28 && height > 4) disk(1.3, -1.8, 1.35, color === ink ? cream : ink);
+            if (p.size > 28 && height > 4) disk(1.3, -1.8, 1.35, color === cream ? ink : cream);
           }
         });
       }

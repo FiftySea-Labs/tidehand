@@ -1,5 +1,6 @@
 import type { AvatarPreset } from '../presets';
 import { flowSymbols } from './flow-symbols';
+import { drawPerson } from './people';
 import { type AvatarPose, flowInteraction, mix, TAU, sin, cos } from './pose';
 import { studioPen } from './shapes';
 import type { VectorPen } from './vector';
@@ -14,10 +15,11 @@ const rowOffsets: Partial<Record<AvatarPreset['group'], number>> = {
 const toneIndex = { coral: 4, cobalt: 0, sage: 2, amber: 3, violet: 1, teal: 6, rose: 7, ink: 5 };
 
 export function drawFlow(c: VectorPen, p: AvatarPose, preset: AvatarPreset) {
+  const portrait = preset.group === 'people';
   const symbol = flowSymbols[preset.id];
   const offset = rowOffsets[preset.group];
   const n = offset !== undefined && preset.index < 8 ? offset + preset.index : -1;
-  if (!symbol && n === -1) throw new RangeError('Missing Flow symbol ' + preset.id);
+  if (!portrait && !symbol && n === -1) throw new RangeError('Missing Flow symbol ' + preset.id);
   const pen = studioPen(c);
   const { rect: R, disk: D, path: P, oval: O, line: L, local: T } = pen;
   const { state: s, dark, size, age, still, effort } = p;
@@ -28,7 +30,7 @@ export function drawFlow(c: VectorPen, p: AvatarPose, preset: AvatarPreset) {
     [6, 3, 5, 1, 2, 4, 0, 7],
     [1, 0, 2, 5, 3, 7, 6, 4],
   ];
-  const base = accent[symbol ? toneIndex[preset.tone] : order[n >> 3][n % 8]];
+  const base = accent[portrait || symbol ? toneIndex[preset.tone] : order[n >> 3][n % 8]];
   const a = dark ? mix(base, '#ffffff', 0.34) : base;
   const b = dark ? mix(base, '#ffffff', 0.05) : mix(base, '#ffffff', 0.48);
   const w = dark ? '#1e2230' : '#ffffff',
@@ -363,7 +365,13 @@ export function drawFlow(c: VectorPen, p: AvatarPose, preset: AvatarPreset) {
       P('M43 38L50 45L63 32', w, 5.5);
       break;
     default:
-      symbol?.({ ...pen, a, b, strong, w, f, turn });
+      if (portrait) {
+        // Reserve the bottom rail for the live progress indicator.
+        c.translate(50, think || work ? 46 : 50);
+        c.scale(0.88, 0.88);
+        c.translate(-50, -50);
+        drawPerson(c, p);
+      } else symbol?.({ ...pen, a, b, strong, w, f, turn });
   }
   c.restore();
   if (think) for (let j = 0; j < 3; j++) D(41 + 9 * j, 89, 2.8 + (still ? 0 : 0.8 * cos(t * 4 - j * 1.6)), strong);

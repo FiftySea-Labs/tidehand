@@ -75,9 +75,10 @@ describe('Desktop avatars', () => {
       const { container } = view;
       const cells = Array.from(container.querySelectorAll<HTMLButtonElement>('.avatar-picker-cell'));
       const catalog = avatarPresets(entity, 'default');
-      expect(cells).toHaveLength(entity === 'bot' ? 128 : 64);
-      expect(container.querySelectorAll('.avatar-picker-library section')).toHaveLength(entity === 'bot' ? 12 : 6);
-      const lastLabel = entity === 'bot' ? '墨水瓶' : '告警';
+      expect(cells).toHaveLength(entity === 'bot' ? 152 : 88);
+      expect(container.querySelectorAll('.avatar-picker-library section')).toHaveLength(entity === 'bot' ? 13 : 7);
+      const lastLabel = '魔术师';
+      expect(container.querySelectorAll('section[aria-label="人物"] .avatar-picker-cell')).toHaveLength(24);
       expect(cells.at(-1)?.getAttribute('aria-label')).toBe(lastLabel);
       expect(cells.map((cell) => cell.querySelector('svg')?.getAttribute('data-preset'))).toEqual(
         catalog.map((preset) => preset.id),
@@ -85,6 +86,12 @@ describe('Desktop avatars', () => {
       expect(cells.every((cell) => cell.getAttribute('aria-label') && cell.querySelector('path[d]'))).toBe(true);
       expect(container.querySelector('.entity-avatar-ring, .avatar-tone-chip')).toBeNull();
       expect(cells[0]?.getAttribute('aria-pressed')).toBe('true');
+      cells.at(-1)?.click();
+      await flushUi();
+      expect(config()).toEqual(presetAvatar(entity === 'bot' ? 'person-magician' : 'f-person-magician'));
+      expect(cells.at(-1)?.getAttribute('aria-pressed')).toBe('true');
+      cells[0].click();
+      await flushUi();
       const styleButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('.avatar-picker-style-pill'));
       expect(styleButtons).toHaveLength(5);
       expect(styleButtons[0]?.getAttribute('aria-pressed')).toBe('true');
@@ -201,7 +208,7 @@ describe('Desktop avatars', () => {
     button.click();
     await flushUi();
     const panel = document.querySelector('.avatar-popover-panel');
-    expect(panel?.querySelectorAll('.avatar-picker-cell')).toHaveLength(64);
+    expect(panel?.querySelectorAll('.avatar-picker-cell')).toHaveLength(88);
     panel?.querySelector<HTMLButtonElement>('.avatar-picker-cell:nth-child(2)')?.click();
     expect(change).toHaveBeenCalledWith(presetAvatar('split'));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
