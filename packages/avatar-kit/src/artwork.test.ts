@@ -115,7 +115,30 @@ test('only thinking and working animate continuously in lists and Reduce Motion 
   }
 });
 
-test('all 96 new style-pack presets animate across every state (hero idle, active loops, transition arrivals, and distinct offline)', () => {
+test('styled presets move visibly at 32px while the badge frame and inactive rows stay still', () => {
+  for (const { id, style, entity } of all) {
+    if (style === 'default') continue;
+    for (const state of ['idle', 'thinking', 'working'] as const) {
+      const options = { state, dark: false, size: 32, hero: state === 'idle' };
+      const frames = Array.from({ length: 17 }, (_, i) => avatarFrame(id, { ...options, t: i / 4 }));
+      const layer = entity === 'flow' ? 2 : 0;
+      // Measure a point on the drawing in display pixels, independent of color or blinking.
+      const centers = frames.map((frame) => {
+        const [a, b, c, d, e, f] = frame[layer].transform.slice(7, -1).split(' ').map(Number);
+        return [(50 * (a + c) + e) * 0.32, (50 * (b + d) + f) * 0.32];
+      });
+      const excursion = Math.max(...centers.flatMap(([x, y]) => centers.map(([u, v]) => Math.hypot(x - u, y - v))));
+      assert.ok(excursion >= 1, `${id} ${state} moved only ${excursion.toFixed(2)}px`);
+      if (entity === 'flow') {
+        for (const frame of frames) assert.deepEqual(frame.slice(0, 2), frames[0].slice(0, 2), id);
+      }
+    }
+    const hover = { state: 'idle' as const, dark: true, size: 38, hovered: true };
+    assert.notDeepEqual(avatarFrame(id, { ...hover, t: 0 }), avatarFrame(id, { ...hover, t: 0.8 }), id);
+  }
+});
+
+test('all 96 non-default presets animate across every state (hero idle, active loops, transition arrivals, and distinct offline)', () => {
   const newStyles = ['editorial', 'origami', 'bauhaus', 'signal'] as const;
   for (const kind of ['bot', 'flow'] as const) {
     for (const style of newStyles) {

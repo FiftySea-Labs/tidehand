@@ -94,8 +94,10 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
   const rawAge = still ? 100 : (options.age ?? 100);
   const rawT = still ? 0 : (options.t ?? 0);
   const t = idleAlive ? rawT + phase : rawT;
-  const age = isBot && (poking || hoverGreeting) ? 100 : rawAge;
-  const effectiveState: AvatarLiveState = isBot && (poking || hoverGreeting) ? 'done' : state;
+  // Keep the live idle pose on styled previews so hovering never stops moving parts.
+  const greetWithSmile = isBot && (poking || (isDefaultBot && hoverGreeting));
+  const age = greetWithSmile ? 100 : rawAge;
+  const effectiveState: AvatarLiveState = greetWithSmile ? 'done' : state;
   const effort = still ? 0 : hero || hoverGreeting || poking ? 1 : 0.63;
   const think = effectiveState === 'thinking',
     work = effectiveState === 'working';
@@ -110,7 +112,7 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     dy = 2.7 + (still ? 0 : 0.85 * sin((t * TAU) / 0.6));
   } else if (effectiveState === 'waiting') {
     dy = -1.7;
-  } else if (isBot && idleAlive && !poking && !hoverGreeting) {
+  } else if (isBot && idleAlive && !greetWithSmile) {
     dx = 1.65 * sin((TAU * t) / 9.4) * sin((TAU * t) / 14.7);
     dy = 0.55 * cos((TAU * t) / 11.2);
   }
@@ -119,7 +121,7 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     ? 0
     : think || work
       ? Math.max(0, 1 - Math.abs(elapsed - 2.88) / 0.112)
-      : isBot && idleAlive && !poking && !hoverGreeting
+      : isBot && idleAlive && !greetWithSmile
         ? sampleIdleBlink(t)
         : 0;
   let color = group === 'pixel' ? pixelColors[index] : signature[index % signature.length];
@@ -159,7 +161,12 @@ export function avatarFrame(id: string, options: AvatarFrameOptions): readonly A
     c.rotate(sin(u * TAU) * 0.055);
     c.scale(1 - hop * 0.028, 1 + hop * 0.048);
     c.translate(-50, -84);
-  } else if (isBot && hoverGreeting) {
+  } else if (isBot && hoverGreeting && !isDefaultBot) {
+    // Styled BOTs continue their own idle loop under the greeting expression.
+    c.translate(50, 50);
+    c.rotate(0.045);
+    c.translate(-50, -50);
+  } else if (isDefaultBot && hoverGreeting) {
     const breath = sin((TAU * t) / 4.6);
     c.translate(50, 84);
     c.translate(0, -1.4 - breath * 0.7);

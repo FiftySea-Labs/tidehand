@@ -97,6 +97,15 @@ describe('Desktop avatars', () => {
       expect(editorialCells.map((cell) => cell.querySelector('svg')?.getAttribute('data-preset'))).toEqual(
         editorialCatalog.map((preset) => preset.id),
       );
+      const tile = editorialCells[0]!;
+      const avatar = tile.querySelector<HTMLElement>('.entity-avatar')!;
+      tile.dispatchEvent(new Event('pointerenter'));
+      await flushUi();
+      expect(avatar.dataset.hovered).toBe('true');
+      expect(config()).toEqual(defaultAvatar);
+      tile.dispatchEvent(new Event('pointerleave'));
+      await flushUi();
+      expect(avatar.dataset.hovered).toBeUndefined();
       const expectedFirstEditorial = entity === 'bot' ? 'ink-architect' : 'f-ink-blueprint';
       editorialCells[0]?.click();
       await flushUi();

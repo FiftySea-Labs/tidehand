@@ -106,13 +106,19 @@ export function PresetBrowser(props: {
                     <button
                       type="button"
                       class="avatar-picker-cell"
+                      data-avatar-hover={item.style !== 'default' ? '' : undefined}
                       title={t(item.nameKey)}
                       aria-label={t(item.nameKey)}
                       aria-pressed={props.selected === item.id ? 'true' : 'false'}
                       disabled={props.disabled}
                       onClick={() => props.onPick(item.id)}
                     >
-                      <EntityAvatar entity={props.entity} config={presetAvatar(item.id)} size="md" />
+                      <EntityAvatar
+                        entity={props.entity}
+                        config={presetAvatar(item.id)}
+                        size="md"
+                        hoverWake={item.style !== 'default' && !props.disabled}
+                      />
                     </button>
                   )}
                 </For>

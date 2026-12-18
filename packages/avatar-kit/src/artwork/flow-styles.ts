@@ -1,5 +1,6 @@
-import { type AvatarPose, cos, flowInteraction, mix, pulseOnce, sin, TAU } from './pose';
+import { type AvatarPose, cos, mix, sin, TAU } from './pose';
 import { studioPen } from './shapes';
+import { beginFlowSymbol } from './style-motion';
 import type { VectorPen } from './vector';
 
 const FLOW_EDITORIAL_SPOTS = [
@@ -60,7 +61,7 @@ function badgeFrame(c: VectorPen, size: number, rim: string, bg: string) {
 }
 
 function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
-  const { state: s, t, age, hero, still, dark, size, effort } = p;
+  const { state: s, dark, size } = p;
   const { line, disk, path } = studioPen(c);
   const ink = dark ? '#efece6' : '#232220';
   const paper = dark ? '#262523' : '#faf8f4';
@@ -72,31 +73,10 @@ function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
   const work = s === 'working';
   const wait = s === 'waiting';
   const done = s === 'done';
-  const err = s === 'error';
   const off = s === 'offline';
 
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.2) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.88) * effort : 0;
-  const phase = still ? 0.38 : (t / 1.7) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
-
   badgeFrame(c, size, rim, paper);
-
-  const interact = flowInteraction(p, idleBreath);
-  c.save();
-  c.translate(
-    50 + shake * 2.5,
-    50 - pop * 2.6 - peek * 1.8 - idleBreath * 0.8 + (think ? sway * 1.3 : 0) + (off ? 2.2 : 0),
-  );
-  c.rotate((err ? -0.06 + shake * 0.05 : 0) + interact.rotateDelta);
-  c.scale(
-    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
-    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
-  );
-  c.translate(-50, -50);
+  const { idleBreath, sway, beat, phase, pop, peek } = beginFlowSymbol(c, p, 'editorial');
 
   const strokeBox = (x: number, y: number, w: number, h: number, r: number, fill: string) => {
     c.beginPath();
@@ -141,7 +121,7 @@ function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
             ? -0.6 + sway * 0.9
             : done
               ? 0
-              : -0.7 + idleBreath * 0.1;
+              : -0.7 + idleBreath * 0.38;
       line(50, 54, 50 + 14 * sin(ang), 54 - 14 * cos(ang), sw, spot);
       line(50, 54, 59, 54, sw * 0.85, ink);
       disk(50, 54, 3.2, ink);
@@ -150,7 +130,7 @@ function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
     case 2: {
       // f-ink-envelope: ink dispatch letter with animated flap
       strokeBox(20, 30, 60, 42, 6, paper);
-      const flap = off ? 4 : work ? beat * 5 : think ? sway * 3 : wait ? -5 - peek * 4 : done ? -4 : idleBreath * 1.5;
+      const flap = off ? 4 : work ? beat * 8 : think ? sway * 5 : wait ? -5 - peek * 4 : done ? -4 : idleBreath * 3.5;
       c.fillStyle = spot;
       c.fill(`M22 32H78L50 ${53 + flap}Z`);
       path(`M22 32L50 ${53 + flap}L78 32`, ink, sw);
@@ -182,8 +162,8 @@ function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 5: {
       // f-ink-magnifier: editorial search & audit lens
-      const ox = work ? beat * 4.5 : think ? sway * 4 : 0;
-      const oy = work ? sin(phase * TAU * 2) * 2.5 : 0;
+      const ox = work ? beat * 7 : think ? sway * 5 : idleBreath * 3;
+      const oy = work ? sin(phase * TAU) * 4 : 0;
       c.save();
       c.translate(ox, oy);
       line(60, 60, 77, 77, sw * 1.35, spot);
@@ -213,7 +193,7 @@ function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 7: {
       // f-ink-beacon: watchtower lighthouse monitor
-      const ray = off ? 0 : work ? 10 + Math.abs(beat) * 6 : think ? 9 + sway * 3 : done ? 13 : 8 + idleBreath * 1.5;
+      const ray = off ? 0 : work ? 10 + Math.abs(beat) * 6 : think ? 9 + sway * 3 : done ? 13 : 8 + idleBreath * 3.5;
       if (ray > 0) {
         line(36, 30, 36 - ray, 26, sw * 0.85, spot);
         line(64, 30, 64 + ray, 26, sw * 0.85, spot);
@@ -233,7 +213,7 @@ function drawFlowEditorial(c: VectorPen, p: AvatarPose, index: number) {
 }
 
 function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
-  const { state: s, t, age, hero, still, dark, size, effort } = p;
+  const { state: s, dark, size } = p;
   const base0 = FLOW_ORIGAMI_BASES[index];
   const main = dark ? mix(base0, '#ffffff', 0.24) : base0;
   const hi = mix(main, '#ffffff', 0.34);
@@ -244,38 +224,16 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
 
   const think = s === 'thinking';
   const work = s === 'working';
-  const wait = s === 'waiting';
   const done = s === 'done';
-  const err = s === 'error';
   const off = s === 'offline';
 
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.2) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.88) * effort : 0;
-  const phase = still ? 0.38 : (t / 1.7) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
-
   badgeFrame(c, size, rim, bg);
-
-  const interact = flowInteraction(p, idleBreath);
-  c.save();
-  c.translate(
-    50 + shake * 2.6,
-    50 - pop * 3.0 - peek * 2.0 - idleBreath * 1.0 + (think ? sway * 1.3 : 0) + (off ? 2.4 : 0),
-  );
-  c.rotate((err ? -0.07 + shake * 0.05 : 0) + interact.rotateDelta);
-  c.scale(
-    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
-    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
-  );
-  c.translate(-50, -50);
+  const { idleBreath, sway, beat, phase, pop } = beginFlowSymbol(c, p, 'origami');
 
   switch (index) {
     case 0: {
       // f-ori-plane: folded paper airplane dispatch
-      const dx = work ? beat * 4.5 : think ? sway * 3 : 0;
+      const dx = work ? beat * 7 : think ? sway * 4 : idleBreath * 3;
       c.save();
       c.translate(dx, -dx * 0.4);
       poly(
@@ -319,7 +277,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 1: {
       // f-ori-pinwheel: origami loop pinwheel
-      const rot = off ? 0.35 : work ? phase * TAU : think ? sway * 0.9 : done ? pop * 1.4 : idleBreath * 0.12;
+      const rot = off ? 0.35 : work ? phase * TAU : think ? sway * 0.9 : done ? pop * 1.4 : idleBreath * 0.42;
       c.save();
       c.translate(50, 50);
       c.rotate(rot);
@@ -351,7 +309,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 2: {
       // f-ori-ribbon: folded chevron pipeline stream
-      const shift = work ? beat * 4 : think ? sway * 3 : 0;
+      const shift = work ? beat * 8 : think ? sway * 6 : idleBreath * 4;
       poly(
         c,
         [
@@ -390,7 +348,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 3: {
       // f-ori-prism: faceted splitting prism router
-      const spread = work ? beat * 4 : think ? sway * 3 : 0;
+      const spread = work ? beat * 8 : think ? sway * 6 : idleBreath * 4;
       poly(
         c,
         [
@@ -440,7 +398,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 4: {
       // f-ori-mountain: folded milestone peaks with flag
-      const flag = work ? beat * 4 : 0;
+      const flag = beat * 12 + sway * 8 + idleBreath * 6;
       poly(
         c,
         [
@@ -490,7 +448,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 5: {
       // f-ori-diamond: faceted data refinement gem
-      const sc = work ? 1 + Math.abs(beat) * 0.08 : 1;
+      const sc = work ? 1 + Math.abs(beat) * 0.1 : 1;
       c.save();
       c.translate(50, 50);
       c.scale(sc, sc);
@@ -545,7 +503,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 6: {
       // f-ori-box: isometric origami package cube
-      const lift = work ? Math.abs(beat) * 4 : think ? sway * 2.5 : 0;
+      const lift = work ? Math.abs(beat) * 7 : think ? sway * 4 : idleBreath * 3;
       poly(
         c,
         [
@@ -580,7 +538,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 7: {
       // f-ori-compass: folded 4-point navigation rose
-      const rot = off ? 0.4 : work ? phase * TAU * 0.5 : think ? sway * 0.6 : done ? 0 : idleBreath * 0.1;
+      const rot = off ? 0.4 : work ? phase * TAU * 0.5 : think ? sway * 0.6 : done ? 0 : idleBreath * 0.38;
       c.save();
       c.translate(50, 50);
       c.rotate(rot);
@@ -647,7 +605,7 @@ function drawFlowOrigami(c: VectorPen, p: AvatarPose, index: number) {
 }
 
 function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
-  const { state: s, t, age, hero, still, dark, size, effort } = p;
+  const { state: s, dark, size } = p;
   const { disk, rect, path, line } = studioPen(c);
   const ink = dark ? '#eae6df' : '#222120';
   const bg = dark ? '#242321' : '#f4efe6';
@@ -657,33 +615,11 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
 
   const think = s === 'thinking';
   const work = s === 'working';
-  const wait = s === 'waiting';
   const done = s === 'done';
-  const err = s === 'error';
   const off = s === 'offline';
 
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.2) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.88) * effort : 0;
-  const phase = still ? 0.38 : (t / 1.7) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
-
   badgeFrame(c, size, rim, bg);
-
-  const interact = flowInteraction(p, idleBreath);
-  c.save();
-  c.translate(
-    50 + shake * 2.5,
-    50 - pop * 2.6 - peek * 1.8 - idleBreath * 0.8 + (think ? sway * 1.3 : 0) + (off ? 2.2 : 0),
-  );
-  c.rotate((err ? -0.06 + shake * 0.05 : 0) + interact.rotateDelta);
-  c.scale(
-    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
-    1 + pop * 0.05 - (off ? 0.04 : 0) + interact.scaleDelta,
-  );
-  c.translate(-50, -50);
+  const { idleBreath, sway, beat, phase, pop } = beginFlowSymbol(c, p, 'bauhaus');
 
   switch (index) {
     case 0: {
@@ -697,7 +633,7 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
     case 1: {
       // f-geo-fork: Bauhaus geometric split fork
       rect(20, 44, 26, 12, 6, ink);
-      const shift = work ? beat * 4 : think ? sway * 3 : 0;
+      const shift = work ? beat * 8 : think ? sway * 6 : idleBreath * 4;
       disk(66, 30 - shift * 0.5, 11, primary);
       disk(66, 70 + shift * 0.5, 11, secondary);
       line(44, 50, 62, 32, 6, ink);
@@ -706,7 +642,7 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 2: {
       // f-geo-merge: converging twin circles into square sink
-      const pull = work ? Math.abs(beat) * 4 : think ? Math.abs(sway) * 3 : 0;
+      const pull = work ? beat ** 2 * 10 : think ? sway ** 2 * 7 : idleBreath * 4;
       disk(30 + pull, 34, 11, primary);
       disk(30 + pull, 66, 11, secondary);
       rect(54, 36, 26, 28, 5, ink);
@@ -715,7 +651,7 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 3: {
       // f-geo-cycle: bold dual-arc Bauhaus cycle
-      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.9 : done ? pop * 1.2 : idleBreath * 0.12;
+      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.9 : done ? pop * 1.2 : idleBreath * 0.42;
       c.save();
       c.translate(50, 50);
       c.rotate(rot);
@@ -729,7 +665,7 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
       // f-geo-gate: Bauhaus arch gateway check
       path('M24 78V46A26 26 0 0 1 76 46V78Z', primary);
       path('M36 78V54A14 14 0 0 1 64 54V78Z', ink);
-      const keyY = off ? 58 : work ? 48 + beat * 5 : done ? 44 : 50 + idleBreath * 1.5;
+      const keyY = off ? 58 : work ? 48 + beat * 10 : done ? 44 : 50 + idleBreath * 3.5;
       disk(50, keyY, 7, secondary);
       break;
     }
@@ -747,7 +683,7 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
     }
     case 6: {
       // f-geo-balance: modernist rule balance
-      const tilt = off ? 0.2 : work ? beat * 0.25 : think ? sway * 0.18 : done ? 0 : idleBreath * 0.05;
+      const tilt = off ? 0.2 : work ? beat * 0.4 : think ? sway * 0.26 : done ? 0 : idleBreath * 0.18;
       path('M50 56L64 78H36Z', ink);
       c.save();
       c.translate(50, 54);
@@ -773,7 +709,7 @@ function drawFlowBauhaus(c: VectorPen, p: AvatarPose, index: number) {
 }
 
 function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
-  const { state: s, t, age, hero, still, dark, size, effort } = p;
+  const { state: s, dark, size } = p;
   const { disk, rect, line, path } = studioPen(c);
   const body = dark ? '#2d2e33' : '#26272b';
   const rim = dark ? '#4d4e56' : '#191a1d';
@@ -792,29 +728,10 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
   const err = s === 'error';
   const off = s === 'offline';
 
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.0) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.84) * effort : 0;
-  const phase = still ? 0.38 : (t / 1.6) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
   const led = off ? '#5a5a62' : err ? danger : done ? ok : wait ? warn : acc;
 
   badgeFrame(c, size, rim, body);
-
-  const interact = flowInteraction(p, idleBreath);
-  c.save();
-  c.translate(
-    50 + shake * 2.5,
-    50 - pop * 2.6 - peek * 1.8 - idleBreath * 0.8 + (think ? sway * 1.3 : 0) + (off ? 2.2 : 0),
-  );
-  c.rotate(interact.rotateDelta);
-  c.scale(
-    1 + pop * 0.04 - (off ? 0.04 : 0) + interact.scaleDelta,
-    1 + pop * 0.04 - (off ? 0.04 : 0) + interact.scaleDelta,
-  );
-  c.translate(-50, -50);
+  const { idleBreath, sway, beat, phase, pop } = beginFlowSymbol(c, p, 'signal');
 
   switch (index) {
     case 0: {
@@ -833,16 +750,16 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
             ? -0.5 + sway * 0.9
             : done
               ? 0
-              : -0.6 + idleBreath * 0.1;
-      line(50, 50, 50 + 14 * sin(ang), 50 - 14 * cos(ang), 3.2, led);
+              : -0.6 + idleBreath * 0.8;
+      line(50, 50, 50 + 18 * sin(ang), 50 - 18 * cos(ang), 4.2, led);
       disk(50, 50, 3.6, key);
       break;
     }
     case 1: {
       // f-sig-wave: live waveform capture screen
       rect(16, 22, 68, 42, 10, screen);
-      const amp = off ? 1 : work ? 12 : think ? 7 : 6 + idleBreath * 2;
-      const sh = work ? beat * 5 : think ? sway * 4 : 0;
+      const amp = off ? 1 : work ? 11 + beat * 5 : think ? 9 + sway * 5 : 6 + idleBreath * 4;
+      const sh = work ? beat * 14 : think ? sway * 11 : idleBreath * 7;
       path(
         `M22 43L33 43L${40 + sh * 0.3} ${43 - amp}L${49 + sh * 0.3} ${43 + amp}L${58 + sh * 0.3} ${43 - amp * 0.6}L78 43`,
         led,
@@ -858,8 +775,11 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
       for (let i = 0; i < 3; i++) {
         const y = 30 + i * 20;
         rect(26, y - 5, 48, 10, 5, '#2b2d34');
-        const on = off ? false : work ? (Math.floor(phase * 3) + i) % 2 === 0 : i !== 1;
-        disk(on ? 65 : 35, y, 5.5, on ? led : key);
+        const travel = work
+          ? Math.tanh(3 * cos(phase * TAU + i * 0.7))
+          : 1 - 0.5 * Math.abs(sway) - 0.3 * Math.abs(idleBreath);
+        const x = off ? 35 : 50 + (i === 1 ? -15 : 15) * travel;
+        disk(x, y, 5.5, x > 50 ? led : key);
       }
       break;
     }
@@ -871,10 +791,19 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
       c.strokeStyle = '#383b44';
       c.lineWidth = 4.5;
       c.stroke();
-      const needle = off ? -0.9 : work ? -0.9 + phase * 1.8 : think ? sway * 0.7 : done ? 0.75 : 0.2 + idleBreath * 0.1;
-      line(50, 56, 50 + 18 * sin(needle), 56 - 18 * cos(needle), 3.2, led);
+      const needle = off
+        ? -0.9
+        : work
+          ? -1.1 * cos(phase * TAU)
+          : think
+            ? sway * 0.96
+            : done
+              ? 0.75
+              : 0.2 + idleBreath * 0.76;
+      line(50, 56, 50 + 18 * sin(needle), 56 - 18 * cos(needle), 4.4, led);
       disk(50, 56, 4.2, key);
-      rect(24, 73, 52, 5, 2.5, led);
+      rect(24, 73, 52, 5, 2.5, '#454756');
+      rect(24, 73, 30 + 18 * sin(needle), 5, 2.5, led);
       break;
     }
     case 4: {
@@ -887,15 +816,15 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
           ? 30
           : work
             ? 28 + ((phase + i * 0.33) % 1) * 44
-            : 42 + i * 10 + (think ? sway * 6 : idleBreath * 2);
-        rect(px - 6, y - 4, 12, 8, 3, i === 1 ? key : led);
+            : 42 + i * 10 + (think ? sway * 10 : idleBreath * 7);
+        rect(px - 7, y - 5, 14, 10, 3, i === 1 ? key : led);
       }
       break;
     }
     case 5: {
       // f-sig-trigger: tactile hardware trigger pad
       rect(20, 20, 60, 60, 14, screen);
-      const press = work ? Math.max(0, beat) * 3 : done ? 2 : 0;
+      const press = work ? Math.max(0, beat) * 10 : done ? 2 : 4 * Math.abs(idleBreath);
       rect(29, 29 + press, 42, 42 - press, 10, led);
       disk(50, 50 + press * 0.5, 7, key);
       break;
@@ -904,7 +833,7 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
       // f-sig-console: command pipeline terminal
       rect(16, 20, 68, 60, 12, screen);
       path('M28 40L38 49L28 58', led, 3.6);
-      const w = off ? 8 : work ? 10 + phase * 16 : done ? 24 : 16 + idleBreath * 2;
+      const w = off ? 8 : work ? 6 + phase * 22 : done ? 24 : 16 + idleBreath * 6 + sway * 8;
       rect(44, 54, w, 5, 2.5, key);
       disk(70, 32, 3.5, led);
       break;
@@ -912,7 +841,7 @@ function drawFlowSignal(c: VectorPen, p: AvatarPose, index: number) {
     case 7: {
       // f-sig-sync: dual-core rotating sync rings
       rect(16, 16, 68, 68, 14, screen);
-      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.9 : done ? pop * 1.4 : idleBreath * 0.12;
+      const rot = off ? 0 : work ? phase * TAU : think ? sway * 0.9 : done ? pop * 1.4 : idleBreath * 0.42;
       c.save();
       c.translate(50, 50);
       c.rotate(rot);

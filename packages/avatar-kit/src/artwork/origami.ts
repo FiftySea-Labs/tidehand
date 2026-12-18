@@ -1,5 +1,6 @@
-import { type AvatarPose, mix, pulseOnce, sin, TAU } from './pose';
+import { type AvatarPose, mix, TAU } from './pose';
 import { studioPen } from './shapes';
+import { styleMotion } from './style-motion';
 import type { VectorPen } from './vector';
 
 const ORIGAMI_BASES = [
@@ -48,7 +49,7 @@ function drawOrigamiEye(c: VectorPen, x: number, y: number, p: AvatarPose, ink: 
 }
 
 export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
-  const { state: s, t, age, hero, still, dark, effort, dx, dy } = p;
+  const { state: s, hero, dark, dx, dy } = p;
   const base0 = ORIGAMI_BASES[slot] ?? p.color;
   const main = dark ? mix(base0, '#ffffff', 0.22) : base0;
   const hi = dark ? mix(main, '#ffffff', 0.34) : mix(main, '#ffffff', 0.32);
@@ -65,33 +66,27 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
   const err = s === 'error';
   const off = s === 'offline';
 
-  const idleBreath = hero && s === 'idle' && !still ? sin((t * TAU) / 4.2) : 0;
-  const sway = think && !still ? sin((t * TAU) / 3.2) * effort : 0;
-  const beat = work && !still ? sin((t * TAU) / 0.86) * effort : 0;
-  const phase = still ? 0.35 : (t / 1.7) % 1;
-  const pop = done ? pulseOnce(still, age, 0.62, 1) : 0;
-  const peek = wait ? pulseOnce(still, age, 0.64, 1) : 0;
-  const shake = err ? pulseOnce(still, age, 0.44, 3) : 0;
+  const { idleBreath, sway, beat, phase, pop, peek, shake } = styleMotion(p, 'origami');
 
   c.save();
   c.translate(
-    50 + shake * 2.8,
-    50 - pop * (hero ? 4.6 : 2.8) - peek * (hero ? 2.8 : 1.8) - idleBreath * 1.2 + (off ? 3 : 0),
+    50 + shake * 4.5 + sway * 2.8,
+    50 - pop * (hero ? 5 : 4) - peek * 3.8 - idleBreath * 3.8 - beat * 2.8 + (off ? 3 : 0),
   );
   c.rotate(
-    (think ? sway * 0.09 : err ? -0.1 + shake * 0.06 : wait ? 0.06 - peek * 0.1 : idleBreath * 0.022) *
-      (hero ? 1 : 0.72),
+    (think ? sway * 0.145 : err ? -0.1 + shake * 0.06 : wait ? 0.06 - peek * 0.1 : idleBreath * 0.065 + beat * 0.064) *
+      (hero ? 1 : 0.9),
   );
   c.scale(1 + pop * 0.05, 1 + pop * 0.05 - (off ? 0.05 : 0));
   c.translate(-50, -50);
 
-  const gx = dx * 0.35;
-  const gy = dy * 0.35;
+  const gx = dx * 0.67;
+  const gy = dy * 0.62;
 
   switch (slot) {
     case 0: {
       // ori-fox: faceted geometric fox head
-      const ear = work ? beat * 2.6 : think ? sway * 2.2 : wait ? -peek * 3 : 0;
+      const ear = work ? beat * 5 : think ? sway * 4 : wait ? -peek * 4 : idleBreath * 3;
       facet(c, `M18 ${16 - ear}L42 32L24 52Z`, shade);
       facet(c, `M18 ${16 - ear}L32 38L24 52Z`, main);
       facet(c, `M82 ${16 + ear}L58 32L76 52Z`, shade);
@@ -108,7 +103,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 1: {
       // ori-whale: cobalt origami whale with flapping tail & spout diamond
-      const tail = work ? beat * 4.5 : think ? sway * 3.0 : done ? pop * 5 : 0;
+      const tail = work ? beat * 10 : think ? sway * 7 : done ? pop * 5 : idleBreath * 5;
       facet(c, `M72 56L90 ${34 - tail}L84 58Z`, shade);
       facet(c, `M72 56L92 ${48 - tail * 0.5}L80 68Z`, main);
       facet(c, 'M14 56L34 28L60 34L46 60Z', hi);
@@ -125,7 +120,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 2: {
       // ori-owl: sage origami owl with faceted diamond eyes
-      const tuft = work ? beat * 2.5 : wait ? -peek * 3 : 0;
+      const tuft = work ? beat * 5 : wait ? -peek * 3 : idleBreath * 3;
       facet(c, `M22 ${18 - tuft}L42 28L24 42Z`, shade);
       facet(c, `M78 ${18 - tuft}L58 28L76 42Z`, shade);
       facet(c, 'M24 42L50 24L50 56Z', main);
@@ -142,7 +137,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 3: {
       // ori-turtle: faceted teal sea turtle with paddling flippers
-      const fin = work ? beat * 5 : think ? sway * 3 : 0;
+      const fin = work ? beat * 10 : think ? sway * 6 : idleBreath * 5;
       facet(c, `M32 36L14 ${24 - fin}L24 46Z`, shade);
       facet(c, `M68 36L86 ${24 + fin}L76 46Z`, shade);
       facet(c, `M34 68L18 ${78 + fin * 0.6}L30 78Z`, shade);
@@ -162,14 +157,14 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
       const flap = off
         ? -5
         : work
-          ? beat * 9
+          ? beat * 13
           : think
             ? sway * 5
             : done
               ? 6 + pop * 6
               : wait
                 ? 4 + peek * 5
-                : idleBreath * 2.5;
+                : idleBreath * 6;
       facet(c, `M48 48L22 ${24 - flap * 0.7}L60 44Z`, shade);
       facet(c, 'M60 54L86 26L68 64Z', main);
       facet(c, 'M36 55L24 28L13 35L26 38L30 62Z', creamShade);
@@ -181,7 +176,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 5: {
       // ori-deer: amber folded stag with geometric antlers
-      const nod = work ? beat * 2.5 : 0;
+      const nod = work ? beat * 4 : idleBreath * 2.5;
       facet(c, `M34 34L22 ${14 - nod}L32 24Z`, shade);
       facet(c, `M26 ${20 - nod}L16 ${24 - nod}L29 26Z`, shade);
       facet(c, `M66 34L78 ${14 + nod}L68 24Z`, shade);
@@ -200,7 +195,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 6: {
       // ori-penguin: cobalt faceted penguin with waddling wings
-      const waddle = work ? beat * 4.5 : think ? sway * 2.5 : 0;
+      const waddle = work ? beat * 9 : think ? sway * 5 : idleBreath * 4;
       facet(c, `M26 44L14 ${62 - waddle}L28 66Z`, shade);
       facet(c, `M74 44L86 ${62 + waddle}L72 66Z`, shade);
       facet(c, 'M50 14L74 40L50 44Z', main);
@@ -218,13 +213,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 7: {
       // ori-butterfly: violet symmetrical folded butterfly with flapping wings
-      const flap = off
-        ? 0.65
-        : work
-          ? 1 - Math.abs(beat) * 0.34
-          : think
-            ? 1 - Math.abs(sway) * 0.18
-            : 1 - Math.abs(idleBreath) * 0.08;
+      const flap = off ? 0.65 : work ? 1 - beat ** 2 * 0.46 : think ? 1 - sway ** 2 * 0.32 : 1 - idleBreath ** 2 * 0.24;
       c.save();
       c.translate(50, 50);
       c.scale(flap, 1);
@@ -243,7 +232,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 8: {
       // ori-boat: teal origami sailboat bobbing on waves
-      const bob = work ? beat * 3.2 : think ? sway * 2.2 : 0;
+      const bob = work ? -beat * 2.4 : think ? sway * 2.2 : 0;
       c.save();
       c.translate(0, bob);
       facet(c, 'M50 16L32 60L50 60Z', cream);
@@ -257,7 +246,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     case 9: {
       // ori-plane: crisp cobalt paper airplane banking in flight
       const bank = work ? beat * 0.14 : think ? sway * 0.1 : err ? -0.25 : 0;
-      const glide = work ? beat * 3.5 : 0;
+      const glide = work ? beat * 5 : idleBreath * 2.5;
       c.save();
       c.translate(50 + glide, 50 - glide * 0.5);
       c.rotate(bank);
@@ -271,7 +260,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 10: {
       // ori-rocket: folded coral spacecraft with flickering exhaust diamond
-      const thrust = work ? Math.abs(beat) * 6 : think ? Math.abs(sway) * 3 : done ? 5 : 0;
+      const thrust = work ? Math.abs(beat) * 6 : think ? Math.abs(sway) * 4 : done ? 5 : idleBreath * 3;
       if (!off) {
         facet(c, `M42 74L58 74L50 ${88 + thrust}Z`, accent);
         facet(c, `M46 74L54 74L50 ${82 + thrust * 0.6}Z`, cream);
@@ -287,7 +276,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 11: {
       // ori-peak: sage origami alpine twin peaks with rising sun diamond
-      const sunY = off ? 52 : work ? 24 - Math.abs(beat) * 5 : think ? 26 + sway * 3 : done ? 20 : 28;
+      const sunY = off ? 52 : work ? 24 - Math.abs(beat) * 5 : think ? 26 + sway * 6 : done ? 20 : 28 - idleBreath * 5;
       facet(c, `M70 ${sunY - 9}L79 ${sunY}L70 ${sunY + 9}L61 ${sunY}Z`, accent);
       facet(c, 'M34 34L12 82L34 82Z', shade);
       facet(c, 'M34 34L54 82L34 82Z', main);
@@ -299,7 +288,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 12: {
       // ori-diamond: violet faceted gem with shimmer scale
-      const pulse = work ? Math.abs(beat) * 0.08 : think ? sway * 0.04 : 0;
+      const pulse = work ? Math.abs(beat) * 0.08 : think ? sway * 0.08 : idleBreath * 0.06;
       c.save();
       c.translate(50, 50);
       c.scale(1 + pulse, 1 - pulse * 0.5);
@@ -325,7 +314,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
               ? pop * 1.4
               : wait
                 ? peek * 0.6
-                : idleBreath * 0.1;
+                : idleBreath * 0.36;
       c.save();
       c.translate(50, 50);
       c.rotate(spin);
@@ -342,7 +331,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 14: {
       // ori-crown: faceted amber origami crown
-      const lift = work ? Math.abs(beat) * 3.5 : 0;
+      const lift = work ? beat * 5 : idleBreath * 3;
       facet(c, `M16 74L20 ${30 - lift}L40 54Z`, main);
       facet(c, `M84 74L80 ${30 - lift}L60 54Z`, shade);
       facet(c, `M28 74L50 ${20 - lift}L72 74Z`, hi);
@@ -354,7 +343,7 @@ export function drawOrigami(c: VectorPen, p: AvatarPose, slot: number) {
     }
     case 15: {
       // ori-star: rose faceted 4-point compass origami star
-      const rot = off ? 0.35 : work ? phase * TAU * 0.5 : think ? sway * 0.45 : done ? pop * 0.5 : idleBreath * 0.08;
+      const rot = off ? 0.35 : work ? phase * TAU * 0.5 : think ? sway * 0.45 : done ? pop * 0.5 : idleBreath * 0.28;
       c.save();
       c.translate(50, 50);
       c.rotate(rot);
