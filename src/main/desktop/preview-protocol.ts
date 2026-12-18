@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -7,10 +7,22 @@ import { HostError } from '../../shared/host';
 
 export const PREVIEW_SCHEME = 'tidehand-preview';
 export const MAX_PREVIEW_PROTOCOL_BYTES = MAX_ATTACHMENT_BYTES;
+/** Aggregate in-memory cap for remote buffer preview entries to prevent unbounded main-process RAM growth. */
+export const MAX_TOTAL_PREVIEW_BUFFER_BYTES = 160 * 1024 * 1024;
 const MAX_STORED_PREVIEW_ENTRIES = 128;
 const PREVIEW_TTL_MS = 30 * 60 * 1000;
 /** Cap open-ended `bytes=N-` range reads so video seeking streams smoothly without buffering 50 MiB per request. */
 const MAX_OPEN_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
+const STRICT_DECIMAL_RE = /^\d+$/;
+
+export const INLINE_PLAYABLE_VIDEO_MIMES: ReadonlySet<string> = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/ogg',
+  'video/x-matroska',
+]);
 
 const ALLOWED_PREVIEW_MIMES = new Set([
   'application/pdf',
@@ -20,12 +32,7 @@ const ALLOWED_PREVIEW_MIMES = new Set([
   'image/gif',
   'image/avif',
   'image/svg+xml',
-  'video/mp4',
-  'video/webm',
-  'video/quicktime',
-  'video/x-m4v',
-  'video/ogg',
-  'video/x-matroska',
+  ...INLINE_PLAYABLE_VIDEO_MIMES,
 ]);
 
 type PreviewEntry =
@@ -40,6 +47,7 @@ type PreviewEntry =
   | {
       kind: 'buffer';
       bytes: Buffer;
+      sha256: string;
       name: string;
       mimeType: string;
       expiresAt: number;
@@ -62,9 +70,28 @@ function sanitizePreviewFileName(raw: string): string {
   return base || 'preview';
 }
 
-function evictExpiredAndOverflow(now: number): void {
+function totalStoredBufferBytes(): number {
+  let total = 0;
+  for (const entry of entries.values()) {
+    if (entry.kind === 'buffer') total += entry.bytes.byteLength;
+  }
+  return total;
+}
+
+function evictExpiredAndOverflow(now: number, incomingBufferBytes = 0): void {
   for (const [id, entry] of entries) {
     if (entry.expiresAt <= now) entries.delete(id);
+  }
+  if (incomingBufferBytes > 0) {
+    let total = totalStoredBufferBytes();
+    if (total + incomingBufferBytes > MAX_TOTAL_PREVIEW_BUFFER_BYTES) {
+      for (const [id, entry] of entries) {
+        if (entry.kind !== 'buffer') continue;
+        entries.delete(id);
+        total -= entry.bytes.byteLength;
+        if (total + incomingBufferBytes <= MAX_TOTAL_PREVIEW_BUFFER_BYTES) break;
+      }
+    }
   }
   while (entries.size >= MAX_STORED_PREVIEW_ENTRIES) {
     const oldest = entries.keys().next().value;
@@ -110,7 +137,8 @@ export function registerPreviewFile(params: { filePath: string; name: string; mi
 
 /**
  * Registers an in-memory binary payload (such as a remote-fetched PDF, image, or video)
- * for read-only preview over `tidehand-preview://asset/<token>/<name>`.
+ * for read-only preview over `tidehand-preview://asset/<token>/<name>`, enforcing an aggregate
+ * buffer memory budget and deduplicating identical unexpired buffers.
  */
 export function registerPreviewBuffer(params: { bytes: Buffer; name: string; mimeType: string; maxBytes?: number }): {
   id: string;
@@ -122,12 +150,30 @@ export function registerPreviewBuffer(params: { bytes: Buffer; name: string; mim
   if (params.bytes.length > maxBytes) throw new HostError('FILE_TOO_LARGE', { maxBytes });
 
   const now = Date.now();
-  evictExpiredAndOverflow(now);
-  const id = randomUUID();
   const safeName = sanitizePreviewFileName(params.name);
+  const sha256 = createHash('sha256').update(params.bytes).digest('hex');
+
+  for (const [existingId, existing] of entries) {
+    if (
+      existing.kind === 'buffer' &&
+      existing.expiresAt > now &&
+      existing.sha256 === sha256 &&
+      existing.mimeType === mimeType &&
+      existing.bytes.byteLength === params.bytes.byteLength
+    ) {
+      // Refresh LRU position and TTL for repeated opens of the same remote preview.
+      entries.delete(existingId);
+      entries.set(existingId, { ...existing, name: safeName, expiresAt: now + PREVIEW_TTL_MS });
+      return { id: existingId, url: `${PREVIEW_SCHEME}://asset/${existingId}/${encodeURIComponent(safeName)}` };
+    }
+  }
+
+  evictExpiredAndOverflow(now, params.bytes.byteLength);
+  const id = randomUUID();
   entries.set(id, {
     kind: 'buffer',
     bytes: params.bytes,
+    sha256,
     name: safeName,
     mimeType,
     expiresAt: now + PREVIEW_TTL_MS,
@@ -179,7 +225,7 @@ function parseSingleByteRange(header: string, totalSize: number): ParsedByteRang
   const trimmed = header.trim();
   if (!trimmed.toLowerCase().startsWith('bytes=')) return null;
   const spec = trimmed.slice(6).trim();
-  // Reject multi-range requests cleanly by falling back or returning unsatisfiable.
+  // Reject multi-range requests cleanly by falling back to full response.
   if (!spec || spec.includes(',')) return null;
   const dashIdx = spec.indexOf('-');
   if (dashIdx === -1) return { ok: false };
@@ -188,23 +234,26 @@ function parseSingleByteRange(header: string, totalSize: number): ParsedByteRang
   if (!startRaw && !endRaw) return { ok: false };
 
   if (!startRaw) {
-    // Suffix range: `bytes=-N` returns the last N bytes.
+    // RFC 9110 suffix-byte-range-spec: strictly decimal digits `bytes=-N`.
+    if (!STRICT_DECIMAL_RE.test(endRaw)) return { ok: false };
     const suffixLen = Number(endRaw);
-    if (!Number.isInteger(suffixLen) || suffixLen <= 0) return { ok: false };
+    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) return { ok: false };
     const start = Math.max(0, totalSize - suffixLen);
     return { ok: true, start, end: totalSize - 1 };
   }
 
+  if (!STRICT_DECIMAL_RE.test(startRaw)) return { ok: false };
   const start = Number(startRaw);
-  if (!Number.isInteger(start) || start < 0 || start >= totalSize) return { ok: false };
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalSize) return { ok: false };
 
   if (!endRaw) {
     const end = Math.min(totalSize - 1, start + MAX_OPEN_RANGE_CHUNK_BYTES - 1);
     return { ok: true, start, end };
   }
 
+  if (!STRICT_DECIMAL_RE.test(endRaw)) return { ok: false };
   const requestedEnd = Number(endRaw);
-  if (!Number.isInteger(requestedEnd) || requestedEnd < start) return { ok: false };
+  if (!Number.isSafeInteger(requestedEnd) || requestedEnd < start) return { ok: false };
   const end = Math.min(totalSize - 1, requestedEnd);
   return { ok: true, start, end };
 }
@@ -232,6 +281,17 @@ async function readFileRange(filePath: string, start: number, end: number): Prom
  */
 export async function handlePreviewRequest(request: Request): Promise<Response> {
   try {
+    const method = request.method.toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      return new Response('Method Not Allowed', {
+        status: 405,
+        headers: {
+          Allow: 'GET, HEAD',
+          'Content-Type': 'text/plain; charset=utf-8',
+        },
+      });
+    }
+
     const parsed = new URL(request.url);
     if (parsed.hostname !== 'asset') {
       return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
@@ -255,7 +315,6 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
       });
     }
 
-    const method = request.method.toUpperCase();
     const rangeHeader = request.headers.get('range');
     if (rangeHeader && totalSize > 0) {
       const parsedRange = parseSingleByteRange(rangeHeader, totalSize);
@@ -269,19 +328,40 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
           });
         }
         const { start, end } = parsedRange;
-        const sliceLen = end - start + 1;
-        const rangeHeaders = buildResponseHeaders(entry.mimeType, {
-          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-          'Content-Length': String(sliceLen),
-        });
         if (method === 'HEAD') {
-          return new Response(null, { status: 206, headers: rangeHeaders });
+          return new Response(null, {
+            status: 206,
+            headers: buildResponseHeaders(entry.mimeType, {
+              'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+              'Content-Length': String(end - start + 1),
+            }),
+          });
         }
         const slice: Uint8Array<ArrayBuffer> =
           entry.kind === 'buffer'
             ? new Uint8Array(entry.bytes.subarray(start, end + 1))
             : await readFileRange(entry.filePath, start, end);
-        return new Response(slice, { status: 206, headers: rangeHeaders });
+        if (slice.byteLength === 0) {
+          const currentTotal = entry.kind === 'buffer' ? totalSize : (await stat(entry.filePath)).size;
+          return new Response(null, {
+            status: 416,
+            headers: buildResponseHeaders(entry.mimeType, {
+              'Content-Range': `bytes */${currentTotal}`,
+            }),
+          });
+        }
+        const actualEnd = start + slice.byteLength - 1;
+        const reportedTotal =
+          slice.byteLength === end - start + 1
+            ? totalSize
+            : Math.max(actualEnd + 1, entry.kind === 'buffer' ? totalSize : (await stat(entry.filePath)).size);
+        return new Response(slice, {
+          status: 206,
+          headers: buildResponseHeaders(entry.mimeType, {
+            'Content-Range': `bytes ${start}-${actualEnd}/${reportedTotal}`,
+            'Content-Length': String(slice.byteLength),
+          }),
+        });
       }
     }
 
@@ -307,6 +387,11 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
   } catch {
     return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }
+}
+
+/** Returns aggregate bytes held by in-memory buffer preview entries (for tests/diagnostics). */
+export function getPreviewBufferByteTotal(): number {
+  return totalStoredBufferBytes();
 }
 
 /** Clears all registered preview entries (primarily for tests or session teardown). */

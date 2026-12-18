@@ -332,7 +332,7 @@ export default function GroupChatScreen() {
           .then((created) => {
             if (created) setSessionId(created.id);
           })
-          .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+          .catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'));
       }
       return;
     }
@@ -371,7 +371,7 @@ export default function GroupChatScreen() {
       },
       onError: (err) => {
         if (err instanceof Error) {
-          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'), 'error');
           return;
         }
         if (err.error !== 'aborted' && err.error !== 'no-speech') {
@@ -483,7 +483,7 @@ export default function GroupChatScreen() {
             if (sendGate.rollback(gateDecision.token)) {
               postSendGuardRef.current?.disarm();
             }
-            flashNotice(formatRemoteErrorMessage(err, language));
+            flashNotice(formatRemoteErrorMessage(err, language), 'error');
           },
         });
       } finally {
@@ -679,7 +679,7 @@ export default function GroupChatScreen() {
   }, []);
   const handleRetryBotReply = useCallback(
     (rid: string) => {
-      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'));
     },
     [flashNotice, language, retryGroupMemberRun],
   );
@@ -1108,7 +1108,7 @@ export default function GroupChatScreen() {
             })
             .catch((err) => {
               if (!guard.isCurrent(seq)) return;
-              flashNotice(formatRemoteErrorMessage(err, language));
+              flashNotice(formatRemoteErrorMessage(err, language), 'error');
             });
         }}
         onCreateSession={async () => {
@@ -1123,7 +1123,7 @@ export default function GroupChatScreen() {
             }
           } catch (err) {
             if (!guard.isCurrent(seq)) return;
-            flashNotice(formatRemoteErrorMessage(err, language));
+            flashNotice(formatRemoteErrorMessage(err, language), 'error');
           }
         }}
         onRenameSession={async (sid, title) => {

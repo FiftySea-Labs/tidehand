@@ -4,8 +4,11 @@ import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { createModalTransitionController } from '../ui/modalTransition';
 import {
+  createSingleFlightPickerGuard,
+  inferVideoMimeFromNameOrMime,
   normalizeDocumentPickerError,
   normalizeLibraryPickerAsset,
+  normalizeMediaPickerError,
   requiresAttachSheetDismissBeforePick,
 } from './pickerHelpers';
 import { MOBILE_MAX_UPLOAD_BYTES } from './transferClient';
@@ -136,4 +139,32 @@ test('modal transition handoff defers native pickers until onDismiss fires while
 
   dispatchAttachAction('clipboard');
   assert.deepEqual(events, ['close-sheet:file', 'open-picker:file', 'close-sheet:clipboard', 'open-picker:clipboard']);
+});
+
+test('single-flight picker guard, video MIME fallback, and media error normalization behave deterministically', async () => {
+  assert.equal(inferVideoMimeFromNameOrMime('demo.mov', 'application/octet-stream'), 'video/quicktime');
+  assert.equal(inferVideoMimeFromNameOrMime('clip.mkv', ''), 'video/x-matroska');
+  assert.equal(inferVideoMimeFromNameOrMime('clip.mp4', 'video/mp4'), 'video/mp4');
+
+  assert.equal(normalizeMediaPickerError(new Error('PHOTO_PERMISSION_DENIED')).message, 'PHOTO_PERMISSION_DENIED');
+  assert.equal(normalizeMediaPickerError(new Error('CAMERA_PERMISSION_DENIED')).message, 'CAMERA_PERMISSION_DENIED');
+  assert.equal(
+    normalizeMediaPickerError(new Error('Could not find current ViewController')).message,
+    'PICKER_OPEN_FAILED',
+  );
+
+  const docGuard = createSingleFlightPickerGuard('DOCUMENT_PICKER_BUSY');
+  let releaseFirst!: () => void;
+  const firstPromise = docGuard.run(
+    () =>
+      new Promise<string>((resolve) => {
+        releaseFirst = () => resolve('done');
+      }),
+  );
+  assert.equal(docGuard.isBusy(), true);
+  await assert.rejects(() => docGuard.run(async () => 'second'), /DOCUMENT_PICKER_BUSY/);
+  releaseFirst();
+  assert.equal(await firstPromise, 'done');
+  assert.equal(docGuard.isBusy(), false);
+  assert.equal(await docGuard.run(async () => 'after'), 'after');
 });

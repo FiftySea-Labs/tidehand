@@ -7,8 +7,23 @@ import {
   type LibraryPreviewPptxData,
   type LibraryPreviewSheetData,
 } from '../../shared/library';
-import { isVideoMimeOrExt } from '../platform/video-transcoder';
+import { INLINE_PLAYABLE_VIDEO_MIMES } from '../desktop/preview-protocol';
 import { previewDocxBuffer, previewPptxBuffer, previewSpreadsheetBuffer } from './office-docs-tools';
+
+const INLINE_PLAYABLE_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv']);
+
+/**
+ * Returns true when a file is a video container supported by Electron/Chromium `<video>`
+ * and allowed on the `tidehand-preview://` protocol. Containers like `.avi`/`.3gp`/`.mpeg`
+ * intentionally return false so callers fall back cleanly to external open / export.
+ */
+export function isInlinePlayableVideo(name?: string, mimeType?: string): boolean {
+  const cleanedMime = (mimeType ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  if (INLINE_PLAYABLE_VIDEO_MIMES.has(cleanedMime)) return true;
+  if (cleanedMime.startsWith('video/')) return false;
+  const ext = extname((name ?? '').trim()).toLowerCase();
+  return INLINE_PLAYABLE_VIDEO_EXTS.has(ext);
+}
 
 export const MAX_INLINE_TEXT_PREVIEW_BYTES = 256 * 1024;
 export const MAX_THUMBNAIL_TEXT_PREVIEW_BYTES = 2 * 1024;
@@ -131,7 +146,7 @@ export function buildUnifiedFilePreview(
     return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
   }
 
-  if (isVideoMimeOrExt(meta.mimeType, meta.name)) {
+  if (isInlinePlayableVideo(meta.name, meta.mimeType)) {
     if (thumbnail) {
       return { previewKind: 'unsupported', reason: 'BINARY_PREVIEW_UNSUPPORTED' };
     }

@@ -61,29 +61,29 @@ Real-world iOS usage uncovered four coupled issues across TideHand's mobile atta
   - Raise `MOBILE_MAX_UPLOAD_BYTES` in `apps/mobile/src/features/media/transferClient.ts` from `20 * 1024 * 1024` to `50 * 1024 * 1024`.
   - `src/main/remote-client/transfers.ts` imports `MAX_REMOTE_UPLOAD_BYTES`, so Desktop-to-Desktop remote uploads automatically align to `50 MiB`.
   - **Backward compatibility with older Hosts**: If a newer Mobile/Desktop client attempts to upload a `21–50 MiB` file to an older Host still enforcing `20 MiB`, the Host rejects `remote.transferInit` with `ATTACHMENT_TOO_LARGE { maxBytes: 20_971_520 }`, and the client formats the Host's authoritative `maxBytes` into a clear localized message.
-  - **External IM channels unchanged**: Telegram/Feishu/Slack/Discord inbound limits remain governed by their external platform caps (e.g., 20 MiB).
+  - **External IM channels & native composer paste unchanged**: Telegram/Feishu/Slack/Discord inbound limits remain governed by their external platform caps (e.g., 20 MiB), and native OS clipboard paste (`MAX_PASTED_FILE_BYTES`) intentionally remains capped at 20 MiB while explicit photo/video/file picker uploads support up to 50 MiB.
   - **Host chunk staging**: `createRemoteTransferManager` already spills incoming `256 KiB` chunks to disk (`<stagingDir>/<index>.part`) and commits via `options.stageBuffer` (bypassing Electron IPC Base64 serialization).
 - **Host video MIME inference (`src/main/domains/attachments.ts`)**:
-  - Add `.mp4` (`video/mp4`), `.m4v` (`video/x-m4v`), `.mov` (`video/quicktime`), `.webm` (`video/webm`), `.mkv` (`video/x-matroska`), `.ogv` (`video/ogg`), and `.avi` (`video/x-msvideo`) to `MIME_BY_EXT`.
+  - Add `.mp4` (`video/mp4`), `.m4v` (`video/x-m4v`), `.mov` (`video/quicktime`), `.webm` (`video/webm`), `.mkv` (`video/x-matroska`), `.ogv` (`video/ogg`), and `.avi` (`video/x-msvideo`) to `MIME_BY_EXT`, and treat generic `application/octet-stream` / `binary/octet-stream` as unspecified so extension-based MIME resolution upgrades legacy/OS-generic video uploads cleanly.
 
 ### 2.4 Desktop Video Preview & HTTP Range Streaming
 
 - **`tidehand-preview://` Range streaming (`src/main/desktop/preview-protocol.ts`, `src/main/index.ts`, `src/main/desktop/security.ts`)**:
-  - Raise `MAX_PREVIEW_PROTOCOL_BYTES` to `MAX_ATTACHMENT_BYTES` (`50 * 1024 * 1024`).
-  - Allow safe video MIME types in `ALLOWED_PREVIEW_MIMES`: `video/mp4`, `video/webm`, `video/quicktime`, `video/x-m4v`, `video/ogg`, `video/x-matroska`.
-  - Support `HEAD` and single-range `Range: bytes=<start>-<end>` requests (`206 Partial Content`, `Accept-Ranges: bytes`, `Content-Range`, `Content-Length`, `416 Range Not Satisfiable`). For disk-backed `file` entries, read only the requested slice via `fs/promises` `open()` + `fileHandle.read(...)` (capped per response or streaming cleanly) instead of loading 50 MiB into RAM on every seek.
+  - Raise `MAX_PREVIEW_PROTOCOL_BYTES` to `MAX_ATTACHMENT_BYTES` (`50 * 1024 * 1024`) and enforce an aggregate `160 MiB` (`MAX_TOTAL_PREVIEW_BUFFER_BYTES`) FIFO buffer budget with SHA-256 deduplication for remote buffers.
+  - Allow Chromium-playable video MIME types in `ALLOWED_PREVIEW_MIMES` (`INLINE_PLAYABLE_VIDEO_MIMES`): `video/mp4`, `video/webm`, `video/quicktime`, `video/x-m4v`, `video/ogg`, `video/x-matroska`.
+  - Enforce `GET`/`HEAD` (`405 Method Not Allowed` otherwise) and strict RFC 9110 decimal `Range: bytes=<start>-<end>` (`206 Partial Content`, `Accept-Ranges: bytes`, `Content-Range`, `Content-Length`, `416 Range Not Satisfiable`, plus concurrent truncation handling). For disk-backed `file` entries, read only the requested slice via `fs/promises` `open()` + `fileHandle.read(...)` instead of loading 50 MiB into RAM on every seek.
   - Register `PREVIEW_SCHEME` with `stream: true` in `src/main/index.ts`.
   - Extend `media-src` in `src/main/desktop/security.ts` (`buildMainWindowCsp`) from `["'self'", 'blob:']` to `["'self'", 'blob:', 'tidehand-preview:']`, preserving zero external network egress.
 - **Unified preview classification (`src/main/domains/file-preview.ts`, `src/shared/library.ts`)**:
   - Extend `UnifiedFilePreviewKind` and `LibraryPreviewPayload['previewKind']` with `'video'`.
-  - For video files (`isVideoMimeOrExt(meta.mimeType, meta.name)`):
-    - Local non-thumbnail previews `<= 50 MiB` return `{ previewKind: 'video' }` (streamed via `tidehand-preview://`, zero Base64 over IPC).
-    - Remote non-thumbnail previews `<= 50 MiB` return `{ previewKind: 'video', reason: 'TRANSFER_REQUIRED' }` so the Desktop remote bridge downloads the file via E2EE chunks and registers a `tidehand-preview://` buffer URL directly in the local Desktop main process (`previewUrl`).
+  - For Chromium-playable video files (`isInlinePlayableVideo(meta.name, meta.mimeType)`):
+    - Local non-thumbnail previews `<= 50 MiB` return `{ previewKind: 'video' }` via metadata/stat fast-path without reading 50 MiB synchronously into main-process RAM (streamed via `tidehand-preview://`, zero Base64 over IPC).
+    - Remote non-thumbnail previews `<= 50 MiB` return `{ previewKind: 'video', reason: 'TRANSFER_REQUIRED' }` so the Desktop remote bridge downloads the file via E2EE chunks and registers a `tidehand-preview://` buffer URL directly in the local Desktop main process (`previewUrl`), downgrading cleanly to `unsupported` whenever no `previewUrl` can be produced (e.g. remote `ws:*` docs or unsupported containers like `.avi`).
     - Library thumbnails (`thumbnail: true`) keep the existing `video-preview-v1` poster frame flow.
 - **Desktop remote bridge (`src/main/desktop/remote-action-bridge.ts`, `src/main/desktop/host-router.ts`)**:
-  - In `attachments.read`, `artifacts.read`, and `library.preview` (non-thumbnail), when a remote file is a video `<= 50 MiB`, register its downloaded bytes with `registerPreviewBuffer` and return `{ previewKind: 'video', previewUrl: registered.url }`.
-- **Desktop UI (`AttachmentPreviewModal.tsx`, `LibraryPreviewInspector.tsx`, `MessageAttachmentGallery.tsx`, `rich-blocks-and-artifacts.css`)**:
-  - Render `<video controls preload="metadata" playsinline src={videoPreviewUrl()} class="attachment-video-player" />` inside a calm L2 surface container (zero nested box-in-box clutter) with clean error fallback (`Retry` + `Show in Finder` / `Save to this Mac`).
+  - In `attachments.read`, `artifacts.read`, and `library.preview` (non-thumbnail), when a remote file is an inline-playable video `<= 50 MiB`, register its downloaded bytes with `registerPreviewBuffer` and return `{ previewKind: 'video', previewUrl: registered.url }`.
+- **Desktop UI (`AttachmentPreviewModal.tsx`, `LibraryPreviewInspector.tsx`, `WorkspaceFilePreviewModal.tsx`, `MessageAttachmentGallery.tsx`, `rich-blocks-and-artifacts.css`)**:
+  - Render `<video controls preload="metadata" playsinline src={videoPreviewUrl()} class="attachment-video-player" />` inside a calm L2 surface container (zero nested box-in-box clutter) with clean error fallback (`Retry` inside the alert card, alongside header `Show in Finder` / `Save to this Mac` actions), suppressing sidebar video playback while the Library fullscreen modal is open to avoid dual audio tracks.
   - Keep `MessageAttachmentGallery.tsx` rendering video attachments with the semantic video icon and metadata chip (plus play indicator) that opens `AttachmentPreviewModal` directly.
 
 ---

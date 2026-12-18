@@ -16,12 +16,12 @@ import { copyFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { HostError, type Handlers } from '../../shared/host';
-import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import { classifyAttachment } from './attachments';
 import { optionalText, text } from './common';
 import {
   buildUnifiedFilePreview,
+  isInlinePlayableVideo,
   MAX_INLINE_BINARY_PREVIEW_BYTES,
   MAX_INLINE_TEXT_PREVIEW_BYTES,
   MAX_LOCAL_PDF_PREVIEW_BYTES,
@@ -155,7 +155,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
 
       const isPdf = classified.mimeType === 'application/pdf' || ext === '.pdf';
       const isImage = classified.kind === 'image';
-      const isVideo = isVideoMimeOrExt(classified.mimeType, name);
+      const isVideo = isInlinePlayableVideo(name, classified.mimeType);
       const isOffice = ext === '.xlsx' || ext === '.csv' || ext === '.tsv' || ext === '.docx' || ext === '.pptx';
 
       let body: UnifiedFilePreviewBody;

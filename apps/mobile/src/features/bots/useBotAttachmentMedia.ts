@@ -254,12 +254,12 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       if (!targetBotId || !mountedRef.current) return;
       const remaining = computeRemainingAttachmentSlots(attachmentsRef.current.length);
       if (remaining <= 0) {
-        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'warning');
         return;
       }
       const batch = assets.slice(0, remaining);
       if (assets.length > remaining) {
-        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'warning');
       }
 
       const queued = batch.map((picked) => ({
@@ -305,7 +305,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         return;
       }
       if (!locationPrefs.enabled) {
-        flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'));
+        flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'), 'info');
         return;
       }
       if (locatingAttachment) return;
@@ -330,7 +330,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           );
           return;
         }
-        flashNotice(tMobile(language, 'mobile.bots.locationFailed'));
+        flashNotice(tMobile(language, 'mobile.bots.locationFailed'), 'error');
       } finally {
         setLocatingAttachment(false);
       }
@@ -374,10 +374,10 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         return;
       }
       if (result.code === 'LIMITED_LIBRARY') {
-        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'));
+        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'), 'info');
         return;
       }
-      flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'));
+      flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'), 'error');
       return;
     }
     await enqueuePickedAssets([result.asset]);
@@ -649,11 +649,11 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       onError: (err) => {
         if (!mountedRef.current) return;
         if (err instanceof Error) {
-          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'), 'error');
           return;
         }
         if (err.error !== 'aborted' && err.error !== 'no-speech') {
-          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'));
+          flashNotice(err.message || translateMobile(language, 'chatVoiceKeyboardHint'), 'error');
         }
       },
     });

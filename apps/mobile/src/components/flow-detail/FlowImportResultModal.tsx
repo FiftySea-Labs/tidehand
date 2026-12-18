@@ -1,9 +1,8 @@
 import { useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import type { MobileFlowSummary } from '../../features/flows/flowStore';
-import { normalizeDocumentPickerError } from '../../features/media/pickerHelpers';
+import { runDocumentPickerSingleFlight } from '../../features/media/pickerClient';
 import { createModalTransitionController } from '../../features/ui/modalTransition';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -24,16 +23,11 @@ export interface MobileFlowImportResultState {
 export async function pickAndParseFlowImportJson(
   language: MobileLanguage,
 ): Promise<{ payload: Record<string, unknown>; fileName?: string } | null> {
-  let picked: DocumentPicker.DocumentPickerResult;
-  try {
-    picked = await DocumentPicker.getDocumentAsync({
-      type: ['application/json', 'text/plain', '*/*'],
-      copyToCacheDirectory: true,
-      multiple: false,
-    });
-  } catch (err) {
-    throw normalizeDocumentPickerError(err);
-  }
+  const picked = await runDocumentPickerSingleFlight({
+    type: ['application/json', 'text/plain', '*/*'],
+    copyToCacheDirectory: true,
+    multiple: false,
+  });
   if (picked.canceled || !picked.assets?.length) return null;
   const asset = picked.assets[0]!;
   const raw = await FileSystem.readAsStringAsync(asset.uri, {

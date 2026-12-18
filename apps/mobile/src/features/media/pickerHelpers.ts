@@ -65,6 +65,21 @@ function defaultExtForVideoMime(mimeType: string): string {
 }
 
 /**
+ * Resolves a concrete `video/*` MIME type when the OS document/media picker returns
+ * an empty or generic `application/octet-stream` MIME for a known video extension.
+ */
+export function inferVideoMimeFromNameOrMime(
+  name?: string | null,
+  rawMime?: string | null,
+  fallbackUri?: string | null,
+): string {
+  const cleaned = (rawMime ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  if (cleaned.startsWith('video/')) return cleaned;
+  const ext = extractLowerExt(name) || extractLowerExt(fallbackUri);
+  return VIDEO_EXT_TO_MIME[ext] ?? 'video/mp4';
+}
+
+/**
  * Normalizes a photo or video asset returned by `expo-image-picker` into a typed
  * `PickedMobileAssetMeta`, ensuring video assets bypass image preprocessing and
  * receive accurate MIME types and fallback extensions.
@@ -85,7 +100,7 @@ export function normalizeLibraryPickerAsset(
     isVideoMedia(asset.fileName ?? asset.uri, rawMime || undefined);
 
   if (isVideo) {
-    const mimeType = rawMime.startsWith('video/') ? rawMime : (VIDEO_EXT_TO_MIME[ext] ?? 'video/mp4');
+    const mimeType = inferVideoMimeFromNameOrMime(asset.fileName, rawMime, asset.uri);
     const fallbackExt = VIDEO_EXT_TO_MIME[ext] ? ext : defaultExtForVideoMime(mimeType);
     const name = asset.fileName?.trim() || `video-${nowMs}-${index + 1}.${fallbackExt}`;
     return {
@@ -133,6 +148,47 @@ export function normalizeDocumentPickerError(err: unknown): Error {
     return err;
   }
   return new Error('PICKER_OPEN_FAILED');
+}
+
+/**
+ * Normalizes native `expo-image-picker` exceptions while preserving explicit permission codes.
+ */
+export function normalizeMediaPickerError(err: unknown): Error {
+  if (
+    err instanceof Error &&
+    (err.message === 'CAMERA_PERMISSION_DENIED' || err.message === 'PHOTO_PERMISSION_DENIED')
+  ) {
+    return err;
+  }
+  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (/MissingCameraPermission/i.test(message)) return new Error('CAMERA_PERMISSION_DENIED');
+  return new Error('PICKER_OPEN_FAILED');
+}
+
+/**
+ * Single-flight async guard ensuring concurrent native picker invocations fail cleanly
+ * with `busyErrorCode` (or return `null` when `busyErrorCode` is omitted) instead of racing UIKit.
+ */
+export function createSingleFlightPickerGuard(busyErrorCode?: string) {
+  let inFlight: Promise<unknown> | null = null;
+  return {
+    async run<T>(task: () => Promise<T>): Promise<T | null> {
+      if (inFlight) {
+        if (busyErrorCode) throw new Error(busyErrorCode);
+        return null;
+      }
+      const p = task();
+      inFlight = p;
+      try {
+        return await p;
+      } finally {
+        if (inFlight === p) inFlight = null;
+      }
+    },
+    isBusy(): boolean {
+      return inFlight !== null;
+    },
+  };
 }
 
 /**

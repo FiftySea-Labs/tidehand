@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { LibraryPreviewInspector } from '../../src/renderer/features/library/LibraryPreviewInspector';
 import { AttachmentPreviewModal } from '../../src/renderer/shared/execution/AttachmentPreviewModal';
 import type { AttachmentMeta } from '../../src/shared/host';
+import type { LibraryItem } from '../../src/shared/library';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 function makeVideoAttachment(overrides: Partial<AttachmentMeta> = {}): AttachmentMeta {
@@ -72,5 +74,55 @@ describe('AttachmentPreviewModal video playback', () => {
     expect(video).not.toBeNull();
     expect(video?.getAttribute('src')).toBe('tidehand-preview://asset/tok-remote/remote-demo.webm');
     expect(view.bridge.calls.some((c) => c.action === 'previewProtocol.registerAttachment')).toBe(false);
+  });
+
+  it('LibraryPreviewInspector shows error fallback instead of spinning forever on remote video without previewUrl', async () => {
+    const item: LibraryItem = {
+      id: 'ws:bot-1:demo.mp4',
+      entryKind: 'workspace_doc',
+      origin: 'workspace_doc',
+      name: 'demo.mp4',
+      category: 'media',
+      mimeType: 'video/mp4',
+      bytes: 2_048_000,
+      sha256: 'b'.repeat(64),
+      createdAt: Date.now(),
+      status: 'available',
+      provenance: {
+        sourceKind: 'bot',
+        sourceId: 'bot-1',
+        sourceName: 'Test BOT',
+        workspaceRelPath: 'demo.mp4',
+      },
+    };
+
+    view = renderWithProviders(
+      () => <LibraryPreviewInspector item={item} canSendToBot={false} onSendToBot={() => {}} onClose={() => {}} />,
+      {
+        remoteHost: {
+          hostId: 'host-remote-1',
+          alias: 'Studio Mac',
+          hostName: 'Studio Mac',
+          fingerprint: 'fp-1',
+          relayUrl: 'https://relay.example.com',
+          pairedAt: Date.now(),
+          connectionState: { kind: 'online', route: 'relay', connectedAt: Date.now() },
+          subscriptionMode: 'full',
+          pendingAttentionCount: 0,
+        },
+        handlers: {
+          'library.preview': () => ({
+            item,
+            previewKind: 'video',
+            reason: 'TRANSFER_REQUIRED',
+          }),
+        },
+      },
+    );
+
+    await flushUi(5);
+    const alert = view.container.querySelector('.attachment-image-error-card[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent ?? '').toMatch(/Could not play this video/i);
   });
 });

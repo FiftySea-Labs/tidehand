@@ -35,7 +35,7 @@ export interface MobileImagePreprocessPlan {
   resize: MobileImageResizeTarget | null;
   format: 'jpeg' | 'png';
   compress: number;
-  /** Mandatory format conversion (e.g. HEIC -> JPEG) kept even if byte size is similar (within 20 MiB cap). */
+  /** Mandatory format conversion (e.g. HEIC -> JPEG) kept even if byte size is similar (within 50 MiB cap). */
   mandatoryTranscode?: boolean;
 }
 
@@ -248,7 +248,7 @@ export async function cleanupPreprocessedTempUri(uri?: string | null): Promise<v
  * - Honors the user's "Send original photos" (`fullQuality`) setting;
  * - Bounds dimensions via `planUploadImageResize` (2048px long edge, 800px short-edge floor for scrolling screenshots);
  * - Preserves PNG sharpness when resizing screenshots, transcodes HEIC to JPEG, and skips GIF/SVG/AVIF;
- * - Keeps the processed file strictly when it shrinks bytes (or on mandatory HEIC->JPEG within 20 MiB);
+ * - Keeps the processed file strictly when it shrinks bytes (or on mandatory HEIC->JPEG within 50 MiB);
  * - Releases native handles and cleans up discarded temporary files deterministically.
  */
 export async function preprocessMobileImageForUpload(

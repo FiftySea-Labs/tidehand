@@ -1,5 +1,8 @@
+import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import type { MobileFlowInputField } from '../flows/flowStore';
+import { getLocalFileSize } from './nativeFileIo';
 import { readPickedFileBytes, selectDocumentFile, selectPhotoFromLibrary } from './pickerClient';
+import { MOBILE_MAX_UPLOAD_BYTES } from './transferClient';
 import { cleanupPreprocessedTempUri, preprocessMobileImageForUpload } from './uploadImagePreprocess';
 
 export interface PickAndUploadFlowInputResult {
@@ -39,6 +42,13 @@ export async function pickAndUploadFlowInputFile(params: {
           })
         : { uri: picked.uri, name: picked.name, mimeType: picked.mimeType, isTempOutput: false };
     if (prepared.isTempOutput) tempUri = prepared.uri;
+    const preflightSize =
+      (typeof prepared.size === 'number' && prepared.size > 0 ? prepared.size : undefined) ??
+      (typeof picked.fileSize === 'number' && picked.fileSize > 0 ? picked.fileSize : undefined) ??
+      (await getLocalFileSize(prepared.uri));
+    if (typeof preflightSize === 'number' && preflightSize > MOBILE_MAX_UPLOAD_BYTES) {
+      throw new RemoteProtocolError('ATTACHMENT_TOO_LARGE', { maxBytes: MOBILE_MAX_UPLOAD_BYTES });
+    }
     const bytes = await readPickedFileBytes(prepared.uri);
     const uploaded = await params.uploadAttachment(
       { kind: 'flow', id: params.flowId },

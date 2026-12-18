@@ -11,6 +11,7 @@ import {
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
+import { isInlinePlayableVideo } from '../domains/file-preview';
 import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST } from '../remote-client/capabilities';
 import type { DesktopRemoteClientPool } from '../remote-client/pool';
@@ -189,7 +190,7 @@ export async function tryHandleDesktopRemoteBridgeAction(
           },
         };
       }
-      if (isVideoMimeOrExt(mimeType, downloaded.name) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+      if (isInlinePlayableVideo(downloaded.name, mimeType) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
         try {
           const registered = registerPreviewBuffer({
             bytes: downloaded.bytes,
@@ -346,29 +347,43 @@ export async function tryHandleDesktopRemoteBridgeAction(
           });
           downloadedBytes = dl.bytes;
         }
-        if (preview.previewKind === 'video' && downloadedBytes && downloadedBytes.byteLength <= MAX_ATTACHMENT_BYTES) {
-          const resolvedName = preview.item?.name || 'video.mp4';
-          const resolvedMime = classifyAttachment(resolvedName, downloadedMime || preview.item?.mimeType).mimeType;
-          try {
-            const registered = registerPreviewBuffer({
-              bytes: downloadedBytes,
-              name: resolvedName,
-              mimeType: resolvedMime,
-            });
-            const { reason: _dropReason, ...rest } = preview;
-            return {
-              ok: true,
-              value: {
-                ...rest,
-                previewKind: 'video',
-                previewUrl: registered.url,
-              },
-            };
-          } catch {
-            // Unsupported video container falls through to graceful fallback.
+        if (preview.previewKind === 'video') {
+          if (downloadedBytes && downloadedBytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+            const resolvedName = preview.item?.name || 'video.mp4';
+            const resolvedMime = classifyAttachment(resolvedName, downloadedMime || preview.item?.mimeType).mimeType;
+            if (isInlinePlayableVideo(resolvedName, resolvedMime)) {
+              try {
+                const registered = registerPreviewBuffer({
+                  bytes: downloadedBytes,
+                  name: resolvedName,
+                  mimeType: resolvedMime,
+                });
+                const { reason: _dropReason, ...rest } = preview;
+                return {
+                  ok: true,
+                  value: {
+                    ...rest,
+                    previewKind: 'video',
+                    previewUrl: registered.url,
+                  },
+                };
+              } catch {
+                // Unsupported video container falls through to clean unsupported downgrade below.
+              }
+            }
           }
+          // Never return a dangling remote `previewKind: 'video'` without `previewUrl` (e.g. `ws:*` docs or unsupported containers).
+          const { reason: _dropReason, ...rest } = preview;
+          return {
+            ok: true,
+            value: {
+              ...rest,
+              previewKind: 'unsupported',
+              reason: 'BINARY_PREVIEW_UNSUPPORTED',
+            },
+          };
         }
-        if (preview.previewKind !== 'video' && downloadedBytes && downloadedBytes.byteLength <= 15 * 1024 * 1024) {
+        if (downloadedBytes && downloadedBytes.byteLength <= 15 * 1024 * 1024) {
           const mime =
             preview.previewKind === 'pdf'
               ? 'application/pdf'

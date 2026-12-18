@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   clearPreviewEntries,
+  getPreviewBufferByteTotal,
   handlePreviewRequest,
+  MAX_TOTAL_PREVIEW_BUFFER_BYTES,
   PREVIEW_SCHEME,
   registerPreviewBuffer,
   registerPreviewFile,
@@ -103,8 +105,46 @@ test('preview-protocol streams video files and buffers with HTTP HEAD and Range 
     assert.equal(openRange.headers.get('content-type'), 'video/webm');
     assert.equal(openRange.headers.get('content-range'), 'bytes 10-15/16');
     assert.equal(await openRange.text(), 'ABCDEF');
+
+    // Non-GET/HEAD HTTP methods return 405 Method Not Allowed.
+    const postRes = await handlePreviewRequest(new Request(fileReg.url, { method: 'POST' }));
+    assert.equal(postRes.status, 405);
+    assert.equal(postRes.headers.get('allow'), 'GET, HEAD');
+
+    // RFC 9110 strict decimal Range validation rejects scientific/hex/signed syntax.
+    for (const badRange of ['bytes=1e1-15', 'bytes=0x0-5', 'bytes=+0-5', 'bytes=-1e1']) {
+      const badRes = await handlePreviewRequest(new Request(fileReg.url, { headers: { Range: badRange } }));
+      assert.equal(badRes.status, 416, `expected 416 for ${badRange}`);
+    }
+
+    // Repeated registration of identical bytes deduplicates instead of inflating RAM.
+    const dedupReg = registerPreviewBuffer({
+      bytes: Buffer.from(payload),
+      name: 'remote-copy.webm',
+      mimeType: 'video/webm',
+    });
+    assert.equal(dedupReg.id, bufReg.id);
   } finally {
     clearPreviewEntries();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('preview-protocol enforces aggregate in-memory buffer byte cap via FIFO eviction', async () => {
+  clearPreviewEntries();
+  try {
+    const chunkBytes = 45 * 1024 * 1024;
+    const regs: Array<{ id: string; url: string }> = [];
+    for (let i = 0; i < 4; i++) {
+      const buf = Buffer.alloc(chunkBytes, i + 1);
+      regs.push(registerPreviewBuffer({ bytes: buf, name: `vid-${i}.mp4`, mimeType: 'video/mp4' }));
+    }
+    assert.ok(getPreviewBufferByteTotal() <= MAX_TOTAL_PREVIEW_BUFFER_BYTES);
+    const evictedRes = await handlePreviewRequest(new Request(regs[0]!.url, { method: 'HEAD' }));
+    assert.equal(evictedRes.status, 404);
+    const newestRes = await handlePreviewRequest(new Request(regs[3]!.url, { method: 'HEAD' }));
+    assert.equal(newestRes.status, 200);
+  } finally {
+    clearPreviewEntries();
   }
 });

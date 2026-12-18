@@ -10,7 +10,7 @@ import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { HostError, type Data, type HostResponse, type ObjectRef } from '../../shared/host';
 import { isLocalAlwaysHostAction } from '../../shared/local-host-actions';
 import { classifyAttachment } from '../domains/attachments';
-import { isVideoMimeOrExt } from '../platform/video-transcoder';
+import { isInlinePlayableVideo } from '../domains/file-preview';
 import {
   downloadArtifactFromRemoteHost,
   uploadBufferToRemoteHost,
@@ -546,7 +546,7 @@ export function createHostRouter(options: HostRouterOptions) {
             },
           };
         }
-        if (isVideoMimeOrExt(mimeType, downloaded.name) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+        if (isInlinePlayableVideo(downloaded.name, mimeType) && downloaded.bytes.byteLength <= MAX_ATTACHMENT_BYTES) {
           try {
             const registered = registerPreviewBuffer({
               bytes: downloaded.bytes,

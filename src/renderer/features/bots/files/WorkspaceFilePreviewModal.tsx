@@ -79,6 +79,7 @@ export function WorkspaceFilePreviewModal(props: {
     setLoadError(undefined);
     setImageError(false);
     setPdfError(false);
+    setVideoError(false);
     try {
       if (remote.isRemote()) {
         const res = await invoke<{

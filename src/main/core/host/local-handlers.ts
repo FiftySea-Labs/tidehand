@@ -233,6 +233,17 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runs.get(input.runId)) {
         throw new HostError('INVALID_INPUT');
       }
+      const artifactRecord = store.get<{ id: string; runId: string; name: string }>(
+        STORE_TABLES.artifacts,
+        input.artifactId,
+      );
+      if (artifactRecord && artifactRecord.runId === input.runId) {
+        const diskPath = artifacts.filePath(artifactRecord.id);
+        if (diskPath && existsSync(diskPath)) {
+          const { mimeType } = classifyAttachment(artifactRecord.name);
+          return registerPreviewFile({ filePath: diskPath, name: artifactRecord.name, mimeType });
+        }
+      }
       const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
       const { mimeType } = classifyAttachment(artifact.name);
       return registerPreviewBuffer({ bytes, name: artifact.name, mimeType });

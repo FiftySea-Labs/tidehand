@@ -39,7 +39,7 @@ import { parseImageDimensions } from './image-dimensions';
 import { safeRealpathSync } from './safe-realpath';
 
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
-import { buildUnifiedFilePreview } from './file-preview';
+import { buildUnifiedFilePreview, isInlinePlayableVideo } from './file-preview';
 export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE };
 const MAX_INLINE_TEXT_PREVIEW = 32_000;
 const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
@@ -165,8 +165,13 @@ export function classifyAttachment(
   const ext = extname(name).toLowerCase();
   const lower = name.toLowerCase();
   const dangerous = DANGEROUS_EXTS.has(ext);
+  const normalizedInputMime = mimeType && /^[\w.+-]+\/[\w.+-]+$/i.test(mimeType) ? mimeType.toLowerCase() : undefined;
+  const isGenericBinaryMime =
+    normalizedInputMime === 'application/octet-stream' || normalizedInputMime === 'binary/octet-stream';
   const resolvedMime =
-    (mimeType && /^[\w.+-]+\/[\w.+-]+$/i.test(mimeType) ? mimeType.toLowerCase() : MIME_BY_EXT[ext]) ??
+    (!isGenericBinaryMime ? normalizedInputMime : undefined) ??
+    MIME_BY_EXT[ext] ??
+    normalizedInputMime ??
     'application/octet-stream';
   if (IMAGE_EXTS.has(ext) || resolvedMime.startsWith('image/')) {
     return { kind: 'image', mimeType: resolvedMime, dangerous };
@@ -722,28 +727,48 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       const attachmentId = text(input.attachmentId ?? input.id, 'attachmentId', 200);
       const requestedSheet = optionalText(input.sheet, 'sheet', 120);
       const meta = getScoped(owner, attachmentId);
+      const resolvedMime = classifyAttachment(meta.name, meta.mimeType).mimeType;
+      const normalizedMeta = resolvedMime !== meta.mimeType ? { ...meta, mimeType: resolvedMime } : meta;
+      // Avoid synchronously reading up to 50 MiB local videos into main-process RAM;
+      // renderer streams them over `tidehand-preview://` via HTTP Range requests.
+      if (isInlinePlayableVideo(normalizedMeta.name, normalizedMeta.mimeType)) {
+        if (!blobExists(meta.id)) throw new HostError('ATTACHMENT_UNAVAILABLE');
+        const dest = blobPath(meta.id);
+        let sizeBytes = normalizedMeta.bytes;
+        if (dest && existsSync(dest)) {
+          try {
+            sizeBytes = statSync(dest).size;
+          } catch {
+            // Fall back to stored byte count.
+          }
+        }
+        if (sizeBytes > MAX_ATTACHMENT_BYTES) {
+          return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW', meta: normalizedMeta };
+        }
+        return { previewKind: 'video', meta: normalizedMeta };
+      }
       const bytes = readBlob(meta);
-      const unified = buildUnifiedFilePreview({ name: meta.name, mimeType: meta.mimeType }, bytes, {
+      const unified = buildUnifiedFilePreview({ name: normalizedMeta.name, mimeType: normalizedMeta.mimeType }, bytes, {
         requestedSheet,
       });
-      if (meta.kind === 'text') {
+      if (normalizedMeta.kind === 'text') {
         const truncated = bytes.length > MAX_INLINE_TEXT_PREVIEW * 4;
         return {
           ...unified,
-          meta,
+          meta: normalizedMeta,
           text: unified.text ?? bytes.subarray(0, MAX_INLINE_TEXT_PREVIEW * 4).toString('utf8'),
           truncated: unified.truncated ?? truncated,
         };
       }
-      if (meta.kind === 'image' && bytes.length <= MAX_PREVIEW_BYTES) {
+      if (normalizedMeta.kind === 'image' && bytes.length <= MAX_PREVIEW_BYTES) {
         return {
           ...unified,
-          meta,
+          meta: normalizedMeta,
           base64: bytes.toString('base64'),
-          dataUrl: unified.dataUrl ?? `data:${meta.mimeType};base64,${bytes.toString('base64')}`,
+          dataUrl: unified.dataUrl ?? `data:${normalizedMeta.mimeType};base64,${bytes.toString('base64')}`,
         };
       }
-      return { ...unified, meta };
+      return { ...unified, meta: normalizedMeta };
     },
     'attachments.list': (input) => {
       const owner = resolveOwnerInput(input);

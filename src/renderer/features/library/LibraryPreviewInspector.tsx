@@ -112,9 +112,10 @@ export function LibraryPreviewInspector(props: {
       status: props.item.status,
       previewKind: preview.data()?.previewKind,
       previewUrl: preview.data()?.previewUrl,
+      loading: preview.loading(),
       isRemote: remote.isRemote(),
     }),
-    ({ itemId, status, previewKind, previewUrl, isRemote }) => {
+    ({ itemId, status, previewKind, previewUrl, loading, isRemote }) => {
       if (status !== 'available' || previewKind !== 'video') {
         setVideoPreviewUrl(undefined);
         setVideoError(false);
@@ -127,6 +128,9 @@ export function LibraryPreviewInspector(props: {
       }
       if (isRemote) {
         setVideoPreviewUrl(undefined);
+        if (!loading) {
+          setVideoError(true);
+        }
         return;
       }
       let cancelled = false;
@@ -211,29 +215,34 @@ export function LibraryPreviewInspector(props: {
 
         <Match when={data.previewKind === 'video'}>
           <Show
-            when={videoPreviewUrl() && !videoError()}
-            fallback={
-              <Show when={videoError()} fallback={<Loading active />}>
-                <div class="attachment-image-error-card" role="alert">
-                  <Icon name="alertCircle" size="md" />
-                  <div class="attachment-image-error-copy">
-                    <strong>{data.item.name}</strong>
-                    <span class="muted">{t('common.media.videoDecodeFailed')}</span>
-                  </div>
-                </div>
-              </Show>
-            }
+            when={inModal || !fullscreen()}
+            fallback={<p class="library-preview-note">{t('common.action.preview')}</p>}
           >
-            <div class={inModal ? 'attachment-video-stage' : 'library-preview-video-wrap'}>
-              <video
-                class={inModal ? 'attachment-video-player' : 'library-preview-video'}
-                src={videoPreviewUrl()}
-                controls
-                preload="metadata"
-                playsinline
-                onError={() => setVideoError(true)}
-              />
-            </div>
+            <Show
+              when={videoPreviewUrl() && !videoError()}
+              fallback={
+                <Show when={videoError()} fallback={<Loading active />}>
+                  <div class="attachment-image-error-card" role="alert">
+                    <Icon name="alertCircle" size="md" />
+                    <div class="attachment-image-error-copy">
+                      <strong>{data.item.name}</strong>
+                      <span class="muted">{t('common.media.videoDecodeFailed')}</span>
+                    </div>
+                  </div>
+                </Show>
+              }
+            >
+              <div class={inModal ? 'attachment-video-stage' : 'library-preview-video-wrap'}>
+                <video
+                  class={inModal ? 'attachment-video-player' : 'library-preview-video'}
+                  src={videoPreviewUrl()}
+                  controls
+                  preload="metadata"
+                  playsinline
+                  onError={() => setVideoError(true)}
+                />
+              </div>
+            </Show>
           </Show>
         </Match>
 

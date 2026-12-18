@@ -196,16 +196,19 @@ export function AttachmentPreviewModal(props: {
 
   // Stream video attachments/artifacts over the isolated `tidehand-preview://` Range protocol.
   createEffect(
-    () => ({
-      kind: effectivePreviewKind(),
-      previewUrl: payload().data()?.previewUrl,
-      loading: payload().loading(),
-      isRemote: remote.isRemote(),
-      attId: props.attachment?.id,
-      owner: resolvedOwner(),
-      artId: props.artifact?.id,
-      artRunId: props.artifact?.runId,
-    }),
+    () => {
+      const isRemote = remote.isRemote();
+      return {
+        kind: effectivePreviewKind(),
+        previewUrl: payload().data()?.previewUrl,
+        loading: isRemote ? payload().loading() : false,
+        isRemote,
+        attId: props.attachment?.id,
+        owner: resolvedOwner(),
+        artId: props.artifact?.id,
+        artRunId: props.artifact?.runId,
+      };
+    },
     ({ kind, previewUrl, loading, isRemote, attId, owner, artId, artRunId }) => {
       if (kind !== 'video') {
         setVideoPreviewUrl(undefined);
