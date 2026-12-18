@@ -677,6 +677,7 @@ export function createPlaywrightBrowserDriver(options: {
 
   async function closeProfileSession(profileKey: string): Promise<void> {
     bumpSessionEpoch(profileKey);
+    const abandonedOpening = opening.get(profileKey);
     opening.delete(profileKey);
     const sess = sessions.get(profileKey);
     if (sess) {
@@ -691,6 +692,17 @@ export function createPlaywrightBrowserDriver(options: {
       }
       if (sess) {
         await closeResourcesBounded(sess.browser, sess.context);
+      }
+      if (!options.electronController && abandonedOpening) {
+        // Wait briefly for an invalidated non-Electron persistent launch to self-close and release SingletonLock.
+        await withTimeout(
+          abandonedOpening.then(
+            () => {},
+            () => {},
+          ),
+          Math.max(SESSION_CLOSE_TIMEOUT_MS, 5_000),
+          'abandonedOpening.close',
+        ).catch(() => {});
       }
     })();
     closing.set(profileKey, closeTask);
