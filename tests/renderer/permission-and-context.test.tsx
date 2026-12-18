@@ -81,6 +81,25 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     });
   });
 
+  const ownerAcl = {
+    principalId: 'owner',
+    displayName: 'Owner',
+    preset: 'owner' as const,
+    isOwner: true,
+    aclVersion: 1,
+    botModes: {},
+    flowModes: {},
+    capabilities: {
+      canApproveTools: 'full' as const,
+      workspaceBrowseAndDiff: true,
+      workspaceApplyUndo: true,
+      artifactDownload: true,
+      attachmentUpload: true,
+      canSelectBotModel: true,
+      canToggleSchedules: true,
+    },
+  };
+
   it('blocks trusted policy upgrade over remote relay sessions and shows read-only toast', async () => {
     const now = Date.now();
     view = renderWithProviders(() => <PermissionPolicyPill bot={makeBot()} sessionId="sess-1" />, {
@@ -95,6 +114,7 @@ describe('PermissionPolicyPill and ContextGauge', () => {
         route: 'relay',
         subscriptionMode: 'full',
         pendingAttentionCount: 0,
+        effectiveAcl: ownerAcl,
       },
     });
     await flushUi();
@@ -130,6 +150,7 @@ describe('PermissionPolicyPill and ContextGauge', () => {
         route: 'relay',
         subscriptionMode: 'full',
         pendingAttentionCount: 0,
+        effectiveAcl: ownerAcl,
         capabilities: ['mobile-manage-v1', REMOTE_PRIVILEGE_ELEVATE_CAPABILITY],
       },
     });

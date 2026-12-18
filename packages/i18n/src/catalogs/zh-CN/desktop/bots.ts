@@ -49,6 +49,7 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.confirmRewind': '确认回退',
   'desktop.bots.conflict': '存在外部修改冲突',
   'desktop.bots.connectAnAiModelProvider': '接入任意 AI 模型供应商后，即可开始与助手对话和运行流程。',
+  'desktop.bots.remoteHostNoModelProvider': '远端宿主尚未配置可用的 AI 模型供应商，请在宿主电脑上配置。',
   'desktop.bots.context': '上下文',
   'desktop.bots.contextCompacted': '已完成上下文压缩',
   'desktop.bots.contextCompacted2': '已压缩上下文',

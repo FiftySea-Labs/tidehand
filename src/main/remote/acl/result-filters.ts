@@ -1020,9 +1020,26 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       const authorizedBots = ctx.store
         .list<Item & { archived?: boolean; selection?: { modelId?: string; connectionId?: string } }>('bots')
         .filter((b) => !b.archived && isBotReadable(getBotGrantMode(policy, b.id)));
+      const authorizedBotModeById = new Map(authorizedBots.map((b) => [b.id, getBotGrantMode(policy, b.id)]));
       const usedModelIds = new Set(
         authorizedBots.map((b) => b.selection?.modelId).filter((id): id is string => typeof id === 'string'),
       );
+      for (const sess of ctx.store.list<
+        Item & {
+          botId?: string;
+          archived?: boolean;
+          ownerPrincipalId?: string;
+          visibility?: 'private' | 'shared';
+          modelOverride?: { kind?: string; modelId?: string };
+        }
+      >(STORE_TABLES.bot_sessions)) {
+        if (sess.archived || typeof sess.botId !== 'string') continue;
+        const botMode = authorizedBotModeById.get(sess.botId);
+        if (!botMode || !canAccessSession(policy, botMode, sess)) continue;
+        if (sess.modelOverride?.kind === 'direct' && typeof sess.modelOverride.modelId === 'string') {
+          usedModelIds.add(sess.modelOverride.modelId);
+        }
+      }
       const rawModels = (Array.isArray(raw.models) ? raw.models : []).filter((m) => {
         if (!m || typeof m !== 'object') return false;
         const item = m as Record<string, unknown>;
@@ -1062,6 +1079,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             });
       return {
         connections: [],
+        connectionsScrubbed: true,
         models: filteredModels,
         routes: [],
       };

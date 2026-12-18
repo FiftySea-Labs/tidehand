@@ -286,10 +286,12 @@ test('AC-M18-1: Default-Deny resource isolation, anti-enumeration, Fail-Closed, 
     assert.equal(modelsRes.ok, true);
     const catalog = modelsRes.value as {
       connections: unknown[];
+      connectionsScrubbed?: boolean;
       routes: unknown[];
       models: Array<{ modelId: string }>;
     };
     assert.deepEqual(catalog.connections, []);
+    assert.equal(catalog.connectionsScrubbed, true);
     assert.deepEqual(catalog.routes, []);
     assert.deepEqual(
       catalog.models.map((m) => m.modelId),

@@ -75,6 +75,7 @@ import {
   findBotTranscriptMatches,
   isStepCommittedSelection,
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
+  resolveBotModelSetupBannerMode,
 } from './page/bot-page-actions';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
 import {
@@ -489,10 +490,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   );
 
-  const needsModelSetup = () => {
-    const dir = models.data();
-    return Boolean(dir && Array.isArray(dir.connections) && dir.connections.length === 0);
-  };
+  const modelSetupBannerMode = createMemo(() =>
+    resolveBotModelSetupBannerMode({
+      directory: models.data(),
+      isRemote: remote.isRemote(),
+      canManage: remote.canManage(),
+      hostOnline: remote.activeHost()?.connectionState.kind === 'online',
+      offlineFallback: models.offlineFallback(),
+    }),
+  );
 
   const isStepCommittedConnection = createMemo(() =>
     isStepCommittedSelection(models.data(), session()?.modelOverride, props.bot.selection),
@@ -1119,7 +1125,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         }}
         onDismissFailedRun={(runId) => setDismissedFailedRunId(runId)}
         onNotice={showNotice}
-        needsModelSetup={needsModelSetup()}
+        modelSetupBannerMode={modelSetupBannerMode()}
         share={share}
         onStepsCollapse={() => scrollController.restoreFollowTailIfAtBottom()}
         getScrollElement={() => scroll}

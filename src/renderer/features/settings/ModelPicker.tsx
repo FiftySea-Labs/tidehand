@@ -1,8 +1,9 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
 import { quotaRemainingPercentForModel } from '../../../shared/model-routing';
 import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
 import { createHostQuery, invoke } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -20,11 +21,64 @@ type SourceItem = {
   key: string;
   name: string;
   count: number;
-  kind: 'favorites' | 'recent' | 'routes' | 'provider' | 'connection';
+  kind: 'favorites' | 'recent' | 'routes' | 'provider' | 'connection' | 'available';
 };
 const routingKey = 'routes';
 const favoritesKey = 'favorites';
 const recentKey = 'recent';
+const availableKey = 'available';
+
+function resolvedModelId(model: Pick<ModelChoice, 'id' | 'modelId'>): string {
+  return model.modelId || model.id;
+}
+
+function matchesDirectModel(
+  model: Pick<ModelChoice, 'id' | 'modelId' | 'connectionId'>,
+  selection: { connectionId?: string; modelId: string },
+): boolean {
+  const idMatch = model.id === selection.modelId || model.modelId === selection.modelId;
+  if (!idMatch) return false;
+  if (!model.connectionId || !selection.connectionId) return true;
+  return model.connectionId === selection.connectionId;
+}
+
+/**
+ * Returns true when `models.list` carries an ACL-scrubbed non-owner catalog
+ * where owner `connections` are intentionally empty while selectable/display models remain.
+ */
+export function isScrubbedModelDirectory(directory: ModelDirectory | undefined): boolean {
+  if (!directory) return false;
+  if (directory.connectionsScrubbed === true) return true;
+  return directory.connections.length === 0 && directory.models.length > 0;
+}
+
+/**
+ * Checks whether a persisted model selection is unavailable in the given model catalog.
+ * Handles both owner catalogs (connection + model validation) and ACL-scrubbed non-owner
+ * catalogs (model-only validation when `connections` is intentionally empty).
+ */
+export function isModelSelectionUnavailable(
+  directory: ModelDirectory | undefined,
+  selection: ModelSelection | undefined,
+): boolean {
+  if (!directory || !selection) return false;
+  const scrubbed = isScrubbedModelDirectory(directory);
+  if (selection.kind === 'direct') {
+    if (!scrubbed) {
+      const conn = directory.connections.find(
+        (item) => item.id === selection.connectionId && item.enabled && !item.disconnected && !item.removed,
+      );
+      if (!conn) return true;
+    }
+    const matched = directory.models.find(
+      (item) => matchesDirectModel(item, selection) && item.available !== false && !item.disabled,
+    );
+    return !matched;
+  }
+  if (scrubbed) return false;
+  const route = directory.routes.find((item) => item.id === selection.routeId && item.kind === selection.kind);
+  return !route || route.removed === true || (!route.enabled && !route.automatic);
+}
 
 function sourceKey(selection?: ModelSelection): string {
   if (!selection) return '';
@@ -65,11 +119,10 @@ function members(directory: ModelDirectory, route: ModelRoute, modelKey?: string
 export function modelLabel(directory: ModelDirectory | undefined, selection?: ModelSelection): string {
   if (!selection) return '';
   if (selection.kind === 'direct') {
-    const model = directory?.models.find(
-      (item) => item.connectionId === selection.connectionId && item.id === selection.modelId,
-    );
+    const model = directory?.models.find((item) => matchesDirectModel(item, selection));
     const connection = directory?.connections.find((item) => item.id === selection.connectionId);
-    return connection ? `${model?.name || selection.modelId} · ${connection.name}` : selection.modelId;
+    const displayName = model?.name || selection.modelId;
+    return connection ? `${displayName} · ${connection.name}` : displayName;
   }
   const route = directory?.routes.find((item) => item.id === selection.routeId);
   if (selection.kind === 'modelRoute') return route?.name ?? selection.routeId;
@@ -94,13 +147,16 @@ export function ModelPicker(props: {
   onChange: (selection?: ModelSelection) => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const catalog = createHostQuery<ModelDirectory>('models.list');
   const [open, setOpen] = createSignal(props.autoOpen === true);
   const [browsed, setBrowsed] = createSignal<string>();
   const [search, setSearch] = createSignal('');
-  const [direct, setDirect] = createSignal(props.selection?.kind === 'direct');
+  const [direct, setDirect] = createSignal(untrack(() => props.selection?.kind === 'direct'));
   const [hidden, setHidden] = createSignal(false);
-  const compatible = (model: ModelChoice) => !props.requireTools || model.tools === true;
+  const scrubbedCatalog = () => isScrubbedModelDirectory(catalog.data());
+  const compatible = (model: ModelChoice) =>
+    !props.requireTools || model.tools === true || (scrubbedCatalog() && model.tools === undefined);
   let trigger: HTMLButtonElement | undefined;
 
   const favoriteIds = () => new Set((catalog.data()?.pickerPrefs?.favorites ?? []).map(selectionId));
@@ -114,7 +170,8 @@ export function ModelPicker(props: {
           : model.supplierLabel,
       );
     }
-    if (model.name !== model.id) parts.push(model.id);
+    const mid = resolvedModelId(model);
+    if (mid && model.name !== mid) parts.push(mid);
     return parts.length ? parts.join(' · ') : undefined;
   }
 
@@ -185,6 +242,21 @@ export function ModelPicker(props: {
   const sources = (): SourceItem[] => {
     const directory = catalog.data();
     if (!directory) return [];
+    if (isScrubbedModelDirectory(directory)) {
+      const selectableModels = directory.models.filter(
+        (model) => model.available !== false && !model.disabled && Boolean(model.connectionId) && compatible(model),
+      );
+      return selectableModels.length > 0
+        ? [
+            {
+              key: availableKey,
+              name: t('desktop.base.models'),
+              count: selectableModels.length,
+              kind: 'available' as const,
+            },
+          ]
+        : [];
+    }
     const pools = directory.routes.filter(
       (route) =>
         route.kind === 'providerRoute' &&
@@ -268,6 +340,21 @@ export function ModelPicker(props: {
   const choicesForSource = (key: string): Choice[] => {
     const directory = catalog.data();
     if (!directory || !key) return [];
+    if (key === availableKey) {
+      return directory.models
+        .filter(
+          (model) => model.available !== false && !model.disabled && Boolean(model.connectionId) && compatible(model),
+        )
+        .map((model) => {
+          const mid = resolvedModelId(model);
+          return {
+            selection: { kind: 'direct', connectionId: model.connectionId, modelId: mid },
+            label: model.name || mid,
+            subtitle: formatModelSubtitle(model),
+            models: [model],
+          };
+        });
+    }
     if (key === favoritesKey) return favoriteChoices();
     if (key === recentKey) return recentChoices();
     if (key === routingKey) {
@@ -333,7 +420,7 @@ export function ModelPicker(props: {
           [
             choice.label,
             choice.sourceName ?? '',
-            ...choice.models.flatMap((model) => [model.id, model.supplierLabel ?? '']),
+            ...choice.models.flatMap((model) => [resolvedModelId(model) ?? '', model.supplierLabel ?? '']),
           ].some((label) => label.toLocaleLowerCase().includes(term))),
     );
   };
@@ -343,9 +430,7 @@ export function ModelPicker(props: {
     const selected = props.selection;
     if (!directory || !selected) return [];
     if (selected.kind === 'direct') {
-      return directory.models.filter(
-        (model) => model.id === selected.modelId && model.connectionId === selected.connectionId,
-      );
+      return directory.models.filter((model) => matchesDirectModel(model, selected));
     }
     const route = directory.routes.find((item) => item.id === selected.routeId);
     return route ? members(directory, route, selected.kind === 'providerRoute' ? selected.modelKey : undefined) : [];
@@ -355,6 +440,13 @@ export function ModelPicker(props: {
     const directory = catalog.data();
     const chosen = props.selection;
     if (!directory || !chosen) return;
+    if (isScrubbedModelDirectory(directory)) {
+      if (chosen.kind === 'direct') {
+        const model = selectedModels()[0];
+        if (!model || model.available === false || model.disabled) return 'MODEL_DISABLED';
+      }
+      return;
+    }
     if (chosen.kind === 'direct') {
       const connection = directory.connections.find((item) => item.id === chosen.connectionId);
       if (!connection || connection.removed || !connection.enabled || connection.disconnected)
@@ -397,10 +489,12 @@ export function ModelPicker(props: {
 
   function pickChoice(choice: Choice) {
     if (!isSelected(choice)) props.onChange(choice.selection);
-    void invoke('models.recordRecent', { selection: choice.selection }).then(
-      () => catalog.refresh(),
-      () => {},
-    );
+    if (!remote.isRemote()) {
+      void invoke('models.recordRecent', { selection: choice.selection }).then(
+        () => catalog.refresh(),
+        () => {},
+      );
+    }
     if (!props.autoOpen) {
       setOpen(false);
       trigger?.focus();
@@ -516,29 +610,31 @@ export function ModelPicker(props: {
                 </For>
               </div>
 
-              <div class="model-picker-toggles">
-                <Show when={hasAutoMerged() || direct()}>
+              <Show when={!scrubbedCatalog()}>
+                <div class="model-picker-toggles">
+                  <Show when={hasAutoMerged() || direct()}>
+                    <button
+                      type="button"
+                      class="picker-toggle-chip"
+                      aria-pressed={direct() ? 'true' : 'false'}
+                      onClick={() => {
+                        setDirect(!direct());
+                        if (!sources().some((item) => item.key === source())) setBrowsed(sources()[0]?.key);
+                      }}
+                    >
+                      {t('desktop.settingsModels.specifySource')}
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="picker-toggle-chip"
-                    aria-pressed={direct() ? 'true' : 'false'}
-                    onClick={() => {
-                      setDirect(!direct());
-                      if (!sources().some((item) => item.key === source())) setBrowsed(sources()[0]?.key);
-                    }}
+                    aria-pressed={hidden() ? 'true' : 'false'}
+                    onClick={() => setHidden(!hidden())}
                   >
-                    {t('desktop.settingsModels.specifySource')}
+                    {t('desktop.settingsModels.hiddenModels')}
                   </button>
-                </Show>
-                <button
-                  type="button"
-                  class="picker-toggle-chip"
-                  aria-pressed={hidden() ? 'true' : 'false'}
-                  onClick={() => setHidden(!hidden())}
-                >
-                  {t('desktop.settingsModels.hiddenModels')}
-                </button>
-              </div>
+                </div>
+              </Show>
             </div>
 
             <ul class="model-picker-options" aria-label={t('desktop.base.model')}>
@@ -579,19 +675,21 @@ export function ModelPicker(props: {
                           </Show>
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        class={['picker-star-btn', { 'is-starred': starred(), 'row-secondary': !starred() }]}
-                        aria-label={
-                          starred()
-                            ? t('desktop.settingsModels.removeFromFavorites') + ' · ' + choice.label
-                            : t('desktop.settingsModels.addToFavorites') + ' · ' + choice.label
-                        }
-                        aria-pressed={starred() ? 'true' : 'false'}
-                        onClick={(event) => toggleFavorite(event, choice)}
-                      >
-                        <Icon name="star" size="sm" filled={starred()} />
-                      </button>
+                      <Show when={!remote.isRemote()}>
+                        <button
+                          type="button"
+                          class={['picker-star-btn', { 'is-starred': starred(), 'row-secondary': !starred() }]}
+                          aria-label={
+                            starred()
+                              ? t('desktop.settingsModels.removeFromFavorites') + ' · ' + choice.label
+                              : t('desktop.settingsModels.addToFavorites') + ' · ' + choice.label
+                          }
+                          aria-pressed={starred() ? 'true' : 'false'}
+                          onClick={(event) => toggleFavorite(event, choice)}
+                        >
+                          <Icon name="star" size="sm" filled={starred()} />
+                        </button>
+                      </Show>
                     </li>
                   );
                 }}

@@ -16,6 +16,7 @@ export function PermissionPolicySection(props: {
   executorKind: 'bot' | 'flow';
   policy: ExecutorPermissionPolicy;
   archived?: boolean;
+  readOnly?: boolean;
   embedded?: boolean;
   onChange: (next: ExecutorPermissionPolicy) => void;
 }) {
@@ -24,6 +25,7 @@ export function PermissionPolicySection(props: {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [pendingPolicy, setPendingPolicy] = createSignal<ExecutorPermissionPolicy | undefined>(undefined);
   let wrapEl: HTMLDivElement | undefined;
+  const isInteractive = () => !props.archived && !props.readOnly;
 
   const policyRank = (p: ExecutorPermissionPolicy) => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
 
@@ -56,7 +58,7 @@ export function PermissionPolicySection(props: {
 
   function selectPolicy(next: ExecutorPermissionPolicy) {
     setMenuOpen(false);
-    if (props.archived || next === props.policy) return;
+    if (!isInteractive() || next === props.policy) return;
     const isElevating = policyRank(next) > policyRank(props.policy);
     if (remote.isRemote() && (next === 'trusted' || isElevating)) {
       if (!remote.canElevatePrivilege()) {
@@ -80,16 +82,20 @@ export function PermissionPolicySection(props: {
       <button
         type="button"
         class="inspector-group-pill"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen() ? 'true' : 'false'}
+        aria-haspopup={isInteractive() ? 'menu' : undefined}
+        aria-expanded={isInteractive() && menuOpen() ? 'true' : undefined}
         aria-label={t('desktop.bots.permissionPolicy')}
-        disabled={props.archived}
-        onClick={() => setMenuOpen((prev) => !prev)}
+        disabled={!isInteractive()}
+        onClick={() => {
+          if (isInteractive()) setMenuOpen((prev) => !prev);
+        }}
       >
         <span>{currentLabel()}</span>
-        <Icon name="down" />
+        <Show when={isInteractive()}>
+          <Icon name="down" />
+        </Show>
       </button>
-      <Show when={menuOpen()}>
+      <Show when={isInteractive() && menuOpen()}>
         <div class="inspector-policy-menu" role="menu" aria-label={t('desktop.bots.permissionPolicy')}>
           <For each={options()}>
             {(item) => {
@@ -124,7 +130,7 @@ export function PermissionPolicySection(props: {
         </section>
       </Show>
 
-      <Show when={pendingPolicy()}>
+      <Show when={isInteractive() ? pendingPolicy() : undefined}>
         {(targetPolicy) => (
           <Modal
             title={

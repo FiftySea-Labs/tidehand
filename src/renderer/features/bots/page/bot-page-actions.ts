@@ -130,8 +130,41 @@ export async function dispatchBotA2uiAction(params: {
   return result;
 }
 
+export type ModelSetupBannerMode = 'none' | 'local' | 'remote_owner';
+
+/**
+ * Resolves whether the chat transcript should display a cold-start model setup banner.
+ * - Non-owner remote sessions receive ACL-scrubbed `connections: []` and have no privilege to
+ *   configure host providers, so the banner is strictly suppressed.
+ * - Remote offline/degraded fallback payloads never flash a false empty-provider warning.
+ * - Online remote owners with zero active host connections see a calm read-only remote notice
+ *   without a dead-end `settings/models` link.
+ */
+export function resolveBotModelSetupBannerMode(params: {
+  directory: ModelDirectory | undefined;
+  isRemote: boolean;
+  canManage: boolean;
+  hostOnline?: boolean;
+  offlineFallback?: boolean;
+}): ModelSetupBannerMode {
+  const { directory, isRemote, canManage, hostOnline, offlineFallback } = params;
+  if (!directory || !Array.isArray(directory.connections)) return 'none';
+  if (directory.connectionsScrubbed === true) return 'none';
+  if (isRemote) {
+    if (!canManage) return 'none';
+    if (offlineFallback || hostOnline === false) return 'none';
+  }
+  const hasActiveConnection = directory.connections.some(
+    (conn) => conn && !conn.removed && !conn.disconnected && conn.enabled !== false,
+  );
+  if (hasActiveConnection) return 'none';
+  return isRemote ? 'remote_owner' : 'local';
+}
+
 /**
  * Resolves whether the active model selection routes to a step-committed streaming plugin.
+ * Supports both owner catalogs (connection-level capabilities) and ACL-scrubbed non-owner
+ * catalogs where `connections` is empty and `streamingMode` is forwarded on model items.
  */
 export function isStepCommittedSelection(
   dir: ModelDirectory | undefined,
@@ -142,9 +175,14 @@ export function isStepCommittedSelection(
   const sel = sessionOverride ?? botSelection ?? dir.botSelection ?? dir.selection;
   if (!sel) return false;
   if (sel.kind === 'direct') {
-    return (
-      dir.connections.find((c) => c.id === sel.connectionId)?.pluginCapabilities?.streamingMode === 'step-committed'
+    const byConn = dir.connections.find((c) => c.id === sel.connectionId)?.pluginCapabilities?.streamingMode;
+    if (byConn) return byConn === 'step-committed';
+    const byModel = dir.models.find(
+      (m) =>
+        (m.id === sel.modelId || m.modelId === sel.modelId) &&
+        (!m.connectionId || !sel.connectionId || m.connectionId === sel.connectionId),
     );
+    return byModel?.streamingMode === 'step-committed';
   }
   const route = dir.routes.find((r) => r.id === sel.routeId);
   const firstCandidateId = route?.candidates.find((c) => c.enabled !== false)?.connectionId;

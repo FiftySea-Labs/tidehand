@@ -5,6 +5,7 @@ import { consumeOpenInspectorFiles } from '../library/library-helpers';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
+import { canEditBotConfigForHost, canEditBotDefaultModelForHost } from '../../app/remote-privilege-gates';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
@@ -192,6 +193,7 @@ export function BotInspector(props: {
               executor={executor()}
               selection={props.bot.selection}
               archived={props.bot.archived}
+              readOnly={!canEditBotDefaultModelForHost(remote.activeHost(), props.bot)}
               onSave={(selection) => saveBotPatch({ selection })}
             />
             <div class="inspector-group-row" data-inspector-target="extended-context">
@@ -211,6 +213,7 @@ export function BotInspector(props: {
               executorKind="bot"
               policy={policy()}
               archived={props.bot.archived}
+              readOnly={!canEditBotConfigForHost(remote.activeHost(), props.bot)}
               onChange={(permissionPolicy) => saveBotPatch({ permissionPolicy })}
             />
             <WorkspaceSummaryRow

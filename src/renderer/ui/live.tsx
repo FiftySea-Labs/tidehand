@@ -4,6 +4,8 @@ import { createEffect, createSignal, type ParentProps, Show } from 'solid-js';
 import type { Data, RunErrorDetail } from '../../shared/host';
 import { createHostAction, HostFailure, invoke } from '../app/host';
 import { href } from '../app/navigation';
+import { useRemoteContext } from '../app/remote-context';
+import { canConfigureHostModelsForHost } from '../app/remote-privilege-gates';
 import { useI18n } from '../i18n/preferences';
 import { Action } from './components';
 import { Icon } from './icons';
@@ -54,6 +56,7 @@ export function ErrorNotice(props: {
   showCode?: boolean;
 }) {
   const { t, formatError } = useI18n();
+  const remote = useRemoteContext();
   const errorCode = () =>
     props.error instanceof HostFailure ? props.error.code : typeof props.error === 'string' ? props.error : '';
   const errorDetails = () => (props.error instanceof HostFailure ? props.error.details : undefined);
@@ -65,6 +68,7 @@ export function ErrorNotice(props: {
       props.showCode !== false &&
       !props.onRetry &&
       !isOnModelSettingsRoute() &&
+      canConfigureHostModelsForHost(remote.activeHost()) &&
       ((code.startsWith('MODEL_RUNTIME_') && code !== 'MODEL_RUNTIME_CANCELLED') ||
         code === 'MODEL_NO_ELIGIBLE_CANDIDATE' ||
         code === 'MODEL_SELECTION_REQUIRED' ||

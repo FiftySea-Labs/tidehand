@@ -68,6 +68,7 @@ test('projectRemoteResult(models.list) excludes removed, disconnected, and disab
 test('projectRemoteResult(models.list) preserves ACL-scrubbed non-owner models when connections are empty', () => {
   const projected = projectRemoteResult('models.list', {
     connections: [],
+    connectionsScrubbed: true,
     models: [
       { id: 'm1', modelId: 'gpt-4o', name: 'GPT-4o' },
       { id: 'm2', modelId: 'disabled-model', name: 'Disabled', disabled: true },
@@ -75,11 +76,13 @@ test('projectRemoteResult(models.list) preserves ACL-scrubbed non-owner models w
     routes: [],
   }) as {
     connections: unknown[];
+    connectionsScrubbed?: boolean;
     models: Array<{ modelId: string }>;
     routes: unknown[];
   };
 
   deepEqual(projected.connections, []);
+  equal(projected.connectionsScrubbed, true);
   deepEqual(projected.routes, []);
   deepEqual(
     projected.models.map((m) => m.modelId),

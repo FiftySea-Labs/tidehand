@@ -12,6 +12,7 @@ import {
   refreshHostViews,
 } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
+import { canSwitchBotModelForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -639,7 +640,11 @@ export function SecondarySessionPane(props: {
                       retrying={action.pending()}
                       hasSessionModelOverride={Boolean(session()?.modelOverride)}
                       onResetModelAndRetry={
-                        props.bot.archived || session()?.archived ? undefined : () => resetModelAndRetryRun(failed().id)
+                        props.bot.archived ||
+                        session()?.archived ||
+                        !canSwitchBotModelForHost(remote.activeHost(), props.bot, session())
+                          ? undefined
+                          : () => resetModelAndRetryRun(failed().id)
                       }
                       onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
                       onEditAndResend={

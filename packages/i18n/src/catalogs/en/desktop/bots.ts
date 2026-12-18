@@ -49,6 +49,8 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.confirmRewind': 'Confirm rewind',
   'desktop.bots.conflict': 'Conflict',
   'desktop.bots.connectAnAiModelProvider': 'Connect an AI model provider to start chatting with your BOTs.',
+  'desktop.bots.remoteHostNoModelProvider':
+    'This remote host has no active AI model provider. Configure one on the host computer.',
   'desktop.bots.context': 'Context',
   'desktop.bots.contextCompacted': 'Context compacted',
   'desktop.bots.contextCompacted2': 'Context compacted',
