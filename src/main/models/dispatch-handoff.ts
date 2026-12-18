@@ -467,6 +467,7 @@ export function evaluateMidTurnAutoFallbackDecision(
   params: RouteFallbackContext & {
     effectiveCode: string;
     requiresVerification: boolean;
+    activeToolStall?: boolean;
     output: boolean;
     nonReplayableActivity: boolean;
     midTurnFallbackCount: number;
@@ -477,6 +478,7 @@ export function evaluateMidTurnAutoFallbackDecision(
     !params.snapshot.autoFallback ||
     params.selection.kind === 'direct' ||
     params.requiresVerification ||
+    params.activeToolStall ||
     !isMidTurnAutoFallbackEligibleCode(params.effectiveCode)
   ) {
     return { kind: 'none' };
@@ -504,6 +506,7 @@ function isNativePiConnection(conn: Connection): boolean {
  */
 export function evaluateStepRelayFallbackDecision(
   params: RouteFallbackContext & {
+    activeToolStall?: boolean;
     output: boolean;
     nonReplayableActivity: boolean;
     inFlightNonReadOnlyCount: number;
@@ -517,6 +520,7 @@ export function evaluateStepRelayFallbackDecision(
     !params.snapshot.autoFallback ||
     params.selection.kind === 'direct' ||
     !isNativePiConnection(params.connection) ||
+    params.activeToolStall ||
     params.output ||
     params.nonReplayableActivity ||
     params.inFlightNonReadOnlyCount > 0 ||

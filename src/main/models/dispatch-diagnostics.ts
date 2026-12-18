@@ -64,6 +64,12 @@ export function listSessionHandoffApprovals(sessionId: string | undefined): stri
   return [...(sessionHandoffApprovals.get(sessionId) ?? [])];
 }
 
+function sanitizeActiveTools(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const safeTools = raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  return safeTools.length > 0 ? safeTools : undefined;
+}
+
 export function pickDispatchDiagnosticDetails(err: unknown): Data | undefined {
   if (!(err instanceof HostError) || !err.details) return undefined;
   const out: Data = {};
@@ -105,16 +111,13 @@ export function pickDispatchDiagnosticDetails(err: unknown): Data | undefined {
   if (err.details.toolLoop && typeof err.details.toolLoop === 'object' && !Array.isArray(err.details.toolLoop)) {
     out.toolLoop = err.details.toolLoop;
   }
-  if (Array.isArray(err.details.activeTools)) {
-    const safeTools = err.details.activeTools.filter(
-      (item): item is string => typeof item === 'string' && item.length > 0,
-    );
-    if (safeTools.length > 0) out.activeTools = safeTools;
-  }
+  const activeTools = sanitizeActiveTools(err.details.activeTools);
+  if (activeTools) out.activeTools = activeTools;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function extractDispatchCutoffDetails(diagDetails: Data | undefined, error: unknown): Data {
+  const errorActiveTools = error instanceof HostError ? sanitizeActiveTools(error.details?.activeTools) : undefined;
   return {
     ...(diagDetails ?? {}),
     ...(error instanceof HostError && error.details
@@ -127,9 +130,22 @@ export function extractDispatchCutoffDetails(diagDetails: Data | undefined, erro
             : {}),
           ...(typeof error.details.actualBytes === 'number' ? { actualBytes: error.details.actualBytes } : {}),
           ...(typeof error.details.maxBytes === 'number' ? { maxBytes: error.details.maxBytes } : {}),
+          ...(errorActiveTools ? { activeTools: errorActiveTools } : {}),
         }
       : {}),
   };
+}
+
+/**
+ * Returns true when `MODEL_TURN_STALL_TIMEOUT` fired while one or more tools were
+ * actively executing (`activeTools.length > 0`). Switching to another LLM candidate
+ * cannot unblock a hung local/external tool invocation and would only burn a fresh
+ * watchdog cycle on the same stalled tool.
+ */
+export function isActiveToolStallCutoff(code: string, details: Data | undefined): boolean {
+  if (code !== 'MODEL_TURN_STALL_TIMEOUT') return false;
+  const activeTools = details?.activeTools;
+  return Array.isArray(activeTools) && activeTools.some((item) => typeof item === 'string' && item.trim().length > 0);
 }
 
 export function isDeterministicReadOnlySafeCutoffCode(code: string): boolean {

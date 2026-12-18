@@ -14,6 +14,7 @@ import { formatToolErrorText } from '../../shared/tool-errors';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import {
   extractDispatchCutoffDetails,
+  isActiveToolStallCutoff,
   isDeterministicReadOnlySafeCutoffCode,
   isMidTurnAutoFallbackEligibleCode,
   listSessionHandoffApprovals,
@@ -1034,8 +1035,9 @@ export async function dispatch(
         effectSummary.inFlightNonReadOnlyCount > 0 ||
         (resolveRuntimeHarnessKind(connection) === 'acp' && accepted && !effectSummary.anyToolCalled);
       const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
+      const activeToolStall = isActiveToolStallCutoff(effectiveCode, extraDetails);
       const offerSwitch = (blockedReason?: SwitchOffer['autoFallbackBlockedReason']) =>
-        selection.kind === 'direct'
+        selection.kind === 'direct' || activeToolStall
           ? undefined
           : makeSwitchOffer(candidate, connection, effectiveCode, true, blockedReason);
       const sharedFallbackCtx = {
@@ -1053,6 +1055,7 @@ export async function dispatch(
         excludedCanonicalModels,
         connection,
         handoffPolicy,
+        activeToolStall,
         output,
         nonReplayableActivity,
       };

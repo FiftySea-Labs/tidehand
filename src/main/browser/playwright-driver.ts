@@ -111,7 +111,8 @@ export function createPlaywrightBrowserDriver(options: {
     if (browser) {
       await withTimeout(browser.close(), SESSION_CLOSE_TIMEOUT_MS, 'browser.close').catch(() => {});
     } else if (context) {
-      await withTimeout(context.close(), SESSION_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
+      // Non-Electron persistent Chromium needs enough time under load to flush and unlink SingletonLock.
+      await withTimeout(context.close(), Math.max(SESSION_CLOSE_TIMEOUT_MS, 5_000), 'context.close').catch(() => {});
     }
   }
 
@@ -677,6 +678,7 @@ export function createPlaywrightBrowserDriver(options: {
 
   async function closeProfileSession(profileKey: string): Promise<void> {
     bumpSessionEpoch(profileKey);
+    const abandonedOpening = opening.get(profileKey);
     opening.delete(profileKey);
     const sess = sessions.get(profileKey);
     if (sess) {
@@ -691,6 +693,17 @@ export function createPlaywrightBrowserDriver(options: {
       }
       if (sess) {
         await closeResourcesBounded(sess.browser, sess.context);
+      }
+      if (!options.electronController && abandonedOpening) {
+        // Wait for an invalidated non-Electron persistent launch to finish self-closing and unlink SingletonLock.
+        await withTimeout(
+          abandonedOpening.then(
+            () => {},
+            () => {},
+          ),
+          Math.max(SESSION_CLOSE_TIMEOUT_MS, 15_000),
+          'abandonedOpening.close',
+        ).catch(() => {});
       }
     })();
     closing.set(profileKey, closeTask);
