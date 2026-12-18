@@ -48,9 +48,9 @@ function makeStoreWithTwoCandidateRoute(dir: string) {
     });
   }
   store.put('model_routes', {
-    id: 'route-dd',
+    id: 'route-primary-backup',
     version: 1,
-    name: 'D+D',
+    name: 'Primary + Backup',
     kind: 'modelRoute',
     strategy: 'priority',
     autoFallback: true,
@@ -144,7 +144,7 @@ test('AC-4: MODEL_TURN_STALL_TIMEOUT with activeTools suppresses midTurnFallback
             run: makeScheduledRun('run-active-tool-stall'),
             prepared: {
               messages: [{ role: 'user', content: 'Fetch community digest' }],
-              selection: { kind: 'modelRoute', routeId: 'route-dd' },
+              selection: { kind: 'modelRoute', routeId: 'route-primary-backup' },
               sessionMode: 'new_ephemeral',
               tools,
             },
@@ -225,7 +225,7 @@ test('AC-4b: MODEL_TURN_STALL_TIMEOUT with activeTools after external mutation f
             run: makeScheduledRun('run-active-tool-stall-mut'),
             prepared: {
               messages: [{ role: 'user', content: 'Track repo updates' }],
-              selection: { kind: 'modelRoute', routeId: 'route-dd' },
+              selection: { kind: 'modelRoute', routeId: 'route-primary-backup' },
               sessionMode: 'new_ephemeral',
               tools,
             },
@@ -289,7 +289,7 @@ test('AC-5: genuine model-side MODEL_TURN_STALL_TIMEOUT (no activeTools) still t
         run: makeScheduledRun('run-model-side-stall'),
         prepared: {
           messages: [{ role: 'user', content: 'Summarize files' }],
-          selection: { kind: 'modelRoute', routeId: 'route-dd' },
+          selection: { kind: 'modelRoute', routeId: 'route-primary-backup' },
           sessionMode: 'new_ephemeral',
           tools,
         },

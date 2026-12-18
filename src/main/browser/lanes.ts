@@ -171,7 +171,7 @@ export class BrowserLaneManager {
       const timer = setTimeout(() => {
         fail(new HostError('BROWSER_LANE_BUSY', { timeoutMs: queueWaitMs }));
       }, queueWaitMs);
-      timer.unref();
+      timer.unref?.();
       signal?.addEventListener('abort', onAbort, { once: true });
       existing.waiters.push(waiter);
     });
@@ -187,7 +187,11 @@ export class BrowserLaneManager {
 
     const opts: BrowserLaneRunOptions =
       typeof queueWaitOrOptions === 'number' ? { queueWaitMs: queueWaitOrOptions } : (queueWaitOrOptions ?? {});
-    const queueWaitMs = opts.queueWaitMs ?? DEFAULT_QUEUE_WAIT_MS;
+    const rawQueueWaitMs = opts.queueWaitMs;
+    const queueWaitMs =
+      typeof rawQueueWaitMs === 'number' && Number.isFinite(rawQueueWaitMs) && rawQueueWaitMs >= 0
+        ? rawQueueWaitMs
+        : DEFAULT_QUEUE_WAIT_MS;
     const executionTimeoutMs = opts.executionTimeoutMs;
 
     const release = await this.acquireLane(laneKey, queueWaitMs, signal);

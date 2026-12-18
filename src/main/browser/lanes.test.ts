@@ -179,18 +179,32 @@ test('AC-3: atomic handoff prevents newcomer barging and releases cleanly if gra
   assert.deepEqual(order, ['A:start', 'A:end', 'B:run', 'C:run']);
   assert.equal(lanes.isBusy('default'), false);
 
-  // Second check: if granted waiter aborts right after releaseA() resolves, lane hands off to C cleanly.
+  // Second check: if granted waiter aborts strictly after grant() and before its task body runs,
+  // post-grant abort check rejects with RUN_CANCELLED and hands off to C2 cleanly.
   const order2: string[] = [];
   let releaseA2!: () => void;
   const acB2 = new AbortController();
+  let waiterListenerRemoved = false;
+  const origRemove = acB2.signal.removeEventListener.bind(acB2.signal);
+  acB2.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+    waiterListenerRemoved = true;
+    return origRemove(...args);
+  }) as AbortSignal['removeEventListener'];
+
   const taskA2 = lanes.runInLane('default', async () => {
     order2.push('A2:start');
     await new Promise<void>((resolve) => {
       releaseA2 = resolve;
     });
     order2.push('A2:end');
-    // Abort B2 in the microtask between A2's grant() and B2's continuation.
-    queueMicrotask(() => acB2.abort());
+    // Schedule two microtasks ahead: microtask 1 runs before runInLane(A2)'s finally { release() },
+    // which schedules microtask 2 right after grant() and strictly before taskB2's continuation.
+    queueMicrotask(() => {
+      queueMicrotask(() => {
+        assert.equal(waiterListenerRemoved, true, 'expected B2 to be granted before post-grant abort');
+        acB2.abort();
+      });
+    });
   });
   await new Promise((r) => setTimeout(r, 5));
 
@@ -218,6 +232,7 @@ test('AC-3: atomic handoff prevents newcomer barging and releases cleanly if gra
     (err: unknown) => err instanceof HostError && err.code === 'RUN_CANCELLED',
   );
   await taskC2;
+  assert.equal(waiterListenerRemoved, true);
   assert.deepEqual(order2, ['A2:start', 'A2:end', 'C2:run']);
   assert.equal(lanes.isBusy('default'), false);
 });
