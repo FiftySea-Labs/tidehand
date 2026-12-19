@@ -11,6 +11,7 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
+import { isPathInImmutableDir } from '../../policy/project-scope';
 import { isProtectedExternalPath, pathExists, resolveExecutorWorkspace } from './path-policy';
 import {
   EDIT_FILE_SPEC,
@@ -161,6 +162,17 @@ export async function executeWorkspaceWrite(
 
     const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
     const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
+    if (isInsideWorkspace && ws.immutableDirs && ws.immutableDirs.length > 0) {
+      const immutable = isPathInImmutableDir(realWorkspace, resolvedCandidate, ws.immutableDirs);
+      if (immutable.blocked) {
+        throw new HostError('IMMUTABLE_SOURCE_DIR', {
+          path: displayPath,
+          dir: immutable.matchedDir,
+          reason: `Directory "${immutable.matchedDir}" is protected as AI read-only source material.`,
+          hint: 'Do not overwrite original source files here; create or update a companion *.notes.md file instead.',
+        });
+      }
+    }
     if (
       !displayPath ||
       (isInsideWorkspace &&

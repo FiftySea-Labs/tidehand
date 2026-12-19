@@ -14,7 +14,7 @@ const MAX_GROUP_NAME_CHARS = 40;
 const MAX_SIDEBAR_PINS = 20;
 const MAX_ITEM_ORDER = 500;
 
-export type SidebarItemKind = 'bot' | 'group' | 'flow';
+export type SidebarItemKind = 'bot' | 'group' | 'flow' | 'project';
 export type SidebarGroupMemberKind = 'bot' | 'group';
 export type SidebarSortMode = 'recent' | 'manual';
 
@@ -58,7 +58,7 @@ function parseItemRef(raw: unknown, allowFlow: boolean): SidebarItemRef {
   const obj = raw as Data;
   const kind = obj.kind;
   const validKind = allowFlow
-    ? kind === 'bot' || kind === 'group' || kind === 'flow'
+    ? kind === 'bot' || kind === 'group' || kind === 'flow' || kind === 'project'
     : kind === 'bot' || kind === 'group';
   if (!validKind) throw new HostError('INVALID_INPUT', { field: 'kind' });
   const id = text(obj.id, 'id', 200);

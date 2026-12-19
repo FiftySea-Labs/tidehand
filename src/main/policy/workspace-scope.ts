@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
+import { findProjectForExecutor, readProjectImmutableDirsSync } from './project-scope';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -28,6 +29,8 @@ const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/u;
 export type WorkspacePolicyInfo = {
   workspacePath?: string;
   readWorkspacePath?: string;
+  projectId?: string;
+  immutableDirs?: string[];
   policy: 'ask' | 'workspace_auto' | 'trusted';
   allowWorkspaceWrite: boolean;
   isEphemeralOutput?: boolean;
@@ -90,8 +93,30 @@ export function resolveExecutorWorkspace(
     isBot ? 'bot' : 'flow',
     entity?.permissionPolicy,
   );
-  const workspacePath =
+  const rawEntityWorkspace =
     typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
+  const originGroupChatId =
+    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
+      ? run.request.origin.groupChatId.trim()
+      : undefined;
+  const linkedProject =
+    (originGroupChatId ? findProjectForExecutor(store, 'group', originGroupChatId) : undefined) ??
+    findProjectForExecutor(store, isBot ? 'bot' : 'flow', run.request.executor.id);
+  const entityUsesDefaultDir = Boolean(
+    isBot &&
+      dataRoot &&
+      rawEntityWorkspace &&
+      isDefaultBotWorkspace(dataRoot, run.request.executor.id, rawEntityWorkspace),
+  );
+  const workspacePath =
+    linkedProject && (!rawEntityWorkspace || entityUsesDefaultDir || originGroupChatId)
+      ? linkedProject.rootPath
+      : rawEntityWorkspace;
+  const immutableDirs = workspacePath ? readProjectImmutableDirsSync(workspacePath) : [];
+  const projectMeta = {
+    ...(linkedProject ? { projectId: linkedProject.id } : {}),
+    ...(immutableDirs.length > 0 ? { immutableDirs } : {}),
+  };
   const isNonOwner = isNonOwnerRun(run, principalPolicy);
 
   // Fail-closed: non-owner external IM turns (DM guests and group members) never inherit
@@ -141,12 +166,13 @@ export function resolveExecutorWorkspace(
     return {
       workspacePath: runOutputDir,
       ...(workspacePath ? { readWorkspacePath: workspacePath } : {}),
+      ...projectMeta,
       policy,
       allowWorkspaceWrite: true,
       isEphemeralOutput: true,
     };
   }
-  return { workspacePath, policy, allowWorkspaceWrite };
+  return { workspacePath, ...projectMeta, policy, allowWorkspaceWrite };
 }
 
 export function resolveFlowEffectiveWorkspaceWrite(

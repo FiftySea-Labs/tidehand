@@ -1,0 +1,365 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { HostError, type Store } from '../../../shared/host';
+import {
+  MAX_PROJECT_PINNED_FILES,
+  PROJECT_AUTOMATIONS_FILE,
+  PROJECT_DEFAULT_INSTRUCTIONS_FILE,
+  PROJECT_MANIFEST_FILE,
+  PROJECT_MANIFEST_SCHEMA_VERSION,
+  PROJECT_METADATA_DIR,
+  type ProjectAutomationConsentRecord,
+  type ProjectAutomationStatusItem,
+  type ProjectAutomationsManifestV1,
+  type ProjectConfigBundle,
+  type ProjectManifestV1,
+  type ProjectRecord,
+} from '../../../shared/projects';
+import { STORE_TABLES } from '../../../shared/store-tables';
+import { normalizeProjectRelPath } from '../../policy/project-scope';
+
+const MAX_MANIFEST_BYTES = 256 * 1024;
+const USER_RULES_START = '<!-- tidehand:user-rules-start -->';
+const USER_RULES_END = '<!-- tidehand:user-rules-end -->';
+
+export function sha256Utf8(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`).join(',')}}`;
+}
+
+/**
+ * Atomic UTF-8 write with optional optimistic `expectedSha256` conflict detection so
+ * TideHand never blindly overwrites concurrent edits from external editors.
+ */
+export function writeFileAtomicChecked(
+  filePath: string,
+  content: string,
+  expectedSha256?: string,
+): { sha256: string; bytes: number } {
+  if (expectedSha256 !== undefined) {
+    const existing = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
+    const actualSha = existsSync(filePath) ? sha256Utf8(existing) : '';
+    if (actualSha !== expectedSha256) {
+      throw new HostError('FILE_CONFLICT', {
+        path: filePath,
+        expectedSha256,
+        actualSha256: actualSha,
+        reason: 'The file was modified externally since it was loaded.',
+      });
+    }
+  }
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    writeFileSync(tmpPath, content, 'utf8');
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Best-effort cleanup of temp file after failed rename.
+    }
+    throw err;
+  }
+  return {
+    sha256: sha256Utf8(content),
+    bytes: Buffer.byteLength(content, 'utf8'),
+  };
+}
+
+export function projectMetadataDirPath(rootPath: string): string {
+  return join(rootPath, PROJECT_METADATA_DIR);
+}
+
+export function projectManifestPath(rootPath: string): string {
+  return join(rootPath, PROJECT_METADATA_DIR, PROJECT_MANIFEST_FILE);
+}
+
+export function projectAutomationsPath(rootPath: string): string {
+  return join(rootPath, PROJECT_METADATA_DIR, PROJECT_AUTOMATIONS_FILE);
+}
+
+export interface ManifestReadResult<T> {
+  exists: boolean;
+  data?: T;
+  sha256?: string;
+  readOnlyHigherVersion?: boolean;
+  corruptError?: string;
+}
+
+function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
+  const immutableDirs = Array.isArray(raw.immutableDirs)
+    ? [
+        ...new Set(
+          raw.immutableDirs
+            .filter((entry): entry is string => typeof entry === 'string')
+            .map(normalizeProjectRelPath)
+            .filter((entry) => entry.length > 0 && !entry.includes('..')),
+        ),
+      ]
+    : undefined;
+  const pinnedFiles = Array.isArray(raw.pinnedFiles)
+    ? [
+        ...new Set(
+          raw.pinnedFiles
+            .filter((entry): entry is string => typeof entry === 'string')
+            .map(normalizeProjectRelPath)
+            .filter((entry) => entry.length > 0 && !entry.includes('..')),
+        ),
+      ].slice(0, MAX_PROJECT_PINNED_FILES)
+    : undefined;
+
+  return {
+    schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
+    ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name.trim() } : {}),
+    ...(typeof raw.icon === 'string' && raw.icon.trim() ? { icon: raw.icon.trim() } : {}),
+    ...(typeof raw.color === 'string' && raw.color.trim() ? { color: raw.color.trim() } : {}),
+    ...(typeof raw.templateId === 'string' && raw.templateId.trim() ? { templateId: raw.templateId.trim() } : {}),
+    ...(typeof raw.templateVersion === 'number' ? { templateVersion: raw.templateVersion } : {}),
+    ...(typeof raw.instructionsFile === 'string' && raw.instructionsFile.trim()
+      ? { instructionsFile: raw.instructionsFile.trim() }
+      : {}),
+    ...(typeof raw.inboxDir === 'string' && raw.inboxDir.trim()
+      ? { inboxDir: normalizeProjectRelPath(raw.inboxDir) }
+      : {}),
+    ...(immutableDirs ? { immutableDirs } : {}),
+    ...(pinnedFiles ? { pinnedFiles } : {}),
+    ...(Array.isArray(raw.actions) ? { actions: raw.actions } : {}),
+  };
+}
+
+export function readProjectManifest(rootPath: string): ManifestReadResult<ProjectManifestV1> {
+  const filePath = projectManifestPath(rootPath);
+  if (!existsSync(filePath)) return { exists: false };
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    if (Buffer.byteLength(raw, 'utf8') > MAX_MANIFEST_BYTES) {
+      return { exists: true, corruptError: 'project.json exceeds maximum size limit.' };
+    }
+    const parsed = JSON.parse(raw) as Partial<ProjectManifestV1>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { exists: true, corruptError: 'project.json must be a JSON object.' };
+    }
+    const schemaVer = typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1;
+    if (schemaVer > PROJECT_MANIFEST_SCHEMA_VERSION) {
+      return {
+        exists: true,
+        data: parsed as ProjectManifestV1,
+        sha256: sha256Utf8(raw),
+        readOnlyHigherVersion: true,
+      };
+    }
+    return {
+      exists: true,
+      data: sanitizeManifest(parsed),
+      sha256: sha256Utf8(raw),
+    };
+  } catch (err) {
+    return {
+      exists: true,
+      corruptError: err instanceof Error ? err.message : 'Failed to parse project.json',
+    };
+  }
+}
+
+export function writeProjectManifest(
+  rootPath: string,
+  manifest: Partial<ProjectManifestV1>,
+  expectedSha256?: string,
+): { data: ProjectManifestV1; sha256: string } {
+  const current = readProjectManifest(rootPath);
+  if (current.readOnlyHigherVersion) {
+    throw new HostError('SCHEMA_VERSION_UNSUPPORTED', {
+      reason: 'project.json was written by a newer version of TideHand and is opened read-only to prevent data loss.',
+    });
+  }
+  const normalized = sanitizeManifest(manifest);
+  const serialized = `${JSON.stringify(normalized, null, 2)}\n`;
+  const written = writeFileAtomicChecked(projectManifestPath(rootPath), serialized, expectedSha256);
+  return { data: normalized, sha256: written.sha256 };
+}
+
+export function readProjectAutomations(rootPath: string): ManifestReadResult<ProjectAutomationsManifestV1> {
+  const filePath = projectAutomationsPath(rootPath);
+  if (!existsSync(filePath)) return { exists: false };
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    if (Buffer.byteLength(raw, 'utf8') > MAX_MANIFEST_BYTES) {
+      return { exists: true, corruptError: 'automations.json exceeds maximum size limit.' };
+    }
+    const parsed = JSON.parse(raw) as Partial<ProjectAutomationsManifestV1>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { exists: true, corruptError: 'automations.json must be a JSON object.' };
+    }
+    const schemaVer = typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1;
+    if (schemaVer > PROJECT_MANIFEST_SCHEMA_VERSION) {
+      return {
+        exists: true,
+        data: parsed as ProjectAutomationsManifestV1,
+        sha256: sha256Utf8(raw),
+        readOnlyHigherVersion: true,
+      };
+    }
+    return {
+      exists: true,
+      data: {
+        schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
+        schedules: Array.isArray(parsed.schedules) ? parsed.schedules : [],
+        watchers: Array.isArray(parsed.watchers) ? parsed.watchers : [],
+      },
+      sha256: sha256Utf8(raw),
+    };
+  } catch (err) {
+    return {
+      exists: true,
+      corruptError: err instanceof Error ? err.message : 'Failed to parse automations.json',
+    };
+  }
+}
+
+export function writeProjectAutomations(
+  rootPath: string,
+  manifest: ProjectAutomationsManifestV1,
+  expectedSha256?: string,
+): { sha256: string } {
+  const current = readProjectAutomations(rootPath);
+  if (current.readOnlyHigherVersion) {
+    throw new HostError('SCHEMA_VERSION_UNSUPPORTED', {
+      reason: 'automations.json was written by a newer version of TideHand and is opened read-only.',
+    });
+  }
+  const serialized = `${JSON.stringify({ ...manifest, schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION }, null, 2)}\n`;
+  const written = writeFileAtomicChecked(projectAutomationsPath(rootPath), serialized, expectedSha256);
+  return { sha256: written.sha256 };
+}
+
+export function automationSpecHash(kind: 'schedule' | 'watcher', spec: unknown): string {
+  return sha256Utf8(`${kind}:${canonicalJson(spec)}`);
+}
+
+export function consentRecordId(projectId: string, automationKey: string): string {
+  return `${projectId}:${automationKey}`;
+}
+
+/**
+ * Evaluates all declared project automations against the host-local SHA-256 consent table.
+ * Any newly synced or externally modified entry defaults fail-closed to `pending_consent`.
+ */
+export function evaluateProjectAutomationsConsent(
+  store: Store,
+  project: ProjectRecord,
+): {
+  items: ProjectAutomationStatusItem[];
+  corruptError?: string;
+} {
+  const loaded = readProjectAutomations(project.rootPath);
+  if (loaded.corruptError) return { items: [], corruptError: loaded.corruptError };
+  if (!loaded.exists || !loaded.data) return { items: [] };
+
+  const items: ProjectAutomationStatusItem[] = [];
+  for (const schedule of loaded.data.schedules ?? []) {
+    if (!schedule?.key) continue;
+    const hash = automationSpecHash('schedule', schedule);
+    const consent = store.get<ProjectAutomationConsentRecord>(
+      STORE_TABLES.project_automation_consents,
+      consentRecordId(project.id, schedule.key),
+    );
+    const approved = Boolean(consent && consent.approvedSha256 === hash);
+    items.push({
+      key: schedule.key,
+      kind: 'schedule',
+      name: schedule.name || schedule.key,
+      sha256: hash,
+      status: approved ? 'approved' : 'pending_consent',
+      ...(approved && consent ? { approvedAt: consent.approvedAt } : {}),
+      spec: schedule,
+    });
+  }
+  for (const watcher of loaded.data.watchers ?? []) {
+    if (!watcher?.key) continue;
+    const hash = automationSpecHash('watcher', watcher);
+    const consent = store.get<ProjectAutomationConsentRecord>(
+      STORE_TABLES.project_automation_consents,
+      consentRecordId(project.id, watcher.key),
+    );
+    const approved = Boolean(consent && consent.approvedSha256 === hash);
+    items.push({
+      key: watcher.key,
+      kind: 'watcher',
+      name: watcher.name || watcher.key,
+      sha256: hash,
+      status: approved ? 'approved' : 'pending_consent',
+      ...(approved && consent ? { approvedAt: consent.approvedAt } : {}),
+      spec: watcher,
+    });
+  }
+  return { items };
+}
+
+/**
+ * Resolves the instructions file for a project folder, reusing existing `AGENTS.md` or
+ * `CLAUDE.md` when present so binding an existing repository never creates a duplicate rules file.
+ */
+export function resolveInstructionsFileName(rootPath: string, manifest?: ProjectManifestV1): string {
+  if (manifest?.instructionsFile && existsSync(join(rootPath, manifest.instructionsFile))) {
+    return manifest.instructionsFile;
+  }
+  for (const candidate of ['AGENTS.md', 'CLAUDE.md', PROJECT_DEFAULT_INSTRUCTIONS_FILE]) {
+    if (existsSync(join(rootPath, candidate))) return candidate;
+  }
+  return manifest?.instructionsFile || PROJECT_DEFAULT_INSTRUCTIONS_FILE;
+}
+
+/**
+ * Extracts the user-owned `## Your own rules` section from an existing template-managed
+ * instructions file so template upgrades preserve user customization verbatim.
+ */
+export function mergeLayeredInstructions(existingContent: string, nextTemplateContent: string): string {
+  const startIdx = existingContent.indexOf(USER_RULES_START);
+  const endIdx = existingContent.indexOf(USER_RULES_END);
+  if (startIdx < 0 || endIdx <= startIdx) return nextTemplateContent;
+
+  const userBlock = existingContent.slice(startIdx, endIdx + USER_RULES_END.length);
+  const nextStart = nextTemplateContent.indexOf(USER_RULES_START);
+  const nextEnd = nextTemplateContent.indexOf(USER_RULES_END);
+  if (nextStart < 0 || nextEnd <= nextStart) {
+    return `${nextTemplateContent.trimEnd()}\n\n${userBlock}\n`;
+  }
+  return (
+    nextTemplateContent.slice(0, nextStart) + userBlock + nextTemplateContent.slice(nextEnd + USER_RULES_END.length)
+  );
+}
+
+/**
+ * Exports a portable, secret-free snapshot of `.tidehand/` config, instructions, and memory
+ * files (useful when cloud note sync ignores dot-prefixed folders).
+ */
+export function buildProjectConfigBundle(
+  project: ProjectRecord,
+  memoryFiles: Array<{ fileName: string; content: string }>,
+  nowMs: number,
+): ProjectConfigBundle {
+  const manifestRes = readProjectManifest(project.rootPath);
+  const automationsRes = readProjectAutomations(project.rootPath);
+  const instructionsFileName = resolveInstructionsFileName(project.rootPath, manifestRes.data);
+  const instructionsPath = join(project.rootPath, instructionsFileName);
+  const instructionsContent = existsSync(instructionsPath) ? readFileSync(instructionsPath, 'utf8') : undefined;
+
+  return {
+    format: 'tidehand-project-config-v1',
+    exportedAt: nowMs,
+    projectName: project.name,
+    ...(instructionsContent !== undefined ? { instructionsFileName, instructionsContent } : {}),
+    ...(manifestRes.data ? { manifest: manifestRes.data } : {}),
+    ...(automationsRes.data ? { automations: automationsRes.data } : {}),
+    memoryFiles,
+  };
+}
