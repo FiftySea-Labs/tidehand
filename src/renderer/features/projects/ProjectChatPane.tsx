@@ -1,5 +1,7 @@
+import { repairStreamingMarkdown } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { createHostQuery, invoke, refreshHostScopes, requestId } from '../../app/host';
+import type { ProjectQuickAction } from '../../../shared/projects';
+import { createHostQuery, desktopBridge, invoke, refreshHostScopes, requestId } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
@@ -10,7 +12,6 @@ import { Avatar } from '../bots/Avatar';
 import type { Bot, ConversationMessage, ConversationPage } from '../bots/live-types';
 import { GroupAvatar } from '../groups/GroupAvatar';
 import type { GroupChat } from '../groups/live-types';
-import type { ProjectQuickAction } from '../../../shared/projects';
 import type {
   ProjectActiveEntity,
   ProjectActiveSelection,
@@ -20,6 +21,27 @@ import type {
   ProjectRecord,
   ProjectTopTab,
 } from './live-types';
+
+interface ActiveRunLike {
+  id: string;
+  status: string;
+  request?: {
+    executor?: { kind?: string; id?: string };
+    target?: { sessionId?: string; groupChatId?: string };
+  };
+}
+
+interface AttentionLike {
+  id: string;
+  kind?: string;
+  status?: string;
+  title?: string;
+  summary?: string;
+  runId?: string;
+  botId?: string;
+  sessionId?: string;
+  risk?: string;
+}
 
 export function ProjectChatPane(props: {
   project: ProjectRecord;
@@ -32,6 +54,7 @@ export function ProjectChatPane(props: {
   selection: ProjectActiveSelection | undefined;
   actions?: readonly ProjectQuickAction[];
   inboxDir?: string;
+  externalInsert?: { nonce: number; text?: string; fileRelPath?: string };
   onOpenTab?: (tab: ProjectTopTab) => void;
   onFilesMutated?: () => void;
   chatMode: ProjectChatMode;
@@ -43,13 +66,45 @@ export function ProjectChatPane(props: {
   const [captureDialog, setCaptureDialog] = createSignal<{ title: string; targetDir: string; text: string }>();
   const [draft, setDraft] = createSignal('');
   const [sending, setSending] = createSignal(false);
+  const [replyQuote, setReplyQuote] = createSignal<string>();
+  const [attachedRefs, setAttachedRefs] = createSignal<Array<{ relPath: string; label: string }>>([]);
+  const [mentionOpen, setMentionOpen] = createSignal(false);
+  const [mentionQuery, setMentionQuery] = createSignal('');
+  const [mentionResults, setMentionResults] = createSignal<Array<{ relPath: string; title: string; name: string }>>([]);
   const [focusDismissedFor, setFocusDismissedFor] = createSignal<string>();
   const [nudgeDismissedFor, setNudgeDismissedFor] = createSignal<string>();
   const [nudge, setNudge] = createSignal<ProjectCrossTopicNudge>();
   const [floatOffset, setFloatOffset] = createSignal({ x: 0, y: 0 });
+  const [streamText, setStreamText] = createSignal('');
+  const [streamReasoning, setStreamReasoning] = createSignal('');
+  const [streamStep, setStreamStep] = createSignal('');
+  const [streamingRunId, setStreamingRunId] = createSignal<string>();
+  const [stepsExpanded, setStepsExpanded] = createSignal(false);
+  let streamEl: HTMLDivElement | undefined;
   let stopDragListeners: (() => void) | undefined;
 
   onCleanup(() => stopDragListeners?.());
+
+  // Handle external inserts (selection AI synergy or "@ Mention in chat").
+  createEffect(
+    () => props.externalInsert?.nonce,
+    () => {
+      const ins = props.externalInsert;
+      if (!ins) return;
+      if (ins.fileRelPath) {
+        const rel = ins.fileRelPath;
+        setAttachedRefs((prev) =>
+          prev.some((r) => r.relPath === rel) ? prev : [...prev, { relPath: rel, label: rel.split('/').pop() ?? rel }],
+        );
+      }
+      if (ins.text) {
+        setDraft((cur) => (cur.trim() ? `${cur}\n${ins.text}` : ins.text!));
+      }
+      if (props.chatMode === 'minimized') {
+        props.onChangeChatMode('floating');
+      }
+    },
+  );
 
   createEffect(
     () => switcherOpen(),
@@ -68,6 +123,29 @@ export function ProjectChatPane(props: {
       return () => {
         window.removeEventListener('keydown', onKey);
         window.removeEventListener('pointerdown', onPointerDown);
+      };
+    },
+  );
+
+  // Query project files for @ mention picker when open.
+  createEffect(
+    () => ({ open: mentionOpen(), q: mentionQuery(), pid: props.project.id }),
+    ({ open, q, pid }) => {
+      if (!open) return;
+      let cancelled = false;
+      void invoke<{ files: Array<{ relPath: string; title: string; name: string }> }>('projects.search', {
+        projectId: pid,
+        query: q,
+        limit: 12,
+      })
+        .then((res) => {
+          if (!cancelled) setMentionResults(res.files ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setMentionResults([]);
+        });
+      return () => {
+        cancelled = true;
       };
     },
   );
@@ -122,6 +200,91 @@ export function ProjectChatPane(props: {
     true,
   );
 
+  const activeRunsQuery = createHostQuery<ActiveRunLike[] | { runs?: ActiveRunLike[] }>('runs.list', () => ({}), true);
+  const attentionQuery = createHostQuery<AttentionLike[] | { items?: AttentionLike[] }>(
+    'attention.list',
+    () => ({}),
+    true,
+  );
+
+  const activeRunForSession = createMemo<ActiveRunLike | undefined>(() => {
+    const raw = activeRunsQuery.data();
+    const list = Array.isArray(raw) ? raw : (raw?.runs ?? []);
+    const sid = effectiveSessionId();
+    if (!sid) return undefined;
+    return list.find((r) => {
+      if (r.status !== 'queued' && r.status !== 'running' && r.status !== 'waiting_input') return false;
+      if (r.request?.target?.sessionId === sid) return true;
+      return false;
+    });
+  });
+
+  const pendingApprovals = createMemo<AttentionLike[]>(() => {
+    const raw = attentionQuery.data();
+    const list = Array.isArray(raw) ? raw : (raw?.items ?? []);
+    const sid = effectiveSessionId();
+    const rid = activeRunForSession()?.id ?? streamingRunId();
+    return list.filter(
+      (item) => item.status === 'pending' && ((sid && item.sessionId === sid) || (rid && item.runId === rid)),
+    );
+  });
+
+  // Subscribe to ephemeral local_run_event deltas so Project chat streams smoothly in real time.
+  createEffect(
+    () => ({ runId: activeRunForSession()?.id ?? streamingRunId(), sid: effectiveSessionId() }),
+    ({ runId }) => {
+      const bridge = desktopBridge();
+      if (!bridge?.subscribe) return;
+      const unsub = bridge.subscribe((payload: unknown) => {
+        const evt = payload as {
+          kind?: string;
+          runId?: string;
+          event?: { type?: string; payload?: Record<string, unknown> };
+        };
+        if (evt?.kind !== 'local_run_event') return;
+        const targetRun = runId ?? streamingRunId();
+        if (targetRun && evt.runId && evt.runId !== targetRun) return;
+        const type = evt.event?.type;
+        const p = evt.event?.payload ?? {};
+        if (type === 'delta' && typeof p.text === 'string') {
+          setStreamText((prev) => prev + p.text);
+          queueMicrotask(() => {
+            if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+          });
+        } else if (type === 'reasoning_delta' && typeof p.text === 'string') {
+          setStreamReasoning((prev) => prev + p.text);
+        } else if (type === 'tool_start' && typeof p.name === 'string') {
+          setStreamStep(`${p.name}`);
+        } else if (type === 'step_note' && typeof p.text === 'string') {
+          setStreamStep(p.text);
+        } else if (type === 'settled') {
+          setStreamingRunId(undefined);
+          setStreamText('');
+          setStreamReasoning('');
+          setStreamStep('');
+          botMessages.refresh();
+          groupMessages.refresh();
+          projectConversations.refresh();
+          activeRunsQuery.refresh();
+        }
+      });
+      return () => {
+        if (typeof unsub === 'function') unsub();
+      };
+    },
+  );
+
+  // Clear stale stream buffer when session changes.
+  createEffect(
+    () => effectiveSessionId(),
+    () => {
+      setStreamText('');
+      setStreamReasoning('');
+      setStreamStep('');
+      setStreamingRunId(undefined);
+    },
+  );
+
   const displayedMessages = createMemo<Array<{ id: string; role: string; text: string }>>(() => {
     if (props.activeEntity.kind === 'bot') {
       const items = (botMessages.data()?.items ?? []) as ConversationMessage[];
@@ -137,7 +300,7 @@ export function ProjectChatPane(props: {
   const resolveGroupMembers = (gc: GroupChat) =>
     gc.memberBotIds.map((id) => props.bots.find((b) => b.id === id)).filter((b): b is Bot => Boolean(b));
 
-  // Evaluate cross-directory gentle nudge whenever the opened file changes (with cancellation guard).
+  // Evaluate cross-directory gentle nudge whenever the opened file changes.
   createEffect(
     () => ({ sel: props.selection, conv: currentConvMeta() }),
     ({ sel, conv }) => {
@@ -193,38 +356,101 @@ export function ProjectChatPane(props: {
     return id;
   }
 
-  async function handleSend() {
-    const raw = draft().trim();
+  async function handleStopRun() {
+    const rid = activeRunForSession()?.id ?? streamingRunId();
+    if (!rid) return;
+    try {
+      await invoke('runs.cancel', { runId: rid });
+      setStreamingRunId(undefined);
+      setStreamText('');
+      setStreamStep('');
+      activeRunsQuery.refresh();
+      toast.info(t('desktop.projects.runStopped'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleApprovalDecision(attentionId: string, decision: 'approve' | 'deny') {
+    try {
+      await invoke('attention.respond', {
+        id: attentionId,
+        decision: decision === 'approve' ? 'approve_once' : 'deny',
+      });
+      attentionQuery.refresh();
+      refreshHostScopes(['attention_requests', 'runs']);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSend(overrideText?: string) {
+    const raw = (overrideText ?? draft()).trim();
     if (!raw || sending()) return;
     setSending(true);
     try {
-      const sid = effectiveSessionId() ?? (await createFreshSession());
+      let sid = effectiveSessionId();
+      const convMeta = currentConvMeta();
+      // Auto-rollover check when returning to an older multi-turn session.
+      if (sid && convMeta && convMeta.messageCount >= 12) {
+        try {
+          const rollover = await invoke<{ shouldRollover: boolean }>('projects.conversations.evaluateRollover', {
+            lastMessageAtMs: convMeta.updatedAt,
+            turnCount: Math.floor(convMeta.messageCount / 2),
+          });
+          if (rollover.shouldRollover) {
+            sid = await createFreshSession();
+            toast.info(t('desktop.projects.rolloverNotice'));
+          }
+        } catch {
+          // Non-fatal rollover check.
+        }
+      }
+      if (!sid) sid = await createFreshSession();
+
       const focus = activeFocusRelPath();
-      const contextRefs = focus
-        ? [{ kind: 'file', id: focus, path: focus, label: focus.split('/').pop() ?? focus }]
-        : undefined;
+      const refMap = new Map<string, { kind: 'file'; id: string; path: string; label: string }>();
+      if (focus) {
+        refMap.set(focus, { kind: 'file', id: focus, path: focus, label: focus.split('/').pop() ?? focus });
+      }
+      for (const r of attachedRefs()) {
+        refMap.set(r.relPath, { kind: 'file', id: r.relPath, path: r.relPath, label: r.label });
+      }
+      const contextRefs = refMap.size > 0 ? [...refMap.values()] : undefined;
+      const finalText = replyQuote() ? `> ${replyQuote()!.slice(0, 180)}\n\n${raw}` : raw;
+
+      setStreamText('');
+      setStreamReasoning('');
+      setStreamStep('');
+
       if (props.activeEntity.kind === 'bot') {
-        await invoke('conversations.send', {
+        const res = await invoke<{ run?: { id?: string }; runId?: string }>('conversations.send', {
           botId: props.activeEntity.id,
           sessionId: sid,
-          text: raw,
+          text: finalText,
           requestId: requestId(),
           ...(contextRefs ? { contextRefs } : {}),
         });
+        const rid = res?.run?.id ?? res?.runId;
+        if (rid) setStreamingRunId(rid);
         refreshHostScopes(['messages', 'bot_sessions', 'runs']);
         botMessages.refresh();
       } else {
-        await invoke('groupChats.send', {
+        const res = await invoke<{ run?: { id?: string }; runId?: string }>('groupChats.send', {
           groupChatId: props.activeEntity.id,
           groupSessionId: sid,
-          text: raw,
+          text: finalText,
           requestId: requestId(),
           ...(contextRefs ? { contextRefs } : {}),
         });
+        const rid = res?.run?.id ?? res?.runId;
+        if (rid) setStreamingRunId(rid);
         refreshHostScopes(['group_messages', 'group_sessions', 'runs']);
         groupMessages.refresh();
       }
-      setDraft('');
+      if (!overrideText) setDraft('');
+      setReplyQuote(undefined);
+      setAttachedRefs([]);
       projectConversations.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -311,6 +537,7 @@ export function ProjectChatPane(props: {
     const q = switcherQuery().trim().toLowerCase();
     return boundGroups().filter((g) => !q || g.name.toLowerCase().includes(q));
   };
+  const isStreaming = () => Boolean(activeRunForSession() || streamingRunId() || streamText());
 
   return (
     <Show
@@ -373,7 +600,6 @@ export function ProjectChatPane(props: {
               <Icon name="down" size="xs" />
             </button>
 
-            {/* Anchored Popover directly beneath BOT/Group switcher matching sidebar roster */}
             <Show when={switcherOpen()}>
               <div class="project-anchored-popover">
                 <div class="project-conv-search" style={{ padding: '4px 4px 6px' }}>
@@ -457,23 +683,145 @@ export function ProjectChatPane(props: {
           </div>
         </div>
 
-        <div class="project-chat-stream">
+        <div ref={streamEl} class="project-chat-stream">
           <div class="project-chat-measure">
             <Show when={currentConvMeta()?.hasHandoffSummary}>
               <div class="project-rollover-rail">{t('desktop.projects.rolloverNotice')}</div>
             </Show>
             <For each={displayedMessages()}>
-              {(msg) => (
+              {(msg, idx) => (
                 <Show
                   when={msg.role === 'user'}
                   fallback={
-                    <div class="project-msg-assistant">
-                      <MarkdownContent text={msg.text} scopeKey={`${props.project.id}:${msg.id}`} />
+                    <div class="project-msg-row is-assistant">
+                      <div class="project-msg-assistant">
+                        <MarkdownContent text={msg.text} scopeKey={`${props.project.id}:${msg.id}`} />
+                      </div>
+                      <div class="project-msg-actions">
+                        <button
+                          type="button"
+                          class="project-msg-action-btn"
+                          title={t('common.action.copy')}
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(msg.text);
+                            toast.success(t('common.action.copied'));
+                          }}
+                        >
+                          <Icon name="copy" size="xs" />
+                        </button>
+                        <button
+                          type="button"
+                          class="project-msg-action-btn"
+                          title={t('desktop.projects.replyMsg')}
+                          onClick={() => setReplyQuote(msg.text.slice(0, 140))}
+                        >
+                          <Icon name="reply" size="xs" />
+                        </button>
+                        <Show when={idx() === displayedMessages().length - 1}>
+                          <button
+                            type="button"
+                            class="project-msg-action-btn"
+                            title={t('desktop.projects.retryMsg')}
+                            onClick={() => {
+                              const prevUser = [...displayedMessages()].reverse().find((m) => m.role === 'user');
+                              if (prevUser) void handleSend(prevUser.text);
+                            }}
+                          >
+                            <Icon name="refresh" size="xs" />
+                          </button>
+                        </Show>
+                      </div>
                     </div>
                   }
                 >
-                  <div class="project-msg-user">{msg.text}</div>
+                  <div class="project-msg-row is-user">
+                    <div class="project-msg-user">{msg.text}</div>
+                    <div class="project-msg-actions is-right">
+                      <button
+                        type="button"
+                        class="project-msg-action-btn"
+                        title={t('common.action.copy')}
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(msg.text);
+                          toast.success(t('common.action.copied'));
+                        }}
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                      <button
+                        type="button"
+                        class="project-msg-action-btn"
+                        title={t('desktop.projects.replyMsg')}
+                        onClick={() => setReplyQuote(msg.text.slice(0, 140))}
+                      >
+                        <Icon name="reply" size="xs" />
+                      </button>
+                    </div>
+                  </div>
                 </Show>
+              )}
+            </For>
+
+            {/* Live streaming assistant response + L1 thinking/step rail */}
+            <Show when={isStreaming()}>
+              <div class="project-msg-assistant project-streaming-block">
+                <Show when={streamReasoning() || streamStep()}>
+                  <div class="project-rollover-rail" style={{ 'margin-bottom': '8px' }}>
+                    <button type="button" class="project-properties-toggle" onClick={() => setStepsExpanded((v) => !v)}>
+                      <Icon name={stepsExpanded() ? 'down' : 'next'} size="xs" />
+                      <span>{streamStep() || t('desktop.projects.thinkingLive')}</span>
+                    </button>
+                    <Show when={stepsExpanded() && streamReasoning()}>
+                      <pre class="project-conv-meta" style={{ 'white-space': 'pre-wrap', margin: '6px 0 0' }}>
+                        {streamReasoning()}
+                      </pre>
+                    </Show>
+                  </div>
+                </Show>
+                <Show
+                  when={streamText()}
+                  fallback={
+                    <div class="project-streaming-wait">
+                      <span class="project-stream-dot" />
+                      <span class="project-conv-meta">{t('desktop.projects.generatingReply')}</span>
+                    </div>
+                  }
+                >
+                  <MarkdownContent text={repairStreamingMarkdown(streamText())} scopeKey={`${props.project.id}:live`} />
+                  <span class="project-stream-dot" />
+                </Show>
+              </div>
+            </Show>
+
+            {/* Pending L3 Tool Approval Cards */}
+            <For each={pendingApprovals()}>
+              {(item) => (
+                <div class="project-consent-card">
+                  <div style={{ 'font-weight': 600, 'font-size': '13.5px' }}>
+                    {item.title || t('desktop.projects.approvalNeeded')}
+                  </div>
+                  <Show when={item.summary}>
+                    <div class="project-conv-meta" style={{ 'white-space': 'normal' }}>
+                      {item.summary}
+                    </div>
+                  </Show>
+                  <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
+                    <button
+                      type="button"
+                      class="project-ghost-btn"
+                      onClick={() => void handleApprovalDecision(item.id, 'deny')}
+                    >
+                      {t('desktop.projects.denyAction')}
+                    </button>
+                    <button
+                      type="button"
+                      class="project-neutral-cta"
+                      onClick={() => void handleApprovalDecision(item.id, 'approve')}
+                    >
+                      {t('desktop.projects.approveAction')}
+                    </button>
+                  </div>
+                </div>
               )}
             </For>
           </div>
@@ -493,10 +841,48 @@ export function ProjectChatPane(props: {
                 </For>
               </div>
             </Show>
+
             <Show
-              when={(nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) || activeFocusRelPath()}
+              when={
+                Boolean(replyQuote()) ||
+                attachedRefs().length > 0 ||
+                (nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) ||
+                Boolean(activeFocusRelPath())
+              }
             >
               <div class="project-composer-collar">
+                <Show when={replyQuote()}>
+                  {(q) => (
+                    <span class="project-collar-chip">
+                      <Icon name="reply" size="xs" />
+                      <span class="project-tree-name">{q()}</span>
+                      <button
+                        type="button"
+                        class="project-tree-more"
+                        style={{ opacity: 1 }}
+                        onClick={() => setReplyQuote(undefined)}
+                      >
+                        <Icon name="close" size="xs" />
+                      </button>
+                    </span>
+                  )}
+                </Show>
+                <For each={attachedRefs()}>
+                  {(ref) => (
+                    <span class="project-collar-chip">
+                      <Icon name="file" size="xs" />
+                      <span>@{ref.label}</span>
+                      <button
+                        type="button"
+                        class="project-tree-more"
+                        style={{ opacity: 1 }}
+                        onClick={() => setAttachedRefs((prev) => prev.filter((x) => x.relPath !== ref.relPath))}
+                      >
+                        <Icon name="close" size="xs" />
+                      </button>
+                    </span>
+                  )}
+                </For>
                 <Show when={activeFocusRelPath()}>
                   {(rel) => (
                     <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '5px' }}>
@@ -542,12 +928,54 @@ export function ProjectChatPane(props: {
               </div>
             </Show>
 
+            {/* @ File Mention Popover */}
+            <Show when={mentionOpen()}>
+              <div class="project-mention-popover">
+                <div class="project-conv-search" style={{ padding: '4px' }}>
+                  <input
+                    type="search"
+                    value={mentionQuery()}
+                    placeholder={t('desktop.projects.mentionSearchPlaceholder')}
+                    autofocus
+                    onInput={(e) => setMentionQuery(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setMentionOpen(false);
+                    }}
+                  />
+                </div>
+                <For each={mentionResults()}>
+                  {(file) => (
+                    <button
+                      type="button"
+                      class="project-popover-item"
+                      onClick={() => {
+                        setMentionOpen(false);
+                        setMentionQuery('');
+                        setAttachedRefs((prev) =>
+                          prev.some((x) => x.relPath === file.relPath)
+                            ? prev
+                            : [...prev, { relPath: file.relPath, label: file.name }],
+                        );
+                      }}
+                    >
+                      <Icon name="file" size="xs" />
+                      <span class="project-tree-name">{file.title}</span>
+                      <span class="project-conv-meta">{file.relPath}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+
             <div
               class={[
                 'project-composer-dock',
                 {
                   'has-collar': Boolean(
-                    (nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) || activeFocusRelPath(),
+                    replyQuote() ||
+                      attachedRefs().length > 0 ||
+                      (nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) ||
+                      activeFocusRelPath(),
                   ),
                 },
               ]}
@@ -555,7 +983,14 @@ export function ProjectChatPane(props: {
               <textarea
                 value={draft()}
                 placeholder={t('desktop.projects.askPlaceholder', { name: currentName() })}
-                onInput={(e) => setDraft(e.currentTarget.value)}
+                onInput={(e) => {
+                  const v = e.currentTarget.value;
+                  setDraft(v);
+                  if (v.endsWith('@')) {
+                    setMentionOpen(true);
+                    setMentionQuery('');
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                     e.preventDefault();
@@ -564,16 +999,37 @@ export function ProjectChatPane(props: {
                 }}
               />
               <div class="project-composer-bar">
-                <span class="project-conv-meta">{props.project.name}</span>
-                <button
-                  type="button"
-                  class="project-send-btn"
-                  disabled={!draft().trim() || sending()}
-                  onClick={() => void handleSend()}
+                <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '4px' }}>
+                  <button
+                    type="button"
+                    class="project-ghost-btn"
+                    style={{ height: '26px', padding: '0 8px' }}
+                    title={t('desktop.projects.mentionFileTrigger')}
+                    onClick={() => setMentionOpen((v) => !v)}
+                  >
+                    @
+                  </button>
+                  <span class="project-conv-meta">{props.project.name}</span>
+                </div>
+                <Show
+                  when={isStreaming()}
+                  fallback={
+                    <button
+                      type="button"
+                      class="project-send-btn"
+                      disabled={!draft().trim() || sending()}
+                      onClick={() => void handleSend()}
+                    >
+                      <Icon name="send" size="xs" />
+                      <span>{t('desktop.projects.send')}</span>
+                    </button>
+                  }
                 >
-                  <Icon name="send" size="xs" />
-                  <span>{t('desktop.projects.send')}</span>
-                </button>
+                  <button type="button" class="project-send-btn is-stop" onClick={() => void handleStopRun()}>
+                    <Icon name="stop" size="xs" />
+                    <span>{t('desktop.projects.stopRun')}</span>
+                  </button>
+                </Show>
               </div>
             </div>
           </div>

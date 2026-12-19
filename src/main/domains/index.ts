@@ -178,6 +178,7 @@ export function createDomains(
   setBrowserDockHostWindow?(win: Electron.BrowserWindow | null): void;
   closeBrowserDock?(): void;
   resolveWorkspacePath?: ReturnType<typeof createWorkspaceFiles>['resolveApprovedPath'];
+  resolveProjectFilePath?: ReturnType<typeof createProjectsDomain>['resolveFilePath'];
   controlActions: ReturnType<typeof createControlActions>;
 } {
   const options: CreateDomainsOptions =
@@ -823,9 +824,11 @@ export function createDomains(
       skills.close();
       mcp.close();
       workspaceFiles.close();
+      projects.closeWatchers();
       await Promise.allSettled([skillLearningSuggestions.close(), browser.close(), computer.close()]);
     },
     resolveWorkspacePath: workspaceFiles.resolveApprovedPath,
+    resolveProjectFilePath: projects.resolveFilePath,
     attachmentPath(ownerOrBotId, attachmentId) {
       const { meta, path } = attachments.readAttachmentFilePath(ownerOrBotId, attachmentId);
       return { path, dangerous: meta.dangerous };

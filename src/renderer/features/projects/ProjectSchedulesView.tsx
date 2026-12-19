@@ -1,9 +1,10 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { Action, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
-import type { ProjectRecord, ProjectSchedulesSummary } from './live-types';
+import type { ProjectRecord, ProjectScheduleItem, ProjectSchedulesSummary } from './live-types';
 
 function formatNextAt(ts?: number): string {
   if (!ts) return '—';
@@ -14,11 +15,26 @@ function formatNextAt(ts?: number): string {
 export function ProjectSchedulesView(props: { project: ProjectRecord; canManage: boolean }) {
   const { t } = usePreferences();
   const [filter, setFilter] = createSignal<'all' | 'failed' | 'schedule' | 'watcher'>('all');
+  const [createOpen, setCreateOpen] = createSignal<'schedule' | 'watcher' | undefined>();
+  const [newName, setNewName] = createSignal('');
+  const [newCron, setNewCron] = createSignal('0 9 * * 1-5');
+  const [newRelDir, setNewRelDir] = createSignal('04-Research');
+  const [newGlob, setNewGlob] = createSignal('**/*.pdf');
+  const [newPrompt, setNewPrompt] = createSignal('');
+  const [inspectItem, setInspectItem] = createSignal<ProjectScheduleItem>();
 
   const summary = createHostQuery<ProjectSchedulesSummary>(
     'projects.schedules.list',
     () => ({ projectId: props.project.id }),
     true,
+  );
+
+  const inspectRunEvents = createHostQuery<{
+    events?: Array<{ seq: number; type: string; payload?: Record<string, unknown> }>;
+  }>(
+    'runs.events',
+    () => (inspectItem()?.lastRunId ? { runId: inspectItem()!.lastRunId, afterSeq: 0, limit: 80 } : undefined),
+    false,
   );
 
   const filteredItems = createMemo(() => {
@@ -59,14 +75,60 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     }
   }
 
-  async function handleToggle(scheduleId: string, enabled: boolean, expectedVersion?: number) {
+  async function handleToggle(item: ProjectScheduleItem) {
     try {
-      await invoke('schedules.setEnabled', {
-        id: scheduleId,
-        enabled: !enabled,
-        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
-      });
+      if (item.kind === 'schedule') {
+        await invoke('schedules.setEnabled', {
+          id: item.id,
+          enabled: !item.enabled,
+          ...(typeof item.version === 'number' ? { expectedVersion: item.version } : {}),
+        });
+      } else {
+        await invoke('watchers.setEnabled', {
+          id: item.id,
+          enabled: !item.enabled,
+          ...(typeof item.version === 'number' ? { expectedVersion: item.version } : {}),
+        });
+      }
       summary.refresh();
+      toast.success(t('desktop.projects.saved'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function submitCreateAutomation(e: Event) {
+    e.preventDefault();
+    const kind = createOpen();
+    if (!kind || !newName().trim() || !newPrompt().trim()) return;
+    try {
+      if (kind === 'schedule') {
+        await invoke('schedules.save', {
+          name: newName().trim(),
+          botId: props.project.leadBotId,
+          projectId: props.project.id,
+          cron: newCron().trim(),
+          prompt: newPrompt().trim(),
+          enabled: true,
+        });
+      } else {
+        await invoke('watchers.save', {
+          name: newName().trim(),
+          botId: props.project.leadBotId,
+          projectId: props.project.id,
+          kind: 'file_added',
+          relativePath: newRelDir().trim(),
+          glob: newGlob().trim() || undefined,
+          instruction: newPrompt().trim(),
+          enabled: true,
+        });
+      }
+      setCreateOpen(undefined);
+      setNewName('');
+      setNewPrompt('');
+      summary.refresh();
+      refreshHostViews();
+      toast.success(t('desktop.projects.saved'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -131,24 +193,46 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           </div>
         </Show>
 
-        {/* Filter chips */}
-        <div class="project-tabs" style={{ 'align-self': 'flex-start' }}>
-          {(
-            [
-              ['all', 'desktop.projects.schedulesFilterAll'],
-              ['failed', 'desktop.projects.schedulesFilterFailed'],
-              ['schedule', 'desktop.projects.schedulesFilterSchedule'],
-              ['watcher', 'desktop.projects.schedulesFilterWatcher'],
-            ] as const
-          ).map(([val, labelKey]) => (
-            <button
-              type="button"
-              class={['project-tab-btn', { 'is-active': filter() === val }]}
-              onClick={() => setFilter(val)}
-            >
-              {t(labelKey)}
-            </button>
-          ))}
+        {/* Filter chips + New Schedule / Watcher Actions */}
+        <div
+          style={{
+            display: 'flex',
+            'justify-content': 'space-between',
+            'align-items': 'center',
+            gap: '10px',
+            'flex-wrap': 'wrap',
+          }}
+        >
+          <div class="project-tabs">
+            {(
+              [
+                ['all', 'desktop.projects.schedulesFilterAll'],
+                ['failed', 'desktop.projects.schedulesFilterFailed'],
+                ['schedule', 'desktop.projects.schedulesFilterSchedule'],
+                ['watcher', 'desktop.projects.schedulesFilterWatcher'],
+              ] as const
+            ).map(([val, labelKey]) => (
+              <button
+                type="button"
+                class={['project-tab-btn', { 'is-active': filter() === val }]}
+                onClick={() => setFilter(val)}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+          <Show when={props.canManage}>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button type="button" class="project-ghost-btn" onClick={() => setCreateOpen('watcher')}>
+                <Icon name="plus" size="xs" />
+                <span>{t('desktop.projects.newWatcher')}</span>
+              </button>
+              <button type="button" class="project-neutral-cta" onClick={() => setCreateOpen('schedule')}>
+                <Icon name="plus" size="xs" />
+                <span>{t('desktop.projects.newSchedule')}</span>
+              </button>
+            </div>
+          </Show>
         </div>
 
         {/* Failure-first Schedule & Watcher Rows */}
@@ -159,7 +243,17 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           <For each={filteredItems()}>
             {(item) => (
               <div class={['project-schedule-row', { 'has-failure': item.hasFailure }]}>
-                <div style={{ 'min-width': 0, display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
+                <div
+                  style={{
+                    'min-width': 0,
+                    display: 'flex',
+                    'flex-direction': 'column',
+                    gap: '4px',
+                    cursor: 'pointer',
+                    flex: 1,
+                  }}
+                  onClick={() => setInspectItem(item)}
+                >
                   <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
                     <strong style={{ 'font-size': '14px' }}>{item.name}</strong>
                     <span class="project-conv-meta">
@@ -171,7 +265,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                   </Show>
                 </div>
 
-                <div style={{ display: 'flex', 'align-items': 'center', gap: '12px', 'flex-shrink': 0 }}>
+                <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-shrink': 0 }}>
                   <div class="project-health-dots" aria-label="Recent 7 runs">
                     <For each={item.recentDots}>{(dot) => <span class={['project-health-dot', `is-${dot}`]} />}</For>
                   </div>
@@ -184,19 +278,19 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                       <Icon name="play" size="xs" />
                       <span>{t('desktop.projects.runNow')}</span>
                     </button>
-                    <Show when={props.canManage}>
-                      <button
-                        type="button"
-                        class="project-ghost-btn"
-                        title={t(item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule')}
-                        aria-label={t(
-                          item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule',
-                        )}
-                        onClick={() => void handleToggle(item.id, item.enabled, item.version)}
-                      >
-                        <Icon name={item.enabled ? 'pause' : 'play'} size="xs" />
-                      </button>
-                    </Show>
+                  </Show>
+                  <Show when={props.canManage}>
+                    <button
+                      type="button"
+                      class="project-ghost-btn"
+                      title={t(item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule')}
+                      aria-label={t(
+                        item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule',
+                      )}
+                      onClick={() => void handleToggle(item)}
+                    >
+                      <Icon name={item.enabled ? 'pause' : 'play'} size="xs" />
+                    </button>
                   </Show>
                 </div>
               </div>
@@ -204,6 +298,99 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           </For>
         </Show>
       </div>
+
+      {/* Create Schedule / Watcher Modal */}
+      <Show when={createOpen()}>
+        {(kind) => (
+          <Modal
+            title={t(kind() === 'schedule' ? 'desktop.projects.newSchedule' : 'desktop.projects.newWatcher')}
+            onClose={() => setCreateOpen(undefined)}
+          >
+            <form class="form" onSubmit={(e) => void submitCreateAutomation(e)}>
+              <Field
+                label={t('desktop.projects.colName')}
+                value={newName()}
+                placeholder={kind() === 'schedule' ? 'Daily Pre-market Brief' : 'Digest New Research PDFs'}
+                onInput={setNewName}
+                required
+              />
+              <Show
+                when={kind() === 'schedule'}
+                fallback={
+                  <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '8px' }}>
+                    <Field
+                      label={t('desktop.projects.watcherDirLabel')}
+                      value={newRelDir()}
+                      placeholder="04-Research"
+                      onInput={setNewRelDir}
+                      required
+                    />
+                    <Field
+                      label={t('desktop.projects.watcherGlobLabel')}
+                      value={newGlob()}
+                      placeholder="**/*.pdf"
+                      onInput={setNewGlob}
+                    />
+                  </div>
+                }
+              >
+                <Field label="Cron" value={newCron()} placeholder="0 9 * * 1-5" onInput={setNewCron} required />
+              </Show>
+              <label class="field">
+                <span class="field-label">{t('desktop.projects.automationPromptLabel')}</span>
+                <textarea
+                  class="project-editor-textarea"
+                  style={{ 'min-height': '100px' }}
+                  value={newPrompt()}
+                  onInput={(e) => setNewPrompt(e.currentTarget.value)}
+                  required
+                />
+              </label>
+              <div class="project-modal-actions">
+                <Action onClick={() => setCreateOpen(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
+                <button type="submit" class="project-neutral-cta">
+                  {t('desktop.projects.saveFile')}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
+      </Show>
+
+      {/* Run Details Drawer / Modal */}
+      <Show when={inspectItem()}>
+        {(item) => (
+          <Modal title={item().name} onClose={() => setInspectItem(undefined)}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
+              <div class="project-l2-card">
+                <div class="project-conv-meta">
+                  {item().kind} · {item().targetName} · {item().rhythmLabel} · {item().lastStatus}
+                </div>
+                <Show when={item().lastSummary}>
+                  <p style={{ margin: '8px 0 0', 'font-size': '13px' }}>{item().lastSummary}</p>
+                </Show>
+              </div>
+              <Show when={(inspectRunEvents.data()?.events?.length ?? 0) > 0}>
+                <div class="project-diff-box" style={{ 'max-height': '260px' }}>
+                  <For each={inspectRunEvents.data()?.events ?? []}>
+                    {(ev) => (
+                      <div style={{ 'font-size': '12px', padding: '2px 0' }}>
+                        <strong>
+                          [{ev.seq}] {ev.type}
+                        </strong>{' '}
+                        <span class="project-conv-meta">{JSON.stringify(ev.payload ?? {}).slice(0, 180)}</span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <div class="project-modal-actions">
+                <Action onClick={() => setInspectItem(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
     </div>
   );
 }

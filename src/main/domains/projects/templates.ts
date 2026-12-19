@@ -206,6 +206,24 @@ export function scaffoldProjectTemplate(params: {
       templateVersion: 1,
       instructionsFile,
       inboxDir: '00-Inbox',
+      assetsDir: 'assets',
+      propertySchemas: {
+        '02-Targets': {
+          fields: [
+            { key: 'ticker', type: 'text' },
+            {
+              key: 'status',
+              type: 'select',
+              options: ['tracking', 'watching', 'holding', 'closed'],
+              defaultValue: 'tracking',
+            },
+            { key: 'rating', type: 'select', options: ['high', 'medium', 'watch', 'pass'], defaultValue: 'watch' },
+            { key: 'position', type: 'text' },
+            { key: 'tags', type: 'tags' },
+            { key: 'updated', type: 'date', autoTouchOnSave: true },
+          ],
+        },
+      },
       immutableDirs: mergedImmutable,
       actions: INVESTING_ACTIONS,
     });

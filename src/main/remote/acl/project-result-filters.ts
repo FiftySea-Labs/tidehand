@@ -252,5 +252,9 @@ export function createProjectRpcResultFilters(
     'projects.automations.status': {
       filter: () => ({ items: [] }),
     },
+
+    'projects.search': {
+      filter: (ctx, policy, _input, value) => filterProjectConversations(ctx, policy, value),
+    },
   };
 }

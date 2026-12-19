@@ -158,6 +158,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     'flow-groups-v1',
     'group-chat-v1',
     'projects-v1',
+    'projects-v2',
     'mobile-manage-v1',
     'attachment-download-v1',
     ATTACHMENT_PREVIEW_CAPABILITY,

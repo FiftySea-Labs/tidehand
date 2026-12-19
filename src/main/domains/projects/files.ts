@@ -37,6 +37,7 @@ import {
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
 import { readProjectManifest, sha256Utf8, writeFileAtomicChecked, writeProjectManifest } from './manifest';
+import { applyFrontmatterPatch, parseMarkdownFrontmatterYaml, resolveDirectoryPropertySchema } from './frontmatter';
 
 const IGNORED_DIR_ENTRIES = new Set([
   PROJECT_METADATA_DIR,
@@ -190,45 +191,13 @@ export function resolveSafeProjectPath(
 }
 
 /**
- * Lightweight, zero-dependency YAML frontmatter parser for Markdown documents.
- * Supports string, boolean, number, and inline bracketed array values.
+ * Full YAML frontmatter parser for Markdown documents powered by `yaml` (Eemeli Aro).
+ * Supports multiline arrays, scalars, dates, booleans, numbers, and inline arrays.
  */
 export function parseMarkdownFrontmatter(
   content: string,
 ): Record<string, string | string[] | number | boolean> | undefined {
-  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return undefined;
-  const endMatch = content.slice(3).match(/\r?\n---(?:\r?\n|$)/);
-  if (!endMatch || endMatch.index === undefined) return undefined;
-  const block = content.slice(3, 3 + endMatch.index).trim();
-  if (!block) return undefined;
-
-  const result: Record<string, string | string[] | number | boolean> = {};
-  for (const rawLine of block.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const colonIdx = line.indexOf(':');
-    if (colonIdx <= 0) continue;
-    const key = line.slice(0, colonIdx).trim();
-    if (!key || !/^[a-zA-Z0-9_.-]+$/.test(key)) continue;
-    const rawVal = line.slice(colonIdx + 1).trim();
-    if (!rawVal) continue;
-
-    if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
-      const items = rawVal
-        .slice(1, -1)
-        .split(',')
-        .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
-        .filter(Boolean);
-      result[key] = items;
-    } else if (rawVal === 'true' || rawVal === 'false') {
-      result[key] = rawVal === 'true';
-    } else if (/^-?\d+(?:\.\d+)?$/.test(rawVal)) {
-      result[key] = Number(rawVal);
-    } else {
-      result[key] = rawVal.replace(/^['"]|['"]$/g, '');
-    }
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
+  return parseMarkdownFrontmatterYaml(content);
 }
 
 function extractMarkdownTitle(content: string, fallbackName: string): string {
@@ -717,6 +686,18 @@ export function createProjectEntry(
       content = 'Date,Item,Category,Value,Notes\n';
     } else {
       content = `# ${title}\n\n`;
+      const manifest = readProjectManifest(project.rootPath).data;
+      const schema = resolveDirectoryPropertySchema(manifest, canonicalRelPath);
+      if (schema && schema.fields.length > 0) {
+        const today = new Date().toISOString().slice(0, 10);
+        const seed: Record<string, string | string[] | number | boolean> = { title };
+        for (const f of schema.fields) {
+          if (f.defaultValue !== undefined) seed[f.key] = f.defaultValue;
+          else if (f.autoTouchOnSave || f.type === 'date') seed[f.key] = today;
+          else if (f.type === 'select' && f.options?.[0]) seed[f.key] = f.options[0];
+        }
+        content = applyFrontmatterPatch(content, seed);
+      }
     }
   }
 

@@ -29,11 +29,14 @@ import type {
 } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type {
+  MobileProjectBacklinkEntry,
   MobileProjectConversationSummary,
   MobileProjectDetail,
   MobileProjectDirResponse,
   MobileProjectFileReadResult,
+  MobileProjectFrontmatterValue,
   MobileProjectSchedulesSummary,
+  MobileProjectSearchResult,
   MobileProjectSummary,
 } from '../../features/projects/projectClient';
 import type {
@@ -1033,6 +1036,51 @@ export interface RemoteAppContextValue {
   }) => Promise<MobileProjectConversationSummary[]>;
   listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
   approveProjectAutomation: (params: { projectId: string; key: string; sha256: string }) => Promise<unknown>;
+  updateProject: (params: {
+    projectId: string;
+    expectedVersion?: number;
+    name?: string;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  updateProjectFrontmatter: (params: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, MobileProjectFrontmatterValue | null>;
+    expectedSha256?: string;
+  }) => Promise<{
+    relPath: string;
+    sha256: string;
+    content: string;
+    frontmatter?: Record<string, MobileProjectFrontmatterValue>;
+  }>;
+  renameProjectEntry: (params: {
+    projectId: string;
+    relPath: string;
+    newName: string;
+  }) => Promise<{ oldRelPath: string; newRelPath: string }>;
+  moveProjectEntry: (params: {
+    projectId: string;
+    relPath: string;
+    targetParentRelDir?: string;
+  }) => Promise<{ oldRelPath: string; newRelPath: string }>;
+  trashProjectEntry: (params: { projectId: string; relPath: string }) => Promise<{ relPath: string; trashed: true }>;
+  togglePinProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+  }) => Promise<{ relPath: string; pinned: boolean; pinnedFiles: string[] }>;
+  saveProjectAsset: (params: {
+    projectId: string;
+    currentRelPath?: string;
+    fileName?: string;
+    dataBase64: string;
+  }) => Promise<{ relPath: string; markdownRelPath: string; bytes: number }>;
+  searchProject: (params: { projectId: string; query: string; limit?: number }) => Promise<MobileProjectSearchResult>;
+  listProjectBacklinks: (projectId: string, relPath: string) => Promise<MobileProjectBacklinkEntry[]>;
+  readProjectMemory: (projectId: string) => Promise<{ content: string; sha256: string; bytes: number }>;
+  writeProjectMemory: (params: {
+    projectId: string;
+    content: string;
+    expectedSha256?: string;
+  }) => Promise<{ sha256: string; bytes: number }>;
 }
 
 export type RemoteAppActionsValue = Omit<

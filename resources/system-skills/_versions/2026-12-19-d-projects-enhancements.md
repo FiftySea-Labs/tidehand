@@ -1,0 +1,3 @@
+# 2026-12-19d · Projects Full Enhancements (CM6 Live Preview, YAML Properties, Full-Project Search & Mobile Parity)
+
+- Updated `product-catalog.ts` `projects` capability with CodeMirror 6 + Obsidian-style Live Preview (`Read | Live Preview | Source`), lossless `yaml` AST Frontmatter Properties panel, SQLite FTS5 full-project search (`projects-v2` & global `Cmd+K`), live file watching, real streaming PDF/video/Office/HTML previews, drag-drop file import/move, streaming Project chat with `@` mentions/approvals/rollover, full Project Settings & Watcher controls, CSV column/row enhancements, and Mobile/iPad `RichMessageContent` + offline pinned doc cache parity.

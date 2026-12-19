@@ -21,6 +21,7 @@ import { ProjectFileStage } from './ProjectFileStage';
 import { ProjectFlowsView } from './ProjectFlowsView';
 import { ProjectLeftRail } from './ProjectLeftRail';
 import { ProjectSchedulesView } from './ProjectSchedulesView';
+import { ProjectSearchModal } from './ProjectSearchModal';
 import { ProjectSettingsDrawer } from './ProjectSettingsDrawer';
 import './projects.css';
 
@@ -44,6 +45,8 @@ export function ProjectPage(props: {
   });
   const [activeSessionId, setActiveSessionId] = createSignal<string>();
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [searchState, setSearchState] = createSignal<{ open: boolean; initialQuery?: string }>({ open: false });
+  const [externalInsert, setExternalInsert] = createSignal<{ nonce: number; text?: string; fileRelPath?: string }>();
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
 
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
@@ -58,6 +61,41 @@ export function ProjectPage(props: {
       setActiveEntity({ kind: 'bot', id: props.project.leadBotId });
       setActiveSessionId(undefined);
       setSettingsOpen(false);
+      setSearchState({ open: false });
+
+      // Support deep-link `?file=<relPath>` from global Cmd+K search.
+      try {
+        const hash = window.location.hash;
+        const qIdx = hash.indexOf('?');
+        if (qIdx >= 0) {
+          const sp = new URLSearchParams(hash.slice(qIdx + 1));
+          const fileParam = sp.get('file');
+          if (fileParam) {
+            setSelection({ kind: 'file', relPath: fileParam });
+            setChatMode('split');
+            props.onCollapseGlobalSidebar?.();
+          }
+        }
+      } catch {
+        // Ignore hash parsing failures.
+      }
+    },
+  );
+
+  // Global project shortcuts: Cmd+P / Cmd+Shift+F open full-project search modal.
+  createKeyedEffect(
+    () => props.project.id,
+    () => {
+      const onKey = (e: KeyboardEvent) => {
+        if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'p' || (e.shiftKey && e.key.toLowerCase() === 'f'))) {
+          e.preventDefault();
+          setSearchState({ open: true });
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => {
+        window.removeEventListener('keydown', onKey);
+      };
     },
   );
 
@@ -127,6 +165,14 @@ export function ProjectPage(props: {
         </div>
 
         <div class="project-header-right">
+          <button
+            type="button"
+            class="icon-button"
+            title={t('desktop.projects.searchProjectTitle')}
+            onClick={() => setSearchState({ open: true })}
+          >
+            <Icon name="search" size="md" />
+          </button>
           <Show when={topTab() === 'home'}>
             <button
               type="button"
@@ -168,6 +214,8 @@ export function ProjectPage(props: {
                   setSelection(undefined);
                   setChatMode('full');
                 }}
+                onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
+                onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
                 canWrite={canWrite()}
                 canManage={props.canManage}
                 fileRefreshTick={fileRefreshTick()}
@@ -180,12 +228,22 @@ export function ProjectPage(props: {
                 {(sel) => (
                   <ProjectFileStage
                     project={detail.data()?.project ?? props.project}
+                    manifest={detail.data()?.manifest}
                     selection={sel()}
                     isFullWidth={chatMode() !== 'split'}
                     canWrite={canWrite()}
                     canManage={props.canManage}
                     onSelectEntry={handleSelectEntry}
                     onOpenConversation={handleSelectConversation}
+                    onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}
+                    onAskAiSelection={({ relPath, selectedText, promptPrefix }) =>
+                      setExternalInsert({
+                        nonce: Date.now(),
+                        fileRelPath: relPath,
+                        text: `${promptPrefix}\n\n> ${selectedText}`,
+                      })
+                    }
+                    onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
                     onFileMutated={() => setFileRefreshTick((v) => v + 1)}
                   />
                 )}
@@ -202,6 +260,7 @@ export function ProjectPage(props: {
                 selection={selection()}
                 actions={detail.data()?.manifest?.actions ?? []}
                 inboxDir={detail.data()?.manifest?.inboxDir ?? '00-Inbox'}
+                externalInsert={externalInsert()}
                 onOpenTab={setTopTab}
                 onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
                 chatMode={selection() ? chatMode() : 'full'}
@@ -231,7 +290,28 @@ export function ProjectPage(props: {
           bots={props.bots}
           groupChats={props.groupChats}
           canManage={props.canManage}
+          onOpenProjectRules={(relPath) => {
+            setSettingsOpen(false);
+            setTopTab('home');
+            handleSelectEntry({ kind: 'file', relPath });
+          }}
           onClose={() => setSettingsOpen(false)}
+        />
+      </Show>
+
+      <Show when={searchState().open}>
+        <ProjectSearchModal
+          projectId={props.project.id}
+          initialQuery={searchState().initialQuery}
+          onOpenFile={(relPath, lineNumber) => {
+            setTopTab('home');
+            handleSelectEntry({ kind: 'file', relPath, lineNumber });
+          }}
+          onOpenConversation={(conv) => {
+            setTopTab('home');
+            handleSelectConversation(conv);
+          }}
+          onClose={() => setSearchState({ open: false })}
         />
       </Show>
     </main>

@@ -4,17 +4,31 @@ import {
   approveRemoteProjectAutomation,
   createRemoteProjectEntry,
   getRemoteProject,
+  listRemoteProjectBacklinks,
   listRemoteProjectConversations,
   listRemoteProjectDir,
   listRemoteProjects,
   listRemoteProjectSchedules,
+  moveRemoteProjectEntry,
   readRemoteProjectFile,
+  readRemoteProjectMemory,
+  renameRemoteProjectEntry,
+  saveRemoteProjectAsset,
+  searchRemoteProject,
+  togglePinRemoteProjectFile,
+  trashRemoteProjectEntry,
+  updateRemoteProject,
+  updateRemoteProjectFrontmatter,
   writeRemoteProjectFile,
+  writeRemoteProjectMemory,
+  type MobileProjectBacklinkEntry,
   type MobileProjectConversationSummary,
   type MobileProjectDetail,
   type MobileProjectDirResponse,
   type MobileProjectFileReadResult,
+  type MobileProjectFrontmatterValue,
   type MobileProjectSchedulesSummary,
+  type MobileProjectSearchResult,
   type MobileProjectSummary,
 } from '../../features/projects/projectClient';
 import { useHostSessionStore } from '../../stores/remoteStores';
@@ -35,6 +49,13 @@ export function useProjectActions(deps: ProjectActionDeps) {
   const getProject = useCallback(
     async (projectId: string): Promise<MobileProjectDetail> => {
       return getRemoteProject(getActiveRpc(), caps(), projectId);
+    },
+    [getActiveRpc],
+  );
+
+  const updateProject = useCallback(
+    async (params: { projectId: string; expectedVersion?: number; name?: string }) => {
+      return updateRemoteProject(getActiveRpc(), caps(), params);
     },
     [getActiveRpc],
   );
@@ -65,6 +86,18 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const updateProjectFrontmatter = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      patch: Record<string, MobileProjectFrontmatterValue | null>;
+      expectedSha256?: string;
+    }) => {
+      return updateRemoteProjectFrontmatter(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
   const createProjectEntry = useCallback(
     async (params: {
       projectId: string;
@@ -74,6 +107,69 @@ export function useProjectActions(deps: ProjectActionDeps) {
       initialContent?: string;
     }) => {
       return createRemoteProjectEntry(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const renameProjectEntry = useCallback(
+    async (params: { projectId: string; relPath: string; newName: string }) => {
+      return renameRemoteProjectEntry(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const moveProjectEntry = useCallback(
+    async (params: { projectId: string; relPath: string; targetParentRelDir?: string }) => {
+      return moveRemoteProjectEntry(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const trashProjectEntry = useCallback(
+    async (params: { projectId: string; relPath: string }) => {
+      return trashRemoteProjectEntry(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const togglePinProjectFile = useCallback(
+    async (params: { projectId: string; relPath: string }) => {
+      return togglePinRemoteProjectFile(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const saveProjectAsset = useCallback(
+    async (params: { projectId: string; currentRelPath?: string; fileName?: string; dataBase64: string }) => {
+      return saveRemoteProjectAsset(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const searchProject = useCallback(
+    async (params: { projectId: string; query: string; limit?: number }): Promise<MobileProjectSearchResult> => {
+      return searchRemoteProject(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const listProjectBacklinks = useCallback(
+    async (projectId: string, relPath: string): Promise<MobileProjectBacklinkEntry[]> => {
+      return listRemoteProjectBacklinks(getActiveRpc(), caps(), projectId, relPath);
+    },
+    [getActiveRpc],
+  );
+
+  const readProjectMemory = useCallback(
+    async (projectId: string) => {
+      return readRemoteProjectMemory(getActiveRpc(), caps(), projectId);
+    },
+    [getActiveRpc],
+  );
+
+  const writeProjectMemory = useCallback(
+    async (params: { projectId: string; content: string; expectedSha256?: string }) => {
+      return writeRemoteProjectMemory(getActiveRpc(), caps(), params);
     },
     [getActiveRpc],
   );
@@ -109,10 +205,21 @@ export function useProjectActions(deps: ProjectActionDeps) {
     () => ({
       listProjects,
       getProject,
+      updateProject,
       listProjectDir,
       readProjectFile,
       writeProjectFile,
+      updateProjectFrontmatter,
       createProjectEntry,
+      renameProjectEntry,
+      moveProjectEntry,
+      trashProjectEntry,
+      togglePinProjectFile,
+      saveProjectAsset,
+      searchProject,
+      listProjectBacklinks,
+      readProjectMemory,
+      writeProjectMemory,
       listProjectConversations,
       listProjectSchedules,
       approveProjectAutomation,
@@ -120,10 +227,21 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [
       listProjects,
       getProject,
+      updateProject,
       listProjectDir,
       readProjectFile,
       writeProjectFile,
+      updateProjectFrontmatter,
       createProjectEntry,
+      renameProjectEntry,
+      moveProjectEntry,
+      trashProjectEntry,
+      togglePinProjectFile,
+      saveProjectAsset,
+      searchProject,
+      listProjectBacklinks,
+      readProjectMemory,
+      writeProjectMemory,
       listProjectConversations,
       listProjectSchedules,
       approveProjectAutomation,

@@ -1,12 +1,15 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { TurnChangeSetSummary } from '../../../shared/host';
 import { createHostQuery, invoke } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
 import type { GroupChat } from '../groups/live-types';
+import { ProjectChangeDiffModal } from './ProjectChangeDiffModal';
 import type {
   ProjectActiveSelection,
   ProjectConversationSummary,
@@ -17,6 +20,8 @@ import type {
   ProjectListDirResponse,
   ProjectRecord,
 } from './live-types';
+
+const INTERNAL_DRAG_MIME = 'application/x-tidehand-project-entry';
 
 function iconForEntry(entry: ProjectFileEntry): IconName {
   if (entry.kind === 'dir') return 'folder';
@@ -47,6 +52,17 @@ function formatShortTime(ts: number): string {
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function extractDroppedLocalPaths(files: FileList | null): string[] {
+  if (!files) return [];
+  const resolver = typeof window !== 'undefined' ? window.tidehand?.getPathForFile : undefined;
+  const out: string[] = [];
+  for (const file of Array.from(files)) {
+    const resolved = resolver?.(file) || (file as File & { path?: string }).path || '';
+    if (resolved) out.push(resolved);
+  }
+  return out;
+}
+
 export function ProjectLeftRail(props: {
   project: ProjectRecord;
   bots: readonly Bot[];
@@ -58,12 +74,15 @@ export function ProjectLeftRail(props: {
   activeSessionId?: string;
   onSelectConversation: (conv: ProjectConversationSummary) => void;
   onNewConversation: () => void;
+  onOpenSearch: (initialQuery?: string) => void;
+  onQuoteFileToChat?: (relPath: string) => void;
   canWrite: boolean;
   canManage?: boolean;
   fileRefreshTick: number;
   onFilesMutated: () => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const [filter, setFilter] = createSignal<ProjectFileFilterKind>('all');
   const [sort, setSort] = createSignal<ProjectFileSortMode>('name');
   const [expandedDirs, setExpandedDirs] = createSignal<Record<string, ProjectFileEntry[]>>({});
@@ -72,11 +91,38 @@ export function ProjectLeftRail(props: {
   const [nameDialog, setNameDialog] = createSignal<
     | { mode: 'create'; kind: 'md' | 'thesis' | 'csv' | 'folder'; value: string }
     | { mode: 'rename'; entry: ProjectFileEntry; value: string }
+    | { mode: 'move'; entry: ProjectFileEntry; value: string }
   >();
   const [trashTarget, setTrashTarget] = createSignal<ProjectFileEntry>();
   const [changesOpen, setChangesOpen] = createSignal(false);
+  const [activeChangeDiff, setActiveChangeDiff] = createSignal<TurnChangeSetSummary>();
   const [convSearch, setConvSearch] = createSignal('');
   const [convEntityFilter, setConvEntityFilter] = createSignal<string>('all');
+  const [dropTargetDir, setDropTargetDir] = createSignal<string | null>(null);
+
+  // Start live disk watcher for the active project directory so external Obsidian/Finder edits auto-refresh.
+  createKeyedEffect(
+    () => props.project.id,
+    (projectId) => {
+      let activeWatchId: string | undefined;
+      let disposed = false;
+      void invoke<{ watchId: string; active: boolean }>('projects.watchStart', { projectId })
+        .then((res) => {
+          if (disposed) {
+            if (res.watchId) void invoke('projects.watchStop', { watchId: res.watchId }).catch(() => {});
+            return;
+          }
+          activeWatchId = res.watchId;
+        })
+        .catch(() => {});
+      return () => {
+        disposed = true;
+        if (activeWatchId) {
+          void invoke('projects.watchStop', { watchId: activeWatchId }).catch(() => {});
+        }
+      };
+    },
+  );
 
   createEffect(
     () => Boolean(openMenuRelPath() || createMenuOpen()),
@@ -138,7 +184,7 @@ export function ProjectLeftRail(props: {
     false,
   );
 
-  // Refresh expanded subdirectories when filter, sort, or mutations change (with cancellation guard).
+  // Refresh expanded subdirectories when filter, sort, or mutations change.
   createEffect(
     () => ({ filter: filter(), sort: sort(), tick: props.fileRefreshTick }),
     ({ filter: f, sort: s }) => {
@@ -210,8 +256,9 @@ export function ProjectLeftRail(props: {
     const dlg = nameDialog();
     if (!dlg) return;
     const trimmed = dlg.value.trim();
-    if (!trimmed) return;
+    if (dlg.mode !== 'move' && !trimmed) return;
     setNameDialog(undefined);
+
     if (dlg.mode === 'create') {
       const parentRelDir =
         props.selection?.kind === 'dir'
@@ -234,6 +281,12 @@ export function ProjectLeftRail(props: {
       }
       return;
     }
+
+    if (dlg.mode === 'move') {
+      await handleMoveEntry(dlg.entry.relPath, trimmed, dlg.entry.kind);
+      return;
+    }
+
     if (trimmed === dlg.entry.name) return;
     try {
       const res = await invoke<{ newRelPath: string }>('projects.files.rename', {
@@ -251,6 +304,64 @@ export function ProjectLeftRail(props: {
     }
   }
 
+  async function handleMoveEntry(relPath: string, targetParentRelDir: string, kind: 'file' | 'dir') {
+    try {
+      const res = await invoke<{ oldRelPath: string; newRelPath: string }>('projects.files.move', {
+        projectId: props.project.id,
+        relPath,
+        targetParentRelDir,
+      });
+      props.onFilesMutated();
+      rootDir.refresh();
+      if (props.selection?.relPath === relPath) {
+        props.onSelectEntry({ kind, relPath: res.newRelPath });
+      }
+      toast.success(t('desktop.projects.movedSuccess'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleDropOnDir(e: DragEvent, targetDirRelPath: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTargetDir(null);
+    if (!props.canWrite) return;
+
+    const internalRaw = e.dataTransfer?.getData(INTERNAL_DRAG_MIME);
+    if (internalRaw) {
+      try {
+        const parsed = JSON.parse(internalRaw) as { relPath: string; kind: 'file' | 'dir' };
+        if (parsed.relPath && parsed.relPath !== targetDirRelPath) {
+          await handleMoveEntry(parsed.relPath, targetDirRelPath, parsed.kind);
+        }
+      } catch {
+        // Ignore invalid internal drag payload.
+      }
+      return;
+    }
+
+    if (!remote.isRemote() && e.dataTransfer?.files?.length) {
+      const localPaths = extractDroppedLocalPaths(e.dataTransfer.files);
+      if (localPaths.length > 0) {
+        try {
+          const res = await invoke<{ imported: Array<{ relPath: string }> }>('projects.files.importLocal', {
+            projectId: props.project.id,
+            sourcePaths: localPaths,
+            targetParentRelDir: targetDirRelPath,
+          });
+          if (res.imported.length > 0) {
+            props.onFilesMutated();
+            rootDir.refresh();
+            toast.success(t('desktop.projects.importedFiles', { count: res.imported.length }));
+          }
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
+      }
+    }
+  }
+
   async function handleTogglePin(relPath: string) {
     setOpenMenuRelPath(undefined);
     try {
@@ -260,16 +371,6 @@ export function ProjectLeftRail(props: {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
-  }
-
-  function openRenameDialog(entry: ProjectFileEntry) {
-    setOpenMenuRelPath(undefined);
-    setNameDialog({ mode: 'rename', entry, value: entry.name });
-  }
-
-  function openTrashDialog(entry: ProjectFileEntry) {
-    setOpenMenuRelPath(undefined);
-    setTrashTarget(entry);
   }
 
   async function confirmTrash() {
@@ -306,11 +407,31 @@ export function ProjectLeftRail(props: {
         {(entry) => {
           const isExpanded = () => entry.kind === 'dir' && Object.hasOwn(expandedDirs(), entry.relPath);
           const isSelected = () => props.selection?.relPath === entry.relPath;
+          const isDropTarget = () => entry.kind === 'dir' && dropTargetDir() === entry.relPath;
           return (
             <>
               <div
-                class={['project-tree-row', { 'is-selected': isSelected() }]}
+                class={['project-tree-row', { 'is-selected': isSelected(), 'is-drop-target': isDropTarget() }]}
                 style={{ 'padding-left': `${8 + depth * 14}px` }}
+                draggable={props.canWrite && (props.canManage !== false || !entry.aiReadOnly) ? 'true' : 'false'}
+                onDragStart={(e) => {
+                  e.dataTransfer?.setData(
+                    INTERNAL_DRAG_MIME,
+                    JSON.stringify({ relPath: entry.relPath, kind: entry.kind }),
+                  );
+                }}
+                onDragOver={(e) => {
+                  if (entry.kind !== 'dir' || !props.canWrite) return;
+                  e.preventDefault();
+                  setDropTargetDir(entry.relPath);
+                }}
+                onDragLeave={() => {
+                  if (dropTargetDir() === entry.relPath) setDropTargetDir(null);
+                }}
+                onDrop={(e) => {
+                  if (entry.kind !== 'dir') return;
+                  void handleDropOnDir(e, entry.relPath);
+                }}
                 onClick={() => props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath })}
               >
                 <Show when={entry.kind === 'dir'} fallback={<Icon name={iconForEntry(entry)} size="sm" />}>
@@ -333,20 +454,75 @@ export function ProjectLeftRail(props: {
                 <Show when={entry.hasCompanionNotes}>
                   <span class="project-tree-tag">{t('desktop.projects.hasNotesBadge')}</span>
                 </Show>
-                <Show when={props.canWrite && (props.canManage !== false || !entry.aiReadOnly)}>
-                  <button
-                    type="button"
-                    class="project-tree-more"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setOpenMenuRelPath((cur) => (cur === entry.relPath ? undefined : entry.relPath));
-                    }}
-                  >
-                    <Icon name="more" size="xs" />
-                  </button>
-                </Show>
+                <button
+                  type="button"
+                  class="project-tree-more"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMenuRelPath((cur) => (cur === entry.relPath ? undefined : entry.relPath));
+                  }}
+                >
+                  <Icon name="more" size="xs" />
+                </button>
                 <Show when={openMenuRelPath() === entry.relPath}>
                   <div class="project-anchored-popover is-right" onClick={(e) => e.stopPropagation()}>
+                    <Show when={props.onQuoteFileToChat}>
+                      <button
+                        type="button"
+                        class="project-popover-item"
+                        onClick={() => {
+                          setOpenMenuRelPath(undefined);
+                          props.onQuoteFileToChat?.(entry.relPath);
+                        }}
+                      >
+                        <Icon name="chat" size="sm" />
+                        <span>{t('desktop.projects.mentionInChat')}</span>
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="project-popover-item"
+                      onClick={() => {
+                        setOpenMenuRelPath(undefined);
+                        void navigator.clipboard?.writeText(entry.relPath);
+                        toast.success(t('common.action.copied'));
+                      }}
+                    >
+                      <Icon name="copy" size="sm" />
+                      <span>{t('desktop.projects.copyRelPath')}</span>
+                    </button>
+                    <Show when={!remote.isRemote()}>
+                      <button
+                        type="button"
+                        class="project-popover-item"
+                        onClick={() => {
+                          setOpenMenuRelPath(undefined);
+                          void invoke('projects.files.revealInFinder', {
+                            projectId: props.project.id,
+                            relPath: entry.relPath,
+                          }).catch((err) => toast.error(String(err)));
+                        }}
+                      >
+                        <Icon name="folder" size="sm" />
+                        <span>{t('desktop.projects.revealInFinder')}</span>
+                      </button>
+                      <Show when={entry.kind === 'file'}>
+                        <button
+                          type="button"
+                          class="project-popover-item"
+                          onClick={() => {
+                            setOpenMenuRelPath(undefined);
+                            void invoke('projects.files.openExternal', {
+                              projectId: props.project.id,
+                              relPath: entry.relPath,
+                            }).catch((err) => toast.error(String(err)));
+                          }}
+                        >
+                          <Icon name="arrowUpRight" size="sm" />
+                          <span>{t('desktop.projects.openExternalApp')}</span>
+                        </button>
+                      </Show>
+                    </Show>
                     <Show when={entry.kind === 'file' && props.canManage !== false}>
                       <button
                         type="button"
@@ -357,14 +533,44 @@ export function ProjectLeftRail(props: {
                         <span>{t(entry.pinned ? 'desktop.projects.unpinFile' : 'desktop.projects.pinFile')}</span>
                       </button>
                     </Show>
-                    <button type="button" class="project-popover-item" onClick={() => openRenameDialog(entry)}>
-                      <Icon name="edit" size="sm" />
-                      <span>{t('desktop.projects.renameFile')}</span>
-                    </button>
-                    <button type="button" class="project-popover-item" onClick={() => openTrashDialog(entry)}>
-                      <Icon name="trash" size="sm" />
-                      <span>{t('desktop.projects.trashFile')}</span>
-                    </button>
+                    <Show when={props.canWrite && (props.canManage !== false || !entry.aiReadOnly)}>
+                      <button
+                        type="button"
+                        class="project-popover-item"
+                        onClick={() => {
+                          setOpenMenuRelPath(undefined);
+                          setNameDialog({ mode: 'rename', entry, value: entry.name });
+                        }}
+                      >
+                        <Icon name="edit" size="sm" />
+                        <span>{t('desktop.projects.renameFile')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="project-popover-item"
+                        onClick={() => {
+                          setOpenMenuRelPath(undefined);
+                          const parent = entry.relPath.includes('/')
+                            ? entry.relPath.slice(0, entry.relPath.lastIndexOf('/'))
+                            : '';
+                          setNameDialog({ mode: 'move', entry, value: parent });
+                        }}
+                      >
+                        <Icon name="folder" size="sm" />
+                        <span>{t('desktop.projects.moveFile')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="project-popover-item"
+                        onClick={() => {
+                          setOpenMenuRelPath(undefined);
+                          setTrashTarget(entry);
+                        }}
+                      >
+                        <Icon name="trash" size="sm" />
+                        <span>{t('desktop.projects.trashFile')}</span>
+                      </button>
+                    </Show>
                   </div>
                 </Show>
               </div>
@@ -480,6 +686,13 @@ export function ProjectLeftRail(props: {
           <span>{t('desktop.projects.backToChat')}</span>
         </button>
 
+        {/* Full-project search trigger button (Cmd+P / Cmd+Shift+F) */}
+        <button type="button" class="project-rail-search-btn" onClick={() => props.onOpenSearch()}>
+          <Icon name="search" size="xs" />
+          <span>{t('desktop.projects.searchProjectTrigger')}</span>
+          <span class="project-rail-kbd">⌘P</span>
+        </button>
+
         <div class="project-rail-toolbar">
           <div class="project-filter-pills">
             {(
@@ -542,7 +755,18 @@ export function ProjectLeftRail(props: {
           </div>
         </div>
 
-        <div class="project-rail-scroll">
+        <div
+          class={['project-rail-scroll', { 'is-drop-target': dropTargetDir() === '' }]}
+          onDragOver={(e) => {
+            if (!props.canWrite) return;
+            e.preventDefault();
+            setDropTargetDir('');
+          }}
+          onDragLeave={() => {
+            if (dropTargetDir() === '') setDropTargetDir(null);
+          }}
+          onDrop={(e) => void handleDropOnDir(e, '')}
+        >
           <Show when={(rootDir.data()?.pinnedEntries?.length ?? 0) > 0}>
             <div class="project-rail-section-label">{t('desktop.projects.pinnedFiles')}</div>
             <For each={rootDir.data()?.pinnedEntries ?? []}>
@@ -588,10 +812,14 @@ export function ProjectLeftRail(props: {
               >
                 <For each={changes.data()?.changes ?? []}>
                   {(cs) => (
-                    <div class="project-change-item">
+                    <button
+                      type="button"
+                      class="project-change-item project-change-item-btn"
+                      onClick={() => setActiveChangeDiff(cs)}
+                    >
                       <span>{cs.files?.[0]?.path ?? cs.id}</span>
                       <span>{cs.files?.length ?? 0}</span>
-                    </div>
+                    </button>
                   )}
                 </For>
               </Show>
@@ -599,19 +827,30 @@ export function ProjectLeftRail(props: {
           </Show>
         </div>
       </Show>
+
       <Show when={nameDialog()}>
         {(dlg) => (
           <Modal
-            title={t(dlg().mode === 'create' ? 'desktop.projects.newFile' : 'desktop.projects.renameFile')}
+            title={t(
+              dlg().mode === 'create'
+                ? 'desktop.projects.newFile'
+                : dlg().mode === 'move'
+                  ? 'desktop.projects.moveFile'
+                  : 'desktop.projects.renameFile',
+            )}
             onClose={() => setNameDialog(undefined)}
           >
             <form class="form" onSubmit={(e) => void submitNameDialog(e)}>
               <Field
-                label={t('desktop.projects.colName')}
+                label={t(dlg().mode === 'move' ? 'desktop.projects.targetDirLabel' : 'desktop.projects.colName')}
                 value={dlg().value}
-                placeholder={t('desktop.projects.enterNamePlaceholder')}
+                placeholder={t(
+                  dlg().mode === 'move'
+                    ? 'desktop.projects.targetDirPlaceholder'
+                    : 'desktop.projects.enterNamePlaceholder',
+                )}
                 onInput={(val) => setNameDialog((cur) => (cur ? { ...cur, value: val } : undefined))}
-                required
+                required={dlg().mode !== 'move'}
               />
               <div class="project-modal-actions">
                 <Action onClick={() => setNameDialog(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
@@ -635,6 +874,34 @@ export function ProjectLeftRail(props: {
               </button>
             </div>
           </Modal>
+        )}
+      </Show>
+
+      <Show when={activeChangeDiff()}>
+        {(cs) => (
+          <ProjectChangeDiffModal
+            changeSet={cs()}
+            onJumpToSession={(botId, sessionId) =>
+              props.onSelectConversation({
+                sessionId,
+                kind: 'bot',
+                entityId: botId,
+                entityName: props.bots.find((b) => b.id === botId)?.name ?? botId,
+                title: cs().files?.[0]?.path ?? 'Conversation',
+                updatedAt: cs().createdAt ?? Date.now(),
+                createdAt: cs().createdAt ?? Date.now(),
+                messageCount: 1,
+                referencedRelPaths: [],
+                hasHandoffSummary: false,
+              })
+            }
+            onUndone={() => {
+              props.onFilesMutated();
+              rootDir.refresh();
+              changes.refresh();
+            }}
+            onClose={() => setActiveChangeDiff(undefined)}
+          />
         )}
       </Show>
     </aside>

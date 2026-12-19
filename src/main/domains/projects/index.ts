@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
   HostError,
@@ -17,18 +17,14 @@ import {
   type ProjectAutomationWatcherSpec,
   type ProjectConfigBundle,
   type ProjectEntityKind,
-  type ProjectFileFilterKind,
-  type ProjectFileSortMode,
   type ProjectManifestV1,
   type ProjectRecord,
 } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import {
-  classifyProjectFileCapability,
   collapseGitWorktreeRoot,
   detectProjectSyncEnvironment,
   normalizeProjectRelPath,
-  readProjectImmutableDirsSync,
 } from '../../policy/project-scope';
 import {
   createRemoteAclStore,
@@ -39,18 +35,12 @@ import {
 } from '../../remote/acl';
 import { nextPoint, parseCron } from '../../schedules/calendar';
 import { optionalText, text, version } from '../common';
+import { createWorkspaceWatcher } from '../workspace-watcher';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import { decorateProjectRun, resolveProjectPromptContext } from './decorate';
-import {
-  createProjectEntry,
-  listProjectDir,
-  readProjectFile,
-  renameProjectEntry,
-  resolveSafeProjectPath,
-  togglePinnedProjectFile,
-  trashProjectEntry,
-  writeProjectFile,
-} from './files';
+import { createProjectFileHandlers } from './file-handlers';
+import { resolveSafeProjectPath } from './files';
+import { invalidateProjectIndexCache } from './indexer';
 import {
   evaluateProjectConversationRollover,
   evaluateProjectCrossTopicNudge,
@@ -141,6 +131,13 @@ function assertOwnerDirectOrigin(input: Data): string {
 export function createProjectsDomain(store: Store, options: CreateProjectsDomainOptions = {}) {
   const nowFn = options.now ?? Date.now;
   const aclStore = options.aclStore ?? createRemoteAclStore(store);
+  const projectWatchers = createWorkspaceWatcher(() => {
+    for (const p of store.list<ProjectRecord>(STORE_TABLES.projects)) {
+      invalidateProjectIndexCache(p.id);
+    }
+    store.emitScopeChange?.(STORE_TABLES.projects, false);
+    notify();
+  });
 
   function notify() {
     options.onChanged?.();
@@ -537,6 +534,11 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       patch.immutableDirs !== undefined ||
       patch.pinnedFiles !== undefined ||
       patch.actions !== undefined ||
+      patch.inboxDir !== undefined ||
+      patch.assetsDir !== undefined ||
+      patch.propertySchemas !== undefined ||
+      patch.icon !== undefined ||
+      patch.color !== undefined ||
       patch.name !== undefined
     ) {
       const loaded = readProjectManifest(current.rootPath);
@@ -544,6 +546,13 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         const nextManifest: Partial<ProjectManifestV1> = {
           ...(loaded.data ?? {}),
           name: nextName,
+          ...(nextIcon !== undefined ? { icon: nextIcon } : {}),
+          ...(nextColor !== undefined ? { color: nextColor } : {}),
+          ...(typeof patch.inboxDir === 'string' ? { inboxDir: normalizeProjectRelPath(patch.inboxDir) } : {}),
+          ...(typeof patch.assetsDir === 'string' ? { assetsDir: normalizeProjectRelPath(patch.assetsDir) } : {}),
+          ...(patch.propertySchemas && typeof patch.propertySchemas === 'object'
+            ? { propertySchemas: patch.propertySchemas as ProjectManifestV1['propertySchemas'] }
+            : {}),
           ...(Array.isArray(patch.immutableDirs)
             ? { immutableDirs: patch.immutableDirs.filter((d): d is string => typeof d === 'string') }
             : {}),
@@ -923,122 +932,16 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const limit = typeof input.limit === 'number' ? input.limit : 50;
       return { changes: listProjectChanges(projectId, limit) };
     },
-    'projects.files.classify': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const { realRoot, relPath, absPath } = resolveSafeProjectPath(
-        project.rootPath,
-        text(input.relPath, 'relPath', 600),
-      );
-      const access = resolveCallerAccess(input, project.id);
-      const sizeBytes =
-        typeof input.sizeBytes === 'number'
-          ? input.sizeBytes
-          : existsSync(absPath) && statSync(absPath).isFile()
-            ? statSync(absPath).size
-            : 0;
-      const immutableDirs = readProjectImmutableDirsSync(realRoot);
-      return classifyProjectFileCapability({
-        rootPath: realRoot,
-        relPath,
-        sizeBytes,
-        immutableDirs,
-        isRemote: access.isRemote,
-        canWrite: access.canWrite,
-      });
-    },
-    'projects.files.listDir': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const access = resolveCallerAccess(input, project.id);
-      const filterRaw = optionalText(input.filter, 'filter', 24) as ProjectFileFilterKind | undefined;
-      const sortRaw = optionalText(input.sort, 'sort', 24) as ProjectFileSortMode | undefined;
-      return listProjectDir(project, {
-        relDir: optionalText(input.relDir, 'relDir', 600),
-        filter:
-          filterRaw === 'md' || filterRaw === 'pdf' || filterRaw === 'media' || filterRaw === 'sheet'
-            ? filterRaw
-            : 'all',
-        sort: sortRaw === 'recent' ? 'recent' : 'name',
-        isRemote: access.isRemote,
-        canWrite: access.canWrite,
-        includeFrontmatter: input.includeFrontmatter === true,
-      });
-    },
-    'projects.files.read': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const relPath = text(input.relPath, 'relPath', 600);
-      const access = resolveCallerAccess(input, project.id);
-      return readProjectFile(project, relPath, {
-        isRemote: access.isRemote,
-        canWrite: access.canWrite,
-      });
-    },
-    'projects.files.write': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const relPath = text(input.relPath, 'relPath', 600);
-      const content = typeof input.content === 'string' ? input.content : '';
-      const expectedSha256 =
-        input.expectedSha256 === '' ? '' : optionalText(input.expectedSha256, 'expectedSha256', 128);
-      const access = resolveCallerAccess(input, project.id);
-      const res = writeProjectFile(project, {
-        relPath,
-        content,
-        expectedSha256,
-        isRemote: access.isRemote,
-        isOwner: access.isOwner,
-      });
-      notify();
-      return res;
-    },
-    'projects.files.createEntry': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const kindRaw = text(input.kind, 'kind', 24);
-      if (kindRaw !== 'md' && kindRaw !== 'thesis' && kindRaw !== 'csv' && kindRaw !== 'folder') {
-        throw new HostError('INVALID_FIELD', { field: 'kind' });
-      }
-      const access = resolveCallerAccess(input, project.id);
-      const res = createProjectEntry(project, {
-        parentRelDir: optionalText(input.parentRelDir, 'parentRelDir', 600),
-        name: text(input.name, 'name', 160),
-        kind: kindRaw,
-        initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
-        isRemote: access.isRemote,
-        isOwner: access.isOwner,
-      });
-      notify();
-      return res;
-    },
-    'projects.files.rename': (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const access = resolveCallerAccess(input, project.id);
-      const res = renameProjectEntry(project, {
-        relPath: text(input.relPath, 'relPath', 600),
-        newName: text(input.newName, 'newName', 160),
-        isOwner: access.isOwner,
-      });
-      notify();
-      return res;
-    },
-    'projects.files.trash': async (input) => {
-      const project = get(text(input.projectId, 'projectId', 200));
-      const access = resolveCallerAccess(input, project.id);
-      const res = await trashProjectEntry(
-        project,
-        {
-          relPath: text(input.relPath, 'relPath', 600),
-          isOwner: access.isOwner,
-        },
-        options.trashItem,
-      );
-      notify();
-      return res;
-    },
-    'projects.files.togglePin': (input) => {
-      assertOwnerDirectOrigin(input);
-      const project = get(text(input.projectId, 'projectId', 200));
-      const res = togglePinnedProjectFile(project, text(input.relPath, 'relPath', 600));
-      notify();
-      return res;
-    },
+    ...createProjectFileHandlers({
+      store,
+      getProject: get,
+      resolveCallerAccess,
+      assertOwnerDirectOrigin,
+      nowFn,
+      notify,
+      trashItem: options.trashItem,
+      projectWatchers,
+    }),
     'projects.schedules.list': (input) => {
       const project = get(text(input.projectId, 'projectId', 200));
       const consent = evaluateProjectAutomationsConsent(store, project);
@@ -1073,6 +976,11 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       prepared: Parameters<typeof decorateProjectRun>[2],
       opts?: Parameters<typeof decorateProjectRun>[3],
     ) => decorateProjectRun(store, run, prepared, { aclStore, ...opts }),
+    resolveFilePath: (projectId: string, relPath: string, allowEmpty = false) => {
+      const project = get(projectId);
+      return resolveSafeProjectPath(project.rootPath, relPath, { allowEmpty, mustExist: true });
+    },
+    closeWatchers: () => projectWatchers.closeAll(),
     handlers,
   };
 }
