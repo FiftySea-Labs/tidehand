@@ -4,7 +4,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import AppearancePlayground from './islands/AppearancePlayground';
 import CraftBento from './islands/CraftBento';
 import DownloadMatrix from './islands/DownloadMatrix';
-import { FlowLibraryShowcase, ScrollableReaderLab } from './islands/DualPillarsLab';
+import { FlowLibraryShowcase, ProjectStudioLab, ScrollableReaderLab } from './islands/DualPillarsLab';
 import EverywhereFamilyLab from './islands/EverywhereFamilyLab';
 import HeroStage from './islands/HeroStage';
 import LaunchpadRouter from './islands/LaunchpadRouter';
@@ -31,6 +31,7 @@ const isZh = lang === 'zh';
 
       <nav class="site-nav" aria-label="Primary">
         <a href="#features">{c.nav.features}</a>
+        <a href="#projects">{c.nav.projects}</a>
         <a href="#workflows">{c.nav.workflows}</a>
         <a href="#everywhere">{c.nav.everywhere}</a>
         <a href="#security">{c.nav.security}</a>
@@ -130,7 +131,7 @@ const isZh = lang === 'zh';
           </div>
         </div>
 
-        <!-- PC Tier: Full Interactive 3-Mode Hero Stage (0 KB on mobile via client:media) -->
+        <!-- PC Tier: Full Interactive 4-Mode Hero Stage (0 KB on mobile via client:media) -->
         <div class="desktop-only hero-reveal hero-reveal--5">
           <HeroStage client:media="(min-width: 1024px)" lang={lang} />
         </div>
@@ -139,7 +140,7 @@ const isZh = lang === 'zh';
         <div class="mobile-only" data-lite-tabs>
           <div class="mobile-lite-tabs" role="tablist">
             <button type="button" class="mobile-lite-tab is-active" data-tab-target="flow">
-              {c.hero.stageTabs[1]}
+              {c.hero.stageTabs[2]}
             </button>
             <button type="button" class="mobile-lite-tab" data-tab-target="overview">
               {isZh ? '设置总控台' : 'Overview Console'}
@@ -193,7 +194,7 @@ const isZh = lang === 'zh';
             <div class="capture-frame">
               <img
                 src={`/captures/launchpad-${lang}.png`}
-                alt={isZh ? '搭把手冷启动引导台' : 'TideHand Cold-Start Launchpad'}
+                alt={isZh ? '搭把手首启工作台' : 'TideHand First-Launch Workbench'}
                 loading="lazy"
               />
             </div>
@@ -201,9 +202,9 @@ const isZh = lang === 'zh';
               <span class="provider-badge">Codex & Pi</span>
               <span class="provider-badge">{isZh ? 'ChatGPT 套餐直登' : 'ChatGPT SIWC'}</span>
               <span class="provider-badge">Claude Code</span>
-              <span class="provider-badge">DeepSeek / ACP</span>
+              <span class="provider-badge">{isZh ? 'DeepSeek 余额' : 'DeepSeek Balance'}</span>
               <span class="provider-badge">{isZh ? 'Ollama / 本地模型' : 'Ollama / Local'}</span>
-              <span class="provider-badge">{isZh ? '智能路由' : 'Smart Routing'}</span>
+              <span class="provider-badge">{isZh ? '10% 配额水位' : '10% Quota Floor'}</span>
             </div>
             {
               c.s2.routingPillars.map((p) => (
@@ -218,7 +219,7 @@ const isZh = lang === 'zh';
       </div>
     </section>
 
-    <!-- S3 · TWO MODES OF WORK: BOTS × VISUAL FLOWS & LIBRARY -->
+    <!-- S3 · THREE MODES OF WORK: BOTS × FOLDER PROJECTS × VISUAL FLOWS -->
     <section id="workflows" class="section">
       <div class="container" style="display: flex; flex-direction: column; gap: 96px;">
         <div class="section-head reveal-on-scroll" style="margin-bottom: 0;">
@@ -227,7 +228,7 @@ const isZh = lang === 'zh';
           <p class="lead">{c.s3.lead}</p>
         </div>
 
-        <!-- 3A · Conversational BOTs & Dual-Layer Reading Navigation -->
+        <!-- 3A · Conversational BOTs, Rich Rendering & Dynamic Subagents -->
         <div class="split-grid reveal-on-scroll">
           <div>
             <h3 style="margin: 0 0 22px; font-size: 24px; letter-spacing: -0.02em;">{c.s3.botsHeading}</h3>
@@ -257,21 +258,50 @@ const isZh = lang === 'zh';
           </div>
         </div>
 
-        <!-- 3B · Visual Flows, Proactive Schedules & Workspace Library -->
-        <div class="split-grid split-grid--reverse reveal-on-scroll">
+        <!-- 3B · Folder-Backed Projects (Zero-Intrusion Local Folder Workspace) -->
+        <div id="projects" class="split-grid split-grid--reverse reveal-on-scroll" style="scroll-margin-top: 84px;">
           <div class="desktop-only">
-            <FlowLibraryShowcase client:media="(min-width: 1024px)" lang={lang} />
+            <ProjectStudioLab client:media="(min-width: 1024px)" lang={lang} />
           </div>
           <div class="mobile-only">
-            <div class="capture-frame">
-              <img
-                src={`/captures/flow-runs-${lang}.png`}
-                alt={isZh ? '搭把手 Flow 运行记录审计视图' : 'TideHand Flow Runs Audit View'}
-                loading="lazy"
-              />
+            <div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px; border-color: var(--action);">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <strong style="font-size: 15px;">~/Research/Q4-Portfolio</strong>
+                <span class="tag-pill tag-pill--success">.tidehand/</span>
+              </div>
+              <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                <span class="tag-pill">thesis-2026.md</span>
+                <span class="tag-pill">holdings.csv</span>
+                <span class="tag-pill tag-pill--warning">04-Research/ · immutableDirs</span>
+              </div>
+              <p style="margin: 0; font-size: 13px; color: var(--text-secondary);">
+                {isZh
+                  ? '零侵入绑定本地目录：原地直编 Markdown / CSV、硬保护原始资料并自动沉淀伴读 *.notes.md、单写者项目共享记忆，手机与 iPad 支持 E2EE 远程轻编辑。'
+                  : 'Bind any local folder with zero intrusion: in-place Markdown/CSV editing, immutableDirs source protection with *.notes.md, single-writer shared memory, and E2EE mobile/iPad light editing.'}
+              </p>
             </div>
           </div>
 
+          <div>
+            <div class="eyebrow" style="margin-bottom: 10px;">
+              {isZh ? '全新能力 · 桌面 / 手机 / iPad 全端同步' : 'New · Desktop, Mobile & iPad'}
+            </div>
+            <h3 style="margin: 0 0 22px; font-size: 24px; letter-spacing: -0.02em;">{c.s3.projectsHeading}</h3>
+            <div class="feature-points">
+              {
+                c.s3.projectsPoints.map((pt) => (
+                  <div class="feature-point">
+                    <h3>{pt.title}</h3>
+                    <p>{pt.desc}</p>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+        </div>
+
+        <!-- 3C · Visual Flows, AI Flow Builder & Workspace Library -->
+        <div class="split-grid reveal-on-scroll">
           <div>
             <h3 style="margin: 0 0 22px; font-size: 24px; letter-spacing: -0.02em;">{c.s3.flowsHeading}</h3>
             <div class="feature-points">
@@ -283,6 +313,19 @@ const isZh = lang === 'zh';
                   </div>
                 ))
               }
+            </div>
+          </div>
+
+          <div class="desktop-only">
+            <FlowLibraryShowcase client:media="(min-width: 1024px)" lang={lang} />
+          </div>
+          <div class="mobile-only">
+            <div class="capture-frame">
+              <img
+                src={`/captures/flow-runs-${lang}.png`}
+                alt={isZh ? '搭把手 Flow 运行记录审计视图' : 'TideHand Flow Runs Audit View'}
+                loading="lazy"
+              />
             </div>
           </div>
         </div>
@@ -309,12 +352,12 @@ const isZh = lang === 'zh';
             <p class="bento-cell__desc">{c.s4.inboxDesc}</p>
           </div>
           <div class="card" style="padding: 20px;">
-            <h3 style="margin: 0 0 6px; font-size: 17px;">{c.s4.settingsTitle}</h3>
-            <p class="bento-cell__desc" style="margin-bottom: 12px;">{c.s4.settingsDesc}</p>
+            <h3 style="margin: 0 0 6px; font-size: 17px;">{c.s4.desktopTitle}</h3>
+            <p class="bento-cell__desc" style="margin-bottom: 12px;">{c.s4.desktopDesc}</p>
             <div class="capture-frame">
               <img
                 src={`/captures/overview-${lang}.png`}
-                alt={c.s4.settingsTitle}
+                alt={c.s4.desktopTitle}
                 loading="lazy"
               />
             </div>
@@ -344,15 +387,19 @@ const isZh = lang === 'zh';
           <EverywhereFamilyLab client:media="(min-width: 1024px)" lang={lang} />
         </div>
 
-        <!-- Mobile Lite View for S5 (Includes Family Sharing & WeChat cleanly) -->
+        <!-- Mobile Lite View for S5 (Includes Live Activities, Family Sharing & WeChat cleanly) -->
         <div class="mobile-stack">
           <div class="card" style="padding: 20px;">
             <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
-              <span class="tag-pill"><span class="conn-dot conn-dot--lan"></span> {isZh ? '局域网直连' : 'LAN Direct'}</span>
-              <span class="tag-pill"><span class="conn-dot conn-dot--relay"></span> {isZh ? 'E2EE 加密中继' : 'E2EE Relay'}</span>
+              <span class="tag-pill"><span class="conn-dot conn-dot--lan"></span> {isZh ? 'mDNS 局域网直连' : 'mDNS LAN Direct'}</span>
+              <span class="tag-pill"><span class="conn-dot conn-dot--relay"></span> {isZh ? 'E2EE 无感迁移' : 'E2EE Relay'}</span>
             </div>
             <h3 style="margin: 0 0 8px; font-size: 18px;">{c.s5.networkTitle}</h3>
-            <p class="bento-cell__desc">{c.s5.networkDesc}</p>
+            <p class="bento-cell__desc" style="margin-bottom: 12px;">{c.s5.networkDesc}</p>
+            <div style="padding-top: 12px; border-top: 1px solid var(--line);">
+              <div style="font-weight: 600; font-size: 14.5px; margin-bottom: 4px;">{c.s5.liveTitle}</div>
+              <p class="bento-cell__desc">{c.s5.liveDesc}</p>
+            </div>
           </div>
 
           <div class="card" style="padding: 20px; border-color: var(--action);">
@@ -494,7 +541,7 @@ const isZh = lang === 'zh';
       </div>
     </section>
 
-    <!-- S8 · LIVE APPEARANCE & 7 CLASP TIDE ICONS PLAYGROUND -->
+    <!-- S8 · LIVE APPEARANCE, 7 CLASP TIDE ICONS & LIVING AVATARS -->
     <section class="section section--tinted">
       <div class="container">
         <div class="section-head reveal-on-scroll">
@@ -507,7 +554,7 @@ const isZh = lang === 'zh';
           <AppearancePlayground client:media="(min-width: 1024px)" lang={lang} />
         </div>
 
-        <!-- Mobile Lite Static Icon Row -->
+        <!-- Mobile Lite Static Icon Row + Living Avatars Note -->
         <div class="mobile-only card" style="padding: 20px;">
           <div class="icon-gallery">
             <div class="app-icon-tile"><img src="/brand/icon-classic.svg" alt={isZh ? '经典炭黑' : 'Charcoal'} width="56" height="56" /><span>{isZh ? '经典炭黑' : 'Charcoal'}</span></div>
@@ -518,6 +565,11 @@ const isZh = lang === 'zh';
             <div class="app-icon-tile"><img src="/brand/icon-glass.svg" alt={isZh ? '霜面玻璃' : 'Glass'} width="56" height="56" /><span>{isZh ? '霜面玻璃' : 'Glass'}</span></div>
             <div class="app-icon-tile"><img src="/brand/icon-blueprint.svg" alt={isZh ? '极简线条' : 'Minimal'} width="56" height="56" /><span>{isZh ? '极简线条' : 'Minimal'}</span></div>
           </div>
+          <p style="margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--text-secondary);">
+            {isZh
+              ? '内置 5 套双模主题、6 种强调色，以及 5 大风格包 336 款活体头像（含 24 款人物职业与 Flow 徽章）。'
+              : 'Includes 5 dual-mode palettes, 6 accents, and 5 living avatar packs (216 BOT companions incl. 24 People portraits + 120 Flow badges).'}
+          </p>
         </div>
       </div>
     </section>

@@ -6,7 +6,7 @@ interface Props {
   lang: Lang;
 }
 
-type NetMode = 'lan' | 'relay' | 'zero';
+type NetMode = 'lan' | 'overlay' | 'relay' | 'zero';
 type MemberRole = 'owner' | 'partner' | 'parents';
 
 export default function EverywhereFamilyLab(props: Props) {
@@ -19,8 +19,8 @@ export default function EverywhereFamilyLab(props: Props) {
   // 5B: Family sharing member perspective
   const [member, setMember] = createSignal<MemberRole>('partner');
 
-  // 5C: WeChat interactive demo
-  const [wechatState, setWechatState] = createSignal<'waiting' | 'approved' | 'isolated'>('waiting');
+  // 5C: Full-duplex IM interactive demo (WeChat QR + Streaming Progress Card with Stop button)
+  const [imState, setImState] = createSignal<'streaming' | 'approved' | 'isolated'>('streaming');
   const [showQrCapture, setShowQrCapture] = createSignal(false);
 
   const memberView = () => {
@@ -29,23 +29,23 @@ export default function EverywhereFamilyLab(props: Props) {
       return {
         badge: isZh() ? 'Owner（本机管理员）' : 'Owner (Host Admin)',
         bots: isZh()
-          ? ['图谱架构师（私密）', '港湾 PR 审查（私密）', '家庭旅行助手（共享）', '长辈健康助手（专属）']
+          ? ['图谱架构师（私密）', 'Q4 投研工作间（项目）', '家庭旅行助手（共享）', '长辈健康助手（专属）']
           : [
               'Atlas Architect (Private)',
-              'Harbor PR Review (Private)',
+              'Q4 Portfolio (Project)',
               'Home Concierge (Shared)',
               'Health Helper (Dedicated)',
             ],
         acl: isZh()
           ? [
-              '全部 BOT、Flow、资料库与设置完整权限',
+              '全部 BOT、项目、Flow、Vault 与远程更新宿主权限',
               '接收来自家庭成员设备的高危审批请求',
-              '管理成员预算与随时撤销配对设备',
+              '管理成员预算、短码配对与随时撤销设备证书',
             ]
           : [
-              'Full access to all BOTs, Flows, Library & Settings',
+              'Full access to BOTs, Projects, Flows, Vault & Remote Host Updates',
               'Receives delegated tool approvals from family devices',
-              'Controls per-member quotas & instant revocation',
+              'Controls per-member quotas, short-code pairing & instant revocation',
             ],
         budget: isZh() ? '无限制 · 宿主直控' : 'Unlimited · Host admin',
       };
@@ -54,17 +54,17 @@ export default function EverywhereFamilyLab(props: Props) {
       return {
         badge: isZh() ? 'Family · 伴侣 iPhone / 平板' : 'Family · Partner Phone / Pad',
         bots: isZh()
-          ? ['家庭旅行助手（仅见自己会话）', '灵感写作伙伴（专属 BOT）']
-          : ['Home Concierge (Isolated chats)', 'Writing Partner (Dedicated BOT)'],
+          ? ['家庭旅行助手（仅见自己会话）', '灵感写作伙伴（专属 BOT）', '家庭账本（受控项目）']
+          : ['Home Concierge (Isolated chats)', 'Writing Partner (Dedicated BOT)', 'Family Budget (Scoped Project)'],
         acl: isZh()
           ? [
-              '本机管理员的私密 BOT、私密记忆与本机文件完全隐藏',
-              '共享 BOT 对话记录按成员严格隔离',
-              '工具高危审批自动转交本机管理员把关，屏蔽宿主 MCP/CUA',
+              '管理员私密 BOT、记忆引用回执、本机文件与 Vault 完全隐藏',
+              '共享 BOT 历史严格按成员隔离，远程更新宿主仅限管理员',
+              '工具高危审批自动转交管理员把关，屏蔽宿主 MCP/CUA',
             ]
           : [
-              'Owner private BOTs, memories & local files strictly hidden',
-              'Shared BOT history isolated privately per member',
+              'Owner private BOTs, memory receipts, host files & Vault strictly hidden',
+              'Shared BOT history isolated privately; Remote Host Update stays Owner-only',
               'Risky approvals delegate to Owner; host MCP/CUA blocked',
             ],
         budget: isZh() ? '每日 150K Token 上限 · 零额外订阅费' : '150K tokens/day cap · $0 extra subscription',
@@ -77,12 +77,12 @@ export default function EverywhereFamilyLab(props: Props) {
         : ['Everyday & Health Helper (Dedicated)', 'Morning Weather Digest (View results)'],
       acl: isZh()
         ? [
-            '扫码 30 秒直接开聊，无需懂 API Key 或云端账号',
-            '极简界面仅展示 2 个已授权助手，零误操作风险',
-            '不推送本机管理员的开发/工作类定时通知，安静无打扰',
+            '扫码或输 8 位短码 30 秒开聊，无需懂 API Key 或云端账号',
+            '极简界面仅展示 2 个已授权助手，支持离线 Demo 预习',
+            '不推送管理员的开发/工作类定时通知，安静无打扰',
           ]
         : [
-            '30-second QR pair — zero API keys or accounts required',
+            '30-second QR or 8-char short-code pair — zero API keys or accounts',
             'Clean view shows only 2 granted BOTs with zero clutter',
             'Quiet notifications — no work schedule spam',
           ],
@@ -92,12 +92,12 @@ export default function EverywhereFamilyLab(props: Props) {
 
   const imChannels = () =>
     isZh()
-      ? ['个人微信', '飞书', '企业微信', '钉钉', 'Telegram', 'Slack', 'Discord']
-      : ['Personal WeChat', 'Feishu / Lark', 'WeCom', 'DingTalk', 'Telegram', 'Slack', 'Discord'];
+      ? ['个人微信', '飞书 / Lark', '企业微信 AI Bot', '钉钉 Stream', 'Telegram', 'Slack Socket', 'Discord']
+      : ['Personal WeChat', 'Feishu / Lark', 'WeCom AI Bot', 'DingTalk Stream', 'Telegram', 'Slack Socket', 'Discord'];
 
   return (
     <div class="s5-stack">
-      {/* 5A: LAN / E2EE Relay / Zero-Official-Traffic Interactive Topology */}
+      {/* 5A: mDNS LAN / Overlay / E2EE Seamless Migration / Zero-Official-Traffic Interactive Topology */}
       <div class="card spotlight-card topology-card">
         <div
           style={{
@@ -108,7 +108,7 @@ export default function EverywhereFamilyLab(props: Props) {
             'flex-wrap': 'wrap',
           }}
         >
-          <div style={{ 'max-width': '620px' }}>
+          <div style={{ 'max-width': '580px' }}>
             <h3 style={{ margin: '0 0 8px', 'font-size': '20px' }}>{c().networkTitle}</h3>
             <p style={{ margin: 0, 'font-size': '14.5px', color: 'var(--text-secondary)' }}>{c().networkDesc}</p>
           </div>
@@ -119,7 +119,15 @@ export default function EverywhereFamilyLab(props: Props) {
               onClick={() => setNetMode('lan')}
             >
               <span class="conn-dot conn-dot--lan" />
-              <span>{isZh() ? '在家 Wi-Fi' : 'Home Wi-Fi'}</span>
+              <span>{isZh() ? 'mDNS 局域网' : 'mDNS LAN'}</span>
+            </button>
+            <button
+              type="button"
+              class={`seg-btn ${netMode() === 'overlay' ? 'is-active' : ''}`}
+              onClick={() => setNetMode('overlay')}
+            >
+              <span class="conn-dot conn-dot--lan" />
+              <span>Tailscale / IPv6</span>
             </button>
             <button
               type="button"
@@ -127,7 +135,7 @@ export default function EverywhereFamilyLab(props: Props) {
               onClick={() => setNetMode('relay')}
             >
               <span class="conn-dot conn-dot--relay" />
-              <span>{isZh() ? '外出 5G' : 'On the go'}</span>
+              <span>{isZh() ? 'E2EE 中继' : 'E2EE Relay'}</span>
             </button>
             <button
               type="button"
@@ -135,7 +143,7 @@ export default function EverywhereFamilyLab(props: Props) {
               onClick={() => setNetMode('zero')}
             >
               <span class="conn-dot conn-dot--offline" />
-              <span>{isZh() ? '零官方流量' : '0 Official Traffic'}</span>
+              <span>{isZh() ? '免域名自建' : 'Auto-TLS IP'}</span>
             </button>
           </div>
         </div>
@@ -146,13 +154,13 @@ export default function EverywhereFamilyLab(props: Props) {
             style={{ width: '100%', height: 'auto', 'min-height': '125px' }}
             aria-label="Network topology"
           >
-            {/* Direct LAN Line */}
+            {/* Direct LAN / Overlay Line */}
             <path
               d="M 210 78 L 710 78"
               fill="none"
-              stroke={netMode() === 'lan' ? 'var(--status-success)' : 'var(--line)'}
-              stroke-width={netMode() === 'lan' ? '2.4' : '1.2'}
-              stroke-dasharray={netMode() === 'lan' ? '' : '5 5'}
+              stroke={netMode() === 'lan' || netMode() === 'overlay' ? 'var(--status-success)' : 'var(--line)'}
+              stroke-width={netMode() === 'lan' || netMode() === 'overlay' ? '2.4' : '1.2'}
+              stroke-dasharray={netMode() === 'lan' || netMode() === 'overlay' ? '' : '5 5'}
             />
             {/* Relay Arc */}
             <path
@@ -161,15 +169,15 @@ export default function EverywhereFamilyLab(props: Props) {
               stroke={
                 netMode() === 'relay' ? 'var(--status-info)' : netMode() === 'zero' ? 'var(--action)' : 'var(--line)'
               }
-              stroke-width={netMode() !== 'lan' ? '2.2' : '1.1'}
-              stroke-dasharray={netMode() === 'lan' ? '4 4' : ''}
+              stroke-width={netMode() === 'relay' || netMode() === 'zero' ? '2.2' : '1.1'}
+              stroke-dasharray={netMode() === 'lan' || netMode() === 'overlay' ? '4 4' : ''}
             />
 
             {/* Traveling Signal Pulse */}
             <circle
               r="5"
               fill={
-                netMode() === 'lan'
+                netMode() === 'lan' || netMode() === 'overlay'
                   ? 'var(--status-success)'
                   : netMode() === 'relay'
                     ? 'var(--status-info)'
@@ -177,9 +185,9 @@ export default function EverywhereFamilyLab(props: Props) {
               }
             >
               <animateMotion
-                dur={netMode() === 'lan' ? '1.4s' : '2.2s'}
+                dur={netMode() === 'lan' ? '1.3s' : netMode() === 'overlay' ? '1.6s' : '2.2s'}
                 repeatCount="indefinite"
-                path={netMode() === 'lan' ? 'M 210 78 L 710 78' : 'M 210 78 Q 460 12 710 78'}
+                path={netMode() === 'lan' || netMode() === 'overlay' ? 'M 210 78 L 710 78' : 'M 210 78 Q 460 12 710 78'}
               />
             </circle>
 
@@ -190,14 +198,14 @@ export default function EverywhereFamilyLab(props: Props) {
                 {isZh() ? 'Mac / Windows 宿主' : 'Mac / Windows Host'}
               </text>
               <text x="18" y="56" fill="var(--muted)" font-size="11.5">
-                SQLite · Ed25519 Root
+                Dual-stack IPv4/IPv6 · Ed25519
               </text>
             </g>
 
             {/* Middle Node: Relay */}
-            <g transform="translate(362, 16)" opacity={netMode() === 'lan' ? '0.45' : '1'}>
+            <g transform="translate(352, 16)" opacity={netMode() === 'lan' || netMode() === 'overlay' ? '0.45' : '1'}>
               <rect
-                width="196"
+                width="216"
                 height="50"
                 rx="14"
                 fill="var(--surface)"
@@ -205,14 +213,16 @@ export default function EverywhereFamilyLab(props: Props) {
                   netMode() === 'relay' ? 'var(--status-info)' : netMode() === 'zero' ? 'var(--action)' : 'var(--line)'
                 }
               />
-              <text x="98" y="22" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="600">
+              <text x="108" y="22" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="600">
                 {netMode() === 'zero'
                   ? isZh()
-                    ? '你的自建中继（Docker/CF）'
-                    : 'Your Self-Hosted Relay'
-                  : 'relay.tidehand.app'}
+                    ? '裸 IP:port 自动 TLS（SPKI 固定）'
+                    : 'Bare IP:port Auto-TLS (SPKI)'
+                  : isZh()
+                    ? 'relay.tidehand.app（可无感迁移）'
+                    : 'relay.tidehand.app (Zero re-pair)'}
               </text>
-              <text x="98" y="39" text-anchor="middle" fill="var(--muted)" font-size="10.5">
+              <text x="108" y="39" text-anchor="middle" fill="var(--muted)" font-size="10.5">
                 {netMode() === 'zero'
                   ? isZh()
                     ? '0 字节发往 *.tidehand.app'
@@ -222,20 +232,24 @@ export default function EverywhereFamilyLab(props: Props) {
             </g>
 
             {/* Route Status Pill */}
-            <g transform="translate(370, 96)">
-              <rect width="180" height="30" rx="15" fill="var(--surface)" stroke="var(--line)" />
-              <text x="90" y="19" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5" font-weight="500">
+            <g transform="translate(356, 96)">
+              <rect width="208" height="30" rx="15" fill="var(--surface)" stroke="var(--line)" />
+              <text x="104" y="19" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5" font-weight="500">
                 {netMode() === 'lan'
                   ? isZh()
-                    ? '● 绿点 LAN 直连 · ~4ms'
-                    : '● LAN Direct · ~4ms RTT'
-                  : netMode() === 'relay'
+                    ? '● mDNS 绿点直连 · ~4ms'
+                    : '● mDNS LAN Direct · ~4ms'
+                  : netMode() === 'overlay'
                     ? isZh()
-                      ? '● 蓝点 E2EE 密文转发'
-                      : '● E2EE Sealed Envelope'
-                    : isZh()
-                      ? '● 纯私有链路 · 零官方外联'
-                      : '● Private Relay · 0 Official'}
+                      ? '● Tailscale / EasyTier / IPv6 直连'
+                      : '● Tailscale / EasyTier / IPv6'
+                    : netMode() === 'relay'
+                      ? isZh()
+                        ? '● 蓝点 E2EE 密文 · 无感迁移'
+                        : '● E2EE Sealed · Seamless Cutover'
+                      : isZh()
+                        ? '● 私有自建 · 零官方流量'
+                        : '● Self-Hosted · 0 Official Traffic'}
               </text>
             </g>
 
@@ -246,10 +260,41 @@ export default function EverywhereFamilyLab(props: Props) {
                 iOS · Android · Pad
               </text>
               <text x="18" y="56" fill="var(--muted)" font-size="11.5">
-                {isZh() ? '平板双栏 · 桌面互连' : 'Split-View Pad · Desktop'}
+                {isZh() ? '8 位短码配对 · 离线 Demo' : '8-char Code · Offline Demo'}
               </text>
             </g>
           </svg>
+        </div>
+
+        {/* Live Activities, Media & Remote Host Updates Strip */}
+        <div class="live-presence-strip">
+          <div class="live-presence-copy">
+            <strong style={{ 'font-size': '15px' }}>{c().liveTitle}</strong>
+            <p style={{ margin: '4px 0 0', 'font-size': '13.5px', color: 'var(--text-secondary)' }}>{c().liveDesc}</p>
+          </div>
+          <div class="live-presence-cards">
+            <div class="live-activity-pill">
+              <span class="tidekin tidekin--violet" style={{ width: '26px', height: '26px', 'font-size': '11px' }}>
+                F
+              </span>
+              <div style={{ 'min-width': 0, flex: 1 }}>
+                <div style={{ 'font-size': '12px', 'font-weight': 600 }}>
+                  {isZh() ? '晨间情报简报 · 3/5' : 'Morning Digest · 3/5'}
+                </div>
+                <div style={{ 'font-size': '11px', color: 'var(--muted)' }}>
+                  {isZh() ? '核验引文来源（脱敏自然语言）' : 'Checking citations (sanitized copy)'}
+                </div>
+              </div>
+              <span class="tag-pill tag-pill--accent">iOS / Android</span>
+            </div>
+            <div class="chip-row">
+              <span class="tag-pill tag-pill--success">
+                {isZh() ? '50 MiB 加密视频转码' : '50 MiB H.264 transcode'}
+              </span>
+              <span class="tag-pill">{isZh() ? '手机远程更新电脑宿主' : 'Mobile Remote Host Update'}</span>
+              <span class="tag-pill">{isZh() ? '位置分享（城市/精准）' : 'City / Precise Location'}</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -332,7 +377,7 @@ export default function EverywhereFamilyLab(props: Props) {
               <div class="acl-box">
                 <div style={{ 'font-weight': 600, color: 'var(--text)' }}>{memberView().badge}</div>
                 <div style={{ 'font-size': '11.5px', color: 'var(--muted)' }}>
-                  {isZh() ? '该手机 / 平板可见的 BOT 列表：' : 'BOTs visible on this device:'}
+                  {isZh() ? '该手机 / 平板可见的助手与项目：' : 'BOTs & Projects visible on this device:'}
                 </div>
                 <For each={memberView().bots}>
                   {(bot) => (
@@ -377,7 +422,7 @@ export default function EverywhereFamilyLab(props: Props) {
         </div>
       </div>
 
-      {/* 5C: Personal WeChat & 7 Outbound IM Channels */}
+      {/* 5C: Personal WeChat & 7 Full-Duplex Outbound IM Channels */}
       <div class="card spotlight-card im-card">
         <div>
           <div class="eyebrow">{c().imEyebrow}</div>
@@ -442,46 +487,48 @@ export default function EverywhereFamilyLab(props: Props) {
                 color: 'var(--muted)',
               }}
             >
-              <strong>{isZh() ? '个人微信 · 官方 iLink 直连演示' : 'Personal WeChat · Live Simulation'}</strong>
-              <span class="tag-pill tag-pill--success">{isZh() ? '无需公网 IP' : 'No public IP'}</span>
+              <strong>{isZh() ? '全双工 IM · 实时进度与停止卡' : 'Full-Duplex IM · Streaming & Stop'}</strong>
+              <span class="tag-pill tag-pill--success">{isZh() ? '双向图文文件' : '2-way media'}</span>
             </div>
 
             <div class="wechat-bubble wechat-bubble--bot">
               {isZh()
-                ? '【审批请求】港湾审查官希望推送修复分支。\n回复数字：\n1. 允许本次\n2. 拒绝'
-                : '[Approval] Harbor Reviewer wants to push fix branch.\nReply with number:\n1. Allow once\n2. Deny'}
+                ? '【运行中 · 脱敏进度】港湾审查官正在生成周报 PDF 并校验数据…\n支持：飞书 / Telegram / Slack / Discord / 企微 [■ 停止运行]\n微信审批请回复数字：1 允许 · 2 拒绝'
+                : '[Streaming · Redacted] Harbor Reviewer is rendering weekly-brief.pdf…\nFeishu / Telegram / Slack / Discord / WeCom: [■ Stop run]\nWeChat approval: reply 1 Allow · 2 Deny'}
             </div>
 
-            <Show when={wechatState() === 'approved'}>
+            <Show when={imState() === 'approved'}>
               <div class="wechat-bubble wechat-bubble--user">1</div>
               <div class="wechat-bubble wechat-bubble--bot">
                 <span class="tag-pill tag-pill--success tag-pill--wrap">
                   <CheckIcon size={12} />
-                  {isZh() ? '已同步至桌面收件箱并放行执行' : 'Synced with Desktop Inbox & executed'}
+                  {isZh()
+                    ? '已同步至桌面收件箱并回传 weekly-brief.pdf'
+                    : 'Synced with Desktop Inbox & delivered weekly-brief.pdf'}
                 </span>
               </div>
             </Show>
 
-            <Show when={wechatState() === 'isolated'}>
+            <Show when={imState() === 'isolated'}>
               <div class="wechat-bubble wechat-bubble--bot">
                 <span class="tag-pill tag-pill--warning tag-pill--wrap">
                   <LockIcon size={12} />
                   {isZh()
-                    ? '检测到桌面端插话 · 已自动撤回本轮微信外发资格防泄密'
+                    ? '检测到桌面端插话 · 已自动撤回本轮外部 IM 外发资格防泄密'
                     : 'Desktop intervened · Outbound IM revoked to protect privacy'}
                 </span>
               </div>
             </Show>
 
             <div class="chip-row" style={{ 'margin-top': '4px' }}>
-              <button type="button" class="mini-btn mini-btn--primary" onClick={() => setWechatState('approved')}>
-                {isZh() ? '微信回复 "1" 审批' : 'Reply "1" in WeChat'}
+              <button type="button" class="mini-btn mini-btn--primary" onClick={() => setImState('approved')}>
+                {isZh() ? '回复 "1" 审批并收文件' : 'Reply "1" & receive file'}
               </button>
-              <button type="button" class="mini-btn" onClick={() => setWechatState('isolated')}>
+              <button type="button" class="mini-btn" onClick={() => setImState('isolated')}>
                 {isZh() ? '模拟桌面端插话（防串台）' : 'Test desktop intervention lock'}
               </button>
-              <Show when={wechatState() !== 'waiting'}>
-                <button type="button" class="mini-btn" onClick={() => setWechatState('waiting')}>
+              <Show when={imState() !== 'streaming'}>
+                <button type="button" class="mini-btn" onClick={() => setImState('streaming')}>
                   {isZh() ? '重置' : 'Reset'}
                 </button>
               </Show>

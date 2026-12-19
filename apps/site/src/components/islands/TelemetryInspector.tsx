@@ -12,10 +12,10 @@ export default function TelemetryInspector(props: Props) {
   const officialPayload = `{
   "event": "health_remote_connect",
   "surface": "desktop",
-  "appVersion": "0.1.0",
+  "appVersion": "0.1.25",
   "os": "darwin",
   "arch": "arm64",
-  "route": "lan",
+  "route": "lan_mdns",
   "outcome": "connected",
   "latencyMs": 4,
   "installId": "rotating-180d-uuid-v4",
