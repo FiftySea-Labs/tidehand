@@ -100,16 +100,17 @@ export function ProjectLeftRail(props: {
   const [convEntityFilter, setConvEntityFilter] = createSignal<string>('all');
   const [dropTargetDir, setDropTargetDir] = createSignal<string | null>(null);
 
-  // Start live disk watcher for the active project directory so external Obsidian/Finder edits auto-refresh.
+  // Start live disk watcher for the active local project directory so external Obsidian/Finder edits auto-refresh.
   createKeyedEffect(
     () => props.project.id,
     (projectId) => {
+      if (remote.isRemote()) return;
       let activeWatchId: string | undefined;
       let disposed = false;
       void invoke<{ watchId: string; active: boolean }>('projects.watchStart', { projectId })
         .then((res) => {
           if (disposed) {
-            if (res.watchId) void invoke('projects.watchStop', { watchId: res.watchId }).catch(() => {});
+            if (res.watchId) void invoke('projects.watchStop', { projectId, watchId: res.watchId }).catch(() => {});
             return;
           }
           activeWatchId = res.watchId;
@@ -118,7 +119,7 @@ export function ProjectLeftRail(props: {
       return () => {
         disposed = true;
         if (activeWatchId) {
-          void invoke('projects.watchStop', { watchId: activeWatchId }).catch(() => {});
+          void invoke('projects.watchStop', { projectId, watchId: activeWatchId }).catch(() => {});
         }
       };
     },

@@ -27,7 +27,7 @@ interface ActiveRunLike {
   status: string;
   request?: {
     executor?: { kind?: string; id?: string };
-    target?: { sessionId?: string; groupChatId?: string };
+    target?: { sessionId?: string; groupSessionId?: string; groupChatId?: string };
   };
 }
 
@@ -81,6 +81,7 @@ export function ProjectChatPane(props: {
   const [streamStep, setStreamStep] = createSignal('');
   const [streamingRunId, setStreamingRunId] = createSignal<string>();
   const [stepsExpanded, setStepsExpanded] = createSignal(false);
+  const [highRiskConfirmId, setHighRiskConfirmId] = createSignal<string>();
   let streamEl: HTMLDivElement | undefined;
   let stopDragListeners: (() => void) | undefined;
 
@@ -215,8 +216,7 @@ export function ProjectChatPane(props: {
     if (!sid) return undefined;
     return list.find((r) => {
       if (r.status !== 'queued' && r.status !== 'running' && r.status !== 'waiting_input') return false;
-      if (r.request?.target?.sessionId === sid) return true;
-      return false;
+      return r.request?.target?.sessionId === sid || r.request?.target?.groupSessionId === sid;
     });
   });
 
@@ -244,7 +244,7 @@ export function ProjectChatPane(props: {
         };
         if (evt?.kind !== 'local_run_event') return;
         const targetRun = runId ?? streamingRunId();
-        if (targetRun && evt.runId && evt.runId !== targetRun) return;
+        if (!targetRun || !evt.runId || evt.runId !== targetRun) return;
         const type = evt.event?.type;
         const p = evt.event?.payload ?? {};
         if (type === 'delta' && typeof p.text === 'string') {
@@ -373,12 +373,18 @@ export function ProjectChatPane(props: {
   }
 
   async function handleApprovalDecision(item: AttentionLike, decision: 'approve' | 'deny') {
+    if (decision === 'approve' && item.risk === 'high' && highRiskConfirmId() !== item.id) {
+      setHighRiskConfirmId(item.id);
+      return;
+    }
+    setHighRiskConfirmId(undefined);
     try {
       await invoke('attention.respond', {
         attentionId: item.id,
         ...(typeof item.version === 'number' ? { expectedVersion: item.version } : {}),
         requestId: requestId(),
         decision: decision === 'approve' ? 'allow' : 'deny',
+        ...(decision === 'approve' && item.risk === 'high' ? { confirmedHighRisk: true } : {}),
       });
       attentionQuery.refresh();
       refreshHostScopes(['attention_requests', 'runs']);
@@ -818,10 +824,12 @@ export function ProjectChatPane(props: {
                     </button>
                     <button
                       type="button"
-                      class="project-neutral-cta"
+                      class={['project-neutral-cta', { 'is-danger-cta': highRiskConfirmId() === item.id }]}
                       onClick={() => void handleApprovalDecision(item, 'approve')}
                     >
-                      {t('desktop.projects.approveAction')}
+                      {highRiskConfirmId() === item.id
+                        ? `${t('desktop.projects.approveAction')}?`
+                        : t('desktop.projects.approveAction')}
                     </button>
                   </div>
                 </div>

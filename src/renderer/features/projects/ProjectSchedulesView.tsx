@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -14,6 +15,7 @@ function formatNextAt(ts?: number): string {
 
 export function ProjectSchedulesView(props: { project: ProjectRecord; canManage: boolean }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const [filter, setFilter] = createSignal<'all' | 'failed' | 'schedule' | 'watcher'>('all');
   const [createOpen, setCreateOpen] = createSignal<'schedule' | 'watcher' | undefined>();
   const [newName, setNewName] = createSignal('');
@@ -29,13 +31,19 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     true,
   );
 
-  const inspectRunEvents = createHostQuery<{
-    events?: Array<{ seq: number; type: string; payload?: Record<string, unknown> }>;
-  }>(
+  const inspectRunEvents = createHostQuery<
+    | Array<{ seq: number; type: string; payload?: Record<string, unknown> }>
+    | { events?: Array<{ seq: number; type: string; payload?: Record<string, unknown> }> }
+  >(
     'runs.events',
     () => (inspectItem()?.lastRunId ? { runId: inspectItem()!.lastRunId, afterSeq: 0, limit: 80 } : undefined),
     false,
   );
+
+  const inspectEventsList = () => {
+    const raw = inspectRunEvents.data();
+    return Array.isArray(raw) ? raw : (raw?.events ?? []);
+  };
 
   const filteredItems = createMemo(() => {
     const items = summary.data()?.items ?? [];
@@ -110,7 +118,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           targetId: props.project.leadBotId,
           owner: { kind: 'bot', id: props.project.leadBotId },
           frequency: 'cron',
-          cron: newCron().trim(),
+          cronExpr: newCron().trim(),
           timeZone,
           instruction: newPrompt().trim(),
           enabled: true,
@@ -227,10 +235,12 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           </div>
           <Show when={props.canManage}>
             <div style={{ display: 'flex', gap: '6px' }}>
-              <button type="button" class="project-ghost-btn" onClick={() => setCreateOpen('watcher')}>
-                <Icon name="plus" size="xs" />
-                <span>{t('desktop.projects.newWatcher')}</span>
-              </button>
+              <Show when={!remote.isRemote()}>
+                <button type="button" class="project-ghost-btn" onClick={() => setCreateOpen('watcher')}>
+                  <Icon name="plus" size="xs" />
+                  <span>{t('desktop.projects.newWatcher')}</span>
+                </button>
+              </Show>
               <button type="button" class="project-neutral-cta" onClick={() => setCreateOpen('schedule')}>
                 <Icon name="plus" size="xs" />
                 <span>{t('desktop.projects.newSchedule')}</span>
@@ -374,9 +384,9 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                   <p style={{ margin: '8px 0 0', 'font-size': '13px' }}>{item().lastSummary}</p>
                 </Show>
               </div>
-              <Show when={(inspectRunEvents.data()?.events?.length ?? 0) > 0}>
+              <Show when={inspectEventsList().length > 0}>
                 <div class="project-diff-box" style={{ 'max-height': '260px' }}>
-                  <For each={inspectRunEvents.data()?.events ?? []}>
+                  <For each={inspectEventsList()}>
                     {(ev) => (
                       <div style={{ 'font-size': '12px', padding: '2px 0' }}>
                         <strong>

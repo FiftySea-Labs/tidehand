@@ -58,6 +58,23 @@ export interface ProjectFileHandlersDeps {
 export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handlers {
   const { store, getProject, resolveCallerAccess, assertOwnerDirectOrigin, nowFn, notify, trashItem, projectWatchers } =
     deps;
+  const watchOwners = new Map<string, { projectId: string; principalId: string }>();
+  const MAX_WATCHES_PER_PRINCIPAL = 6;
+
+  function reindexAfterMoveOrRename(project: ProjectRecord, oldRelPath: string, newRelPath: string) {
+    removeSingleProjectFileIndex(store, project.id, oldRelPath);
+    invalidateProjectIndexCache(project.id);
+    try {
+      const resolved = resolveSafeProjectPath(project.rootPath, newRelPath, { mustExist: true });
+      if (statSync(resolved.absPath).isDirectory()) {
+        syncProjectIndex(store, project, { force: false, nowMs: nowFn() });
+        return;
+      }
+    } catch {
+      // Fall through to single-file reindex.
+    }
+    indexSingleProjectFile(store, project, newRelPath, nowFn());
+  }
 
   return {
     'projects.files.classify': (input) => {
@@ -157,9 +174,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         newName: text(input.newName, 'newName', 160),
         isOwner: access.isOwner,
       });
-      removeSingleProjectFileIndex(store, project.id, res.oldRelPath);
-      indexSingleProjectFile(store, project, res.newRelPath, nowFn());
-      invalidateProjectIndexCache(project.id);
+      reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
       return res;
     },
@@ -171,9 +186,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         targetParentRelDir: optionalText(input.targetParentRelDir, 'targetParentRelDir', 600),
         isOwner: access.isOwner,
       });
-      removeSingleProjectFileIndex(store, project.id, res.oldRelPath);
-      indexSingleProjectFile(store, project, res.newRelPath, nowFn());
-      invalidateProjectIndexCache(project.id);
+      reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
       return res;
     },
@@ -297,10 +310,34 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     },
     'projects.watchStart': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
-      return projectWatchers.start(project.rootPath);
+      const access = resolveCallerAccess(input, project.id);
+      let ownedCount = 0;
+      for (const entry of watchOwners.values()) {
+        if (entry.principalId === access.principalId) ownedCount += 1;
+      }
+      if (ownedCount >= MAX_WATCHES_PER_PRINCIPAL) {
+        throw new HostError('LIMIT_EXCEEDED', { resource: 'projectWatchers', limit: MAX_WATCHES_PER_PRINCIPAL });
+      }
+      const started = projectWatchers.start(project.rootPath);
+      if (started.active && started.watchId) {
+        watchOwners.set(started.watchId, { projectId: project.id, principalId: access.principalId });
+      }
+      return started;
     },
     'projects.watchStop': (input) => {
+      const projectId = optionalText(input.projectId, 'projectId', 200);
       const watchId = optionalText(input.watchId, 'watchId', 200) ?? '';
+      if (!watchId) return { stopped: false };
+      const owner = watchOwners.get(watchId);
+      if (!owner) return { stopped: false };
+      const access = resolveCallerAccess(input, projectId ?? owner.projectId);
+      if (projectId && owner.projectId !== projectId) {
+        throw new HostError('FORBIDDEN', { reason: 'Watch token does not belong to this project.' });
+      }
+      if (!access.isOwner && owner.principalId !== access.principalId) {
+        throw new HostError('FORBIDDEN', { reason: 'Cannot stop a watcher owned by another principal.' });
+      }
+      watchOwners.delete(watchId);
       return projectWatchers.stop(watchId);
     },
   };

@@ -347,6 +347,14 @@ export function ProjectPage(props: {
                   const fn = action();
                   setPendingSwitchAction(undefined);
                   setFileStageDirty(false);
+                  const rel = selection()?.relPath;
+                  if (rel) {
+                    try {
+                      sessionStorage.removeItem(`tidehand:proj-draft:${props.project.id}:${rel}`);
+                    } catch {
+                      // Ignore storage errors.
+                    }
+                  }
                   fn();
                 }}
               >

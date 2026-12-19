@@ -41,7 +41,9 @@ export function MobileProjectFileBrowser(props: {
   sort: 'name' | 'recent';
   searchQuery: string;
   searchHits: MobileProjectSearchFileHit[];
+  supportsSearch?: boolean;
   canEdit: boolean;
+  isOwner?: boolean;
   onFilterChange: (next: 'all' | 'md' | 'pdf' | 'media' | 'sheet') => void;
   onSortToggle: () => void;
   onSearchChange: (q: string) => void;
@@ -57,24 +59,26 @@ export function MobileProjectFileBrowser(props: {
 
   return (
     <ScrollView contentContainerStyle={styles.listPad} keyboardShouldPersistTaps="handled">
-      {/* Full-project search input */}
-      <View
-        style={[styles.searchRow, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.fieldBorder }]}
-      >
-        <Reicon name="search" color={theme.colors.muted} size={14} boxSize={18} />
-        <TextInput
-          value={props.searchQuery}
-          onChangeText={props.onSearchChange}
-          placeholder={tMobile(language, 'mobile.projects.searchPlaceholder')}
-          placeholderTextColor={theme.colors.muted}
-          style={[styles.searchInput, { color: theme.colors.text }]}
-        />
-        {isSearching ? (
-          <Pressable onPress={() => props.onSearchChange('')} hitSlop={8}>
-            <Reicon name="closeCircle" color={theme.colors.muted} size={13} boxSize={16} />
-          </Pressable>
-        ) : null}
-      </View>
+      {/* Full-project search input (requires host projects-v2) */}
+      {props.supportsSearch !== false ? (
+        <View
+          style={[styles.searchRow, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.fieldBorder }]}
+        >
+          <Reicon name="search" color={theme.colors.muted} size={14} boxSize={18} />
+          <TextInput
+            value={props.searchQuery}
+            onChangeText={props.onSearchChange}
+            placeholder={tMobile(language, 'mobile.projects.searchPlaceholder')}
+            placeholderTextColor={theme.colors.muted}
+            style={[styles.searchInput, { color: theme.colors.text }]}
+          />
+          {isSearching ? (
+            <Pressable onPress={() => props.onSearchChange('')} hitSlop={8}>
+              <Reicon name="closeCircle" color={theme.colors.muted} size={13} boxSize={16} />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
 
       {isSearching ? (
         props.searchHits.length === 0 ? (
@@ -232,7 +236,7 @@ export function MobileProjectFileBrowser(props: {
                     </Text>
                   </View>
                 ) : null}
-                {props.canEdit && props.onEntryMenu ? (
+                {props.canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
                   <Pressable
                     hitSlop={8}
                     onPress={(e) => {

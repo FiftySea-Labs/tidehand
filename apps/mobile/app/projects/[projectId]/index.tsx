@@ -21,6 +21,7 @@ import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { cachePinnedProjectFile, readCachedPinnedProjectFile } from '../../../src/features/projects/offlineCache';
 import {
   canEditProjectRemotely,
+  hostSupportsProjectsV2,
   type MobileProjectBacklinkEntry,
   type MobileProjectConversationSummary,
   type MobileProjectDetail,
@@ -82,9 +83,16 @@ export default function ProjectDetailScreen() {
     startFlow,
   } = useRemoteActions();
 
-  const { language, effectiveAcl } = useHostSessionStore(
-    useShallow((s) => ({ language: s.language, effectiveAcl: s.effectiveAcl })),
+  const { language, effectiveAcl, hostCapabilities, activeHost } = useHostSessionStore(
+    useShallow((s) => ({
+      language: s.language,
+      effectiveAcl: s.effectiveAcl,
+      hostCapabilities: s.hostCapabilities,
+      activeHost: s.activeHost,
+    })),
   );
+  const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
+  const activeHostId = activeHost?.hostId ?? 'default';
   const { bots, groupChats } = useRosterStore(useShallow((s) => ({ bots: s.bots, groupChats: s.groupChats })));
   const flows = useFlowStore((s) => s.flows);
   const { messagesBySession, groupMessagesBySession } = useChatStore(
@@ -158,7 +166,7 @@ export default function ProjectDetailScreen() {
   }, [fileFilter, fileSort, listProjectDir, projectId, relDir]);
 
   useEffect(() => {
-    if (!projectId || !searchQuery.trim()) {
+    if (!projectId || !supportsV2 || !searchQuery.trim()) {
       setSearchHits([]);
       return;
     }
@@ -228,17 +236,19 @@ export default function ProjectDetailScreen() {
         const [f, rel, bl] = await Promise.all([
           readProjectFile(projectId, relPath),
           listProjectConversations({ projectId, relPath }),
-          listProjectBacklinks(projectId, relPath).catch(() => [] as MobileProjectBacklinkEntry[]),
+          supportsV2
+            ? listProjectBacklinks(projectId, relPath).catch(() => [] as MobileProjectBacklinkEntry[])
+            : Promise.resolve([] as MobileProjectBacklinkEntry[]),
         ]);
         setOpenedFile(f);
         setOpenedOffline(false);
         setRelatedConvs(rel);
         setBacklinks(bl);
         if (detail?.manifest?.pinnedFiles?.includes(relPath)) {
-          cachePinnedProjectFile(projectId, f);
+          cachePinnedProjectFile(activeHostId, projectId, f);
         }
       } catch (err) {
-        const cached = readCachedPinnedProjectFile(projectId, relPath);
+        const cached = readCachedPinnedProjectFile(activeHostId, projectId, relPath);
         if (cached) {
           setOpenedFile(cached);
           setOpenedOffline(true);
@@ -250,6 +260,7 @@ export default function ProjectDetailScreen() {
       }
     },
     [
+      activeHostId,
       detail?.manifest?.pinnedFiles,
       language,
       listProjectBacklinks,
@@ -257,6 +268,7 @@ export default function ProjectDetailScreen() {
       projectId,
       readProjectFile,
       refreshDir,
+      supportsV2,
       writeProjectFile,
     ],
   );
@@ -674,7 +686,9 @@ export default function ProjectDetailScreen() {
                 sort={fileSort}
                 searchQuery={searchQuery}
                 searchHits={searchHits}
+                supportsSearch={supportsV2}
                 canEdit={canEdit}
+                isOwner={Boolean(effectiveAcl?.isOwner)}
                 onFilterChange={setFileFilter}
                 onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
                 onSearchChange={setSearchQuery}
@@ -751,7 +765,7 @@ export default function ProjectDetailScreen() {
                   onToggleSplit={() => setPadShowSplitChat((v) => !v)}
                   onBack={() => setOpenedFile(null)}
                   onSaveContent={handleSaveFile}
-                  onPatchFrontmatter={handlePatchFrontmatter}
+                  onPatchFrontmatter={supportsV2 ? handlePatchFrontmatter : undefined}
                   onOpenLinkedFile={(rel) => void openFileRelPath(rel, false)}
                   onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
                   onSelectConversation={(conv) => {
@@ -811,7 +825,7 @@ export default function ProjectDetailScreen() {
                 saving={savingFile}
                 onBack={() => setOpenedFile(null)}
                 onSaveContent={handleSaveFile}
-                onPatchFrontmatter={handlePatchFrontmatter}
+                onPatchFrontmatter={supportsV2 ? handlePatchFrontmatter : undefined}
                 onOpenLinkedFile={(rel) => void openFileRelPath(rel, false)}
                 onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
                 onSelectConversation={(conv) => {
@@ -830,7 +844,9 @@ export default function ProjectDetailScreen() {
                 sort={fileSort}
                 searchQuery={searchQuery}
                 searchHits={searchHits}
+                supportsSearch={supportsV2}
                 canEdit={canEdit}
+                isOwner={Boolean(effectiveAcl?.isOwner)}
                 onFilterChange={setFileFilter}
                 onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
                 onSearchChange={setSearchQuery}
@@ -871,6 +887,7 @@ export default function ProjectDetailScreen() {
         theme={theme}
         language={language}
         isOwner={Boolean(effectiveAcl?.isOwner)}
+        supportsV2={supportsV2}
         switcherOpen={switcherOpen}
         onCloseSwitcher={() => setSwitcherOpen(false)}
         boundMembers={boundMembers}

@@ -15,6 +15,7 @@ export function MobileProjectModals(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   isOwner: boolean;
+  supportsV2?: boolean;
   switcherOpen: boolean;
   onCloseSwitcher: () => void;
   boundMembers: Array<{ kind: 'bot' | 'group'; id: string; name: string }>;
@@ -193,7 +194,7 @@ export function MobileProjectModals(props: {
                 </Text>
               </Pressable>
             ) : null}
-            {props.entryMenuTarget ? (
+            {props.entryMenuTarget && (props.isOwner || !props.entryMenuTarget.aiReadOnly) ? (
               <>
                 <Pressable
                   onPress={() => {
@@ -208,19 +209,21 @@ export function MobileProjectModals(props: {
                     {tMobile(language, 'mobile.projects.rename')}
                   </Text>
                 </Pressable>
-                <Pressable
-                  onPress={() => {
-                    const target = props.entryMenuTarget!;
-                    props.onCloseEntryMenu();
-                    props.onStartMove(target);
-                  }}
-                  style={styles.sheetRow}
-                >
-                  <Reicon name="folder" color={theme.colors.textSecondary} size={15} boxSize={18} />
-                  <Text style={[styles.rowTitle, { color: theme.colors.text }]}>
-                    {tMobile(language, 'mobile.projects.move')}
-                  </Text>
-                </Pressable>
+                {props.supportsV2 ? (
+                  <Pressable
+                    onPress={() => {
+                      const target = props.entryMenuTarget!;
+                      props.onCloseEntryMenu();
+                      props.onStartMove(target);
+                    }}
+                    style={styles.sheetRow}
+                  >
+                    <Reicon name="folder" color={theme.colors.textSecondary} size={15} boxSize={18} />
+                    <Text style={[styles.rowTitle, { color: theme.colors.text }]}>
+                      {tMobile(language, 'mobile.projects.move')}
+                    </Text>
+                  </Pressable>
+                ) : null}
                 <Pressable
                   onPress={() => {
                     const target = props.entryMenuTarget!;

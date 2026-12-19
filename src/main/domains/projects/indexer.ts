@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
-import { basename, dirname, extname, join, posix, relative, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { pinyin } from 'pinyin-pro';
 import type { Store } from '../../../shared/host';
 import type {
@@ -82,7 +82,7 @@ function indexRecordId(projectId: string, relPath: string): string {
 
 function isWithinRoot(realRoot: string, candidate: string): boolean {
   const rel = relative(realRoot, candidate);
-  return rel === '' || (!rel.startsWith('..') && !rel.startsWith(`..${sep}`));
+  return rel === '' || (!isAbsolute(rel) && !rel.startsWith('..') && !rel.startsWith(`..${sep}`));
 }
 
 function hasBlockedSegment(relPath: string): boolean {
@@ -203,6 +203,7 @@ export function syncProjectIndex(
   }
 
   const seenPaths = new Set<string>();
+  const visitedDirs = new Set<string>([realRoot]);
   const toUpsert: ProjectFileIndexRecord[] = [];
 
   const walk = (absDir: string, relDir: string) => {
@@ -217,6 +218,7 @@ export function syncProjectIndex(
       if (seenPaths.size >= MAX_INDEXED_FILES) break;
       const name = d.name;
       if (INDEX_IGNORED_DIRS.has(name) || name.startsWith('.')) continue;
+      if (d.isSymbolicLink()) continue;
       const childAbs = join(absDir, name);
       const childRel = relDir ? `${relDir}/${name}` : name;
       if (hasBlockedSegment(childRel) || isSensitiveWorkspacePath(childRel)) continue;
@@ -235,6 +237,8 @@ export function syncProjectIndex(
       }
 
       if (st.isDirectory()) {
+        if (visitedDirs.has(realChild)) continue;
+        visitedDirs.add(realChild);
         walk(realChild, childRel);
       } else if (st.isFile()) {
         seenPaths.add(childRel);

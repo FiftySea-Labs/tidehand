@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveRemoteActionContract } from '@tidehand/remote-protocol';
+import { DESKTOP_REMOTE_CAPABILITIES } from '../../remote-client/capabilities';
+import { projectRemoteResult } from '../../remote/projector';
 import { createGlobalSearch } from '../global-search';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../../remote/acl';
 import { openWorkspace } from '../../storage/sqlite';
@@ -253,8 +255,8 @@ test('File move, asset saving, local import, preview, watcher, and projects-v2 A
       /IMMUTABLE_SOURCE_DIR/,
     );
 
-    // 3. Save pasted image asset (avoids immutableDirs cleanly)
-    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
+    // 3. Save pasted image asset (valid 1x1 PNG, avoids immutableDirs cleanly)
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     const savedAsset = h.projects.handlers['projects.files.saveAsset']({
       projectId: h.project.id,
       currentRelPath: '02-Targets/idea.md',
@@ -320,6 +322,164 @@ test('File move, asset saving, local import, preview, watcher, and projects-v2 A
       true,
     );
     assert.equal(enforcer.authorizeRpc(collab, 'projects.index.rebuild', { projectId: h.project.id }).allowed, false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CR regression suite: handshake caps, watchStop isolation, Migration 16 FTS owner_id, symlink cycle, malformed YAML, saveAsset hardening, projector preview, and dir move reindex', () => {
+  const h = setupEnhancementHarness();
+  try {
+    // P0-1: Desktop remote client advertises projects-v1 and projects-v2
+    assert.equal(DESKTOP_REMOTE_CAPABILITIES.has('projects-v1'), true);
+    assert.equal(DESKTOP_REMOTE_CAPABILITIES.has('projects-v2'), true);
+
+    // P0-2: watchStop blocks cross-principal / cross-project stop attempts
+    const ownerWatch = h.projects.handlers['projects.watchStart']({ projectId: h.project.id }) as {
+      watchId: string;
+      active: boolean;
+    };
+    assert.equal(ownerWatch.active, true);
+    const guest = h.aclStore.savePrincipal({
+      displayName: 'Viewer',
+      preset: 'custom',
+      projects: { grants: { [h.project.id]: 'view_only' } },
+    });
+    assert.throws(
+      () =>
+        h.projects.handlers['projects.watchStop']({
+          projectId: h.project.id,
+          watchId: ownerWatch.watchId,
+          origin: { principalId: guest.id, source: 'remote' },
+        }),
+      /FORBIDDEN/,
+    );
+    const stoppedByOwner = h.projects.handlers['projects.watchStop']({
+      projectId: h.project.id,
+      watchId: ownerWatch.watchId,
+    }) as { stopped: boolean };
+    assert.equal(stoppedByOwner.stopped, true);
+
+    // P0-3: Migration 16 preserves botId as owner_id on bot_sessions even after projectId is attached
+    h.store.put('bot_sessions', {
+      id: 'sess-proj-fts',
+      botId: 'bot-lead',
+      title: 'Semiconductor Deep Dive',
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    assert.equal(h.store.search?.('bot_sessions', 'bot-lead', 'Semiconductor').length, 1);
+    h.projects.recordSessionFileReference('bot', 'sess-proj-fts', '02-Targets/NVDA.md', h.project.id);
+    assert.equal(
+      h.store.search?.('bot_sessions', 'bot-lead', 'Semiconductor').length,
+      1,
+      'bot_sessions FTS owner_id must stay botId after attaching projectId',
+    );
+
+    // P0-4: Symlink cycle inside project folder must not hang syncProjectIndex
+    symlinkSync('.', join(h.projDir, 'loop-self'));
+    const searchAfterLoop = h.projects.handlers['projects.search']({
+      projectId: h.project.id,
+      query: 'trades',
+    }) as { files: Array<{ relPath: string }> };
+    assert.ok(searchAfterLoop.files.every((f) => !f.relPath.includes('loop-self')));
+
+    // P0-8: Malformed YAML frontmatter fails structured update cleanly but never blocks write + autoTouchFrontmatter
+    const badPath = join(h.projDir, '02-Targets', 'bad-yaml.md');
+    const badYamlDoc = '---\ntitle: [unterminated\n---\n\n# Draft\n';
+    writeFileSync(badPath, badYamlDoc, 'utf8');
+    const badRead = h.projects.handlers['projects.files.read']({
+      projectId: h.project.id,
+      relPath: '02-Targets/bad-yaml.md',
+    }) as { sha256: string };
+    assert.throws(
+      () =>
+        h.projects.handlers['projects.files.updateFrontmatter']({
+          projectId: h.project.id,
+          relPath: '02-Targets/bad-yaml.md',
+          expectedSha256: badRead.sha256,
+          patch: { status: 'holding' },
+        }),
+      /INVALID_FRONTMATTER_YAML/,
+    );
+    const savedRaw = h.projects.handlers['projects.files.write']({
+      projectId: h.project.id,
+      relPath: '02-Targets/bad-yaml.md',
+      expectedSha256: badRead.sha256,
+      content: `${badYamlDoc}\nMore text\n`,
+      autoTouchFrontmatter: true,
+    }) as { content: string };
+    assert.ok(savedRaw.content.includes('More text'));
+
+    // P1-1: saveAsset blocks non-owner SVG, invalid magic bytes, and immutable assets dir without creating dir
+    const collab = h.aclStore.savePrincipal({
+      displayName: 'Collab',
+      preset: 'family',
+      projects: { grants: { [h.project.id]: 'collaborate' } },
+    });
+    assert.throws(
+      () =>
+        h.projects.handlers['projects.files.saveAsset']({
+          projectId: h.project.id,
+          fileName: 'xss.svg',
+          dataBase64: Buffer.from('<svg onload="alert(1)"/>').toString('base64'),
+          origin: { principalId: collab.id, source: 'remote' },
+        }),
+      /INVALID_FIELD/,
+    );
+    assert.throws(
+      () =>
+        h.projects.handlers['projects.files.saveAsset']({
+          projectId: h.project.id,
+          fileName: 'fake.png',
+          dataBase64: Buffer.from('not-a-png').toString('base64'),
+          origin: { principalId: collab.id, source: 'remote' },
+        }),
+      /UNSUPPORTED_IMAGE_FORMAT|IMAGE_DECODE_FAILED|INVALID/,
+    );
+    h.projects.handlers['projects.update']({
+      projectId: h.project.id,
+      expectedVersion: h.project.version,
+      immutableDirs: ['04-Research', 'assets'],
+    });
+    assert.throws(
+      () =>
+        h.projects.handlers['projects.files.saveAsset']({
+          projectId: h.project.id,
+          fileName: 'ok.png',
+          dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          origin: { principalId: collab.id, source: 'remote' },
+        }),
+      /IMMUTABLE_SOURCE_DIR/,
+    );
+    assert.equal(existsSync(join(h.projDir, 'assets')), false, 'immutable assets dir must not be created before check');
+
+    // P1-2: projector preserves dataUrl verbatim on projects.files.preview
+    const rawPreview = {
+      relPath: 'report.pdf',
+      previewKind: 'pdf',
+      dataUrl: 'data:application/pdf;base64,AAA/var/secretBBB',
+    };
+    const projected = projectRemoteResult('projects.files.preview', rawPreview) as { dataUrl?: string };
+    assert.equal(projected.dataUrl, rawPreview.dataUrl);
+
+    // P1-7: Moving a directory immediately re-indexes children for global Cmd+K search
+    mkdirSync(join(h.projDir, '00-Inbox', 'sub-folder'), { recursive: true });
+    writeFileSync(join(h.projDir, '00-Inbox', 'sub-folder', 'alpha.md'), '# UniqueNebulaToken\n', 'utf8');
+    h.projects.handlers['projects.index.rebuild']({ projectId: h.project.id });
+    h.projects.handlers['projects.files.move']({
+      projectId: h.project.id,
+      relPath: '00-Inbox/sub-folder',
+      targetParentRelDir: '01-Briefings',
+    });
+    const gs = createGlobalSearch(h.store, h.aclStore);
+    const hits = gs.handlers['search.global']({ query: 'UniqueNebulaToken' }) as {
+      items: Array<{ kind: string; relPath?: string }>;
+    };
+    assert.ok(
+      hits.items.some((item) => item.kind === 'project_file' && item.relPath === '01-Briefings/sub-folder/alpha.md'),
+      'Moved directory children must remain immediately searchable in global Cmd+K',
+    );
   } finally {
     h.cleanup();
   }

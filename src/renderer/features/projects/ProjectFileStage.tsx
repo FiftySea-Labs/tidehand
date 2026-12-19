@@ -274,13 +274,16 @@ export function ProjectFileStage(props: {
   );
 
   createEffect(
-    () => props.selection.lineNumber,
-    (ln) => {
-      if (ln && ln > 0) {
-        setScrollLine(ln);
-        if (docMode() === 'read' && fileQuery.data()?.capability.tier === 'editable') {
-          startEdit('live_preview');
-        }
+    () => ({
+      ln: props.selection.lineNumber,
+      relPath: props.selection.relPath,
+      loadedRelPath: fileQuery.data()?.relPath,
+    }),
+    ({ ln, relPath, loadedRelPath }) => {
+      if (!ln || ln <= 0 || loadedRelPath !== relPath) return;
+      setScrollLine(ln);
+      if (docMode() === 'read' && fileQuery.data()?.capability.tier === 'editable') {
+        startEdit('live_preview');
       }
     },
   );
@@ -380,8 +383,18 @@ export function ProjectFileStage(props: {
     },
   );
 
+  function clearLocalDraft(relPath?: string) {
+    const target = relPath ?? fileQuery.data()?.relPath ?? props.selection.relPath;
+    if (!target) return;
+    try {
+      sessionStorage.removeItem(draftStorageKey(props.project.id, target));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
   function requestNavigation(next: ProjectActiveSelection | undefined) {
-    if ((dirty() || csvDirty()) && docMode() !== 'read') {
+    if (dirty() || csvDirty()) {
       setPendingNav(next ?? null);
       return;
     }
@@ -437,20 +450,19 @@ export function ProjectFileStage(props: {
     if (!f) return false;
     setSaving(true);
     try {
-      await invoke('projects.files.write', {
+      const saved = await invoke<{ content?: string }>('projects.files.write', {
         projectId: props.project.id,
         relPath: f.relPath,
         content: editDraft(),
         expectedSha256: overrideSha256 ?? f.sha256,
         autoTouchFrontmatter: isMarkdownFile(),
       });
+      if (typeof saved?.content === 'string') {
+        setEditDraft(saved.content);
+      }
       setDirty(false);
       setConflictState(undefined);
-      try {
-        sessionStorage.removeItem(draftStorageKey(props.project.id, f.relPath));
-      } catch {
-        // Ignore storage errors.
-      }
+      clearLocalDraft(f.relPath);
       if (exitToRead) setDocMode('read');
       fileQuery.refresh();
       backlinksQuery.refresh();
@@ -818,6 +830,7 @@ export function ProjectFileStage(props: {
                       type="button"
                       class="project-ghost-btn"
                       onClick={() => {
+                        clearLocalDraft();
                         setDirty(false);
                         setDocMode('read');
                       }}
@@ -1140,6 +1153,7 @@ export function ProjectFileStage(props: {
               onClick={() => {
                 const target = pendingNav();
                 setPendingNav(undefined);
+                clearLocalDraft();
                 setDirty(false);
                 setCsvDirty(false);
                 props.onSelectEntry(target ?? undefined);

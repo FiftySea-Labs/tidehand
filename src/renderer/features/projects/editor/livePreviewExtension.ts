@@ -77,9 +77,9 @@ class WikiLinkWidget extends WidgetType {
     const span = document.createElement('span');
     span.className = 'cm-lp-wikilink';
     span.textContent = this.label;
-    span.title = this.target;
+    span.title = `${this.target} (⌘/Ctrl + Click)`;
     span.addEventListener('mousedown', (e) => {
-      if (e.metaKey || e.ctrlKey || e.button === 0) {
+      if (e.metaKey || e.ctrlKey) {
         e.preventDefault();
         e.stopPropagation();
         this.onOpen?.(this.target);
@@ -133,21 +133,28 @@ function selectionOnLine(view: EditorView, pos: number): boolean {
   return selectionOverlaps(view, line.from, line.to);
 }
 
-function computeFrontmatterEndPos(docText: string): number {
-  if (!docText.startsWith('---\n') && !docText.startsWith('---\r\n')) return 0;
-  const closeMatch = docText.slice(3).match(/\r?\n---(?:\r?\n|$)/);
+export function computeFrontmatterEndPos(docHead: string): number {
+  if (!docHead.startsWith('---\n') && !docHead.startsWith('---\r\n')) return 0;
+  const closeMatch = docHead.slice(3).match(/\r?\n---(?=\r?\n|$)/);
   if (!closeMatch || closeMatch.index === undefined) return 0;
   return 3 + closeMatch.index + closeMatch[0].length;
 }
 
 function buildFrontmatterFieldDecorations(state: EditorState): DecorationSet {
-  const docText = state.doc.toString();
-  const endPos = computeFrontmatterEndPos(docText);
+  const head = state.doc.sliceString(0, Math.min(state.doc.length, 16_384));
+  const endPos = computeFrontmatterEndPos(head);
   if (endPos <= 0) return Decoration.none;
+  // Consume the trailing line break right after `---` when hiding, while allowing cursor on the body line after it.
+  const hideTo =
+    state.doc.sliceString(endPos, endPos + 2) === '\r\n'
+      ? endPos + 2
+      : state.doc.sliceString(endPos, endPos + 1) === '\n'
+        ? endPos + 1
+        : endPos;
   for (const range of state.selection.ranges) {
     if (range.from <= endPos && range.to >= 0) return Decoration.none;
   }
-  const clamped = Math.min(endPos, state.doc.length);
+  const clamped = Math.min(hideTo, state.doc.length);
   return Decoration.set([Decoration.replace({ block: true }).range(0, clamped)]);
 }
 
@@ -182,6 +189,7 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
       }
 
       update(update: ViewUpdate) {
+        if (update.view.composing) return;
         if (update.docChanged || update.selectionSet || update.viewportChanged) {
           this.decorations = this.buildDecorations(update.view);
         }
@@ -189,8 +197,9 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
 
       buildDecorations(view: EditorView): DecorationSet {
         const items: Array<{ from: number; to: number; deco: Decoration }> = [];
-        const docText = view.state.doc.toString();
-        const frontmatterEndPos = computeFrontmatterEndPos(docText);
+        const codeRanges: Array<{ from: number; to: number }> = [];
+        const head = view.state.doc.sliceString(0, Math.min(view.state.doc.length, 16_384));
+        const frontmatterEndPos = computeFrontmatterEndPos(head);
 
         for (const { from, to } of view.visibleRanges) {
           // Style YAML frontmatter lines subtly whenever cursor is editing inside them.
@@ -307,7 +316,13 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
                 return;
               }
 
+              if (name === 'FencedCode' || name === 'CodeBlock') {
+                codeRanges.push({ from: node.from, to: node.to });
+                return;
+              }
+
               if (name === 'InlineCode') {
+                codeRanges.push({ from: node.from, to: node.to });
                 items.push({ from: node.from, to: node.to, deco: Decoration.mark({ class: 'cm-lp-code' }) });
                 if (!selectionOverlaps(view, node.from, node.to)) {
                   const raw = view.state.doc.sliceString(node.from, node.to);
@@ -350,7 +365,8 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
             },
           });
 
-          // Scan visible range for [[wiki-links]] and inline/block KaTeX math.
+          // Scan visible range for [[wiki-links]] and inline/block KaTeX math outside code blocks/spans.
+          const isInsideCode = (a: number, b: number) => codeRanges.some((r) => a < r.to && b > r.from);
           const sliceStart = Math.max(from, frontmatterEndPos);
           if (sliceStart < to) {
             const slice = view.state.doc.sliceString(sliceStart, to);
@@ -360,7 +376,7 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
             while ((wm = wikiRe.exec(slice)) !== null) {
               const mFrom = sliceStart + wm.index;
               const mTo = mFrom + wm[0].length;
-              if (selectionOverlaps(view, mFrom, mTo)) continue;
+              if (isInsideCode(mFrom, mTo) || selectionOverlaps(view, mFrom, mTo)) continue;
               const target = (wm[1] ?? '').trim();
               const label = (wm[2] ?? target).trim();
               if (!target) continue;
@@ -380,7 +396,7 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
             while ((mm = mathRe.exec(slice)) !== null) {
               const mFrom = sliceStart + mm.index;
               const mTo = mFrom + mm[0].length;
-              if (selectionOverlaps(view, mFrom, mTo)) continue;
+              if (isInsideCode(mFrom, mTo) || selectionOverlaps(view, mFrom, mTo)) continue;
               const isBlock = Boolean(mm[1]);
               const expr = (mm[1] ?? mm[2] ?? '').trim();
               if (!expr) continue;
@@ -396,7 +412,7 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
         }
 
         // Sort decorations strictly by (from, startSide, to) and drop overlapping replace ranges.
-        items.sort((a, b) => a.from - b.from || a.to - b.to);
+        items.sort((a, b) => a.from - b.from || a.deco.startSide - b.deco.startSide || a.to - b.to);
         const builder = new RangeSetBuilder<Decoration>();
         let lastReplaceEnd = -1;
         for (const item of items) {

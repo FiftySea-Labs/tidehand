@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, extname, join, posix } from 'node:path';
 import { classifyAttachment } from '../attachments';
+import { validateImageBuffer } from '../image-validation';
 import { HostError } from '../../../shared/host';
 import {
   MAX_PROJECT_REMOTE_EDIT_BYTES,
@@ -207,6 +208,10 @@ export function saveProjectAsset(
   },
 ): { relPath: string; markdownRelPath: string; bytes: number } {
   const cleanB64 = params.dataBase64.replace(/^data:[^;]+;base64,/, '').trim();
+  const maxBase64Chars = Math.ceil((MAX_SAVED_ASSET_BYTES * 4) / 3) + 16;
+  if (cleanB64.length > maxBase64Chars) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_SAVED_ASSET_BYTES });
+  }
   const buf = Buffer.from(cleanB64, 'base64');
   if (buf.byteLength === 0) {
     throw new HostError('INVALID_FIELD', { field: 'dataBase64', reason: 'Empty asset payload.' });
@@ -217,8 +222,20 @@ export function saveProjectAsset(
 
   const rawFileName = (params.fileName ?? `paste-${Date.now()}.png`).trim();
   const ext = extname(rawFileName).toLowerCase() || '.png';
-  if (!ALLOWED_ASSET_EXTS.has(ext)) {
+  if (!ALLOWED_ASSET_EXTS.has(ext) || (!params.isOwner && ext === '.svg')) {
     throw new HostError('INVALID_FIELD', { field: 'fileName', reason: `Unsupported asset extension: ${ext}` });
+  }
+
+  if (ext === '.pdf') {
+    if (buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      throw new HostError('INVALID_FIELD', { field: 'dataBase64', reason: 'Invalid PDF file header.' });
+    }
+  } else if (ext !== '.svg' && ext !== '.avif') {
+    const classified = classifyAttachment(`asset${ext}`);
+    const check = validateImageBuffer(buf, classified.mimeType);
+    if (!check.ok) {
+      throw new HostError(check.code, { reason: check.reason });
+    }
   }
 
   const manifest = readProjectManifest(project.rootPath);
@@ -226,10 +243,13 @@ export function saveProjectAsset(
   const configuredAssetsDir = normalizeProjectRelPath(manifest.data?.assetsDir ?? 'assets') || 'assets';
   const targetDirInfo = resolveSafeProjectPath(project.rootPath, configuredAssetsDir, { allowEmpty: true });
 
-  // Never drop assets inside an immutable source directory.
   const finalAssetsDir = isPathInImmutableDir(targetDirInfo.realRoot, targetDirInfo.absPath, immutableDirs).blocked
     ? resolveSafeProjectPath(project.rootPath, 'assets', { allowEmpty: true })
     : targetDirInfo;
+
+  if (!params.isOwner && isPathInImmutableDir(finalAssetsDir.realRoot, finalAssetsDir.absPath, immutableDirs).blocked) {
+    throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: finalAssetsDir.relPath });
+  }
 
   if (!existsSync(finalAssetsDir.absPath)) {
     mkdirSync(finalAssetsDir.absPath, { recursive: true });

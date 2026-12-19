@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EffectiveAclView, RemoteRpcClient } from '@tidehand/remote-protocol';
-import { cachePinnedProjectFile, readCachedPinnedProjectFile } from './offlineCache';
+import { cachePinnedProjectFile, clearPinnedProjectFileCache, readCachedPinnedProjectFile } from './offlineCache';
 import {
   approveRemoteProjectAutomation,
   canEditProjectRemotely,
@@ -15,6 +15,7 @@ import {
   updateRemoteProjectFrontmatter,
   writeRemoteProjectFile,
 } from './projectClient';
+import { MOBILE_REMOTE_CAPABILITIES } from '../../transport/connectHost';
 
 test('mobile project client gates on projects-v1 capability, evaluates remote edit ACL, and forwards expectedSha256', async () => {
   assert.equal(hostSupportsProjects([]), false);
@@ -66,8 +67,14 @@ test('mobile project client gates on projects-v1 capability, evaluates remote ed
     ['projects.list', 'projects.files.read', 'projects.files.write', 'projects.automations.approve'],
   );
 
+  assert.equal(MOBILE_REMOTE_CAPABILITIES.includes(PROJECTS_CAPABILITY), true);
+  assert.equal(MOBILE_REMOTE_CAPABILITIES.includes(PROJECTS_V2_CAPABILITY), true);
   assert.equal(hostSupportsProjectsV2(new Set([PROJECTS_CAPABILITY, PROJECTS_V2_CAPABILITY])), true);
   assert.equal(hostSupportsProjectsV2(new Set([PROJECTS_CAPABILITY])), false);
+  await assert.rejects(
+    () => searchRemoteProject(fakeRpc, new Set([PROJECTS_CAPABILITY]), { projectId: 'prj_1', query: 'tag:AI' }),
+    { code: 'CAPABILITY_UNSUPPORTED' },
+  );
   await searchRemoteProject(fakeRpc, new Set([PROJECTS_CAPABILITY, PROJECTS_V2_CAPABILITY]), {
     projectId: 'prj_1',
     query: 'tag:AI',
@@ -79,7 +86,7 @@ test('mobile project client gates on projects-v1 capability, evaluates remote ed
     expectedSha256: 'sha-2',
   });
 
-  cachePinnedProjectFile('prj_1', {
+  cachePinnedProjectFile('host-a', 'prj_1', {
     relPath: '02-Targets/NVDA.md',
     name: 'NVDA.md',
     ext: '.md',
@@ -88,5 +95,8 @@ test('mobile project client gates on projects-v1 capability, evaluates remote ed
     content: '# NVDA\nCached offline',
     capability: { relPath: '02-Targets/NVDA.md', tier: 'editable', editable: true, aiReadOnly: false },
   });
-  assert.equal(readCachedPinnedProjectFile('prj_1', '02-Targets/NVDA.md')?.content, '# NVDA\nCached offline');
+  assert.equal(readCachedPinnedProjectFile('host-a', 'prj_1', '02-Targets/NVDA.md')?.content, '# NVDA\nCached offline');
+  assert.equal(readCachedPinnedProjectFile('host-b', 'prj_1', '02-Targets/NVDA.md'), null);
+  clearPinnedProjectFileCache('host-a');
+  assert.equal(readCachedPinnedProjectFile('host-a', 'prj_1', '02-Targets/NVDA.md'), null);
 });

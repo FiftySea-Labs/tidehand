@@ -400,7 +400,10 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
     INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
       new.scope,
       new.id,
-      coalesce(json_extract(new.body,'$.projectId'), json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id),
+      CASE
+        WHEN new.scope = 'project_file_index' THEN coalesce(json_extract(new.body,'$.projectId'), new.id)
+        ELSE coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      END,
       trim(
         coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
         coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
@@ -418,8 +421,15 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE TRIGGER records_search_update AFTER UPDATE ON records
   WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages','projects','project_file_index')
     AND (
-      coalesce(json_extract(old.body,'$.projectId'), json_extract(old.body,'$.botId'), json_extract(old.body,'$.groupChatId'), old.id)
-        IS NOT coalesce(json_extract(new.body,'$.projectId'), json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      CASE
+        WHEN old.scope = 'project_file_index' THEN coalesce(json_extract(old.body,'$.projectId'), old.id)
+        ELSE coalesce(json_extract(old.body,'$.botId'), json_extract(old.body,'$.groupChatId'), old.id)
+      END
+        IS NOT
+      CASE
+        WHEN new.scope = 'project_file_index' THEN coalesce(json_extract(new.body,'$.projectId'), new.id)
+        ELSE coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      END
       OR coalesce(json_extract(old.body,'$.text'), '') IS NOT coalesce(json_extract(new.body,'$.text'), '')
       OR coalesce(json_extract(old.body,'$.title'), '') IS NOT coalesce(json_extract(new.body,'$.title'), '')
       OR coalesce(json_extract(old.body,'$.name'), '') IS NOT coalesce(json_extract(new.body,'$.name'), '')
@@ -436,7 +446,10 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
     INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
       new.scope,
       new.id,
-      coalesce(json_extract(new.body,'$.projectId'), json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id),
+      CASE
+        WHEN new.scope = 'project_file_index' THEN coalesce(json_extract(new.body,'$.projectId'), new.id)
+        ELSE coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      END,
       trim(
         coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
         coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
@@ -460,7 +473,10 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   SELECT
     scope,
     id,
-    coalesce(json_extract(body,'$.projectId'), id),
+    CASE
+      WHEN scope = 'project_file_index' THEN coalesce(json_extract(body,'$.projectId'), id)
+      ELSE id
+    END,
     trim(
       coalesce(json_extract(body,'$.name'), '') || ' ' ||
       coalesce(json_extract(body,'$.title'), '') || ' ' ||

@@ -1,4 +1,5 @@
 import { Document, isMap, parseDocument } from 'yaml';
+import { HostError } from '../../../shared/host';
 import type {
   ProjectDirectoryPropertySchema,
   ProjectFrontmatterValue,
@@ -101,6 +102,11 @@ export function applyFrontmatterPatch(
   const doc: Document = slices.hasFrontmatter
     ? parseDocument(slices.rawYaml, { keepSourceTokens: true })
     : new Document({});
+  if (doc.errors.length > 0) {
+    throw new HostError('INVALID_FRONTMATTER_YAML', {
+      reason: doc.errors[0]?.message ?? 'Frontmatter contains invalid YAML syntax.',
+    });
+  }
   if (!isMap(doc.contents)) {
     doc.contents = doc.createNode({});
   }

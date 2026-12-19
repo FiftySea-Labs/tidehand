@@ -569,7 +569,7 @@ export function writeProjectFile(
     isRemote?: boolean;
     isOwner?: boolean;
   },
-): { relPath: string; sha256: string; bytes: number; mtimeMs: number } {
+): { relPath: string; sha256: string; bytes: number; mtimeMs: number; content: string } {
   const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, params.relPath);
   if (params.isRemote) {
     const isNewCompanionNotes = params.expectedSha256 === '' && isCompanionNotesPath(relPath) && !existsSync(absPath);
@@ -609,14 +609,18 @@ export function writeProjectFile(
   let finalContent = params.content;
   const ext = extname(relPath).toLowerCase();
   if (params.autoTouchFrontmatter && (ext === '.md' || ext === '.markdown')) {
-    const manifest = readProjectManifest(realRoot).data;
-    const schema = resolveDirectoryPropertySchema(manifest, relPath);
-    const touchFields = (schema?.fields ?? []).filter((f) => f.autoTouchOnSave);
-    if (touchFields.length > 0) {
-      const today = new Date().toISOString().slice(0, 10);
-      const patch: Record<string, string> = {};
-      for (const f of touchFields) patch[f.key] = today;
-      finalContent = applyFrontmatterPatch(finalContent, patch);
+    try {
+      const manifest = readProjectManifest(realRoot).data;
+      const schema = resolveDirectoryPropertySchema(manifest, relPath);
+      const touchFields = (schema?.fields ?? []).filter((f) => f.autoTouchOnSave);
+      if (touchFields.length > 0) {
+        const today = new Date().toISOString().slice(0, 10);
+        const patch: Record<string, string> = {};
+        for (const f of touchFields) patch[f.key] = today;
+        finalContent = applyFrontmatterPatch(finalContent, patch);
+      }
+    } catch {
+      // Preserve user's raw edits rather than blocking save when frontmatter YAML has syntax errors.
     }
   }
 
@@ -627,6 +631,7 @@ export function writeProjectFile(
     sha256: result.sha256,
     bytes: result.bytes,
     mtimeMs: st.mtimeMs,
+    content: finalContent,
   };
 }
 

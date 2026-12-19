@@ -12,6 +12,7 @@ import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
 import { toast } from '../../../ui/toast';
 import {
+  computeFrontmatterEndPos,
   createMarkdownLivePreviewExtension,
   createTideHandCmTheme,
   createWikiLinkCompletionExtension,
@@ -46,7 +47,9 @@ export function ProjectMarkdownEditor(props: {
   const modeCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
   const [selectedSnippet, setSelectedSnippet] = createSignal('');
-  let ignoreExternalSync = false;
+  let lastEmittedValue: string | undefined;
+  let mountedRelPath: string | undefined;
+  let syncingExternal = false;
 
   const queryProjectFiles = async (q: string) => {
     try {
@@ -137,106 +140,111 @@ export function ProjectMarkdownEditor(props: {
     view.focus();
   }
 
+  function createEditorStateForDoc(docText: string, mode: ProjectEditorMode, isMd: boolean, readOnly: boolean) {
+    let initialAnchor = 0;
+    if (isMd && mode === 'live_preview') {
+      const fmEnd = computeFrontmatterEndPos(docText.slice(0, 16_384));
+      if (fmEnd > 0) {
+        const afterBreak =
+          docText.slice(fmEnd, fmEnd + 2) === '\r\n'
+            ? fmEnd + 2
+            : docText.slice(fmEnd, fmEnd + 1) === '\n'
+              ? fmEnd + 1
+              : fmEnd;
+        initialAnchor = Math.min(docText.length, afterBreak);
+      }
+    }
+    return EditorState.create({
+      doc: docText,
+      selection: initialAnchor > 0 ? { anchor: initialAnchor } : undefined,
+      extensions: [
+        history(),
+        EditorView.lineWrapping,
+        search({ top: true }),
+        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        ...(isMd
+          ? [
+              markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [GFM] }),
+              createWikiLinkCompletionExtension(queryProjectFiles),
+            ]
+          : []),
+        createTideHandCmTheme(),
+        cmPlaceholder(t('desktop.projects.editorPlaceholder')),
+        modeCompartment.of(buildModeExtension(mode, isMd)),
+        readOnlyCompartment.of(EditorState.readOnly.of(readOnly)),
+        keymap.of([
+          {
+            key: 'Mod-s',
+            preventDefault: true,
+            run: () => {
+              if (!props.readOnly) props.onSave();
+              return true;
+            },
+          },
+          {
+            key: 'Mod-b',
+            preventDefault: true,
+            run: () => {
+              if (props.isMarkdown && !props.readOnly) wrapSelection('**');
+              return true;
+            },
+          },
+          {
+            key: 'Mod-i',
+            preventDefault: true,
+            run: () => {
+              if (props.isMarkdown && !props.readOnly) wrapSelection('*');
+              return true;
+            },
+          },
+          ...searchKeymap,
+          ...defaultKeymap,
+          ...historyKeymap,
+          indentWithTab,
+        ]),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && !syncingExternal) {
+            const nextDoc = update.state.doc.toString();
+            lastEmittedValue = nextDoc;
+            props.onChange(nextDoc);
+          }
+          if (update.selectionSet) {
+            const { from, to } = update.state.selection.main;
+            const text = to > from ? update.state.doc.sliceString(from, to).trim() : '';
+            setSelectedSnippet(text.length >= 4 && text.length <= 1200 ? text : '');
+          }
+        }),
+        EditorView.domEventHandlers({
+          paste: (event) => {
+            const files = event.clipboardData?.files;
+            if (!files || files.length === 0) return false;
+            const img = Array.from(files).find((f) => f.type.startsWith('image/'));
+            if (!img) return false;
+            event.preventDefault();
+            void handleImageFileUpload(img);
+            return true;
+          },
+          drop: (event) => {
+            const files = event.dataTransfer?.files;
+            if (!files || files.length === 0) return false;
+            const asset = Array.from(files).find((f) => f.type.startsWith('image/'));
+            if (!asset) return false;
+            event.preventDefault();
+            void handleImageFileUpload(asset);
+            return true;
+          },
+        }),
+      ],
+    });
+  }
+
   createEffect(
     () => true,
     () => {
       if (!hostEl) return;
-      let initialAnchor = 0;
-      if (
-        props.isMarkdown &&
-        props.mode === 'live_preview' &&
-        (props.value.startsWith('---\n') || props.value.startsWith('---\r\n'))
-      ) {
-        const fmEnd = props.value.slice(3).match(/\r?\n---(?:\r?\n|$)/);
-        if (fmEnd && fmEnd.index !== undefined) {
-          initialAnchor = Math.min(props.value.length, 3 + fmEnd.index + fmEnd[0].length);
-        }
-      }
-      const state = EditorState.create({
-        doc: props.value,
-        selection: initialAnchor > 0 ? { anchor: initialAnchor } : undefined,
-        extensions: [
-          history(),
-          EditorView.lineWrapping,
-          search({ top: true }),
-          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-          ...(props.isMarkdown
-            ? [
-                markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [GFM] }),
-                createWikiLinkCompletionExtension(queryProjectFiles),
-              ]
-            : []),
-          createTideHandCmTheme(),
-          cmPlaceholder(t('desktop.projects.editorPlaceholder')),
-          modeCompartment.of(buildModeExtension(props.mode, props.isMarkdown)),
-          readOnlyCompartment.of(EditorState.readOnly.of(Boolean(props.readOnly))),
-          keymap.of([
-            {
-              key: 'Mod-s',
-              preventDefault: true,
-              run: () => {
-                if (!props.readOnly) props.onSave();
-                return true;
-              },
-            },
-            {
-              key: 'Mod-b',
-              preventDefault: true,
-              run: () => {
-                if (props.isMarkdown && !props.readOnly) wrapSelection('**');
-                return true;
-              },
-            },
-            {
-              key: 'Mod-i',
-              preventDefault: true,
-              run: () => {
-                if (props.isMarkdown && !props.readOnly) wrapSelection('*');
-                return true;
-              },
-            },
-            ...searchKeymap,
-            ...defaultKeymap,
-            ...historyKeymap,
-            indentWithTab,
-          ]),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
-              ignoreExternalSync = true;
-              props.onChange(update.state.doc.toString());
-              queueMicrotask(() => {
-                ignoreExternalSync = false;
-              });
-            }
-            if (update.selectionSet) {
-              const { from, to } = update.state.selection.main;
-              const text = to > from ? update.state.doc.sliceString(from, to).trim() : '';
-              setSelectedSnippet(text.length >= 4 && text.length <= 1200 ? text : '');
-            }
-          }),
-          EditorView.domEventHandlers({
-            paste: (event) => {
-              const files = event.clipboardData?.files;
-              if (!files || files.length === 0) return false;
-              const img = Array.from(files).find((f) => f.type.startsWith('image/'));
-              if (!img) return false;
-              event.preventDefault();
-              void handleImageFileUpload(img);
-              return true;
-            },
-            drop: (event) => {
-              const files = event.dataTransfer?.files;
-              if (!files || files.length === 0) return false;
-              const asset = Array.from(files).find((f) => f.type.startsWith('image/'));
-              if (!asset) return false;
-              event.preventDefault();
-              void handleImageFileUpload(asset);
-              return true;
-            },
-          }),
-        ],
-      });
-
+      mountedRelPath = props.relPath;
+      lastEmittedValue = props.value;
+      const state = createEditorStateForDoc(props.value, props.mode, props.isMarkdown, Boolean(props.readOnly));
       view = new EditorView({ state, parent: hostEl });
 
       if (props.scrollToLine && props.scrollToLine > 1) {
@@ -251,6 +259,19 @@ export function ProjectMarkdownEditor(props: {
         view?.destroy();
         view = undefined;
       };
+    },
+  );
+
+  // Recreate EditorState cleanly when switching files so undo history never leaks across files
+  // and Markdown/plain-text language extensions always match the newly opened document.
+  createEffect(
+    () => ({ relPath: props.relPath, isMd: props.isMarkdown }),
+    ({ relPath, isMd }) => {
+      if (!view || mountedRelPath === relPath) return;
+      mountedRelPath = relPath;
+      lastEmittedValue = props.value;
+      setSelectedSnippet('');
+      view.setState(createEditorStateForDoc(props.value, props.mode, isMd, Boolean(props.readOnly)));
     },
   );
 
@@ -276,16 +297,22 @@ export function ProjectMarkdownEditor(props: {
     },
   );
 
-  // Sync external document reloads (e.g., after conflict reload or file switch).
+  // Sync external document reloads (e.g., after conflict reload or autoTouchFrontmatter) without interrupting IME.
   createEffect(
     () => props.value,
     (nextVal) => {
-      if (!view || ignoreExternalSync) return;
+      if (!view || view.composing || nextVal === lastEmittedValue) return;
       const cur = view.state.doc.toString();
       if (cur === nextVal) return;
-      view.dispatch({
-        changes: { from: 0, to: cur.length, insert: nextVal },
-      });
+      lastEmittedValue = nextVal;
+      syncingExternal = true;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: cur.length, insert: nextVal },
+        });
+      } finally {
+        syncingExternal = false;
+      }
     },
   );
 

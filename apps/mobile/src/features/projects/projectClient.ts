@@ -206,6 +206,17 @@ function assertProjectsSupported(
   return rpc;
 }
 
+function assertProjectsV2Supported(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+): RemoteRpcClient {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hostSupportsProjectsV2(hostCapabilities)) {
+    throw new RemoteProtocolError('CAPABILITY_UNSUPPORTED');
+  }
+  return active;
+}
+
 export async function listRemoteProjects(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
@@ -281,7 +292,7 @@ export async function updateRemoteProjectFrontmatter(
   content: string;
   frontmatter?: Record<string, MobileProjectFrontmatterValue>;
 }> {
-  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
   return active.invoke('projects.files.updateFrontmatter', params);
 }
 
@@ -314,7 +325,7 @@ export async function moveRemoteProjectEntry(
   hostCapabilities: MobileCapabilitiesCollection,
   params: { projectId: string; relPath: string; targetParentRelDir?: string },
 ): Promise<{ oldRelPath: string; newRelPath: string }> {
-  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
   return active.invoke('projects.files.move', params);
 }
 
@@ -341,7 +352,7 @@ export async function saveRemoteProjectAsset(
   hostCapabilities: MobileCapabilitiesCollection,
   params: { projectId: string; currentRelPath?: string; fileName?: string; dataBase64: string },
 ): Promise<{ relPath: string; markdownRelPath: string; bytes: number }> {
-  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
   return active.invoke('projects.files.saveAsset', params);
 }
 
@@ -350,7 +361,7 @@ export async function searchRemoteProject(
   hostCapabilities: MobileCapabilitiesCollection,
   params: { projectId: string; query: string; limit?: number },
 ): Promise<MobileProjectSearchResult> {
-  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
   return active.invoke('projects.search', params);
 }
 
@@ -360,7 +371,7 @@ export async function listRemoteProjectBacklinks(
   projectId: string,
   relPath: string,
 ): Promise<MobileProjectBacklinkEntry[]> {
-  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
   const res = await active.invoke<{ backlinks?: MobileProjectBacklinkEntry[] }>('projects.files.backlinks', {
     projectId,
     relPath,
