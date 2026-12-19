@@ -103,12 +103,16 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     if (!kind || !newName().trim() || !newPrompt().trim()) return;
     try {
       if (kind === 'schedule') {
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
         await invoke('schedules.save', {
           name: newName().trim(),
-          botId: props.project.leadBotId,
-          projectId: props.project.id,
+          mode: 'bot',
+          targetId: props.project.leadBotId,
+          owner: { kind: 'bot', id: props.project.leadBotId },
+          frequency: 'cron',
           cron: newCron().trim(),
-          prompt: newPrompt().trim(),
+          timeZone,
+          instruction: newPrompt().trim(),
           enabled: true,
         });
       } else {

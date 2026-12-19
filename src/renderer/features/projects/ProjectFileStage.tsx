@@ -48,6 +48,15 @@ function stripMarkdownFrontmatter(content: string): string {
   return content.slice(3 + endMatch.index + endMatch[0].length);
 }
 
+function preprocessProjectReadingMarkdown(content: string): string {
+  const body = stripMarkdownFrontmatter(content);
+  return body.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
+    const target = rawTarget.trim();
+    const label = (rawLabel ?? target).trim();
+    return `[${label}](#project-link:${encodeURIComponent(target)})`;
+  });
+}
+
 function extractOutlineHeadings(content: string): OutlineHeading[] {
   const lines = content.split(/\r?\n/);
   const out: OutlineHeading[] = [];
@@ -117,6 +126,7 @@ export function ProjectFileStage(props: {
   onOpenSearchWithQuery?: (query: string) => void;
   onAskAiSelection?: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
   onQuoteFileToChat?: (relPath: string) => void;
+  onDirtyChange?: (isDirty: boolean) => void;
   onFileMutated: () => void;
 }) {
   const { t } = usePreferences();
@@ -363,6 +373,13 @@ export function ProjectFileStage(props: {
     props.selection.kind === 'file' ? resolveSchemaForRelPath(props.manifest, props.selection.relPath) : undefined,
   );
 
+  createEffect(
+    () => dirty() || csvDirty(),
+    (isDirty) => {
+      props.onDirtyChange?.(isDirty);
+    },
+  );
+
   function requestNavigation(next: ProjectActiveSelection | undefined) {
     if ((dirty() || csvDirty()) && docMode() !== 'read') {
       setPendingNav(next ?? null);
@@ -425,6 +442,7 @@ export function ProjectFileStage(props: {
         relPath: f.relPath,
         content: editDraft(),
         expectedSha256: overrideSha256 ?? f.sha256,
+        autoTouchFrontmatter: isMarkdownFile(),
       });
       setDirty(false);
       setConflictState(undefined);
@@ -592,6 +610,28 @@ export function ProjectFileStage(props: {
     } catch {
       toast.info(t('desktop.projects.linkTargetNotFound', { target: targetPath }));
     }
+  }
+
+  async function handleReadingInteraction(event: MouseEvent) {
+    const targetEl = event.target as HTMLElement | null;
+    const linkEl = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
+    if (linkEl) {
+      const href = linkEl.getAttribute('href') ?? '';
+      if (href.startsWith('#project-link:')) {
+        event.preventDefault();
+        event.stopPropagation();
+        const decoded = decodeURIComponent(href.slice('#project-link:'.length));
+        await openProjectLinkTarget(decoded);
+        return;
+      }
+      if (href && !/^(?:https?:|mailto:|tel:|#)/i.test(href)) {
+        event.preventDefault();
+        event.stopPropagation();
+        await openProjectLinkTarget(href);
+        return;
+      }
+    }
+    await handleReadingCheckboxClick(event);
   }
 
   async function handleReadingCheckboxClick(event: MouseEvent) {
@@ -931,13 +971,13 @@ export function ProjectFileStage(props: {
                       <Show
                         when={docMode() !== 'read'}
                         fallback={
-                          <div onClick={(e) => void handleReadingCheckboxClick(e)}>
+                          <div onClick={(e) => void handleReadingInteraction(e)}>
                             <Show
                               when={isMarkdownFile()}
                               fallback={<pre class="project-l2-card">{f().content ?? ''}</pre>}
                             >
                               <MarkdownContent
-                                text={stripMarkdownFrontmatter(f().content ?? '')}
+                                text={preprocessProjectReadingMarkdown(f().content ?? '')}
                                 scopeKey={`${props.project.id}:${f().relPath}`}
                                 onNotice={(msg) => toast.info(msg)}
                               />

@@ -1,6 +1,7 @@
 import { createSignal, Match, Show, Switch, untrack } from 'solid-js';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Bot } from '../bots/live-types';
@@ -47,6 +48,8 @@ export function ProjectPage(props: {
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [searchState, setSearchState] = createSignal<{ open: boolean; initialQuery?: string }>({ open: false });
   const [externalInsert, setExternalInsert] = createSignal<{ nonce: number; text?: string; fileRelPath?: string }>();
+  const [fileStageDirty, setFileStageDirty] = createSignal(false);
+  const [pendingSwitchAction, setPendingSwitchAction] = createSignal<() => void>();
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
 
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
@@ -102,14 +105,30 @@ export function ProjectPage(props: {
   const canWrite = () =>
     props.canManage || props.project.remoteGrantMode === 'collaborate' || props.project.remoteGrantMode === 'manage';
 
+  function runWithUnsavedGuard(action: () => void) {
+    if (fileStageDirty()) {
+      setPendingSwitchAction(() => action);
+      return;
+    }
+    action();
+  }
+
   function handleSelectEntry(next: ProjectActiveSelection | undefined) {
-    setSelection(next);
-    if (next) {
-      // Spatial continuity: auto-collapse outer global sidebar when opening a file/folder beside chat.
-      props.onCollapseGlobalSidebar?.();
-      if (chatMode() === 'full') setChatMode('split');
+    const apply = () => {
+      setFileStageDirty(false);
+      setSelection(next);
+      if (next) {
+        // Spatial continuity: auto-collapse outer global sidebar when opening a file/folder beside chat.
+        props.onCollapseGlobalSidebar?.();
+        if (chatMode() === 'full') setChatMode('split');
+      } else {
+        setChatMode('full');
+      }
+    };
+    if (next?.relPath !== selection()?.relPath || next?.kind !== selection()?.kind) {
+      runWithUnsavedGuard(apply);
     } else {
-      setChatMode('full');
+      apply();
     }
   }
 
@@ -142,7 +161,7 @@ export function ProjectPage(props: {
                 role="tab"
                 aria-selected={topTab() === tab ? 'true' : 'false'}
                 class={['project-tab-btn', { 'is-active': topTab() === tab }]}
-                onClick={() => setTopTab(tab)}
+                onClick={() => runWithUnsavedGuard(() => setTopTab(tab))}
               >
                 <span>{t(labelKey)}</span>
                 <Show when={tab === 'schedules' && pendingConsents() > 0}>
@@ -244,6 +263,7 @@ export function ProjectPage(props: {
                       })
                     }
                     onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
+                    onDirtyChange={setFileStageDirty}
                     onFileMutated={() => setFileRefreshTick((v) => v + 1)}
                   />
                 )}
@@ -313,6 +333,28 @@ export function ProjectPage(props: {
           }}
           onClose={() => setSearchState({ open: false })}
         />
+      </Show>
+      <Show when={pendingSwitchAction()}>
+        {(action) => (
+          <Modal title={t('desktop.projects.unsavedTitle')} onClose={() => setPendingSwitchAction(undefined)}>
+            <p>{t('desktop.projects.unsavedDesc')}</p>
+            <div class="project-modal-actions">
+              <Action onClick={() => setPendingSwitchAction(undefined)}>{t('desktop.projects.unsavedStay')}</Action>
+              <button
+                type="button"
+                class="project-neutral-cta"
+                onClick={() => {
+                  const fn = action();
+                  setPendingSwitchAction(undefined);
+                  setFileStageDirty(false);
+                  fn();
+                }}
+              >
+                {t('desktop.projects.unsavedDiscard')}
+              </button>
+            </div>
+          </Modal>
+        )}
       </Show>
     </main>
   );

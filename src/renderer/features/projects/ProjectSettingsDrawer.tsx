@@ -112,9 +112,9 @@ export function ProjectSettingsDrawer(props: {
 
   async function pickExtraReadPath() {
     try {
-      const res = await invoke<{ path?: string }>('system.pickFolder', {});
-      if (res?.path && !extraPaths().includes(res.path)) {
-        setExtraPaths((prev) => [...prev, res.path!]);
+      const picked = await invoke<string | undefined>('files.select', { kind: 'directory' });
+      if (typeof picked === 'string' && picked.trim() && !extraPaths().includes(picked.trim())) {
+        setExtraPaths((prev) => [...prev, picked.trim()]);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));

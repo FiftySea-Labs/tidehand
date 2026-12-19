@@ -103,12 +103,12 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
         goal: newFlowGoal().trim() || `Project workflow for ${props.project.name}`,
         steps: [
           {
-            id: 'step-1',
-            title: newFlowName().trim(),
-            botId: props.project.leadBotId,
-            prompt: newFlowGoal().trim() || `Execute ${newFlowName().trim()} inside project ${props.project.name}.`,
+            instruction:
+              newFlowGoal().trim() || `Execute ${newFlowName().trim()} inside project ${props.project.name}.`,
+            required: true,
           },
         ],
+        output: 'Markdown summary',
       });
       const fid = saved.flow?.id ?? saved.id;
       if (fid) {

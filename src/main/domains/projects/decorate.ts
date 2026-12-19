@@ -13,6 +13,7 @@ import {
 } from '../../remote/acl';
 import { readWorkspaceInstructions } from '../context';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
+import { getProjectPropertiesSummary } from './indexer';
 import { recordSessionFileReference } from './lifecycle';
 import { readProjectManifest } from './manifest';
 import { renderProjectMemoryPromptBlock } from './memory';
@@ -164,6 +165,30 @@ export function decorateProjectRun(
 
   if (ctx.memoryPromptBlock && !isNonOwner && !isExternalGroup) {
     blocks.push(promptBlock(`project:memory:${ctx.project.id}`, 'memory', ctx.memoryPromptBlock));
+  }
+
+  if (!isNonOwner && !isExternalGroup) {
+    try {
+      const summary = getProjectPropertiesSummary(store, ctx.project);
+      if (summary.properties.length > 0 || summary.tags.length > 0) {
+        const propKeys = summary.properties
+          .slice(0, 12)
+          .map((p) => `${p.key}(${p.inferredType})`)
+          .join(', ');
+        const topTags = summary.tags
+          .slice(0, 12)
+          .map((t) => `#${t.tag}(${t.count})`)
+          .join(' ');
+        const lines = [
+          `Indexed project files: ${summary.totalIndexedFiles}`,
+          ...(propKeys ? [`Frontmatter properties: ${propKeys}`] : []),
+          ...(topTags ? [`Common tags: ${topTags}`] : []),
+        ];
+        blocks.push(promptBlock(`project:index:${ctx.project.id}`, 'workspace', lines.join('\n')));
+      }
+    } catch {
+      // Non-fatal index summary failure.
+    }
   }
 
   if (prepared.systemSegments) {

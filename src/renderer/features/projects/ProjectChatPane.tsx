@@ -33,6 +33,7 @@ interface ActiveRunLike {
 
 interface AttentionLike {
   id: string;
+  version?: number;
   kind?: string;
   status?: string;
   title?: string;
@@ -371,11 +372,13 @@ export function ProjectChatPane(props: {
     }
   }
 
-  async function handleApprovalDecision(attentionId: string, decision: 'approve' | 'deny') {
+  async function handleApprovalDecision(item: AttentionLike, decision: 'approve' | 'deny') {
     try {
       await invoke('attention.respond', {
-        id: attentionId,
-        decision: decision === 'approve' ? 'approve_once' : 'deny',
+        attentionId: item.id,
+        ...(typeof item.version === 'number' ? { expectedVersion: item.version } : {}),
+        requestId: requestId(),
+        decision: decision === 'approve' ? 'allow' : 'deny',
       });
       attentionQuery.refresh();
       refreshHostScopes(['attention_requests', 'runs']);
@@ -809,14 +812,14 @@ export function ProjectChatPane(props: {
                     <button
                       type="button"
                       class="project-ghost-btn"
-                      onClick={() => void handleApprovalDecision(item.id, 'deny')}
+                      onClick={() => void handleApprovalDecision(item, 'deny')}
                     >
                       {t('desktop.projects.denyAction')}
                     </button>
                     <button
                       type="button"
                       class="project-neutral-cta"
-                      onClick={() => void handleApprovalDecision(item.id, 'approve')}
+                      onClick={() => void handleApprovalDecision(item, 'approve')}
                     >
                       {t('desktop.projects.approveAction')}
                     </button>

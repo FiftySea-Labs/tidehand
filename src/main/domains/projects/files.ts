@@ -565,6 +565,7 @@ export function writeProjectFile(
     relPath: string;
     content: string;
     expectedSha256?: string;
+    autoTouchFrontmatter?: boolean;
     isRemote?: boolean;
     isOwner?: boolean;
   },
@@ -605,7 +606,21 @@ export function writeProjectFile(
     });
   }
 
-  const result = writeFileAtomicChecked(absPath, params.content, params.expectedSha256);
+  let finalContent = params.content;
+  const ext = extname(relPath).toLowerCase();
+  if (params.autoTouchFrontmatter && (ext === '.md' || ext === '.markdown')) {
+    const manifest = readProjectManifest(realRoot).data;
+    const schema = resolveDirectoryPropertySchema(manifest, relPath);
+    const touchFields = (schema?.fields ?? []).filter((f) => f.autoTouchOnSave);
+    if (touchFields.length > 0) {
+      const today = new Date().toISOString().slice(0, 10);
+      const patch: Record<string, string> = {};
+      for (const f of touchFields) patch[f.key] = today;
+      finalContent = applyFrontmatterPatch(finalContent, patch);
+    }
+  }
+
+  const result = writeFileAtomicChecked(absPath, finalContent, params.expectedSha256);
   const st = statSync(absPath);
   return {
     relPath,

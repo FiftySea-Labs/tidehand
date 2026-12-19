@@ -120,6 +120,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         relPath,
         content,
         expectedSha256,
+        autoTouchFrontmatter: input.autoTouchFrontmatter === true,
         isRemote: access.isRemote,
         isOwner: access.isOwner,
       });
