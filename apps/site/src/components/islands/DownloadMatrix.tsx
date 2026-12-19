@@ -103,8 +103,8 @@ export default function DownloadMatrix(props: Props) {
           </div>
           <p>
             {isZh()
-              ? 'Apple 正式签名公证 DMG，始终自动指向最新正式版，内置 Codex 与 Pi（macOS 13+）。'
-              : 'Apple signed & notarized DMG, always latest stable, with bundled Codex & Pi (macOS 13+).'}
+              ? 'Apple 正式签名公证 DMG，内置 Codex 与 Pi、分屏浏览器、状态岛与首次离线周报体验（macOS 13+）。'
+              : 'Apple signed & notarized DMG with bundled Codex & Pi, Split Browser, Status Island & offline first-launch sample (macOS 13+).'}
           </p>
           <a href={macArmUrl()} class={`btn ${isMacPrimary() ? 'btn--primary' : 'btn--secondary'} btn--sm`}>
             <DownloadIcon size={14} />
@@ -126,8 +126,8 @@ export default function DownloadMatrix(props: Props) {
           </div>
           <p>
             {isZh()
-              ? '官方 Windows 64 位安装程序（.exe），始终自动指向最新正式版，内置 Codex 与 Pi（Windows 10/11）。'
-              : 'Official 64-bit Windows installer (.exe), always latest stable, with bundled Codex & Pi (Windows 10/11).'}
+              ? '官方 Windows 64 位安装程序（.exe），自动指向最新正式版，内置 Codex 与 Pi、文件夹项目与全量工作台（Windows 10/11）。'
+              : 'Official 64-bit Windows installer (.exe), always latest stable, with Codex & Pi, Folder Projects & full workbench (Windows 10/11).'}
           </p>
           <a href={winX64Url()} class={`btn ${isWinPrimary() ? 'btn--primary' : 'btn--secondary'} btn--sm`}>
             <DownloadIcon size={14} />
@@ -151,8 +151,8 @@ export default function DownloadMatrix(props: Props) {
           </div>
           <p>
             {isZh()
-              ? 'iPhone 与 iPad 原生双栏及外接键盘快捷键，支持局域网绿点直连、离线密封推送与家庭扫码共享。'
-              : 'Native iPhone & split-view iPad companion with keyboard shortcuts, LAN direct, sealed push, and QR family pairing.'}
+              ? 'iPhone 与 iPad 双栏适配，支持灵动岛实时活动、mDNS 直连、项目远程轻编辑、手机更新电脑宿主与离线 Demo 模式。'
+              : 'Native iPhone & split-view iPad with Dynamic Island Live Activities, mDNS LAN, remote Project editing, Host OTA & Offline Demo.'}
           </p>
           <a
             href={TESTFLIGHT_URL}
@@ -164,7 +164,7 @@ export default function DownloadMatrix(props: Props) {
             <ExternalIcon size={13} />
           </a>
           <span class="dl-card__meta">
-            {isZh() ? '原生双栏 · 系统分享 · 离线验签' : 'Split-View · Share · Signed OTA'}
+            {isZh() ? '灵动岛 · 短码配对 · 离线 Demo' : 'Live Activities · Short Code · Demo'}
           </span>
         </div>
 
@@ -176,8 +176,8 @@ export default function DownloadMatrix(props: Props) {
           </div>
           <p>
             {isZh()
-              ? '官方签名安装包（Android 10+），同步适配安卓手机与安卓平板大屏双栏及外接键盘，支持 LAN 直连与 E2EE 中继。'
-              : 'Signed APK (Android 10+) for phones and Android tablets with adaptive split-view, keyboard shortcuts, LAN & E2EE relay.'}
+              ? '官方直装签名 APK（Android 10+），支持实时更新进度条（零 GMS）、平板双栏、应用内自动升级、mDNS 直连与离线 Demo。'
+              : 'Signed production APK (Android 10+) with Live Updates (zero GMS), tablet split-view, in-app APK updates, mDNS & Offline Demo.'}
           </p>
           <a
             href={androidUrl()}
@@ -186,7 +186,9 @@ export default function DownloadMatrix(props: Props) {
             <DownloadIcon size={14} />
             <span>{isZh() ? '下载签名 APK' : 'Download Signed APK'}</span>
           </a>
-          <span class="dl-card__meta">{isZh() ? '手机与平板双栏 · .sha256 校验' : 'Phones & Tablets · .sha256'}</span>
+          <span class="dl-card__meta">
+            {isZh() ? '实时更新 · 应用内升级 · .sha256' : 'Live Updates · In-app OTA · .sha256'}
+          </span>
         </div>
       </div>
 
@@ -199,8 +201,8 @@ export default function DownloadMatrix(props: Props) {
           </div>
           <p>
             {isZh()
-              ? '一键部署 Docker / CF Workers 零知识中继或 Headless Server，亦支持 Linux AppImage 与源码构建。'
-              : 'Deploy zero-knowledge Relay (Docker / CF Workers) or Headless Server, or build Linux & source.'}
+              ? '一键部署 Docker / CF Workers / 免域名裸 IP 自动 TLS 零知识中继或 Headless Server，亦支持 Linux AppImage 与源码构建。'
+              : 'Deploy zero-knowledge Relay (Docker, CF Workers, or bare IP:port Auto-TLS) or Headless Server, plus Linux & source builds.'}
           </p>
         </div>
 

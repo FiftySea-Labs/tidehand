@@ -97,6 +97,33 @@ export function FlowIcon(p: IconProps) {
   );
 }
 
+export function FolderIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+    </svg>
+  );
+}
+
+export function GlobeIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.6 9h16.8M3.6 15h16.8" />
+      <path d="M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18" />
+    </svg>
+  );
+}
+
+export function TerminalIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M7.5 9.5l3 2.5-3 2.5M12.5 15h4" />
+    </svg>
+  );
+}
+
 export function InboxIcon(p: IconProps) {
   return (
     <svg {...base(p.size)} class={p.class}>

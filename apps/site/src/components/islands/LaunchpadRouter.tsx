@@ -6,6 +6,8 @@ interface Props {
   lang: Lang;
 }
 
+type RouteSimState = 'primary' | 'reserve' | 'failover';
+
 export default function LaunchpadRouter(props: Props) {
   const c = () => COPY[props.lang].s2;
   const isZh = () => props.lang === 'zh';
@@ -13,7 +15,7 @@ export default function LaunchpadRouter(props: Props) {
   const [selectedId, setSelectedId] = createSignal(c().presets[0].id);
   const [customText, setCustomText] = createSignal('');
   const [created, setCreated] = createSignal(false);
-  const [failedOver, setFailedOver] = createSignal(false);
+  const [routeState, setRouteState] = createSignal<RouteSimState>('primary');
 
   const activePreset = () => c().presets.find((p) => p.id === selectedId()) ?? c().presets[0];
 
@@ -35,29 +37,29 @@ export default function LaunchpadRouter(props: Props) {
           'Pi（内置）',
           'ChatGPT 套餐直登',
           'Claude Code',
-          'DeepSeek / ACP',
+          'DeepSeek 真实余额',
           'GitHub Copilot',
           'OpenRouter',
           'OpenCode 免费层',
           'Ollama / 本地模型',
-          'vLLM / llama.cpp',
+          'ACP Registry',
         ]
       : [
           'Codex (Bundled)',
           'Pi (Bundled)',
           'ChatGPT SIWC',
           'Claude Code',
-          'DeepSeek / ACP',
+          'DeepSeek Balance',
           'GitHub Copilot',
           'OpenRouter',
           'OpenCode Free',
-          'Ollama / LM Studio',
-          'vLLM / llama.cpp',
+          'Ollama / Local',
+          'ACP Registry',
         ];
 
   return (
     <div class="s2-grid">
-      {/* Left: 1-Minute Launchpad */}
+      {/* Left: First-Launch Workbench */}
       <div class="card spotlight-card launchpad-card">
         <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px' }}>
           <span class="tag-pill tag-pill--accent">
@@ -65,7 +67,7 @@ export default function LaunchpadRouter(props: Props) {
             {c().launchpadLabel}
           </span>
           <span style={{ 'font-size': '12px', color: 'var(--muted)' }}>
-            {isZh() ? '零特权扁平架构' : 'Zero boss-bot lock-in'}
+            {isZh() ? '首启支持离线周报示例' : 'Offline first-launch sample included'}
           </span>
         </div>
 
@@ -116,61 +118,106 @@ export default function LaunchpadRouter(props: Props) {
             </Show>
           </button>
           <span style={{ 'font-size': '12px', color: 'var(--muted)' }}>
-            {isZh() ? '默认锁定安全策略 · 可随时编辑' : 'Safe defaults locked · Editable'}
+            {isZh() ? '先预览确认 · 再授权执行' : 'Review plan first · Consent before send'}
           </span>
         </div>
       </div>
 
-      {/* Right: Multi-Engine & Smart Routing Simulator */}
+      {/* Right: Multi-Engine, Quota Reserve Floor & Step-Relay Failover Simulator */}
       <div class="card spotlight-card router-card">
-        <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px' }}>
-          <strong style={{ 'font-size': '16px' }}>{c().routingTitle}</strong>
-          <button
-            type="button"
-            class={`mini-btn ${failedOver() ? '' : 'mini-btn--primary'}`}
-            onClick={() => setFailedOver(!failedOver())}
-          >
-            {failedOver() ? c().resetRouteBtn : c().simulateBtn}
-          </button>
+        <div
+          style={{
+            display: 'flex',
+            'align-items': 'center',
+            'justify-content': 'space-between',
+            gap: '8px',
+            'flex-wrap': 'wrap',
+          }}
+        >
+          <strong style={{ 'font-size': '15.5px' }}>{c().routingTitle}</strong>
+          <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap' }}>
+            <button
+              type="button"
+              class={`mini-btn ${routeState() === 'reserve' ? 'mini-btn--primary' : ''}`}
+              onClick={() => setRouteState(routeState() === 'reserve' ? 'primary' : 'reserve')}
+            >
+              {routeState() === 'reserve' ? c().resetRouteBtn : c().reserveBtn}
+            </button>
+            <button
+              type="button"
+              class={`mini-btn ${routeState() === 'failover' ? 'mini-btn--primary' : ''}`}
+              onClick={() => setRouteState(routeState() === 'failover' ? 'primary' : 'failover')}
+            >
+              {routeState() === 'failover' ? c().resetRouteBtn : c().simulateBtn}
+            </button>
+          </div>
         </div>
 
         <div class="route-diagram">
-          <div class={`route-box ${failedOver() ? 'is-failed' : 'is-active'}`}>
-            <div style={{ 'font-weight': 600 }}>Claude Sonnet 4.5</div>
+          <div class={`route-box ${routeState() !== 'primary' ? 'is-failed' : 'is-active'}`}>
+            <div style={{ 'font-weight': 600 }}>Claude Subscription</div>
             <div
-              style={{ 'font-size': '11.5px', color: failedOver() ? 'var(--status-danger)' : 'var(--status-success)' }}
+              style={{
+                'font-size': '11.5px',
+                color:
+                  routeState() === 'reserve'
+                    ? 'var(--status-warning)'
+                    : routeState() === 'failover'
+                      ? 'var(--status-danger)'
+                      : 'var(--status-success)',
+              }}
             >
-              {failedOver()
+              {routeState() === 'reserve'
                 ? isZh()
-                  ? '429 限流 · 自动切换中'
-                  : '429 Rate limited'
-                : isZh()
-                  ? '默认主模型 · 活跃'
-                  : 'Primary route · Active'}
+                  ? '剩余 10% · 触达保留水位跳过'
+                  : '10% left · Reserve floor hit'
+                : routeState() === 'failover'
+                  ? isZh()
+                    ? '503/429 · 步级接力转移中'
+                    : '503/429 · Step-relaying'
+                  : isZh()
+                    ? '主路由活跃 · 保留水位 10%'
+                    : 'Primary active · 10% floor'}
             </div>
           </div>
 
           <div
             style={{
               'font-family': 'var(--font-mono)',
-              'font-size': '12px',
+              'font-size': '11.5px',
               color: 'var(--action)',
               'font-weight': 600,
+              'text-align': 'center',
             }}
           >
-            {failedOver() ? '→ 300ms' : '──▶'}
+            {routeState() === 'reserve'
+              ? isZh()
+                ? '跳过 →'
+                : 'Skip →'
+              : routeState() === 'failover'
+                ? 'Relay →'
+                : '──▶'}
           </div>
 
-          <div class={`route-box ${failedOver() ? 'is-active' : ''}`}>
-            <div style={{ 'font-weight': 600 }}>ChatGPT SIWC / Ollama</div>
-            <div style={{ 'font-size': '11.5px', color: failedOver() ? 'var(--status-success)' : 'var(--muted)' }}>
-              {failedOver()
+          <div class={`route-box ${routeState() !== 'primary' ? 'is-active' : ''}`}>
+            <div style={{ 'font-weight': 600 }}>ChatGPT SIWC / API Key</div>
+            <div
+              style={{
+                'font-size': '11.5px',
+                color: routeState() !== 'primary' ? 'var(--status-success)' : 'var(--muted)',
+              }}
+            >
+              {routeState() === 'reserve'
                 ? isZh()
-                  ? '已无缝接管 · 上下文保留'
-                  : 'Failover active · 0 lost turns'
-                : isZh()
-                  ? '热备回退链路待命'
-                  : 'Warm fallback standby'}
+                  ? '已切至次选 · 零静默超额扣费'
+                  : 'Active · Zero paid overage'
+                : routeState() === 'failover'
+                  ? isZh()
+                    ? '步级接管 · 不重复外部写操作'
+                    : 'Relayed · Confirmed ops preserved'
+                  : isZh()
+                    ? '热备候选链路待命'
+                    : 'Warm candidate standby'}
             </div>
           </div>
         </div>
