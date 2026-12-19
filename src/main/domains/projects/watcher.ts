@@ -261,7 +261,10 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
     }
 
     const watchId = randomUUID();
-    const recursive = process.platform === 'darwin' || process.platform === 'win32';
+    const onWatchEvent = (_eventType: string, filename: string | Buffer | null) => {
+      const current = byProjectId.get(projectId);
+      if (current) recordRawWatchEvent(current, filename);
+    };
     try {
       const entry: ActiveProjectRootWatcher = {
         projectId,
@@ -270,10 +273,17 @@ export function createProjectWatcher(options: CreateProjectWatcherOptions = {}) 
         refIds: new Set([watchId]),
         batch: emptyBatch(),
       };
-      const watcher = watch(realRoot, { recursive, persistent: false }, (_eventType, filename) => {
-        const current = byProjectId.get(projectId);
-        if (current) recordRawWatchEvent(current, filename);
-      });
+      let watcher: FSWatcher;
+      try {
+        watcher = watch(realRoot, { recursive: true, persistent: false }, onWatchEvent);
+      } catch (err) {
+        const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+        if (code === 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' || code === 'ENOSPC' || code === 'EPERM') {
+          watcher = watch(realRoot, { recursive: false, persistent: false }, onWatchEvent);
+        } else {
+          throw err;
+        }
+      }
       entry.watcher = watcher;
       watcher.on('error', () => {
         tearDownProject(projectId);

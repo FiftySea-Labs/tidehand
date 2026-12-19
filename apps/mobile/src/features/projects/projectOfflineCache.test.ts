@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { EffectiveAclView, KeyValueStorage } from '@tidehand/remote-protocol';
+import { RemoteProtocolError, type EffectiveAclView, type KeyValueStorage } from '@tidehand/remote-protocol';
+import { cachePinnedProjectFile, clearPinnedProjectFileCache, readCachedPinnedProjectFile } from './offlineCache';
 import type { MobileProjectDetail, MobileProjectDirResponse, MobileProjectFileReadResult } from './projectClient';
 import {
   createProjectOfflineCache,
+  isExplicitProjectAccessOrNotFoundError,
+  isOfflineOrTransportProjectError,
   PROJECT_CACHE_KEY_PREFIX,
   PROJECT_CACHE_MAX_FILE_BYTES,
   PROJECT_CACHE_TTL_MS,
+  readFencedOfflineProjectFile,
   resolveProjectCacheFence,
+  resolveProjectFileReadError,
   shouldWipeProjectCacheForAclTransition,
 } from './projectOfflineCache';
 
@@ -184,4 +189,134 @@ test('projectOfflineCache enforces strict ACL fence: aclVersion bump, principal 
   await cache.wipeHost('host-1');
   assert.equal(await cache.readDetail(fenceV4, 'prj-1'), null);
   assert.equal(kv.map.has(`${PROJECT_CACHE_KEY_PREFIX}host-1`), false);
+});
+
+test('wipeHost and reconcileAcl atomically purge pinned MD cache and invoke PDF disk cache cleanup callback', async () => {
+  const kv = createMemoryKv();
+  const wipedPdfHosts: string[] = [];
+  const cache = createProjectOfflineCache({
+    storage: kv,
+    onWipeHost: async (hostId) => {
+      wipedPdfHosts.push(hostId);
+    },
+  });
+
+  try {
+    const aclV3 = makeAcl({ aclVersion: 3, projectModes: { 'prj-1': 'collaborate' } });
+    const fenceV3 = resolveProjectCacheFence('host-a', aclV3)!;
+    const pinnedDoc = makeTextFile('01-Pinned/secret.md', '# Secret Pinned');
+
+    // 1. Direct wipeHost (e.g. acl.updated, host revoke, unpair, clear cache) purges pinned cache + PDF hook.
+    await cache.saveFile(fenceV3, 'prj-1', pinnedDoc);
+    cachePinnedProjectFile('host-a', 'prj-1', pinnedDoc);
+    assert.equal(readCachedPinnedProjectFile('host-a', 'prj-1', '01-Pinned/secret.md')?.content, '# Secret Pinned');
+
+    await cache.wipeHost('host-a');
+    assert.equal(readCachedPinnedProjectFile('host-a', 'prj-1', '01-Pinned/secret.md'), null);
+    assert.deepEqual(wipedPdfHosts, ['host-a']);
+
+    // 2. reconcileAcl on aclVersion bump purges pinned cache + PDF hook.
+    await cache.saveFile(fenceV3, 'prj-1', pinnedDoc);
+    cachePinnedProjectFile('host-a', 'prj-1', pinnedDoc);
+    const aclV4 = makeAcl({ aclVersion: 4, projectModes: { 'prj-1': 'collaborate' } });
+    assert.equal(await cache.reconcileAcl('host-a', aclV4, aclV3), true);
+    assert.equal(readCachedPinnedProjectFile('host-a', 'prj-1', '01-Pinned/secret.md'), null);
+    assert.deepEqual(wipedPdfHosts, ['host-a', 'host-a']);
+
+    // 3. Cold-boot reconcileAcl (no prevAcl in memory, persisted doc has stale aclVersion) also purges both.
+    const fenceV4 = resolveProjectCacheFence('host-a', aclV4)!;
+    await cache.saveFile(fenceV4, 'prj-1', pinnedDoc);
+    cachePinnedProjectFile('host-a', 'prj-1', pinnedDoc);
+    const aclV5 = makeAcl({ aclVersion: 5, projectModes: { 'prj-1': 'collaborate' } });
+    assert.equal(await cache.reconcileAcl('host-a', aclV5), true);
+    assert.equal(readCachedPinnedProjectFile('host-a', 'prj-1', '01-Pinned/secret.md'), null);
+    assert.deepEqual(wipedPdfHosts, ['host-a', 'host-a', 'host-a']);
+
+    // 4. Grant downgrade purges pinned cache + PDF hook.
+    const fenceV5 = resolveProjectCacheFence('host-a', aclV5)!;
+    await cache.saveFile(fenceV5, 'prj-1', pinnedDoc);
+    cachePinnedProjectFile('host-a', 'prj-1', pinnedDoc);
+    const downgraded = makeAcl({ aclVersion: 5, projectModes: { 'prj-1': 'view_only' } });
+    assert.equal(await cache.reconcileAcl('host-a', downgraded, aclV5), true);
+    assert.equal(readCachedPinnedProjectFile('host-a', 'prj-1', '01-Pinned/secret.md'), null);
+    assert.equal(wipedPdfHosts.length, 4);
+  } finally {
+    clearPinnedProjectFileCache();
+  }
+});
+
+test('explicit ACL and not-found RPC errors never fall back to stale cache and purge cached copies', async () => {
+  const kv = createMemoryKv();
+  const cache = createProjectOfflineCache({ storage: kv });
+  const acl = makeAcl({ aclVersion: 3, projectModes: { 'prj-1': 'collaborate' } });
+  const fence = resolveProjectCacheFence('host-1', acl)!;
+
+  try {
+    const explicitCodes = [
+      'FILE_NOT_FOUND',
+      'PROJECT_ACCESS_DENIED',
+      'ACL_DENIED',
+      'ACL_FORBIDDEN',
+      'FORBIDDEN',
+      'RESOURCE_OUT_OF_SCOPE',
+    ] as const;
+
+    for (const code of explicitCodes) {
+      const doc = makeTextFile(`restricted/${code}.md`, `# ${code}`);
+      await cache.saveFile(fence, 'prj-1', doc);
+      cachePinnedProjectFile('host-1', 'prj-1', doc);
+
+      const err = Object.assign(new Error(`Host rejected: ${code}`), { code });
+      assert.equal(isExplicitProjectAccessOrNotFoundError(err), true);
+      assert.equal(isOfflineOrTransportProjectError(err), false);
+
+      const outcome = await resolveProjectFileReadError({
+        err,
+        allowCacheFallback: true,
+        cache,
+        fence,
+        hostId: 'host-1',
+        projectId: 'prj-1',
+        relPath: doc.relPath,
+      });
+      assert.deepEqual(outcome, { action: 'clear_and_alert' });
+      assert.equal(await cache.readFile(fence, 'prj-1', doc.relPath), null);
+      assert.equal(readCachedPinnedProjectFile('host-1', 'prj-1', doc.relPath), null);
+    }
+
+    // Genuine offline / transport errors fall back cleanly to the fenced offline cache.
+    const allowedDoc = makeTextFile('notes/public.md', '# Public Notes');
+    await cache.saveFile(fence, 'prj-1', allowedDoc);
+    const offlineErr = new RemoteProtocolError('HOST_OFFLINE');
+    assert.equal(isExplicitProjectAccessOrNotFoundError(offlineErr), false);
+    assert.equal(isOfflineOrTransportProjectError(offlineErr), true);
+
+    const fallbackOutcome = await resolveProjectFileReadError({
+      err: offlineErr,
+      allowCacheFallback: true,
+      cache,
+      fence,
+      hostId: 'host-1',
+      projectId: 'prj-1',
+      relPath: allowedDoc.relPath,
+    });
+    assert.equal(fallbackOutcome.action, 'fallback');
+    if (fallbackOutcome.action === 'fallback') {
+      assert.equal(fallbackOutcome.file.content, '# Public Notes');
+    }
+
+    // Offline read with a bumped aclVersion fence refuses stale pinned cache and wipes it.
+    cachePinnedProjectFile('host-1', 'prj-1', allowedDoc);
+    const bumpedFence = resolveProjectCacheFence('host-1', makeAcl({ aclVersion: 4 }))!;
+    const offlineReadAfterBump = await readFencedOfflineProjectFile({
+      cache,
+      fence: bumpedFence,
+      projectId: 'prj-1',
+      relPath: allowedDoc.relPath,
+    });
+    assert.equal(offlineReadAfterBump, null);
+    assert.equal(readCachedPinnedProjectFile('host-1', 'prj-1', allowedDoc.relPath), null);
+  } finally {
+    clearPinnedProjectFileCache();
+  }
 });

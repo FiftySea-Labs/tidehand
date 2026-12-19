@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import { MobilePdfPreview } from '../../components/rich-content/MobilePdfPreview';
@@ -33,10 +33,16 @@ export function MobileProjectPdfView(props: {
   const [notesSaving, setNotesSaving] = useState(false);
 
   const companionRelPath = file.capability.companionNotesRelPath ?? `${file.relPath.replace(/\.pdf$/i, '')}.notes.md`;
+  const prevRelPathRef = useRef(file.relPath);
 
   useEffect(() => {
     setNotesEditing(false);
     setPdfTab('source');
+    if (prevRelPathRef.current !== file.relPath) {
+      prevRelPathRef.current = file.relPath;
+      setActivePdfPage(1);
+      setPdfJumpSeq(0);
+    }
   }, [file.relPath]);
 
   useEffect(() => {

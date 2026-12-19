@@ -50,6 +50,20 @@ export function readCachedPinnedProjectFile(
 }
 
 /**
+ * Removes a single cached pinned document (e.g. when the host returns FILE_NOT_FOUND or ACL denial).
+ */
+export function removeCachedPinnedProjectFile(hostId: string, projectId: string, relPath: string): void {
+  const key = cacheKey(hostId, projectId, relPath);
+  memoryCache.delete(key);
+  try {
+    const storage = (globalThis as { localStorage?: Storage }).localStorage;
+    storage?.removeItem(key);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+/**
  * Clears cached pinned documents for a specific revoked/disconnected host (or all hosts when omitted).
  */
 export function clearPinnedProjectFileCache(hostId?: string): void {

@@ -19,6 +19,7 @@ import {
 } from '../../../shared/projects';
 import {
   classifyProjectFileCapability,
+  doesPathContainExcludedSubdir,
   doesPathContainImmutableDir,
   isPathInExcludedSubdir,
   isPathInImmutableDir,
@@ -148,7 +149,10 @@ export function moveProjectEntry(
   },
 ): { oldRelPath: string; newRelPath: string } {
   if (params.excludedSubdirs && params.excludedSubdirs.length > 0) {
-    if (isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs)) {
+    if (
+      isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs) ||
+      doesPathContainExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs)
+    ) {
       throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.relPath) });
     }
     if (
@@ -163,6 +167,7 @@ export function moveProjectEntry(
   const dstDir = resolveSafeProjectPath(project.rootPath, targetParent, { allowEmpty: true, mustExist: true });
   if (
     isPathInExcludedSubdir(src.realRoot, src.absPath, params.excludedSubdirs) ||
+    doesPathContainExcludedSubdir(src.realRoot, src.absPath, params.excludedSubdirs) ||
     isPathInExcludedSubdir(dstDir.realRoot, dstDir.absPath, params.excludedSubdirs)
   ) {
     throw new HostError('FILE_NOT_FOUND', { relPath: src.relPath });
@@ -181,7 +186,10 @@ export function moveProjectEntry(
   }
 
   const dst = resolveSafeProjectPath(project.rootPath, newRelPath);
-  if (isPathInExcludedSubdir(dst.realRoot, dst.absPath, params.excludedSubdirs)) {
+  if (
+    isPathInExcludedSubdir(dst.realRoot, dst.absPath, params.excludedSubdirs) ||
+    doesPathContainExcludedSubdir(dst.realRoot, dst.absPath, params.excludedSubdirs)
+  ) {
     throw new HostError('FILE_NOT_FOUND', { relPath: dst.relPath });
   }
   if (existsSync(dst.absPath)) {

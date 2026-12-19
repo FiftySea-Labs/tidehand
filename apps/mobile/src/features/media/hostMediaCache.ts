@@ -4,6 +4,7 @@ const HOST_MEDIA_ROOT_SUBDIR = 'tidehand-host-media/';
 const LEGACY_ARTIFACTS_SUBDIR = 'tidehand-artifacts/';
 const LEGACY_LIBRARY_SUBDIR = 'tidehand-library/';
 const AVATARS_SUBDIR = 'tidehand-avatars/';
+const PROJECT_PDFS_SUBDIR = 'tidehand-project-pdfs/';
 
 function safeHostSegment(hostId: string): string {
   const cleaned = hostId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 128);
@@ -49,6 +50,7 @@ export async function clearAllOfflineMediaDirs(): Promise<void> {
     `${FileSystem.cacheDirectory}${LEGACY_ARTIFACTS_SUBDIR}`,
     `${FileSystem.cacheDirectory}${LEGACY_LIBRARY_SUBDIR}`,
     `${FileSystem.cacheDirectory}${AVATARS_SUBDIR}`,
+    `${FileSystem.cacheDirectory}${PROJECT_PDFS_SUBDIR}`,
   ];
   await Promise.all(targets.map((dir) => FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => {})));
 }
@@ -112,6 +114,7 @@ export async function estimateMobileOfflineCacheBytes(): Promise<number> {
       `${FileSystem.cacheDirectory}${LEGACY_ARTIFACTS_SUBDIR}`,
       `${FileSystem.cacheDirectory}${LEGACY_LIBRARY_SUBDIR}`,
       `${FileSystem.cacheDirectory}${AVATARS_SUBDIR}`,
+      `${FileSystem.cacheDirectory}${PROJECT_PDFS_SUBDIR}`,
     );
   }
   const [dirSizes, mmkvBytes] = await Promise.all([

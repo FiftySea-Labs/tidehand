@@ -21,7 +21,7 @@ import {
   MobileProjectModals,
   type MobileProjectEntryDialogState,
 } from '../../../src/features/projects/MobileProjectSheets';
-import { cachePinnedProjectFile, readCachedPinnedProjectFile } from '../../../src/features/projects/offlineCache';
+import { cachePinnedProjectFile } from '../../../src/features/projects/offlineCache';
 import {
   MobileProjectFileBrowser,
   MobileProjectFileViewer,
@@ -47,7 +47,9 @@ import {
 import { projectDetailStyles as styles } from '../../../src/features/projects/projectDetailStyles';
 import {
   getSharedProjectOfflineCache,
+  readFencedOfflineProjectFile,
   resolveProjectCacheFence,
+  resolveProjectFileReadError,
 } from '../../../src/features/projects/projectOfflineCache';
 import { useProjectMediaDrop } from '../../../src/features/projects/useProjectMediaDrop';
 import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
@@ -298,38 +300,28 @@ export default function ProjectDetailScreen() {
     async (relPath: string, createNotesIfMissing = false) => {
       if (!projectId) return;
       const cache = getSharedProjectOfflineCache();
-      let servedFromCache = false;
-      if (!createNotesIfMissing) {
-        const cachedFile =
-          (cache && cacheFence ? await cache.readFile(cacheFence, projectId, relPath).catch(() => null) : null) ??
-          readCachedPinnedProjectFile(activeHostId, projectId, relPath);
+      if (!isOnline) {
+        const cachedFile = createNotesIfMissing
+          ? null
+          : await readFencedOfflineProjectFile({ cache, fence: cacheFence, projectId, relPath });
         if (cachedFile) {
           setOpenedFile(cachedFile);
-          setOpenedOffline(!isOnline);
+          setOpenedOffline(true);
           setRelatedConvs([]);
           setBacklinks([]);
-          servedFromCache = true;
-        }
-      }
-      if (!isOnline) {
-        if (!servedFromCache) {
+        } else {
           mobileToast.info(tMobile(language, 'mobile.projects.offlineUnavailable'));
         }
         return;
       }
       try {
         if (createNotesIfMissing) {
-          await writeProjectFile({
-            projectId,
-            relPath,
-            content: `# ${
-              relPath
-                .split('/')
-                .pop()
-                ?.replace(/\.notes\.md$/i, '') ?? 'Notes'
-            }\n\n- [p.1] `,
-            expectedSha256: '',
-          });
+          const base =
+            relPath
+              .split('/')
+              .pop()
+              ?.replace(/\.notes\.md$/i, '') ?? 'Notes';
+          await writeProjectFile({ projectId, relPath, content: `# ${base}\n\n- [p.1] `, expectedSha256: '' });
           await refreshDir();
         }
         const [f, rel, bl] = await Promise.all([
@@ -345,14 +337,30 @@ export default function ProjectDetailScreen() {
         setBacklinks(bl);
         if (cache && cacheFence) {
           void cache.saveFile(cacheFence, projectId, f).catch(() => {});
-        }
-        if (detail?.manifest?.pinnedFiles?.includes(relPath)) {
-          cachePinnedProjectFile(activeHostId, projectId, f);
+          if (detail?.manifest?.pinnedFiles?.includes(relPath)) cachePinnedProjectFile(cacheFence.hostId, projectId, f);
         }
       } catch (err) {
-        if (servedFromCache) {
+        const outcome = await resolveProjectFileReadError({
+          err,
+          allowCacheFallback: !createNotesIfMissing,
+          cache,
+          fence: cacheFence,
+          hostId: activeHostId,
+          projectId,
+          relPath,
+        });
+        if (outcome.action === 'fallback') {
+          setOpenedFile(outcome.file);
           setOpenedOffline(true);
+          setRelatedConvs([]);
+          setBacklinks([]);
           return;
+        }
+        if (outcome.action === 'clear_and_alert') {
+          setOpenedFile(null);
+          setOpenedOffline(false);
+          setRelatedConvs([]);
+          setBacklinks([]);
         }
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
       }
@@ -478,6 +486,8 @@ export default function ProjectDetailScreen() {
     handleOpenPdfCitation,
   } = useProjectPdfCitations({
     projectId,
+    hostId: activeHostId,
+    cacheFence,
     language,
     openedFile,
     useWideSplit,

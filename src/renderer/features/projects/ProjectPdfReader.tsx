@@ -273,6 +273,7 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
   const pageEls = new Map<number, HTMLDivElement>();
   const pageTextCache = new Map<number, string>();
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastHandledJumpSeq = 0;
 
   onCleanup(() => {
     if (pulseTimer) clearTimeout(pulseTimer);
@@ -378,6 +379,7 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
       setSelectionPopover(undefined);
       pageEls.clear();
       pageTextCache.clear();
+      lastHandledJumpSeq = 0;
 
       // Always fetch sidecar TOC/pageCount metadata asynchronously (works in jsdom tests too).
       void invoke<{ pageCount?: number; outline?: ProjectPdfOutlineItem[] }>('projects.files.pdfInfo', {
@@ -439,8 +441,12 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
           setPdfDoc(activeDoc);
           setLoading(false);
 
+          const initialSeq = untrack(() => props.targetPageSeq ?? 0);
           const initialTarget = untrack(() => props.targetPage);
-          if (initialTarget && initialTarget > 1) {
+          if (initialSeq > 0 && initialSeq !== lastHandledJumpSeq && initialTarget && initialTarget >= 1) {
+            // Leave pending programmatic jump to the `targetPageSeq` effect so `onPageChange(1)`
+            // does not overwrite `props.targetPage` before the jump executes.
+          } else if (initialSeq === 0 && initialTarget && initialTarget > 1) {
             queueMicrotask(() => jumpToPage(initialTarget, true));
           } else {
             props.onPageChange?.(1, activeDoc.numPages);
@@ -460,12 +466,18 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
     },
   );
 
-  // React to external citation jumps (`targetPage` / `targetPageSeq`).
+  // React ONLY to explicit programmatic jumps (`targetPageSeq`), never scroll-driven `targetPage` feedback.
   createEffect(
-    () => ({ page: props.targetPage, seq: props.targetPageSeq, count: totalPages() }),
-    ({ page, count }) => {
-      if (!page || count <= 0) return;
-      jumpToPage(page, true);
+    () => ({
+      seq: props.targetPageSeq ?? 0,
+      ready: isJsdomEnvironment() ? totalPages() > 0 : Boolean(pdfDoc()) && totalPages() > 0,
+    }),
+    ({ seq, ready }) => {
+      if (!ready || seq <= 0 || seq === lastHandledJumpSeq) return;
+      const target = untrack(() => props.targetPage);
+      if (!target || target < 1) return;
+      lastHandledJumpSeq = seq;
+      jumpToPage(target, true);
     },
   );
 

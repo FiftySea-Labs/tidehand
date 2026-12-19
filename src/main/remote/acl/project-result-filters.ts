@@ -1,7 +1,10 @@
-import type { Data, Item, Run } from '../../../shared/host';
+import { realpathSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import type { Data, Item, Run, Store } from '../../../shared/host';
 import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { isPathInExcludedSubdir } from '../../policy/project-scope';
+import { within } from '../../platform/safe-fs';
+import { findProjectForExecutor, isPathInExcludedSubdir } from '../../policy/project-scope';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -164,7 +167,65 @@ function filterProjectConversations(
   return { ...obj, conversations: filtered };
 }
 
-function redactChangeSetForExcludedSubdirs(
+export function resolveTurnChangeSetProject(
+  store: Store,
+  row: { projectId?: unknown; cwd?: unknown; botId?: unknown },
+): ProjectRecord | undefined {
+  if (typeof row.projectId === 'string' && row.projectId.trim()) {
+    const byId = store.get<ProjectRecord>(STORE_TABLES.projects, row.projectId.trim());
+    if (byId && !byId.archived && byId.rootPath) return byId;
+  }
+  if (typeof row.cwd === 'string' && row.cwd.trim()) {
+    let cwdReal: string;
+    try {
+      cwdReal = realpathSync(row.cwd);
+    } catch {
+      cwdReal = resolve(row.cwd);
+    }
+    for (const project of store.list<ProjectRecord>(STORE_TABLES.projects)) {
+      if (project.archived || !project.rootPath) continue;
+      let prjReal: string;
+      try {
+        prjReal = realpathSync(project.rootPath);
+      } catch {
+        prjReal = resolve(project.rootPath);
+      }
+      if (within(prjReal, cwdReal)) return project;
+    }
+  }
+  if (typeof row.botId === 'string' && row.botId.trim()) {
+    const botId = row.botId.trim();
+    if (botId.startsWith('flow:')) {
+      return findProjectForExecutor(store, 'flow', botId.slice('flow:'.length));
+    }
+    return findProjectForExecutor(store, 'bot', botId);
+  }
+  return undefined;
+}
+
+export function resolveChangeSetTargetPath(projectRoot: string, cwd: unknown, relPath: string): string {
+  if (!relPath || isAbsolute(relPath)) return relPath;
+  if (typeof cwd === 'string' && cwd.trim()) {
+    let prjReal: string;
+    let cwdReal: string;
+    try {
+      prjReal = realpathSync(projectRoot);
+    } catch {
+      prjReal = resolve(projectRoot);
+    }
+    try {
+      cwdReal = realpathSync(cwd);
+    } catch {
+      cwdReal = resolve(cwd);
+    }
+    if (within(prjReal, cwdReal)) {
+      return resolve(cwdReal, relPath);
+    }
+  }
+  return relPath;
+}
+
+export function redactChangeSetForExcludedSubdirs(
   row: Record<string, unknown>,
   rootPath: string,
   excludedSubdirs: readonly string[],
@@ -176,7 +237,8 @@ function redactChangeSetForExcludedSubdirs(
     if (!fileEntry || typeof fileEntry !== 'object') continue;
     const f = fileEntry as Record<string, unknown>;
     const relPath = typeof f.path === 'string' ? f.path : typeof f.relPath === 'string' ? f.relPath : '';
-    if (relPath && isPathInExcludedSubdir(rootPath, relPath, excludedSubdirs)) {
+    const target = relPath ? resolveChangeSetTargetPath(rootPath, row.cwd, relPath) : '';
+    if (target && isPathInExcludedSubdir(rootPath, target, excludedSubdirs)) {
       redactedCount += 1;
       continue;
     }
@@ -197,6 +259,73 @@ function redactChangeSetForExcludedSubdirs(
     ...(typeof row.additions === 'number' ? { additions } : {}),
     ...(typeof row.deletions === 'number' ? { deletions } : {}),
   };
+}
+
+export function redactChangeSetDetailForExcludedSubdirs(
+  row: Record<string, unknown>,
+  rootPath: string,
+  excludedSubdirs: readonly string[],
+  options?: { returnNullIfEmpty?: boolean },
+): Record<string, unknown> | null {
+  const rawFiles = Array.isArray(row.files) ? row.files : [];
+  const rawDiffs = Array.isArray(row.diffs) ? row.diffs : [];
+  const visibleFiles = rawFiles.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const f = entry as Record<string, unknown>;
+    const rel = typeof f.path === 'string' ? f.path : typeof f.relPath === 'string' ? f.relPath : '';
+    const target = rel ? resolveChangeSetTargetPath(rootPath, row.cwd, rel) : '';
+    return !target || !isPathInExcludedSubdir(rootPath, target, excludedSubdirs);
+  });
+  const visibleDiffs = rawDiffs.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const d = entry as Record<string, unknown>;
+    const rel = typeof d.path === 'string' ? d.path : typeof d.relPath === 'string' ? d.relPath : '';
+    const target = rel ? resolveChangeSetTargetPath(rootPath, row.cwd, rel) : '';
+    return !target || !isPathInExcludedSubdir(rootPath, target, excludedSubdirs);
+  });
+  if (
+    options?.returnNullIfEmpty &&
+    (rawFiles.length > 0 || rawDiffs.length > 0) &&
+    visibleFiles.length === 0 &&
+    visibleDiffs.length === 0
+  ) {
+    return null;
+  }
+  let additions = 0;
+  let deletions = 0;
+  const unifiedParts: string[] = [];
+  const statSource = rawDiffs.length > 0 ? visibleDiffs : visibleFiles;
+  for (const item of statSource as Array<Record<string, unknown>>) {
+    if (typeof item.additions === 'number') additions += item.additions;
+    if (typeof item.deletions === 'number') deletions += item.deletions;
+    if (typeof item.unifiedDiff === 'string' && item.unifiedDiff) unifiedParts.push(item.unifiedDiff);
+  }
+  return {
+    ...row,
+    files: visibleFiles,
+    ...(Array.isArray(row.diffs) ? { diffs: visibleDiffs } : {}),
+    fileCount: visibleFiles.length,
+    additions,
+    deletions,
+    ...(typeof row.unifiedDiff === 'string' || Array.isArray(row.diffs)
+      ? { unifiedDiff: unifiedParts.join('\n') }
+      : {}),
+  };
+}
+
+export function filterTurnChangeSetRowForPolicy(
+  store: Store,
+  policy: PrincipalAclPolicy,
+  row: Record<string, unknown>,
+  kind: 'summary' | 'detail',
+): Record<string, unknown> | null {
+  const project = resolveTurnChangeSetProject(store, row);
+  if (!project?.rootPath) return row;
+  const excludedSubdirs = getProjectExcludedSubdirs(policy, project.id);
+  if (excludedSubdirs.length === 0) return row;
+  return kind === 'summary'
+    ? redactChangeSetForExcludedSubdirs(row, project.rootPath, excludedSubdirs)
+    : redactChangeSetDetailForExcludedSubdirs(row, project.rootPath, excludedSubdirs, { returnNullIfEmpty: true });
 }
 
 export function createProjectRpcResultFilters(
@@ -311,39 +440,7 @@ export function createProjectRpcResultFilters(
         }
         const { rootPath, excludedSubdirs } = resolveProjectExclusionContext(ctx, policy, input);
         if (!rootPath || excludedSubdirs.length === 0) return row;
-        const visibleFiles = Array.isArray(row.files)
-          ? row.files.filter((entry) => {
-              if (!entry || typeof entry !== 'object') return false;
-              const f = entry as Record<string, unknown>;
-              const rel = typeof f.path === 'string' ? f.path : '';
-              return !rel || !isPathInExcludedSubdir(rootPath, rel, excludedSubdirs);
-            })
-          : [];
-        const visibleDiffs = Array.isArray(row.diffs)
-          ? row.diffs.filter((entry) => {
-              if (!entry || typeof entry !== 'object') return false;
-              const d = entry as Record<string, unknown>;
-              const rel = typeof d.path === 'string' ? d.path : '';
-              return !rel || !isPathInExcludedSubdir(rootPath, rel, excludedSubdirs);
-            })
-          : [];
-        let additions = 0;
-        let deletions = 0;
-        const unifiedParts: string[] = [];
-        for (const d of visibleDiffs as Array<Record<string, unknown>>) {
-          if (typeof d.additions === 'number') additions += d.additions;
-          if (typeof d.deletions === 'number') deletions += d.deletions;
-          if (typeof d.unifiedDiff === 'string' && d.unifiedDiff) unifiedParts.push(d.unifiedDiff);
-        }
-        return {
-          ...row,
-          files: visibleFiles,
-          diffs: visibleDiffs,
-          fileCount: visibleFiles.length,
-          additions,
-          deletions,
-          unifiedDiff: unifiedParts.join('\n'),
-        };
+        return redactChangeSetDetailForExcludedSubdirs(row, rootPath, excludedSubdirs);
       },
     },
 

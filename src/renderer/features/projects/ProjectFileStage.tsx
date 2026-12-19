@@ -218,7 +218,8 @@ export function ProjectFileStage(props: {
       setRelatedOpen(false);
       setOutlineOpen(false);
       setBacklinksOpen(false);
-      setPdfPageAnchor(props.pdfTargetPage ?? 1);
+      setPdfPageAnchor(1);
+      setPdfPageJumpSeq(0);
       setPdfTotalPages(0);
       setVideoStreamUrl(undefined);
       setSelectedSheet(undefined);

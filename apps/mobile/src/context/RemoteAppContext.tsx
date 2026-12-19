@@ -58,7 +58,7 @@ import type {
 } from '../features/groups/groupChatStore';
 import type { createMultiHostPool, HostPoolEntryState } from '../features/hosts/hostPool';
 import type { MobileProjectSummary } from '../features/projects/projectClient';
-import { bindSharedProjectOfflineCache, createProjectOfflineCache } from '../features/projects/projectOfflineCache';
+import { createMobileProjectOfflineCache } from '../features/projects/useProjectPdfCitations';
 import { createNativePushSealBridge } from '../features/notifications/nativePushToken';
 import { bindLiveActivityPrefsStorage } from '../features/notifications/liveActivityController';
 import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
@@ -173,9 +173,7 @@ const encryptedPagesStorage = createEncryptedKeyValueStorage({
   secrets: secretStorage,
 });
 const workspaceCache = new WorkspaceFrameCache(encryptedMetaStorage, Date.now, encryptedPagesStorage);
-const projectOfflineCache = bindSharedProjectOfflineCache(
-  createProjectOfflineCache({ storage: encryptedPagesStorage }),
-);
+const projectOfflineCache = createMobileProjectOfflineCache(encryptedPagesStorage);
 const draftStore = bindSharedMobileDraftStore(() => encryptedMetaStorage);
 const durableOutbox = createDurableOutboxStore({ storage: encryptedMetaStorage });
 const durableReadQueue = createDurableReadQueueStore({ storage: encryptedMetaStorage });

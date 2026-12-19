@@ -1,6 +1,11 @@
 import type { Data, Item, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { findProjectForExecutor } from '../../policy/project-scope';
+import {
+  findProjectForExecutor,
+  isPathInExcludedSubdir,
+  isPathInImmutableDir,
+  readProjectImmutableDirsSync,
+} from '../../policy/project-scope';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -9,16 +14,19 @@ import {
   getFlowGrantMode,
   getGroupGrantMode,
   getProjectConversationMode,
+  getProjectExcludedSubdirs,
   getProjectGrantMode,
   isBotReadable,
   isBotWritable,
   isGroupWritable,
+  isOwnerPolicy,
   isProjectCollaborator,
   isProjectReadable,
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
   resolveRunPrincipalId,
 } from './grants';
+import { resolveChangeSetTargetPath, resolveTurnChangeSetProject } from './project-result-filters';
 import type { RpcAclEvaluator, RpcAclRule } from './rpc-policies';
 import { OWNER_PRINCIPAL_ID } from './types';
 
@@ -490,6 +498,53 @@ export const evalTurnChangesReadPolicy: RpcAclEvaluator = (ctx, policy, input, a
   return { allowed: true };
 };
 
+type StoredTurnChangeSetRow = Item & {
+  botId?: string;
+  sessionId?: string;
+  runId?: string;
+  projectId?: string;
+  cwd?: string;
+  files?: Array<{ path?: string; relPath?: string }>;
+};
+
+function checkTurnChangeSetProjectGuards(
+  ctx: Parameters<RpcAclEvaluator>[0],
+  policy: Parameters<RpcAclEvaluator>[1],
+  cs: StoredTurnChangeSetRow,
+): ReturnType<RpcAclEvaluator> {
+  if (isOwnerPolicy(policy)) return { allowed: true };
+  const project = resolveTurnChangeSetProject(ctx.store, cs);
+  if (!project?.rootPath) return { allowed: true };
+  const files = Array.isArray(cs.files) ? cs.files : [];
+  if (files.length === 0) return { allowed: true };
+
+  const excludedSubdirs = getProjectExcludedSubdirs(policy, project.id);
+  if (excludedSubdirs.length > 0) {
+    for (const file of files) {
+      const rel = typeof file?.path === 'string' ? file.path : typeof file?.relPath === 'string' ? file.relPath : '';
+      if (!rel) continue;
+      const target = resolveChangeSetTargetPath(project.rootPath, cs.cwd, rel);
+      if (isPathInExcludedSubdir(project.rootPath, target, excludedSubdirs)) {
+        return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+      }
+    }
+  }
+
+  const immutableDirs = readProjectImmutableDirsSync(project.rootPath);
+  if (immutableDirs.length > 0) {
+    for (const file of files) {
+      const rel = typeof file?.path === 'string' ? file.path : typeof file?.relPath === 'string' ? file.relPath : '';
+      if (!rel) continue;
+      const target = resolveChangeSetTargetPath(project.rootPath, cs.cwd, rel);
+      if (isPathInImmutableDir(project.rootPath, target, immutableDirs).blocked) {
+        return { allowed: false, code: 'IMMUTABLE_SOURCE_DIR', details: { relPath: rel } };
+      }
+    }
+  }
+
+  return { allowed: true };
+}
+
 export const evalTurnChangesApplyPolicy: RpcAclEvaluator = (ctx, policy, input) => {
   if (!policy.capabilities.workspaceApplyUndo) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceApplyUndo' } };
@@ -507,10 +562,7 @@ export const evalTurnChangesApplyPolicy: RpcAclEvaluator = (ctx, policy, input) 
         ? input.id.trim()
         : '';
   const cs = changeSetId
-    ? ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(
-        STORE_TABLES.turn_change_sets,
-        changeSetId,
-      )
+    ? ctx.store.get<StoredTurnChangeSetRow>(STORE_TABLES.turn_change_sets, changeSetId)
     : undefined;
   if (!cs) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
 
@@ -527,7 +579,7 @@ export const evalTurnChangesApplyPolicy: RpcAclEvaluator = (ctx, policy, input) 
         return { allowed: false, code: 'ACL_FORBIDDEN' };
       }
     }
-    return { allowed: true };
+    return checkTurnChangeSetProjectGuards(ctx, policy, cs);
   }
 
   if (flowId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
@@ -535,11 +587,15 @@ export const evalTurnChangesApplyPolicy: RpcAclEvaluator = (ctx, policy, input) 
     if ((botId && botId !== cs.botId) || (sessionId && sessionId !== cs.sessionId)) {
       return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
     }
-    return ctx.checkSessionAccess(policy, cs.botId, cs.sessionId, true);
+    const sessCheck = ctx.checkSessionAccess(policy, cs.botId, cs.sessionId, true);
+    if (!sessCheck.allowed) return sessCheck;
+    return checkTurnChangeSetProjectGuards(ctx, policy, cs);
   }
   if (cs.runId) {
     const run = ctx.store.get<Run>(STORE_TABLES.runs, cs.runId);
-    if (run && resolveRunAccess(ctx.store, policy, run).writable) return { allowed: true };
+    if (run && resolveRunAccess(ctx.store, policy, run).writable) {
+      return checkTurnChangeSetProjectGuards(ctx, policy, cs);
+    }
   }
   return { allowed: false, code: 'ACL_FORBIDDEN' };
 };

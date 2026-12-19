@@ -1,12 +1,60 @@
 import { useCallback, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import * as FileSystem from 'expo-file-system';
+import type { KeyValueStorage } from '@tidehand/remote-protocol';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileProjectDirResponse, MobileProjectFileReadResult } from './projectClient';
+import {
+  bindSharedProjectOfflineCache,
+  createProjectOfflineCache,
+  type ProjectCacheSecurityFence,
+  type ProjectOfflineCache,
+} from './projectOfflineCache';
+
+export function createMobileProjectOfflineCache(storage: KeyValueStorage): ProjectOfflineCache {
+  return bindSharedProjectOfflineCache(
+    createProjectOfflineCache({
+      storage,
+      onWipeHost: (hostId) => clearProjectPdfDiskCache(hostId),
+    }),
+  );
+}
+
+export const PROJECT_PDF_CACHE_SUBDIR = 'tidehand-project-pdfs/';
+
+/**
+ * Deletes cached project PDFs on disk for a specific host (all principals under that host,
+ * plus any legacy flat `.pdf` files directly inside `tidehand-project-pdfs/`), or removes
+ * the entire project PDF cache directory when `hostId` is omitted.
+ */
+export async function clearProjectPdfDiskCache(hostId?: string): Promise<void> {
+  if (!FileSystem.cacheDirectory) return;
+  const base = `${FileSystem.cacheDirectory}${PROJECT_PDF_CACHE_SUBDIR}`;
+  const cleanHost = typeof hostId === 'string' ? hostId.trim() : '';
+  if (!cleanHost) {
+    await FileSystem.deleteAsync(base, { idempotent: true }).catch(() => {});
+    return;
+  }
+  await FileSystem.deleteAsync(`${base}${encodeURIComponent(cleanHost)}`, { idempotent: true }).catch(() => {});
+  // Also purge any legacy unfenced flat `.pdf` files from pre-fence versions.
+  try {
+    if (typeof FileSystem.readDirectoryAsync !== 'function') return;
+    const entries = await FileSystem.readDirectoryAsync(base);
+    await Promise.all(
+      entries
+        .filter((name) => name.toLowerCase().endsWith('.pdf'))
+        .map((name) => FileSystem.deleteAsync(`${base}${name}`, { idempotent: true }).catch(() => {})),
+    );
+  } catch {
+    // Ignore when cache directory does not exist yet.
+  }
+}
 
 export function useProjectPdfCitations(params: {
   projectId: string | undefined;
+  hostId?: string;
+  cacheFence: ProjectCacheSecurityFence | null;
   language: MobileLanguage;
   openedFile: MobileProjectFileReadResult | null;
   useWideSplit: boolean;
@@ -29,6 +77,8 @@ export function useProjectPdfCitations(params: {
 }) {
   const {
     projectId,
+    hostId,
+    cacheFence,
     language,
     openedFile,
     useWideSplit,
@@ -47,9 +97,12 @@ export function useProjectPdfCitations(params: {
   const handleDownloadProjectPdf = useCallback(
     async (relPath: string, onProgress: (percent: number) => void): Promise<{ localUri: string }> => {
       if (!projectId) throw new Error('Missing projectId');
-      const cacheRoot = `${FileSystem.cacheDirectory ?? ''}tidehand-project-pdfs/`;
+      const scopedHostId = cacheFence?.hostId ?? hostId?.trim() ?? 'default';
+      const scopedPrincipalId = cacheFence?.principalId ?? '_ephemeral';
+      const cacheRoot = `${FileSystem.cacheDirectory ?? ''}${PROJECT_PDF_CACHE_SUBDIR}${encodeURIComponent(scopedHostId)}/${encodeURIComponent(scopedPrincipalId)}/`;
       const existingSha = openedFile?.relPath === relPath ? openedFile.sha256 : undefined;
-      if (existingSha && /^[0-9a-f]{64}$/i.test(existingSha)) {
+      // Only reuse a cached PDF on disk when an active ACL security fence is established.
+      if (cacheFence && existingSha && /^[0-9a-f]{64}$/i.test(existingSha)) {
         const candidateUri = `${cacheRoot}${existingSha.toLowerCase()}.pdf`;
         const info = await FileSystem.getInfoAsync(candidateUri).catch(() => ({ exists: false }));
         if (info.exists) {
@@ -72,7 +125,7 @@ export function useProjectPdfCitations(params: {
       await FileSystem.writeAsStringAsync(targetUri, b64, { encoding: FileSystem.EncodingType.Base64 });
       return { localUri: targetUri };
     },
-    [downloadProjectFile, openedFile?.relPath, openedFile?.sha256, projectId],
+    [cacheFence, downloadProjectFile, hostId, openedFile?.relPath, openedFile?.sha256, projectId],
   );
 
   const handleReadCompanionNotes = useCallback(

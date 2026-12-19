@@ -696,17 +696,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'proactive.feedbackAction' ||
             action === 'attention.respond' ||
             action === 'remote.switchOfferRespond' ||
-            action === 'inbox.batchAction' ||
-            action === 'projects.watchStart')
+            action === 'inbox.batchAction')
         ) {
           const autoTopics: RemoteTopic[] = [...extractRunTopicsFromResult(action, response.value)];
-          if (action === 'projects.watchStart') {
-            const pid =
-              (response.value && typeof response.value === 'object'
-                ? (response.value as { projectId?: unknown }).projectId
-                : undefined) ?? sanitizedInput.projectId;
-            if (typeof pid === 'string' && pid.trim()) autoTopics.push(`project:${pid.trim()}:fs`);
-          }
           if (action === 'proactive.feedbackAction' || action === 'followUps.respond') {
             const valBotId =
               response.value && typeof response.value === 'object'
@@ -792,6 +784,18 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           });
           if (authorizedAutoTopics.length > 0) {
             eventBus.subscribeIfRoom(device.deviceId, authorizedAutoTopics);
+          }
+        }
+      }
+      if (caps.has('delta-sync-v1') && action === 'projects.watchStart') {
+        const pid =
+          (response.value && typeof response.value === 'object'
+            ? (response.value as { projectId?: unknown }).projectId
+            : undefined) ?? sanitizedInput.projectId;
+        if (typeof pid === 'string' && pid.trim()) {
+          const topic: RemoteTopic = `project:${pid.trim()}:fs`;
+          if (aclEnforcer.authorizeTopic(policy, topic)) {
+            eventBus.subscribeIfRoom(device.deviceId, [topic]);
           }
         }
       }

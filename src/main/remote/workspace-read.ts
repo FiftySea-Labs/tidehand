@@ -1,10 +1,15 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { HostError, type Item, type Store } from '../../shared/host';
+import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
 import { getActiveImageEncoder } from '../platform/image-encoder';
 import { validateImageBuffer } from '../platform/image-validation';
+import { within } from '../platform/safe-fs';
+import { findProjectForExecutor, isPathInExcludedSubdir, isProjectMetadataRelPath } from '../policy/project-scope';
+import { getProjectExcludedSubdirs, getProjectGrantMode, isOwnerPolicy, isProjectReadable } from './acl/grants';
+import type { PrincipalAclPolicy } from './acl/types';
 
 export const MAX_REMOTE_WORKSPACE_READ_BYTES = 256 * 1024;
 export const MAX_REMOTE_WORKSPACE_IMAGE_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -39,11 +44,87 @@ function isSensitiveRelativePath(relPosix: string): boolean {
   if (!normalized || normalized === '.git/config' || normalized.endsWith('/.git/config')) {
     return true;
   }
+  if (isProjectMetadataRelPath(normalized)) {
+    return true;
+  }
   const segments = normalized.split('/');
   const leaf = basename(normalized);
   if (BLOCKED_BASENAME_PATTERNS.some((re) => re.test(leaf))) return true;
   if (segments.some((seg) => seg === '.ssh' || seg === '.gnupg' || seg === '.aws')) return true;
   return false;
+}
+
+function assertWorkspaceReadProjectScope(
+  store: Store,
+  botId: string,
+  rootReal: string,
+  candidate: string,
+  realTarget: string | undefined,
+  requestedPath: string,
+  policy?: PrincipalAclPolicy,
+): void {
+  if (typeof store.list !== 'function') return;
+  const activeProjects = store
+    .list<ProjectRecord>(STORE_TABLES.projects)
+    .filter((p) => !p.archived && Boolean(p.rootPath));
+  if (activeProjects.length === 0) return;
+
+  const linkedProject = findProjectForExecutor(store, 'bot', botId);
+  const relevantProjects = new Map<string, { project: ProjectRecord; realPrjRoot: string }>();
+
+  const inspectProject = (project: ProjectRecord, isLinked: boolean) => {
+    if (relevantProjects.has(project.id)) return;
+    let realPrjRoot: string;
+    try {
+      realPrjRoot = realpathSync(project.rootPath);
+    } catch {
+      realPrjRoot = resolve(project.rootPath);
+    }
+    const workspaceInsideProject = within(realPrjRoot, rootReal);
+    const targetInsideProject =
+      within(realPrjRoot, candidate) || (realTarget !== undefined && within(realPrjRoot, realTarget));
+    if (isLinked || workspaceInsideProject || targetInsideProject) {
+      relevantProjects.set(project.id, { project, realPrjRoot });
+    }
+  };
+
+  if (linkedProject) inspectProject(linkedProject, true);
+  for (const project of activeProjects) {
+    const isLinked = project.leadBotId === botId || Boolean(project.memberBotIds?.includes(botId));
+    inspectProject(project, isLinked);
+  }
+
+  for (const { project, realPrjRoot } of relevantProjects.values()) {
+    for (const target of realTarget !== undefined ? [candidate, realTarget] : [candidate]) {
+      if (within(realPrjRoot, target)) {
+        const relFromPrj = relative(realPrjRoot, target).split(sep).join('/');
+        if (isProjectMetadataRelPath(relFromPrj)) {
+          throw new HostError('WORKSPACE_PATH_BLOCKED');
+        }
+      }
+    }
+
+    if (!policy || isOwnerPolicy(policy)) continue;
+
+    const workspaceInsideProject = within(realPrjRoot, rootReal);
+    const targetInsideProject =
+      within(realPrjRoot, candidate) || (realTarget !== undefined && within(realPrjRoot, realTarget));
+    if (!workspaceInsideProject && !targetInsideProject) continue;
+
+    if (!isProjectReadable(getProjectGrantMode(policy, project.id))) {
+      // Confused-deputy defense: non-owner without project grant cannot read project files via BOT workspace.
+      throw new HostError('FILE_NOT_FOUND', { path: requestedPath });
+    }
+
+    const excludedSubdirs = getProjectExcludedSubdirs(policy, project.id);
+    if (
+      excludedSubdirs.length > 0 &&
+      (isPathInExcludedSubdir(project.rootPath, candidate, excludedSubdirs) ||
+        (realTarget !== undefined && isPathInExcludedSubdir(project.rootPath, realTarget, excludedSubdirs)))
+    ) {
+      throw new HostError('FILE_NOT_FOUND', { path: requestedPath });
+    }
+  }
 }
 
 /**
@@ -58,6 +139,7 @@ export function readSafeWorkspaceFile(
   store: Store,
   botId: string,
   relativePath: string,
+  policy?: PrincipalAclPolicy,
 ): { relativePath: string; bytes: number; text: string; truncated: boolean } {
   const cleanBotId = botId.trim();
   const rawRel = relativePath.trim();
@@ -82,6 +164,7 @@ export function readSafeWorkspaceFile(
   if (isSensitiveRelativePath(relPosix)) {
     throw new HostError('WORKSPACE_PATH_BLOCKED');
   }
+  assertWorkspaceReadProjectScope(store, cleanBotId, rootReal, candidate, undefined, rawRel, policy);
 
   if (!existsSync(candidate)) {
     throw new HostError('FILE_NOT_FOUND');
@@ -96,6 +179,7 @@ export function readSafeWorkspaceFile(
   if (isSensitiveRelativePath(realRelPosix)) {
     throw new HostError('WORKSPACE_PATH_BLOCKED');
   }
+  assertWorkspaceReadProjectScope(store, cleanBotId, rootReal, candidate, realTarget, rawRel, policy);
 
   const stat = lstatSync(realTarget);
   if (!stat.isFile()) {
@@ -131,6 +215,7 @@ export async function readSafeWorkspaceImage(
   store: Store,
   botId: string,
   rawPath: string,
+  policy?: PrincipalAclPolicy,
 ): Promise<{ relativePath: string; name: string; mimeType: string; bytes: number; base64: string; preview?: boolean }> {
   const cleanBotId = botId.trim();
   const trimmed = rawPath.trim();
@@ -155,6 +240,7 @@ export async function readSafeWorkspaceImage(
   if (isSensitiveRelativePath(relPosix)) {
     throw new HostError('WORKSPACE_PATH_BLOCKED');
   }
+  assertWorkspaceReadProjectScope(store, cleanBotId, rootReal, candidate, undefined, trimmed, policy);
   if (!existsSync(candidate)) {
     throw new HostError('FILE_NOT_FOUND');
   }
@@ -168,6 +254,7 @@ export async function readSafeWorkspaceImage(
   if (isSensitiveRelativePath(realRelPosix)) {
     throw new HostError('WORKSPACE_PATH_BLOCKED');
   }
+  assertWorkspaceReadProjectScope(store, cleanBotId, rootReal, candidate, realTarget, trimmed, policy);
 
   const stat = lstatSync(realTarget);
   if (!stat.isFile()) {

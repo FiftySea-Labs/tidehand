@@ -29,7 +29,7 @@ import {
   redactMemoryStepRecord,
   redactMemoryStepsOnRun,
 } from './memory-step-redaction';
-import { createProjectRpcResultFilters } from './project-result-filters';
+import { createProjectRpcResultFilters, filterTurnChangeSetRowForPolicy } from './project-result-filters';
 import type { PrincipalAclPolicy } from './types';
 
 type BotSessionAclRow = Item & {
@@ -885,12 +885,16 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     filter: (ctx, policy, _input, value) => {
       if (!policy.capabilities.workspaceBrowseAndDiff) return [];
       if (!Array.isArray(value)) return [];
-      return value.filter(
-        (item) =>
-          Boolean(item) &&
-          typeof item === 'object' &&
-          isTurnChangeSetReadable(ctx, policy, item as { botId?: unknown; sessionId?: unknown; runId?: unknown }),
-      );
+      const out: Record<string, unknown>[] = [];
+      for (const item of value) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        if (!isTurnChangeSetReadable(ctx, policy, item as { botId?: unknown; sessionId?: unknown; runId?: unknown })) {
+          continue;
+        }
+        const filtered = filterTurnChangeSetRowForPolicy(ctx.store, policy, item as Record<string, unknown>, 'summary');
+        if (filtered) out.push(filtered);
+      }
+      return out;
     },
   },
 
@@ -898,9 +902,10 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     filter: (ctx, policy, _input, value) => {
       if (!policy.capabilities.workspaceBrowseAndDiff) return null;
       if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-      return isTurnChangeSetReadable(ctx, policy, value as { botId?: unknown; sessionId?: unknown; runId?: unknown })
-        ? value
-        : null;
+      if (!isTurnChangeSetReadable(ctx, policy, value as { botId?: unknown; sessionId?: unknown; runId?: unknown })) {
+        return null;
+      }
+      return filterTurnChangeSetRowForPolicy(ctx.store, policy, value as Record<string, unknown>, 'detail');
     },
   },
 

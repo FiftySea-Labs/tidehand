@@ -497,7 +497,9 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
     frontmatter_text,
     body,
     tokenize='trigram'
-  );`,
+  );
+  DELETE FROM records WHERE scope = 'project_file_index';
+  DELETE FROM records_fts WHERE scope = 'project_file_index';`,
 ];
 
 export function openWorkspace(

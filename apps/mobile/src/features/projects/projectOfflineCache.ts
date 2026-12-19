@@ -21,12 +21,84 @@ import {
   type KeyValueStorage,
   type ProjectGrantMode,
 } from '@tidehand/remote-protocol';
+import {
+  clearPinnedProjectFileCache,
+  readCachedPinnedProjectFile,
+  removeCachedPinnedProjectFile,
+} from './offlineCache';
 import type { MobileProjectDetail, MobileProjectDirResponse, MobileProjectFileReadResult } from './projectClient';
 
 export const PROJECT_CACHE_KEY_PREFIX = 'tidehand:project-cache:v1:';
 export const PROJECT_CACHE_MAX_BYTES = 6 * 1024 * 1024;
 export const PROJECT_CACHE_MAX_FILE_BYTES = 512 * 1024;
 export const PROJECT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const NON_CACHEABLE_PROJECT_FILE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'FILE_NOT_FOUND',
+  'PROJECT_ACCESS_DENIED',
+  'ACL_DENIED',
+  'ACL_FORBIDDEN',
+  'FORBIDDEN',
+  'RESOURCE_OUT_OF_SCOPE',
+  'PERMISSION_DENIED',
+  'UNAUTHORIZED',
+  'SENSITIVE_PATH_BLOCKED',
+  'DEVICE_REVOKED',
+  'DEVICE_DISABLED',
+]);
+
+const OFFLINE_OR_TRANSPORT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'HOST_OFFLINE',
+  'TRANSPORT_CLOSED',
+  'TRANSPORT_ABORTED',
+  'RPC_TIMEOUT',
+  'RELAY_CONNECT_TIMEOUT',
+  'LAN_CONNECT_TIMEOUT',
+  'OVERLAY_CONNECT_TIMEOUT',
+  'NETWORK_ERROR',
+  'DISCONNECTED',
+  'CONNECTION_CLOSED',
+  'RELAY_UNAVAILABLE',
+]);
+
+export function extractProjectRpcErrorCode(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const raw = (err as { code?: unknown }).code;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim().toUpperCase();
+  }
+  if (err instanceof Error) {
+    const msg = err.message.trim().toUpperCase();
+    if (NON_CACHEABLE_PROJECT_FILE_ERROR_CODES.has(msg) || OFFLINE_OR_TRANSPORT_ERROR_CODES.has(msg)) {
+      return msg;
+    }
+    const prefix = msg.split(/[:\s]/, 1)[0] ?? '';
+    if (NON_CACHEABLE_PROJECT_FILE_ERROR_CODES.has(prefix) || OFFLINE_OR_TRANSPORT_ERROR_CODES.has(prefix)) {
+      return prefix;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Returns true when the host explicitly rejected a file read due to missing file,
+ * ACL revocation, or out-of-scope path. Callers MUST clear any displayed file,
+ * purge the file from local caches, and NEVER serve stale offline content.
+ */
+export function isExplicitProjectAccessOrNotFoundError(err: unknown): boolean {
+  const code = extractProjectRpcErrorCode(err);
+  return Boolean(code && NON_CACHEABLE_PROJECT_FILE_ERROR_CODES.has(code));
+}
+
+/**
+ * Returns true ONLY for genuine offline, network, or transport failures where
+ * falling back to an ACL-fenced offline cached copy is safe.
+ */
+export function isOfflineOrTransportProjectError(err: unknown): boolean {
+  if (isExplicitProjectAccessOrNotFoundError(err)) return false;
+  const code = extractProjectRpcErrorCode(err);
+  if (code) return OFFLINE_OR_TRANSPORT_ERROR_CODES.has(code);
+  return true;
+}
 
 const CACHEABLE_TEXT_EXTS = new Set([
   '.md',
@@ -79,6 +151,8 @@ export interface ProjectOfflineCacheOptions {
   maxBytes?: number;
   maxFileBytes?: number;
   ttlMs?: number;
+  /** Optional host-scoped cleanup hook (e.g. deleting fenced PDF disk cache on wipe/ACL change). */
+  onWipeHost?: (hostId: string) => void | Promise<void>;
 }
 
 export function resolveProjectCacheFence(
@@ -200,7 +274,7 @@ function enforceBudgetAndSerialize(doc: ProjectHostCacheDocument, maxBytes: numb
 }
 
 export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
-  const { storage } = options;
+  const { storage, onWipeHost } = options;
   const now = options.now ?? Date.now;
   const maxBytes = options.maxBytes ?? PROJECT_CACHE_MAX_BYTES;
   const maxFileBytes = options.maxFileBytes ?? PROJECT_CACHE_MAX_FILE_BYTES;
@@ -208,6 +282,13 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
 
   const queues = new Map<string, Promise<unknown>>();
   const writeEpochByHost = new Map<string, number>();
+
+  async function runHostSideEffectWipes(hostId: string): Promise<void> {
+    clearPinnedProjectFileCache(hostId);
+    if (onWipeHost) {
+      await Promise.resolve(onWipeHost(hostId)).catch(() => {});
+    }
+  }
 
   function storageKey(hostId: string): string {
     return `${PROJECT_CACHE_KEY_PREFIX}${hostId}`;
@@ -254,8 +335,9 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
     if (!raw) return { doc: null, wiped: false };
     try {
       const parsed = JSON.parse(raw) as Partial<ProjectHostCacheDocument>;
-      if (!parsed || parsed.v !== 1 || typeof parsed.savedAt !== 'number') {
+      if (parsed?.v !== 1 || typeof parsed.savedAt !== 'number') {
         await Promise.resolve(storage.removeItem(storageKey(fence.hostId)));
+        await runHostSideEffectWipes(fence.hostId);
         return { doc: null, wiped: true };
       }
       // Strict Security Fence: any mismatch in hostId, principalId, or aclVersion wipes immediately.
@@ -265,11 +347,13 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
         parsed.aclVersion !== fence.aclVersion
       ) {
         await Promise.resolve(storage.removeItem(storageKey(fence.hostId)));
+        await runHostSideEffectWipes(fence.hostId);
         return { doc: null, wiped: true };
       }
       const ts = now();
       if (ts - parsed.savedAt > ttlMs) {
         await Promise.resolve(storage.removeItem(storageKey(fence.hostId)));
+        await runHostSideEffectWipes(fence.hostId);
         return { doc: null, wiped: true };
       }
       const doc: ProjectHostCacheDocument = {
@@ -286,6 +370,7 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
       return { doc, wiped: false };
     } catch {
       await Promise.resolve(storage.removeItem(storageKey(fence.hostId)));
+      await runHostSideEffectWipes(fence.hostId);
       return { doc: null, wiped: true };
     }
   }
@@ -310,6 +395,7 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
     invalidateHost(hostId);
     await inOrder(hostId, async () => {
       await Promise.resolve(storage.removeItem(storageKey(hostId)));
+      await runHostSideEffectWipes(hostId);
     });
   }
 
@@ -426,6 +512,20 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
     });
   }
 
+  async function removeFile(fence: ProjectCacheSecurityFence, projectId: string, relPath: string): Promise<boolean> {
+    removeCachedPinnedProjectFile(fence.hostId, projectId, relPath);
+    const epoch = getHostEpoch(fence.hostId);
+    return inOrder(fence.hostId, async () => {
+      if (epoch !== getHostEpoch(fence.hostId)) return false;
+      const { doc } = await readAndVerifyDocUnlocked(fence);
+      if (!doc) return false;
+      const key = makeFileKey(projectId, relPath);
+      if (!(key in doc.files)) return false;
+      delete doc.files[key];
+      return persistDocUnlocked(fence.hostId, epoch, doc);
+    });
+  }
+
   return {
     invalidateHost,
     wipeHost,
@@ -436,6 +536,7 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
     saveDir,
     readFile,
     saveFile,
+    removeFile,
   };
 }
 
@@ -450,4 +551,53 @@ export function bindSharedProjectOfflineCache(cache: ProjectOfflineCache): Proje
 
 export function getSharedProjectOfflineCache(): ProjectOfflineCache | null {
   return sharedProjectOfflineCache;
+}
+
+/**
+ * Reads an offline project file strictly under a verified `(hostId, principalId, aclVersion)`
+ * security fence, falling back to pinned-doc cache only after fenced verification succeeds.
+ */
+export async function readFencedOfflineProjectFile(params: {
+  cache: ProjectOfflineCache | null;
+  fence: ProjectCacheSecurityFence | null;
+  projectId: string;
+  relPath: string;
+}): Promise<MobileProjectFileReadResult | null> {
+  const { cache, fence, projectId, relPath } = params;
+  if (!cache || !fence) return null;
+  const cached = await cache.readFile(fence, projectId, relPath).catch(() => null);
+  if (cached) return cached;
+  return readCachedPinnedProjectFile(fence.hostId, projectId, relPath);
+}
+
+/**
+ * Handles an online `projects.files.read` failure according to strict ACL cache policy:
+ * - Explicit ACL / not-found errors purge the file from both caches and clear any opened viewer;
+ * - Genuine offline/transport errors fall back to the fenced offline cache if available;
+ * - Other explicit host errors surface without serving stale cache.
+ */
+export async function resolveProjectFileReadError(params: {
+  err: unknown;
+  allowCacheFallback: boolean;
+  cache: ProjectOfflineCache | null;
+  fence: ProjectCacheSecurityFence | null;
+  hostId: string;
+  projectId: string;
+  relPath: string;
+}): Promise<
+  { action: 'clear_and_alert' } | { action: 'fallback'; file: MobileProjectFileReadResult } | { action: 'alert' }
+> {
+  const { err, allowCacheFallback, cache, fence, hostId, projectId, relPath } = params;
+  if (isExplicitProjectAccessOrNotFoundError(err)) {
+    removeCachedPinnedProjectFile(hostId, projectId, relPath);
+    if (cache && fence) {
+      await cache.removeFile(fence, projectId, relPath).catch(() => {});
+    }
+    return { action: 'clear_and_alert' };
+  }
+  if (allowCacheFallback && isOfflineOrTransportProjectError(err) && cache && fence) {
+    const file = await cache.readFile(fence, projectId, relPath).catch(() => null);
+    if (file) return { action: 'fallback', file };
+  }
+  return { action: 'alert' };
 }

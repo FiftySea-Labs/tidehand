@@ -153,7 +153,7 @@ export function searchProject(
   project: ProjectRecord,
   params: SearchProjectParams = {},
 ): ProjectSearchResult {
-  const syncRes = syncProjectIndex(store, project, { dataRoot: params.dataRoot });
+  syncProjectIndex(store, project, { dataRoot: params.dataRoot });
   const rawQuery = (params.query ?? '').trim();
   const parsed = parseProjectSearchQuery(rawQuery);
   const effectiveDir = params.dirPrefix ? normalizeProjectRelPath(params.dirPrefix) : parsed.dirPrefix;
@@ -184,8 +184,8 @@ export function searchProject(
       files: [],
       hits: [],
       conversations: [],
-      totalIndexedFiles: syncRes.indexedCount,
-      indexedCount: syncRes.indexedCount,
+      totalIndexedFiles: visibleRecords.length,
+      indexedCount: visibleRecords.length,
       parsedFilters: { text: '', properties: {} },
     };
   }
@@ -352,8 +352,8 @@ export function searchProject(
     files: top.map((s) => s.fileHit),
     hits: top.map((s) => s.searchHit),
     conversations,
-    totalIndexedFiles: syncRes.indexedCount,
-    indexedCount: syncRes.indexedCount,
+    totalIndexedFiles: visibleRecords.length,
+    indexedCount: visibleRecords.length,
     parsedFilters: {
       text: parsed.text,
       properties: effectiveProps,
@@ -441,14 +441,21 @@ export function getProjectPropertiesSummary(
   project: ProjectRecord,
   options: { excludedSubdirs?: readonly string[]; dataRoot?: string } = {},
 ): ProjectPropertiesSummary {
-  const syncRes = syncProjectIndex(store, project, { dataRoot: options.dataRoot });
+  syncProjectIndex(store, project, { dataRoot: options.dataRoot });
   const excludedSubdirs = options.excludedSubdirs ?? [];
   const propValues = new Map<string, ProjectFrontmatterValue[]>();
   const tagCounts = new Map<string, number>();
 
-  for (const rec of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
-    if (rec.projectId !== project.id || !rec.frontmatter) continue;
-    if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(project.rootPath, rec.relPath, excludedSubdirs)) continue;
+  const allRecords = store
+    .list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)
+    .filter((rec) => rec.projectId === project.id);
+  const visibleRecords =
+    excludedSubdirs.length > 0
+      ? allRecords.filter((rec) => !isPathInExcludedSubdir(project.rootPath, rec.relPath, excludedSubdirs))
+      : allRecords;
+
+  for (const rec of visibleRecords) {
+    if (!rec.frontmatter) continue;
     for (const [key, val] of Object.entries(rec.frontmatter)) {
       const bucket = propValues.get(key) ?? [];
       bucket.push(val);
@@ -492,6 +499,6 @@ export function getProjectPropertiesSummary(
   return {
     properties,
     tags,
-    totalIndexedFiles: syncRes.indexedCount,
+    totalIndexedFiles: visibleRecords.length,
   };
 }
