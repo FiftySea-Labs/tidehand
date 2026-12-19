@@ -1,11 +1,20 @@
-import { createMemo, createSignal, Show, untrack } from 'solid-js';
+import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
+import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
 import type { ProjectRecord } from './live-types';
+import {
+  PROJECT_ICON_CHOICES,
+  PROJECT_TONES,
+  projectToneCssVars,
+  type ProjectIconName,
+  type ProjectTone,
+} from './project-identity';
+import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 
 export function ProjectCreateModal(props: {
   bots: readonly Bot[];
@@ -18,14 +27,22 @@ export function ProjectCreateModal(props: {
   const [name, setName] = createSignal('');
   const [leadBotId, setLeadBotId] = createSignal(untrack(() => activeBots()[0]?.id ?? ''));
   const [starter, setStarter] = createSignal<'blank' | 'investing'>('blank');
+  const [tone, setTone] = createSignal<ProjectTone>('coral');
+  const [icon, setIcon] = createSignal<ProjectIconName>('folder');
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
 
   const botOptions = createMemo(() => activeBots().map((b) => ({ value: b.id, label: b.name })));
-  const starterOptions = createMemo(() => [
-    { value: 'blank', label: t('desktop.projects.createStarterBlank') },
-    { value: 'investing', label: t('desktop.projects.createStarterInvesting') },
-  ]);
+
+  function chooseStarter(next: 'blank' | 'investing') {
+    setStarter(next);
+    if (next === 'investing' && icon() === 'folder') {
+      setIcon('chart');
+      setTone('sage');
+    } else if (next === 'blank' && icon() === 'chart') {
+      setIcon('folder');
+    }
+  }
 
   async function pickFolder() {
     try {
@@ -59,6 +76,8 @@ export function ProjectCreateModal(props: {
         name: projectName,
         rootPath: folder,
         leadBotId: botId,
+        icon: icon(),
+        color: tone(),
         templateId: starter() === 'investing' ? 'investing-v1' : undefined,
         immutableDirs,
       });
@@ -87,13 +106,51 @@ export function ProjectCreateModal(props: {
         </Action>
       </div>
 
-      <Field
-        label={t('desktop.projects.createNameLabel')}
-        value={name()}
-        placeholder={t('desktop.projects.createNameLabel')}
-        onInput={setName}
-        required
-      />
+      <div style={{ display: 'flex', 'align-items': 'flex-end', gap: '12px' }}>
+        <ProjectIdentityBadge projectId="new" icon={icon()} color={tone()} size="lg" />
+        <div style={{ flex: 1, 'min-width': 0 }}>
+          <Field
+            label={t('desktop.projects.createNameLabel')}
+            value={name()}
+            placeholder={t('desktop.projects.createNameLabel')}
+            onInput={setName}
+            required
+          />
+        </div>
+      </div>
+
+      <div class="field" style={projectToneCssVars(tone())}>
+        <span class="field-label">{t('desktop.projects.identitySection')}</span>
+        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px' }}>
+          <div class="project-tone-row">
+            <For each={PROJECT_TONES}>
+              {(item) => (
+                <button
+                  type="button"
+                  aria-label={item}
+                  class={['project-tone-swatch', { 'is-selected': tone() === item }]}
+                  style={{ '--swatch-color': `var(--tone-${item}-swatch)` }}
+                  onClick={() => setTone(item)}
+                />
+              )}
+            </For>
+          </div>
+          <div class="project-icon-grid">
+            <For each={PROJECT_ICON_CHOICES.slice(0, 6)}>
+              {(iconName) => (
+                <button
+                  type="button"
+                  aria-label={iconName}
+                  class={['project-icon-choice', { 'is-selected': icon() === iconName }]}
+                  onClick={() => setIcon(iconName)}
+                >
+                  <Icon name={iconName} size="sm" />
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+      </div>
 
       <div class="field">
         <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
@@ -107,12 +164,34 @@ export function ProjectCreateModal(props: {
 
       <div class="field">
         <span class="field-label">{t('desktop.projects.createStarterLabel')}</span>
-        <SelectMenu
-          value={starter()}
-          options={starterOptions()}
-          onChange={(val) => setStarter(val === 'investing' ? 'investing' : 'blank')}
-          ariaLabel={t('desktop.projects.createStarterLabel')}
-        />
+        <div class="project-starter-grid" role="radiogroup" aria-label={t('desktop.projects.createStarterLabel')}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={starter() === 'blank' ? 'true' : 'false'}
+            class={['project-starter-card', { 'is-selected': starter() === 'blank' }]}
+            onClick={() => chooseStarter('blank')}
+          >
+            <span class="project-starter-head">
+              <Icon name="folder" size="sm" />
+              <span>{t('desktop.projects.createStarterBlank')}</span>
+            </span>
+            <span class="project-starter-desc">{t('desktop.projects.createStarterBlankDesc')}</span>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={starter() === 'investing' ? 'true' : 'false'}
+            class={['project-starter-card', { 'is-selected': starter() === 'investing' }]}
+            onClick={() => chooseStarter('investing')}
+          >
+            <span class="project-starter-head">
+              <Icon name="chart" size="sm" />
+              <span>{t('desktop.projects.createStarterInvesting')}</span>
+            </span>
+            <span class="project-starter-desc">{t('desktop.projects.createStarterInvestingDesc')}</span>
+          </button>
+        </div>
       </div>
 
       <Show when={error()}>

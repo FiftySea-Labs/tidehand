@@ -23,6 +23,9 @@ export interface MobileProjectSummary {
   id: string;
   version: number;
   name: string;
+  icon?: string;
+  color?: string;
+  templateId?: string;
   folderLabel: string;
   leadBotId: string;
   memberBotIds: string[];

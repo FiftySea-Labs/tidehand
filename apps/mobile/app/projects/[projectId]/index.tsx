@@ -1,3 +1,4 @@
+import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -14,10 +15,17 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { MobileBotAvatar, MobileGroupAvatar } from '../../../src/components/EntityAvatar';
 import { Reicon } from '../../../src/components/Reicon';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
+import { StreamingIndicator } from '../../../src/components/StreamingIndicator';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import {
+  MobileProjectIdentityBadge,
+  MobileProjectStudioLanding,
+  MobileSlidingSegmentedControl,
+} from '../../../src/features/projects/MobileProjectPrimitives';
 import { cachePinnedProjectFile, readCachedPinnedProjectFile } from '../../../src/features/projects/offlineCache';
 import {
   canEditProjectRemotely,
@@ -44,7 +52,13 @@ import {
   MobileProjectTasksView,
 } from '../../../src/features/projects/ProjectMobileViews';
 import { tMobile } from '../../../src/i18n';
-import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../../src/stores/remoteStores';
+import {
+  useChatStore,
+  useFlowStore,
+  useHostSessionStore,
+  useRosterStore,
+  useRunStreamStore,
+} from '../../../src/stores/remoteStores';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 
 type PhoneTab = 'chat' | 'files' | 'flows' | 'tasks';
@@ -511,7 +525,49 @@ export default function ProjectDetailScreen() {
 
   const canEdit = canEditProjectRemotely(effectiveAcl, detail?.remoteGrantMode);
   const actions = (detail?.manifest?.actions ?? []).filter((qa) => canEdit || qa.kind !== 'capture_modal');
-  const activePillBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.surface;
+  const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  const leadBot = detail ? botsById.get(detail.project.leadBotId) : undefined;
+  const activeBot = activeEntity?.kind === 'bot' ? botsById.get(activeEntity.id) : undefined;
+  const activeGroup = activeEntity?.kind === 'group' ? groupChats.find((g) => g.id === activeEntity.id) : undefined;
+  const activeGroupMembers = useMemo(
+    () =>
+      (activeGroup?.memberBotIds ?? [])
+        .map((id) => botsById.get(id))
+        .filter((b): b is NonNullable<typeof b> => Boolean(b)),
+    [activeGroup?.memberBotIds, botsById],
+  );
+  const resolvedSessionId =
+    activeSessionId ?? (activeEntity ? allConvs.find((c) => c.entityId === activeEntity.id)?.sessionId : undefined);
+  const activeBotStream = useRunStreamStore((s) =>
+    activeEntity?.kind === 'bot' && resolvedSessionId ? s.activeRunsBySession[resolvedSessionId] : undefined,
+  );
+  const isStreaming = Boolean(
+    activeBotStream &&
+      (activeBotStream.status === 'running' ||
+        activeBotStream.status === 'queued' ||
+        activeBotStream.status === 'waiting'),
+  );
+  const pendingConsentCount = (schedules?.pendingConsents?.length ?? 0) || (detail?.project.pendingConsentCount ?? 0);
+
+  const phoneTabOptions = useMemo(
+    () => [
+      { value: 'chat' as const, label: tMobile(language, 'mobile.projects.tabChat') },
+      { value: 'files' as const, label: tMobile(language, 'mobile.projects.tabFiles') },
+      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
+      { value: 'tasks' as const, label: tMobile(language, 'mobile.projects.tabTasks'), dot: pendingConsentCount > 0 },
+    ],
+    [language, pendingConsentCount],
+  );
+
+  const padRailOptions = useMemo(
+    () => [
+      { value: 'files' as const, label: tMobile(language, 'mobile.projects.railFiles') },
+      { value: 'history' as const, label: tMobile(language, 'mobile.projects.railConversations') },
+      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
+      { value: 'tasks' as const, label: tMobile(language, 'mobile.projects.tabTasks'), dot: pendingConsentCount > 0 },
+    ],
+    [language, pendingConsentCount],
+  );
 
   const renderChatPane = () => (
     <KeyboardAvoidingView
@@ -520,27 +576,59 @@ export default function ProjectDetailScreen() {
       keyboardVerticalOffset={Platform.OS === 'ios' ? 96 : 0}
     >
       <ScrollView contentContainerStyle={styles.chatList} keyboardShouldPersistTaps="handled">
-        {currentMessages.map((msg) => (
-          <View
-            key={msg.id}
-            style={
-              msg.role === 'user'
-                ? [styles.userBubble, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]
-                : styles.assistantBlock
-            }
-          >
-            {msg.role === 'user' ? (
-              <Text selectable style={[styles.msgText, { color: theme.colors.text }]}>
-                {msg.text}
-              </Text>
-            ) : (
-              <RichMessageContent text={msg.text} language={language} selectable={true} />
-            )}
-          </View>
-        ))}
+        {currentMessages.length === 0 && !isStreaming && detail ? (
+          <MobileProjectStudioLanding
+            theme={theme}
+            language={language}
+            project={detail.project}
+            detail={detail}
+            leadBot={leadBot}
+            actions={actions}
+            onTriggerAction={handleQuickAction}
+            onOpenPinnedFile={(relPath) => {
+              void openFileRelPath(relPath, false);
+              if (!useWideSplit) setPhoneTab('files');
+            }}
+          />
+        ) : (
+          <>
+            {currentMessages.map((msg) => (
+              <View
+                key={msg.id}
+                style={
+                  msg.role === 'user'
+                    ? [styles.userBubble, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]
+                    : styles.assistantBlock
+                }
+              >
+                {msg.role === 'user' ? (
+                  <Text selectable style={[styles.msgText, { color: theme.colors.text }]}>
+                    {msg.text}
+                  </Text>
+                ) : (
+                  <RichMessageContent text={msg.text} language={language} selectable={true} />
+                )}
+              </View>
+            ))}
+            {isStreaming ? (
+              <View style={styles.assistantBlock}>
+                {activeBotStream?.text ? (
+                  <RichMessageContent text={activeBotStream.text} language={language} streaming selectable={false} />
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 }}>
+                    <StreamingIndicator />
+                    <Text style={[styles.subTitle, { color: theme.colors.muted }]}>
+                      {tMobile(language, 'mobile.projects.thinking')}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            ) : null}
+          </>
+        )}
       </ScrollView>
 
-      {actions.length > 0 ? (
+      {actions.length > 0 && currentMessages.length > 0 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
           {actions.map((qa) => (
             <Pressable
@@ -607,6 +695,18 @@ export default function ProjectDetailScreen() {
           <Reicon name="back" color={theme.colors.text} size={16} boxSize={20} />
         </Pressable>
 
+        {detail ? (
+          <MobileProjectIdentityBadge
+            theme={theme}
+            projectId={detail.project.id}
+            icon={detail.project.icon}
+            color={detail.project.color}
+            templateId={detail.project.templateId}
+            pending={pendingConsentCount > 0}
+            size="sm"
+          />
+        ) : null}
+
         <View style={styles.headerTitleBox}>
           <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
             {detail?.project.name ?? tMobile(language, 'mobile.projects.title')}
@@ -619,9 +719,22 @@ export default function ProjectDetailScreen() {
         </View>
 
         <Pressable
-          onPress={() => setSwitcherOpen(true)}
+          onPress={() => {
+            void Haptics.selectionAsync().catch(() => {});
+            setSwitcherOpen(true);
+          }}
           style={[styles.memberPill, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
         >
+          {activeBot ? (
+            <MobileBotAvatar bot={activeBot} size={18} />
+          ) : activeGroup && activeGroupMembers.length > 0 ? (
+            <MobileGroupAvatar
+              members={activeGroupMembers}
+              fallbackId={activeGroup.id}
+              fallbackName={activeGroup.name}
+              size={18}
+            />
+          ) : null}
           <Text style={[styles.memberPillText, { color: theme.colors.text }]} numberOfLines={1}>
             {activeName || 'BOT'}
           </Text>
@@ -647,33 +760,13 @@ export default function ProjectDetailScreen() {
           <View
             style={[styles.padRail, { backgroundColor: theme.colors.surface, borderRightColor: theme.colors.border }]}
           >
-            <View
-              style={[
-                styles.segWrap,
-                styles.padSegMargin,
-                { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-              ]}
-            >
-              {(
-                [
-                  ['files', 'mobile.projects.railFiles'],
-                  ['history', 'mobile.projects.railConversations'],
-                  ['flows', 'mobile.projects.tabFlows'],
-                  ['tasks', 'mobile.projects.tabTasks'],
-                ] as const
-              ).map(([tab, labelKey]) => (
-                <Pressable
-                  key={tab}
-                  onPress={() => setPadRailTab(tab)}
-                  style={[styles.segBtn, padRailTab === tab ? { backgroundColor: activePillBg } : undefined]}
-                >
-                  <Text
-                    style={[styles.segText, { color: padRailTab === tab ? theme.colors.text : theme.colors.muted }]}
-                  >
-                    {tMobile(language, labelKey)}
-                  </Text>
-                </Pressable>
-              ))}
+            <View style={styles.padSegMargin}>
+              <MobileSlidingSegmentedControl
+                theme={theme}
+                options={padRailOptions}
+                value={padRailTab}
+                onChange={setPadRailTab}
+              />
             </View>
             {padRailTab === 'files' ? (
               <MobileProjectFileBrowser
@@ -786,26 +879,12 @@ export default function ProjectDetailScreen() {
         /* iPhone / Narrow Tablet Compact Layout: 3-Segment Switcher [Chat | Files | Tasks] */
         <View style={styles.root}>
           <View style={[styles.phoneSegBar, { borderBottomColor: theme.colors.border }]}>
-            <View style={[styles.segWrap, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
-              {(
-                [
-                  ['chat', 'mobile.projects.tabChat'],
-                  ['files', 'mobile.projects.tabFiles'],
-                  ['flows', 'mobile.projects.tabFlows'],
-                  ['tasks', 'mobile.projects.tabTasks'],
-                ] as const
-              ).map(([tab, labelKey]) => (
-                <Pressable
-                  key={tab}
-                  onPress={() => setPhoneTab(tab)}
-                  style={[styles.segBtn, phoneTab === tab ? { backgroundColor: activePillBg } : undefined]}
-                >
-                  <Text style={[styles.segText, { color: phoneTab === tab ? theme.colors.text : theme.colors.muted }]}>
-                    {tMobile(language, labelKey)}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+            <MobileSlidingSegmentedControl
+              theme={theme}
+              options={phoneTabOptions}
+              value={phoneTab}
+              onChange={setPhoneTab}
+            />
           </View>
 
           {phoneTab === 'chat' ? renderChatPane() : null}

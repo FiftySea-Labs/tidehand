@@ -77,4 +77,8 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.targetDirPlaceholder': '目标目录（留空为根目录）',
   'mobile.projects.namePlaceholder': '请输入名称…',
   'mobile.projects.uploadPhoto': '上传图片',
+  'mobile.projects.searchProjectsPlaceholder': '搜索项目…',
+  'mobile.projects.studioQuickActions': '项目快捷动作',
+  'mobile.projects.studioMembersCount': '{count} 位成员',
+  'mobile.projects.thinking': '正在思考与处理…',
 });

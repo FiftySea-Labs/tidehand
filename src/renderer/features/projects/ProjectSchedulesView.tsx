@@ -2,10 +2,12 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
+import { Collapse } from '../../ui/Collapse';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import type { ProjectRecord, ProjectScheduleItem, ProjectSchedulesSummary } from './live-types';
+import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 
 function formatNextAt(ts?: number): string {
   if (!ts) return '—';
@@ -17,6 +19,8 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [filter, setFilter] = createSignal<'all' | 'failed' | 'schedule' | 'watcher'>('all');
+  const [expandedConsentKey, setExpandedConsentKey] = createSignal<string>();
+  const [hoveredDotKey, setHoveredDotKey] = createSignal<string>();
   const [createOpen, setCreateOpen] = createSignal<'schedule' | 'watcher' | undefined>();
   const [newName, setNewName] = createSignal('');
   const [newCron, setNewCron] = createSignal('0 9 * * 1-5');
@@ -146,32 +150,62 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     }
   }
 
+  const filterOptions = createMemo(() => [
+    { value: 'all' as const, label: t('desktop.projects.schedulesFilterAll') },
+    {
+      value: 'failed' as const,
+      label: t('desktop.projects.schedulesFilterFailed'),
+      badgeCount: summary.data()?.failedCount ?? 0,
+    },
+    { value: 'schedule' as const, label: t('desktop.projects.schedulesFilterSchedule') },
+    { value: 'watcher' as const, label: t('desktop.projects.schedulesFilterWatcher') },
+  ]);
+
+  function dotLabel(dot: string): string {
+    if (dot === 'ok') return t('desktop.projects.dotStatusOk');
+    if (dot === 'fail') return t('desktop.projects.dotStatusFail');
+    if (dot === 'running') return t('desktop.projects.dotStatusRunning');
+    return t('desktop.projects.dotStatusQuiet');
+  }
+
   return (
     <div class="project-subview-scroll">
       <div class="project-subview-measure">
-        {/* L2 4-cell metrics strip */}
+        {/* Interactive L2 4-cell metrics strip */}
         <div class="project-metrics-strip">
-          <div class="project-metric-cell">
+          <button
+            type="button"
+            class={['project-metric-cell is-clickable', { 'is-active': filter() === 'all' }]}
+            onClick={() => setFilter('all')}
+          >
             <span class="project-metric-label">{t('desktop.projects.schedulesEnabled')}</span>
             <span class="project-metric-val">{summary.data()?.enabledCount ?? 0}</span>
-          </div>
-          <div class="project-metric-cell">
+          </button>
+          <button
+            type="button"
+            class={['project-metric-cell is-clickable', { 'is-active': filter() === 'schedule' }]}
+            onClick={() => setFilter('schedule')}
+          >
             <span class="project-metric-label">{t('desktop.projects.schedulesToday')}</span>
             <span class="project-metric-val">{summary.data()?.executedTodayCount ?? 0}</span>
-          </div>
-          <div class="project-metric-cell">
+          </button>
+          <button
+            type="button"
+            class={['project-metric-cell is-clickable', { 'is-active': filter() === 'failed' }]}
+            onClick={() => setFilter('failed')}
+          >
             <span class="project-metric-label">{t('desktop.projects.schedulesFailed')}</span>
             <span class={['project-metric-val', { 'is-danger': (summary.data()?.failedCount ?? 0) > 0 }]}>
               {summary.data()?.failedCount ?? 0}
             </span>
-          </div>
-          <div class="project-metric-cell">
+          </button>
+          <div class="project-metric-cell" style={{ padding: '8px 10px' }}>
             <span class="project-metric-label">{t('desktop.projects.schedulesNext')}</span>
             <span class="project-metric-val">{formatNextAt(summary.data()?.nextAt)}</span>
           </div>
         </div>
 
-        {/* L3 SHA-256 Automation Consent Decision Card */}
+        {/* L3 SHA-256 Automation Consent Decision Card with collapsible rule inspection */}
         <Show when={(summary.data()?.pendingConsents?.length ?? 0) > 0}>
           <div class="project-consent-card">
             <div style={{ 'font-weight': 600, 'font-size': '14px' }}>{t('desktop.projects.pendingConsentTitle')}</div>
@@ -179,28 +213,53 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
               {t('desktop.projects.pendingConsentDesc')}
             </div>
             <For each={summary.data()?.pendingConsents ?? []}>
-              {(item) => (
-                <div
-                  style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '12px' }}
-                >
-                  <div>
-                    <strong>{item.name}</strong>
-                    <div class="project-conv-meta">
-                      {item.kind} · {item.sha256.slice(0, 12)}
-                    </div>
-                  </div>
-                  <Show when={props.canManage}>
-                    <button
-                      type="button"
-                      class="project-neutral-cta"
-                      onClick={() => void handleApprove(item.key, item.sha256)}
+              {(item) => {
+                const isExpanded = () => expandedConsentKey() === item.key;
+                return (
+                  <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        'align-items': 'center',
+                        'justify-content': 'space-between',
+                        gap: '12px',
+                      }}
                     >
-                      <Icon name="check" size="xs" />
-                      <span>{t('desktop.projects.approveAutomation')}</span>
-                    </button>
-                  </Show>
-                </div>
-              )}
+                      <div>
+                        <strong>{item.name}</strong>
+                        <div class="project-conv-meta">
+                          {item.kind} · {item.sha256.slice(0, 12)}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
+                        <button
+                          type="button"
+                          class="project-ghost-btn"
+                          onClick={() => setExpandedConsentKey((cur) => (cur === item.key ? undefined : item.key))}
+                        >
+                          <Icon name={isExpanded() ? 'up' : 'eye'} size="xs" />
+                          <span>
+                            {t(isExpanded() ? 'desktop.projects.hideRuleSpec' : 'desktop.projects.inspectRuleSpec')}
+                          </span>
+                        </button>
+                        <Show when={props.canManage}>
+                          <button
+                            type="button"
+                            class="project-neutral-cta"
+                            onClick={() => void handleApprove(item.key, item.sha256)}
+                          >
+                            <Icon name="check" size="xs" />
+                            <span>{t('desktop.projects.approveAutomation')}</span>
+                          </button>
+                        </Show>
+                      </div>
+                    </div>
+                    <Collapse open={isExpanded()}>
+                      <pre class="project-consent-spec">{JSON.stringify(item.spec, null, 2)}</pre>
+                    </Collapse>
+                  </div>
+                );
+              }}
             </For>
           </div>
         </Show>
@@ -215,24 +274,12 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
             'flex-wrap': 'wrap',
           }}
         >
-          <div class="project-tabs">
-            {(
-              [
-                ['all', 'desktop.projects.schedulesFilterAll'],
-                ['failed', 'desktop.projects.schedulesFilterFailed'],
-                ['schedule', 'desktop.projects.schedulesFilterSchedule'],
-                ['watcher', 'desktop.projects.schedulesFilterWatcher'],
-              ] as const
-            ).map(([val, labelKey]) => (
-              <button
-                type="button"
-                class={['project-tab-btn', { 'is-active': filter() === val }]}
-                onClick={() => setFilter(val)}
-              >
-                {t(labelKey)}
-              </button>
-            ))}
-          </div>
+          <SlidingSegmentedControl
+            options={filterOptions()}
+            value={filter()}
+            onChange={setFilter}
+            ariaLabel={t('desktop.projects.tabSchedules')}
+          />
           <Show when={props.canManage}>
             <div style={{ display: 'flex', gap: '6px' }}>
               <Show when={!remote.isRemote()}>
@@ -281,7 +328,39 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
 
                 <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-shrink': 0 }}>
                   <div class="project-health-dots" aria-label="Recent 7 runs">
-                    <For each={item.recentDots}>{(dot) => <span class={['project-health-dot', `is-${dot}`]} />}</For>
+                    <For each={item.recentDots}>
+                      {(dot, idx) => {
+                        const key = () => `${item.id}:${idx()}`;
+                        return (
+                          <span
+                            class="project-health-dot-wrap"
+                            tabindex={0}
+                            onMouseEnter={() => setHoveredDotKey(key())}
+                            onMouseLeave={() => setHoveredDotKey((cur) => (cur === key() ? undefined : cur))}
+                            onFocus={() => setHoveredDotKey(key())}
+                            onBlur={() => setHoveredDotKey((cur) => (cur === key() ? undefined : cur))}
+                          >
+                            <span class={['project-health-dot', `is-${dot}`]} />
+                            <Show when={hoveredDotKey() === key()}>
+                              <span
+                                class={['project-dot-tooltip', { 'is-end': idx() >= item.recentDots.length - 2 }]}
+                                role="tooltip"
+                              >
+                                <div style={{ 'font-weight': 600 }}>{dotLabel(dot)}</div>
+                                <Show when={idx() === item.recentDots.length - 1 && item.lastSummary}>
+                                  <div
+                                    class="project-conv-meta"
+                                    style={{ 'white-space': 'normal', 'margin-top': '2px' }}
+                                  >
+                                    {item.lastSummary}
+                                  </div>
+                                </Show>
+                              </span>
+                            </Show>
+                          </span>
+                        );
+                      }}
+                    </For>
                   </div>
                   <Show when={item.kind === 'schedule'}>
                     <button

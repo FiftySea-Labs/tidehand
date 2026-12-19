@@ -76,4 +76,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.targetDirPlaceholder': 'Target folder (blank for root)',
   'mobile.projects.namePlaceholder': 'Enter name…',
   'mobile.projects.uploadPhoto': 'Upload photo',
+  'mobile.projects.searchProjectsPlaceholder': 'Search projects…',
+  'mobile.projects.studioQuickActions': 'Studio actions',
+  'mobile.projects.studioMembersCount': '{count} members',
+  'mobile.projects.thinking': 'Working…',
 });

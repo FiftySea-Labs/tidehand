@@ -1,0 +1,244 @@
+/* TideHand Project Studio — Bespoke Expressive Motion Language
+ * Richer, tactile, studio-grade choreography tailored specifically for Projects.
+ * Collapses cleanly to 0ms under prefers-reduced-motion or user Reduce Motion setting. */
+
+:root {
+  --project-ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
+  --project-ease-silk: cubic-bezier(0.19, 1, 0.22, 1);
+  --project-ease-snappy: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --project-dur-micro: 160ms;
+  --project-dur-glide: 260ms;
+  --project-dur-stage: 340ms;
+  --project-dur-drawer: 320ms;
+}
+
+@keyframes projectStageReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes projectSubviewReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes projectStudioHeroIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.97);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes projectStudioCardIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes projectFloatMorphIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes projectPillBloom {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes projectPillHalo {
+  0%,
+  100% {
+    box-shadow:
+      var(--shadow-l3),
+      0 0 0 0 color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  50% {
+    box-shadow:
+      var(--shadow-l3),
+      0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+@keyframes projectDrawerScrimIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes projectDrawerSlideIn {
+  from {
+    opacity: 0.4;
+    transform: translate3d(36px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes projectQuickDialogIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes projectTooltipPop {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, 6px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+}
+
+@keyframes projectPinPop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.28) rotate(-10deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes projectSaveBloom {
+  0% {
+    transform: scale(0.94);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-success) 38%, transparent);
+  }
+  60% {
+    transform: scale(1.03);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--status-success) 0%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes projectStatusBeacon {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 44%, transparent);
+  }
+  55% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+@keyframes projectSkeletonSweep {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -80% 0;
+  }
+}
+
+@keyframes projectDirtyPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+/* Reduced motion & accessibility collapse */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --project-dur-micro: 0ms;
+    --project-dur-glide: 0ms;
+    --project-dur-stage: 0ms;
+    --project-dur-drawer: 0ms;
+  }
+
+  .project-shell,
+  .project-shell *,
+  .project-drawer-backdrop,
+  .project-drawer-backdrop *,
+  .project-quick-backdrop,
+  .project-quick-backdrop *,
+  .project-portal-menu,
+  .project-portal-menu *,
+  .sidebar-project-row,
+  .sidebar-project-row * {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+  }
+}
+
+:root[data-motion="reduce"] {
+  --project-dur-micro: 0ms;
+  --project-dur-glide: 0ms;
+  --project-dur-stage: 0ms;
+  --project-dur-drawer: 0ms;
+}
+
+:root[data-motion="reduce"] .project-shell,
+:root[data-motion="reduce"] .project-shell *,
+:root[data-motion="reduce"] .project-drawer-backdrop,
+:root[data-motion="reduce"] .project-drawer-backdrop *,
+:root[data-motion="reduce"] .project-quick-backdrop,
+:root[data-motion="reduce"] .project-quick-backdrop *,
+:root[data-motion="reduce"] .project-portal-menu,
+:root[data-motion="reduce"] .project-portal-menu *,
+:root[data-motion="reduce"] .sidebar-project-row,
+:root[data-motion="reduce"] .sidebar-project-row * {
+  animation-duration: 0.01ms;
+  animation-iteration-count: 1;
+  transition-duration: 0.01ms;
+}

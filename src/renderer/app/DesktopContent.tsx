@@ -153,6 +153,7 @@ export function DesktopContent(props: {
         {(id) => (
           <ProjectPage
             project={props.projects.find((value) => value.id === id)!}
+            projects={props.projects}
             bots={props.bots}
             groupChats={props.groupChats}
             flows={props.flows}
