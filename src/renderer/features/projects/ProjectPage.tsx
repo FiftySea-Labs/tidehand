@@ -195,6 +195,10 @@ export function ProjectPage(props: {
                 activeSessionId={activeSessionId()}
                 onChangeSession={setActiveSessionId}
                 selection={selection()}
+                actions={detail.data()?.manifest?.actions ?? []}
+                inboxDir={detail.data()?.manifest?.inboxDir ?? '00-Inbox'}
+                onOpenTab={setTopTab}
+                onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
                 chatMode={selection() ? chatMode() : 'full'}
                 onChangeChatMode={setChatMode}
               />

@@ -9,6 +9,7 @@ import { Avatar } from '../bots/Avatar';
 import type { Bot, ConversationMessage, ConversationPage } from '../bots/live-types';
 import { GroupAvatar } from '../groups/GroupAvatar';
 import type { GroupChat } from '../groups/live-types';
+import type { ProjectQuickAction } from '../../../shared/projects';
 import type {
   ProjectActiveEntity,
   ProjectActiveSelection,
@@ -16,6 +17,7 @@ import type {
   ProjectConversationSummary,
   ProjectCrossTopicNudge,
   ProjectRecord,
+  ProjectTopTab,
 } from './live-types';
 
 export function ProjectChatPane(props: {
@@ -27,6 +29,10 @@ export function ProjectChatPane(props: {
   activeSessionId?: string;
   onChangeSession: (sessionId: string | undefined) => void;
   selection: ProjectActiveSelection | undefined;
+  actions?: readonly ProjectQuickAction[];
+  inboxDir?: string;
+  onOpenTab?: (tab: ProjectTopTab) => void;
+  onFilesMutated?: () => void;
   chatMode: ProjectChatMode;
   onChangeChatMode: (mode: ProjectChatMode) => void;
 }) {
@@ -184,6 +190,39 @@ export function ProjectChatPane(props: {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function triggerQuickAction(action: ProjectQuickAction) {
+    if (action.kind === 'prompt_bot' && action.promptTemplate) {
+      setDraft(action.promptTemplate);
+      return;
+    }
+    if (action.kind === 'capture_modal') {
+      const text = window.prompt(action.label, '')?.trim();
+      if (!text) return;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
+      try {
+        await invoke('projects.files.createEntry', {
+          projectId: props.project.id,
+          parentRelDir: action.targetDir ?? props.inboxDir ?? '00-Inbox',
+          name: `capture-${stamp}.md`,
+          kind: 'md',
+          initialContent: `# Capture ${stamp}\n\n${text}\n`,
+        });
+        props.onFilesMutated?.();
+        toast.success(t('desktop.projects.saved'));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (action.kind === 'run_flow') {
+      props.onOpenTab?.('flows');
+      return;
+    }
+    if (action.kind === 'run_automation') {
+      props.onOpenTab?.('schedules');
     }
   }
 
@@ -384,6 +423,18 @@ export function ProjectChatPane(props: {
 
       <div class="project-composer-wrap">
         <div class="project-composer-inner">
+          <Show when={(props.actions?.length ?? 0) > 0 && props.chatMode === 'full'}>
+            <div class="project-quick-actions-row">
+              <For each={props.actions ?? []}>
+                {(qa) => (
+                  <button type="button" class="project-ghost-btn" onClick={() => void triggerQuickAction(qa)}>
+                    <Icon name={qa.kind === 'capture_modal' ? 'plus' : 'sparkles'} size="xs" />
+                    <span>{qa.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
           <Show
             when={(nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) || activeFocusRelPath()}
           >

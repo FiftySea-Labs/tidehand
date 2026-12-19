@@ -516,6 +516,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'flowGroups.list',
       'groupChats.list',
       'projects.list',
+      'projects.templates.list',
       'projects.conversations.evaluateRollover',
       'projects.conversations.evaluateNudge',
       'sidebarPrefs.get',

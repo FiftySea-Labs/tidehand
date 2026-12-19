@@ -107,6 +107,7 @@ import type {
 } from './remote-app/types';
 import { useBotMemoryAndFollowUpActions } from './remote-app/useBotMemoryAndFollowUpActions';
 import { useCapabilitiesAndOnboardingActions } from './remote-app/useCapabilitiesAndOnboardingActions';
+import { useProjectActions } from './remote-app/useProjectActions';
 import { resetActiveWorkspaceView } from './remote-app/clearWorkspaceView';
 import { useBotConversationActions } from './remote-app/useBotConversationActions';
 import { useDemoModeController } from './remote-app/useDemoModeController';
@@ -1383,6 +1384,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     languageRef,
   });
 
+  const projectActions = useProjectActions({ getActiveRpc });
+
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({
       setLanguage,
@@ -1399,6 +1402,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       ...botMemoryAndFollowUpActions,
       ...governanceAndInboxActions,
       ...capabilitiesAndOnboardingActions,
+      ...projectActions,
     }),
     [
       setLanguage,
@@ -1415,6 +1419,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       botMemoryAndFollowUpActions,
       governanceAndInboxActions,
       capabilitiesAndOnboardingActions,
+      projectActions,
     ],
   );
 

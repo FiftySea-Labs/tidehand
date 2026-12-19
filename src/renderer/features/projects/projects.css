@@ -881,6 +881,13 @@
   margin: 0 auto;
 }
 
+.project-quick-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
 .project-composer-collar {
   display: flex;
   flex-wrap: wrap;

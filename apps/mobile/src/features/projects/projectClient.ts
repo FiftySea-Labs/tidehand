@@ -1,0 +1,267 @@
+import {
+  RemoteProtocolError,
+  type EffectiveAclView,
+  type ProjectGrantMode,
+  type RemoteRpcClient,
+} from '@tidehand/remote-protocol';
+
+export const PROJECTS_CAPABILITY = 'projects-v1';
+
+export interface MobileProjectQuickAction {
+  id: string;
+  label: string;
+  icon?: string;
+  kind: 'capture_modal' | 'a2ui_form' | 'run_flow' | 'dispatch_group' | 'prompt_bot' | 'run_automation';
+  targetDir?: string;
+  promptTemplate?: string;
+}
+
+export interface MobileProjectSummary {
+  id: string;
+  version: number;
+  name: string;
+  folderLabel: string;
+  leadBotId: string;
+  memberBotIds: string[];
+  groupChatIds: string[];
+  flowIds: string[];
+  archived: boolean;
+  lastActivityAt: number;
+  pendingConsentCount?: number;
+  remoteGrantMode?: ProjectGrantMode;
+}
+
+export interface MobileProjectDetail {
+  project: MobileProjectSummary;
+  folderLabel: string;
+  manifest?: {
+    schemaVersion: number;
+    name?: string;
+    inboxDir?: string;
+    immutableDirs?: string[];
+    pinnedFiles?: string[];
+    actions?: MobileProjectQuickAction[];
+  };
+  automations: Array<{
+    key: string;
+    kind: 'schedule' | 'watcher';
+    name: string;
+    sha256: string;
+    status: 'approved' | 'pending_consent';
+  }>;
+  remoteGrantMode?: ProjectGrantMode;
+}
+
+export interface MobileProjectFileEntry {
+  name: string;
+  relPath: string;
+  kind: 'file' | 'dir';
+  ext: string;
+  size: number;
+  mtimeMs: number;
+  tier: 'editable' | 'view_only' | 'external_only';
+  editable: boolean;
+  aiReadOnly: boolean;
+  pinned?: boolean;
+  hasCompanionNotes?: boolean;
+  companionNotesRelPath?: string;
+  childCount?: number;
+}
+
+export interface MobileProjectDirResponse {
+  relDir: string;
+  entries: MobileProjectFileEntry[];
+  pinnedEntries: MobileProjectFileEntry[];
+  aiReadOnlyDir: boolean;
+  truncated: boolean;
+}
+
+export interface MobileProjectFileReadResult {
+  relPath: string;
+  name: string;
+  ext: string;
+  size: number;
+  mtimeMs: number;
+  sha256?: string;
+  content?: string;
+  binary?: boolean;
+  mimeType?: string;
+  dataUrl?: string;
+  frontmatter?: Record<string, string | string[] | number | boolean>;
+  csvPreview?: { headers: string[]; rows: string[][]; totalRows: number; truncated: boolean };
+  capability: {
+    relPath: string;
+    tier: 'editable' | 'view_only' | 'external_only';
+    editable: boolean;
+    aiReadOnly: boolean;
+    companionNotesRelPath?: string;
+  };
+}
+
+export interface MobileProjectConversationSummary {
+  sessionId: string;
+  kind: 'bot' | 'group';
+  entityId: string;
+  entityName: string;
+  title: string;
+  updatedAt: number;
+  messageCount: number;
+  referencedRelPaths: string[];
+  hasHandoffSummary: boolean;
+}
+
+export interface MobileProjectScheduleItem {
+  id: string;
+  kind: 'schedule' | 'watcher';
+  name: string;
+  enabled: boolean;
+  targetKind: 'bot' | 'flow';
+  targetId: string;
+  targetName: string;
+  rhythmLabel: string;
+  nextAt?: number;
+  recentDots: Array<'ok' | 'quiet' | 'fail' | 'running' | 'empty'>;
+  lastStatus: 'ok' | 'quiet' | 'fail' | 'running' | 'idle';
+  lastSummary?: string;
+  hasFailure: boolean;
+}
+
+export interface MobileProjectSchedulesSummary {
+  enabledCount: number;
+  executedTodayCount: number;
+  failedCount: number;
+  nextAt?: number;
+  items: MobileProjectScheduleItem[];
+  pendingConsents: Array<{
+    key: string;
+    kind: 'schedule' | 'watcher';
+    name: string;
+    sha256: string;
+    status: 'approved' | 'pending_consent';
+  }>;
+}
+
+export type MobileCapabilitiesCollection = ReadonlySet<string> | readonly string[];
+
+export function hostSupportsProjects(hostCapabilities: MobileCapabilitiesCollection): boolean {
+  return hostCapabilities instanceof Set
+    ? hostCapabilities.has(PROJECTS_CAPABILITY)
+    : Array.isArray(hostCapabilities) && hostCapabilities.includes(PROJECTS_CAPABILITY);
+}
+
+export function canEditProjectRemotely(
+  acl: EffectiveAclView | null | undefined,
+  grantMode?: ProjectGrantMode,
+): boolean {
+  if (!acl) return false;
+  if (acl.isOwner) return true;
+  return grantMode === 'collaborate' || grantMode === 'manage';
+}
+
+function assertProjectsSupported(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+): RemoteRpcClient {
+  if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+  if (!hostSupportsProjects(hostCapabilities)) {
+    throw new RemoteProtocolError('CAPABILITY_UNSUPPORTED');
+  }
+  return rpc;
+}
+
+export async function listRemoteProjects(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+): Promise<MobileProjectSummary[]> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const res = await active.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {});
+  return Array.isArray(res?.projects) ? res.projects : [];
+}
+
+export async function getRemoteProject(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+): Promise<MobileProjectDetail> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke<MobileProjectDetail>('projects.get', { projectId });
+}
+
+export async function listRemoteProjectDir(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relDir?: string;
+    filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+    sort?: 'name' | 'recent';
+  },
+): Promise<MobileProjectDirResponse> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke<MobileProjectDirResponse>('projects.files.listDir', params);
+}
+
+export async function readRemoteProjectFile(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+  relPath: string,
+): Promise<MobileProjectFileReadResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke<MobileProjectFileReadResult>('projects.files.read', { projectId, relPath });
+}
+
+export async function writeRemoteProjectFile(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; content: string; expectedSha256?: string },
+): Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.files.write', params);
+}
+
+export async function createRemoteProjectEntry(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    parentRelDir?: string;
+    name: string;
+    kind: 'md' | 'thesis' | 'csv' | 'folder';
+    initialContent?: string;
+  },
+): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.files.createEntry', params);
+}
+
+export async function listRemoteProjectConversations(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath?: string; entityId?: string; query?: string; limit?: number },
+): Promise<MobileProjectConversationSummary[]> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const res = await active.invoke<{ conversations?: MobileProjectConversationSummary[] }>(
+    params.relPath ? 'projects.conversations.forFile' : 'projects.conversations.list',
+    params,
+  );
+  return Array.isArray(res?.conversations) ? res.conversations : [];
+}
+
+export async function listRemoteProjectSchedules(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+): Promise<MobileProjectSchedulesSummary> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke<MobileProjectSchedulesSummary>('projects.schedules.list', { projectId });
+}
+
+export async function approveRemoteProjectAutomation(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; key: string; sha256: string },
+): Promise<unknown> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.automations.approve', params);
+}

@@ -8,6 +8,7 @@ import { enMobileLibrary } from './library';
 import { enMobileMedia } from './media';
 import { enMobileOnboarding } from './onboarding';
 import { enMobilePair } from './pair';
+import { enMobileProjects } from './projects';
 import { enMobileRuns } from './runs';
 import { enMobileSettings } from './settings';
 import { enMobileWorkspace } from './workspace';
@@ -96,5 +97,6 @@ export const enMobile = {
   ...enMobileLibrary,
   ...enMobileMedia,
   ...enMobileOnboarding,
+  ...enMobileProjects,
   ...enMobileRuns,
 } as const;

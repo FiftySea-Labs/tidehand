@@ -228,6 +228,7 @@ const SAFE_PUBLIC_METADATA_READ_ACTIONS = new Set<string>([
   'models.readinessSummary',
   'onboarding.probe',
   'onboarding.templates',
+  'projects.templates.list',
   'projects.conversations.evaluateRollover',
   'projects.conversations.evaluateNudge',
 ]);

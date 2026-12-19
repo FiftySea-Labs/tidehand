@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { EffectiveAclView, RemoteRpcClient } from '@tidehand/remote-protocol';
+import {
+  approveRemoteProjectAutomation,
+  canEditProjectRemotely,
+  hostSupportsProjects,
+  listRemoteProjects,
+  PROJECTS_CAPABILITY,
+  readRemoteProjectFile,
+  writeRemoteProjectFile,
+} from './projectClient';
+
+test('mobile project client gates on projects-v1 capability, evaluates remote edit ACL, and forwards expectedSha256', async () => {
+  assert.equal(hostSupportsProjects([]), false);
+  assert.equal(hostSupportsProjects([PROJECTS_CAPABILITY]), true);
+
+  const ownerAcl = { isOwner: true } as EffectiveAclView;
+  const memberAcl = { isOwner: false } as EffectiveAclView;
+  assert.equal(canEditProjectRemotely(ownerAcl, 'view_only'), true);
+  assert.equal(canEditProjectRemotely(memberAcl, 'view_only'), false);
+  assert.equal(canEditProjectRemotely(memberAcl, 'collaborate'), true);
+
+  const calls: Array<{ action: string; input: unknown }> = [];
+  const fakeRpc = {
+    invoke: async (action: string, input: unknown) => {
+      calls.push({ action, input });
+      if (action === 'projects.list')
+        return { projects: [{ id: 'prj_1', name: 'Investing', folderLabel: 'Investing' }] };
+      if (action === 'projects.files.read') return { relPath: 'thesis.md', sha256: 'sha-1', content: '# Thesis' };
+      if (action === 'projects.files.write') return { relPath: 'thesis.md', sha256: 'sha-2', bytes: 12, mtimeMs: 1 };
+      return { ok: true };
+    },
+  } as unknown as RemoteRpcClient;
+
+  await assert.rejects(() => listRemoteProjects(fakeRpc, new Set()), { code: 'CAPABILITY_UNSUPPORTED' });
+
+  const list = await listRemoteProjects(fakeRpc, new Set([PROJECTS_CAPABILITY]));
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.name, 'Investing');
+
+  const read = await readRemoteProjectFile(fakeRpc, [PROJECTS_CAPABILITY], 'prj_1', 'thesis.md');
+  assert.equal(read.sha256, 'sha-1');
+
+  const write = await writeRemoteProjectFile(fakeRpc, [PROJECTS_CAPABILITY], {
+    projectId: 'prj_1',
+    relPath: 'thesis.md',
+    content: '# Updated',
+    expectedSha256: 'sha-1',
+  });
+  assert.equal(write.sha256, 'sha-2');
+
+  await approveRemoteProjectAutomation(fakeRpc, [PROJECTS_CAPABILITY], {
+    projectId: 'prj_1',
+    key: 'premarket',
+    sha256: 'abc123',
+  });
+
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ['projects.list', 'projects.files.read', 'projects.files.write', 'projects.automations.approve'],
+  );
+});

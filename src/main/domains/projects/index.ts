@@ -39,13 +39,13 @@ import {
   recordSessionFileReference,
 } from './lifecycle';
 import { listProjectSchedules } from './schedules';
+import { listProjectTemplates, scaffoldProjectTemplate } from './templates';
 import {
   buildProjectConfigBundle,
   consentRecordId,
   evaluateProjectAutomationsConsent,
   projectMetadataDirPath,
   readProjectManifest,
-  resolveInstructionsFileName,
   writeFileAtomicChecked,
   writeProjectAutomations,
   writeProjectManifest,
@@ -240,23 +240,19 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     const now = nowFn();
     const syncEnvFlags = detectProjectSyncEnvironment(rootPath);
 
-    // Zero-intrusion initialization: only create `.tidehand/project.json` when absent, preserving
-    // any pre-existing user files and reusing existing `AGENTS.md` / `CLAUDE.md`.
-    const existingManifest = readProjectManifest(rootPath);
-    if (!existingManifest.exists) {
-      const instructionsFile = resolveInstructionsFileName(rootPath);
-      const immutableDirs = Array.isArray(input.immutableDirs)
-        ? input.immutableDirs.filter((d): d is string => typeof d === 'string')
-        : undefined;
-      writeProjectManifest(rootPath, {
-        name,
-        ...(icon ? { icon } : {}),
-        ...(color ? { color } : {}),
-        ...(templateId ? { templateId, templateVersion: 1 } : {}),
-        instructionsFile,
-        ...(immutableDirs ? { immutableDirs } : {}),
-      });
-    }
+    // Non-destructive initialization: preserves all pre-existing user files and manifests,
+    // scaffolding only missing template folders/files when a starter template is chosen.
+    const immutableDirs = Array.isArray(input.immutableDirs)
+      ? input.immutableDirs.filter((d): d is string => typeof d === 'string')
+      : undefined;
+    const scaffolded = scaffoldProjectTemplate({
+      rootPath,
+      templateId,
+      projectName: name,
+      icon,
+      color,
+      immutableDirs,
+    });
 
     const record: ProjectRecord = {
       id: `prj_${randomUUID()}`,
@@ -267,7 +263,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       rootPath,
       extraReadPaths,
       syncEnvFlags,
-      ...(templateId ? { templateId, templateVersion: 1 } : {}),
+      ...(templateId ? { templateId, templateVersion: scaffolded.templateVersion ?? 1 } : {}),
       leadBotId,
       memberBotIds,
       groupChatIds,
@@ -802,6 +798,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const project = get(text(input.projectId, 'projectId', 200));
       return listProjectSchedules(store, project, { nowMs: nowFn() });
     },
+    'projects.templates.list': () => ({ templates: listProjectTemplates() }),
     'projects.config.exportBundle': (input) => {
       assertOwnerDirectOrigin(input);
       const projectId = text(input.projectId, 'projectId', 200);

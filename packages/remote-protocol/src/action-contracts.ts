@@ -242,6 +242,7 @@ const REMOTE_ACTION_SPECS = {
   'projects.conversations.evaluateNudge': capRead('projects-v1'),
   'projects.changes.list': capRead('projects-v1'),
   'projects.schedules.list': capRead('projects-v1'),
+  'projects.templates.list': capRead('projects-v1'),
   'projects.files.classify': capRead('projects-v1'),
   'projects.files.listDir': capRead('projects-v1', { timeoutMs: 12_000 }),
   'projects.files.read': capRead('projects-v1', { timeoutMs: 15_000 }),

@@ -100,6 +100,14 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     detail:
       'Smart Routes (modelRoute, providerRoute, and automatic account pools) support an optional Minimum quota reserve (reservePercent, integer 1..99, recommended 10%): once a subscription source’s tightest active quota window drops to or below the reserve floor, routing skips it (returning MODEL_QUOTA_BELOW_RESERVE if all sources hit the floor) and routes to the next eligible subscription or pay-as-you-go API key without silently burning paid overage; nested providerRoute + accountPool routes enforce the stricter Math.max reserve. Enabling "Switch sources automatically" (autoFallback) on a custom Smart Route directly authorizes cross-provider switching and bounded history handoff without a separate global handoff toggle (system automatic pools still confirm cross-provider switches by default). During multi-step Pi runs, TideHand retries transient upstream HTTP 500/502/503/529 and pre-output SSE server errors in place before failing a step, and can perform a bounded Pi-to-Pi step relay to the next route candidate while preserving confirmed external mutations without re-executing them (staying fail-closed if a mutating tool is still in flight). Long-context models above 500K tokens default to a 500K auto-compaction soft cap (400K watermark at 0.8) unless Extended context is enabled per BOT in the Runtime inspector or context meter popover. New MiniMax API-Key connections default to OpenAI Chat (/v1), while MiniMax OAuth connections use the Anthropic endpoint (/anthropic). External IM channels (Feishu, Telegram, and WeChat) support bidirectional photo and file attachments.',
   },
+  {
+    key: 'projects',
+    title: 'Folder-Backed Projects (Desktop, Mobile & iPad)',
+    oneLiner:
+      'Bind any local folder as a Project uniting files, bound BOTs and Group Chats, Flows, aggregated schedules, and single-writer shared memory.',
+    detail:
+      'Projects let users bind any local directory with zero intrusion (storing lightweight JSON manifests and shared memory under .tidehand/ while keeping live SQLite databases strictly inside host dataRoot for cloud-sync safety). On Desktop, Projects appear alongside BOTs and Flows once created, featuring a unified Home | Flows | Schedules header, a left Files | Conversations rail, split or draggable floating chat beside 4-tier file presentation (in-place Markdown and CSV editing with SHA-256 conflict locking, PDF + companion notes split view, and smart folder views), and single-writer Project Shared Memory. Original source directories listed in immutableDirs are hard-protected from AI edits while allowing sibling *.notes.md files, and synced automations require explicit owner SHA-256 approval before running. On Mobile and iPad over E2EE Remote connections (projects-v1), owners and authorized collaborators can browse files, perform remote light-editing on editable text/Markdown/CSV files up to 1 MiB, review schedule health, and chat with bound BOTs or groups without exposing raw host filesystem paths.',
+  },
 ];
 
 /**
@@ -366,6 +374,19 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
       '1. Press Mod+Shift+Space (customizable or disableable in Settings -> Shortcuts under Summon Quick Mini Dock) from any foreground app to toggle the floating Mini Dock on the current display, switch BOTs, send text or pasted images, inspect the latest 20 messages, jump to the main window, or press Esc to dismiss and return focus to your previous app.',
       '2. Top Status Island (enabled by default; toggle in Settings -> General along with "Hide while viewing the active chat", or optionally bind Toggle Top Status Island in Settings -> Shortcuts) renders a compact Warm Glass adaptive pill (156–268px × 34px) at top-center showing the entity avatar, sanitized human-readable activity (zero raw JSON), elapsed time or Flow step progress, and a 3.5-second completion receipt. It stays click-through outside the pill bounds, expands on click (never on accidental hover) into a 352px detail panel to stop runs or approve/deny low- and medium-risk approvals inline (while high-risk approvals always route to the main window), and automatically stays quiet when TideHand is already focused on the sole running conversation.',
       '3. While recording a shortcut in Settings -> Shortcuts, TideHand temporarily suspends active global shortcuts so existing hotkeys never misfire during capture, rejects OS-reserved or modifier-less global shortcuts, and flags hotkeys already occupied by another app.',
+    ].join('\n'),
+  },
+  {
+    key: 'projects-guide',
+    title: 'Using Folder-Backed Projects',
+    summary:
+      'Bind local folders as Projects to combine files, BOTs, Group Chats, Flows, schedules, and single-writer shared memory across Desktop and Mobile.',
+    aliases: ['project', 'projects', 'folder workspace', '项目', '文件夹项目', '投资研究'],
+    content: [
+      '1. Create a Project from the + menu on Desktop by picking any local folder and a lead BOT (either binding the folder as-is or initializing the Investment Research starter template).',
+      '2. Inside a Project, Home keeps files on the left and conversation on the right: open any Markdown, CSV, PDF, or folder to read or edit alongside split or draggable floating chat, or switch the left rail to Conversations to search history across all bound BOTs and Group Chats.',
+      '3. Protect source material directories (such as 04-Research) via immutableDirs so AI tools never overwrite originals and write companion *.notes.md summaries instead. Any synced automations in .tidehand/automations.json stay frozen until explicitly approved by the owner in Schedules.',
+      '4. On Mobile and iPad, open Tools -> Projects to chat with project BOTs, read or light-edit Markdown and CSV files remotely with conflict protection, and monitor or approve project schedules.',
     ].join('\n'),
   },
 ];
