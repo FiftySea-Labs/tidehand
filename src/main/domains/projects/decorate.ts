@@ -1,0 +1,183 @@
+import type { StructuredContextRef } from '@tidehand/composer-kit';
+import type { PreparedRun, PromptSegmentBlock, Run, Store } from '../../../shared/host';
+import type { ProjectEntityKind, ProjectRecord } from '../../../shared/projects';
+import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../../context/segments';
+import { findProjectForExecutor, readProjectImmutableDirsSync } from '../../policy/project-scope';
+import type { WorkspacePrincipalPolicy } from '../../policy/workspace-scope';
+import {
+  createRemoteAclStore,
+  getProjectGrantMode,
+  isProjectReadable,
+  resolveRunPrincipalId,
+  type RemoteAclStore,
+} from '../../remote/acl';
+import { readWorkspaceInstructions } from '../context';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
+import { recordSessionFileReference } from './lifecycle';
+import { readProjectManifest } from './manifest';
+import { renderProjectMemoryPromptBlock } from './memory';
+
+export interface ProjectPromptContext {
+  project: ProjectRecord;
+  rootPath: string;
+  extraReadPaths: string[];
+  immutableDirs: string[];
+  instructionsDoc?: { fileName: string; content: string; realPath: string; digest: string };
+  memoryPromptBlock?: string;
+}
+
+/**
+ * Resolves the unified prompt context for any BOT, Group Chat, or Flow participating in a project.
+ */
+export function resolveProjectPromptContext(
+  store: Store,
+  params: {
+    executorKind: ProjectEntityKind;
+    executorId: string;
+    groupChatId?: string;
+    callerBotId?: string;
+    isGroupChatRun?: boolean;
+    isEphemeralSubagent?: boolean;
+    isNonOwner?: boolean;
+  },
+): ProjectPromptContext | undefined {
+  const project =
+    (params.groupChatId ? findProjectForExecutor(store, 'group', params.groupChatId) : undefined) ??
+    findProjectForExecutor(store, params.executorKind, params.executorId);
+  if (!project) return undefined;
+
+  const manifestRes = readProjectManifest(project.rootPath);
+  const immutableDirs = manifestRes.data?.immutableDirs ?? readProjectImmutableDirsSync(project.rootPath);
+  const preferredInstructions = manifestRes.data?.instructionsFile;
+  const instructionsDoc = readWorkspaceInstructions(project.rootPath, preferredInstructions);
+  const memoryWritable =
+    !params.isNonOwner &&
+    !params.isEphemeralSubagent &&
+    !params.isGroupChatRun &&
+    params.callerBotId === project.leadBotId;
+  const memoryPromptBlock = renderProjectMemoryPromptBlock(project, { writable: memoryWritable });
+
+  return {
+    project,
+    rootPath: project.rootPath,
+    extraReadPaths: project.extraReadPaths ?? [],
+    immutableDirs,
+    ...(instructionsDoc ? { instructionsDoc } : {}),
+    ...(memoryPromptBlock ? { memoryPromptBlock } : {}),
+  };
+}
+
+/**
+ * Decorates a prepared BOT, Group Chat, or Flow run with unified project context:
+ * - Resolves project rootPath, immutableDirs, PROJECT.md instructions, and shared memory.
+ * - Preserves prompt-cache stability by placing project context in the `context` tier.
+ * - Conceals host filesystem paths on external IM group channels and non-owner turns.
+ * - Records referenced project-relative files on the session for File -> Conversations lookup.
+ */
+export function decorateProjectRun(
+  store: Store,
+  run: Run,
+  prepared: PreparedRun,
+  options?: {
+    contextRefs?: readonly StructuredContextRef[];
+    principalPolicy?: WorkspacePrincipalPolicy;
+    aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
+  },
+): void {
+  const isGroupChatRun = isNativeGroupChatRun(run) || run.request.trigger === 'group_message';
+  const groupChatId =
+    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
+      ? run.request.origin.groupChatId.trim()
+      : undefined;
+  const isNonOwner = prepared.metadata?.nonOwner === true || isNonOwnerRun(run, options?.principalPolicy);
+  const isExternalGroup = isExternalGroupChannel(run);
+  const isEphemeralSubagent = run.request.origin?.ephemeralSubagent === true;
+
+  const ctx = resolveProjectPromptContext(store, {
+    executorKind: run.request.executor.kind === 'bot' ? 'bot' : 'flow',
+    executorId: run.request.executor.id,
+    groupChatId,
+    callerBotId: run.request.executor.kind === 'bot' ? run.request.executor.id : undefined,
+    isGroupChatRun,
+    isEphemeralSubagent,
+    isNonOwner,
+  });
+  if (!ctx) return;
+
+  // Confused-deputy defense: when a non-owner talks to a shared BOT/Group/Flow that happens to
+  // be bound to a Project, verify the caller holds a readable grant on that Project before
+  // injecting any project name, immutableDirs, or metadata into the prompt.
+  if (isNonOwner) {
+    const resolvedPolicy =
+      options?.principalPolicy ??
+      (options?.aclStore ?? createRemoteAclStore(store)).resolvePolicy(resolveRunPrincipalId(run));
+    const grantMode = getProjectGrantMode(resolvedPolicy as Parameters<typeof getProjectGrantMode>[0], ctx.project.id);
+    if (!isProjectReadable(grantMode)) {
+      return;
+    }
+  }
+
+  const meta = prepared.metadata ?? {};
+  meta.projectId = ctx.project.id;
+  if (!isNonOwner && !isExternalGroup) {
+    if (isGroupChatRun || typeof meta.workspacePath !== 'string' || !meta.workspacePath.trim()) {
+      meta.workspacePath = ctx.rootPath;
+    }
+  }
+  if (ctx.immutableDirs.length > 0) {
+    meta.immutableDirs = ctx.immutableDirs;
+  }
+  prepared.metadata = meta;
+
+  const blocks: Array<PromptSegmentBlock | undefined> = [];
+  const concealPaths = isNonOwner || isExternalGroup;
+  const scopeLines: string[] = [`Active project: ${ctx.project.name}`];
+  if (!concealPaths) {
+    scopeLines.push(`Project root directory: ${ctx.rootPath}`);
+    if (ctx.extraReadPaths.length > 0) {
+      scopeLines.push(`Additional read-only project directories: ${ctx.extraReadPaths.join(', ')}`);
+    }
+  }
+  if (ctx.immutableDirs.length > 0) {
+    scopeLines.push(
+      `AI read-only source directories: ${ctx.immutableDirs.join(', ')}. Never overwrite, rename, or delete original files inside these directories; write companion *.notes.md files instead.`,
+    );
+  }
+  blocks.push(promptBlock(`project:scope:${ctx.project.id}`, 'workspace', scopeLines.join('\n')));
+
+  if (ctx.instructionsDoc && !concealPaths) {
+    const existingText = prepared.systemSegments
+      ? [...prepared.systemSegments.stable, ...prepared.systemSegments.context, ...prepared.systemSegments.volatile]
+          .map((b) => b.content)
+          .join('\n')
+      : '';
+    if (!existingText.includes(ctx.instructionsDoc.content)) {
+      blocks.push(
+        promptBlock(
+          `project:instructions:${ctx.project.id}`,
+          'workspace_instructions',
+          `<project_instructions file="${ctx.instructionsDoc.fileName}">\n${ctx.instructionsDoc.content}\n</project_instructions>`,
+        ),
+      );
+    }
+  }
+
+  if (ctx.memoryPromptBlock && !isNonOwner && !isExternalGroup) {
+    blocks.push(promptBlock(`project:memory:${ctx.project.id}`, 'memory', ctx.memoryPromptBlock));
+  }
+
+  if (prepared.systemSegments) {
+    prepared.systemSegments = appendSystemBlocks(prepared.systemSegments, 'context', blocks);
+    syncPrimarySystemMessage(prepared);
+  }
+
+  const sessionId = run.request.target.sessionId;
+  if (sessionId && options?.contextRefs && options.contextRefs.length > 0) {
+    const kind = isGroupChatRun ? 'group' : 'bot';
+    for (const ref of options.contextRefs) {
+      if ((ref.kind === 'file' || ref.kind === 'dir') && typeof ref.id === 'string' && ref.id.trim()) {
+        recordSessionFileReference(store, kind, sessionId, ref.id, ctx.project.id);
+      }
+    }
+  }
+}

@@ -11,7 +11,7 @@ export const workspaceItems = [
   { key: 'inbox', icon: 'inbox' },
 ] as const satisfies readonly { key: string; icon: IconName }[];
 
-export type EntityKind = 'bots' | 'flows';
+export type EntityKind = 'bots' | 'flows' | 'projects';
 export const operationsItems = workspaceItems.slice(2);
 
 export type SettingsGroupKey = 'preferences' | 'ai' | 'connections' | 'system';
@@ -57,8 +57,8 @@ export function resolveDesktopSettingsPage(parts: readonly string[]): SettingsPa
   return settingsItems.find((item) => item.key === section)?.key ?? 'overview';
 }
 
-const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows']);
-const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs)\/[A-Za-z0-9._:-]{1,128}$/;
+const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows', 'projects']);
+const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs|projects)\/[A-Za-z0-9._:-]{1,128}$/;
 const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
 
 /**

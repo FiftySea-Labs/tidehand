@@ -21,6 +21,7 @@ import { createAvatars } from './avatars';
 import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
 import { createFlowGroups } from './flow-groups';
+import { createProjectsDomain } from './projects';
 import { createControlActions } from './control-actions';
 import type { CompactionSummarizer } from './context';
 import { createBots, type Bots } from './bots';
@@ -226,6 +227,7 @@ export function createDomains(
   let watchersRef: ReturnType<typeof createWatchersDomain> | undefined;
   let webhooksRef: ReturnType<typeof createInboundWebhooks> | undefined;
   let groupChatsRef: ReturnType<typeof createGroupChats> | undefined;
+  let projectsRef: ReturnType<typeof createProjectsDomain> | undefined;
   let flowRetrospectiveRef: FlowRetrospective | undefined;
   let skillLearningSuggestionsRef: ReturnType<typeof createSkillLearningSuggestions> | undefined;
   let toolsRef: ReturnType<typeof createTools> | undefined;
@@ -290,6 +292,7 @@ export function createDomains(
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
         groupChatsRef?.onBotDeleted(botId);
+        projectsRef?.cleanupDeletedEntity('bot', botId);
         toolsRef?.disposeTerminalsForBot(botId);
         options.onBotDeleted?.(botId);
       },
@@ -306,6 +309,16 @@ export function createDomains(
   const flowGroups = createFlowGroups(store, {
     onChanged: options.onBotGroupsChanged,
   });
+  const projects = createProjectsDomain(store, {
+    dataRoot: root,
+    aclStore,
+    trashItem: options.trashItem,
+    onChanged: options.onBotGroupsChanged,
+    onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
+    onWatcherChanged: (watcherId) => watchersRef?.syncWatcher(watcherId),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  projectsRef = projects;
   const groupChats = createGroupChats(store, runs, memory.snapshot, attachments, {
     aclStore,
     onGroupChanged: options.onGroupChatChanged,
@@ -716,6 +729,7 @@ export function createDomains(
       ...botTasks.handlers,
       ...botGroups.handlers,
       ...flowGroups.handlers,
+      ...projects.handlers,
       ...groupChats.handlers,
       ...attachments.handlers,
       ...avatars.handlers,
@@ -884,7 +898,10 @@ export function createDomains(
           : run.request.executor.kind === 'bot'
             ? await bots.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
             : flows.prepare(run);
-      if (!textOnly && run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
+      if (!textOnly && run.request.trigger !== 'follow_up') {
+        projects.decorate(run, prepared, { contextRefs: rawContextRefs, aclStore });
+        skills.decorate(run, prepared);
+      }
       tools.decorate(run, prepared);
       if (
         run.request.executor.kind === 'bot' &&
@@ -919,7 +936,9 @@ export function createDomains(
               : typeof prepared.metadata?.triggerMessageId === 'string'
                 ? prepared.metadata.triggerMessageId
                 : undefined,
-          workspacePath: bot.workspacePath,
+          workspacePath:
+            (typeof prepared.metadata?.workspacePath === 'string' && prepared.metadata.workspacePath.trim()) ||
+            bot.workspacePath,
         });
       }
       return prepared;

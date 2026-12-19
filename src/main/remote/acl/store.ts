@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ApprovalAuthority, BotGrantMode, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
+import type {
+  ApprovalAuthority,
+  BotGrantMode,
+  FlowGrantMode,
+  GroupGrantMode,
+  ProjectGrantMode,
+} from '@tidehand/remote-protocol';
 import { HostError, type Item, type Store } from '../../../shared/host';
 import { sanitizeUserDisplayName, syncProfileDisplayNameFromOwner } from '../../policy/user-profile-policy';
 import {
@@ -18,6 +24,7 @@ import {
   VALID_GROUP_MODES,
   VALID_MEMORY_ACCESS,
   VALID_PRESETS,
+  VALID_PROJECT_MODES,
 } from './types';
 
 export function defaultReadUsageFromStore(
@@ -167,6 +174,20 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         }
       }
 
+      const projectGrants: Record<string, ProjectGrantMode> = {};
+      const rawProjectGrants = input.projects?.grants ?? existing?.projects?.grants ?? {};
+      for (const [projectId, mode] of Object.entries(rawProjectGrants)) {
+        if (
+          typeof projectId === 'string' &&
+          projectId.trim() &&
+          VALID_PROJECT_MODES.has(mode) &&
+          mode !== 'none' &&
+          mode !== 'manage'
+        ) {
+          projectGrants[projectId.trim()] = mode;
+        }
+      }
+
       const rawCaps = input.capabilities ?? {};
       const approvalAuthority: ApprovalAuthority =
         rawCaps.approvalAuthority &&
@@ -275,6 +296,10 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           defaultMode: 'none',
           grants: flowGrants,
           canToggleSchedules: input.flows?.canToggleSchedules ?? existing?.flows.canToggleSchedules ?? false,
+        },
+        projects: {
+          defaultMode: 'none',
+          grants: projectGrants,
         },
         capabilities,
         notifications,

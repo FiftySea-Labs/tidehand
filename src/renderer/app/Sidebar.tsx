@@ -3,6 +3,8 @@ import { compareEntityAttention, resolveInboxNavBadge, type EntityAttentionEntry
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { FlowGroup } from '../features/flows/live-types';
 import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
+import type { ProjectListItem } from '../features/projects/live-types';
+import { SidebarProjectList } from '../features/projects/SidebarProjectList';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
 import { Collapse } from '../ui/Collapse';
@@ -49,6 +51,8 @@ export function Sidebar(props: {
   botGroups?: readonly BotGroup[];
   flowGroups?: readonly FlowGroup[];
   flows: readonly SidebarEntityRow[];
+  projects?: readonly ProjectListItem[];
+  selectedProject?: string;
   selectedBot?: string;
   selectedGroupChat?: string;
   selectedFlow?: string;
@@ -71,7 +75,7 @@ export function Sidebar(props: {
   canCreate?: boolean;
   onSelectHost?: (hostId: string | 'local') => void;
   onConnectRemoteHost?: () => void;
-  onTogglePin?: (kind: 'bot' | 'group' | 'flow', id: string) => void;
+  onTogglePin?: (kind: 'bot' | 'group' | 'flow' | 'project', id: string) => void;
   onSetSortMode?: (mode: SidebarSortMode) => void;
   onReorderItems?: (itemOrder: SidebarItemRef[]) => void;
   onReorderPins?: (pins: SidebarItemRef[]) => void;
@@ -550,6 +554,7 @@ export function Sidebar(props: {
         inboxBadge={inboxBadge()}
         inboxAriaLabel={inboxAriaLabel()}
         canCreate={props.canCreate !== false}
+        hasProjects={(props.projects?.length ?? 0) > 0}
         sortMode={sortMode()}
         showInlineSortToggle={showInlineSortToggle()}
         onSelectHost={props.onSelectHost}
@@ -561,61 +566,326 @@ export function Sidebar(props: {
         onNavigate={props.onNavigate}
       />
 
-      <SidebarGroupFilterBar
-        groups={filterPillGroups()}
-        activeGroupId={effectiveGroupFilter()}
-        onSelectGroup={setActiveGroupFilter}
-        sortMode={sortMode()}
-        showSortToggle={showBotSortToggle()}
-        onSetSortMode={(mode) => props.onSetSortMode?.(mode)}
-      />
+      <Show when={props.kind !== 'projects'}>
+        <SidebarGroupFilterBar
+          groups={filterPillGroups()}
+          activeGroupId={effectiveGroupFilter()}
+          onSelectGroup={setActiveGroupFilter}
+          sortMode={sortMode()}
+          showSortToggle={showBotSortToggle()}
+          onSetSortMode={(mode) => props.onSetSortMode?.(mode)}
+        />
+      </Show>
 
       <nav ref={navScrollEl} class="sidebar-scroll" aria-label={t(`desktop.base.${props.kind}`)}>
         <Show
-          when={props.kind === 'bots'}
+          when={props.kind !== 'projects'}
           fallback={
+            <SidebarProjectList
+              projects={props.projects ?? []}
+              selectedProject={props.selectedProject}
+              pinnedKeys={props.pinnedKeys}
+              onTogglePin={props.onTogglePin ? (id) => props.onTogglePin?.('project', id) : undefined}
+              onNavigate={props.onNavigate}
+            />
+          }
+        >
+          <Show
+            when={props.kind === 'bots'}
+            fallback={
+              <Show
+                when={props.flows.length > 0 || hasFlowGroups()}
+                fallback={<p class="sidebar-empty">{t('desktop.base.noFlows')}</p>}
+              >
+                <Show
+                  when={!focusedFlowSection()}
+                  fallback={
+                    <Show when={focusedFlowSection()}>
+                      {(focused) => (
+                        <SidebarFocusedGroup
+                          dataGroupAttr="flow"
+                          groupId={focused().group.id}
+                          groupName={focused().group.name}
+                          count={focused().items.length}
+                          canManage={canManageFlowGroups()}
+                          isMenuOpen={isGroupMenuOpen('flow_group', focused().group.id)}
+                          onPointerEnter={() => setAttentionHovered(true)}
+                          onPointerLeave={() => setAttentionHovered(false)}
+                          onContextMenu={(e) =>
+                            openGroupMenuFromContext(e, {
+                              kind: 'flow_group',
+                              group: focused().group,
+                              anchorPoint: { x: e.clientX, y: e.clientY },
+                            })
+                          }
+                          onOpenMenuClick={(e) =>
+                            openGroupMenuFromClick(e, {
+                              kind: 'flow_group',
+                              group: focused().group,
+                              anchorEl: e.currentTarget,
+                            })
+                          }
+                        >
+                          <For each={focused().items} keyed={(flow) => flow.id}>
+                            {(flow) => renderFlowRow(flow, () => isWaiting('flow', flow().id), true)}
+                          </For>
+                        </SidebarFocusedGroup>
+                      )}
+                    </Show>
+                  }
+                >
+                  <Show when={waitingFlows().length > 0}>
+                    <div
+                      class="sidebar-attention-section"
+                      onPointerEnter={() => setAttentionHovered(true)}
+                      onPointerLeave={() => setAttentionHovered(false)}
+                    >
+                      <div class="sidebar-group-label sidebar-group-label-attention">
+                        <span
+                          class={['sidebar-attention-dot', waitingFlowsHasDecide() ? 'is-decide' : 'is-fix']}
+                          aria-hidden="true"
+                        />
+                        <span>{t('common.list.needsAttention')}</span>
+                        <span class="sidebar-attention-count">{waitingFlows().length}</span>
+                      </div>
+                      <For each={waitingFlows()} keyed={(flow) => flow.id}>
+                        {(flow) => renderFlowRow(flow, true)}
+                      </For>
+                    </div>
+                    <Show when={pinnedFlows().length === 0 && !hasFlowGroups() && regularFlows().length > 0}>
+                      <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
+                    </Show>
+                  </Show>
+
+                  <Show when={pinnedFlows().length > 0}>
+                    <SidebarPinnedDock
+                      mode="flows"
+                      flows={pinnedFlows()}
+                      selectedFlow={props.selectedFlow}
+                      entityState={entityState}
+                      canReorderPins={Boolean(props.onReorderPins)}
+                      canOpenMenu={Boolean(props.onTogglePin) || canManageFlowGroups()}
+                      isMenuOpen={isRowMenuOpen}
+                      hasAnyMenuOpen={Boolean(contextMenu() || groupMenu())}
+                      drag={drag}
+                      onOpenMenu={openRowMenu}
+                      onNavigate={props.onNavigate}
+                    />
+                    <Show when={!hasFlowGroups() && regularFlows().length > 0}>
+                      <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
+                    </Show>
+                  </Show>
+
+                  <Show
+                    when={hasFlowGroups()}
+                    fallback={
+                      <For each={regularFlows()} keyed={(flow) => flow.id}>
+                        {(flow) => renderFlowRow(flow)}
+                      </For>
+                    }
+                  >
+                    <For each={groupedFlowSections()} keyed={(section) => section.group.id}>
+                      {(section) => {
+                        const collapseKey = () => `flow:${section().group.id}`;
+                        const isCollapsed = () => collapsedIds().has(collapseKey());
+                        return (
+                          <div class="sidebar-folder-section" data-flow-group-id={section().group.id}>
+                            <div
+                              class={[
+                                'sidebar-folder-header',
+                                {
+                                  'is-drop-target': drag.dropTargetGroupId() === collapseKey(),
+                                  'is-menu-open': isGroupMenuOpen('flow_group', section().group.id),
+                                  'is-collapsed': isCollapsed(),
+                                },
+                              ]}
+                              onContextMenu={(e) => {
+                                if (canManageFlowGroups())
+                                  openGroupMenuFromContext(e, {
+                                    kind: 'flow_group',
+                                    group: section().group,
+                                    anchorPoint: { x: e.clientX, y: e.clientY },
+                                  });
+                              }}
+                              draggable={canManageFlowGroups() && props.onReorderFlowGroups ? 'true' : 'false'}
+                              onDragStart={(e) => {
+                                drag.setDraggingFlowGroupId(section().group.id);
+                                e.dataTransfer?.setData('text/plain', `flow-folder:${section().group.id}`);
+                              }}
+                              onDragOver={(e) => {
+                                if ((!drag.draggingFlowId() || !canManageFlowGroups()) && !drag.draggingFlowGroupId())
+                                  return;
+                                e.preventDefault();
+                                drag.setDropTargetGroupId(collapseKey());
+                                if (isCollapsed() && drag.draggingFlowId()) {
+                                  drag.scheduleHoverExpand(collapseKey());
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (drag.dropTargetGroupId() === collapseKey()) drag.setDropTargetGroupId(undefined);
+                                drag.clearHoverExpandTimer();
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                drag.handleDropOntoFlowGroup(section().group.id);
+                              }}
+                              onDragEnd={drag.clearDrag}
+                            >
+                              <button
+                                type="button"
+                                class="sidebar-folder-toggle"
+                                aria-expanded={!isCollapsed() ? 'true' : 'false'}
+                                onClick={() => toggleCollapsed(collapseKey())}
+                              >
+                                <span class={['sidebar-folder-chevron', { 'is-open': !isCollapsed() }]}>
+                                  <Icon name="next" size="xs" />
+                                </span>
+                                <span class="sidebar-folder-name">{section().group.name}</span>
+                                <span class="sidebar-folder-count">{section().items.length}</span>
+                              </button>
+                              <Show when={canManageFlowGroups()}>
+                                <div class="sidebar-folder-actions">
+                                  <button
+                                    type="button"
+                                    class="sidebar-folder-action-btn"
+                                    aria-haspopup="menu"
+                                    aria-expanded={isGroupMenuOpen('flow_group', section().group.id) ? 'true' : 'false'}
+                                    aria-label={t('common.action.moreActions')}
+                                    title={t('common.action.moreActions')}
+                                    onClick={(e) =>
+                                      openGroupMenuFromClick(e, {
+                                        kind: 'flow_group',
+                                        group: section().group,
+                                        anchorEl: e.currentTarget,
+                                      })
+                                    }
+                                  >
+                                    <Icon name="more" size="sm" />
+                                  </button>
+                                </div>
+                              </Show>
+                            </div>
+                            <Collapse open={!isCollapsed()}>
+                              <For each={section().items} keyed={(flow) => flow.id}>
+                                {(flow) => renderFlowRow(flow)}
+                              </For>
+                            </Collapse>
+                          </div>
+                        );
+                      }}
+                    </For>
+
+                    <Show when={ungroupedFlows().length > 0}>
+                      <div class="sidebar-folder-section" data-flow-group-id="__ungrouped_flows__">
+                        <div
+                          class={[
+                            'sidebar-folder-header',
+                            {
+                              'is-drop-target': drag.dropTargetGroupId() === '__ungrouped__',
+                              'is-collapsed': collapsedIds().has('__ungrouped_flows__'),
+                            },
+                          ]}
+                          onDragOver={(e) => {
+                            if (!drag.draggingFlowId() || !canManageFlowGroups()) return;
+                            e.preventDefault();
+                            drag.setDropTargetGroupId('__ungrouped__');
+                          }}
+                          onDragLeave={() => {
+                            if (drag.dropTargetGroupId() === '__ungrouped__') drag.setDropTargetGroupId(undefined);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            drag.handleDropOntoFlowGroup(null);
+                          }}
+                        >
+                          <button
+                            type="button"
+                            class="sidebar-folder-toggle"
+                            aria-expanded={!collapsedIds().has('__ungrouped_flows__') ? 'true' : 'false'}
+                            onClick={() => toggleCollapsed('__ungrouped_flows__')}
+                          >
+                            <span
+                              class={[
+                                'sidebar-folder-chevron',
+                                { 'is-open': !collapsedIds().has('__ungrouped_flows__') },
+                              ]}
+                            >
+                              <Icon name="next" size="xs" />
+                            </span>
+                            <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
+                            <span class="sidebar-folder-count">{ungroupedFlows().length}</span>
+                          </button>
+                        </div>
+                        <Collapse open={!collapsedIds().has('__ungrouped_flows__')}>
+                          <For each={ungroupedFlows()} keyed={(flow) => flow.id}>
+                            {(flow) => renderFlowRow(flow)}
+                          </For>
+                        </Collapse>
+                      </div>
+                    </Show>
+                  </Show>
+
+                  <Show when={(props.archivedFlowsCount ?? 0) > 0}>
+                    <div class="sidebar-folder-section" data-testid="sidebar-archived-flows-entry">
+                      <a
+                        class="nav-link"
+                        href={href('flows/archived')}
+                        aria-current={props.page === 'flows' && !props.selectedFlow ? 'page' : undefined}
+                        onClick={props.onNavigate}
+                      >
+                        <Icon name="history" />
+                        <span>{t('common.list.archivedFlows')}</span>
+                        <span class="sidebar-folder-count">{props.archivedFlowsCount}</span>
+                      </a>
+                    </div>
+                  </Show>
+                </Show>
+              </Show>
+            }
+          >
             <Show
-              when={props.flows.length > 0 || hasFlowGroups()}
-              fallback={<p class="sidebar-empty">{t('desktop.base.noFlows')}</p>}
+              when={allRosterItems().length > 0 || hasGroups()}
+              fallback={<p class="sidebar-empty">{t('desktop.base.noBots')}</p>}
             >
               <Show
-                when={!focusedFlowSection()}
+                when={!focusedRosterSection()}
                 fallback={
-                  <Show when={focusedFlowSection()}>
+                  <Show when={focusedRosterSection()}>
                     {(focused) => (
                       <SidebarFocusedGroup
-                        dataGroupAttr="flow"
+                        dataGroupAttr="bot"
                         groupId={focused().group.id}
                         groupName={focused().group.name}
                         count={focused().items.length}
-                        canManage={canManageFlowGroups()}
-                        isMenuOpen={isGroupMenuOpen('flow_group', focused().group.id)}
+                        canManage={canManageGroups()}
+                        isMenuOpen={isGroupMenuOpen('bot_group', focused().group.id)}
                         onPointerEnter={() => setAttentionHovered(true)}
                         onPointerLeave={() => setAttentionHovered(false)}
                         onContextMenu={(e) =>
                           openGroupMenuFromContext(e, {
-                            kind: 'flow_group',
+                            kind: 'bot_group',
                             group: focused().group,
                             anchorPoint: { x: e.clientX, y: e.clientY },
                           })
                         }
                         onOpenMenuClick={(e) =>
                           openGroupMenuFromClick(e, {
-                            kind: 'flow_group',
+                            kind: 'bot_group',
                             group: focused().group,
                             anchorEl: e.currentTarget,
                           })
                         }
                       >
-                        <For each={focused().items} keyed={(flow) => flow.id}>
-                          {(flow) => renderFlowRow(flow, () => isWaiting('flow', flow().id), true)}
+                        <For each={focused().items} keyed={(item) => `${item.kind}:${item.id}`}>
+                          {(item) => renderRosterRow(item, () => isWaiting(item().kind, item().id), true)}
                         </For>
                       </SidebarFocusedGroup>
                     )}
                   </Show>
                 }
               >
-                <Show when={waitingFlows().length > 0}>
+                {/* Needs attention section above Pinned */}
+                <Show when={waitingRoster().length > 0}>
                   <div
                     class="sidebar-attention-section"
                     onPointerEnter={() => setAttentionHovered(true)}
@@ -623,92 +893,97 @@ export function Sidebar(props: {
                   >
                     <div class="sidebar-group-label sidebar-group-label-attention">
                       <span
-                        class={['sidebar-attention-dot', waitingFlowsHasDecide() ? 'is-decide' : 'is-fix']}
+                        class={['sidebar-attention-dot', waitingRosterHasDecide() ? 'is-decide' : 'is-fix']}
                         aria-hidden="true"
                       />
                       <span>{t('common.list.needsAttention')}</span>
-                      <span class="sidebar-attention-count">{waitingFlows().length}</span>
+                      <span class="sidebar-attention-count">{waitingRoster().length}</span>
                     </div>
-                    <For each={waitingFlows()} keyed={(flow) => flow.id}>
-                      {(flow) => renderFlowRow(flow, true)}
+                    <For each={waitingRoster()} keyed={(item) => `${item.kind}:${item.id}`}>
+                      {(item) => renderRosterRow(item, true)}
                     </For>
                   </div>
-                  <Show when={pinnedFlows().length === 0 && !hasFlowGroups() && regularFlows().length > 0}>
-                    <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
+                  <Show when={pinnedRoster().length === 0 && !hasGroups() && regularRoster().length > 0}>
+                    <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
                   </Show>
                 </Show>
 
-                <Show when={pinnedFlows().length > 0}>
+                {/* Pinned Companion Dock */}
+                <Show when={pinnedRoster().length > 0}>
                   <SidebarPinnedDock
-                    mode="flows"
-                    flows={pinnedFlows()}
-                    selectedFlow={props.selectedFlow}
+                    mode="roster"
+                    rosterItems={pinnedRoster()}
+                    selectedBot={props.selectedBot}
+                    selectedGroupChat={props.selectedGroupChat}
+                    activeToolByEntity={props.activeToolByEntity}
                     entityState={entityState}
                     canReorderPins={Boolean(props.onReorderPins)}
-                    canOpenMenu={Boolean(props.onTogglePin) || canManageFlowGroups()}
+                    canOpenMenu={canManageGroups() || Boolean(props.onTogglePin)}
                     isMenuOpen={isRowMenuOpen}
                     hasAnyMenuOpen={Boolean(contextMenu() || groupMenu())}
                     drag={drag}
                     onOpenMenu={openRowMenu}
                     onNavigate={props.onNavigate}
                   />
-                  <Show when={!hasFlowGroups() && regularFlows().length > 0}>
-                    <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
+                  <Show when={!hasGroups() && regularRoster().length > 0}>
+                    <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
                   </Show>
                 </Show>
 
+                {/* Zero-group state: calm flat list */}
                 <Show
-                  when={hasFlowGroups()}
+                  when={hasGroups()}
                   fallback={
-                    <For each={regularFlows()} keyed={(flow) => flow.id}>
-                      {(flow) => renderFlowRow(flow)}
+                    <For each={regularRoster()} keyed={(item) => `${item.kind}:${item.id}`}>
+                      {(item) => renderRosterRow(item)}
                     </For>
                   }
                 >
-                  <For each={groupedFlowSections()} keyed={(section) => section.group.id}>
+                  <For each={groupedSections()} keyed={(section) => section.group.id}>
                     {(section) => {
-                      const collapseKey = () => `flow:${section().group.id}`;
-                      const isCollapsed = () => collapsedIds().has(collapseKey());
+                      const isCollapsed = () => collapsedIds().has(section().group.id);
+                      const unreadCount = () => countRosterUnread(section().items);
+                      const showCollapsedUnread = () => isCollapsed() && unreadCount() > 0;
                       return (
-                        <div class="sidebar-folder-section" data-flow-group-id={section().group.id}>
+                        <div class="sidebar-folder-section" data-group-id={section().group.id}>
                           <div
                             class={[
                               'sidebar-folder-header',
                               {
-                                'is-drop-target': drag.dropTargetGroupId() === collapseKey(),
-                                'is-menu-open': isGroupMenuOpen('flow_group', section().group.id),
+                                'is-drop-target': drag.dropTargetGroupId() === section().group.id,
+                                'is-menu-open': isGroupMenuOpen('bot_group', section().group.id),
                                 'is-collapsed': isCollapsed(),
+                                'has-collapsed-unread': showCollapsedUnread(),
                               },
                             ]}
                             onContextMenu={(e) => {
-                              if (canManageFlowGroups())
+                              if (canManageGroups())
                                 openGroupMenuFromContext(e, {
-                                  kind: 'flow_group',
+                                  kind: 'bot_group',
                                   group: section().group,
                                   anchorPoint: { x: e.clientX, y: e.clientY },
                                 });
                             }}
-                            draggable={canManageFlowGroups() && props.onReorderFlowGroups ? 'true' : 'false'}
+                            draggable={canManageGroups() && props.onReorderGroups ? 'true' : 'false'}
                             onDragStart={(e) => {
-                              drag.setDraggingFlowGroupId(section().group.id);
-                              e.dataTransfer?.setData('text/plain', `flow-folder:${section().group.id}`);
+                              drag.setDraggingGroupId(section().group.id);
+                              e.dataTransfer?.setData('text/plain', `folder:${section().group.id}`);
                             }}
                             onDragOver={(e) => {
-                              if ((!drag.draggingFlowId() || !canManageFlowGroups()) && !drag.draggingFlowGroupId())
-                                return;
+                              if ((!drag.draggingItem() || !canManageGroups()) && !drag.draggingGroupId()) return;
                               e.preventDefault();
-                              drag.setDropTargetGroupId(collapseKey());
-                              if (isCollapsed() && drag.draggingFlowId()) {
-                                drag.scheduleHoverExpand(collapseKey());
+                              drag.setDropTargetGroupId(section().group.id);
+                              if (isCollapsed() && drag.draggingItem()) {
+                                drag.scheduleHoverExpand(section().group.id);
                               }
                             }}
                             onDragLeave={() => {
-                              if (drag.dropTargetGroupId() === collapseKey()) drag.setDropTargetGroupId(undefined);
+                              if (drag.dropTargetGroupId() === section().group.id) drag.setDropTargetGroupId(undefined);
                               drag.clearHoverExpandTimer();
                             }}
                             onDrop={(e) => {
                               e.preventDefault();
-                              drag.handleDropOntoFlowGroup(section().group.id);
+                              drag.handleDropOntoGroup(section().group.id);
                             }}
                             onDragEnd={drag.clearDrag}
                           >
@@ -716,26 +991,34 @@ export function Sidebar(props: {
                               type="button"
                               class="sidebar-folder-toggle"
                               aria-expanded={!isCollapsed() ? 'true' : 'false'}
-                              onClick={() => toggleCollapsed(collapseKey())}
+                              onClick={() => toggleCollapsed(section().group.id)}
                             >
                               <span class={['sidebar-folder-chevron', { 'is-open': !isCollapsed() }]}>
                                 <Icon name="next" size="xs" />
                               </span>
                               <span class="sidebar-folder-name">{section().group.name}</span>
                               <span class="sidebar-folder-count">{section().items.length}</span>
+                              <Show when={showCollapsedUnread()}>
+                                <span class="sidebar-folder-unread-meta">
+                                  <span class="sidebar-folder-unread-text">
+                                    {t('desktop.nav.collapsedGroupUnread', { count: unreadCount() })}
+                                  </span>
+                                  <span class="sidebar-folder-unread-dot" aria-hidden="true" />
+                                </span>
+                              </Show>
                             </button>
-                            <Show when={canManageFlowGroups()}>
+                            <Show when={canManageGroups()}>
                               <div class="sidebar-folder-actions">
                                 <button
                                   type="button"
                                   class="sidebar-folder-action-btn"
                                   aria-haspopup="menu"
-                                  aria-expanded={isGroupMenuOpen('flow_group', section().group.id) ? 'true' : 'false'}
+                                  aria-expanded={isGroupMenuOpen('bot_group', section().group.id) ? 'true' : 'false'}
                                   aria-label={t('common.action.moreActions')}
                                   title={t('common.action.moreActions')}
                                   onClick={(e) =>
                                     openGroupMenuFromClick(e, {
-                                      kind: 'flow_group',
+                                      kind: 'bot_group',
                                       group: section().group,
                                       anchorEl: e.currentTarget,
                                     })
@@ -747,8 +1030,8 @@ export function Sidebar(props: {
                             </Show>
                           </div>
                           <Collapse open={!isCollapsed()}>
-                            <For each={section().items} keyed={(flow) => flow.id}>
-                              {(flow) => renderFlowRow(flow)}
+                            <For each={section().items} keyed={(item) => `${item.kind}:${item.id}`}>
+                              {(item) => renderRosterRow(item)}
                             </For>
                           </Collapse>
                         </div>
@@ -756,18 +1039,21 @@ export function Sidebar(props: {
                     }}
                   </For>
 
-                  <Show when={ungroupedFlows().length > 0}>
-                    <div class="sidebar-folder-section" data-flow-group-id="__ungrouped_flows__">
+                  {/* Ungrouped section: automatically hidden when empty */}
+                  <Show when={ungroupedItems().length > 0}>
+                    <div class="sidebar-folder-section" data-group-id="__ungrouped__">
                       <div
                         class={[
                           'sidebar-folder-header',
                           {
                             'is-drop-target': drag.dropTargetGroupId() === '__ungrouped__',
-                            'is-collapsed': collapsedIds().has('__ungrouped_flows__'),
+                            'is-collapsed': collapsedIds().has('__ungrouped__'),
+                            'has-collapsed-unread':
+                              collapsedIds().has('__ungrouped__') && countRosterUnread(ungroupedItems()) > 0,
                           },
                         ]}
                         onDragOver={(e) => {
-                          if (!drag.draggingFlowId() || !canManageFlowGroups()) return;
+                          if (!drag.draggingItem() || !canManageGroups()) return;
                           e.preventDefault();
                           drag.setDropTargetGroupId('__ungrouped__');
                         }}
@@ -776,319 +1062,53 @@ export function Sidebar(props: {
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          drag.handleDropOntoFlowGroup(null);
+                          drag.handleDropOntoGroup(null);
                         }}
                       >
                         <button
                           type="button"
                           class="sidebar-folder-toggle"
-                          aria-expanded={!collapsedIds().has('__ungrouped_flows__') ? 'true' : 'false'}
-                          onClick={() => toggleCollapsed('__ungrouped_flows__')}
+                          aria-expanded={!collapsedIds().has('__ungrouped__') ? 'true' : 'false'}
+                          onClick={() => toggleCollapsed('__ungrouped__')}
                         >
-                          <span
-                            class={[
-                              'sidebar-folder-chevron',
-                              { 'is-open': !collapsedIds().has('__ungrouped_flows__') },
-                            ]}
-                          >
+                          <span class={['sidebar-folder-chevron', { 'is-open': !collapsedIds().has('__ungrouped__') }]}>
                             <Icon name="next" size="xs" />
                           </span>
                           <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
-                          <span class="sidebar-folder-count">{ungroupedFlows().length}</span>
+                          <span class="sidebar-folder-count">{ungroupedItems().length}</span>
+                          <Show when={collapsedIds().has('__ungrouped__') && countRosterUnread(ungroupedItems()) > 0}>
+                            <span class="sidebar-folder-unread-meta">
+                              <span class="sidebar-folder-unread-text">
+                                {t('desktop.nav.collapsedGroupUnread', { count: countRosterUnread(ungroupedItems()) })}
+                              </span>
+                              <span class="sidebar-folder-unread-dot" aria-hidden="true" />
+                            </span>
+                          </Show>
                         </button>
                       </div>
-                      <Collapse open={!collapsedIds().has('__ungrouped_flows__')}>
-                        <For each={ungroupedFlows()} keyed={(flow) => flow.id}>
-                          {(flow) => renderFlowRow(flow)}
+                      <Collapse open={!collapsedIds().has('__ungrouped__')}>
+                        <For each={ungroupedItems()} keyed={(item) => `${item.kind}:${item.id}`}>
+                          {(item) => renderRosterRow(item)}
                         </For>
                       </Collapse>
                     </div>
                   </Show>
                 </Show>
 
-                <Show when={(props.archivedFlowsCount ?? 0) > 0}>
-                  <div class="sidebar-folder-section" data-testid="sidebar-archived-flows-entry">
+                <Show when={(props.archivedRosterCount ?? 0) > 0}>
+                  <div class="sidebar-folder-section" data-testid="sidebar-archived-entry">
                     <a
                       class="nav-link"
-                      href={href('flows/archived')}
-                      aria-current={props.page === 'flows' && !props.selectedFlow ? 'page' : undefined}
+                      href={href('bots/archived')}
+                      aria-current={props.page === 'bots' && !props.selectedBot ? 'page' : undefined}
                       onClick={props.onNavigate}
                     >
                       <Icon name="history" />
-                      <span>{t('common.list.archivedFlows')}</span>
-                      <span class="sidebar-folder-count">{props.archivedFlowsCount}</span>
+                      <span>{t('common.state.archived')}</span>
+                      <span class="sidebar-folder-count">{props.archivedRosterCount}</span>
                     </a>
                   </div>
                 </Show>
-              </Show>
-            </Show>
-          }
-        >
-          <Show
-            when={allRosterItems().length > 0 || hasGroups()}
-            fallback={<p class="sidebar-empty">{t('desktop.base.noBots')}</p>}
-          >
-            <Show
-              when={!focusedRosterSection()}
-              fallback={
-                <Show when={focusedRosterSection()}>
-                  {(focused) => (
-                    <SidebarFocusedGroup
-                      dataGroupAttr="bot"
-                      groupId={focused().group.id}
-                      groupName={focused().group.name}
-                      count={focused().items.length}
-                      canManage={canManageGroups()}
-                      isMenuOpen={isGroupMenuOpen('bot_group', focused().group.id)}
-                      onPointerEnter={() => setAttentionHovered(true)}
-                      onPointerLeave={() => setAttentionHovered(false)}
-                      onContextMenu={(e) =>
-                        openGroupMenuFromContext(e, {
-                          kind: 'bot_group',
-                          group: focused().group,
-                          anchorPoint: { x: e.clientX, y: e.clientY },
-                        })
-                      }
-                      onOpenMenuClick={(e) =>
-                        openGroupMenuFromClick(e, {
-                          kind: 'bot_group',
-                          group: focused().group,
-                          anchorEl: e.currentTarget,
-                        })
-                      }
-                    >
-                      <For each={focused().items} keyed={(item) => `${item.kind}:${item.id}`}>
-                        {(item) => renderRosterRow(item, () => isWaiting(item().kind, item().id), true)}
-                      </For>
-                    </SidebarFocusedGroup>
-                  )}
-                </Show>
-              }
-            >
-              {/* Needs attention section above Pinned */}
-              <Show when={waitingRoster().length > 0}>
-                <div
-                  class="sidebar-attention-section"
-                  onPointerEnter={() => setAttentionHovered(true)}
-                  onPointerLeave={() => setAttentionHovered(false)}
-                >
-                  <div class="sidebar-group-label sidebar-group-label-attention">
-                    <span
-                      class={['sidebar-attention-dot', waitingRosterHasDecide() ? 'is-decide' : 'is-fix']}
-                      aria-hidden="true"
-                    />
-                    <span>{t('common.list.needsAttention')}</span>
-                    <span class="sidebar-attention-count">{waitingRoster().length}</span>
-                  </div>
-                  <For each={waitingRoster()} keyed={(item) => `${item.kind}:${item.id}`}>
-                    {(item) => renderRosterRow(item, true)}
-                  </For>
-                </div>
-                <Show when={pinnedRoster().length === 0 && !hasGroups() && regularRoster().length > 0}>
-                  <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
-                </Show>
-              </Show>
-
-              {/* Pinned Companion Dock */}
-              <Show when={pinnedRoster().length > 0}>
-                <SidebarPinnedDock
-                  mode="roster"
-                  rosterItems={pinnedRoster()}
-                  selectedBot={props.selectedBot}
-                  selectedGroupChat={props.selectedGroupChat}
-                  activeToolByEntity={props.activeToolByEntity}
-                  entityState={entityState}
-                  canReorderPins={Boolean(props.onReorderPins)}
-                  canOpenMenu={canManageGroups() || Boolean(props.onTogglePin)}
-                  isMenuOpen={isRowMenuOpen}
-                  hasAnyMenuOpen={Boolean(contextMenu() || groupMenu())}
-                  drag={drag}
-                  onOpenMenu={openRowMenu}
-                  onNavigate={props.onNavigate}
-                />
-                <Show when={!hasGroups() && regularRoster().length > 0}>
-                  <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
-                </Show>
-              </Show>
-
-              {/* Zero-group state: calm flat list */}
-              <Show
-                when={hasGroups()}
-                fallback={
-                  <For each={regularRoster()} keyed={(item) => `${item.kind}:${item.id}`}>
-                    {(item) => renderRosterRow(item)}
-                  </For>
-                }
-              >
-                <For each={groupedSections()} keyed={(section) => section.group.id}>
-                  {(section) => {
-                    const isCollapsed = () => collapsedIds().has(section().group.id);
-                    const unreadCount = () => countRosterUnread(section().items);
-                    const showCollapsedUnread = () => isCollapsed() && unreadCount() > 0;
-                    return (
-                      <div class="sidebar-folder-section" data-group-id={section().group.id}>
-                        <div
-                          class={[
-                            'sidebar-folder-header',
-                            {
-                              'is-drop-target': drag.dropTargetGroupId() === section().group.id,
-                              'is-menu-open': isGroupMenuOpen('bot_group', section().group.id),
-                              'is-collapsed': isCollapsed(),
-                              'has-collapsed-unread': showCollapsedUnread(),
-                            },
-                          ]}
-                          onContextMenu={(e) => {
-                            if (canManageGroups())
-                              openGroupMenuFromContext(e, {
-                                kind: 'bot_group',
-                                group: section().group,
-                                anchorPoint: { x: e.clientX, y: e.clientY },
-                              });
-                          }}
-                          draggable={canManageGroups() && props.onReorderGroups ? 'true' : 'false'}
-                          onDragStart={(e) => {
-                            drag.setDraggingGroupId(section().group.id);
-                            e.dataTransfer?.setData('text/plain', `folder:${section().group.id}`);
-                          }}
-                          onDragOver={(e) => {
-                            if ((!drag.draggingItem() || !canManageGroups()) && !drag.draggingGroupId()) return;
-                            e.preventDefault();
-                            drag.setDropTargetGroupId(section().group.id);
-                            if (isCollapsed() && drag.draggingItem()) {
-                              drag.scheduleHoverExpand(section().group.id);
-                            }
-                          }}
-                          onDragLeave={() => {
-                            if (drag.dropTargetGroupId() === section().group.id) drag.setDropTargetGroupId(undefined);
-                            drag.clearHoverExpandTimer();
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            drag.handleDropOntoGroup(section().group.id);
-                          }}
-                          onDragEnd={drag.clearDrag}
-                        >
-                          <button
-                            type="button"
-                            class="sidebar-folder-toggle"
-                            aria-expanded={!isCollapsed() ? 'true' : 'false'}
-                            onClick={() => toggleCollapsed(section().group.id)}
-                          >
-                            <span class={['sidebar-folder-chevron', { 'is-open': !isCollapsed() }]}>
-                              <Icon name="next" size="xs" />
-                            </span>
-                            <span class="sidebar-folder-name">{section().group.name}</span>
-                            <span class="sidebar-folder-count">{section().items.length}</span>
-                            <Show when={showCollapsedUnread()}>
-                              <span class="sidebar-folder-unread-meta">
-                                <span class="sidebar-folder-unread-text">
-                                  {t('desktop.nav.collapsedGroupUnread', { count: unreadCount() })}
-                                </span>
-                                <span class="sidebar-folder-unread-dot" aria-hidden="true" />
-                              </span>
-                            </Show>
-                          </button>
-                          <Show when={canManageGroups()}>
-                            <div class="sidebar-folder-actions">
-                              <button
-                                type="button"
-                                class="sidebar-folder-action-btn"
-                                aria-haspopup="menu"
-                                aria-expanded={isGroupMenuOpen('bot_group', section().group.id) ? 'true' : 'false'}
-                                aria-label={t('common.action.moreActions')}
-                                title={t('common.action.moreActions')}
-                                onClick={(e) =>
-                                  openGroupMenuFromClick(e, {
-                                    kind: 'bot_group',
-                                    group: section().group,
-                                    anchorEl: e.currentTarget,
-                                  })
-                                }
-                              >
-                                <Icon name="more" size="sm" />
-                              </button>
-                            </div>
-                          </Show>
-                        </div>
-                        <Collapse open={!isCollapsed()}>
-                          <For each={section().items} keyed={(item) => `${item.kind}:${item.id}`}>
-                            {(item) => renderRosterRow(item)}
-                          </For>
-                        </Collapse>
-                      </div>
-                    );
-                  }}
-                </For>
-
-                {/* Ungrouped section: automatically hidden when empty */}
-                <Show when={ungroupedItems().length > 0}>
-                  <div class="sidebar-folder-section" data-group-id="__ungrouped__">
-                    <div
-                      class={[
-                        'sidebar-folder-header',
-                        {
-                          'is-drop-target': drag.dropTargetGroupId() === '__ungrouped__',
-                          'is-collapsed': collapsedIds().has('__ungrouped__'),
-                          'has-collapsed-unread':
-                            collapsedIds().has('__ungrouped__') && countRosterUnread(ungroupedItems()) > 0,
-                        },
-                      ]}
-                      onDragOver={(e) => {
-                        if (!drag.draggingItem() || !canManageGroups()) return;
-                        e.preventDefault();
-                        drag.setDropTargetGroupId('__ungrouped__');
-                      }}
-                      onDragLeave={() => {
-                        if (drag.dropTargetGroupId() === '__ungrouped__') drag.setDropTargetGroupId(undefined);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        drag.handleDropOntoGroup(null);
-                      }}
-                    >
-                      <button
-                        type="button"
-                        class="sidebar-folder-toggle"
-                        aria-expanded={!collapsedIds().has('__ungrouped__') ? 'true' : 'false'}
-                        onClick={() => toggleCollapsed('__ungrouped__')}
-                      >
-                        <span class={['sidebar-folder-chevron', { 'is-open': !collapsedIds().has('__ungrouped__') }]}>
-                          <Icon name="next" size="xs" />
-                        </span>
-                        <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
-                        <span class="sidebar-folder-count">{ungroupedItems().length}</span>
-                        <Show when={collapsedIds().has('__ungrouped__') && countRosterUnread(ungroupedItems()) > 0}>
-                          <span class="sidebar-folder-unread-meta">
-                            <span class="sidebar-folder-unread-text">
-                              {t('desktop.nav.collapsedGroupUnread', { count: countRosterUnread(ungroupedItems()) })}
-                            </span>
-                            <span class="sidebar-folder-unread-dot" aria-hidden="true" />
-                          </span>
-                        </Show>
-                      </button>
-                    </div>
-                    <Collapse open={!collapsedIds().has('__ungrouped__')}>
-                      <For each={ungroupedItems()} keyed={(item) => `${item.kind}:${item.id}`}>
-                        {(item) => renderRosterRow(item)}
-                      </For>
-                    </Collapse>
-                  </div>
-                </Show>
-              </Show>
-
-              <Show when={(props.archivedRosterCount ?? 0) > 0}>
-                <div class="sidebar-folder-section" data-testid="sidebar-archived-entry">
-                  <a
-                    class="nav-link"
-                    href={href('bots/archived')}
-                    aria-current={props.page === 'bots' && !props.selectedBot ? 'page' : undefined}
-                    onClick={props.onNavigate}
-                  >
-                    <Icon name="history" />
-                    <span>{t('common.state.archived')}</span>
-                    <span class="sidebar-folder-count">{props.archivedRosterCount}</span>
-                  </a>
-                </div>
               </Show>
             </Show>
           </Show>

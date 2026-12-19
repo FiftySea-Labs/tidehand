@@ -1,0 +1,284 @@
+import type { Item } from './host';
+
+export const PROJECT_MANIFEST_SCHEMA_VERSION = 1;
+export const PROJECT_METADATA_DIR = '.tidehand';
+export const PROJECT_MANIFEST_FILE = 'project.json';
+export const PROJECT_AUTOMATIONS_FILE = 'automations.json';
+export const PROJECT_MEMORY_DIR = 'memory';
+export const PROJECT_MEMORY_INDEX_FILE = 'MEMORY.md';
+export const PROJECT_DEFAULT_INSTRUCTIONS_FILE = 'PROJECT.md';
+export const PROJECT_MEMORY_SOFT_BYTES = 4 * 1024;
+export const PROJECT_MEMORY_HARD_BYTES = 6 * 1024;
+export const MAX_PROJECT_EXTRA_READ_PATHS = 8;
+export const MAX_PROJECT_PINNED_FILES = 12;
+export const MAX_PROJECT_REMOTE_EDIT_BYTES = 1024 * 1024; // 1 MiB
+
+export type ProjectStatus = 'active' | 'archived';
+export type ProjectGrantMode = 'none' | 'view_only' | 'collaborate' | 'manage';
+export type ProjectEntityKind = 'bot' | 'group' | 'flow';
+export type ProjectFileCapabilityTier = 'editable' | 'view_only' | 'external_only';
+
+export interface ProjectSyncEnvFlags {
+  isCloudSynced?: 'icloud' | 'dropbox' | 'onedrive';
+  isObsidianVault?: boolean;
+  isGitRepo?: boolean;
+}
+
+export interface ProjectRecord extends Item {
+  id: string;
+  version: number;
+  name: string;
+  icon?: string;
+  color?: string;
+  /** Canonical realpath of the bound local folder (Git worktrees collapse to main repo root). */
+  rootPath: string;
+  /** Optional additional read-only reference directories (canonical realpaths). */
+  extraReadPaths: string[];
+  syncEnvFlags?: ProjectSyncEnvFlags;
+  templateId?: string;
+  templateVersion?: number;
+  /** Default BOT for the project; acts as single-writer for project shared memory. */
+  leadBotId: string;
+  memberBotIds: string[];
+  groupChatIds: string[];
+  flowIds: string[];
+  archived: boolean;
+  lastActivityAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ProjectQuickActionKind =
+  | 'capture_modal'
+  | 'a2ui_form'
+  | 'run_flow'
+  | 'dispatch_group'
+  | 'prompt_bot'
+  | 'run_automation';
+
+export interface ProjectQuickAction {
+  id: string;
+  label: string;
+  icon?: string;
+  kind: ProjectQuickActionKind;
+  targetDir?: string;
+  flowKey?: string;
+  groupKey?: string;
+  formId?: string;
+  automationKey?: string;
+  promptTemplate?: string;
+  promptForFiles?: boolean;
+}
+
+export interface ProjectManifestV1 {
+  schemaVersion: number;
+  name?: string;
+  icon?: string;
+  color?: string;
+  templateId?: string;
+  templateVersion?: number;
+  instructionsFile?: string;
+  inboxDir?: string;
+  /** Subdirectories protected from AI writes/edits/deletes (companion *.notes.md files remain allowed). */
+  immutableDirs?: string[];
+  /** Relative file paths pinned at the top of the project file tree. */
+  pinnedFiles?: string[];
+  actions?: ProjectQuickAction[];
+}
+
+export interface ProjectAutomationScheduleSpec {
+  key: string;
+  name: string;
+  cron: string;
+  silentByDefault?: boolean;
+  target: 'lead_bot' | 'flow';
+  targetKey?: string;
+  instruction?: string;
+}
+
+export interface ProjectAutomationWatcherSpec {
+  key: string;
+  name: string;
+  kind: 'file_added' | 'file_changed' | 'git_change';
+  relativePath: string;
+  glob?: string;
+  cooldownSeconds?: number;
+  silentByDefault?: boolean;
+  instruction: string;
+}
+
+export interface ProjectAutomationsManifestV1 {
+  schemaVersion: number;
+  schedules?: ProjectAutomationScheduleSpec[];
+  watchers?: ProjectAutomationWatcherSpec[];
+}
+
+export interface ProjectAutomationConsentRecord extends Item {
+  id: string; // `${projectId}:${automationKey}`
+  projectId: string;
+  automationKey: string;
+  approvedSha256: string;
+  approvedAt: number;
+  approvedByPrincipalId: string;
+}
+
+export interface ProjectAutomationStatusItem {
+  key: string;
+  kind: 'schedule' | 'watcher';
+  name: string;
+  sha256: string;
+  status: 'approved' | 'pending_consent';
+  approvedAt?: number;
+  spec: ProjectAutomationScheduleSpec | ProjectAutomationWatcherSpec;
+}
+
+export interface ProjectFileIndexRecord extends Item {
+  id: string; // `${projectId}:${relPath}`
+  projectId: string;
+  relPath: string;
+  mtimeMs: number;
+  size: number;
+  ext: string;
+  title?: string;
+  frontmatter?: Record<string, unknown>;
+  sidecarRelPath?: string;
+  pageCount?: number;
+  updatedAt: number;
+}
+
+export interface ProjectMemoryFileEntry {
+  fileName: string;
+  relPath: string;
+  isIndex: boolean;
+  bytes: number;
+  sha256: string;
+  updatedAt: number;
+  preview: string;
+}
+
+export interface ProjectFileCapabilityInfo {
+  relPath: string;
+  tier: ProjectFileCapabilityTier;
+  /** True when the current caller may edit this file inside TideHand. */
+  editable: boolean;
+  /** True when AI tools are blocked from mutating the source file (companion *.notes.md allowed). */
+  aiReadOnly: boolean;
+  /** Optional relative path to an existing companion `*.notes.md` file. */
+  companionNotesRelPath?: string;
+  reason?: string;
+}
+
+export interface ProjectConversationSummary {
+  sessionId: string;
+  kind: 'bot' | 'group';
+  entityId: string;
+  entityName: string;
+  title: string;
+  updatedAt: number;
+  createdAt: number;
+  messageCount: number;
+  referencedRelPaths: string[];
+  rolloverFromSessionId?: string;
+  hasHandoffSummary: boolean;
+}
+
+export interface ProjectRolloverEvaluation {
+  shouldRollover: boolean;
+  reason?: 'daily_idle' | 'context_threshold';
+  idleHours?: number;
+  contextRatio?: number;
+  turnCount: number;
+}
+
+export interface ProjectCrossTopicNudge {
+  shouldNudge: boolean;
+  currentFocusDir?: string;
+  newTargetDir?: string;
+  newFileRelPath?: string;
+}
+
+export interface ProjectConfigBundle {
+  format: 'tidehand-project-config-v1';
+  exportedAt: number;
+  projectName: string;
+  instructionsFileName?: string;
+  instructionsContent?: string;
+  manifest?: ProjectManifestV1;
+  automations?: ProjectAutomationsManifestV1;
+  memoryFiles: Array<{ fileName: string; content: string }>;
+}
+
+export type ProjectFileFilterKind = 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+export type ProjectFileSortMode = 'name' | 'recent';
+
+export interface ProjectFileEntry {
+  name: string;
+  relPath: string;
+  kind: 'file' | 'dir';
+  ext: string;
+  size: number;
+  mtimeMs: number;
+  tier: ProjectFileCapabilityTier;
+  editable: boolean;
+  aiReadOnly: boolean;
+  pinned?: boolean;
+  companionNotesRelPath?: string;
+  hasCompanionNotes?: boolean;
+  childCount?: number;
+  frontmatter?: Record<string, string | string[] | number | boolean>;
+  title?: string;
+}
+
+export interface ProjectCsvPreview {
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+}
+
+export interface ProjectFileReadResult {
+  relPath: string;
+  name: string;
+  ext: string;
+  size: number;
+  mtimeMs: number;
+  sha256?: string;
+  content?: string;
+  binary?: boolean;
+  mimeType?: string;
+  dataUrl?: string;
+  truncated?: boolean;
+  frontmatter?: Record<string, string | string[] | number | boolean>;
+  csvPreview?: ProjectCsvPreview;
+  capability: ProjectFileCapabilityInfo;
+}
+
+export type ProjectScheduleHealthDot = 'ok' | 'quiet' | 'fail' | 'running' | 'empty';
+
+export interface ProjectScheduleItem {
+  id: string;
+  version?: number;
+  kind: 'schedule' | 'watcher';
+  name: string;
+  enabled: boolean;
+  targetKind: 'bot' | 'flow';
+  targetId: string;
+  targetName: string;
+  rhythmLabel: string;
+  nextAt?: number;
+  recentDots: ProjectScheduleHealthDot[];
+  lastStatus: 'ok' | 'quiet' | 'fail' | 'running' | 'idle';
+  lastSummary?: string;
+  lastRunId?: string;
+  lastRanAt?: number;
+  hasFailure: boolean;
+}
+
+export interface ProjectSchedulesSummary {
+  enabledCount: number;
+  executedTodayCount: number;
+  failedCount: number;
+  nextAt?: number;
+  items: ProjectScheduleItem[];
+  pendingConsents: ProjectAutomationStatusItem[];
+}

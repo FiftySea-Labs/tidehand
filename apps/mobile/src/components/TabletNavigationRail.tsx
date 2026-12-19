@@ -30,11 +30,20 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
   pendingAttentionCount: number;
   inboxUnreadCount?: number;
   showLibrary: boolean;
+  showProjects?: boolean;
   onSelectDomain: (domain: Exclude<TabletDomain, 'modal'>) => void;
 }) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
-  const { activeDomain, language, pendingAttentionCount, inboxUnreadCount = 0, showLibrary, onSelectDomain } = props;
+  const {
+    activeDomain,
+    language,
+    pendingAttentionCount,
+    inboxUnreadCount = 0,
+    showLibrary,
+    showProjects = false,
+    onSelectDomain,
+  } = props;
   const inboxBadge = resolveInboxNavBadge({ actionable: pendingAttentionCount, unread: inboxUnreadCount });
   const inboxAccessibilityLabel = inboxBadge.count
     ? tMobile(language, 'inbox.badge.aria', { count: inboxBadge.count })
@@ -55,6 +64,16 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
       label: translateMobile(language, 'tabFlows'),
       testID: 'tabletRail.flows',
     },
+    ...(showProjects
+      ? [
+          {
+            domain: 'projects' as const,
+            icon: 'folder' as const,
+            label: tMobile(language, 'mobile.projects.title'),
+            testID: 'tabletRail.projects',
+          },
+        ]
+      : []),
     {
       domain: 'schedules',
       icon: 'clock',

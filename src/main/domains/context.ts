@@ -164,10 +164,11 @@ export function buildWarmCompactionInstruction(instructions?: string): string {
 }
 
 /**
- * Reads AGENTS.md or CLAUDE.md from an explicitly bound BOT workspace directory, bounded to 32 KB.
+ * Reads AGENTS.md, CLAUDE.md, or PROJECT.md from an explicitly bound workspace directory, bounded to 32 KB.
  */
 export function readWorkspaceInstructions(
   workspacePath?: string,
+  preferredFileName?: string,
 ): { fileName: string; content: string; realPath: string; digest: string } | undefined {
   if (!workspacePath) return undefined;
   let root: string;
@@ -176,7 +177,13 @@ export function readWorkspaceInstructions(
   } catch {
     return undefined;
   }
-  for (const fileName of ['AGENTS.md', 'CLAUDE.md']) {
+  const candidates = preferredFileName
+    ? [preferredFileName, 'AGENTS.md', 'CLAUDE.md', 'PROJECT.md']
+    : ['AGENTS.md', 'CLAUDE.md', 'PROJECT.md'];
+  const seen = new Set<string>();
+  for (const fileName of candidates) {
+    if (!fileName || seen.has(fileName)) continue;
+    seen.add(fileName);
     const candidate = join(root, fileName);
     if (!existsSync(candidate)) continue;
     try {

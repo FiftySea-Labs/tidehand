@@ -1,0 +1,130 @@
+import { createMemo, createSignal, Show, untrack } from 'solid-js';
+import { invoke, refreshHostViews } from '../../app/host';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, Field } from '../../ui/components';
+import { SelectMenu } from '../../ui/SelectMenu';
+import { toast } from '../../ui/toast';
+import type { Bot } from '../bots/live-types';
+import type { ProjectRecord } from './live-types';
+
+export function ProjectCreateModal(props: {
+  bots: readonly Bot[];
+  onCancel: () => void;
+  onCreated: (project: ProjectRecord) => void;
+}) {
+  const { t } = usePreferences();
+  const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
+  const [rootPath, setRootPath] = createSignal('');
+  const [name, setName] = createSignal('');
+  const [leadBotId, setLeadBotId] = createSignal(untrack(() => activeBots()[0]?.id ?? ''));
+  const [starter, setStarter] = createSignal<'blank' | 'investing'>('blank');
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+
+  const botOptions = createMemo(() => activeBots().map((b) => ({ value: b.id, label: b.name })));
+  const starterOptions = createMemo(() => [
+    { value: 'blank', label: t('desktop.projects.createStarterBlank') },
+    { value: 'investing', label: t('desktop.projects.createStarterInvesting') },
+  ]);
+
+  async function pickFolder() {
+    try {
+      const picked = await invoke<string | undefined>('files.select', { kind: 'directory' });
+      if (!picked) return;
+      setRootPath(picked);
+      if (!name().trim()) {
+        const leaf = picked.replace(/\\/g, '/').split('/').filter(Boolean).pop();
+        if (leaf) setName(leaf);
+      }
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSubmit(e: Event) {
+    e.preventDefault();
+    const folder = rootPath().trim();
+    const projectName = name().trim();
+    const botId = leadBotId() || activeBots()[0]?.id;
+    if (!folder || !projectName || !botId) {
+      setError(t('desktop.projects.createValidationError'));
+      return;
+    }
+    setSaving(true);
+    setError(undefined);
+    try {
+      const immutableDirs = starter() === 'investing' ? ['04-Research'] : undefined;
+      const res = await invoke<{ project: ProjectRecord }>('projects.create', {
+        name: projectName,
+        rootPath: folder,
+        leadBotId: botId,
+        templateId: starter() === 'investing' ? 'investing-v1' : undefined,
+        immutableDirs,
+      });
+      refreshHostViews();
+      toast.success(projectName);
+      props.onCreated(res.project);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form class="form" onSubmit={(e) => void handleSubmit(e)}>
+      <div class="project-create-folder-row">
+        <Field
+          label={t('desktop.projects.createFolderLabel')}
+          value={rootPath()}
+          placeholder="/Users/you/Documents/Investing"
+          onInput={setRootPath}
+          required
+        />
+        <Action icon="folder" onClick={() => void pickFolder()}>
+          {t('desktop.projects.createChooseFolder')}
+        </Action>
+      </div>
+
+      <Field
+        label={t('desktop.projects.createNameLabel')}
+        value={name()}
+        placeholder={t('desktop.projects.createNameLabel')}
+        onInput={setName}
+        required
+      />
+
+      <div class="field">
+        <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
+        <SelectMenu
+          value={leadBotId() || activeBots()[0]?.id || ''}
+          options={botOptions()}
+          onChange={setLeadBotId}
+          ariaLabel={t('desktop.projects.createLeadBotLabel')}
+        />
+      </div>
+
+      <div class="field">
+        <span class="field-label">{t('desktop.projects.createStarterLabel')}</span>
+        <SelectMenu
+          value={starter()}
+          options={starterOptions()}
+          onChange={(val) => setStarter(val === 'investing' ? 'investing' : 'blank')}
+          ariaLabel={t('desktop.projects.createStarterLabel')}
+        />
+      </div>
+
+      <Show when={error()}>
+        <p class="form-error">{error()}</p>
+      </Show>
+
+      <div class="project-modal-actions">
+        <Action onClick={props.onCancel}>{t('desktop.projects.cancelEdit')}</Action>
+        <button type="submit" class="project-neutral-cta" disabled={saving()}>
+          {saving() ? t('desktop.projects.saving') : t('desktop.projects.createSubmit')}
+        </button>
+      </div>
+    </form>
+  );
+}

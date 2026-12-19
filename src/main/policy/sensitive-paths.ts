@@ -37,6 +37,7 @@ export const SENSITIVE_HOME_CREDENTIAL_FILES = [
 
 export const SENSITIVE_WORKSPACE_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   '.git',
+  '.tidehand',
   '.ssh',
   '.aws',
   '.azure',

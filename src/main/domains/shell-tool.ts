@@ -380,6 +380,7 @@ export async function prepareShellExecution(params: {
     : wrapWithProcessSandbox(shellBin, shellArgs, {
         workspacePath: realWorkspace,
         ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
+        ...(ws.immutableDirs?.length ? { immutableDirs: ws.immutableDirs } : {}),
         allowNetwork,
         dataRoot,
       });
@@ -436,8 +437,24 @@ export async function prepareShellExecution(params: {
   // allow safe workspace-scoped non-network commands without interactive approval.
   const osOfflineSandboxActive = plan.sandboxed === true && plan.engine === 'macos-seatbelt' && !allowNetwork;
   const sandboxTempDir = resolveSandboxTempDir();
+  const touchesProjectProtectedPath =
+    /(?:^|[\s"'`=/\\])\.tidehand(?:$|[\s"'`/\\])/i.test(command) ||
+    /(?:^|[/\\])\.tidehand(?:$|[/\\])/i.test(displayCwd) ||
+    Boolean(
+      ws.immutableDirs?.some((dir) => {
+        const clean = dir
+          .trim()
+          .replace(/\\/g, '/')
+          .replace(/^\/+|\/+$/g, '');
+        if (!clean) return false;
+        const lowerCmd = command.replace(/\\/g, '/').toLowerCase();
+        const lowerDir = clean.toLowerCase();
+        return lowerCmd.includes(lowerDir) || displayCwd.replace(/\\/g, '/').toLowerCase().includes(lowerDir);
+      }),
+    );
   const touchesSensitiveTarget =
     SENSITIVE_SHELL_RE.test(command) ||
+    touchesProjectProtectedPath ||
     shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths) ||
     shellTouchesWorkspaceSkillPath(command, realCwd) ||
     shellTouchesWorkspaceSkillPath(displayCwd);

@@ -24,6 +24,7 @@ import {
   normalizePreRunGuard,
   type FlowPreRunGuard,
 } from '../domains/flow-guard';
+import { isProjectAutomationConsentApproved } from '../domains/projects/manifest';
 import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import { extractPreservedParentOrigin } from '../policy/trusted-policy';
 import {
@@ -664,6 +665,23 @@ export function createScheduler(
           );
       if (unfinished) {
         store.put('schedule_occurrences', { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
+        return undefined;
+      }
+      // Fail-closed consent verification for project-materialized schedules before execution.
+      const ruleProjectMeta = rule as Rule & { projectId?: string; automationKey?: string };
+      if (
+        ruleProjectMeta.projectId &&
+        ruleProjectMeta.automationKey &&
+        !isProjectAutomationConsentApproved(store, ruleProjectMeta.projectId, ruleProjectMeta.automationKey, 'schedule')
+      ) {
+        store.put(STORE_TABLES.schedules, {
+          ...rule,
+          enabled: false,
+          autoPausedReason: 'AUTOMATION_CONSENT_REQUIRED',
+          version: rule.version + 1,
+          updatedAt: now(),
+        });
+        store.put('schedule_occurrences', { ...occurrence, status: 'blocked', reason: 'AUTOMATION_CONSENT_REQUIRED' });
         return undefined;
       }
       // Zero-token pre-run guard for BOT schedules (reuses Flow guard engine).

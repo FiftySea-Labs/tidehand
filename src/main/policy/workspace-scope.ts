@@ -1,6 +1,8 @@
 import { realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
+import { collapseGitWorktreeRoot, findProjectForExecutor, readProjectImmutableDirsSync } from './project-scope';
+import { normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -17,6 +19,10 @@ export interface WorkspacePrincipalPolicy {
     readonly defaultMode?: string;
     readonly grants?: Readonly<Record<string, string>>;
   };
+  readonly projects?: {
+    readonly defaultMode?: string;
+    readonly grants?: Readonly<Record<string, string>>;
+  };
   readonly capabilities?: {
     readonly workspaceApplyUndo?: boolean;
   };
@@ -28,6 +34,8 @@ const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/u;
 export type WorkspacePolicyInfo = {
   workspacePath?: string;
   readWorkspacePath?: string;
+  projectId?: string;
+  immutableDirs?: string[];
   policy: 'ask' | 'workspace_auto' | 'trusted';
   allowWorkspaceWrite: boolean;
   isEphemeralOutput?: boolean;
@@ -70,6 +78,14 @@ export function isDefaultBotWorkspace(dataRoot: string, botId: string, candidate
   }
 }
 
+function isPathMatchingOrWithinProjectRoot(candidatePath: string, projectRootPath: string): boolean {
+  const canonicalCandidate = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(candidatePath)));
+  const canonicalProject = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(projectRootPath)));
+  if (canonicalCandidate === canonicalProject) return true;
+  const rel = relative(canonicalProject, canonicalCandidate);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
 export function resolveExecutorWorkspace(
   store: Store,
   run: Run,
@@ -90,9 +106,44 @@ export function resolveExecutorWorkspace(
     isBot ? 'bot' : 'flow',
     entity?.permissionPolicy,
   );
-  const workspacePath =
+  const rawEntityWorkspace =
     typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
+  const originGroupChatId =
+    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
+      ? run.request.origin.groupChatId.trim()
+      : undefined;
+  const linkedProject =
+    (originGroupChatId ? findProjectForExecutor(store, 'group', originGroupChatId) : undefined) ??
+    findProjectForExecutor(store, isBot ? 'bot' : 'flow', run.request.executor.id);
+  const entityUsesDefaultDir = Boolean(
+    isBot &&
+      dataRoot &&
+      rawEntityWorkspace &&
+      isDefaultBotWorkspace(dataRoot, run.request.executor.id, rawEntityWorkspace),
+  );
   const isNonOwner = isNonOwnerRun(run, principalPolicy);
+  // Confused-deputy defense: non-owner callers talking to a shared BOT/Group/Flow that happens to
+  // be bound to a Project must NEVER inherit the Project's root folder unless they also hold an
+  // explicit non-'none' grant on that Project.
+  const projectGrantMode =
+    linkedProject && isNonOwner
+      ? (principalPolicy?.projects?.grants?.[linkedProject.id] ?? principalPolicy?.projects?.defaultMode ?? 'none')
+      : 'manage';
+  const canInheritProjectRoot = Boolean(linkedProject) && (!isNonOwner || projectGrantMode !== 'none');
+  const workspacePath =
+    linkedProject && canInheritProjectRoot && (!rawEntityWorkspace || entityUsesDefaultDir || originGroupChatId)
+      ? linkedProject.rootPath
+      : linkedProject &&
+          !canInheritProjectRoot &&
+          rawEntityWorkspace &&
+          isPathMatchingOrWithinProjectRoot(rawEntityWorkspace, linkedProject.rootPath)
+        ? undefined
+        : rawEntityWorkspace;
+  const immutableDirs = workspacePath ? readProjectImmutableDirsSync(workspacePath) : [];
+  const projectMeta = {
+    ...(linkedProject && canInheritProjectRoot ? { projectId: linkedProject.id } : {}),
+    ...(immutableDirs.length > 0 ? { immutableDirs } : {}),
+  };
 
   // Fail-closed: non-owner external IM turns (DM guests and group members) never inherit
   // the bound host workspace for zero-approval reads or writes.
@@ -134,19 +185,23 @@ export function resolveExecutorWorkspace(
       nonOwnerRun: isNonOwner,
       isNativeGroupChat: isNativeGroupChatRun(run),
     });
-  const allowWorkspaceWrite = isBot
-    ? Boolean(workspacePath)
-    : Boolean(workspacePath && (entity?.allowWorkspaceWrite === true || trustedOwnerFlow));
+  const projectReadOnlyForNonOwner = Boolean(isNonOwner && linkedProject && projectGrantMode !== 'collaborate');
+  const allowWorkspaceWrite = projectReadOnlyForNonOwner
+    ? false
+    : isBot
+      ? Boolean(workspacePath)
+      : Boolean(workspacePath && (entity?.allowWorkspaceWrite === true || trustedOwnerFlow));
   if (!isBot && !allowWorkspaceWrite && runOutputDir && !isNonOwner) {
     return {
       workspacePath: runOutputDir,
       ...(workspacePath ? { readWorkspacePath: workspacePath } : {}),
+      ...projectMeta,
       policy,
       allowWorkspaceWrite: true,
       isEphemeralOutput: true,
     };
   }
-  return { workspacePath, policy, allowWorkspaceWrite };
+  return { workspacePath, ...projectMeta, policy, allowWorkspaceWrite };
 }
 
 export function resolveFlowEffectiveWorkspaceWrite(

@@ -29,6 +29,14 @@ import type {
 } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type {
+  MobileProjectConversationSummary,
+  MobileProjectDetail,
+  MobileProjectDirResponse,
+  MobileProjectFileReadResult,
+  MobileProjectSchedulesSummary,
+  MobileProjectSummary,
+} from '../../features/projects/projectClient';
+import type {
   MobileActiveRunStream,
   MobileAsyncBotTask,
   MobileBotSummary,
@@ -994,6 +1002,37 @@ export interface RemoteAppContextValue {
   } | null>;
   clearLocalOfflineCache: () => Promise<void>;
   disconnectAndReset: () => Promise<void>;
+  listProjects: () => Promise<MobileProjectSummary[]>;
+  getProject: (projectId: string) => Promise<MobileProjectDetail>;
+  listProjectDir: (params: {
+    projectId: string;
+    relDir?: string;
+    filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+    sort?: 'name' | 'recent';
+  }) => Promise<MobileProjectDirResponse>;
+  readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
+  writeProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+    content: string;
+    expectedSha256?: string;
+  }) => Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }>;
+  createProjectEntry: (params: {
+    projectId: string;
+    parentRelDir?: string;
+    name: string;
+    kind: 'md' | 'thesis' | 'csv' | 'folder';
+    initialContent?: string;
+  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
+  listProjectConversations: (params: {
+    projectId: string;
+    relPath?: string;
+    entityId?: string;
+    query?: string;
+    limit?: number;
+  }) => Promise<MobileProjectConversationSummary[]>;
+  listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
+  approveProjectAutomation: (params: { projectId: string; key: string; sha256: string }) => Promise<unknown>;
 }
 
 export type RemoteAppActionsValue = Omit<

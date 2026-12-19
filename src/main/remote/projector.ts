@@ -85,6 +85,17 @@ function sanitizeGenericValue(value: unknown, depth = 0): unknown {
       if (item.trim()) out.workspaceLabel = basename(item.trim()) || 'workspace';
       continue;
     }
+    if (key === 'rootPath' && typeof item === 'string') {
+      out.hasRootFolder = Boolean(item.trim());
+      if (item.trim()) out.folderLabel = basename(item.trim()) || 'project';
+      continue;
+    }
+    if (key === 'extraReadPaths' && Array.isArray(item)) {
+      out.extraFolderLabels = item
+        .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        .map((p) => basename(p.trim()) || 'folder');
+      continue;
+    }
     if (key === 'path' && typeof item === 'string' && (item.startsWith('/') || /^[A-Za-z]:\\/.test(item))) {
       out.path = basename(item.replace(/\\/g, '/')) || '<file>';
       continue;
@@ -1018,7 +1029,12 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
   if (action === 'workspace.tree') {
     return projectWorkspaceTree(value);
   }
-  if (action === 'library.preview' && value && typeof value === 'object' && !Array.isArray(value)) {
+  if (
+    (action === 'library.preview' || action === 'projects.files.read') &&
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
     const raw = value as Record<string, unknown>;
     const { dataUrl, ...rest } = raw;
     const projected = sanitizeGenericValue(rest) as Record<string, unknown>;

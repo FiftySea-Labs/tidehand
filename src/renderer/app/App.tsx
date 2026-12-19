@@ -9,6 +9,7 @@ import type { BotGroup, GroupChat, SidebarPreferences } from '../features/groups
 import { isPending } from '../features/operations/DesktopAttention';
 import type { AttentionItem } from '../features/operations/live-types';
 import type { Flow, FlowGroup } from '../features/flows/live-types';
+import type { ProjectListResponse } from '../features/projects/live-types';
 import { statusLabel } from '../ui/live';
 import { SpeechTtsBar } from '../features/bots/SpeechTtsBar';
 import { stopSpeechTts } from '../features/bots/useSpeechTts';
@@ -232,6 +233,11 @@ export function App() {
     () => (hostScopeReady() ? { includeArchived: true } : undefined),
     true,
   );
+  const liveProjects = createHostQuery<ProjectListResponse>(
+    'projects.list',
+    () => (hostScopeReady() ? {} : undefined),
+    true,
+  );
   const liveAttention = createHostQuery<AttentionItem[]>(
     'attention.list',
     () => (hostScopeReady() ? {} : undefined),
@@ -344,7 +350,7 @@ export function App() {
       await invoke('remoteClients.selectHost', { hostId });
       setQueryCacheHostScope(hostId);
       refreshHostViews();
-      if (page() === 'bots' || page() === 'flows') go('');
+      if (page() === 'bots' || page() === 'flows' || page() === 'projects') go('');
     } catch {
       // Keep current selection on failure.
     }
@@ -514,6 +520,8 @@ export function App() {
   const selectedBot = () => (page() === 'home' ? navigationBots()[0]?.id : page() === 'bots' ? parts()[1] : undefined);
   const selectedGroupChat = () => (page() === 'groups' ? parts()[1] : undefined);
   const selectedFlow = () => (page() === 'flows' ? parts()[1] : undefined);
+  const selectedProject = () => (page() === 'projects' ? parts()[1] : undefined);
+  const activeProjects = createMemo(() => (desktop ? (liveProjects.data()?.projects ?? []) : []));
   const attentionCount = () => {
     if (!desktop) return runs().filter((item) => item.status === 'waiting').length;
     const inboxData = liveInbox.data();
@@ -734,6 +742,11 @@ export function App() {
   function selectKind(next: EntityKind) {
     setKind(next);
     if (panels.navigationOpen() || page() === next || (page() === 'home' && next === 'bots')) return;
+    if (next === 'projects') {
+      const first = activeProjects()[0];
+      go(first ? `projects/${first.id}` : 'projects');
+      return;
+    }
     const items = next === 'bots' ? navigationBots() : navigationFlows();
     const last = next === 'bots' ? lastBot : lastFlow;
     const selected = items.find((item) => item.id === last) ?? items[0];
@@ -808,6 +821,7 @@ export function App() {
     (_, previous) => {
       panels.closeOverlay();
       closeDialog();
+      if (page() === 'projects') setKind(activeProjects().length > 0 ? 'projects' : 'bots');
       if (page() === 'flows') setKind('flows');
       if (page() === 'bots' || page() === 'groups' || page() === 'home') setKind('bots');
       const botId = selectedBot();
@@ -891,6 +905,8 @@ export function App() {
             selectedBot={selectedBot()}
             selectedGroupChat={selectedGroupChat()}
             selectedFlow={selectedFlow()}
+            selectedProject={selectedProject()}
+            projects={activeProjects()}
             pinnedKeys={pinnedKeys()}
             waitingKeys={waitingKeys()}
             attentionMap={attentionMap()}
@@ -1014,6 +1030,7 @@ export function App() {
                       groupChats={liveGroupChats.data() ?? []}
                       botGroups={liveBotGroups.data() ?? []}
                       flows={liveFlows.data() ?? []}
+                      projects={activeProjects()}
                       loadingBots={liveBots.loading()}
                       loadingFlows={liveFlows.loading()}
                       botsError={liveBots.error()}
@@ -1021,6 +1038,7 @@ export function App() {
                       refreshBots={liveBots.refresh}
                       refreshFlows={liveFlows.refresh}
                       panel={panel}
+                      onCollapseGlobalSidebar={panels.collapseSidebar}
                       onNew={setDialog}
                       onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
                       onCloseInbox={() => go(lastNonInboxRoute)}

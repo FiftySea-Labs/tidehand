@@ -1,4 +1,5 @@
 import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, Run, TurnChangeSetSummary } from './host';
+import type { ProjectAutomationConsentRecord, ProjectFileIndexRecord, ProjectRecord } from './projects';
 
 /**
  * Minimal structural record definitions for core SQLite store scopes.
@@ -27,10 +28,14 @@ export type StoredFlowRecord = Item & {
 
 export type StoredSessionRecord = Item & {
   botId?: string;
+  projectId?: string;
   title?: string;
   archived?: boolean;
   historyEpoch?: number;
   planMode?: boolean;
+  referencedRelPaths?: string[];
+  rolloverFromSessionId?: string;
+  handoffSummary?: string;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -187,6 +192,9 @@ export interface StoreTableRecordMap {
   notification_deliveries: Item & { key?: string; sentAt?: number };
   pending_briefings: Item & { botId?: string; sessionId?: string };
   proactive_configs: Item & { botId?: string; enabled?: boolean };
+  project_automation_consents: ProjectAutomationConsentRecord;
+  project_file_index: ProjectFileIndexRecord;
+  projects: ProjectRecord;
   remote_devices: Item & { deviceId?: string; principalId?: string; status?: string };
   remote_settings: Item;
   run_attempts: Item & { runId?: string };
@@ -294,6 +302,9 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'notification_deliveries',
   'pending_briefings',
   'proactive_configs',
+  'project_automation_consents',
+  'project_file_index',
+  'projects',
   'remote_devices',
   'remote_settings',
   'run_attempts',

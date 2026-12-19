@@ -7,7 +7,16 @@ import { resolveWindowSizeClass, type WindowSizeClass } from '../../theme/adapti
  * - expanded (>=960): 68pt leading Navigation Rail + collapsible/resizable Master column + Detail stage
  */
 
-export type TabletDomain = 'bots' | 'flows' | 'schedules' | 'runs' | 'inbox' | 'library' | 'settings' | 'modal';
+export type TabletDomain =
+  | 'bots'
+  | 'flows'
+  | 'projects'
+  | 'schedules'
+  | 'runs'
+  | 'inbox'
+  | 'library'
+  | 'settings'
+  | 'modal';
 
 export interface TabletRouteContext {
   domain: TabletDomain;
@@ -183,6 +192,19 @@ export function resolveTabletRouteContext(rawPathname: string | null | undefined
       isSubDetail: false,
       activeEntityKind: null,
       activeEntityId: null,
+      supportsSplitMaster: false,
+      hideRail: false,
+    };
+  }
+
+  if (head === 'projects') {
+    const projectId = segments[1] ? safeDecodeSegment(segments[1]) : null;
+    return {
+      domain: 'projects',
+      isDetail: Boolean(projectId),
+      isSubDetail: false,
+      activeEntityKind: null,
+      activeEntityId: projectId,
       supportsSplitMaster: false,
       hideRail: false,
     };
@@ -370,6 +392,7 @@ export function resolveMasterSelectNavigationMode(
 }
 
 const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
+  projects: '/projects',
   bots: '/(tabs)/bots',
   flows: '/(tabs)/flows',
   schedules: '/schedules',
@@ -398,7 +421,12 @@ export function resolveTabletDomainNavigationPlan(
 ): TabletDomainNavigationPlan {
   const href = options?.hrefOverride ?? DOMAIN_DEFAULT_HREF[targetDomain];
 
-  if (targetDomain === 'library' || targetDomain === 'schedules' || targetDomain === 'runs') {
+  if (
+    targetDomain === 'projects' ||
+    targetDomain === 'library' ||
+    targetDomain === 'schedules' ||
+    targetDomain === 'runs'
+  ) {
     if (routeContext.domain === targetDomain && !routeContext.isDetail && !options?.hrefOverride) {
       return { kind: 'noop' };
     }

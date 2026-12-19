@@ -29,6 +29,7 @@ import {
   redactMemoryStepRecord,
   redactMemoryStepsOnRun,
 } from './memory-step-redaction';
+import { createProjectRpcResultFilters } from './project-result-filters';
 import type { PrincipalAclPolicy } from './types';
 
 export interface RpcResultFilterContext {
@@ -320,6 +321,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       };
     },
   },
+
+  ...createProjectRpcResultFilters(isTurnChangeSetReadable),
 
   'botGroups.list': {
     filter: (ctx, policy, _input, value) => {

@@ -263,8 +263,12 @@ export const enDesktopBase = defineMessages('desktop.base', {
   'desktop.base.weeklyStep1': 'Read the supplied project notes.',
   'desktop.base.weeklyStep2': 'Extract decisions, owners and next steps.',
   'desktop.base.weeklyStep3': 'Write the update in Markdown.',
+  'desktop.base.allProjects': 'All Projects',
+  'desktop.base.newProject': 'New Project',
+  'desktop.base.noProjects': 'No projects yet.',
+  'desktop.base.projects': 'Projects',
   'desktop.base.workspaceDefault': 'Workspace default',
-  'desktop.base.workspaceMenu': 'Workspace',
+  'desktop.base.workspaceMenu': 'Tools',
   'desktop.base.writingPrompt': 'What should I revise in the opening?',
   'desktop.base.writingReply':
     'Lead with the decision the reader needs to make, then add the background that supports it.',

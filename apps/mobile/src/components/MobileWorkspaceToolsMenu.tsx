@@ -3,9 +3,10 @@ import { Platform, Pressable, StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { hostSupportsProjects } from '../features/projects/projectClient';
 import { formatSchedulesEntrySummary } from '../features/schedules/schedulePresentation';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { useFlowStore, useRunStreamStore } from '../stores/remoteStores';
+import { useFlowStore, useHostSessionStore, useRunStreamStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { AnchoredHeaderMenu, type AnchoredHeaderMenuItem } from './AnchoredHeaderMenu';
 import { Reicon } from './Reicon';
@@ -62,6 +63,8 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
   const insets = useSafeAreaInsets();
   const schedules = useFlowStore((s) => s.schedules);
   const activeEntityRuns = useRunStreamStore((s) => s.activeEntityRuns);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
+  const supportsProjects = hostSupportsProjects(hostCapabilities);
 
   const scheduleSummary = useMemo(
     () => formatSchedulesEntrySummary(Array.isArray(schedules) ? schedules : [], props.language),
@@ -106,8 +109,20 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
         },
       });
     }
+    if (supportsProjects) {
+      list.push({
+        key: 'projects',
+        label: tMobile(props.language, 'mobile.projects.title'),
+        subtitle: tMobile(props.language, 'mobile.projects.subtitle'),
+        icon: 'folder',
+        testID: 'workspaceTools.projects',
+        onPress: () => {
+          router.push('/projects' as Href);
+        },
+      });
+    }
     return list;
-  }, [activeRunCount, props.allowLibrary, props.language, router, scheduleSummary]);
+  }, [activeRunCount, props.allowLibrary, props.language, router, scheduleSummary, supportsProjects]);
 
   return (
     <AnchoredHeaderMenu

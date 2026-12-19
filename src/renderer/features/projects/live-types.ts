@@ -1,0 +1,75 @@
+import type {
+  ProjectAutomationStatusItem,
+  ProjectConversationSummary,
+  ProjectCrossTopicNudge,
+  ProjectFileEntry,
+  ProjectFileFilterKind,
+  ProjectFileReadResult,
+  ProjectFileSortMode,
+  ProjectGrantMode,
+  ProjectManifestV1,
+  ProjectMemoryFileEntry,
+  ProjectRecord,
+  ProjectSchedulesSummary,
+} from '../../../shared/projects';
+
+export type {
+  ProjectAutomationStatusItem,
+  ProjectConversationSummary,
+  ProjectCrossTopicNudge,
+  ProjectFileEntry,
+  ProjectFileFilterKind,
+  ProjectFileReadResult,
+  ProjectFileSortMode,
+  ProjectGrantMode,
+  ProjectManifestV1,
+  ProjectMemoryFileEntry,
+  ProjectRecord,
+  ProjectSchedulesSummary,
+};
+
+export interface ProjectListItem extends ProjectRecord {
+  folderLabel: string;
+  manifestStatus?: 'ok' | 'corrupt' | 'higher_version';
+  pendingConsentCount?: number;
+  remoteGrantMode?: ProjectGrantMode;
+}
+
+export interface ProjectListResponse {
+  projects: ProjectListItem[];
+}
+
+export interface ProjectDetailResponse {
+  project: ProjectRecord;
+  folderLabel: string;
+  manifest?: ProjectManifestV1;
+  manifestSha256?: string;
+  manifestError?: string;
+  manifestReadOnlyHigherVersion?: boolean;
+  automations: ProjectAutomationStatusItem[];
+  automationsError?: string;
+  remoteGrantMode?: ProjectGrantMode;
+}
+
+export interface ProjectListDirResponse {
+  relDir: string;
+  entries: ProjectFileEntry[];
+  pinnedEntries: ProjectFileEntry[];
+  aiReadOnlyDir: boolean;
+  truncated: boolean;
+}
+
+export type ProjectTopTab = 'home' | 'flows' | 'schedules';
+export type ProjectLeftRailTab = 'files' | 'conversations';
+export type ProjectChatMode = 'full' | 'split' | 'floating' | 'minimized';
+export type ProjectFolderViewMode = 'list' | 'table' | 'gallery';
+
+export interface ProjectActiveSelection {
+  kind: 'file' | 'dir';
+  relPath: string;
+}
+
+export interface ProjectActiveEntity {
+  kind: 'bot' | 'group';
+  id: string;
+}

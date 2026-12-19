@@ -1,7 +1,7 @@
 import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, UiBlock } from '../../../shared/host';
 
-export type SidebarItemKind = 'bot' | 'group' | 'flow';
+export type SidebarItemKind = 'bot' | 'group' | 'flow' | 'project';
 export type SidebarSortMode = 'recent' | 'manual';
 
 export interface SidebarItemRef {
