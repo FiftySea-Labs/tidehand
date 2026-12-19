@@ -10,7 +10,7 @@ export interface SidebarMutationsOptions {
 }
 
 export function createSidebarMutations(options: SidebarMutationsOptions) {
-  function toggleSidebarPin(entityKind: 'bot' | 'group' | 'flow', id: string) {
+  function toggleSidebarPin(entityKind: 'bot' | 'group' | 'flow' | 'project', id: string) {
     if (!options.desktop) return;
     void invoke('sidebarPrefs.togglePin', { ref: { kind: entityKind, id } })
       .then(() => {

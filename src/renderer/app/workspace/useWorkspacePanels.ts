@@ -113,6 +113,10 @@ export function useWorkspacePanels() {
     inspectorWidth,
     setInspectorWidth,
     closeOverlay,
+    collapseSidebar: () => {
+      if (compact()) setOverlay(undefined);
+      else setDockedSidebar(false);
+    },
     toggleSidebar: () => {
       if (compact()) setOverlay(navigationOpen() ? undefined : 'navigation');
       else setDockedSidebar(!dockedSidebar());

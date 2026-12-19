@@ -14,6 +14,8 @@ import { WorkspaceLaunchpad } from '../features/onboarding/WorkspaceLaunchpad';
 import { Settings } from '../features/settings/Settings';
 import { DesktopFlowCatalog, FlowPage } from '../features/flows/FlowPage';
 import type { Flow } from '../features/flows/live-types';
+import type { ProjectListItem } from '../features/projects/live-types';
+import { ProjectPage } from '../features/projects/ProjectPage';
 import { ErrorNotice, Loading } from '../ui/live';
 import type { SettingsPage } from './navigation';
 import type { WorkspacePanel } from './workspace/WorkspaceLayout';
@@ -28,6 +30,7 @@ export function DesktopContent(props: {
   groupChats: GroupChat[];
   botGroups: BotGroup[];
   flows: Flow[];
+  projects: ProjectListItem[];
   loadingBots: boolean;
   loadingFlows: boolean;
   botsError?: unknown;
@@ -35,7 +38,10 @@ export function DesktopContent(props: {
   refreshBots: () => void;
   refreshFlows: () => void;
   panel: WorkspacePanel;
-  onNew: (kind: 'newGuided' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule') => void;
+  onCollapseGlobalSidebar?: () => void;
+  onNew: (
+    kind: 'newGuided' | 'newProject' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule',
+  ) => void;
   onConnectRemoteHost?: () => void;
   onCloseInbox?: () => void;
   remoteActive?: boolean;
@@ -51,6 +57,8 @@ export function DesktopContent(props: {
   const groupChat = () =>
     props.page === 'groups' ? props.groupChats.find((value) => value.id === props.parts[1]) : undefined;
   const flow = () => (props.page === 'flows' ? props.flows.find((value) => value.id === props.parts[1]) : undefined);
+  const project = () =>
+    props.page === 'projects' ? props.projects.find((value) => value.id === props.parts[1]) : undefined;
   const owner = (): ObjectRef | undefined => {
     const [, , kind, id] = props.parts;
     return (kind === 'bot' || kind === 'flow') && id ? { kind, id } : undefined;
@@ -141,6 +149,18 @@ export function DesktopContent(props: {
         </main>
       }
     >
+      <Match when={project()?.id} keyed>
+        {(id) => (
+          <ProjectPage
+            project={props.projects.find((value) => value.id === id)!}
+            bots={props.bots}
+            groupChats={props.groupChats}
+            flows={props.flows}
+            canManage={props.canManage !== false}
+            onCollapseGlobalSidebar={props.onCollapseGlobalSidebar}
+          />
+        )}
+      </Match>
       <Match when={bot()?.id} keyed>
         {(id) => (
           <BotPage bot={props.bots.find((value) => value.id === id)!} sessionId={props.parts[2]} panel={props.panel} />

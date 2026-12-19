@@ -261,8 +261,12 @@ export const zhCNDesktopBase = defineTranslation(enDesktopBase, {
   'desktop.base.weeklyStep1': '阅读提供的项目笔记。',
   'desktop.base.weeklyStep2': '提取决定、负责人和下一步行动。',
   'desktop.base.weeklyStep3': '以 Markdown 格式写出更新。',
+  'desktop.base.allProjects': '全部项目',
+  'desktop.base.newProject': '新建项目',
+  'desktop.base.noProjects': '还没有项目。',
+  'desktop.base.projects': '项目',
   'desktop.base.workspaceDefault': '工作区默认值',
-  'desktop.base.workspaceMenu': '工作区',
+  'desktop.base.workspaceMenu': '工具',
   'desktop.base.writingPrompt': '开头有哪些地方值得修改？',
   'desktop.base.writingReply': '先写读者需要做的决定，再补充支撑决定的背景。',
 });

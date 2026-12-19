@@ -50,8 +50,16 @@ export function SidebarFooter(props: {
           )}
         </For>
         <a class="nav-link" href={href(props.kind)} onClick={navigate}>
-          <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} size="sm" />
-          <span>{t(props.kind === 'bots' ? 'desktop.base.allBots' : 'desktop.base.allFlows')}</span>
+          <Icon name={props.kind === 'projects' ? 'folder' : props.kind === 'bots' ? 'chat' : 'checklist'} size="sm" />
+          <span>
+            {t(
+              props.kind === 'projects'
+                ? 'desktop.base.allProjects'
+                : props.kind === 'bots'
+                  ? 'desktop.base.allBots'
+                  : 'desktop.base.allFlows',
+            )}
+          </span>
         </a>
         <Show when={props.desktop && props.onNewWindow}>
           <button

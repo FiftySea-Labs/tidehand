@@ -23,6 +23,7 @@ export function SidebarHeader(props: {
   inboxBadge: InboxNavBadgeState;
   inboxAriaLabel: string;
   canCreate: boolean;
+  hasProjects?: boolean;
   sortMode: SidebarSortMode;
   showInlineSortToggle: boolean;
   onSelectHost?: (hostId: string | 'local') => void;
@@ -111,10 +112,18 @@ export function SidebarHeader(props: {
       <div class="sidebar-kind-row">
         <ChoiceGroup
           label={t('desktop.base.navigation')}
-          items={[
-            { value: 'bots', label: t('desktop.base.bots') },
-            { value: 'flows', label: t('desktop.base.flows') },
-          ]}
+          items={
+            props.hasProjects
+              ? [
+                  { value: 'projects', label: t('desktop.base.projects') },
+                  { value: 'bots', label: t('desktop.base.bots') },
+                  { value: 'flows', label: t('desktop.base.flows') },
+                ]
+              : [
+                  { value: 'bots', label: t('desktop.base.bots') },
+                  { value: 'flows', label: t('desktop.base.flows') },
+                ]
+          }
           value={props.kind}
           onChange={props.onKindChange}
         />

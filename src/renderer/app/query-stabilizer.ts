@@ -216,6 +216,17 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     // Never scan the filesystem on every streaming token delta.
     return ['turn_change_sets', 'workspace_files', 'grants', 'bots'];
   }
+  if (action.startsWith('projects.')) {
+    return [
+      'projects',
+      'project_automation_consents',
+      'project_file_index',
+      'bots',
+      'group_chats',
+      'flows',
+      'schedules',
+    ];
+  }
   if (action.startsWith('worktrees.')) {
     return ['turn_change_sets', 'workspace_files', 'bots', 'runs'];
   }

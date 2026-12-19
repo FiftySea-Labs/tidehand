@@ -11,6 +11,7 @@ import type { BotGroup, GroupChat } from '../features/groups/live-types';
 import { WorkspaceLaunchpad } from '../features/onboarding/WorkspaceLaunchpad';
 import { ScheduleEditor } from '../features/operations/ScheduleEditor';
 import { ScheduleForm } from '../features/operations/Schedules';
+import { ProjectCreateModal } from '../features/projects/ProjectCreateModal';
 import { ConnectRemoteHostModal } from '../features/remote/ConnectRemoteHostModal';
 import type { RemoteClientsPublicState } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
@@ -19,7 +20,14 @@ import { Icon } from '../ui/icons';
 import { go } from './navigation';
 import { SearchDialog } from './SearchDialog';
 
-export type AppNewItemDialog = 'newGuided' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule';
+export type AppNewItemDialog =
+  | 'newGuided'
+  | 'newProject'
+  | 'newBot'
+  | 'newGroupChat'
+  | 'newGroup'
+  | 'newFlow'
+  | 'newSchedule';
 export type AppDialogKind = 'search' | AppNewItemDialog | 'new';
 
 export interface AppConnectModalState {
@@ -143,6 +151,7 @@ export function AppDialogs(props: AppDialogsProps) {
                     each={
                       [
                         { key: 'newGuided', icon: 'sparkles' },
+                        { key: 'newProject', icon: 'folder' },
                         { key: 'newBot', icon: 'chat' },
                         { key: 'newGroupChat', icon: 'user' },
                         { key: 'newGroup', icon: 'folder' },
@@ -170,6 +179,16 @@ export function AppDialogs(props: AppDialogsProps) {
                   onNewManualBot={() => props.onSetDialog('newBot')}
                   onNewManualFlow={() => props.onSetDialog('newFlow')}
                   onDone={props.onCloseDialog}
+                />
+              </Match>
+              <Match when={props.dialog === 'newProject'}>
+                <ProjectCreateModal
+                  bots={props.liveBots}
+                  onCancel={props.onCloseDialog}
+                  onCreated={(project) => {
+                    props.onCloseDialog();
+                    go(`projects/${project.id}`);
+                  }}
                 />
               </Match>
               <Match when={props.dialog === 'newBot'}>
