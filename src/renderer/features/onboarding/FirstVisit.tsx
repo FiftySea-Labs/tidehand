@@ -18,6 +18,8 @@ import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import { BlueprintPreviewCard } from './BlueprintPreviewCard';
 import { Coast } from './Coast';
@@ -102,6 +104,8 @@ export function FirstVisit(props: {
   const [blueprint, setBlueprint] = createSignal<OnboardingBlueprint>();
   const [reason, setReason] = createSignal<OnboardingPlanResult['fallbackReason']>();
   const [quiet, setQuiet] = createSignal(Boolean(draftText));
+  const [addMenuOpen, setAddMenuOpen] = createSignal(false);
+  let addTriggerRef: HTMLButtonElement | undefined;
   const sendInfo = () =>
     t('desktop.onboarding.firstSendInfo', {
       name: localizeBotTemplates(lang()).find((item) => item.id === 'general-partner')!.name,
@@ -436,30 +440,52 @@ export function FirstVisit(props: {
                 />
                 <div class="first-row">
                   <div class="first-tools">
-                    <label class="first-add" title={t('desktop.onboarding.firstOther')}>
+                    <button
+                      ref={addTriggerRef}
+                      type="button"
+                      class="first-add"
+                      aria-label={t('desktop.onboarding.firstOther')}
+                      aria-haspopup="menu"
+                      aria-expanded={addMenuOpen() ? 'true' : 'false'}
+                      title={t('desktop.onboarding.firstOther')}
+                      disabled={Boolean(busy())}
+                      onClick={() => setAddMenuOpen((open) => !open)}
+                    >
                       <Icon name="plus" size="sm" />
-                      <select
-                        aria-label={t('desktop.onboarding.firstOther')}
-                        disabled={Boolean(busy())}
-                        onChange={(e) => {
-                          const action = e.currentTarget.value;
-                          e.currentTarget.selectedIndex = 0;
-                          if (action === 'newGuided' || action === 'newBot' || action === 'newFlow')
-                            props.onNew(action);
-                          else if (action === 'once' || action === 'bot' || action === 'flow') setManual(action);
-                        }}
-                      >
-                        <option disabled selected>
-                          {t('desktop.onboarding.firstOther')}
-                        </option>
-                        <option value="once">{t('desktop.onboarding.firstOnce')}</option>
-                        <option value="bot">{t('desktop.onboarding.firstMakeBot')}</option>
-                        <option value="flow">{t('desktop.onboarding.firstMakeFlow')}</option>
-                        <option value="newGuided">{t('desktop.onboarding.templatePickerLabel')}</option>
-                        <option value="newBot">{t('desktop.onboarding.manualNewBot')}</option>
-                        <option value="newFlow">{t('desktop.onboarding.manualNewFlow')}</option>
-                      </select>
-                    </label>
+                    </button>
+                    <AnchoredMenuPortal
+                      open={addMenuOpen()}
+                      anchorEl={addTriggerRef}
+                      class="select-menu-popover first-add-menu"
+                      role="menu"
+                      ariaLabel={t('desktop.onboarding.firstOther')}
+                      onClose={() => setAddMenuOpen(false)}
+                    >
+                      {(
+                        [
+                          ['once', t('desktop.onboarding.firstOnce')],
+                          ['bot', t('desktop.onboarding.firstMakeBot')],
+                          ['flow', t('desktop.onboarding.firstMakeFlow')],
+                          ['newGuided', t('desktop.onboarding.templatePickerLabel')],
+                          ['newBot', t('desktop.onboarding.manualNewBot')],
+                          ['newFlow', t('desktop.onboarding.manualNewFlow')],
+                        ] as const
+                      ).map(([action, label]) => (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="select-menu-option"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            if (action === 'newGuided' || action === 'newBot' || action === 'newFlow')
+                              props.onNew(action);
+                            else setManual(action);
+                          }}
+                        >
+                          <span class="select-menu-option-label">{label}</span>
+                        </button>
+                      ))}
+                    </AnchoredMenuPortal>
                     <button
                       type="button"
                       class="first-link first-picker"
@@ -470,17 +496,19 @@ export function FirstVisit(props: {
                       <Icon name="down" size="xs" />
                     </button>
                     <Show when={manual() || intent() !== 'once'}>
-                      <select
+                      <SelectMenu
+                        variant="ghost"
                         class="first-intent"
-                        aria-label={t('desktop.onboarding.firstOther')}
+                        ariaLabel={t('desktop.onboarding.firstOther')}
                         disabled={Boolean(busy())}
                         value={intent()}
-                        onChange={(e) => setManual(e.currentTarget.value as FirstIntent)}
-                      >
-                        <option value="once">{t('desktop.onboarding.firstOnce')}</option>
-                        <option value="bot">{t('desktop.onboarding.firstMakeBot')}</option>
-                        <option value="flow">{t('desktop.onboarding.firstMakeFlow')}</option>
-                      </select>
+                        options={[
+                          { value: 'once', label: t('desktop.onboarding.firstOnce') },
+                          { value: 'bot', label: t('desktop.onboarding.firstMakeBot') },
+                          { value: 'flow', label: t('desktop.onboarding.firstMakeFlow') },
+                        ]}
+                        onChange={(value) => setManual(value as FirstIntent)}
+                      />
                     </Show>
                   </div>
                   <Show when={busy() === 'planning'}>

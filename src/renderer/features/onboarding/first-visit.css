@@ -39,8 +39,7 @@
 .first-dock,
 .first-add,
 .first-stage button,
-.first-stage input,
-.first-stage select {
+.first-stage input {
   -webkit-app-region: no-drag;
 }
 .first-stage {
@@ -154,15 +153,8 @@
   padding: 7px;
   cursor: pointer;
 }
-.first-add:focus-within {
+.first-add:focus-visible {
   outline: 2px solid var(--accent);
-}
-.first-add select {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  width: 100%;
-  cursor: pointer;
 }
 .first-intent {
   padding-inline: 4px;
@@ -299,8 +291,7 @@
   flex-wrap: wrap;
   margin-top: 14px;
 }
-.first-key input,
-.first-key select {
+.first-key input {
   background: var(--surface);
   border: 1px solid var(--field-line);
   border-radius: 10px;
@@ -309,8 +300,6 @@
   font-size: 14px;
   padding: 8px;
   max-width: 100%;
-}
-.first-key input {
   flex: 1;
   min-width: 124px;
 }

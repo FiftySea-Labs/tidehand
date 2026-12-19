@@ -1,9 +1,10 @@
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { createSignal, onCleanup, Show } from 'solid-js';
 import { pickPreferredChatModel } from '../../../shared/onboarding';
 import { providerPresets, type ProviderModel } from '../../../shared/provider-presets';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { ErrorNotice } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { refreshCatalogBounded } from '../settings/catalog-refresh';
 import { presetLabel } from '../settings/ProviderEndpointForm';
 import { ProviderWizard } from '../settings/ProviderWizard';
@@ -87,18 +88,24 @@ export function FirstApiKey(props: { onConnected: (id: string) => void }) {
           void connect();
         }}
       >
-        <select
-          aria-label={t('desktop.onboarding.firstProvider')}
+        <SelectMenu
+          variant="compact"
+          ariaLabel={t('desktop.onboarding.firstProvider')}
           disabled={pending()}
-          onChange={(e) => {
+          value={provider().id}
+          options={presets.map((preset) => ({
+            value: preset.id,
+            label: presetLabel(preset, language()),
+          }))}
+          onChange={(id) => {
+            const next = presets.find((preset) => preset.id === id);
+            if (!next) return;
             key.value = '';
-            setProvider(presets[e.currentTarget.selectedIndex]!);
+            setProvider(next);
             setError(undefined);
             key.focus();
           }}
-        >
-          <For each={presets}>{(preset) => <option value={preset.id}>{presetLabel(preset, language())}</option>}</For>
-        </select>
+        />
         <input
           ref={key}
           type="password"
