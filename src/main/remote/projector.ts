@@ -1030,7 +1030,7 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
     return projectWorkspaceTree(value);
   }
   if (
-    (action === 'library.preview' || action === 'projects.files.read') &&
+    (action === 'library.preview' || action === 'projects.files.read' || action === 'projects.files.preview') &&
     value &&
     typeof value === 'object' &&
     !Array.isArray(value)

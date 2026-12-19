@@ -488,11 +488,13 @@ export function createWatchersDomain(
       const prevProjectMeta = prev as
         | (WorkspaceWatcherRecord & { projectId?: string; automationKey?: string })
         | undefined;
+      const requestedProjectId = optionalText(input.projectId, 'projectId', 200);
+      const effectiveProjectId = prevProjectMeta?.projectId ?? requestedProjectId;
       return store.put<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, {
         id: prev?.id ?? id(),
         version: (prev?.version ?? 0) + 1,
         botId,
-        ...(prevProjectMeta?.projectId ? { projectId: prevProjectMeta.projectId } : {}),
+        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
         ...(prevProjectMeta?.automationKey ? { automationKey: prevProjectMeta.automationKey } : {}),
         name,
         enabled,

@@ -1,5 +1,6 @@
 import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import type { Handlers, Item, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   canAccessBotMemory,
   canAccessGroupSession,
@@ -8,14 +9,25 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectGrantMode,
   isBotReadable,
   isGroupReadable,
   isOwnerPolicy,
+  isProjectReadable,
   type RemoteAclStore,
 } from '../remote/acl';
 import { integer, optionalText, text } from './common';
 
-export type GlobalSearchResultKind = 'bot' | 'group_chat' | 'flow' | 'session' | 'message' | 'schedule' | 'memory';
+export type GlobalSearchResultKind =
+  | 'bot'
+  | 'group_chat'
+  | 'flow'
+  | 'session'
+  | 'message'
+  | 'schedule'
+  | 'memory'
+  | 'project'
+  | 'project_file';
 
 export type GlobalSearchArchiveFilter = 'active' | 'archived' | 'all';
 
@@ -27,6 +39,8 @@ export interface GlobalSearchHit {
   path: string;
   botId?: string;
   groupChatId?: string;
+  projectId?: string;
+  relPath?: string;
   sessionId?: string;
   messageId?: string;
   archived?: boolean;
@@ -357,6 +371,47 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             messageId: row.id,
             ...(gmArchived ? { archived: true } : {}),
             updatedAt: typeof body.createdAt === 'number' ? body.createdAt : undefined,
+          });
+        } else if (row.scope === 'projects') {
+          const projectArchived = body.archived === true;
+          if (!matchesArchiveFilter(projectArchived, archiveFilter)) continue;
+          if (nonOwner && policy && !isProjectReadable(getProjectGrantMode(policy, row.id))) continue;
+          const key = `project:${row.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          hits.push({
+            kind: 'project',
+            id: row.id,
+            title: String(body.name ?? row.id),
+            snippet: String(body.templateId ?? 'Project'),
+            path: `projects/${row.id}`,
+            projectId: row.id,
+            ...(projectArchived ? { archived: true } : {}),
+            updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
+          });
+        } else if (row.scope === 'project_file_index') {
+          const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+          const relPath = typeof body.relPath === 'string' ? body.relPath : '';
+          if (!projectId || !relPath) continue;
+          const proj = store.get<Item & { name?: string; archived?: boolean }>(STORE_TABLES.projects, projectId);
+          if (!proj) continue;
+          const projArchived = proj.archived === true;
+          if (!matchesArchiveFilter(projArchived, archiveFilter)) continue;
+          if (nonOwner && policy && !isProjectReadable(getProjectGrantMode(policy, projectId))) continue;
+          const key = `project_file:${row.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const snippetSource = String(body.bodyText ?? '') || String(body.frontmatterTokens ?? '') || relPath;
+          hits.push({
+            kind: 'project_file',
+            id: row.id,
+            title: `${String(body.title ?? body.name ?? relPath)} · ${String(proj.name ?? 'Project')}`,
+            snippet: buildSnippet(snippetSource, query) || relPath,
+            path: `projects/${projectId}?file=${encodeURIComponent(relPath)}`,
+            projectId,
+            relPath,
+            ...(projArchived ? { archived: true } : {}),
+            updatedAt: typeof body.mtimeMs === 'number' ? body.mtimeMs : undefined,
           });
         }
       }

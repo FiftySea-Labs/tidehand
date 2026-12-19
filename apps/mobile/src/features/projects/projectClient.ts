@@ -6,6 +6,9 @@ import {
 } from '@tidehand/remote-protocol';
 
 export const PROJECTS_CAPABILITY = 'projects-v1';
+export const PROJECTS_V2_CAPABILITY = 'projects-v2';
+
+export type MobileProjectFrontmatterValue = string | string[] | number | boolean;
 
 export interface MobileProjectQuickAction {
   id: string;
@@ -87,7 +90,7 @@ export interface MobileProjectFileReadResult {
   binary?: boolean;
   mimeType?: string;
   dataUrl?: string;
-  frontmatter?: Record<string, string | string[] | number | boolean>;
+  frontmatter?: Record<string, MobileProjectFrontmatterValue>;
   csvPreview?: { headers: string[]; rows: string[][]; totalRows: number; truncated: boolean };
   capability: {
     relPath: string;
@@ -96,6 +99,33 @@ export interface MobileProjectFileReadResult {
     aiReadOnly: boolean;
     companionNotesRelPath?: string;
   };
+}
+
+export interface MobileProjectSearchFileHit {
+  relPath: string;
+  name: string;
+  ext: string;
+  title: string;
+  snippet: string;
+  lineNumber?: number;
+  mtimeMs: number;
+  size: number;
+  frontmatter?: Record<string, MobileProjectFrontmatterValue>;
+}
+
+export interface MobileProjectSearchResult {
+  query: string;
+  files: MobileProjectSearchFileHit[];
+  conversations: MobileProjectConversationSummary[];
+  totalIndexedFiles: number;
+}
+
+export interface MobileProjectBacklinkEntry {
+  relPath: string;
+  name: string;
+  title: string;
+  snippet?: string;
+  mtimeMs: number;
 }
 
 export interface MobileProjectConversationSummary {
@@ -150,6 +180,12 @@ export function hostSupportsProjects(hostCapabilities: MobileCapabilitiesCollect
     : Array.isArray(hostCapabilities) && hostCapabilities.includes(PROJECTS_CAPABILITY);
 }
 
+export function hostSupportsProjectsV2(hostCapabilities: MobileCapabilitiesCollection): boolean {
+  return hostCapabilities instanceof Set
+    ? hostCapabilities.has(PROJECTS_V2_CAPABILITY)
+    : Array.isArray(hostCapabilities) && hostCapabilities.includes(PROJECTS_V2_CAPABILITY);
+}
+
 export function canEditProjectRemotely(
   acl: EffectiveAclView | null | undefined,
   grantMode?: ProjectGrantMode,
@@ -170,6 +206,17 @@ function assertProjectsSupported(
   return rpc;
 }
 
+function assertProjectsV2Supported(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+): RemoteRpcClient {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hostSupportsProjectsV2(hostCapabilities)) {
+    throw new RemoteProtocolError('CAPABILITY_UNSUPPORTED');
+  }
+  return active;
+}
+
 export async function listRemoteProjects(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
@@ -186,6 +233,15 @@ export async function getRemoteProject(
 ): Promise<MobileProjectDetail> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke<MobileProjectDetail>('projects.get', { projectId });
+}
+
+export async function updateRemoteProject(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; expectedVersion?: number; name?: string },
+): Promise<{ project: MobileProjectSummary }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.update', params);
 }
 
 export async function listRemoteProjectDir(
@@ -221,6 +277,25 @@ export async function writeRemoteProjectFile(
   return active.invoke('projects.files.write', params);
 }
 
+export async function updateRemoteProjectFrontmatter(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, MobileProjectFrontmatterValue | null>;
+    expectedSha256?: string;
+  },
+): Promise<{
+  relPath: string;
+  sha256: string;
+  content: string;
+  frontmatter?: Record<string, MobileProjectFrontmatterValue>;
+}> {
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
+  return active.invoke('projects.files.updateFrontmatter', params);
+}
+
 export async function createRemoteProjectEntry(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
@@ -234,6 +309,92 @@ export async function createRemoteProjectEntry(
 ): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.createEntry', params);
+}
+
+export async function renameRemoteProjectEntry(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; newName: string },
+): Promise<{ oldRelPath: string; newRelPath: string }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.files.rename', params);
+}
+
+export async function moveRemoteProjectEntry(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; targetParentRelDir?: string },
+): Promise<{ oldRelPath: string; newRelPath: string }> {
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
+  return active.invoke('projects.files.move', params);
+}
+
+export async function trashRemoteProjectEntry(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string },
+): Promise<{ relPath: string; trashed: true }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.files.trash', params);
+}
+
+export async function togglePinRemoteProjectFile(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string },
+): Promise<{ relPath: string; pinned: boolean; pinnedFiles: string[] }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.files.togglePin', params);
+}
+
+export async function saveRemoteProjectAsset(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; currentRelPath?: string; fileName?: string; dataBase64: string },
+): Promise<{ relPath: string; markdownRelPath: string; bytes: number }> {
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
+  return active.invoke('projects.files.saveAsset', params);
+}
+
+export async function searchRemoteProject(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; query: string; limit?: number },
+): Promise<MobileProjectSearchResult> {
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
+  return active.invoke('projects.search', params);
+}
+
+export async function listRemoteProjectBacklinks(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+  relPath: string,
+): Promise<MobileProjectBacklinkEntry[]> {
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
+  const res = await active.invoke<{ backlinks?: MobileProjectBacklinkEntry[] }>('projects.files.backlinks', {
+    projectId,
+    relPath,
+  });
+  return Array.isArray(res?.backlinks) ? res.backlinks : [];
+}
+
+export async function readRemoteProjectMemory(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+): Promise<{ content: string; sha256: string; bytes: number }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.memory.get', { projectId });
+}
+
+export async function writeRemoteProjectMemory(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; content: string; expectedSha256?: string },
+): Promise<{ sha256: string; bytes: number }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.memory.put', params);
 }
 
 export async function listRemoteProjectConversations(

@@ -1,10 +1,29 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import type {
+  ProjectBacklinkEntry,
+  ProjectDirectoryPropertySchema,
+  ProjectFrontmatterValue,
+  ProjectManifestV1,
+  ProjectPropertiesSummary,
+} from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
+import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
+import {
+  ProjectMarkdownEditor,
+  type ProjectEditorMode,
+  type ProjectEditorSelectionAction,
+} from './editor/ProjectMarkdownEditor';
+import { ProjectConflictModal } from './ProjectConflictModal';
+import { ProjectCsvEditor } from './ProjectCsvEditor';
+import { ProjectFolderView } from './ProjectFolderView';
+import { ProjectFrontmatterPanel } from './ProjectFrontmatterPanel';
+import { ProjectRichPreview, type ProjectRichPreviewPayload } from './ProjectRichPreview';
 import type {
   ProjectActiveSelection,
   ProjectConversationSummary,
@@ -14,6 +33,14 @@ import type {
   ProjectRecord,
 } from './live-types';
 
+type DocStageMode = 'read' | 'live_preview' | 'source';
+
+interface OutlineHeading {
+  level: number;
+  text: string;
+  line: number;
+}
+
 function stripMarkdownFrontmatter(content: string): string {
   if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return content;
   const endMatch = content.slice(3).match(/\r?\n---(?:\r?\n|$)/);
@@ -21,41 +48,116 @@ function stripMarkdownFrontmatter(content: string): string {
   return content.slice(3 + endMatch.index + endMatch[0].length);
 }
 
+function preprocessProjectReadingMarkdown(content: string): string {
+  const body = stripMarkdownFrontmatter(content);
+  return body.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
+    const target = rawTarget.trim();
+    const label = (rawLabel ?? target).trim();
+    return `[${label}](#project-link:${encodeURIComponent(target)})`;
+  });
+}
+
+function extractOutlineHeadings(content: string): OutlineHeading[] {
+  const lines = content.split(/\r?\n/);
+  const out: OutlineHeading[] = [];
+  let inFence = false;
+  let inFrontmatter = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    if (i === 0 && line.trim() === '---') {
+      inFrontmatter = true;
+      continue;
+    }
+    if (inFrontmatter) {
+      if (line.trim() === '---') inFrontmatter = false;
+      continue;
+    }
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(/^(#{1,4})\s+(.+?)\s*#*\s*$/);
+    if (m?.[1] && m[2]) {
+      out.push({ level: m[1].length, text: m[2].trim(), line: i + 1 });
+    }
+  }
+  return out;
+}
+
+function resolveSchemaForRelPath(
+  manifest: ProjectManifestV1 | undefined,
+  relPath: string,
+): ProjectDirectoryPropertySchema | undefined {
+  const schemas = manifest?.propertySchemas;
+  if (!schemas) return undefined;
+  let bestLen = -1;
+  let best: ProjectDirectoryPropertySchema | undefined;
+  for (const [dir, spec] of Object.entries(schemas)) {
+    const cleanDir = dir.replace(/^\/+|\/+$/g, '');
+    if (!cleanDir || relPath === cleanDir || relPath.startsWith(`${cleanDir}/`)) {
+      if (cleanDir.length > bestLen) {
+        bestLen = cleanDir.length;
+        best = spec;
+      }
+    }
+  }
+  return best;
+}
+
 function serializeCsv(headers: string[], rows: string[][]): string {
   const escapeCell = (cell: string) => (/[",\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell);
   return `${[headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n')}\n`;
 }
 
-function formatBytes(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+function draftStorageKey(projectId: string, relPath: string): string {
+  return `tidehand:proj-draft:${projectId}:${relPath}`;
 }
 
 export function ProjectFileStage(props: {
   project: ProjectRecord;
+  manifest?: ProjectManifestV1;
   selection: ProjectActiveSelection;
   isFullWidth: boolean;
   canWrite: boolean;
   canManage?: boolean;
   onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
   onOpenConversation: (conv: ProjectConversationSummary) => void;
+  onOpenSearchWithQuery?: (query: string) => void;
+  onAskAiSelection?: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
+  onQuoteFileToChat?: (relPath: string) => void;
+  onDirtyChange?: (isDirty: boolean) => void;
   onFileMutated: () => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const [folderMode, setFolderMode] = createSignal<ProjectFolderViewMode>('list');
-  const [editing, setEditing] = createSignal(false);
+  const [docMode, setDocMode] = createSignal<DocStageMode>('read');
   const [editDraft, setEditDraft] = createSignal('');
+  const [dirty, setDirty] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [rawCsvMode, setRawCsvMode] = createSignal(false);
   const [csvHeaders, setCsvHeaders] = createSignal<string[]>([]);
   const [csvRows, setCsvRows] = createSignal<string[][]>([]);
   const [csvDirty, setCsvDirty] = createSignal(false);
   const [folderModePickedFor, setFolderModePickedFor] = createSignal<string>();
   const [pdfView, setPdfView] = createSignal<'source' | 'split' | 'notes'>('split');
   const [pdfPageAnchor, setPdfPageAnchor] = createSignal<number>(1);
+  const [pdfStreamUrl, setPdfStreamUrl] = createSignal<string>();
+  const [videoStreamUrl, setVideoStreamUrl] = createSignal<string>();
+  const [selectedSheet, setSelectedSheet] = createSignal<string>();
   const [notesDraft, setNotesDraft] = createSignal('');
   const [notesEditing, setNotesEditing] = createSignal(false);
   const [relatedOpen, setRelatedOpen] = createSignal(false);
+  const [outlineOpen, setOutlineOpen] = createSignal(false);
+  const [backlinksOpen, setBacklinksOpen] = createSignal(false);
+  const [scrollLine, setScrollLine] = createSignal<number>();
+  const [conflictState, setConflictState] = createSignal<{
+    diskContent: string;
+    diskSha256: string;
+    localContent: string;
+  }>();
+  const [pendingNav, setPendingNav] = createSignal<ProjectActiveSelection | null | undefined>(undefined);
 
   createEffect(
     () => relatedOpen(),
@@ -82,11 +184,7 @@ export function ProjectFileStage(props: {
     'projects.files.listDir',
     () =>
       props.selection.kind === 'dir'
-        ? {
-            projectId: props.project.id,
-            relDir: props.selection.relPath,
-            includeFrontmatter: true,
-          }
+        ? { projectId: props.project.id, relDir: props.selection.relPath, includeFrontmatter: true }
         : undefined,
     true,
   );
@@ -94,13 +192,41 @@ export function ProjectFileStage(props: {
   const fileQuery = createHostQuery<ProjectFileReadResult>(
     'projects.files.read',
     () =>
-      props.selection.kind === 'file'
+      props.selection.kind === 'file' ? { projectId: props.project.id, relPath: props.selection.relPath } : undefined,
+    true,
+  );
+
+  const isRichPreviewExt = createMemo(() => {
+    const ext = fileQuery.data()?.ext ?? '';
+    return ['.docx', '.xlsx', '.xls', '.pptx', '.html', '.htm', '.mp4', '.mov', '.webm', '.m4v', '.mkv'].includes(ext);
+  });
+
+  const richPreviewQuery = createHostQuery<ProjectRichPreviewPayload>(
+    'projects.files.preview',
+    () =>
+      props.selection.kind === 'file' && isRichPreviewExt()
         ? {
             projectId: props.project.id,
             relPath: props.selection.relPath,
+            ...(selectedSheet() ? { sheet: selectedSheet() } : {}),
           }
         : undefined,
-    true,
+    false,
+  );
+
+  const propsSummaryQuery = createHostQuery<ProjectPropertiesSummary>(
+    'projects.files.propertiesSummary',
+    () => (props.selection.kind === 'file' ? { projectId: props.project.id } : undefined),
+    false,
+  );
+
+  const backlinksQuery = createHostQuery<{ backlinks: ProjectBacklinkEntry[] }>(
+    'projects.files.backlinks',
+    () =>
+      props.selection.kind === 'file' && (fileQuery.data()?.ext === '.md' || fileQuery.data()?.ext === '.markdown')
+        ? { projectId: props.project.id, relPath: props.selection.relPath }
+        : undefined,
+    false,
   );
 
   const companionNotesRelPath = createMemo(() => {
@@ -127,19 +253,76 @@ export function ProjectFileStage(props: {
     false,
   );
 
-  // Reset editor state cleanly only when switching to a different file or folder.
   createKeyedEffect(
     () => `${props.selection.kind}:${props.selection.relPath}`,
     () => {
-      setEditing(false);
+      setDocMode('read');
+      setDirty(false);
       setCsvDirty(false);
+      setRawCsvMode(false);
       setNotesEditing(false);
       setRelatedOpen(false);
+      setOutlineOpen(false);
+      setBacklinksOpen(false);
       setPdfPageAnchor(1);
+      setPdfStreamUrl(undefined);
+      setVideoStreamUrl(undefined);
+      setSelectedSheet(undefined);
+      setConflictState(undefined);
+      setScrollLine(props.selection.lineNumber);
     },
   );
 
-  // Pick smart default folder view once per opened directory (never overriding user toggles on refresh).
+  createEffect(
+    () => ({
+      ln: props.selection.lineNumber,
+      relPath: props.selection.relPath,
+      loadedRelPath: fileQuery.data()?.relPath,
+    }),
+    ({ ln, relPath, loadedRelPath }) => {
+      if (!ln || ln <= 0 || loadedRelPath !== relPath) return;
+      setScrollLine(ln);
+      if (docMode() === 'read' && fileQuery.data()?.capability.tier === 'editable') {
+        startEdit('live_preview');
+      }
+    },
+  );
+
+  createEffect(
+    () => ({ ext: fileQuery.data()?.ext, relPath: fileQuery.data()?.relPath, isRemote: remote.isRemote() }),
+    ({ ext, relPath, isRemote }) => {
+      if (!relPath || isRemote) {
+        setPdfStreamUrl(undefined);
+        setVideoStreamUrl(undefined);
+        return;
+      }
+      let cancelled = false;
+      if (ext === '.pdf') {
+        void invoke<{ url: string }>('previewProtocol.registerProjectFile', { projectId: props.project.id, relPath })
+          .then((res) => {
+            if (!cancelled) setPdfStreamUrl(res.url);
+          })
+          .catch(() => {
+            if (!cancelled) setPdfStreamUrl(undefined);
+          });
+      } else if (ext && ['.mp4', '.mov', '.webm', '.m4v', '.mkv'].includes(ext)) {
+        void invoke<{ url: string }>('previewProtocol.registerProjectFile', { projectId: props.project.id, relPath })
+          .then((res) => {
+            if (!cancelled) setVideoStreamUrl(res.url);
+          })
+          .catch(() => {
+            if (!cancelled) setVideoStreamUrl(undefined);
+          });
+      } else {
+        setPdfStreamUrl(undefined);
+        setVideoStreamUrl(undefined);
+      }
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
   createEffect(
     () => dirQuery.data(),
     (data) => {
@@ -159,7 +342,6 @@ export function ProjectFileStage(props: {
     },
   );
 
-  // Sync CSV editable buffer when a CSV file loads (without clobbering dirty edits).
   createEffect(
     () => fileQuery.data()?.csvPreview,
     (preview) => {
@@ -169,39 +351,181 @@ export function ProjectFileStage(props: {
     },
   );
 
-  function startEdit() {
+  const isMarkdownFile = createMemo(() => {
+    const ext = fileQuery.data()?.ext ?? '';
+    return ext === '.md' || ext === '.markdown';
+  });
+
+  const canEditCurrentFile = createMemo(() => {
     const f = fileQuery.data();
-    if (!f) return;
-    setEditDraft(f.content ?? '');
-    setEditing(true);
+    return Boolean(
+      f?.capability.editable &&
+        f.capability.tier === 'editable' &&
+        props.canWrite &&
+        (props.canManage !== false || !f.capability.aiReadOnly),
+    );
+  });
+
+  const outlineHeadings = createMemo(() => {
+    if (!isMarkdownFile()) return [];
+    const text = docMode() === 'read' ? (fileQuery.data()?.content ?? '') : editDraft();
+    return extractOutlineHeadings(text);
+  });
+
+  const activeDirSchema = createMemo(() =>
+    props.selection.kind === 'file' ? resolveSchemaForRelPath(props.manifest, props.selection.relPath) : undefined,
+  );
+
+  createEffect(
+    () => dirty() || csvDirty(),
+    (isDirty) => {
+      props.onDirtyChange?.(isDirty);
+    },
+  );
+
+  function clearLocalDraft(relPath?: string) {
+    const target = relPath ?? fileQuery.data()?.relPath ?? props.selection.relPath;
+    if (!target) return;
+    try {
+      sessionStorage.removeItem(draftStorageKey(props.project.id, target));
+    } catch {
+      // Ignore storage errors.
+    }
   }
 
-  async function saveTextEdit() {
+  function requestNavigation(next: ProjectActiveSelection | undefined) {
+    if (dirty() || csvDirty()) {
+      setPendingNav(next ?? null);
+      return;
+    }
+    props.onSelectEntry(next);
+  }
+
+  function startEdit(targetMode: ProjectEditorMode = 'live_preview') {
     const f = fileQuery.data();
     if (!f) return;
+    if (docMode() === 'read') {
+      let initial = f.content ?? '';
+      try {
+        const cached = sessionStorage.getItem(draftStorageKey(props.project.id, f.relPath));
+        if (cached) {
+          const parsed = JSON.parse(cached) as { baseSha256?: string; draft?: string };
+          if (parsed.baseSha256 === f.sha256 && typeof parsed.draft === 'string' && parsed.draft !== initial) {
+            initial = parsed.draft;
+            setDirty(true);
+            toast.info(t('desktop.projects.draftRestored'));
+          }
+        }
+      } catch {
+        // Ignore storage errors.
+      }
+      setEditDraft(initial);
+    }
+    setDocMode(isMarkdownFile() ? targetMode : 'source');
+  }
+
+  function handleDraftChange(next: string) {
+    setEditDraft(next);
+    const f = fileQuery.data();
+    const isChanged = next !== (f?.content ?? '');
+    setDirty(isChanged);
+    if (f) {
+      try {
+        if (isChanged) {
+          sessionStorage.setItem(
+            draftStorageKey(props.project.id, f.relPath),
+            JSON.stringify({ baseSha256: f.sha256, draft: next }),
+          );
+        } else {
+          sessionStorage.removeItem(draftStorageKey(props.project.id, f.relPath));
+        }
+      } catch {
+        // Ignore storage quota errors.
+      }
+    }
+  }
+
+  async function saveTextEdit(overrideSha256?: string, exitToRead = false): Promise<boolean> {
+    const f = fileQuery.data();
+    if (!f) return false;
     setSaving(true);
     try {
-      await invoke('projects.files.write', {
+      const saved = await invoke<{ content?: string }>('projects.files.write', {
         projectId: props.project.id,
         relPath: f.relPath,
         content: editDraft(),
-        expectedSha256: f.sha256,
+        expectedSha256: overrideSha256 ?? f.sha256,
+        autoTouchFrontmatter: isMarkdownFile(),
       });
-      setEditing(false);
+      if (typeof saved?.content === 'string') {
+        setEditDraft(saved.content);
+      }
+      setDirty(false);
+      props.onDirtyChange?.(false);
+      setConflictState(undefined);
+      clearLocalDraft(f.relPath);
+      if (exitToRead) setDocMode('read');
       fileQuery.refresh();
+      backlinksQuery.refresh();
+      propsSummaryQuery.refresh();
       props.onFileMutated();
       toast.success(t('desktop.projects.saved'));
+      return true;
     } catch (err) {
       const code = (err as { code?: string })?.code;
-      toast.error(code === 'FILE_CONFLICT' ? t('desktop.projects.fileConflict') : String(err));
+      if (code === 'FILE_CONFLICT') {
+        try {
+          const latest = await invoke<ProjectFileReadResult>('projects.files.read', {
+            projectId: props.project.id,
+            relPath: f.relPath,
+          });
+          setConflictState({
+            diskContent: latest.content ?? '',
+            diskSha256: latest.sha256 ?? '',
+            localContent: editDraft(),
+          });
+        } catch {
+          toast.error(t('desktop.projects.fileConflict'));
+        }
+      } else {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
-  async function saveCsvEdit() {
+  async function saveConflictCopy() {
     const f = fileQuery.data();
-    if (!f || f.csvPreview?.truncated) return;
+    const conflict = conflictState();
+    if (!f || !conflict) return;
+    const parent = f.relPath.includes('/') ? f.relPath.slice(0, f.relPath.lastIndexOf('/')) : '';
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
+    const stem = f.name.replace(/\.[^.]+$/, '');
+    const copyName = `${stem}.conflict-${stamp}${f.ext || '.md'}`;
+    try {
+      const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
+        projectId: props.project.id,
+        parentRelDir: parent,
+        name: copyName,
+        kind: f.ext === '.csv' ? 'csv' : 'md',
+        initialContent: conflict.localContent,
+      });
+      setConflictState(undefined);
+      setDirty(false);
+      setDocMode('read');
+      props.onFileMutated();
+      toast.success(t('desktop.projects.saved'));
+      props.onSelectEntry({ kind: 'file', relPath: res.relPath });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function saveCsvEdit(): Promise<boolean> {
+    const f = fileQuery.data();
+    if (!f || f.csvPreview?.truncated) return false;
     setSaving(true);
     try {
       const content = serializeCsv(csvHeaders(), csvRows());
@@ -212,14 +536,38 @@ export function ProjectFileStage(props: {
         expectedSha256: f.sha256,
       });
       setCsvDirty(false);
+      props.onDirtyChange?.(false);
       fileQuery.refresh();
+      props.onFileMutated();
+      toast.success(t('desktop.projects.saved'));
+      return true;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      toast.error(code === 'FILE_CONFLICT' ? t('desktop.projects.fileConflict') : String(err));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handlePatchFrontmatter(patch: Record<string, ProjectFrontmatterValue | null>) {
+    const f = fileQuery.data();
+    if (!f) return;
+    try {
+      const res = await invoke<{ content: string; sha256: string }>('projects.files.updateFrontmatter', {
+        projectId: props.project.id,
+        relPath: f.relPath,
+        patch,
+        expectedSha256: f.sha256,
+      });
+      if (docMode() !== 'read' && !dirty()) setEditDraft(res.content);
+      fileQuery.refresh();
+      propsSummaryQuery.refresh();
       props.onFileMutated();
       toast.success(t('desktop.projects.saved'));
     } catch (err) {
       const code = (err as { code?: string })?.code;
       toast.error(code === 'FILE_CONFLICT' ? t('desktop.projects.fileConflict') : String(err));
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -246,19 +594,104 @@ export function ProjectFileStage(props: {
     }
   }
 
-  const frontmatterColumns = createMemo(() => {
-    const entries = dirQuery.data()?.entries ?? [];
-    const keys = new Set<string>();
-    for (const entry of entries) {
-      if (!entry.frontmatter) continue;
-      for (const k of Object.keys(entry.frontmatter)) {
-        if (k !== 'title') keys.add(k);
+  async function openProjectLinkTarget(rawTarget: string) {
+    const clean = rawTarget.trim();
+    if (!clean) return;
+    if (/^https?:\/\//i.test(clean)) {
+      window.open(clean, '_blank', 'noopener');
+      return;
+    }
+    const pageMatch = clean.match(/^p\.?(\d+)$/i);
+    if (pageMatch?.[1] && fileQuery.data()?.ext === '.pdf') {
+      setPdfPageAnchor(Number(pageMatch[1]));
+      return;
+    }
+    const [targetPath] = clean.split('#');
+    if (!targetPath) return;
+    try {
+      const res = await invoke<{ files: Array<{ relPath: string; name: string }> }>('projects.search', {
+        projectId: props.project.id,
+        query: targetPath.replace(/^\.\//, ''),
+        limit: 8,
+      });
+      const exact =
+        res.files.find((f) => f.relPath.toLowerCase() === targetPath.toLowerCase()) ??
+        res.files.find((f) => f.relPath.toLowerCase() === `${targetPath.toLowerCase()}.md`) ??
+        res.files[0];
+      if (exact) {
+        requestNavigation({ kind: 'file', relPath: exact.relPath });
+        return;
+      }
+      toast.info(t('desktop.projects.linkTargetNotFound', { target: targetPath }));
+    } catch {
+      toast.info(t('desktop.projects.linkTargetNotFound', { target: targetPath }));
+    }
+  }
+
+  async function handleReadingInteraction(event: MouseEvent) {
+    const targetEl = event.target as HTMLElement | null;
+    const linkEl = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
+    if (linkEl) {
+      const href = linkEl.getAttribute('href') ?? '';
+      if (href.startsWith('#project-link:')) {
+        event.preventDefault();
+        event.stopPropagation();
+        const decoded = decodeURIComponent(href.slice('#project-link:'.length));
+        await openProjectLinkTarget(decoded);
+        return;
+      }
+      if (href && !/^(?:https?:|mailto:|tel:|#)/i.test(href)) {
+        event.preventDefault();
+        event.stopPropagation();
+        await openProjectLinkTarget(href);
+        return;
       }
     }
-    return [...keys].slice(0, 5);
-  });
+    await handleReadingCheckboxClick(event);
+  }
+
+  async function handleReadingCheckboxClick(event: MouseEvent) {
+    if (!canEditCurrentFile()) return;
+    const target = event.target as HTMLInputElement | null;
+    if (!target || target.tagName !== 'INPUT' || target.type !== 'checkbox') return;
+    const f = fileQuery.data();
+    if (!f?.content) return;
+    const container = event.currentTarget as HTMLElement;
+    const boxes = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    const idx = boxes.indexOf(target);
+    if (idx < 0) return;
+    let seen = 0;
+    const lines = f.content.split('\n');
+    let changed = false;
+    const updatedLines = lines.map((line) => {
+      if (changed) return line;
+      const m = line.match(/^(\s*[-*+]\s+)\[([ xX])\](\s+.*)$/);
+      if (!m) return line;
+      if (seen === idx) {
+        changed = true;
+        const nextMark = m[2]?.toLowerCase() === 'x' ? ' ' : 'x';
+        return `${m[1]}[${nextMark}]${m[3]}`;
+      }
+      seen += 1;
+      return line;
+    });
+    if (!changed) return;
+    try {
+      await invoke('projects.files.write', {
+        projectId: props.project.id,
+        relPath: f.relPath,
+        content: updatedLines.join('\n'),
+        expectedSha256: f.sha256,
+      });
+      fileQuery.refresh();
+      props.onFileMutated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const relatedList = () => relatedConvs.data()?.conversations ?? [];
+  const backlinksList = () => backlinksQuery.data()?.backlinks ?? [];
 
   return (
     <section class={['project-file-stage', { 'is-full': props.isFullWidth }]}>
@@ -266,6 +699,9 @@ export function ProjectFileStage(props: {
         <div class="project-file-crumb">
           <Icon name={props.selection.kind === 'dir' ? 'folder' : 'file'} size="sm" />
           <span class="project-file-path">{props.selection.relPath}</span>
+          <Show when={dirty() || csvDirty()}>
+            <span class="project-dirty-dot" title={t('desktop.projects.unsavedIndicator')} />
+          </Show>
           <Show when={props.selection.kind === 'file' && fileQuery.data()}>
             {(f) => (
               <span class="project-tier-meta">
@@ -310,6 +746,45 @@ export function ProjectFileStage(props: {
           </Show>
 
           <Show when={props.selection.kind === 'file'}>
+            <Show when={props.onQuoteFileToChat}>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.mentionInChat')}
+                onClick={() => props.onQuoteFileToChat?.(props.selection.relPath)}
+              >
+                <Icon name="chat" size="xs" />
+              </button>
+            </Show>
+            <Show when={!remote.isRemote()}>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.revealInFinder')}
+                onClick={() =>
+                  void invoke('projects.files.revealInFinder', {
+                    projectId: props.project.id,
+                    relPath: props.selection.relPath,
+                  }).catch((err) => toast.error(String(err)))
+                }
+              >
+                <Icon name="folder" size="xs" />
+              </button>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.openExternalApp')}
+                onClick={() =>
+                  void invoke('projects.files.openExternal', {
+                    projectId: props.project.id,
+                    relPath: props.selection.relPath,
+                  }).catch((err) => toast.error(String(err)))
+                }
+              >
+                <Icon name="arrowUpRight" size="xs" />
+              </button>
+            </Show>
+
             <button type="button" class="project-ghost-btn" onClick={() => setRelatedOpen((v) => !v)}>
               <Icon name="history" size="xs" />
               <span>{t('desktop.projects.relatedConversations', { count: relatedList().length })}</span>
@@ -342,44 +817,86 @@ export function ProjectFileStage(props: {
               </div>
             </Show>
 
-            <Show
-              when={
-                fileQuery.data()?.capability.editable &&
-                !fileQuery.data()?.csvPreview &&
-                props.canWrite &&
-                (props.canManage !== false || !fileQuery.data()?.capability.aiReadOnly)
-              }
-            >
+            <Show when={canEditCurrentFile() && (!fileQuery.data()?.csvPreview || rawCsvMode())}>
               <Show
-                when={editing()}
+                when={isMarkdownFile()}
                 fallback={
-                  <button type="button" class="project-ghost-btn" onClick={startEdit}>
-                    <Icon name="edit" size="xs" />
-                    <span>{t('desktop.projects.editFile')}</span>
-                  </button>
+                  <Show
+                    when={docMode() !== 'read'}
+                    fallback={
+                      <button type="button" class="project-ghost-btn" onClick={() => startEdit('source')}>
+                        <Icon name="edit" size="xs" />
+                        <span>{t('desktop.projects.editFile')}</span>
+                      </button>
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="project-ghost-btn"
+                      onClick={() => {
+                        clearLocalDraft();
+                        setDirty(false);
+                        setDocMode('read');
+                      }}
+                    >
+                      {t('desktop.projects.cancelEdit')}
+                    </button>
+                    <button
+                      type="button"
+                      class="project-neutral-cta"
+                      disabled={saving()}
+                      onClick={() => void saveTextEdit(undefined, true)}
+                    >
+                      {saving() ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
+                    </button>
+                  </Show>
                 }
               >
-                <button type="button" class="project-ghost-btn" onClick={() => setEditing(false)}>
-                  {t('desktop.projects.cancelEdit')}
-                </button>
-                <button
-                  type="button"
-                  class="project-neutral-cta"
-                  disabled={saving()}
-                  onClick={() => void saveTextEdit()}
-                >
-                  {saving() ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
-                </button>
+                <div class="project-tabs">
+                  <button
+                    type="button"
+                    class={['project-tab-btn', { 'is-active': docMode() === 'read' }]}
+                    onClick={() => {
+                      if (dirty()) void saveTextEdit(undefined, true);
+                      else setDocMode('read');
+                    }}
+                  >
+                    {t('desktop.projects.modeRead')}
+                  </button>
+                  <button
+                    type="button"
+                    class={['project-tab-btn', { 'is-active': docMode() === 'live_preview' }]}
+                    onClick={() => startEdit('live_preview')}
+                  >
+                    {t('desktop.projects.modeLivePreview')}
+                  </button>
+                  <button
+                    type="button"
+                    class={['project-tab-btn', { 'is-active': docMode() === 'source' }]}
+                    onClick={() => startEdit('source')}
+                  >
+                    {t('desktop.projects.modeSource')}
+                  </button>
+                </div>
+                <Show when={docMode() !== 'read'}>
+                  <button
+                    type="button"
+                    class="project-neutral-cta"
+                    disabled={saving() || !dirty()}
+                    onClick={() => void saveTextEdit(undefined, false)}
+                  >
+                    {saving() ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
+                  </button>
+                </Show>
               </Show>
             </Show>
 
             <Show
               when={
                 fileQuery.data()?.csvPreview &&
+                !rawCsvMode() &&
                 !fileQuery.data()?.csvPreview?.truncated &&
-                fileQuery.data()?.capability.editable &&
-                props.canWrite &&
-                (props.canManage !== false || !fileQuery.data()?.capability.aiReadOnly)
+                canEditCurrentFile()
               }
             >
               <button
@@ -393,7 +910,12 @@ export function ProjectFileStage(props: {
                 <Icon name="plus" size="xs" />
                 <span>{t('desktop.projects.addRow')}</span>
               </button>
-              <button type="button" class="project-neutral-cta" disabled={saving()} onClick={() => void saveCsvEdit()}>
+              <button
+                type="button"
+                class="project-neutral-cta"
+                disabled={saving() || !csvDirty()}
+                onClick={() => void saveCsvEdit()}
+              >
                 {saving() ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
               </button>
             </Show>
@@ -403,7 +925,7 @@ export function ProjectFileStage(props: {
             type="button"
             class="icon-button"
             title={t('desktop.projects.backToChat')}
-            onClick={() => props.onSelectEntry(undefined)}
+            onClick={() => requestNavigation(undefined)}
           >
             <Icon name="close" size="sm" />
           </button>
@@ -414,369 +936,256 @@ export function ProjectFileStage(props: {
         <Show
           when={props.selection.kind === 'file'}
           fallback={
-            <div class="project-doc-measure">
-              <Switch>
-                <Match when={folderMode() === 'gallery'}>
-                  <div class="project-folder-gallery">
-                    <For each={dirQuery.data()?.entries ?? []}>
-                      {(entry) => (
-                        <button
-                          type="button"
-                          class="project-gallery-card"
-                          onClick={() => props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath })}
-                        >
-                          <div class="project-gallery-thumb">
-                            <Icon
-                              name={entry.kind === 'dir' ? 'folder' : entry.ext === '.pdf' ? 'filePdf' : 'image'}
-                              size="lg"
-                            />
-                          </div>
-                          <span class="project-tree-name">{entry.name}</span>
-                          <span class="project-conv-meta">
-                            {entry.kind === 'dir' ? `${entry.childCount ?? 0}` : formatBytes(entry.size)}
-                          </span>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </Match>
-                <Match when={folderMode() === 'table'}>
-                  <div class="project-csv-wrap">
-                    <table class="project-csv-table">
-                      <thead>
-                        <tr>
-                          <th>{t('desktop.projects.colName')}</th>
-                          <For each={frontmatterColumns()}>{(col) => <th>{col}</th>}</For>
-                          <th>{t('desktop.projects.colSize')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={dirQuery.data()?.entries ?? []}>
-                          {(entry) => (
-                            <tr
-                              style={{ cursor: 'pointer' }}
-                              onClick={() => props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath })}
-                            >
-                              <td>{entry.title ?? entry.name}</td>
-                              <For each={frontmatterColumns()}>
-                                {(col) => {
-                                  const val = entry.frontmatter?.[col];
-                                  return <td>{Array.isArray(val) ? val.join(', ') : String(val ?? '—')}</td>;
-                                }}
-                              </For>
-                              <td>{entry.kind === 'dir' ? '—' : formatBytes(entry.size)}</td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </div>
-                </Match>
-                <Match when={true}>
-                  <Show
-                    when={(dirQuery.data()?.entries?.length ?? 0) > 0}
-                    fallback={<p class="sidebar-empty">{t('desktop.projects.emptyFolder')}</p>}
-                  >
-                    <For each={dirQuery.data()?.entries ?? []}>
-                      {(entry) => (
-                        <div
-                          class="project-tree-row"
-                          onClick={() => props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath })}
-                        >
-                          <Icon
-                            name={entry.kind === 'dir' ? 'folder' : entry.ext === '.pdf' ? 'filePdf' : 'file'}
-                            size="sm"
-                          />
-                          <span class="project-tree-name">{entry.name}</span>
-                          <Show when={entry.hasCompanionNotes}>
-                            <span class="project-tree-tag">{t('desktop.projects.hasNotesBadge')}</span>
-                          </Show>
-                          <span class="project-conv-time">
-                            {entry.kind === 'dir' ? `${entry.childCount ?? 0}` : formatBytes(entry.size)}
-                          </span>
-                        </div>
-                      )}
-                    </For>
-                  </Show>
-                </Match>
-              </Switch>
-            </div>
+            <ProjectFolderView
+              entries={dirQuery.data()?.entries ?? []}
+              mode={folderMode()}
+              onSelectEntry={(sel) => requestNavigation(sel)}
+            />
           }
         >
           <Show when={fileQuery.data()}>
             {(f) => (
-              <div class="project-doc-measure">
-                <Switch>
-                  {/* L1 Editable CSV */}
-                  <Match when={f().csvPreview}>
-                    <Show when={f().csvPreview?.truncated}>
-                      <div class="project-rollover-rail" style={{ 'margin-bottom': '10px' }}>
-                        {t('desktop.projects.csvTruncatedNotice')}
-                      </div>
-                    </Show>
-                    <div class="project-csv-wrap">
-                      <table class="project-csv-table">
-                        <thead>
-                          <tr>
-                            <For each={csvHeaders()}>{(h) => <th>{h}</th>}</For>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <For each={csvRows()}>
-                            {(row, rIdx) => (
-                              <tr>
-                                <For each={row}>
-                                  {(cell, cIdx) => (
-                                    <td>
-                                      <input
-                                        class="project-csv-cell-input"
-                                        size={12}
-                                        value={cell}
-                                        readonly={
-                                          !props.canWrite ||
-                                          !f().capability.editable ||
-                                          Boolean(f().csvPreview?.truncated)
-                                        }
-                                        onInput={(e) => {
-                                          const val = e.currentTarget.value;
-                                          setCsvDirty(true);
-                                          setCsvRows((prev) =>
-                                            prev.map((r, i) =>
-                                              i === rIdx() ? r.map((c, j) => (j === cIdx() ? val : c)) : r,
-                                            ),
-                                          );
-                                        }}
-                                      />
-                                    </td>
-                                  )}
-                                </For>
-                              </tr>
-                            )}
-                          </For>
-                        </tbody>
-                      </table>
-                    </div>
-                  </Match>
-
-                  {/* L1 Editable Markdown / Code / Text */}
-                  <Match when={f().capability.tier === 'editable'}>
-                    <Show when={editing()}>
-                      <textarea
-                        class="project-editor-textarea"
-                        value={editDraft()}
-                        onInput={(e) => setEditDraft(e.currentTarget.value)}
+              <div class="project-doc-layout">
+                <div class="project-doc-measure">
+                  <Switch>
+                    <Match when={f().csvPreview && !rawCsvMode()}>
+                      <ProjectCsvEditor
+                        headers={csvHeaders()}
+                        rows={csvRows()}
+                        truncated={f().csvPreview?.truncated}
+                        canWrite={canEditCurrentFile()}
+                        onUpdateHeaders={(next) => {
+                          setCsvDirty(true);
+                          setCsvHeaders(next);
+                        }}
+                        onUpdateRows={(next) => {
+                          setCsvDirty(true);
+                          setCsvRows(next);
+                        }}
+                        onSwitchToRawSource={
+                          canEditCurrentFile()
+                            ? () => {
+                                setRawCsvMode(true);
+                                startEdit('source');
+                              }
+                            : undefined
+                        }
                       />
-                    </Show>
-                    <Show when={!editing()}>
-                      <Show when={f().frontmatter}>
-                        {(fm) => (
-                          <div class="project-frontmatter-rail">
-                            <For each={Object.entries(fm())}>
-                              {([k, v]) => (
-                                <span class="project-frontmatter-item">
-                                  <strong>{k}:</strong>
-                                  {Array.isArray(v) ? v.join(', ') : String(v)}
-                                </span>
-                              )}
-                            </For>
-                          </div>
-                        )}
-                      </Show>
-                      <Show
-                        when={f().ext === '.md' || f().ext === '.markdown'}
-                        fallback={<pre class="project-l2-card">{f().content ?? ''}</pre>}
-                      >
-                        <MarkdownContent
-                          text={stripMarkdownFrontmatter(f().content ?? '')}
-                          scopeKey={`${props.project.id}:${f().relPath}`}
-                          onNotice={(msg) => toast.info(msg)}
+                    </Match>
+
+                    <Match when={f().capability.tier === 'editable'}>
+                      <Show when={isMarkdownFile()}>
+                        <ProjectFrontmatterPanel
+                          frontmatter={f().frontmatter}
+                          schema={activeDirSchema()}
+                          summary={propsSummaryQuery.data()}
+                          canWrite={canEditCurrentFile()}
+                          onPatchFrontmatter={handlePatchFrontmatter}
+                          onFilterByTag={(tag) => props.onOpenSearchWithQuery?.(`tag:${tag}`)}
                         />
                       </Show>
-                    </Show>
-                  </Match>
 
-                  {/* L2 View-only PDF + Companion Notes */}
-                  <Match when={f().ext === '.pdf'}>
-                    <div
-                      style={{
-                        'margin-bottom': '14px',
-                        display: 'flex',
-                        'justify-content': 'space-between',
-                        'align-items': 'center',
-                        gap: '8px',
-                      }}
-                    >
-                      <div class="project-tabs">
-                        {(
-                          [
-                            ['source', 'desktop.projects.pdfSource'],
-                            ['split', 'desktop.projects.pdfSplit'],
-                            ['notes', 'desktop.projects.pdfNotes'],
-                          ] as const
-                        ).map(([mode, labelKey]) => (
-                          <button
-                            type="button"
-                            class={['project-tab-btn', { 'is-active': pdfView() === mode }]}
-                            onClick={() => setPdfView(mode)}
-                          >
-                            {t(labelKey)}
-                          </button>
-                        ))}
-                      </div>
-                      <span class="project-tier-meta">
-                        p.{pdfPageAnchor()} · {formatBytes(f().size)}
-                      </span>
-                    </div>
-
-                    <div class={pdfView() === 'split' ? 'project-pdf-split' : ''}>
-                      <Show when={pdfView() !== 'notes'}>
-                        <div class="project-l2-card">
-                          <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'margin-bottom': '8px' }}>
-                            <Icon name="filePdf" size="md" />
-                            <strong>{f().name}</strong>
-                          </div>
-                          <p class="project-conv-meta" style={{ 'white-space': 'normal', 'margin-bottom': '12px' }}>
-                            {t('desktop.projects.pdfExternalHint')}
-                          </p>
-                          <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap' }}>
-                            <For each={[1, 5, 10, 14]}>
-                              {(pg) => (
-                                <button
-                                  type="button"
-                                  class={['project-ghost-btn', { 'is-active': pdfPageAnchor() === pg }]}
-                                  onClick={() => setPdfPageAnchor(pg)}
-                                >
-                                  p.{pg}
-                                </button>
-                              )}
-                            </For>
-                          </div>
-                        </div>
-                      </Show>
-
-                      <Show when={pdfView() !== 'source'}>
-                        <div class="project-l2-card">
-                          <div
-                            style={{
-                              display: 'flex',
-                              'justify-content': 'space-between',
-                              'align-items': 'center',
-                              'margin-bottom': '10px',
-                            }}
-                          >
-                            <strong>{companionNotesRelPath()?.split('/').pop()}</strong>
-                            <Show when={props.canWrite}>
-                              <Show
-                                when={notesEditing()}
-                                fallback={
-                                  <button
-                                    type="button"
-                                    class="project-ghost-btn"
-                                    onClick={() => {
-                                      setNotesDraft(
-                                        companionNotesQuery.data()?.content ??
-                                          `# ${f().name} Notes\n\n- [p.${pdfPageAnchor()}] Key takeaway\n`,
-                                      );
-                                      setNotesEditing(true);
-                                    }}
-                                  >
-                                    <Icon name="edit" size="xs" />
-                                    <span>
-                                      {t(
-                                        companionNotesQuery.data()
-                                          ? 'desktop.projects.editFile'
-                                          : 'desktop.projects.createCompanionNotes',
-                                      )}
-                                    </span>
-                                  </button>
-                                }
-                              >
-                                <div style={{ display: 'flex', gap: '6px' }}>
-                                  <button
-                                    type="button"
-                                    class="project-ghost-btn"
-                                    onClick={() => setNotesEditing(false)}
-                                  >
-                                    {t('desktop.projects.cancelEdit')}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="project-neutral-cta"
-                                    disabled={saving()}
-                                    onClick={() => void saveCompanionNotes()}
-                                  >
-                                    {t('desktop.projects.saveFile')}
-                                  </button>
-                                </div>
-                              </Show>
+                      <Show
+                        when={docMode() !== 'read'}
+                        fallback={
+                          <div onClick={(e) => void handleReadingInteraction(e)}>
+                            <Show
+                              when={isMarkdownFile()}
+                              fallback={<pre class="project-l2-card">{f().content ?? ''}</pre>}
+                            >
+                              <MarkdownContent
+                                text={preprocessProjectReadingMarkdown(f().content ?? '')}
+                                scopeKey={`${props.project.id}:${f().relPath}`}
+                                onNotice={(msg) => toast.info(msg)}
+                              />
                             </Show>
                           </div>
-                          <Show
-                            when={notesEditing()}
-                            fallback={
-                              <Show
-                                when={companionNotesQuery.data()?.content}
-                                fallback={
-                                  <p class="project-conv-meta" style={{ 'white-space': 'normal' }}>
-                                    {t('desktop.projects.createCompanionNotes')}
-                                  </p>
-                                }
-                              >
-                                {(content) => (
-                                  <MarkdownContent
-                                    text={content()}
-                                    scopeKey={`${props.project.id}:${companionNotesRelPath()}`}
-                                  />
-                                )}
-                              </Show>
-                            }
+                        }
+                      >
+                        <ProjectMarkdownEditor
+                          projectId={props.project.id}
+                          relPath={f().relPath}
+                          value={editDraft()}
+                          mode={docMode() === 'live_preview' ? 'live_preview' : 'source'}
+                          isMarkdown={isMarkdownFile()}
+                          readOnly={!canEditCurrentFile()}
+                          scrollToLine={scrollLine()}
+                          onChange={handleDraftChange}
+                          onSave={() => void saveTextEdit(undefined, false)}
+                          onOpenLink={(target) => void openProjectLinkTarget(target)}
+                          onToggleOutline={isMarkdownFile() ? () => setOutlineOpen((v) => !v) : undefined}
+                          outlineOpen={outlineOpen()}
+                          onAskAiSelection={
+                            props.onAskAiSelection
+                              ? (act: ProjectEditorSelectionAction) =>
+                                  props.onAskAiSelection?.({
+                                    relPath: f().relPath,
+                                    selectedText: act.selectedText,
+                                    promptPrefix: act.promptPrefix,
+                                  })
+                              : undefined
+                          }
+                          onAssetSaved={() => props.onFileMutated()}
+                        />
+                      </Show>
+
+                      <Show when={isMarkdownFile()}>
+                        <div class="project-backlinks-section">
+                          <button
+                            type="button"
+                            class="project-properties-toggle"
+                            onClick={() => setBacklinksOpen((v) => !v)}
                           >
-                            <textarea
-                              class="project-editor-textarea"
-                              style={{ 'min-height': '280px' }}
-                              value={notesDraft()}
-                              onInput={(e) => setNotesDraft(e.currentTarget.value)}
-                            />
+                            <Icon name={backlinksOpen() ? 'down' : 'next'} size="xs" />
+                            <span>{t('desktop.projects.backlinksTitle', { count: backlinksList().length })}</span>
+                          </button>
+                          <Show when={backlinksOpen()}>
+                            <Show
+                              when={backlinksList().length > 0}
+                              fallback={<p class="project-conv-meta">{t('desktop.projects.noBacklinks')}</p>}
+                            >
+                              <div class="project-backlinks-list">
+                                <For each={backlinksList()}>
+                                  {(bl) => (
+                                    <button
+                                      type="button"
+                                      class="project-backlink-row"
+                                      onClick={() => requestNavigation({ kind: 'file', relPath: bl.relPath })}
+                                    >
+                                      <strong>{bl.title}</strong>
+                                      <span class="project-conv-meta">{bl.relPath}</span>
+                                      <Show when={bl.snippet}>
+                                        <span class="project-conv-meta">{bl.snippet}</span>
+                                      </Show>
+                                    </button>
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
                           </Show>
                         </div>
                       </Show>
-                    </div>
-                  </Match>
+                    </Match>
 
-                  {/* L2 View-only Image */}
-                  <Match when={f().dataUrl}>
-                    <div class="project-l2-card" style={{ 'text-align': 'center' }}>
-                      <img
-                        src={f().dataUrl}
-                        alt={f().name}
-                        style={{ 'max-width': '100%', 'max-height': '540px', 'border-radius': '10px' }}
+                    <Match when={true}>
+                      <ProjectRichPreview
+                        projectId={props.project.id}
+                        file={f()}
+                        canWrite={props.canWrite}
+                        saving={saving()}
+                        pdfView={pdfView()}
+                        onChangePdfView={setPdfView}
+                        pdfPageAnchor={pdfPageAnchor()}
+                        onChangePdfPage={setPdfPageAnchor}
+                        pdfStreamUrl={pdfStreamUrl()}
+                        videoStreamUrl={videoStreamUrl()}
+                        richPreview={richPreviewQuery.data()}
+                        selectedSheet={selectedSheet()}
+                        onSelectSheet={setSelectedSheet}
+                        companionNotesRelPath={companionNotesRelPath()}
+                        companionNotesContent={companionNotesQuery.data()?.content}
+                        notesEditing={notesEditing()}
+                        notesDraft={notesDraft()}
+                        onStartNotesEdit={() => {
+                          setNotesDraft(
+                            companionNotesQuery.data()?.content ??
+                              `# ${f().name} Notes\n\n- [p.${pdfPageAnchor()}] Key takeaway\n`,
+                          );
+                          setNotesEditing(true);
+                        }}
+                        onCancelNotesEdit={() => setNotesEditing(false)}
+                        onChangeNotesDraft={setNotesDraft}
+                        onSaveCompanionNotes={() => void saveCompanionNotes()}
+                        onOpenLink={(target) => void openProjectLinkTarget(target)}
                       />
-                    </div>
-                  </Match>
+                    </Match>
+                  </Switch>
+                </div>
 
-                  {/* L4 External-only */}
-                  <Match when={true}>
-                    <div class="project-l2-card">
-                      <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'margin-bottom': '8px' }}>
-                        <Icon name="fileArchive" size="lg" />
-                        <div>
-                          <strong>{f().name}</strong>
-                          <div class="project-conv-meta">
-                            {f().ext || 'binary'} · {formatBytes(f().size)}
-                          </div>
-                        </div>
-                      </div>
-                      <p class="project-conv-meta" style={{ 'white-space': 'normal' }}>
-                        {t('desktop.projects.externalFileHint')}
-                      </p>
-                    </div>
-                  </Match>
-                </Switch>
+                <Show when={outlineOpen() && outlineHeadings().length > 0}>
+                  <aside class="project-outline-rail" aria-label={t('desktop.projects.outlineToc')}>
+                    <div class="project-rail-section-label">{t('desktop.projects.outlineToc')}</div>
+                    <For each={outlineHeadings()}>
+                      {(h) => (
+                        <button
+                          type="button"
+                          class="project-outline-item"
+                          style={{ 'padding-left': `${(h.level - 1) * 10 + 8}px` }}
+                          onClick={() => {
+                            setScrollLine(h.line);
+                            if (docMode() === 'read' && canEditCurrentFile()) startEdit('live_preview');
+                          }}
+                        >
+                          {h.text}
+                        </button>
+                      )}
+                    </For>
+                  </aside>
+                </Show>
               </div>
             )}
           </Show>
         </Show>
       </div>
+
+      <Show when={conflictState()}>
+        {(conflict) => (
+          <ProjectConflictModal
+            relPath={props.selection.relPath}
+            diskContent={conflict().diskContent}
+            localContent={conflict().localContent}
+            busy={saving()}
+            onReloadDisk={() => {
+              setEditDraft(conflict().diskContent);
+              setDirty(false);
+              setConflictState(undefined);
+              fileQuery.refresh();
+            }}
+            onOverwriteDisk={() => void saveTextEdit(conflict().diskSha256, false)}
+            onSaveCopy={() => void saveConflictCopy()}
+            onClose={() => setConflictState(undefined)}
+          />
+        )}
+      </Show>
+
+      <Show when={pendingNav() !== undefined}>
+        <Modal title={t('desktop.projects.unsavedTitle')} onClose={() => setPendingNav(undefined)}>
+          <p>{t('desktop.projects.unsavedDesc')}</p>
+          <div class="project-modal-actions">
+            <Action onClick={() => setPendingNav(undefined)}>{t('desktop.projects.unsavedStay')}</Action>
+            <Action
+              onClick={() => {
+                const target = pendingNav();
+                setPendingNav(undefined);
+                clearLocalDraft();
+                setDirty(false);
+                setCsvDirty(false);
+                props.onDirtyChange?.(false);
+                props.onSelectEntry(target ?? undefined);
+              }}
+            >
+              {t('desktop.projects.unsavedDiscard')}
+            </Action>
+            <button
+              type="button"
+              class="project-neutral-cta"
+              onClick={() => {
+                const target = pendingNav();
+                setPendingNav(undefined);
+                const isCsvTableEdit = csvDirty() && !rawCsvMode();
+                void (isCsvTableEdit ? saveCsvEdit() : saveTextEdit(undefined, true)).then((ok) => {
+                  if (ok) {
+                    props.onDirtyChange?.(false);
+                    props.onSelectEntry(target ?? undefined);
+                  }
+                });
+              }}
+            >
+              {t('desktop.projects.unsavedSaveAndLeave')}
+            </button>
+          </div>
+        </Modal>
+      </Show>
     </section>
   );
 }

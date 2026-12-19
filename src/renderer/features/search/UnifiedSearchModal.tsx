@@ -26,12 +26,14 @@ import {
 import type { SearchHitItem, SearchProvider, SearchResultGroup, SearchScope } from './types';
 
 interface FtsSearchHit {
-  kind: 'bot' | 'group_chat' | 'flow' | 'session' | 'message' | 'schedule' | 'memory';
+  kind: 'bot' | 'group_chat' | 'flow' | 'session' | 'message' | 'schedule' | 'memory' | 'project' | 'project_file';
   id: string;
   title: string;
   snippet: string;
   path: string;
   botId?: string;
+  projectId?: string;
+  relPath?: string;
   sessionId?: string;
   messageId?: string;
 }
@@ -50,6 +52,10 @@ function ftsKindIcon(kind: FtsSearchHit['kind']): IconName {
       return 'calendar';
     case 'memory':
       return 'sparkles';
+    case 'project':
+      return 'folder';
+    case 'project_file':
+      return 'file';
   }
 }
 
@@ -69,6 +75,10 @@ function ftsKindLabel(kind: FtsSearchHit['kind'], t: DesktopTranslate): string {
       return t('desktop.nav.schedule');
     case 'memory':
       return t('desktop.nav.memory');
+    case 'project':
+      return t('desktop.projects.tabHome');
+    case 'project_file':
+      return t('desktop.projects.railFiles');
   }
 }
 

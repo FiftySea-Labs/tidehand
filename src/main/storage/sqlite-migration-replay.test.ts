@@ -118,7 +118,7 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
   const store = openWorkspace(dir);
   try {
     assert.ok(store.db, 'WorkspaceStore must expose DatabaseSync instance');
-    assert.equal(getUserVersion(store.db), 15);
+    assert.equal(getUserVersion(store.db), 16);
 
     // Pre-migration backup snapshot must have been taken once.
     const backupEntries = readdirSync(join(dir, 'backups'));
@@ -192,7 +192,7 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
   // 3. Reopen must be completely idempotent without creating duplicate backups.
   const reopened = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(reopened.db!), 15);
+    assert.equal(getUserVersion(reopened.db!), 16);
     assert.equal(readdirSync(join(dir, 'backups')).length, backupCountAfterUpgrade);
     assert.equal(reopened.get('flows', 'task-legacy-1')?.name, 'Nightly Ledger Audit');
     assert.equal(reopened.get('group_messages', 'gmsg-1')?.text, 'Canary green on cluster');
@@ -298,7 +298,7 @@ test('upgrades a legacy v3 usage_ledger without principal_id cleanly through mig
 
   const store = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(store.db!), 15);
+    assert.equal(getUserVersion(store.db!), 16);
     const row = store
       .db!.prepare('SELECT principal_id, executor_kind, trigger_kind, total_tokens FROM usage_ledger WHERE run_id = ?')
       .get('run-v3-1') as

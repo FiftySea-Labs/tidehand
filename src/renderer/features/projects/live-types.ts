@@ -10,6 +10,7 @@ import type {
   ProjectManifestV1,
   ProjectMemoryFileEntry,
   ProjectRecord,
+  ProjectScheduleItem,
   ProjectSchedulesSummary,
 } from '../../../shared/projects';
 
@@ -25,6 +26,7 @@ export type {
   ProjectManifestV1,
   ProjectMemoryFileEntry,
   ProjectRecord,
+  ProjectScheduleItem,
   ProjectSchedulesSummary,
 };
 
@@ -67,6 +69,7 @@ export type ProjectFolderViewMode = 'list' | 'table' | 'gallery';
 export interface ProjectActiveSelection {
   kind: 'file' | 'dir';
   relPath: string;
+  lineNumber?: number;
 }
 
 export interface ProjectActiveEntity {

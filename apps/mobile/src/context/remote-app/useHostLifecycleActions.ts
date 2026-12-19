@@ -41,6 +41,7 @@ import { clearSessionLocationGrantsForHost } from '../../features/location/locat
 import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
+import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
 import { stopMobileSpeechTts } from '../../features/media/mobileSpeechTts';
 import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
 import {
@@ -491,6 +492,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       pendingAttentionIdsByHostRef.current.delete(hostId);
       useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
       clearAttachmentThumbnailCache(hostId);
+      clearPinnedProjectFileCache(hostId);
       void dismissDeliveredNotificationsForHost(hostId).catch(() => {
         // Best-effort notification cleanup on host removal.
       });
@@ -506,6 +508,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         await clearAllOfflineMediaDirs().catch(() => {});
         clearMobileAvatarMemoryCache();
         clearAttachmentThumbnailCache();
+        clearPinnedProjectFileCache();
         useAttentionStore.getState().clearAllUnifiedInbox();
         poolRef.current?.stopAll();
         poolRef.current = null;
@@ -890,6 +893,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     ]);
     clearMobileAvatarMemoryCache();
     clearAttachmentThumbnailCache();
+    clearPinnedProjectFileCache();
     useAttentionStore.getState().clearAllUnifiedInbox();
     const activeId = activeHostRef.current?.hostId;
     if (activeId && connectionsByHostRef.current.has(activeId)) {

@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EffectiveAclView, RemoteRpcClient } from '@tidehand/remote-protocol';
+import { cachePinnedProjectFile, clearPinnedProjectFileCache, readCachedPinnedProjectFile } from './offlineCache';
 import {
   approveRemoteProjectAutomation,
   canEditProjectRemotely,
   hostSupportsProjects,
+  hostSupportsProjectsV2,
   listRemoteProjects,
   PROJECTS_CAPABILITY,
+  PROJECTS_V2_CAPABILITY,
   readRemoteProjectFile,
+  searchRemoteProject,
+  updateRemoteProjectFrontmatter,
   writeRemoteProjectFile,
 } from './projectClient';
+import { MOBILE_REMOTE_CAPABILITIES } from '../../transport/connectHost';
 
 test('mobile project client gates on projects-v1 capability, evaluates remote edit ACL, and forwards expectedSha256', async () => {
   assert.equal(hostSupportsProjects([]), false);
@@ -60,4 +66,37 @@ test('mobile project client gates on projects-v1 capability, evaluates remote ed
     calls.map((c) => c.action),
     ['projects.list', 'projects.files.read', 'projects.files.write', 'projects.automations.approve'],
   );
+
+  assert.equal(MOBILE_REMOTE_CAPABILITIES.includes(PROJECTS_CAPABILITY), true);
+  assert.equal(MOBILE_REMOTE_CAPABILITIES.includes(PROJECTS_V2_CAPABILITY), true);
+  assert.equal(hostSupportsProjectsV2(new Set([PROJECTS_CAPABILITY, PROJECTS_V2_CAPABILITY])), true);
+  assert.equal(hostSupportsProjectsV2(new Set([PROJECTS_CAPABILITY])), false);
+  await assert.rejects(
+    () => searchRemoteProject(fakeRpc, new Set([PROJECTS_CAPABILITY]), { projectId: 'prj_1', query: 'tag:AI' }),
+    { code: 'CAPABILITY_UNSUPPORTED' },
+  );
+  await searchRemoteProject(fakeRpc, new Set([PROJECTS_CAPABILITY, PROJECTS_V2_CAPABILITY]), {
+    projectId: 'prj_1',
+    query: 'tag:AI',
+  });
+  await updateRemoteProjectFrontmatter(fakeRpc, [PROJECTS_CAPABILITY, PROJECTS_V2_CAPABILITY], {
+    projectId: 'prj_1',
+    relPath: 'thesis.md',
+    patch: { status: 'holding' },
+    expectedSha256: 'sha-2',
+  });
+
+  cachePinnedProjectFile('host-a', 'prj_1', {
+    relPath: '02-Targets/NVDA.md',
+    name: 'NVDA.md',
+    ext: '.md',
+    size: 20,
+    mtimeMs: 123,
+    content: '# NVDA\nCached offline',
+    capability: { relPath: '02-Targets/NVDA.md', tier: 'editable', editable: true, aiReadOnly: false },
+  });
+  assert.equal(readCachedPinnedProjectFile('host-a', 'prj_1', '02-Targets/NVDA.md')?.content, '# NVDA\nCached offline');
+  assert.equal(readCachedPinnedProjectFile('host-b', 'prj_1', '02-Targets/NVDA.md'), null);
+  clearPinnedProjectFileCache('host-a');
+  assert.equal(readCachedPinnedProjectFile('host-a', 'prj_1', '02-Targets/NVDA.md'), null);
 });

@@ -113,7 +113,10 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'projects.files.write',
   'projects.files.createEntry',
   'projects.files.rename',
+  'projects.files.move',
   'projects.files.trash',
+  'projects.files.updateFrontmatter',
+  'projects.files.saveAsset',
 ]);
 
 /**
@@ -132,6 +135,7 @@ const RESULT_FILTERED_READ_ACTIONS = new Set<string>([
   'projects.conversations.forFile',
   'projects.changes.list',
   'projects.schedules.list',
+  'projects.search',
   'botGroups.list',
   'flowGroups.list',
   'groupChats.list',
@@ -214,6 +218,11 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'projects.files.classify',
   'projects.files.listDir',
   'projects.files.read',
+  'projects.files.preview',
+  'projects.files.backlinks',
+  'projects.files.propertiesSummary',
+  'projects.watchStart',
+  'projects.watchStop',
 ]);
 
 /**

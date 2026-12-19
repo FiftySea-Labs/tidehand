@@ -254,6 +254,18 @@ const REMOTE_ACTION_SPECS = {
   'projects.config.exportBundle': capRead('projects-v1'),
   'projects.config.importBundle': capWrite('projects-v1'),
 
+  // Projects Enhancements (projects-v2)
+  'projects.search': capRead('projects-v2', { timeoutMs: 12_000 }),
+  'projects.index.rebuild': capWrite('projects-v2', { timeoutMs: 20_000 }),
+  'projects.watchStart': capRead('projects-v2'),
+  'projects.watchStop': capRead('projects-v2'),
+  'projects.files.updateFrontmatter': capWrite('projects-v2', { timeoutMs: 15_000 }),
+  'projects.files.move': capWrite('projects-v2'),
+  'projects.files.saveAsset': capWrite('projects-v2', { timeoutMs: 20_000 }),
+  'projects.files.preview': capRead('projects-v2', { timeoutMs: 15_000 }),
+  'projects.files.backlinks': capRead('projects-v2'),
+  'projects.files.propertiesSummary': capRead('projects-v2'),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),

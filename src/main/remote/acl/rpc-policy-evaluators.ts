@@ -632,6 +632,7 @@ export const PROJECT_OWNER_ONLY_ACTIONS = [
   'projects.files.togglePin',
   'projects.config.exportBundle',
   'projects.config.importBundle',
+  'projects.index.rebuild',
 ] as const;
 
 export const PROJECT_READ_ACTIONS = [
@@ -646,11 +647,20 @@ export const PROJECT_READ_ACTIONS = [
   'projects.files.classify',
   'projects.files.listDir',
   'projects.files.read',
+  'projects.files.preview',
+  'projects.files.backlinks',
+  'projects.files.propertiesSummary',
+  'projects.search',
+  'projects.watchStart',
+  'projects.watchStop',
 ] as const;
 
 export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.write',
   'projects.files.createEntry',
   'projects.files.rename',
+  'projects.files.move',
   'projects.files.trash',
+  'projects.files.updateFrontmatter',
+  'projects.files.saveAsset',
 ] as const;

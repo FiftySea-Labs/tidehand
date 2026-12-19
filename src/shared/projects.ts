@@ -70,6 +70,23 @@ export interface ProjectQuickAction {
   promptForFiles?: boolean;
 }
 
+export type ProjectPropertyFieldType = 'text' | 'select' | 'tags' | 'number' | 'date' | 'boolean';
+
+export type ProjectFrontmatterValue = string | string[] | number | boolean;
+
+export interface ProjectPropertyFieldSchema {
+  key: string;
+  type: ProjectPropertyFieldType;
+  label?: string;
+  options?: string[];
+  autoTouchOnSave?: boolean;
+  defaultValue?: ProjectFrontmatterValue;
+}
+
+export interface ProjectDirectoryPropertySchema {
+  fields: ProjectPropertyFieldSchema[];
+}
+
 export interface ProjectManifestV1 {
   schemaVersion: number;
   name?: string;
@@ -79,6 +96,10 @@ export interface ProjectManifestV1 {
   templateVersion?: number;
   instructionsFile?: string;
   inboxDir?: string;
+  /** Optional relative directory for pasted/dropped editor images (defaults to `assets`). */
+  assetsDir?: string;
+  /** Optional directory-scoped YAML frontmatter property schemas (keyed by relative directory prefix). */
+  propertySchemas?: Record<string, ProjectDirectoryPropertySchema>;
   /** Subdirectories protected from AI writes/edits/deletes (companion *.notes.md files remain allowed). */
   immutableDirs?: string[];
   /** Relative file paths pinned at the top of the project file tree. */
@@ -136,14 +157,65 @@ export interface ProjectFileIndexRecord extends Item {
   id: string; // `${projectId}:${relPath}`
   projectId: string;
   relPath: string;
+  name?: string;
   mtimeMs: number;
   size: number;
   ext: string;
   title?: string;
-  frontmatter?: Record<string, unknown>;
+  frontmatter?: Record<string, ProjectFrontmatterValue>;
+  frontmatterTokens?: string;
+  outboundLinks?: string[];
+  bodyText?: string;
   sidecarRelPath?: string;
   pageCount?: number;
   updatedAt: number;
+}
+
+export interface ProjectSearchFileHit {
+  relPath: string;
+  name: string;
+  ext: string;
+  title: string;
+  snippet: string;
+  lineNumber?: number;
+  mtimeMs: number;
+  size: number;
+  frontmatter?: Record<string, ProjectFrontmatterValue>;
+  matchedBy: Array<'name' | 'title' | 'body' | 'frontmatter' | 'pinyin'>;
+}
+
+export interface ProjectSearchResult {
+  query: string;
+  files: ProjectSearchFileHit[];
+  conversations: ProjectConversationSummary[];
+  totalIndexedFiles: number;
+  parsedFilters: {
+    text: string;
+    properties: Record<string, string>;
+    dirPrefix?: string;
+    ext?: string;
+  };
+}
+
+export interface ProjectBacklinkEntry {
+  relPath: string;
+  name: string;
+  title: string;
+  snippet?: string;
+  mtimeMs: number;
+}
+
+export interface ProjectPropertySummaryItem {
+  key: string;
+  inferredType: ProjectPropertyFieldType;
+  count: number;
+  sampleValues: string[];
+}
+
+export interface ProjectPropertiesSummary {
+  properties: ProjectPropertySummaryItem[];
+  tags: Array<{ tag: string; count: number }>;
+  totalIndexedFiles: number;
 }
 
 export interface ProjectMemoryFileEntry {

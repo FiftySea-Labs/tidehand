@@ -144,6 +144,7 @@ export function createWorkspaceWatcher(onWorkspaceFilesChanged?: () => void) {
     start,
     stop,
     closeAll,
+    hasWatchId: (watchId: string) => tokenToRoot.has(watchId),
     activeRootCount: () => byRoot.size,
   };
 }

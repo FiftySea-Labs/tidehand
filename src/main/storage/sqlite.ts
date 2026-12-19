@@ -391,6 +391,104 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
       json_extract(body, '$.createdAt')
     )
     WHERE scope = 'runs';`,
+  // Migration 16: Extend records_fts triggers and indexes to cover `projects` and `project_file_index` for full-project & Cmd+K search.
+  `DROP TRIGGER IF EXISTS records_search_insert;
+  DROP TRIGGER IF EXISTS records_search_update;
+  DROP TRIGGER IF EXISTS records_search_delete;
+  CREATE TRIGGER records_search_insert AFTER INSERT ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages','projects','project_file_index') BEGIN
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
+      new.scope,
+      new.id,
+      CASE
+        WHEN new.scope = 'project_file_index' THEN coalesce(json_extract(new.body,'$.projectId'), new.id)
+        ELSE coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      END,
+      trim(
+        coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.summary'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.instructions'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.relPath'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.frontmatterTokens'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.bodyText'), '')
+      )
+    );
+  END;
+  CREATE TRIGGER records_search_update AFTER UPDATE ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages','projects','project_file_index')
+    AND (
+      CASE
+        WHEN old.scope = 'project_file_index' THEN coalesce(json_extract(old.body,'$.projectId'), old.id)
+        ELSE coalesce(json_extract(old.body,'$.botId'), json_extract(old.body,'$.groupChatId'), old.id)
+      END
+        IS NOT
+      CASE
+        WHEN new.scope = 'project_file_index' THEN coalesce(json_extract(new.body,'$.projectId'), new.id)
+        ELSE coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      END
+      OR coalesce(json_extract(old.body,'$.text'), '') IS NOT coalesce(json_extract(new.body,'$.text'), '')
+      OR coalesce(json_extract(old.body,'$.title'), '') IS NOT coalesce(json_extract(new.body,'$.title'), '')
+      OR coalesce(json_extract(old.body,'$.name'), '') IS NOT coalesce(json_extract(new.body,'$.name'), '')
+      OR coalesce(json_extract(old.body,'$.role'), '') IS NOT coalesce(json_extract(new.body,'$.role'), '')
+      OR coalesce(json_extract(old.body,'$.goal'), '') IS NOT coalesce(json_extract(new.body,'$.goal'), '')
+      OR coalesce(json_extract(old.body,'$.summary'), '') IS NOT coalesce(json_extract(new.body,'$.summary'), '')
+      OR coalesce(json_extract(old.body,'$.instructions'), '') IS NOT coalesce(json_extract(new.body,'$.instructions'), '')
+      OR coalesce(json_extract(old.body,'$.relPath'), '') IS NOT coalesce(json_extract(new.body,'$.relPath'), '')
+      OR coalesce(json_extract(old.body,'$.frontmatterTokens'), '') IS NOT coalesce(json_extract(new.body,'$.frontmatterTokens'), '')
+      OR coalesce(json_extract(old.body,'$.bodyText'), '') IS NOT coalesce(json_extract(new.body,'$.bodyText'), '')
+    )
+  BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
+      new.scope,
+      new.id,
+      CASE
+        WHEN new.scope = 'project_file_index' THEN coalesce(json_extract(new.body,'$.projectId'), new.id)
+        ELSE coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      END,
+      trim(
+        coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.summary'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.instructions'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.relPath'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.frontmatterTokens'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.bodyText'), '')
+      )
+    );
+  END;
+  CREATE TRIGGER records_search_delete AFTER DELETE ON records
+  WHEN old.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages','projects','project_file_index') BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+  END;
+  DELETE FROM records_fts WHERE scope IN ('projects','project_file_index');
+  INSERT INTO records_fts (scope,item_id,owner_id,content)
+  SELECT
+    scope,
+    id,
+    CASE
+      WHEN scope = 'project_file_index' THEN coalesce(json_extract(body,'$.projectId'), id)
+      ELSE id
+    END,
+    trim(
+      coalesce(json_extract(body,'$.name'), '') || ' ' ||
+      coalesce(json_extract(body,'$.title'), '') || ' ' ||
+      coalesce(json_extract(body,'$.relPath'), '') || ' ' ||
+      coalesce(json_extract(body,'$.frontmatterTokens'), '') || ' ' ||
+      coalesce(json_extract(body,'$.bodyText'), '')
+    )
+  FROM records
+  WHERE scope IN ('projects','project_file_index');
+  CREATE INDEX IF NOT EXISTS idx_records_project_file_index_project
+    ON records(json_extract(body, '$.projectId'), json_extract(body, '$.relPath'))
+    WHERE scope = 'project_file_index';`,
 ];
 
 export function openWorkspace(
