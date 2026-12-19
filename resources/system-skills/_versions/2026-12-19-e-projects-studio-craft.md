@@ -1,0 +1,4 @@
+# 2026-12-19e · Projects Studio Craft, Identity & Expressive Motion
+
+- Layered customizable Project Identity (12 icons × 8 semantic tones + micro lead-BOT badge), top-bar Project Switcher, Project Studio landing canvas, measured spring-gliding segmented controls, ambient resizable left-rail and split-chat dividers, magnetic L3 floating chat window with pulsing minimized streaming capsule, right slide-over Settings Drawer, interactive 7-dot schedule tooltips with collapsible SHA-256 rule inspection, and bespoke Project Studio motion (`projects-motion.css`) on top of PR #445's CodeMirror 6 / FTS5 / YAML Properties foundation.
+- Layered Mobile & iPad Reanimated spring-gliding segmented controls, `expo-haptics` feedback, Project Identity badges, overlapping member avatar stacks, searchable 2-column iPad project grid, Mobile Studio landing canvas, and live `useRunStreamStore` streaming indicator on top of PR #445's `projects-v2` foundation.

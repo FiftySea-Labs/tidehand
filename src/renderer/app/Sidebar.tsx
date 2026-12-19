@@ -583,6 +583,7 @@ export function Sidebar(props: {
           fallback={
             <SidebarProjectList
               projects={props.projects ?? []}
+              bots={props.bots}
               selectedProject={props.selectedProject}
               pinnedKeys={props.pinnedKeys}
               onTogglePin={props.onTogglePin ? (id) => props.onTogglePin?.('project', id) : undefined}

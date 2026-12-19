@@ -7,8 +7,10 @@ import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { toast } from '../../ui/toast';
 import { Avatar } from '../bots/Avatar';
+import { isWorkspaceMentionDrag, readWorkspaceMentionFromDrop } from '../bots/files/file-format';
 import type { Bot, ConversationMessage, ConversationPage } from '../bots/live-types';
 import { GroupAvatar } from '../groups/GroupAvatar';
 import type { GroupChat } from '../groups/live-types';
@@ -18,9 +20,11 @@ import type {
   ProjectChatMode,
   ProjectConversationSummary,
   ProjectCrossTopicNudge,
+  ProjectDetailResponse,
   ProjectRecord,
   ProjectTopTab,
 } from './live-types';
+import { ProjectStudioLanding } from './ProjectStudioLanding';
 
 interface ActiveRunLike {
   id: string;
@@ -46,6 +50,7 @@ interface AttentionLike {
 
 export function ProjectChatPane(props: {
   project: ProjectRecord;
+  detail?: ProjectDetailResponse;
   bots: readonly Bot[];
   groupChats: readonly GroupChat[];
   activeEntity: ProjectActiveEntity;
@@ -57,9 +62,11 @@ export function ProjectChatPane(props: {
   inboxDir?: string;
   externalInsert?: { nonce: number; text?: string; fileRelPath?: string };
   onOpenTab?: (tab: ProjectTopTab) => void;
+  onSelectEntry?: (sel: ProjectActiveSelection) => void;
   onFilesMutated?: () => void;
   chatMode: ProjectChatMode;
   onChangeChatMode: (mode: ProjectChatMode) => void;
+  splitWidth?: number;
 }) {
   const { t } = usePreferences();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
@@ -76,6 +83,8 @@ export function ProjectChatPane(props: {
   const [nudgeDismissedFor, setNudgeDismissedFor] = createSignal<string>();
   const [nudge, setNudge] = createSignal<ProjectCrossTopicNudge>();
   const [floatOffset, setFloatOffset] = createSignal({ x: 0, y: 0 });
+  const [draggingFloat, setDraggingFloat] = createSignal(false);
+  const [dropActive, setDropActive] = createSignal(false);
   const [streamText, setStreamText] = createSignal('');
   const [streamReasoning, setStreamReasoning] = createSignal('');
   const [streamStep, setStreamStep] = createSignal('');
@@ -517,16 +526,24 @@ export function ProjectChatPane(props: {
     if (props.chatMode !== 'floating' || e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button')) return;
     stopDragListeners?.();
+    setDraggingFloat(true);
     const startX = e.clientX;
     const startY = e.clientY;
     const base = floatOffset();
+    const maxLeft = -Math.max(0, window.innerWidth - 468);
+    const maxTop = -Math.max(0, window.innerHeight - 630);
     const onMove = (ev: PointerEvent) => {
       setFloatOffset({
-        x: Math.min(0, Math.max(-520, base.x + (ev.clientX - startX))),
-        y: Math.min(0, Math.max(-360, base.y + (ev.clientY - startY))),
+        x: Math.min(0, Math.max(maxLeft, base.x + (ev.clientX - startX))),
+        y: Math.min(0, Math.max(maxTop, base.y + (ev.clientY - startY))),
       });
     };
     const cleanup = () => {
+      setDraggingFloat(false);
+      const cur = floatOffset();
+      const snappedX = Math.abs(cur.x) < 48 ? 0 : Math.abs(cur.x - maxLeft) < 48 ? maxLeft : cur.x;
+      const snappedY = Math.abs(cur.y) < 48 ? 0 : Math.abs(cur.y - maxTop) < 48 ? maxTop : cur.y;
+      setFloatOffset({ x: snappedX, y: snappedY });
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
@@ -538,6 +555,25 @@ export function ProjectChatPane(props: {
     window.addEventListener('pointercancel', cleanup);
   }
 
+  function handleDragOver(e: DragEvent) {
+    if (!isWorkspaceMentionDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    setDropActive(true);
+  }
+
+  function handleDrop(e: DragEvent) {
+    setDropActive(false);
+    const dropped = readWorkspaceMentionFromDrop(e.dataTransfer);
+    if (!dropped) return;
+    e.preventDefault();
+    const rel = dropped.relPath;
+    setAttachedRefs((prev) =>
+      prev.some((r) => r.relPath === rel) ? prev : [...prev, { relPath: rel, label: dropped.name || rel }],
+    );
+  }
+
+  const leadBot = createMemo(() => props.bots.find((b) => b.id === props.project.leadBotId));
   const filteredBots = () => {
     const q = switcherQuery().trim().toLowerCase();
     return boundBots().filter((b) => !q || b.name.toLowerCase().includes(q));
@@ -547,12 +583,17 @@ export function ProjectChatPane(props: {
     return boundGroups().filter((g) => !q || g.name.toLowerCase().includes(q));
   };
   const isStreaming = () => Boolean(activeRunForSession() || streamingRunId() || streamText());
+  const isEmptyStudio = () => displayedMessages().length === 0 && !isStreaming() && !props.selection;
 
   return (
     <Show
       when={props.chatMode !== 'minimized'}
       fallback={
-        <button type="button" class="project-chat-minimized-pill" onClick={() => props.onChangeChatMode('floating')}>
+        <button
+          type="button"
+          class={['project-chat-minimized-pill', { 'is-streaming': isStreaming() }]}
+          onClick={() => props.onChangeChatMode('floating')}
+        >
           <Show
             when={currentBot()}
             fallback={
@@ -564,17 +605,26 @@ export function ProjectChatPane(props: {
             {(bot) => <Avatar bot={bot()} size="sm" />}
           </Show>
           <span>{currentName()}</span>
-          <Icon name="expand" size="xs" />
+          <Show when={isStreaming()} fallback={<Icon name="expand" size="xs" />}>
+            <StreamingIndicator />
+          </Show>
         </button>
       }
     >
       <section
-        class={['project-chat-pane', `is-${props.chatMode}`]}
+        class={['project-chat-pane', `is-${props.chatMode}`, { 'is-dragging': draggingFloat() }]}
         style={
           props.chatMode === 'floating'
-            ? { transform: `translate(${floatOffset().x}px, ${floatOffset().y}px)` }
-            : undefined
+            ? { transform: `translate3d(${floatOffset().x}px, ${floatOffset().y}px, 0)` }
+            : props.chatMode === 'split' && props.splitWidth
+              ? { width: `${props.splitWidth}px` }
+              : undefined
         }
+        onDragOver={handleDragOver}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropActive(false);
+        }}
+        onDrop={handleDrop}
       >
         <div class="project-chat-topbar" onPointerDown={startFloatingDrag}>
           <div class="project-entity-cluster">
@@ -693,154 +743,175 @@ export function ProjectChatPane(props: {
         </div>
 
         <div ref={streamEl} class="project-chat-stream">
-          <div class="project-chat-measure">
-            <Show when={currentConvMeta()?.hasHandoffSummary}>
-              <div class="project-rollover-rail">{t('desktop.projects.rolloverNotice')}</div>
-            </Show>
-            <For each={displayedMessages()}>
-              {(msg, idx) => (
-                <Show
-                  when={msg.role === 'user'}
-                  fallback={
-                    <div class="project-msg-row is-assistant">
-                      <div class="project-msg-assistant">
-                        <MarkdownContent text={msg.text} scopeKey={`${props.project.id}:${msg.id}`} />
-                      </div>
-                      <div class="project-msg-actions">
-                        <button
-                          type="button"
-                          class="project-msg-action-btn"
-                          title={t('common.action.copy')}
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(msg.text);
-                            toast.success(t('common.action.copied'));
-                          }}
-                        >
-                          <Icon name="copy" size="xs" />
-                        </button>
-                        <button
-                          type="button"
-                          class="project-msg-action-btn"
-                          title={t('desktop.projects.replyMsg')}
-                          onClick={() => setReplyQuote(msg.text.slice(0, 140))}
-                        >
-                          <Icon name="reply" size="xs" />
-                        </button>
-                        <Show when={idx() === displayedMessages().length - 1}>
+          <Show
+            when={isEmptyStudio()}
+            fallback={
+              <div class="project-chat-measure">
+                <Show when={currentConvMeta()?.hasHandoffSummary}>
+                  <div class="project-rollover-rail">{t('desktop.projects.rolloverNotice')}</div>
+                </Show>
+                <For each={displayedMessages()}>
+                  {(msg, idx) => (
+                    <Show
+                      when={msg.role === 'user'}
+                      fallback={
+                        <div class="project-msg-row is-assistant">
+                          <div class="project-msg-assistant">
+                            <MarkdownContent text={msg.text} scopeKey={`${props.project.id}:${msg.id}`} />
+                          </div>
+                          <div class="project-msg-actions">
+                            <button
+                              type="button"
+                              class="project-msg-action-btn"
+                              title={t('common.action.copy')}
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(msg.text);
+                                toast.success(t('common.action.copied'));
+                              }}
+                            >
+                              <Icon name="copy" size="xs" />
+                            </button>
+                            <button
+                              type="button"
+                              class="project-msg-action-btn"
+                              title={t('desktop.projects.replyMsg')}
+                              onClick={() => setReplyQuote(msg.text.slice(0, 140))}
+                            >
+                              <Icon name="reply" size="xs" />
+                            </button>
+                            <Show when={idx() === displayedMessages().length - 1}>
+                              <button
+                                type="button"
+                                class="project-msg-action-btn"
+                                title={t('desktop.projects.retryMsg')}
+                                onClick={() => {
+                                  const prevUser = [...displayedMessages()].reverse().find((m) => m.role === 'user');
+                                  if (prevUser) void handleSend(prevUser.text);
+                                }}
+                              >
+                                <Icon name="refresh" size="xs" />
+                              </button>
+                            </Show>
+                          </div>
+                        </div>
+                      }
+                    >
+                      <div class="project-msg-row is-user">
+                        <div class="project-msg-user">{msg.text}</div>
+                        <div class="project-msg-actions is-right">
                           <button
                             type="button"
                             class="project-msg-action-btn"
-                            title={t('desktop.projects.retryMsg')}
+                            title={t('common.action.copy')}
                             onClick={() => {
-                              const prevUser = [...displayedMessages()].reverse().find((m) => m.role === 'user');
-                              if (prevUser) void handleSend(prevUser.text);
+                              void navigator.clipboard?.writeText(msg.text);
+                              toast.success(t('common.action.copied'));
                             }}
                           >
-                            <Icon name="refresh" size="xs" />
+                            <Icon name="copy" size="xs" />
                           </button>
+                          <button
+                            type="button"
+                            class="project-msg-action-btn"
+                            title={t('desktop.projects.replyMsg')}
+                            onClick={() => setReplyQuote(msg.text.slice(0, 140))}
+                          >
+                            <Icon name="reply" size="xs" />
+                          </button>
+                        </div>
+                      </div>
+                    </Show>
+                  )}
+                </For>
+
+                {/* Live streaming assistant response + L1 thinking/step rail */}
+                <Show when={isStreaming()}>
+                  <div class="project-msg-assistant project-streaming-block">
+                    <Show when={streamReasoning() || streamStep()}>
+                      <div class="project-rollover-rail" style={{ 'margin-bottom': '8px' }}>
+                        <button
+                          type="button"
+                          class="project-properties-toggle"
+                          onClick={() => setStepsExpanded((v) => !v)}
+                        >
+                          <Icon name={stepsExpanded() ? 'down' : 'next'} size="xs" />
+                          <span>{streamStep() || t('desktop.projects.thinkingLive')}</span>
+                        </button>
+                        <Show when={stepsExpanded() && streamReasoning()}>
+                          <pre class="project-conv-meta" style={{ 'white-space': 'pre-wrap', margin: '6px 0 0' }}>
+                            {streamReasoning()}
+                          </pre>
                         </Show>
                       </div>
-                    </div>
-                  }
-                >
-                  <div class="project-msg-row is-user">
-                    <div class="project-msg-user">{msg.text}</div>
-                    <div class="project-msg-actions is-right">
-                      <button
-                        type="button"
-                        class="project-msg-action-btn"
-                        title={t('common.action.copy')}
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(msg.text);
-                          toast.success(t('common.action.copied'));
-                        }}
-                      >
-                        <Icon name="copy" size="xs" />
-                      </button>
-                      <button
-                        type="button"
-                        class="project-msg-action-btn"
-                        title={t('desktop.projects.replyMsg')}
-                        onClick={() => setReplyQuote(msg.text.slice(0, 140))}
-                      >
-                        <Icon name="reply" size="xs" />
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-              )}
-            </For>
-
-            {/* Live streaming assistant response + L1 thinking/step rail */}
-            <Show when={isStreaming()}>
-              <div class="project-msg-assistant project-streaming-block">
-                <Show when={streamReasoning() || streamStep()}>
-                  <div class="project-rollover-rail" style={{ 'margin-bottom': '8px' }}>
-                    <button type="button" class="project-properties-toggle" onClick={() => setStepsExpanded((v) => !v)}>
-                      <Icon name={stepsExpanded() ? 'down' : 'next'} size="xs" />
-                      <span>{streamStep() || t('desktop.projects.thinkingLive')}</span>
-                    </button>
-                    <Show when={stepsExpanded() && streamReasoning()}>
-                      <pre class="project-conv-meta" style={{ 'white-space': 'pre-wrap', margin: '6px 0 0' }}>
-                        {streamReasoning()}
-                      </pre>
+                    </Show>
+                    <Show
+                      when={streamText()}
+                      fallback={
+                        <div class="project-streaming-wait">
+                          <span class="project-stream-dot" />
+                          <span class="project-conv-meta">{t('desktop.projects.generatingReply')}</span>
+                        </div>
+                      }
+                    >
+                      <MarkdownContent
+                        text={repairStreamingMarkdown(streamText())}
+                        scopeKey={`${props.project.id}:live`}
+                      />
+                      <span class="project-stream-dot" />
                     </Show>
                   </div>
                 </Show>
-                <Show
-                  when={streamText()}
-                  fallback={
-                    <div class="project-streaming-wait">
-                      <span class="project-stream-dot" />
-                      <span class="project-conv-meta">{t('desktop.projects.generatingReply')}</span>
-                    </div>
-                  }
-                >
-                  <MarkdownContent text={repairStreamingMarkdown(streamText())} scopeKey={`${props.project.id}:live`} />
-                  <span class="project-stream-dot" />
-                </Show>
-              </div>
-            </Show>
 
-            {/* Pending L3 Tool Approval Cards */}
-            <For each={pendingApprovals()}>
-              {(item) => (
-                <div class="project-consent-card">
-                  <div style={{ 'font-weight': 600, 'font-size': '13.5px' }}>
-                    {item.title || t('desktop.projects.approvalNeeded')}
-                  </div>
-                  <Show when={item.summary}>
-                    <div class="project-conv-meta" style={{ 'white-space': 'normal' }}>
-                      {item.summary}
+                {/* Pending L3 Tool Approval Cards */}
+                <For each={pendingApprovals()}>
+                  {(item) => (
+                    <div class="project-consent-card">
+                      <div style={{ 'font-weight': 600, 'font-size': '13.5px' }}>
+                        {item.title || t('desktop.projects.approvalNeeded')}
+                      </div>
+                      <Show when={item.summary}>
+                        <div class="project-conv-meta" style={{ 'white-space': 'normal' }}>
+                          {item.summary}
+                        </div>
+                      </Show>
+                      <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
+                        <button
+                          type="button"
+                          class="project-ghost-btn"
+                          onClick={() => void handleApprovalDecision(item, 'deny')}
+                        >
+                          {t('desktop.projects.denyAction')}
+                        </button>
+                        <button
+                          type="button"
+                          class={['project-neutral-cta', { 'is-danger-cta': highRiskConfirmId() === item.id }]}
+                          onClick={() => void handleApprovalDecision(item, 'approve')}
+                        >
+                          {highRiskConfirmId() === item.id
+                            ? `${t('desktop.projects.approveAction')}?`
+                            : t('desktop.projects.approveAction')}
+                        </button>
+                      </div>
                     </div>
-                  </Show>
-                  <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
-                    <button
-                      type="button"
-                      class="project-ghost-btn"
-                      onClick={() => void handleApprovalDecision(item, 'deny')}
-                    >
-                      {t('desktop.projects.denyAction')}
-                    </button>
-                    <button
-                      type="button"
-                      class={['project-neutral-cta', { 'is-danger-cta': highRiskConfirmId() === item.id }]}
-                      onClick={() => void handleApprovalDecision(item, 'approve')}
-                    >
-                      {highRiskConfirmId() === item.id
-                        ? `${t('desktop.projects.approveAction')}?`
-                        : t('desktop.projects.approveAction')}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </For>
-          </div>
+                  )}
+                </For>
+              </div>
+            }
+          >
+            <ProjectStudioLanding
+              project={props.project}
+              detail={props.detail}
+              leadBot={leadBot()}
+              actions={props.actions ?? []}
+              onTriggerAction={triggerQuickAction}
+              onSelectEntry={props.onSelectEntry}
+            />
+          </Show>
         </div>
 
         <div class="project-composer-wrap">
           <div class="project-composer-inner">
-            <Show when={(props.actions?.length ?? 0) > 0 && props.chatMode === 'full'}>
+            <Show when={(props.actions?.length ?? 0) > 0 && props.chatMode === 'full' && !isEmptyStudio()}>
               <div class="project-quick-actions-row">
                 <For each={props.actions ?? []}>
                   {(qa) => (
@@ -982,6 +1053,7 @@ export function ProjectChatPane(props: {
               class={[
                 'project-composer-dock',
                 {
+                  'is-drop-active': dropActive(),
                   'has-collar': Boolean(
                     replyQuote() ||
                       attachedRefs().length > 0 ||

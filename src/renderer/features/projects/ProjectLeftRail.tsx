@@ -3,13 +3,16 @@ import type { TurnChangeSetSummary } from '../../../shared/host';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
+import { Collapse } from '../../ui/Collapse';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
+import { COMPOSER_FILE_DRAG_MIME, encodeComposerFileDrag } from '../bots/files/file-format';
 import type { Bot } from '../bots/live-types';
 import type { GroupChat } from '../groups/live-types';
 import { ProjectChangeDiffModal } from './ProjectChangeDiffModal';
+import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import type {
   ProjectActiveSelection,
   ProjectConversationSummary,
@@ -420,6 +423,14 @@ export function ProjectLeftRail(props: {
                     INTERNAL_DRAG_MIME,
                     JSON.stringify({ relPath: entry.relPath, kind: entry.kind }),
                   );
+                  e.dataTransfer?.setData(
+                    COMPOSER_FILE_DRAG_MIME,
+                    encodeComposerFileDrag({
+                      kind: entry.kind === 'dir' ? 'dir' : 'file',
+                      relPath: entry.relPath,
+                      name: entry.name,
+                    }),
+                  );
                 }}
                 onDragOver={(e) => {
                   if (entry.kind !== 'dir' || !props.canWrite) return;
@@ -575,7 +586,11 @@ export function ProjectLeftRail(props: {
                   </div>
                 </Show>
               </div>
-              <Show when={isExpanded()}>{renderTreeRows(expandedDirs()[entry.relPath] ?? [], depth + 1)}</Show>
+              <Show when={entry.kind === 'dir'}>
+                <Collapse open={isExpanded()}>
+                  <div>{renderTreeRows(expandedDirs()[entry.relPath] ?? [], depth + 1)}</div>
+                </Collapse>
+              </Show>
             </>
           );
         }}
@@ -583,29 +598,22 @@ export function ProjectLeftRail(props: {
     );
   }
 
+  const railTabOptions = createMemo(() => [
+    { value: 'files' as const, label: t('desktop.projects.railFiles'), icon: 'folder' as const },
+    { value: 'conversations' as const, label: t('desktop.projects.railConversations'), icon: 'chat' as const },
+  ]);
+
   return (
     <aside class="project-rail" aria-label={t('desktop.projects.railFiles')}>
-      <div class="project-rail-switch" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.railTab === 'files' ? 'true' : 'false'}
-          class={['project-rail-tab', { 'is-active': props.railTab === 'files' }]}
-          onClick={() => props.onRailTabChange('files')}
-        >
-          <Icon name="folder" size="xs" />
-          <span>{t('desktop.projects.railFiles')}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.railTab === 'conversations' ? 'true' : 'false'}
-          class={['project-rail-tab', { 'is-active': props.railTab === 'conversations' }]}
-          onClick={() => props.onRailTabChange('conversations')}
-        >
-          <Icon name="chat" size="xs" />
-          <span>{t('desktop.projects.railConversations')}</span>
-        </button>
+      <div class="project-rail-switch-wrap">
+        <SlidingSegmentedControl
+          options={railTabOptions()}
+          value={props.railTab}
+          onChange={props.onRailTabChange}
+          size="sm"
+          fullWidth
+          ariaLabel={t('desktop.projects.railFiles')}
+        />
       </div>
 
       <Show

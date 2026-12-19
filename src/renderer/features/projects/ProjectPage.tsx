@@ -1,6 +1,8 @@
-import { createSignal, Match, Show, Switch, untrack } from 'solid-js';
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { createHostQuery } from '../../app/host';
+import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
@@ -20,14 +22,32 @@ import type {
 import { ProjectChatPane } from './ProjectChatPane';
 import { ProjectFileStage } from './ProjectFileStage';
 import { ProjectFlowsView } from './ProjectFlowsView';
+import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectLeftRail } from './ProjectLeftRail';
 import { ProjectSchedulesView } from './ProjectSchedulesView';
 import { ProjectSearchModal } from './ProjectSearchModal';
 import { ProjectSettingsDrawer } from './ProjectSettingsDrawer';
+import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import './projects.css';
+import './projects-motion.css';
+import './projects-studio.css';
+
+const RAIL_WIDTH_KEY = 'tidehand.project.railWidth';
+const SPLIT_WIDTH_KEY = 'tidehand.project.splitChatWidth';
+
+function readStoredPx(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = Number(window.localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  } catch {
+    // Ignore storage access failures.
+  }
+  return fallback;
+}
 
 export function ProjectPage(props: {
   project: ProjectListItem;
+  projects?: readonly ProjectListItem[];
   bots: readonly Bot[];
   groupChats: readonly GroupChat[];
   flows: readonly Flow[];
@@ -37,6 +57,9 @@ export function ProjectPage(props: {
   const { t } = usePreferences();
   const [topTab, setTopTab] = createSignal<ProjectTopTab>('home');
   const [railOpen, setRailOpen] = createSignal(true);
+  const [railWidth, setRailWidth] = createSignal(readStoredPx(RAIL_WIDTH_KEY, 272, 236, 360));
+  const [splitChatWidth, setSplitChatWidth] = createSignal(readStoredPx(SPLIT_WIDTH_KEY, 440, 340, 640));
+  const [resizingTarget, setResizingTarget] = createSignal<'rail' | 'split' | undefined>();
   const [railTab, setRailTab] = createSignal<ProjectLeftRailTab>('files');
   const [selection, setSelection] = createSignal<ProjectActiveSelection>();
   const [chatMode, setChatMode] = createSignal<ProjectChatMode>('full');
@@ -46,11 +69,16 @@ export function ProjectPage(props: {
   });
   const [activeSessionId, setActiveSessionId] = createSignal<string>();
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [searchState, setSearchState] = createSignal<{ open: boolean; initialQuery?: string }>({ open: false });
   const [externalInsert, setExternalInsert] = createSignal<{ nonce: number; text?: string; fileRelPath?: string }>();
   const [fileStageDirty, setFileStageDirty] = createSignal(false);
   const [pendingSwitchAction, setPendingSwitchAction] = createSignal<() => void>();
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
+  let switcherBtnRef: HTMLButtonElement | undefined;
+  let stopResizeListeners: (() => void) | undefined;
+
+  onCleanup(() => stopResizeListeners?.());
 
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
 
@@ -85,14 +113,28 @@ export function ProjectPage(props: {
     },
   );
 
-  // Global project shortcuts: Cmd+P / Cmd+Shift+F open full-project search modal.
+  // Global project shortcuts: Cmd+P / Cmd+Shift+F search, Cmd+B toggle rail, Cmd+. cycle chat mode.
   createKeyedEffect(
     () => props.project.id,
     () => {
       const onKey = (e: KeyboardEvent) => {
-        if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'p' || (e.shiftKey && e.key.toLowerCase() === 'f'))) {
+        if (!(e.metaKey || e.ctrlKey)) return;
+        const key = e.key.toLowerCase();
+        if (key === 'p' || (e.shiftKey && key === 'f')) {
           e.preventDefault();
           setSearchState({ open: true });
+          return;
+        }
+        if (key === 'b' && !e.shiftKey && !e.altKey && topTab() === 'home') {
+          const target = e.target as HTMLElement | null;
+          if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.isContentEditable) return;
+          e.preventDefault();
+          setRailOpen((v) => !v);
+          return;
+        }
+        if (e.key === '.' && selection()) {
+          e.preventDefault();
+          setChatMode((cur) => (cur === 'split' ? 'floating' : cur === 'floating' ? 'minimized' : 'split'));
         }
       };
       window.addEventListener('keydown', onKey);
@@ -100,7 +142,42 @@ export function ProjectPage(props: {
         window.removeEventListener('keydown', onKey);
       };
     },
+    { skipInitial: false },
   );
+
+  function startPaneResize(kind: 'rail' | 'split', e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    stopResizeListeners?.();
+    setResizingTarget(kind);
+    const startX = e.clientX;
+    const base = kind === 'rail' ? railWidth() : splitChatWidth();
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (kind === 'rail') {
+        setRailWidth(Math.min(360, Math.max(236, Math.round(base + dx))));
+      } else {
+        setSplitChatWidth(Math.min(640, Math.max(340, Math.round(base - dx))));
+      }
+    };
+    const cleanup = () => {
+      setResizingTarget(undefined);
+      try {
+        if (kind === 'rail') window.localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth()));
+        else window.localStorage.setItem(SPLIT_WIDTH_KEY, String(splitChatWidth()));
+      } catch {
+        // Ignore storage errors.
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      stopResizeListeners = undefined;
+    };
+    stopResizeListeners = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }
 
   const canWrite = () =>
     props.canManage || props.project.remoteGrantMode === 'collaborate' || props.project.remoteGrantMode === 'manage';
@@ -144,43 +221,103 @@ export function ProjectPage(props: {
     (detail.data()?.automations ?? []).filter((a) => a.status === 'pending_consent').length ||
     (props.project.pendingConsentCount ?? 0);
 
+  const currentProject = () => detail.data()?.project ?? props.project;
+  const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
+  const allProjects = () => props.projects ?? [props.project];
+
+  const topTabOptions = createMemo(() => [
+    { value: 'home' as const, label: t('desktop.projects.tabHome') },
+    { value: 'flows' as const, label: t('desktop.projects.tabFlows') },
+    {
+      value: 'schedules' as const,
+      label: t('desktop.projects.tabSchedules'),
+      badgeDot: pendingConsents() > 0 ? ('warning' as const) : undefined,
+    },
+  ]);
+
   return (
     <main id="main-content" class="project-shell" tabindex={-1}>
       <header class="project-header">
         <div class="project-header-left">
-          <div class="project-tabs" role="tablist">
-            {(
-              [
-                ['home', 'desktop.projects.tabHome'],
-                ['flows', 'desktop.projects.tabFlows'],
-                ['schedules', 'desktop.projects.tabSchedules'],
-              ] as const
-            ).map(([tab, labelKey]) => (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={topTab() === tab ? 'true' : 'false'}
-                class={['project-tab-btn', { 'is-active': topTab() === tab }]}
-                onClick={() => runWithUnsavedGuard(() => setTopTab(tab))}
-              >
-                <span>{t(labelKey)}</span>
-                <Show when={tab === 'schedules' && pendingConsents() > 0}>
-                  <span class="project-tab-dot" aria-hidden="true" />
-                </Show>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div class="project-header-center">
-          <div class="project-title-pill">
-            <Icon name="folder" size="sm" />
-            <span class="project-title-name">{props.project.name}</span>
-            <Show when={props.project.folderLabel && props.project.folderLabel !== props.project.name}>
+          <button
+            ref={switcherBtnRef}
+            type="button"
+            class="project-switcher-trigger"
+            aria-expanded={switcherOpen() ? 'true' : 'false'}
+            title={t('desktop.projects.switchProject')}
+            onClick={() => setSwitcherOpen((v) => !v)}
+          >
+            <ProjectIdentityBadge
+              projectId={currentProject().id}
+              icon={currentProject().icon}
+              color={currentProject().color}
+              templateId={currentProject().templateId}
+              leadBot={leadBot()}
+              status={pendingConsents() > 0 ? 'pending' : 'idle'}
+              size="sm"
+            />
+            <span class="project-title-name">{currentProject().name}</span>
+            <Show when={props.project.folderLabel && props.project.folderLabel !== currentProject().name}>
               <span class="project-title-sep">·</span>
               <span class="project-title-folder">{props.project.folderLabel}</span>
             </Show>
-          </div>
+            <Icon name="down" size="xs" />
+          </button>
+
+          <AnchoredMenuPortal
+            open={switcherOpen()}
+            anchorEl={switcherBtnRef}
+            align="start"
+            minWidth={248}
+            class="project-portal-menu"
+            onClose={() => setSwitcherOpen(false)}
+          >
+            <For each={allProjects()}>
+              {(prj) => (
+                <button
+                  type="button"
+                  class={['project-popover-item', { 'is-selected': prj.id === props.project.id }]}
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    if (prj.id !== props.project.id) runWithUnsavedGuard(() => go(`projects/${prj.id}`));
+                  }}
+                >
+                  <ProjectIdentityBadge
+                    projectId={prj.id}
+                    icon={prj.icon}
+                    color={prj.color}
+                    templateId={prj.templateId}
+                    size="sm"
+                  />
+                  <span class="project-tree-name">{prj.name}</span>
+                  <Show when={prj.id === props.project.id}>
+                    <Icon name="check" size="xs" />
+                  </Show>
+                </button>
+              )}
+            </For>
+            <div class="project-popover-divider" />
+            <button
+              type="button"
+              class="project-popover-item"
+              onClick={() => {
+                setSwitcherOpen(false);
+                setSettingsOpen(true);
+              }}
+            >
+              <Icon name="settings" size="sm" />
+              <span>{t('desktop.projects.settingsTitle')}</span>
+            </button>
+          </AnchoredMenuPortal>
+        </div>
+
+        <div class="project-header-center">
+          <SlidingSegmentedControl
+            options={topTabOptions()}
+            value={topTab()}
+            onChange={(tab) => runWithUnsavedGuard(() => setTopTab(tab))}
+            ariaLabel={currentProject().name}
+          />
         </div>
 
         <div class="project-header-right">
@@ -209,7 +346,7 @@ export function ProjectPage(props: {
             title={t('desktop.projects.settingsTitle')}
             onClick={() => setSettingsOpen(true)}
           >
-            <Icon name="more" size="md" />
+            <Icon name="sliders" size="md" />
           </button>
         </div>
       </header>
@@ -217,9 +354,15 @@ export function ProjectPage(props: {
       <div class="project-body">
         <Switch>
           <Match when={topTab() === 'home'}>
-            <Show when={railOpen()}>
+            <div
+              class={[
+                'project-rail-shell',
+                { 'is-collapsed': !railOpen(), 'is-resizing': resizingTarget() === 'rail' },
+              ]}
+              style={{ width: railOpen() ? `${railWidth()}px` : '0px' }}
+            >
               <ProjectLeftRail
-                project={detail.data()?.project ?? props.project}
+                project={currentProject()}
                 bots={props.bots}
                 groupChats={props.groupChats}
                 railTab={railTab()}
@@ -240,13 +383,28 @@ export function ProjectPage(props: {
                 fileRefreshTick={fileRefreshTick()}
                 onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
               />
+            </div>
+
+            <Show when={railOpen()}>
+              <div
+                class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'rail' }]}
+                onPointerDown={(e) => startPaneResize('rail', e)}
+                onDblClick={() => {
+                  setRailWidth(272);
+                  try {
+                    window.localStorage.setItem(RAIL_WIDTH_KEY, '272');
+                  } catch {
+                    // Ignore storage errors.
+                  }
+                }}
+              />
             </Show>
 
             <div class="project-stage">
               <Show when={selection()}>
                 {(sel) => (
                   <ProjectFileStage
-                    project={detail.data()?.project ?? props.project}
+                    project={currentProject()}
                     manifest={detail.data()?.manifest}
                     selection={sel()}
                     isFullWidth={chatMode() !== 'split'}
@@ -269,8 +427,24 @@ export function ProjectPage(props: {
                 )}
               </Show>
 
+              <Show when={selection() && chatMode() === 'split'}>
+                <div
+                  class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'split' }]}
+                  onPointerDown={(e) => startPaneResize('split', e)}
+                  onDblClick={() => {
+                    setSplitChatWidth(440);
+                    try {
+                      window.localStorage.setItem(SPLIT_WIDTH_KEY, '440');
+                    } catch {
+                      // Ignore storage errors.
+                    }
+                  }}
+                />
+              </Show>
+
               <ProjectChatPane
-                project={detail.data()?.project ?? props.project}
+                project={currentProject()}
+                detail={detail.data()}
                 bots={props.bots}
                 groupChats={props.groupChats}
                 activeEntity={activeEntity()}
@@ -282,9 +456,11 @@ export function ProjectPage(props: {
                 inboxDir={detail.data()?.manifest?.inboxDir ?? '00-Inbox'}
                 externalInsert={externalInsert()}
                 onOpenTab={setTopTab}
+                onSelectEntry={handleSelectEntry}
                 onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
                 chatMode={selection() ? chatMode() : 'full'}
                 onChangeChatMode={setChatMode}
+                splitWidth={splitChatWidth()}
               />
             </div>
           </Match>

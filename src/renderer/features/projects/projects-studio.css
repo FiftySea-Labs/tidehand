@@ -1,0 +1,808 @@
+/* TideHand Project Studio Craft Layer — Identity, Liquid Sliding Pills, Studio Landing,
+ * Ambient Resizers, Slide-Over Settings Drawer, Interactive Schedule Tooltips & Tactile Polish.
+ * Strictly semantic CSS tokens only (zero raw color literals). */
+
+/* ─── Identity Badge (8 semantic tones + lead-BOT cutout + live beacon) ─── */
+.project-identity-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--project-tone-bg, var(--surface-l2));
+  color: var(--project-tone-fg, var(--accent));
+  border: 1px solid color-mix(in srgb, var(--project-tone-fg, var(--accent)) 18%, var(--line));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface) 65%, transparent);
+  flex-shrink: 0;
+  transition:
+    transform var(--project-dur-micro) var(--project-ease-spring),
+    box-shadow var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-identity-badge.is-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.project-identity-badge.is-md {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+.project-identity-badge.is-lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+}
+
+.project-identity-lead-cutout {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 1.5px var(--surface);
+  overflow: hidden;
+}
+
+.project-identity-badge.is-lg .project-identity-lead-cutout {
+  width: 20px;
+  height: 20px;
+  right: -5px;
+  bottom: -5px;
+}
+
+.project-identity-status-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.project-identity-status-dot.is-running {
+  background: var(--accent);
+  animation: projectStatusBeacon 1.8s var(--project-ease-silk) infinite;
+}
+
+.project-identity-status-dot.is-pending {
+  background: var(--status-warning);
+}
+
+.project-identity-status-dot.is-error {
+  background: var(--status-danger);
+}
+
+/* Top-bar clickable Project Identity Switcher */
+.project-switcher-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  max-width: 280px;
+  padding: 0 10px 0 5px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition:
+    background var(--project-dur-micro) var(--project-ease-silk),
+    border-color var(--project-dur-micro) var(--project-ease-silk),
+    transform var(--project-dur-micro) var(--project-ease-spring);
+}
+
+.project-switcher-trigger:hover,
+.project-switcher-trigger[aria-expanded="true"] {
+  background: var(--hover);
+  border-color: var(--line);
+}
+
+.project-switcher-trigger:active {
+  transform: scale(0.985);
+}
+
+.project-switcher-trigger:hover .project-identity-badge,
+.sidebar-project-row:hover .project-identity-badge {
+  transform: scale(1.06);
+}
+
+/* ─── Liquid Spring-Gliding Segmented Control ─── */
+.project-sliding-tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  isolation: isolate;
+}
+
+.project-sliding-tabs.is-full {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  width: 100%;
+}
+
+.project-sliding-tabs.is-sm {
+  padding: 2px;
+  border-radius: 9px;
+}
+
+.project-sliding-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow:
+    var(--shadow-soft),
+    0 0 0 1px color-mix(in srgb, var(--line) 70%, transparent);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform var(--project-dur-glide) var(--project-ease-spring),
+    width var(--project-dur-glide) var(--project-ease-spring);
+  will-change: transform, width;
+}
+
+.project-sliding-tabs.is-sm .project-sliding-pill {
+  top: 2px;
+  bottom: 2px;
+  border-radius: 7px;
+}
+
+.project-sliding-tab {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-sliding-tabs.is-sm .project-sliding-tab {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+  gap: 5px;
+}
+
+.project-sliding-tab:hover {
+  color: var(--text);
+}
+
+.project-sliding-tab.is-active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.project-sliding-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  min-width: 17px;
+  height: 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.project-tab-dot.is-warning {
+  background: var(--status-warning);
+}
+
+/* ─── Resizable Rail & Split Dividers with Ambient Glow ─── */
+.project-rail-shell {
+  display: flex;
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+  transition:
+    width var(--project-dur-glide) var(--project-ease-silk),
+    opacity var(--project-dur-micro) var(--project-ease-silk);
+  will-change: width, opacity;
+}
+
+.project-rail-shell.is-resizing {
+  transition: none;
+}
+
+.project-rail-shell.is-collapsed {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.project-rail-shell .project-rail {
+  width: 100%;
+  min-width: 0;
+}
+
+.project-rail-switch-wrap {
+  padding: 10px 10px 8px;
+}
+
+.project-split-resizer {
+  position: relative;
+  width: 5px;
+  margin-left: -3px;
+  margin-right: -2px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  z-index: 12;
+  user-select: none;
+  touch-action: none;
+}
+
+.project-split-resizer::after {
+  content: "";
+  position: absolute;
+  top: 12%;
+  bottom: 12%;
+  left: 2px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleY(0.35);
+  transition:
+    opacity var(--project-dur-micro) var(--project-ease-silk),
+    transform var(--project-dur-glide) var(--project-ease-spring);
+}
+
+.project-split-resizer:hover::after,
+.project-split-resizer.is-dragging::after {
+  opacity: 0.72;
+  transform: scaleY(1);
+}
+
+.project-portal-menu {
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--surface-l3);
+  border: 1px solid var(--field-line);
+  box-shadow: var(--shadow-l3);
+  animation: popoverFloatIn var(--project-dur-micro) var(--project-ease-spring) both;
+}
+
+.project-popover-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+
+.project-pin-pop {
+  animation: projectPinPop 320ms var(--project-ease-spring);
+}
+
+/* ─── Stage & Expressive Chat Enhancements ─── */
+.project-file-stage {
+  animation: projectStageReveal var(--project-dur-stage) var(--project-ease-silk) backwards;
+}
+
+.project-chat-pane.is-split {
+  max-width: 62%;
+}
+
+.project-chat-pane.is-floating {
+  border-radius: 20px;
+  animation: projectFloatMorphIn 300ms var(--project-ease-spring) backwards;
+  transition:
+    transform var(--project-dur-glide) var(--project-ease-spring),
+    box-shadow var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-chat-pane.is-floating.is-dragging {
+  transition: none;
+  box-shadow: var(--shadow-float);
+  cursor: grabbing;
+}
+
+.project-chat-minimized-pill {
+  animation: projectPillBloom 280ms var(--project-ease-spring) backwards;
+  transition:
+    transform var(--project-dur-micro) var(--project-ease-spring),
+    background var(--project-dur-micro) var(--project-ease-silk),
+    border-color var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-chat-minimized-pill:hover {
+  transform: translate3d(0, -2px, 0);
+}
+
+.project-chat-minimized-pill.is-streaming {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--field-line));
+  animation:
+    projectPillBloom 280ms var(--project-ease-spring) backwards,
+    projectPillHalo 2s ease-in-out infinite;
+}
+
+.project-composer-wrap {
+  position: relative;
+}
+
+.project-composer-wrap::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 26px;
+  background: linear-gradient(to bottom, transparent, var(--surface));
+  pointer-events: none;
+  z-index: 1;
+}
+
+.project-chat-pane.is-floating .project-composer-wrap::before {
+  background: linear-gradient(to bottom, transparent, var(--surface-l3));
+}
+
+.project-composer-dock.is-drop-active {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-dock-focus);
+}
+
+/* ─── Project Studio Empty Landing Canvas ─── */
+.project-studio-landing {
+  width: 100%;
+  max-width: var(--workspace-measure);
+  margin: auto;
+  padding: 28px 10px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.project-studio-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  animation: projectStudioHeroIn 360ms var(--project-ease-silk) both;
+}
+
+.project-studio-title-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.project-studio-title {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.project-studio-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.project-env-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.project-studio-section-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.project-studio-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.project-studio-action-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  animation: projectStudioCardIn 320ms var(--project-ease-spring) backwards;
+  animation-delay: calc(var(--stagger-i, 0) * 55ms + 70ms);
+  transition:
+    transform var(--project-dur-glide) var(--project-ease-spring),
+    background var(--project-dur-micro) var(--project-ease-silk),
+    border-color var(--project-dur-micro) var(--project-ease-silk),
+    box-shadow var(--project-dur-glide) var(--project-ease-silk);
+}
+
+.project-studio-action-card:hover {
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--field-line));
+  transform: translate3d(0, -2px, 0);
+  box-shadow: var(--shadow-soft);
+}
+
+.project-studio-action-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform var(--project-dur-glide) var(--project-ease-spring);
+}
+
+.project-studio-action-card:hover .project-studio-action-icon {
+  transform: scale(1.08) rotate(-4deg);
+}
+
+.project-studio-action-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-studio-action-arrow {
+  color: var(--text-disabled);
+  display: inline-flex;
+  transition:
+    transform var(--project-dur-glide) var(--project-ease-spring),
+    color var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-studio-action-card:hover .project-studio-action-arrow {
+  color: var(--accent);
+  transform: translate3d(3px, 0, 0);
+}
+
+.project-studio-pinned-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-left: 12px;
+  border-left: 1.5px solid var(--field-line);
+  animation: projectStudioCardIn 340ms var(--project-ease-silk) 180ms both;
+}
+
+/* ─── True Right Slide-Over Settings Drawer & Identity Picker ─── */
+.project-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  -webkit-app-region: no-drag;
+  background: var(--overlay);
+  backdrop-filter: blur(6px);
+  display: flex;
+  justify-content: flex-end;
+  animation: projectDrawerScrimIn 200ms var(--project-ease-silk) backwards;
+}
+
+.project-drawer-panel {
+  width: min(490px, 92vw);
+  height: 100%;
+  -webkit-app-region: no-drag;
+  background: var(--surface-l3);
+  border-left: 1px solid var(--field-line);
+  box-shadow: var(--shadow-l3);
+  display: flex;
+  flex-direction: column;
+  animation: projectDrawerSlideIn var(--project-dur-drawer) var(--project-ease-silk) backwards;
+}
+
+.project-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.project-drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.project-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.project-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.project-icon-choice {
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    transform var(--project-dur-micro) var(--project-ease-spring),
+    background var(--project-dur-micro) var(--project-ease-silk),
+    border-color var(--project-dur-micro) var(--project-ease-silk),
+    color var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-icon-choice:hover {
+  background: var(--hover);
+  color: var(--text);
+  transform: scale(1.06);
+}
+
+.project-icon-choice.is-selected {
+  background: var(--project-tone-bg, var(--selected));
+  color: var(--project-tone-fg, var(--accent));
+  border-color: color-mix(in srgb, var(--project-tone-fg, var(--accent)) 45%, var(--field-line));
+}
+
+.project-tone-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.project-tone-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: var(--swatch-color);
+  cursor: pointer;
+  transition:
+    transform var(--project-dur-micro) var(--project-ease-spring),
+    box-shadow var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-tone-swatch:hover {
+  transform: scale(1.16);
+}
+
+.project-tone-swatch.is-selected {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--swatch-color);
+  transform: scale(1.1);
+}
+
+.project-memory-meter {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--quiet);
+  overflow: hidden;
+}
+
+.project-memory-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 260ms var(--project-ease-silk);
+}
+
+.project-memory-meter-fill.is-warn {
+  background: var(--status-warning);
+}
+
+.project-memory-meter-fill.is-full {
+  background: var(--status-danger);
+}
+
+/* ─── Create Modal Visual Starter Cards ─── */
+.project-starter-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.project-starter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 13px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform var(--project-dur-micro) var(--project-ease-spring),
+    border-color var(--project-dur-micro) var(--project-ease-silk),
+    background var(--project-dur-micro) var(--project-ease-silk),
+    box-shadow var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-starter-card:hover {
+  background: var(--surface);
+  border-color: var(--field-line);
+}
+
+.project-starter-card.is-selected {
+  background: var(--surface);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.project-starter-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.project-starter-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* ─── Interactive Schedules Metrics, Consent Spec & 7-Dot Tooltips ─── */
+.project-metric-cell.is-clickable {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--project-dur-micro) var(--project-ease-silk),
+    border-color var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-metric-cell.is-clickable:hover {
+  background: var(--hover);
+}
+
+.project-metric-cell.is-clickable.is-active {
+  background: var(--surface);
+  border-color: var(--field-line);
+  box-shadow: var(--shadow-soft);
+}
+
+.project-consent-spec {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.project-health-dot-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 18px;
+}
+
+.project-health-dot {
+  transition: transform var(--project-dur-micro) var(--project-ease-spring);
+}
+
+.project-health-dot-wrap:hover .project-health-dot {
+  transform: scale(1.55);
+}
+
+.project-health-dot.is-running {
+  animation: projectStatusBeacon 1.6s ease-in-out infinite;
+}
+
+.project-dot-tooltip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translate3d(-50%, 0, 0);
+  min-width: 148px;
+  max-width: 240px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--surface-l3);
+  border: 1px solid var(--field-line);
+  box-shadow: var(--shadow-l3);
+  font-size: 11.5px;
+  color: var(--text);
+  pointer-events: none;
+  z-index: 90;
+  animation: projectTooltipPop 160ms var(--project-ease-spring) backwards;
+}
+
+.project-dot-tooltip.is-end {
+  left: auto;
+  right: 0;
+  transform: none;
+  animation: popoverFloatIn 160ms var(--project-ease-spring) backwards;
+}
+
+.project-schedule-row,
+.project-flow-row,
+.project-gallery-card {
+  transition:
+    background var(--project-dur-micro) var(--project-ease-silk),
+    border-color var(--project-dur-micro) var(--project-ease-silk),
+    transform var(--project-dur-glide) var(--project-ease-spring),
+    box-shadow var(--project-dur-glide) var(--project-ease-silk);
+}
+
+.project-schedule-row:hover,
+.project-flow-row:hover,
+.project-gallery-card:hover {
+  transform: translate3d(0, -1.5px, 0);
+  box-shadow: var(--shadow-soft);
+}

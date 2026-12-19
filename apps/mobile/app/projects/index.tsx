@@ -1,14 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { MobileBotAvatar } from '../../src/components/EntityAvatar';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
+import { MobileProjectIdentityBadge } from '../../src/features/projects/MobileProjectPrimitives';
 import { hostSupportsProjects, type MobileProjectSummary } from '../../src/features/projects/projectClient';
 import { tMobile } from '../../src/i18n';
-import { useHostSessionStore } from '../../src/stores/remoteStores';
+import { useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 export default function ProjectsListScreen() {
@@ -19,11 +31,15 @@ export default function ProjectsListScreen() {
   const { language, hostCapabilities } = useHostSessionStore(
     useShallow((s) => ({ language: s.language, hostCapabilities: s.hostCapabilities })),
   );
+  const bots = useRosterStore((s) => s.bots);
 
   const supported = hostSupportsProjects(hostCapabilities);
   const [items, setItems] = useState<MobileProjectSummary[]>([]);
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+
+  const isWideGrid = adaptive.width >= 760;
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -50,6 +66,14 @@ export default function ProjectsListScreen() {
   useEffect(() => {
     void load(false);
   }, [load]);
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) => item.name.toLowerCase().includes(q) || item.folderLabel.toLowerCase().includes(q));
+  }, [items, query]);
+
+  const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top', 'bottom']}>
@@ -86,8 +110,31 @@ export default function ProjectsListScreen() {
         </View>
       ) : (
         <FlatList
-          data={items}
+          key={isWideGrid ? 'grid-2' : 'list-1'}
+          numColumns={isWideGrid ? 2 : 1}
+          columnWrapperStyle={isWideGrid ? styles.gridRow : undefined}
+          keyboardShouldPersistTaps="handled"
+          data={filteredItems}
           keyExtractor={(item) => item.id}
+          ListHeaderComponent={
+            items.length > 2 ? (
+              <View
+                style={[
+                  styles.searchWrap,
+                  { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+                ]}
+              >
+                <Reicon name="search" color={theme.colors.muted} size={14} boxSize={18} />
+                <TextInput
+                  value={query}
+                  onChangeText={setQuery}
+                  placeholder={tMobile(language, 'mobile.projects.searchProjectsPlaceholder')}
+                  placeholderTextColor={theme.colors.muted}
+                  style={[styles.searchInput, { color: theme.colors.text }]}
+                />
+              </View>
+            ) : null
+          }
           contentContainerStyle={[
             styles.listContent,
             {
@@ -111,34 +158,71 @@ export default function ProjectsListScreen() {
               </Text>
             </View>
           }
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => router.push(`/projects/${item.id}` as Href)}
-              style={({ pressed }) => [
-                styles.row,
-                {
-                  backgroundColor: pressed ? theme.colors.selected : theme.colors.surfaceL2,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            >
-              <View style={[styles.badge, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-                <Reicon name="folder" color={theme.colors.accent} size={18} boxSize={24} />
-              </View>
-              <View style={styles.rowMeta}>
-                <Text style={[styles.rowName, { color: theme.colors.text }]} numberOfLines={1}>
-                  {item.name}
-                </Text>
-                <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
-                  {item.folderLabel}
-                  {(item.pendingConsentCount ?? 0) > 0
-                    ? ` · ${tMobile(language, 'mobile.projects.pendingApprovalCount', { count: item.pendingConsentCount ?? 0 })}`
-                    : ''}
-                </Text>
-              </View>
-              <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={18} />
-            </Pressable>
-          )}
+          renderItem={({ item }) => {
+            const leadBot = botsById.get(item.leadBotId);
+            const memberBots = [...new Set([item.leadBotId, ...(item.memberBotIds ?? [])])]
+              .map((id) => botsById.get(id))
+              .filter((b): b is NonNullable<typeof b> => Boolean(b))
+              .slice(0, 3);
+            return (
+              <Pressable
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  router.push(`/projects/${item.id}` as Href);
+                }}
+                style={({ pressed }) => [
+                  styles.row,
+                  isWideGrid ? styles.gridCard : undefined,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : theme.colors.surfaceL2,
+                    borderColor: theme.colors.border,
+                    transform: [{ scale: pressed ? 0.985 : 1 }],
+                  },
+                ]}
+              >
+                <MobileProjectIdentityBadge
+                  theme={theme}
+                  projectId={item.id}
+                  icon={item.icon}
+                  color={item.color}
+                  templateId={item.templateId}
+                  leadBot={leadBot}
+                  pending={(item.pendingConsentCount ?? 0) > 0}
+                  size="md"
+                />
+                <View style={styles.rowMeta}>
+                  <Text style={[styles.rowName, { color: theme.colors.text }]} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
+                    {item.folderLabel}
+                    {(item.pendingConsentCount ?? 0) > 0
+                      ? ` · ${tMobile(language, 'mobile.projects.pendingApprovalCount', { count: item.pendingConsentCount ?? 0 })}`
+                      : ''}
+                  </Text>
+                </View>
+                {memberBots.length > 0 ? (
+                  <View style={styles.avatarStack}>
+                    {memberBots.map((bot, idx) => (
+                      <View
+                        key={bot.id}
+                        style={[
+                          styles.avatarStackItem,
+                          {
+                            marginLeft: idx === 0 ? 0 : -6,
+                            borderColor: theme.colors.surfaceL2,
+                          },
+                        ]}
+                      >
+                        <MobileBotAvatar bot={bot} size={20} />
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+                <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={18} />
+              </Pressable>
+            );
+          }}
         />
       )}
     </SafeAreaView>
@@ -165,26 +249,44 @@ const styles = StyleSheet.create({
   headerSpacer: { width: 34 },
   title: { fontSize: 16, fontWeight: '600' },
   listContent: { paddingVertical: 14, gap: 10 },
+  gridRow: { gap: 10 },
+  gridCard: { flex: 1, maxWidth: '50%' },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    height: 38,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 4,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    paddingVertical: 0,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 14,
+    paddingVertical: 13,
+    borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth,
-  },
-  badge: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   rowMeta: { flex: 1, gap: 2 },
   rowName: { fontSize: 15, fontWeight: '600' },
   rowSub: { fontSize: 12.5 },
+  avatarStack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  avatarStackItem: {
+    borderRadius: 999,
+    borderWidth: 1.5,
+    overflow: 'hidden',
+  },
   emptyWrap: {
     flex: 1,
     alignItems: 'center',
