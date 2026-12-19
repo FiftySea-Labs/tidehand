@@ -461,6 +461,7 @@ export function ProjectFileStage(props: {
         setEditDraft(saved.content);
       }
       setDirty(false);
+      props.onDirtyChange?.(false);
       setConflictState(undefined);
       clearLocalDraft(f.relPath);
       if (exitToRead) setDocMode('read');
@@ -522,9 +523,9 @@ export function ProjectFileStage(props: {
     }
   }
 
-  async function saveCsvEdit() {
+  async function saveCsvEdit(): Promise<boolean> {
     const f = fileQuery.data();
-    if (!f || f.csvPreview?.truncated) return;
+    if (!f || f.csvPreview?.truncated) return false;
     setSaving(true);
     try {
       const content = serializeCsv(csvHeaders(), csvRows());
@@ -535,12 +536,15 @@ export function ProjectFileStage(props: {
         expectedSha256: f.sha256,
       });
       setCsvDirty(false);
+      props.onDirtyChange?.(false);
       fileQuery.refresh();
       props.onFileMutated();
       toast.success(t('desktop.projects.saved'));
+      return true;
     } catch (err) {
       const code = (err as { code?: string })?.code;
       toast.error(code === 'FILE_CONFLICT' ? t('desktop.projects.fileConflict') : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -1156,6 +1160,7 @@ export function ProjectFileStage(props: {
                 clearLocalDraft();
                 setDirty(false);
                 setCsvDirty(false);
+                props.onDirtyChange?.(false);
                 props.onSelectEntry(target ?? undefined);
               }}
             >
@@ -1167,8 +1172,12 @@ export function ProjectFileStage(props: {
               onClick={() => {
                 const target = pendingNav();
                 setPendingNav(undefined);
-                void saveTextEdit(undefined, true).then((ok) => {
-                  if (ok) props.onSelectEntry(target ?? undefined);
+                const isCsvTableEdit = csvDirty() && !rawCsvMode();
+                void (isCsvTableEdit ? saveCsvEdit() : saveTextEdit(undefined, true)).then((ok) => {
+                  if (ok) {
+                    props.onDirtyChange?.(false);
+                    props.onSelectEntry(target ?? undefined);
+                  }
                 });
               }}
             >

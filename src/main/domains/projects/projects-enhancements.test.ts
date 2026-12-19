@@ -437,6 +437,28 @@ test('CR regression suite: handshake caps, watchStop isolation, Migration 16 FTS
         }),
       /UNSUPPORTED_IMAGE_FORMAT|IMAGE_DECODE_FAILED|INVALID/,
     );
+    // Round-2 P1-2: Disguised SVG uploaded under .png extension must be rejected
+    assert.throws(
+      () =>
+        h.projects.handlers['projects.files.saveAsset']({
+          projectId: h.project.id,
+          fileName: 'payload.png',
+          dataBase64: Buffer.from('<svg onload="alert(1)"/>').toString('base64'),
+          origin: { principalId: collab.id, source: 'remote' },
+        }),
+      /INVALID_FIELD/,
+    );
+    // Round-2 P2-2: Invalid AVIF payload must be rejected
+    assert.throws(
+      () =>
+        h.projects.handlers['projects.files.saveAsset']({
+          projectId: h.project.id,
+          fileName: 'fake.avif',
+          dataBase64: Buffer.from('not-an-avif-file').toString('base64'),
+          origin: { principalId: collab.id, source: 'remote' },
+        }),
+      /INVALID_FIELD/,
+    );
     h.projects.handlers['projects.update']({
       projectId: h.project.id,
       expectedVersion: h.project.version,

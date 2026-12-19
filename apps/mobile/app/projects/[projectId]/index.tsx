@@ -184,7 +184,7 @@ export default function ProjectDetailScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [projectId, searchProject, searchQuery]);
+  }, [projectId, searchProject, searchQuery, supportsV2]);
 
   useEffect(() => {
     void refreshMetadata();

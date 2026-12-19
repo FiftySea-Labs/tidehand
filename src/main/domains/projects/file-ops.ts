@@ -230,11 +230,19 @@ export function saveProjectAsset(
     if (buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
       throw new HostError('INVALID_FIELD', { field: 'dataBase64', reason: 'Invalid PDF file header.' });
     }
-  } else if (ext !== '.svg' && ext !== '.avif') {
+  } else if (ext === '.avif') {
+    const ftyp = buf.byteLength >= 12 ? buf.subarray(4, 8).toString('ascii') : '';
+    const brandBox = buf.byteLength >= 12 ? buf.subarray(8, Math.min(buf.byteLength, 32)).toString('ascii') : '';
+    if (ftyp !== 'ftyp' || (!brandBox.includes('avif') && !brandBox.includes('avis'))) {
+      throw new HostError('INVALID_FIELD', { field: 'dataBase64', reason: 'Invalid AVIF file header.' });
+    }
+  } else if (ext !== '.svg') {
     const classified = classifyAttachment(`asset${ext}`);
     const check = validateImageBuffer(buf, classified.mimeType);
-    if (!check.ok) {
-      throw new HostError(check.code, { reason: check.reason });
+    if (!check.ok || check.format === 'svg' || check.mimeType !== classified.mimeType) {
+      throw new HostError(check.ok ? 'INVALID_FIELD' : check.code, {
+        reason: check.ok ? `Asset content (${check.mimeType}) does not match extension ${ext}.` : check.reason,
+      });
     }
   }
 

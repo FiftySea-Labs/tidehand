@@ -49,6 +49,7 @@ export interface ProjectFileHandlersDeps {
   projectWatchers: {
     start: (dir: string) => { watchId: string; active: boolean };
     stop: (watchId: string) => { stopped: boolean };
+    hasWatchId?: (watchId: string) => boolean;
   };
 }
 
@@ -311,6 +312,13 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     'projects.watchStart': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
+      if (projectWatchers.hasWatchId) {
+        for (const token of [...watchOwners.keys()]) {
+          if (!projectWatchers.hasWatchId(token)) {
+            watchOwners.delete(token);
+          }
+        }
+      }
       let ownedCount = 0;
       for (const entry of watchOwners.values()) {
         if (entry.principalId === access.principalId) ownedCount += 1;
