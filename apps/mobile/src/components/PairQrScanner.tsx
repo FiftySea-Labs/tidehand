@@ -4,7 +4,7 @@ import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'ex
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { parsePairUri, type PairUriPayload } from '@tidehand/remote-protocol';
-import { translateMobile, type MobileLanguage } from '../i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -26,8 +26,9 @@ export interface PairQrScannerProps {
 export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }: PairQrScannerProps) {
   const insets = useSafeAreaInsets();
   const adaptive = useAdaptiveLayout();
+  const isIpad = Platform.OS === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
   const { theme } = useMobileTheme();
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [invalidHint, setInvalidHint] = useState<string | null>(null);
   const requestedOnceRef = useRef(false);
   const scanLockRef = useRef(false);
@@ -45,14 +46,14 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active' && permission && !permission.granted) {
-        void requestPermission();
+        void getPermission();
       }
     });
     return () => {
       sub.remove();
       if (invalidTimerRef.current) clearTimeout(invalidTimerRef.current);
     };
-  }, [permission, requestPermission]);
+  }, [permission, getPermission]);
 
   const handleBarcodeScanned = useCallback(
     (result: BarcodeScanningResult) => {
@@ -105,7 +106,13 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
         ]}
       >
         <View style={styles.topBar}>
-          <Pressable onPress={onClose} hitSlop={10} style={[styles.closeBtn, { backgroundColor: theme.colors.quiet }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'common.action.back')}
+            onPress={onClose}
+            hitSlop={10}
+            style={[styles.closeBtn, { backgroundColor: theme.colors.quiet }]}
+          >
             <Reicon name="back" color={theme.colors.text} size={18} />
           </Pressable>
         </View>
@@ -128,6 +135,7 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
 
           <View style={styles.permissionActions}>
             <Pressable
+              accessibilityRole="button"
               onPress={() => {
                 if (permission.canAskAgain) {
                   void requestPermission();
@@ -143,6 +151,7 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
             </Pressable>
 
             <Pressable
+              accessibilityRole="button"
               onPress={onSwitchToPaste}
               style={[
                 styles.actionPill,
@@ -155,7 +164,7 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
               ]}
             >
               <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                {translateMobile(language, 'pairPasteAction')}
+                {tMobile(language, 'mobile.pair.enterCodeAction')}
               </Text>
             </Pressable>
           </View>
@@ -184,7 +193,13 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
         ]}
       >
         <View style={styles.topBar}>
-          <Pressable onPress={onClose} hitSlop={10} style={styles.cameraCloseBtn}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'common.action.back')}
+            onPress={onClose}
+            hitSlop={10}
+            style={styles.cameraCloseBtn}
+          >
             <Reicon name="back" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={18} />
           </Pressable>
         </View>
@@ -195,13 +210,13 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
 
         <View style={styles.bottomGuide}>
           <Text style={styles.guideText}>{invalidHint ?? translateMobile(language, 'pairScanGuide')}</Text>
-          {adaptive.isWide ? (
+          {isIpad ? (
             <Text style={[styles.guideText, { fontSize: 12.5, opacity: 0.9 }]}>
               {translateMobile(language, 'pairMultitaskingHint')}
             </Text>
           ) : null}
-          <Pressable onPress={onSwitchToPaste} style={styles.pasteFallbackBtn}>
-            <Text style={styles.pasteFallbackText}>{translateMobile(language, 'pairPasteAction')}</Text>
+          <Pressable accessibilityRole="button" onPress={onSwitchToPaste} style={styles.pasteFallbackBtn}>
+            <Text style={styles.pasteFallbackText}>{tMobile(language, 'mobile.pair.enterCodeAction')}</Text>
           </Pressable>
         </View>
       </View>

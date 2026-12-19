@@ -1,8 +1,6 @@
 import { defineMessages } from '../../../message';
 
 export const enMobilePair = defineMessages('mobile.pair', {
-  'mobile.pair.accountlessLanDirectFirstEd25519':
-    'Accountless · LAN direct first · Ed25519 + X25519 + AES-256-GCM E2EE',
   'mobile.pair.backToDemo': 'Back to demo',
   'mobile.pair.clipboardEmpty': 'Clipboard is empty.',
   'mobile.pair.codeOrLinkHint': 'Supports 8-character short codes or full tidehand://pair links.',
@@ -22,7 +20,6 @@ export const enMobilePair = defineMessages('mobile.pair', {
   'mobile.pair.errorShortCodeUnavailable': 'Short pairing code is unavailable on this relay. Try scanning the QR code.',
   'mobile.pair.establishingEncryptedSession': 'Establishing encrypted session…',
   'mobile.pair.handshakingWithMac': 'Securing handshake with Mac…',
-  'mobile.pair.heroSubtitle': 'Control local BOTs, Flows, and approvals directly from your phone.',
   'mobile.pair.invalidPairingLink': 'Invalid pairing link.',
   'mobile.pair.invalidShortCodeFormat': 'Enter an 8-character pairing code (e.g. K7M9-X2P4) or a valid pairing link.',
   'mobile.pair.linkValidFor': 'Link valid for {label}',
@@ -36,12 +33,6 @@ export const enMobilePair = defineMessages('mobile.pair', {
   'mobile.pair.running': '{activeRunCount} running',
   'mobile.pair.shortCodeHandshakeReady': 'Short code verified · match code on Mac',
   'mobile.pair.shortCodeReady': '8-character short pairing code detected',
-  'mobile.pair.step1Desc': 'Open Settings › Remote Access on your Mac and enable remote access.',
-  'mobile.pair.step1Title': 'Open Remote Access on Mac',
-  'mobile.pair.step2Desc': 'Click Pair new device to generate a QR code and 8-character short code.',
-  'mobile.pair.step2Title': 'Show QR code or pairing code',
-  'mobile.pair.step3Desc': 'Scan or enter the code here, verify the 6-digit match, and allow on Mac.',
-  'mobile.pair.step3Title': 'Scan or enter code, then approve',
   'mobile.pair.thisPairingLinkHasExpired': 'This pairing link has expired — regenerate on Mac',
   'mobile.pair.tryDemoMode': 'Explore Demo Mode',
   'mobile.pair.up': 'up {up}',

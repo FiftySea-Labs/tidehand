@@ -48,7 +48,10 @@ export interface ExecutePairingOptions {
   fetchImpl?: typeof fetch;
   /** Optional resolver returning a pin-aware `fetch` for endpoints carrying an SPKI pin. */
   resolveFetchForEndpoint?: (baseHttp: string, spkiPin?: string) => typeof fetch;
-  onPhase?: (phase: 'submitting' | 'awaiting_approval', info: { verifyCode: string; endpoint: string }) => void;
+  onPhase?: (
+    phase: 'submitting' | 'awaiting_approval',
+    info: { verifyCode: string; endpoint: string; expiresAt?: number },
+  ) => void;
 }
 
 function randomDeviceId(crypto: RemoteCryptoProvider, kind: ClientKind): string {
@@ -266,7 +269,7 @@ export async function executePairingSubmission(
     pushCandidate('relay', validatedRelay, 8_000, validPin);
   }
 
-  let submitted: { requestId: string; pollToken: string } | undefined;
+  let submitted: { requestId: string; pollToken: string; expiresAt?: number } | undefined;
   let activeCandidate: { via: 'lan' | 'direct' | 'relay'; baseHttp: string; spkiPin?: string } | undefined;
   let lastError: unknown;
 
@@ -275,7 +278,7 @@ export async function executePairingSubmission(
       deviceSeed.fill(0);
       throw new RemoteProtocolError('PAIR_CANCELLED');
     }
-    options.onPhase?.('submitting', { verifyCode, endpoint: candidate.baseHttp });
+    options.onPhase?.('submitting', { verifyCode, endpoint: candidate.baseHttp, expiresAt: payload.expiresAt });
     const candidateFetch = options.resolveFetchForEndpoint
       ? options.resolveFetchForEndpoint(candidate.baseHttp, candidate.spkiPin)
       : fetchImpl;
@@ -292,7 +295,7 @@ export async function executePairingSubmission(
         options.signal,
       );
       if (res.ok) {
-        submitted = (await res.json()) as { requestId: string; pollToken: string };
+        submitted = (await res.json()) as { requestId: string; pollToken: string; expiresAt?: number };
         activeCandidate = {
           via: candidate.via,
           baseHttp: candidate.baseHttp,
@@ -324,7 +327,15 @@ export async function executePairingSubmission(
     throw new RemoteProtocolError('PAIR_ENDPOINT_UNREACHABLE');
   }
 
-  options.onPhase?.('awaiting_approval', { verifyCode, endpoint: activeCandidate.baseHttp });
+  const approvalExpiresAt =
+    typeof submitted.expiresAt === 'number' && Number.isFinite(submitted.expiresAt) && submitted.expiresAt > 0
+      ? submitted.expiresAt
+      : payload.expiresAt;
+  options.onPhase?.('awaiting_approval', {
+    verifyCode,
+    endpoint: activeCandidate.baseHttp,
+    expiresAt: approvalExpiresAt,
+  });
 
   const pollWaitMs = options.pollWaitMs ?? 5_000;
   const maxAttempts = options.maxPollAttempts ?? MAX_POLL_ATTEMPTS;
@@ -628,7 +639,7 @@ export async function executeShortCodePairingSubmission(
       resolvedFromEndpoint.spkiPin ?? effectiveRelayPin,
     );
 
-    let submitted: { requestId: string; pollToken: string } | undefined;
+    let submitted: { requestId: string; pollToken: string; expiresAt?: number } | undefined;
     let activeCandidate: { via: 'lan' | 'direct' | 'relay'; baseHttp: string; spkiPin?: string } | undefined;
     let lastSubmitError: unknown;
 
@@ -653,7 +664,7 @@ export async function executeShortCodePairingSubmission(
           options.signal,
         );
         if (res.ok) {
-          submitted = (await res.json()) as { requestId: string; pollToken: string };
+          submitted = (await res.json()) as { requestId: string; pollToken: string; expiresAt?: number };
           activeCandidate = {
             via: candidate.via,
             baseHttp: candidate.baseHttp,
@@ -686,8 +697,13 @@ export async function executeShortCodePairingSubmission(
       throw new RemoteProtocolError('PAIR_ENDPOINT_UNREACHABLE');
     }
 
+    const approvalExpiresAt =
+      typeof submitted.expiresAt === 'number' && Number.isFinite(submitted.expiresAt) && submitted.expiresAt > 0
+        ? submitted.expiresAt
+        : offer.expiresAt;
+
     // Phase 1: wait for host to verify proof and reveal hostNonce committed in offer.commitH.
-    options.onPhase?.('handshaking', { endpoint: activeCandidate.baseHttp, expiresAt: offer.expiresAt });
+    options.onPhase?.('handshaking', { endpoint: activeCandidate.baseHttp, expiresAt: approvalExpiresAt });
 
     const revealDeadline = Date.now() + (options.revealTimeoutMs ?? 15_000);
     const activeFetch = options.resolveFetchForEndpoint
@@ -758,7 +774,7 @@ export async function executeShortCodePairingSubmission(
     options.onPhase?.('awaiting_approval', {
       verifyCode,
       endpoint: activeCandidate.baseHttp,
-      expiresAt: offer.expiresAt,
+      expiresAt: approvalExpiresAt,
     });
 
     // Phase 2: wait for user on Mac to compare the 6-digit SAS code and click Allow.

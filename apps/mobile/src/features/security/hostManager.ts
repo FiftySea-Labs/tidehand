@@ -56,6 +56,16 @@ export function createMobileHostManager(params: {
     return next;
   }
 
+  let hostIndexQueue: Promise<unknown> = Promise.resolve();
+  function serializeHostIndex<T>(work: () => Promise<T>): Promise<T> {
+    const next = hostIndexQueue.then(work, work);
+    hostIndexQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   return {
     async listHosts(): Promise<PairedHostCredential[]> {
       const ids = await readHostIds();
@@ -73,13 +83,15 @@ export function createMobileHostManager(params: {
       return creds.loadCredential(activeId);
     },
 
-    async registerPairedHost(cred: PairedHostCredential): Promise<void> {
-      await creds.saveCredential(cred);
-      const ids = await readHostIds();
-      if (!ids.includes(cred.hostId)) {
-        ids.push(cred.hostId);
-        await writeHostIds(ids);
-      }
+    async registerPairedHost(cred: PairedHostCredential, options?: { setActive?: boolean }): Promise<void> {
+      await serializeHostWrite(cred.hostId, () => creds.saveCredential(cred, options));
+      await serializeHostIndex(async () => {
+        const ids = await readHostIds();
+        if (!ids.includes(cred.hostId)) {
+          ids.push(cred.hostId);
+          await writeHostIds(ids);
+        }
+      });
     },
 
     async switchActiveHost(hostId: string): Promise<PairedHostCredential | null> {
@@ -173,12 +185,14 @@ export function createMobileHostManager(params: {
         params.workspaceCache.wipeHost(hostId),
         params.mediaCache?.wipeHostMedia(hostId) ?? Promise.resolve(),
       ]);
-      const remaining = (await readHostIds()).filter((id) => id !== hostId);
-      await writeHostIds(remaining);
-      const currentActive = await creds.getActiveHostId();
-      if (!currentActive && remaining.length > 0) {
-        await creds.setActiveHostId(remaining[0]!);
-      }
+      await serializeHostIndex(async () => {
+        const remaining = (await readHostIds()).filter((id) => id !== hostId);
+        await writeHostIds(remaining);
+        const currentActive = await creds.getActiveHostId();
+        if (!currentActive && remaining.length > 0) {
+          await creds.setActiveHostId(remaining[0]!);
+        }
+      });
     },
   };
 }
