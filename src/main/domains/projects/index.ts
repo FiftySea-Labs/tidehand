@@ -187,8 +187,15 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     project: ProjectRecord,
     items: readonly ProjectAutomationStatusItem[],
   ): void {
-    const unapprovedKeys = new Set(items.filter((i) => i.status !== 'approved').map((i) => i.key));
-    if (unapprovedKeys.size === 0) return;
+    // Fail-closed whitelist: ANY materialized schedule or watcher for this project whose
+    // `automationKey` is no longer in the currently-approved set (drifted, removed, or corrupt manifest)
+    // is paused immediately.
+    const approvedScheduleKeys = new Set(
+      items.filter((i) => i.kind === 'schedule' && i.status === 'approved').map((i) => i.key),
+    );
+    const approvedWatcherKeys = new Set(
+      items.filter((i) => i.kind === 'watcher' && i.status === 'approved').map((i) => i.key),
+    );
     const now = nowFn();
     for (const row of store.list<
       Item & {
@@ -200,7 +207,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       }
     >(STORE_TABLES.schedules)) {
       if (row.deleted || !row.enabled) continue;
-      if (row.projectId === project.id && row.automationKey && unapprovedKeys.has(row.automationKey)) {
+      if (row.projectId === project.id && row.automationKey && !approvedScheduleKeys.has(row.automationKey)) {
         store.put(STORE_TABLES.schedules, {
           ...row,
           enabled: false,
@@ -220,7 +227,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       }
     >(STORE_TABLES.workspace_watchers)) {
       if (!row.enabled) continue;
-      if (row.projectId === project.id && row.automationKey && unapprovedKeys.has(row.automationKey)) {
+      if (row.projectId === project.id && row.automationKey && !approvedWatcherKeys.has(row.automationKey)) {
         store.put(STORE_TABLES.workspace_watchers, {
           ...row,
           enabled: false,

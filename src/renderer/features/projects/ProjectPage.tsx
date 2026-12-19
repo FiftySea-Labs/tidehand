@@ -1,4 +1,4 @@
-import { createSignal, Match, Show, Switch } from 'solid-js';
+import { createSignal, Match, Show, Switch, untrack } from 'solid-js';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
@@ -40,7 +40,7 @@ export function ProjectPage(props: {
   const [chatMode, setChatMode] = createSignal<ProjectChatMode>('full');
   const [activeEntity, setActiveEntity] = createSignal<ProjectActiveEntity>({
     kind: 'bot',
-    id: props.project.leadBotId,
+    id: untrack(() => props.project.leadBotId),
   });
   const [activeSessionId, setActiveSessionId] = createSignal<string>();
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -169,6 +169,7 @@ export function ProjectPage(props: {
                   setChatMode('full');
                 }}
                 canWrite={canWrite()}
+                canManage={props.canManage}
                 fileRefreshTick={fileRefreshTick()}
                 onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
               />
@@ -182,6 +183,7 @@ export function ProjectPage(props: {
                     selection={sel()}
                     isFullWidth={chatMode() !== 'split'}
                     canWrite={canWrite()}
+                    canManage={props.canManage}
                     onSelectEntry={handleSelectEntry}
                     onOpenConversation={handleSelectConversation}
                     onFileMutated={() => setFileRefreshTick((v) => v + 1)}

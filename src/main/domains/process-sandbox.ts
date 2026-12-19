@@ -26,6 +26,7 @@ export interface ProcessSandboxOptions {
   workspacePath: string;
   extraWritableRoots?: readonly string[];
   extraReadFilePaths?: readonly string[];
+  immutableDirs?: readonly string[];
   allowNetwork?: boolean;
   dataRoot?: string;
   homeDir?: string;
@@ -67,6 +68,7 @@ const NESTED_GIT_HOOKS_WRITE_DENY_RULE =
   '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[hH][oO][oO][kK][sS]($|/)"))';
 const NESTED_GIT_CONFIG_WRITE_DENY_RULE =
   '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))';
+const NESTED_TIDEHAND_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[tT][iI][dD][eE][hH][aA][nN][dD]($|/)"))';
 const NESTED_AGENTS_SKILLS_WRITE_DENY_RULE =
   '(deny file-write* (regex #"/\\.[aA][gG][eE][nN][tT][sS]/[sS][kK][iI][lL][lL][sS]($|/)"))';
 const NESTED_CLAUDE_SKILLS_WRITE_DENY_RULE =
@@ -318,8 +320,22 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const protectedEnvDotRegexExprs = protectedRootVariants.map(
     (root) => `(regex ${sbplRegex(`^${escapeSbplRegex(root)}/\\.env\\.`)})`,
   );
+  const protectedImmutablePaths = unique(
+    protectedRootVariants.flatMap((root) =>
+      (options.immutableDirs ?? [])
+        .map((rel) =>
+          rel
+            .trim()
+            .replace(/\\/g, '/')
+            .replace(/^\/+|\/+$/g, ''),
+        )
+        .filter((rel) => rel.length > 0 && !rel.includes('..'))
+        .map((rel) => join(root, rel)),
+    ),
+  );
   const deniedWriteExprs = [
     ...protectedWorkspacePaths.map((p) => `(literal ${sbplString(p)}) (subpath ${sbplString(p)})`),
+    ...protectedImmutablePaths.map((p) => `(literal ${sbplString(p)}) (subpath ${sbplString(p)})`),
     ...protectedEnvDotRegexExprs,
   ].join(' ');
 
@@ -402,6 +418,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     NESTED_NPMRC_WRITE_DENY_RULE,
     NESTED_GIT_HOOKS_WRITE_DENY_RULE,
     NESTED_GIT_CONFIG_WRITE_DENY_RULE,
+    NESTED_TIDEHAND_WRITE_DENY_RULE,
     NESTED_AGENTS_SKILLS_WRITE_DENY_RULE,
     NESTED_CLAUDE_SKILLS_WRITE_DENY_RULE,
     NESTED_SKILL_PARENT_RENAME_DENY_RULE,

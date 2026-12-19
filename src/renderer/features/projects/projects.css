@@ -42,6 +42,10 @@
   .project-header {
     padding-left: 126px;
   }
+
+  .app-shell.has-collapsed-remote-chip .project-header {
+    padding-left: 248px;
+  }
 }
 
 .project-header-left,

@@ -276,7 +276,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const isGroupChannel = isExternalGroupChannel(run);
     const isNativeGroupChat = isNativeGroupChatRun(run);
     const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
-    const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
+    const profileAllowed =
+      isOwnerInteractive1on1 && session.visibility !== 'shared' && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
     const { activeSelection, explicitSelection } = resolveEffectiveBotSessionSelection({ store, bot, session, run });
     const windowTokens = resolveContextWindow(store, explicitSelection, 'bot', dataRoot);

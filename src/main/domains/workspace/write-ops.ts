@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import type { FileDiffPreview } from '@tidehand/remote-protocol';
 import { structuredPatch } from 'diff';
@@ -123,6 +123,20 @@ export async function executeWorkspaceWrite(
   }
 
   const resolveWriteTarget = async () => {
+    // Reject dangling symlinks at candidate (prevents writing through an unresolved symlink into `.tidehand` or outside).
+    try {
+      const lst = await withFsTimeout(() => lstat(candidate), {
+        targetPath: candidate,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+      if (lst.isSymbolicLink() && !(await pathExists(candidate, execution.signal))) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', { reason: 'Dangling symbolic link targets cannot be written.' });
+      }
+    } catch (err) {
+      if (err instanceof HostError) throw err;
+      // ENOENT is expected for brand-new files.
+    }
     // Verify nearest existing ancestor realpath (blocks symlink escape for new files too).
     let probe = (await pathExists(candidate, execution.signal)) ? candidate : dirname(candidate);
     while (!(await pathExists(probe, execution.signal))) {
@@ -145,7 +159,11 @@ export async function executeWorkspaceWrite(
     }
     const resolvedTail = relative(probe, candidate);
     const resolvedCandidate = resolvedTail ? resolve(realProbe, resolvedTail) : realProbe;
-    const isInsideWorkspace = within(realWorkspace, candidate) && within(realWorkspace, realProbe);
+    const caseFold = process.platform === 'darwin' || process.platform === 'win32';
+    const isWithinFolded = (root: string, target: string) =>
+      within(root, target) || (caseFold && within(root.toLowerCase(), target.toLowerCase()));
+    const isInsideWorkspace =
+      isWithinFolded(realWorkspace, resolvedCandidate) && isWithinFolded(realWorkspace, realProbe);
 
     if (!isInsideWorkspace) {
       if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || (ws.isEphemeralOutput && !trustedOwnerBypass)) {
@@ -160,7 +178,9 @@ export async function executeWorkspaceWrite(
       }
     }
 
-    const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
+    const displayPath = isInsideWorkspace
+      ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/')
+      : resolvedCandidate;
     const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
     if (isInsideWorkspace && (isProjectMetadataRelPath(displayPath) || isProjectMetadataRelPath(resolvedRelPath))) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');

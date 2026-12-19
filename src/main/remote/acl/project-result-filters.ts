@@ -1,4 +1,4 @@
-import type { Data, Item } from '../../../shared/host';
+import type { Data, Item, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   canAccessGroupSession,
@@ -11,6 +11,7 @@ import {
   isBotReadable,
   isGroupReadable,
   isProjectReadable,
+  resolveRunAccess,
 } from './grants';
 import type { RpcResultFilterContext, RpcResultFilterSpec } from './result-filters';
 import type { PrincipalAclPolicy } from './types';
@@ -169,14 +170,34 @@ export function createProjectRpcResultFilters(
           pendingConsents?: unknown[];
         };
         const rawItems = Array.isArray(obj.items) ? obj.items : [];
-        const visibleItems = rawItems.filter((item) => {
-          if (!item || typeof item !== 'object') return false;
-          if (item.kind === 'watcher') return false;
-          const scheduleId = typeof item.id === 'string' ? item.id.trim() : '';
-          if (!scheduleId) return false;
-          const rule = ctx.store.get<Item & Data>(STORE_TABLES.schedules, scheduleId);
-          return Boolean(rule && !rule.deleted && ctx.isScheduleReadable(policy, rule));
-        });
+        const visibleItems = rawItems
+          .filter((item) => {
+            if (!item || typeof item !== 'object') return false;
+            if (item.kind === 'watcher') return false;
+            const scheduleId = typeof item.id === 'string' ? item.id.trim() : '';
+            if (!scheduleId) return false;
+            const rule = ctx.store.get<Item & Data>(STORE_TABLES.schedules, scheduleId);
+            return Boolean(rule && !rule.deleted && ctx.isScheduleReadable(policy, rule));
+          })
+          .map((item) => {
+            const lastRunId = typeof item.lastRunId === 'string' ? item.lastRunId.trim() : '';
+            if (!lastRunId) {
+              // Without a readable run attribution, strip any private occurrence summary for non-owners.
+              const { lastSummary: _s, ...safe } = item;
+              return safe;
+            }
+            const run = ctx.store.get<Run>(STORE_TABLES.runs, lastRunId);
+            if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
+              const { lastSummary: _s, lastRunId: _r, lastRanAt: _t, ...safe } = item;
+              return {
+                ...safe,
+                lastStatus: 'idle',
+                hasFailure: false,
+                recentDots: ['empty', 'empty', 'empty', 'empty', 'empty', 'empty', 'empty'],
+              };
+            }
+            return item;
+          });
         const nowDate = new Date();
         let executedTodayCount = 0;
         for (const item of visibleItems) {

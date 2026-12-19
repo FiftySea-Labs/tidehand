@@ -322,8 +322,8 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const navigateDomain = useCallback(
     (domain: Exclude<TabletDomain, 'modal'>) => {
       if (domain === routeContext.domain) {
-        if (domain === 'settings' && routeContext.isDetail) {
-          executeDomainNavigation('settings');
+        if ((domain === 'settings' || domain === 'projects') && routeContext.isDetail) {
+          executeDomainNavigation(domain);
           return;
         }
         if (geometry.canDockMaster && !geometry.showDockedMaster) {

@@ -45,9 +45,13 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     }
   }
 
-  async function handleRunNow(scheduleId: string) {
+  async function handleRunNow(scheduleId: string, expectedVersion?: number) {
     try {
-      await invoke('schedules.runNow', { id: scheduleId, requestId: requestId() });
+      await invoke('schedules.runNow', {
+        id: scheduleId,
+        requestId: requestId(),
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
       summary.refresh();
       toast.success(t('desktop.projects.runNow'));
     } catch (err) {
@@ -172,21 +176,27 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                     <For each={item.recentDots}>{(dot) => <span class={['project-health-dot', `is-${dot}`]} />}</For>
                   </div>
                   <Show when={item.kind === 'schedule'}>
-                    <button type="button" class="project-ghost-btn" onClick={() => void handleRunNow(item.id)}>
-                      <Icon name="play" size="xs" />
-                      <span>{t('desktop.projects.runNow')}</span>
-                    </button>
                     <button
                       type="button"
                       class="project-ghost-btn"
-                      title={t(item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule')}
-                      aria-label={t(
-                        item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule',
-                      )}
-                      onClick={() => void handleToggle(item.id, item.enabled, (item as { version?: number }).version)}
+                      onClick={() => void handleRunNow(item.id, item.version)}
                     >
-                      <Icon name={item.enabled ? 'pause' : 'play'} size="xs" />
+                      <Icon name="play" size="xs" />
+                      <span>{t('desktop.projects.runNow')}</span>
                     </button>
+                    <Show when={props.canManage}>
+                      <button
+                        type="button"
+                        class="project-ghost-btn"
+                        title={t(item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule')}
+                        aria-label={t(
+                          item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule',
+                        )}
+                        onClick={() => void handleToggle(item.id, item.enabled, item.version)}
+                      >
+                        <Icon name={item.enabled ? 'pause' : 'play'} size="xs" />
+                      </button>
+                    </Show>
                   </Show>
                 </div>
               </div>

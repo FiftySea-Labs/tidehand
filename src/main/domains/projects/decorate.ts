@@ -162,7 +162,7 @@ export function decorateProjectRun(
     }
   }
 
-  if (ctx.memoryPromptBlock && !isNonOwner) {
+  if (ctx.memoryPromptBlock && !isNonOwner && !isExternalGroup) {
     blocks.push(promptBlock(`project:memory:${ctx.project.id}`, 'memory', ctx.memoryPromptBlock));
   }
 

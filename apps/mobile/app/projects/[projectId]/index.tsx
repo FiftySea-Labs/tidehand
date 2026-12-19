@@ -93,8 +93,8 @@ export default function ProjectDetailScreen() {
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // Use wide split layout only when viewport has genuine landscape split budget (>= 960pt).
-  const useWideSplit = adaptive.isDesktopWide;
+  // Use wide split layout for standard 1024pt iPad landscape (detailPaneWidth ~956pt after 68pt rail).
+  const useWideSplit = adaptive.width >= 900;
 
   const refreshMetadata = useCallback(async () => {
     if (!projectId) return;
@@ -137,7 +137,11 @@ export default function ProjectDetailScreen() {
     if (!activeEntity) return;
     let cancelled = false;
     if (activeEntity.kind === 'bot') {
-      void loadBotConversation(activeEntity.id, activeSessionId);
+      void loadBotConversation(activeEntity.id, activeSessionId).then((resolvedId) => {
+        if (!cancelled && typeof resolvedId === 'string' && resolvedId && !activeSessionId) {
+          setActiveSessionId(resolvedId);
+        }
+      });
     } else {
       void loadGroupConversation(activeEntity.id, activeSessionId).then((resolvedId) => {
         if (!cancelled && resolvedId && !activeSessionId) {
@@ -353,9 +357,9 @@ export default function ProjectDetailScreen() {
   );
 
   const handleRunScheduleNow = useCallback(
-    async (scheduleId: string) => {
+    async (scheduleId: string, expectedVersion?: number) => {
       try {
-        await runScheduleNow(scheduleId);
+        await runScheduleNow(scheduleId, expectedVersion);
         await refreshMetadata();
       } catch (err) {
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
@@ -365,7 +369,7 @@ export default function ProjectDetailScreen() {
   );
 
   const canEdit = canEditProjectRemotely(effectiveAcl, detail?.remoteGrantMode);
-  const actions = detail?.manifest?.actions ?? [];
+  const actions = (detail?.manifest?.actions ?? []).filter((qa) => canEdit || qa.kind !== 'capture_modal');
   const activePillBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.surface;
 
   const renderChatPane = () => (
@@ -574,6 +578,7 @@ export default function ProjectDetailScreen() {
                   file={openedFile}
                   relatedConversations={relatedConvs}
                   canEdit={canEdit}
+                  isOwner={Boolean(effectiveAcl?.isOwner)}
                   saving={savingFile}
                   splitToggleLabel={tMobile(
                     language,
@@ -633,6 +638,7 @@ export default function ProjectDetailScreen() {
                 file={openedFile}
                 relatedConversations={relatedConvs}
                 canEdit={canEdit}
+                isOwner={Boolean(effectiveAcl?.isOwner)}
                 saving={savingFile}
                 onBack={() => setOpenedFile(null)}
                 onSaveContent={handleSaveFile}
@@ -723,7 +729,10 @@ export default function ProjectDetailScreen() {
         animationType="fade"
         onRequestClose={() => setCaptureSheet(null)}
       >
-        <View style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+        <KeyboardAvoidingView
+          style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setCaptureSheet(null)} />
           <View
             style={[
@@ -780,7 +789,7 @@ export default function ProjectDetailScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </SafeModal>
     </SafeAreaView>
   );

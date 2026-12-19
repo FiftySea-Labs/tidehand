@@ -18,6 +18,8 @@ import {
 import { createRemoteGateway, type RemoteDeviceContext } from '../../remote/gateway';
 import { projectRemoteResult } from '../../remote/projector';
 import { openWorkspace } from '../../storage/sqlite';
+import { buildMacosSeatbeltProfile } from '../process-sandbox';
+import { parseDelimitedPreview } from './files';
 import { createProjectsDomain, writeProjectAutomations, writeProjectMemoryFile } from './index';
 
 function createTempDir(prefix: string): string {
@@ -858,6 +860,112 @@ test('CR P0-3, P0-5, P1-1 & P1-3: view_only ACL filters leak zero owner data, ga
     assert.equal(prepared.metadata?.projectId, undefined);
     assert.equal(prepared.messages[0]!.content.includes('Secret Tax Portfolio'), false);
     assert.equal(prepared.messages[0]!.content.includes('04-Research'), false);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(folderDir, { recursive: true, force: true });
+  }
+});
+
+test('CR Round-2 P0-1/P0-3/P0-4/P1-1: Seatbelt denies .tidehand & immutableDirs, wide >40-col CSV marks truncated, emptied automations fail-closed pause, and chat_isolated redacts owner schedule summary', async () => {
+  const dataDir = createTempDir('tidehand-prj-r2-data-');
+  const folderDir = createTempDir('tidehand-prj-r2-folder-');
+  try {
+    const sbpl = buildMacosSeatbeltProfile({
+      workspacePath: folderDir,
+      immutableDirs: ['04-Research'],
+      dataRoot: dataDir,
+    });
+    assert.match(sbpl, /\[tT\]\[iI\]\[dD\]\[eE\]\[hH\]\[aA\]\[nN\]\[dD\]/);
+    assert.match(sbpl, /04-Research/);
+
+    const wideHeaders = Array.from({ length: 45 }, (_, i) => `C${i + 1}`).join(',');
+    const wideRow = Array.from({ length: 45 }, (_, i) => `V${i + 1}`).join(',');
+    const widePreview = parseDelimitedPreview(`${wideHeaders}\n${wideRow}\n`);
+    assert.equal(widePreview.headers.length, 40);
+    assert.equal(widePreview.truncated, true);
+
+    const store = openWorkspace(dataDir);
+    const aclStore = createRemoteAclStore(store);
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+    store.put(STORE_TABLES.bots, { id: 'bot-lead', name: 'Lead', archived: false });
+    const projects = createProjectsDomain(store, { dataRoot: dataDir, aclStore });
+    const created = (await projects.handlers['projects.create']({
+      name: 'R2 Guard',
+      rootPath: folderDir,
+      leadBotId: 'bot-lead',
+      templateId: 'investing-v1',
+    })) as { project: { id: string } };
+    const projectId = created.project.id;
+
+    const statusBefore = (await projects.handlers['projects.automations.status']({ projectId })) as {
+      items: Array<{ key: string; sha256: string; kind: string }>;
+    };
+    const schedSpec = statusBefore.items.find((i) => i.kind === 'schedule')!;
+    await projects.handlers['projects.automations.approve']({
+      projectId,
+      automationKey: schedSpec.key,
+      sha256: schedSpec.sha256,
+    });
+    const findMatSched = () =>
+      store
+        .list<Data & { id: string; projectId?: string; automationKey?: string; enabled?: boolean }>(
+          STORE_TABLES.schedules,
+        )
+        .find((row) => row.projectId === projectId && row.automationKey === schedSpec.key);
+    assert.equal(findMatSched()?.enabled, true);
+
+    writeProjectAutomations(folderDir, { schemaVersion: 1, schedules: [], watchers: [] });
+    await projects.handlers['projects.automations.status']({ projectId });
+    assert.equal(findMatSched()?.enabled, false);
+
+    store.put(STORE_TABLES.schedules, {
+      id: 'sched-isolated',
+      version: 1,
+      name: 'Morning Brief',
+      mode: 'bot',
+      targetId: 'bot-lead',
+      enabled: true,
+      frequency: 'daily',
+      hour: 8,
+      minute: 15,
+    });
+    store.put(STORE_TABLES.runs, {
+      id: 'run-owner-private',
+      status: 'succeeded',
+      result: { summary: 'OWNER PRIVATE PORTFOLIO $9.8M' },
+      request: {
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'bot-lead' },
+        target: { sessionId: 'sess-owner-only' },
+        origin: { source: 'schedule', principalId: OWNER_PRINCIPAL_ID },
+      },
+    } as unknown as Run);
+    store.put(STORE_TABLES.schedule_occurrences, {
+      id: 'occ-owner-private',
+      scheduleId: 'sched-isolated',
+      status: 'claimed',
+      actualStartedAt: Date.now(),
+      runId: 'run-owner-private',
+      nominalLocal: '2026-12-19T08:15',
+    });
+
+    const memberIsolated = aclStore.savePrincipal({
+      displayName: 'Isolated Member',
+      preset: 'family',
+      bots: { grants: { 'bot-lead': 'chat_isolated' } },
+      projects: { grants: { [projectId]: 'view_only' } },
+    });
+    const rawSched = await projects.handlers['projects.schedules.list']({ projectId });
+    const filteredSched = enforcer.filterRpcResult(
+      memberIsolated,
+      'projects.schedules.list',
+      { projectId },
+      rawSched,
+    ) as { items: Array<{ id: string; lastSummary?: string; lastRunId?: string }> };
+    const row = filteredSched.items.find((i) => i.id === 'sched-isolated');
+    assert.ok(row);
+    assert.equal(row.lastSummary, undefined);
+    assert.equal(row.lastRunId, undefined);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(folderDir, { recursive: true, force: true });

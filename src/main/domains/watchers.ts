@@ -15,6 +15,7 @@ import {
 import type { Bot, Bots, Session } from './bots';
 import { bool, id, optionalText, text, version } from './common';
 import type { ProactiveDomain } from './proactive';
+import { isProjectAutomationConsentApproved } from './projects/manifest';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -292,6 +293,23 @@ export function createWatchersDomain(
     }
 
     const listed = files.slice(0, MAX_BATCH_FILES);
+    const watcherMeta = watcher as WorkspaceWatcherRecord & { projectId?: string; automationKey?: string };
+    if (
+      watcherMeta.projectId &&
+      watcherMeta.automationKey &&
+      !isProjectAutomationConsentApproved(store, watcherMeta.projectId, watcherMeta.automationKey, 'watcher')
+    ) {
+      store.put<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, {
+        ...watcher,
+        enabled: false,
+        pausedReason: 'AUTOMATION_CONSENT_REQUIRED',
+        version: watcher.version + 1,
+        updatedAt: nowMs,
+      });
+      stopLiveWatcher(watcherId);
+      return { dispatched: false, reason: 'AUTOMATION_CONSENT_REQUIRED' };
+    }
+
     const omitted = Math.max(0, files.length - listed.length);
     const sessionId =
       watcher.sessionId && store.get<Session>('bot_sessions', watcher.sessionId)
@@ -467,10 +485,15 @@ export function createWatchersDomain(
       const resetCounter =
         prev && (maxRuns !== prev.maxRuns || (enabled && !prev.enabled && prev.pausedReason === 'MAX_RUNS_REACHED'));
 
+      const prevProjectMeta = prev as
+        | (WorkspaceWatcherRecord & { projectId?: string; automationKey?: string })
+        | undefined;
       return store.put<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, {
         id: prev?.id ?? id(),
         version: (prev?.version ?? 0) + 1,
         botId,
+        ...(prevProjectMeta?.projectId ? { projectId: prevProjectMeta.projectId } : {}),
+        ...(prevProjectMeta?.automationKey ? { automationKey: prevProjectMeta.automationKey } : {}),
         name,
         enabled,
         kind,

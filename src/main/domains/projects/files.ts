@@ -248,12 +248,16 @@ export function parseDelimitedPreview(content: string, delimiter: ',' | '\t' = '
   let field = '';
   let inQuotes = false;
   let totalRows = 0;
+  let colsTruncated = false;
 
   const pushRow = () => {
     row.push(field);
     field = '';
     if (row.some((cell) => cell.trim() !== '')) {
       totalRows += 1;
+      if (row.length > MAX_CSV_PREVIEW_COLS) {
+        colsTruncated = true;
+      }
       if (rows.length <= MAX_CSV_PREVIEW_ROWS) {
         rows.push(row.slice(0, MAX_CSV_PREVIEW_COLS));
       }
@@ -300,7 +304,7 @@ export function parseDelimitedPreview(content: string, delimiter: ',' | '\t' = '
     headers,
     rows: dataRows,
     totalRows: Math.max(0, totalRows - 1),
-    truncated: totalRows - 1 > dataRows.length,
+    truncated: colsTruncated || totalRows - 1 > dataRows.length,
   };
 }
 

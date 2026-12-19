@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show, untrack } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Modal } from '../../ui/components';
@@ -20,7 +20,7 @@ export function ProjectSettingsDrawer(props: {
   const [memoryDraft, setMemoryDraft] = createSignal('');
   const [memoryDirty, setMemoryDirty] = createSignal(false);
   const [savingMem, setSavingMem] = createSignal(false);
-  const [nameDraft, setNameDraft] = createSignal(props.project.name);
+  const [nameDraft, setNameDraft] = createSignal(untrack(() => props.project.name));
   const [savingName, setSavingName] = createSignal(false);
 
   const memoryQuery = createHostQuery<{ content: string; sha256: string; bytes: number }>(
@@ -157,19 +157,19 @@ export function ProjectSettingsDrawer(props: {
           <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px' }}>
             <For each={props.bots.filter((b) => !b.archived)}>
               {(bot) => {
-                const isLead = bot.id === props.project.leadBotId;
+                const isLead = () => bot.id === props.project.leadBotId;
                 const linked = () => memberBotSet().has(bot.id);
                 return (
                   <button
                     type="button"
                     class={['project-ghost-btn', { 'is-active': linked() }]}
-                    disabled={!props.canManage || isLead}
+                    disabled={!props.canManage || isLead()}
                     onClick={() => void toggleLink('bot', bot.id, linked())}
                   >
                     <Icon name={linked() ? 'check' : 'plus'} size="xs" />
                     <span>
                       {bot.name}
-                      {isLead ? ` · ${t('desktop.projects.leadRoleBadge')}` : ''}
+                      {isLead() ? ` · ${t('desktop.projects.leadRoleBadge')}` : ''}
                     </span>
                   </button>
                 );

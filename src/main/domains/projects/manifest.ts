@@ -312,6 +312,24 @@ export function evaluateProjectAutomationsConsent(
 }
 
 /**
+ * Runtime fail-closed verification for project-materialized schedules and watchers.
+ * Returns `true` ONLY when the project exists, is active, its `.tidehand/automations.json`
+ * parses cleanly, and the entry's current SHA-256 still matches the owner's approved consent.
+ */
+export function isProjectAutomationConsentApproved(
+  store: Store,
+  projectId: string,
+  automationKey: string,
+  kind: 'schedule' | 'watcher',
+): boolean {
+  const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+  if (!project || project.archived) return false;
+  const evaluated = evaluateProjectAutomationsConsent(store, project);
+  if (evaluated.corruptError) return false;
+  return evaluated.items.some((item) => item.kind === kind && item.key === automationKey && item.status === 'approved');
+}
+
+/**
  * Resolves the instructions file for a project folder, reusing existing `AGENTS.md` or
  * `CLAUDE.md` when present so binding an existing repository never creates a duplicate rules file.
  */

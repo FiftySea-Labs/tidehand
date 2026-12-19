@@ -112,6 +112,7 @@ export interface MobileProjectConversationSummary {
 
 export interface MobileProjectScheduleItem {
   id: string;
+  version?: number;
   kind: 'schedule' | 'watcher';
   name: string;
   enabled: boolean;

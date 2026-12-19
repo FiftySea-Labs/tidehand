@@ -3,6 +3,7 @@ import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { Icon } from '../../ui/icons';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
 import type {
   ProjectActiveSelection,
@@ -36,6 +37,7 @@ export function ProjectFileStage(props: {
   selection: ProjectActiveSelection;
   isFullWidth: boolean;
   canWrite: boolean;
+  canManage?: boolean;
   onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onFileMutated: () => void;
@@ -125,8 +127,8 @@ export function ProjectFileStage(props: {
     false,
   );
 
-  // Reset editor state cleanly when switching files or folders.
-  createEffect(
+  // Reset editor state cleanly only when switching to a different file or folder.
+  createKeyedEffect(
     () => `${props.selection.kind}:${props.selection.relPath}`,
     () => {
       setEditing(false);
@@ -230,7 +232,7 @@ export function ProjectFileStage(props: {
         projectId: props.project.id,
         relPath: rel,
         content: notesDraft(),
-        expectedSha256: companionNotesQuery.data()?.sha256,
+        expectedSha256: companionNotesQuery.data()?.sha256 ?? '',
       });
       setNotesEditing(false);
       fileQuery.refresh();
@@ -340,7 +342,14 @@ export function ProjectFileStage(props: {
               </div>
             </Show>
 
-            <Show when={fileQuery.data()?.capability.editable && !fileQuery.data()?.csvPreview && props.canWrite}>
+            <Show
+              when={
+                fileQuery.data()?.capability.editable &&
+                !fileQuery.data()?.csvPreview &&
+                props.canWrite &&
+                (props.canManage !== false || !fileQuery.data()?.capability.aiReadOnly)
+              }
+            >
               <Show
                 when={editing()}
                 fallback={
@@ -369,7 +378,8 @@ export function ProjectFileStage(props: {
                 fileQuery.data()?.csvPreview &&
                 !fileQuery.data()?.csvPreview?.truncated &&
                 fileQuery.data()?.capability.editable &&
-                props.canWrite
+                props.canWrite &&
+                (props.canManage !== false || !fileQuery.data()?.capability.aiReadOnly)
               }
             >
               <button

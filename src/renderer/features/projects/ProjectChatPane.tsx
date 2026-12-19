@@ -137,7 +137,7 @@ export function ProjectChatPane(props: {
   const resolveGroupMembers = (gc: GroupChat) =>
     gc.memberBotIds.map((id) => props.bots.find((b) => b.id === id)).filter((b): b is Bot => Boolean(b));
 
-  // Evaluate cross-directory gentle nudge whenever the opened file changes.
+  // Evaluate cross-directory gentle nudge whenever the opened file changes (with cancellation guard).
   createEffect(
     () => ({ sel: props.selection, conv: currentConvMeta() }),
     ({ sel, conv }) => {
@@ -145,13 +145,21 @@ export function ProjectChatPane(props: {
         setNudge(undefined);
         return;
       }
+      let cancelled = false;
       void invoke<ProjectCrossTopicNudge>('projects.conversations.evaluateNudge', {
         sessionReferencedRelPaths: conv.referencedRelPaths,
         turnCount: Math.floor(conv.messageCount / 2),
         openedFileRelPath: sel.relPath,
       })
-        .then((res) => setNudge(res.shouldNudge ? res : undefined))
-        .catch(() => setNudge(undefined));
+        .then((res) => {
+          if (!cancelled) setNudge(res.shouldNudge ? res : undefined);
+        })
+        .catch(() => {
+          if (!cancelled) setNudge(undefined);
+        });
+      return () => {
+        cancelled = true;
+      };
     },
   );
 

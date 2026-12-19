@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from 'solid-js';
+import { createMemo, createSignal, Show, untrack } from 'solid-js';
 import { invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
@@ -16,7 +16,7 @@ export function ProjectCreateModal(props: {
   const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
   const [rootPath, setRootPath] = createSignal('');
   const [name, setName] = createSignal('');
-  const [leadBotId, setLeadBotId] = createSignal(activeBots()[0]?.id ?? '');
+  const [leadBotId, setLeadBotId] = createSignal(untrack(() => activeBots()[0]?.id ?? ''));
   const [starter, setStarter] = createSignal<'blank' | 'investing'>('blank');
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();

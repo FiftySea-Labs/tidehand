@@ -135,6 +135,7 @@ export function MobileProjectFileViewer(props: {
   file: MobileProjectFileReadResult;
   relatedConversations: MobileProjectConversationSummary[];
   canEdit: boolean;
+  isOwner?: boolean;
   saving: boolean;
   splitToggleLabel?: string;
   onToggleSplit?: () => void;
@@ -156,7 +157,12 @@ export function MobileProjectFileViewer(props: {
   }, [file.relPath, file.sha256, file.content]);
 
   const csvTruncated = Boolean(file.csvPreview?.truncated);
-  const editable = props.canEdit && file.capability.editable && file.capability.tier === 'editable' && !csvTruncated;
+  const editable =
+    props.canEdit &&
+    file.capability.editable &&
+    file.capability.tier === 'editable' &&
+    !csvTruncated &&
+    (props.isOwner === true || !file.capability.aiReadOnly);
   const displayProse = file.frontmatter ? stripFrontmatterBlock(file.content ?? '') : (file.content ?? '');
 
   return (
@@ -350,7 +356,9 @@ export function MobileProjectFileViewer(props: {
             <Text style={[styles.metaText, { color: theme.colors.muted, marginTop: 6 }]}>
               {tMobile(language, 'mobile.projects.readOnlyHint')}
             </Text>
-            {file.ext === '.pdf' && props.onOpenCompanionNotes ? (
+            {file.ext === '.pdf' &&
+            props.onOpenCompanionNotes &&
+            (Boolean(file.capability.companionNotesRelPath) || props.canEdit) ? (
               <Pressable
                 onPress={() =>
                   props.onOpenCompanionNotes?.(
@@ -381,7 +389,7 @@ export function MobileProjectTasksView(props: {
   summary: MobileProjectSchedulesSummary | null;
   isOwner: boolean;
   onApprove: (key: string, sha256: string) => Promise<void>;
-  onRunNow: (scheduleId: string) => Promise<void>;
+  onRunNow: (scheduleId: string, expectedVersion?: number) => Promise<void>;
 }) {
   const { theme, language, summary } = props;
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -521,7 +529,7 @@ export function MobileProjectTasksView(props: {
                   disabled={busyKey === item.id}
                   onPress={() => {
                     setBusyKey(item.id);
-                    void props.onRunNow(item.id).finally(() => setBusyKey(null));
+                    void props.onRunNow(item.id, item.version).finally(() => setBusyKey(null));
                   }}
                   style={[
                     styles.ghostBtn,

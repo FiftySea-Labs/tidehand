@@ -59,6 +59,7 @@ export function ProjectLeftRail(props: {
   onSelectConversation: (conv: ProjectConversationSummary) => void;
   onNewConversation: () => void;
   canWrite: boolean;
+  canManage?: boolean;
   fileRefreshTick: number;
   onFilesMutated: () => void;
 }) {
@@ -89,7 +90,13 @@ export function ProjectLeftRail(props: {
       };
       const onPointerDown = (e: MouseEvent) => {
         const target = e.target as HTMLElement | null;
-        if (target?.closest('.project-anchored-popover') || target?.closest('.project-tree-more')) return;
+        if (
+          target?.closest('.project-anchored-popover') ||
+          target?.closest('.project-tree-more') ||
+          target?.closest('.project-rail-actions')
+        ) {
+          return;
+        }
         setOpenMenuRelPath(undefined);
         setCreateMenuOpen(false);
       };
@@ -131,12 +138,13 @@ export function ProjectLeftRail(props: {
     false,
   );
 
-  // Refresh expanded subdirectories when filter, sort, or mutations change.
+  // Refresh expanded subdirectories when filter, sort, or mutations change (with cancellation guard).
   createEffect(
     () => ({ filter: filter(), sort: sort(), tick: props.fileRefreshTick }),
     ({ filter: f, sort: s }) => {
       const dirs = Object.keys(expandedDirs());
       if (dirs.length === 0) return;
+      let cancelled = false;
       void Promise.all(
         dirs.map(async (relDir) => {
           try {
@@ -152,10 +160,14 @@ export function ProjectLeftRail(props: {
           }
         }),
       ).then((pairs) => {
+        if (cancelled) return;
         const next: Record<string, ProjectFileEntry[]> = {};
         for (const [k, v] of pairs) next[k] = [...v];
         setExpandedDirs(next);
       });
+      return () => {
+        cancelled = true;
+      };
     },
   );
 
@@ -321,7 +333,7 @@ export function ProjectLeftRail(props: {
                 <Show when={entry.hasCompanionNotes}>
                   <span class="project-tree-tag">{t('desktop.projects.hasNotesBadge')}</span>
                 </Show>
-                <Show when={props.canWrite}>
+                <Show when={props.canWrite && (props.canManage !== false || !entry.aiReadOnly)}>
                   <button
                     type="button"
                     class="project-tree-more"
@@ -335,7 +347,7 @@ export function ProjectLeftRail(props: {
                 </Show>
                 <Show when={openMenuRelPath() === entry.relPath}>
                   <div class="project-anchored-popover is-right" onClick={(e) => e.stopPropagation()}>
-                    <Show when={entry.kind === 'file'}>
+                    <Show when={entry.kind === 'file' && props.canManage !== false}>
                       <button
                         type="button"
                         class="project-popover-item"
