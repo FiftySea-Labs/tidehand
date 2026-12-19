@@ -11,7 +11,7 @@ export const workspaceItems = [
   { key: 'inbox', icon: 'inbox' },
 ] as const satisfies readonly { key: string; icon: IconName }[];
 
-export type EntityKind = 'projects' | 'bots' | 'flows';
+export type EntityKind = 'bots' | 'flows' | 'projects';
 export const operationsItems = workspaceItems.slice(2);
 
 export type SettingsGroupKey = 'preferences' | 'ai' | 'connections' | 'system';

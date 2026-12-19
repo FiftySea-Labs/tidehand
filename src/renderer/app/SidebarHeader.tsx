@@ -115,9 +115,9 @@ export function SidebarHeader(props: {
           items={
             props.hasProjects
               ? [
-                  { value: 'projects', label: t('desktop.base.projects') },
                   { value: 'bots', label: t('desktop.base.bots') },
                   { value: 'flows', label: t('desktop.base.flows') },
+                  { value: 'projects', label: t('desktop.base.projects') },
                 ]
               : [
                   { value: 'bots', label: t('desktop.base.bots') },

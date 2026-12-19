@@ -8,9 +8,9 @@ import { resolveWindowSizeClass, type WindowSizeClass } from '../../theme/adapti
  */
 
 export type TabletDomain =
-  | 'projects'
   | 'bots'
   | 'flows'
+  | 'projects'
   | 'schedules'
   | 'runs'
   | 'inbox'

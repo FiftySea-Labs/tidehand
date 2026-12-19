@@ -52,16 +52,6 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
       : translateMobile(language, 'tabInbox');
 
   const primaryDestinations: RailDestination[] = [
-    ...(showProjects
-      ? [
-          {
-            domain: 'projects' as const,
-            icon: 'folder' as const,
-            label: tMobile(language, 'mobile.projects.title'),
-            testID: 'tabletRail.projects',
-          },
-        ]
-      : []),
     {
       domain: 'bots',
       icon: 'bots',
@@ -74,6 +64,16 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
       label: translateMobile(language, 'tabFlows'),
       testID: 'tabletRail.flows',
     },
+    ...(showProjects
+      ? [
+          {
+            domain: 'projects' as const,
+            icon: 'folder' as const,
+            label: tMobile(language, 'mobile.projects.title'),
+            testID: 'tabletRail.projects',
+          },
+        ]
+      : []),
     {
       domain: 'schedules',
       icon: 'clock',

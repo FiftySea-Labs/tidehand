@@ -151,12 +151,12 @@ export function AppDialogs(props: AppDialogsProps) {
                     each={
                       [
                         { key: 'newGuided', icon: 'sparkles' },
-                        { key: 'newProject', icon: 'folder' },
                         { key: 'newBot', icon: 'chat' },
                         { key: 'newGroupChat', icon: 'user' },
                         { key: 'newGroup', icon: 'folder' },
                         { key: 'newFlow', icon: 'checklist' },
                         { key: 'newSchedule', icon: 'calendar' },
+                        { key: 'newProject', icon: 'folder' },
                       ] as const
                     }
                   >

@@ -73,20 +73,7 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
   const activeRunCount = useMemo(() => Object.keys(activeEntityRuns).length, [activeEntityRuns]);
 
   const items = useMemo<AnchoredHeaderMenuItem[]>(() => {
-    const list: AnchoredHeaderMenuItem[] = [];
-    if (supportsProjects) {
-      list.push({
-        key: 'projects',
-        label: tMobile(props.language, 'mobile.projects.title'),
-        subtitle: tMobile(props.language, 'mobile.projects.subtitle'),
-        icon: 'folder',
-        testID: 'workspaceTools.projects',
-        onPress: () => {
-          router.push('/projects' as Href);
-        },
-      });
-    }
-    list.push(
+    const list: AnchoredHeaderMenuItem[] = [
       {
         key: 'schedules',
         label: tMobile(props.language, 'mobile.flows.schedulesTitle'),
@@ -110,7 +97,7 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
           router.push('/runs' as Href);
         },
       },
-    );
+    ];
     if (props.allowLibrary) {
       list.push({
         key: 'library',
@@ -119,6 +106,18 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
         testID: 'workspaceTools.library',
         onPress: () => {
           router.push('/library' as Href);
+        },
+      });
+    }
+    if (supportsProjects) {
+      list.push({
+        key: 'projects',
+        label: tMobile(props.language, 'mobile.projects.title'),
+        subtitle: tMobile(props.language, 'mobile.projects.subtitle'),
+        icon: 'folder',
+        testID: 'workspaceTools.projects',
+        onPress: () => {
+          router.push('/projects' as Href);
         },
       });
     }
