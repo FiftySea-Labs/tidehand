@@ -28,18 +28,30 @@ export default function ProjectsListScreen() {
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
   const { listProjects } = useRemoteActions();
-  const { language, hostCapabilities } = useHostSessionStore(
-    useShallow((s) => ({ language: s.language, hostCapabilities: s.hostCapabilities })),
+  const { language, hostCapabilities, connectionState } = useHostSessionStore(
+    useShallow((s) => ({
+      language: s.language,
+      hostCapabilities: s.hostCapabilities,
+      connectionState: s.connectionState,
+    })),
   );
-  const bots = useRosterStore((s) => s.bots);
+  const { cachedProjects, bots } = useRosterStore(useShallow((s) => ({ cachedProjects: s.projects, bots: s.bots })));
 
+  const isOnline = connectionState.kind === 'online';
   const supported = hostSupportsProjects(hostCapabilities);
-  const [items, setItems] = useState<MobileProjectSummary[]>([]);
+  const [items, setItems] = useState<MobileProjectSummary[]>(() => cachedProjects);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => cachedProjects.length === 0 && isOnline);
   const [refreshing, setRefreshing] = useState(false);
 
   const isWideGrid = adaptive.width >= 760;
+
+  useEffect(() => {
+    if (cachedProjects.length > 0 && items.length === 0) {
+      setItems(cachedProjects);
+      setLoading(false);
+    }
+  }, [cachedProjects, items.length]);
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -48,19 +60,27 @@ export default function ProjectsListScreen() {
         setRefreshing(false);
         return;
       }
+      if (!isOnline) {
+        setItems(useRosterStore.getState().projects);
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
       if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      else if (useRosterStore.getState().projects.length === 0) setLoading(true);
       try {
         const list = await listProjects();
         setItems(list);
       } catch {
-        // Keep existing list on transient disconnect.
+        // Keep cached/existing list on transient disconnect.
+        const fallback = useRosterStore.getState().projects;
+        if (fallback.length > 0) setItems(fallback);
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [listProjects, supported],
+    [isOnline, listProjects, supported],
   );
 
   useEffect(() => {
@@ -96,6 +116,21 @@ export default function ProjectsListScreen() {
         <Text style={[styles.title, { color: theme.colors.text }]}>{tMobile(language, 'mobile.projects.title')}</Text>
         <View style={styles.headerSpacer} />
       </View>
+
+      {!isOnline && supported ? (
+        <View
+          style={[
+            styles.offlineBanner,
+            { borderBottomColor: theme.colors.border, paddingHorizontal: adaptive.horizontalPadding },
+          ]}
+        >
+          <View style={[styles.offlineRail, { borderLeftColor: theme.colors.fieldBorder }]}>
+            <Text style={[styles.offlineText, { color: theme.colors.muted }]}>
+              {tMobile(language, 'mobile.projects.offlineReadOnlyBanner')}
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       {!supported ? (
         <View style={styles.emptyWrap}>
@@ -297,4 +332,15 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { fontSize: 16, fontWeight: '600', textAlign: 'center' },
   emptyBody: { fontSize: 13.5, lineHeight: 20, textAlign: 'center' },
+  offlineBanner: {
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  offlineRail: {
+    borderLeftWidth: 1.5,
+    paddingLeft: 10,
+  },
+  offlineText: {
+    fontSize: 12.5,
+  },
 });

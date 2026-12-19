@@ -25,7 +25,12 @@ export interface CreateGroupOptimisticSendOptions {
   replyTo: () => GroupMessage | undefined;
   setReplyTo: (value: GroupMessage | undefined) => void;
   pinToBottom: () => void;
-  onSessionResolved: (groupChatId: string, resolvedSessionId: string) => void;
+  extraContextRefs?: () => StructuredContextRef[];
+  onSessionResolved: (
+    groupChatId: string,
+    resolvedSessionId: string,
+    meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
+  ) => void;
 }
 
 export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOptions) {
@@ -74,6 +79,15 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
   }
 
   async function sendMessage(wireText: string, contextRefs?: StructuredContextRef[]): Promise<boolean> {
+    const extraRefs = options.extraContextRefs?.() ?? [];
+    const mergedContextRefs: StructuredContextRef[] = [];
+    const seenKeys = new Set<string>();
+    for (const ref of [...(contextRefs ?? []), ...extraRefs]) {
+      const key = `${ref.kind}:${ref.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      mergedContextRefs.push(ref);
+    }
     const groupChatIdAtSend = options.groupChatId();
     const sessionIdAtSend = options.sessionId();
     const currentReply = options.replyTo();
@@ -121,18 +135,21 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
     try {
       const res = await invoke<{
         groupSessionId: string;
+        sessionId?: string;
         messageId?: string;
         roundId?: string;
         runIds?: string[];
+        rolledOverFromSessionId?: string;
+        rolloverReason?: 'daily_idle' | 'context_threshold';
       }>('groupChats.send', {
         groupChatId: groupChatIdAtSend,
         groupSessionId: effectiveSessionId,
         requestId: clientReqId,
         text: wireText,
-        ...(contextRefs?.length ? { contextRefs } : {}),
+        ...(mergedContextRefs.length ? { contextRefs: mergedContextRefs } : {}),
         ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
       });
-      const resolvedSessionId = res.groupSessionId || effectiveSessionId;
+      const resolvedSessionId = res.groupSessionId || res.sessionId || effectiveSessionId;
       resolveOwnNewSession?.(resolvedSessionId);
       if (disposed) {
         refreshHostScopes(GROUP_SEND_REFRESH_SCOPES);
@@ -170,7 +187,16 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
       if (stillInOriginalView) {
         options.pinToBottom();
         if (resolvedSessionId) {
-          options.onSessionResolved(groupChatIdAtSend, resolvedSessionId);
+          options.onSessionResolved(
+            groupChatIdAtSend,
+            resolvedSessionId,
+            res.rolledOverFromSessionId
+              ? {
+                  rolledOverFromSessionId: res.rolledOverFromSessionId,
+                  rolloverReason: res.rolloverReason,
+                }
+              : undefined,
+          );
         }
       }
       refreshHostScopes(GROUP_SEND_REFRESH_SCOPES);

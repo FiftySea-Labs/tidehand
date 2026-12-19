@@ -296,3 +296,19 @@ export async function downloadAttachmentFromRemoteHost(
   });
   return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
 }
+
+/**
+ * Pulls a project file (such as a PDF up to 30 MiB) from the remote Host over E2EE
+ * chunked download (`projects.files.downloadInit` + `remote.transferPullChunk`) with
+ * per-chunk and whole-file SHA-256 verification.
+ */
+export async function downloadProjectFileFromRemoteHost(
+  rpc: RemoteRpcClient,
+  input: { projectId: string; relPath: string; transport?: TransportMode | string; concurrency?: number },
+): Promise<DownloadedRemoteArtifact> {
+  const init = await rpc.invoke<TransferInitDownloadResult>('projects.files.downloadInit', {
+    projectId: input.projectId,
+    relPath: input.relPath,
+  });
+  return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
+}

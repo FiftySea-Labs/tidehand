@@ -20,6 +20,7 @@ import {
   type NonGmsKeepaliveMode,
 } from '../../features/notifications/nonGmsKeepalive';
 import type { PushRegistrationStatus } from '../../features/notifications/pushRegistration';
+import type { MobileProjectSummary } from '../../features/projects/projectClient';
 import { syncNativeKeepaliveService } from '../../features/updates/androidInstallerBridge';
 import type { MobileLanguage } from '../../i18n';
 import {
@@ -65,6 +66,7 @@ export interface RemoteStoreSyncParams {
   botGroups: MobileBotGroup[];
   sidebarPrefs: MobileSidebarPrefs | null;
   groupChats: MobileGroupChat[];
+  projects?: MobileProjectSummary[];
   conversationsByBot: Record<string, MobileConversationItem[]>;
   messagesBySession: Record<string, MobileChatMessage[]>;
   hasMoreBySession: Record<string, boolean>;
@@ -108,6 +110,7 @@ export function useRemoteStoreSync(params: RemoteStoreSyncParams) {
     botGroups,
     sidebarPrefs,
     groupChats,
+    projects,
     conversationsByBot,
     messagesBySession,
     hasMoreBySession,
@@ -195,8 +198,8 @@ export function useRemoteStoreSync(params: RemoteStoreSyncParams) {
   ]);
 
   useEffect(() => {
-    useRosterStore.getState().patch({ bots, botGroups, sidebarPrefs, groupChats });
-  }, [bots, botGroups, sidebarPrefs, groupChats]);
+    useRosterStore.getState().patch({ bots, botGroups, sidebarPrefs, groupChats, ...(projects ? { projects } : {}) });
+  }, [bots, botGroups, sidebarPrefs, groupChats, projects]);
 
   useEffect(() => {
     useChatStore.getState().patch({

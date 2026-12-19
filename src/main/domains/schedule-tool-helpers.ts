@@ -248,7 +248,7 @@ export function isScheduleAccessibleToPrincipal(
       STORE_TABLES.bot_sessions,
       rule.sessionId,
     );
-    if (sess && !canAccessSession(policy, botMode, sess)) return false;
+    if (sess && !canAccessSession(policy, botMode, sess, { store, botId: rule.targetId })) return false;
   }
   return true;
 }

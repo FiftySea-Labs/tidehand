@@ -16,6 +16,7 @@ import {
   type AclBotOption,
   type AclFlowOption,
   type AclGroupChatOption,
+  type AclProjectOption,
   type PrincipalAclPolicyView,
 } from './PrincipalAclDrawer';
 import {
@@ -55,6 +56,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         bots: AclBotOption[];
         groupChats: AclGroupChatOption[];
         flows: AclFlowOption[];
+        projects?: AclProjectOption[];
       }>('remote.listLocalAclTargets', () => ({}), true)
     : undefined;
   const remoteClientsQuery = props.desktop
@@ -75,6 +77,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const availableBots = () => (props.desktop ? (localAclTargetsQuery?.data()?.bots ?? []) : PREVIEW_BOTS);
   const availableGroupChats = () => (props.desktop ? (localAclTargetsQuery?.data()?.groupChats ?? []) : []);
   const availableFlows = () => (props.desktop ? (localAclTargetsQuery?.data()?.flows ?? []) : PREVIEW_FLOWS);
+  const availableProjects = () => (props.desktop ? (localAclTargetsQuery?.data()?.projects ?? []) : []);
   const principalsById = createMemo(() => {
     const map = new Map<string, PrincipalAclPolicyView>();
     for (const p of state()?.principals ?? []) map.set(p.id, p);
@@ -430,6 +433,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             bots={availableBots()}
             groupChats={availableGroupChats()}
             flows={availableFlows()}
+            projects={availableProjects()}
             pending={action.pending()}
             onClose={() => setAclDrawerDeviceId(undefined)}
             onSave={(params) => actions.saveDeviceAcl(device(), params)}

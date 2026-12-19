@@ -90,7 +90,7 @@ export function canRequestRendererPermission(
  */
 export function buildMainWindowCsp(ctx: MainWindowCspContext): string {
   const scriptSrc = ctx.isDev ? ["'self'", "'unsafe-inline'"] : ["'self'"];
-  const connectSrc = ["'self'", 'ws://127.0.0.1:*', 'ws://localhost:*'];
+  const connectSrc = ["'self'", 'blob:', 'tidehand-preview:', 'ws://127.0.0.1:*', 'ws://localhost:*'];
   if (ctx.isDev && ctx.devServerOrigin) {
     connectSrc.push(ctx.devServerOrigin);
   }
@@ -98,6 +98,7 @@ export function buildMainWindowCsp(ctx: MainWindowCspContext): string {
   const directives: Record<string, string[]> = {
     'default-src': ["'self'"],
     'script-src': scriptSrc,
+    'worker-src': ["'self'", 'blob:'],
     'style-src': ["'self'", "'unsafe-inline'"],
     'font-src': ["'self'", 'data:'],
     'img-src': ["'self'", 'data:', 'blob:', 'https:', 'tidehand-preview:'],

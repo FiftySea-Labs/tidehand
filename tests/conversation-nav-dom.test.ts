@@ -261,7 +261,7 @@ describe('conversation-nav DOM helpers & scroll controller integration', () => {
   it('wires refreshKey in all desktop chat pages and forwards group message attachments', () => {
     for (const rel of [
       'src/renderer/features/bots/BotPage.tsx',
-      'src/renderer/features/bots/SecondarySessionPane.tsx',
+      'src/renderer/features/bots/EmbeddedBotChatPane.tsx',
       'src/renderer/features/groups/GroupChatPage.tsx',
     ]) {
       const src = readFileSync(join(process.cwd(), rel), 'utf8');

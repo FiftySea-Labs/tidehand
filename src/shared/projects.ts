@@ -9,9 +9,11 @@ export const PROJECT_MEMORY_INDEX_FILE = 'MEMORY.md';
 export const PROJECT_DEFAULT_INSTRUCTIONS_FILE = 'PROJECT.md';
 export const PROJECT_MEMORY_SOFT_BYTES = 4 * 1024;
 export const PROJECT_MEMORY_HARD_BYTES = 6 * 1024;
+export const PROJECT_HANDOFF_MAX_BYTES = 3 * 1024; // 3 KiB hard cap for rollover soft-handoff summaries
 export const MAX_PROJECT_EXTRA_READ_PATHS = 8;
 export const MAX_PROJECT_PINNED_FILES = 12;
 export const MAX_PROJECT_REMOTE_EDIT_BYTES = 1024 * 1024; // 1 MiB
+export const MAX_PROJECT_BINARY_STREAM_BYTES = 30 * 1024 * 1024; // 30 MiB (PDF deep reading & preview streaming)
 
 export type ProjectStatus = 'active' | 'archived';
 export type ProjectGrantMode = 'none' | 'view_only' | 'collaborate' | 'manage';
@@ -104,6 +106,8 @@ export interface ProjectManifestV1 {
   immutableDirs?: string[];
   /** Relative file paths pinned at the top of the project file tree. */
   pinnedFiles?: string[];
+  /** Enable automatic soft-handoff conversation rollover (default: true). */
+  autoRolloverEnabled?: boolean;
   actions?: ProjectQuickAction[];
 }
 
@@ -160,6 +164,7 @@ export interface ProjectFileIndexRecord extends Item {
   name?: string;
   mtimeMs: number;
   size: number;
+  sha256?: string;
   ext: string;
   title?: string;
   frontmatter?: Record<string, ProjectFrontmatterValue>;
@@ -171,6 +176,46 @@ export interface ProjectFileIndexRecord extends Item {
   updatedAt: number;
 }
 
+export interface ProjectFileFtsEntry {
+  projectId: string;
+  relPath: string;
+  title: string;
+  frontmatterText: string;
+  body: string;
+}
+
+export interface ProjectFileFtsHit {
+  projectId: string;
+  relPath: string;
+  title: string;
+  snippet: string;
+  rank?: number;
+}
+
+export type ProjectSearchKind = 'all' | 'md' | 'pdf' | 'media' | 'sheet' | 'code';
+
+export interface ProjectSearchHit {
+  projectId: string;
+  projectName?: string;
+  relPath: string;
+  title: string;
+  ext: string;
+  snippet: string;
+  page?: number;
+  matchedCompanion?: boolean;
+  mtimeMs?: number;
+}
+
+export interface ProjectPdfParsedSidecar {
+  version?: number;
+  sha256?: string;
+  pageCount?: number;
+  pages?: Array<{ page: number; charCount?: number; text: string }>;
+}
+
+export type FrontmatterScalar = string | number | boolean | null;
+export type FrontmatterValue = FrontmatterScalar | string[];
+
 export interface ProjectSearchFileHit {
   relPath: string;
   name: string;
@@ -178,6 +223,8 @@ export interface ProjectSearchFileHit {
   title: string;
   snippet: string;
   lineNumber?: number;
+  page?: number;
+  matchedCompanion?: boolean;
   mtimeMs: number;
   size: number;
   frontmatter?: Record<string, ProjectFrontmatterValue>;
@@ -187,8 +234,10 @@ export interface ProjectSearchFileHit {
 export interface ProjectSearchResult {
   query: string;
   files: ProjectSearchFileHit[];
+  hits: ProjectSearchHit[];
   conversations: ProjectConversationSummary[];
   totalIndexedFiles: number;
+  indexedCount: number;
   parsedFilters: {
     text: string;
     properties: Record<string, string>;
@@ -297,6 +346,7 @@ export interface ProjectFileEntry {
   companionNotesRelPath?: string;
   hasCompanionNotes?: boolean;
   childCount?: number;
+  sha256?: string;
   frontmatter?: Record<string, string | string[] | number | boolean>;
   title?: string;
 }
@@ -353,4 +403,39 @@ export interface ProjectSchedulesSummary {
   nextAt?: number;
   items: ProjectScheduleItem[];
   pendingConsents: ProjectAutomationStatusItem[];
+}
+
+export interface ProjectFsDeltaEvent {
+  projectId: string;
+  /** Normalized POSIX relative paths (max 100 entries; overflow sets `fullRefresh: true`). */
+  relPaths: string[];
+  fullRefresh: boolean;
+  /** True when `.tidehand/project.json` changed on disk. */
+  manifestChanged: boolean;
+  /** True when `.tidehand/automations.json` changed on disk. */
+  automationsChanged: boolean;
+  /** True when `.tidehand/memory/*` changed on disk. */
+  memoryChanged: boolean;
+}
+
+export type ProjectMemoryProposalOperation = 'append' | 'replace_section' | 'upsert_file';
+export type ProjectMemoryProposalStatus = 'pending' | 'applied' | 'rejected';
+
+export interface ProjectMemoryProposalRecord extends Item {
+  id: string; // 'pmp_...'
+  version: number;
+  projectId: string;
+  targetFileName: string; // 'MEMORY.md' | '<topic>.md'
+  operation: ProjectMemoryProposalOperation;
+  sectionHeading?: string;
+  proposedContent: string;
+  rationale: string;
+  proposerBotId: string;
+  sourceSessionId?: string;
+  sourceRunId?: string;
+  /** SHA-256 of the target file when proposed (empty string when file did not yet exist). */
+  baseSha256: string;
+  status: ProjectMemoryProposalStatus;
+  createdAt: string;
+  resolvedAt?: string;
 }

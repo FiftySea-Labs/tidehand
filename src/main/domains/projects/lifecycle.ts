@@ -1,9 +1,12 @@
-import type { Item, Store } from '../../../shared/host';
-import type {
-  ProjectConversationSummary,
-  ProjectCrossTopicNudge,
-  ProjectRecord,
-  ProjectRolloverEvaluation,
+import { realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import type { Item, Run, Store } from '../../../shared/host';
+import {
+  PROJECT_HANDOFF_MAX_BYTES,
+  type ProjectConversationSummary,
+  type ProjectCrossTopicNudge,
+  type ProjectRecord,
+  type ProjectRolloverEvaluation,
 } from '../../../shared/projects';
 import {
   STORE_TABLES,
@@ -11,13 +14,144 @@ import {
   type StoredGroupChatRecord,
   type StoredSessionRecord,
 } from '../../../shared/store-tables';
-import { normalizeProjectRelPath } from '../../policy/project-scope';
+import { isProjectMetadataRelPath, normalizeProjectRelPath } from '../../policy/project-scope';
+import { redactSecretTokens } from '../bots/types';
+import { isNativeGroupChatRun } from '../trusted-policy';
+import { readProjectManifest } from './manifest';
 
 export const DEFAULT_ROLLOVER_IDLE_MS = 8 * 60 * 60 * 1000; // 8 hours
 export const DEFAULT_ROLLOVER_MIN_TURNS = 6;
 export const DEFAULT_ROLLOVER_CONTEXT_RATIO = 0.75;
 export const DEFAULT_NUDGE_MIN_TURNS = 4;
 const MAX_REFERENCED_PATHS_PER_SESSION = 64;
+const MAX_HANDOFF_REFERENCED_PATHS = 8;
+const MAX_HANDOFF_RECENT_MESSAGES = 6;
+const MAX_HANDOFF_TURN_CHARS = 320;
+
+/**
+ * Truncates a string to at most `maxBytes` UTF-8 bytes without splitting multi-byte characters.
+ */
+export function truncateUtf8Bytes(raw: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(raw, 'utf8') <= maxBytes) return raw;
+  const ellipsis = '…';
+  const ellipsisBytes = Buffer.byteLength(ellipsis, 'utf8');
+  const budget = Math.max(0, maxBytes - ellipsisBytes);
+  let out = '';
+  let used = 0;
+  for (const ch of raw) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (used + chBytes > budget) break;
+    out += ch;
+    used += chBytes;
+  }
+  return budget > 0 ? `${out.trimEnd()}${ellipsis}` : out;
+}
+
+/**
+ * Checks whether automatic soft-handoff rollover is enabled for a project (default: true).
+ */
+export function isProjectAutoRolloverEnabled(rootPath: string): boolean {
+  const loaded = readProjectManifest(rootPath);
+  if (loaded.corruptError) return true;
+  return loaded.data?.autoRolloverEnabled !== false;
+}
+
+/**
+ * Builds a bounded (<= 3 KiB UTF-8), secret-redacted handoff summary from an existing
+ * project session's latest compaction summary, recent turns, and recently referenced files.
+ */
+export function buildProjectRolloverHandoffSummary(params: {
+  projectName: string;
+  previousTitle?: string;
+  compactionSummary?: string;
+  recentTurns?: ReadonlyArray<{ roleLabel: string; text: string }>;
+  referencedRelPaths?: readonly string[];
+  maxBytes?: number;
+}): string {
+  const maxBytes = Math.max(256, Math.min(PROJECT_HANDOFF_MAX_BYTES, params.maxBytes ?? PROJECT_HANDOFF_MAX_BYTES));
+  const sections: string[] = [];
+
+  const titlePart = params.previousTitle?.trim()
+    ? ` ("${redactSecretTokens(params.previousTitle.trim()).replace(/\s+/g, ' ').slice(0, 120)}")`
+    : '';
+  sections.push(`Continued from previous conversation${titlePart} in project "${params.projectName}".`);
+
+  const compaction = params.compactionSummary?.trim();
+  if (compaction) {
+    sections.push(`Prior summary:\n${redactSecretTokens(compaction).slice(0, 1400)}`);
+  }
+
+  const recentLines = (params.recentTurns ?? [])
+    .slice(-MAX_HANDOFF_RECENT_MESSAGES)
+    .map((turn) => {
+      const compact = redactSecretTokens(turn.text).replace(/\s+/g, ' ').trim();
+      if (!compact) return undefined;
+      const label = turn.roleLabel.trim() || 'Participant';
+      return `- ${label}: ${compact.slice(0, MAX_HANDOFF_TURN_CHARS)}`;
+    })
+    .filter((line): line is string => Boolean(line));
+  if (recentLines.length > 0) {
+    sections.push(`Recent turns:\n${recentLines.join('\n')}`);
+  }
+
+  const refPaths = [...new Set((params.referencedRelPaths ?? []).map(normalizeProjectRelPath).filter(Boolean))].slice(
+    0,
+    MAX_HANDOFF_REFERENCED_PATHS,
+  );
+  if (refPaths.length > 0) {
+    sections.push(`Recently referenced project files: ${refPaths.join(', ')}`);
+  }
+
+  return truncateUtf8Bytes(redactSecretTokens(sections.join('\n\n')).trim(), maxBytes);
+}
+
+/**
+ * Records a project-relative file touched by an AI workspace tool during an active run.
+ */
+export function recordProjectToolFileReference(
+  store: Store,
+  run: Run,
+  projectId: string | undefined,
+  filePath: string,
+): string[] | undefined {
+  if (!projectId || !filePath.trim()) return undefined;
+  const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+  if (!project || project.archived) return undefined;
+
+  const isGroup = isNativeGroupChatRun(run) || run.request.trigger === 'group_message';
+  const sessionId = isGroup
+    ? (run.request.target.groupSessionId ?? run.request.target.sessionId)
+    : run.request.target.sessionId;
+  if (!sessionId) return undefined;
+
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(project.rootPath);
+  } catch {
+    canonicalRoot = resolve(project.rootPath);
+  }
+  let canonicalTarget: string;
+  try {
+    canonicalTarget = realpathSync(filePath);
+  } catch {
+    canonicalTarget = resolve(filePath);
+  }
+
+  const caseFold = process.platform === 'darwin' || process.platform === 'win32';
+  const rootPrefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
+  const relRaw = caseFold
+    ? canonicalTarget.toLowerCase().startsWith(rootPrefix.toLowerCase())
+      ? relative(canonicalRoot, canonicalTarget)
+      : '..'
+    : relative(canonicalRoot, canonicalTarget);
+  if (!relRaw || relRaw.startsWith('..') || isAbsolute(relRaw)) return undefined;
+
+  const relPath = normalizeProjectRelPath(relRaw);
+  if (!relPath || relPath.includes('..') || isProjectMetadataRelPath(relPath)) return undefined;
+
+  return recordSessionFileReference(store, isGroup ? 'group' : 'bot', sessionId, relPath, projectId);
+}
 
 type StoredGroupSessionLike = Item & {
   groupChatId?: string;

@@ -13,8 +13,15 @@ test('Mobile BOT and Group chat chrome bind floatingHeader, composerDock, scrim,
     'utf8',
   );
   const navPillSrc = readFileSync(resolve(root, 'apps/mobile/src/components/MobileChatNavPill.tsx'), 'utf8');
-  const botScreenSrc = readFileSync(resolve(root, 'apps/mobile/app/bots/[botId]/index.tsx'), 'utf8');
-  const groupScreenSrc = readFileSync(resolve(root, 'apps/mobile/app/groups/[groupId]/index.tsx'), 'utf8');
+  const botScreenSrc = readFileSync(resolve(root, 'apps/mobile/src/features/bots/EmbeddedBotChatView.tsx'), 'utf8');
+  const groupScreenSrc = readFileSync(
+    resolve(root, 'apps/mobile/src/features/groups/EmbeddedGroupChatView.tsx'),
+    'utf8',
+  );
+  const groupHeaderSrc = readFileSync(
+    resolve(root, 'apps/mobile/src/components/group-chat/GroupChatFloatingHeader.tsx'),
+    'utf8',
+  );
   const glassSwiftSrc = readFileSync(
     resolve(root, 'apps/mobile/modules/tidehand-glass/ios/TideHandGlassModule.swift'),
     'utf8',
@@ -28,7 +35,7 @@ test('Mobile BOT and Group chat chrome bind floatingHeader, composerDock, scrim,
   assert.match(groupStylesSrc, /zIndex:\s*MOBILE_CHAT_CHROME_Z\.composerDock/);
   assert.match(navPillSrc, /zIndex:\s*MOBILE_CHAT_CHROME_Z\.navPill/);
   assert.match(botScreenSrc, /<MobileChatTopScrim\s+height=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/);
-  assert.match(groupScreenSrc, /<MobileChatTopScrim\s+height=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/);
+  assert.match(groupHeaderSrc, /<MobileChatTopScrim\s+height=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/);
   assert.match(groupScreenSrc, /progressViewOffset=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/);
   assert.match(glassSwiftSrc, /gradientLayer\.locations = \[0\.0, 0\.58, 0\.84, 1\.0\]/);
   assert.match(glassSwiftSrc, /withAlphaComponent\(0\.98\)/);
@@ -61,16 +68,24 @@ test('MobilePinnedDock stays frameless on Phone and Phone/iPad roster rows use c
 });
 
 test('Mobile BOT and Group chat screens wire shared scroll-to-bottom controller, keyboard guard, and Android-safe button', () => {
-  const botScreenSrc = readFileSync(resolve(root, 'apps/mobile/app/bots/[botId]/index.tsx'), 'utf8');
-  const groupScreenSrc = readFileSync(resolve(root, 'apps/mobile/app/groups/[groupId]/index.tsx'), 'utf8');
+  const botScreenSrc = readFileSync(resolve(root, 'apps/mobile/src/features/bots/EmbeddedBotChatView.tsx'), 'utf8');
+  const botNavSrc = readFileSync(
+    resolve(root, 'apps/mobile/src/features/bots/useEmbeddedBotChatNavigation.ts'),
+    'utf8',
+  );
+  const botCombinedSrc = `${botScreenSrc}\n${botNavSrc}`;
+  const groupScreenSrc = readFileSync(
+    resolve(root, 'apps/mobile/src/features/groups/EmbeddedGroupChatView.tsx'),
+    'utf8',
+  );
   const buttonSrc = readFileSync(resolve(root, 'apps/mobile/src/components/MobileScrollToBottomButton.tsx'), 'utf8');
 
-  assert.match(botScreenSrc, /useMobileScrollToBottom\(/);
-  assert.match(botScreenSrc, /<MobileScrollToBottomButton/);
-  assert.match(botScreenSrc, /scrollToBottom\.onScrollBeginDrag\(\)/);
-  assert.match(botScreenSrc, /scrollToBottom\.onContentSizeChange\(width, height\)/);
-  assert.match(botScreenSrc, /scrollToBottomRef\.current\?\.onKeyboardOpenFollow\(\)/);
-  assert.match(botScreenSrc, /onUserSend:\s*scrollToBottom\.onUserSend/);
+  assert.match(botCombinedSrc, /useMobileScrollToBottom\(/);
+  assert.match(botCombinedSrc, /<MobileScrollToBottomButton/);
+  assert.match(botCombinedSrc, /scrollToBottom\.onScrollBeginDrag\(\)/);
+  assert.match(botCombinedSrc, /scrollToBottom\.onContentSizeChange\(width, height\)/);
+  assert.match(botCombinedSrc, /scrollToBottomRef\.current\?\.onKeyboardOpenFollow\(\)/);
+  assert.match(botCombinedSrc, /onUserSend:\s*scrollToBottom\.onUserSend/);
 
   assert.match(groupScreenSrc, /useMobileScrollToBottom\(/);
   assert.match(groupScreenSrc, /<MobileScrollToBottomButton/);

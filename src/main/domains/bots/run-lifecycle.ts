@@ -4,11 +4,11 @@ import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
 import { collectSessionAttachmentIds } from '../delegation-artifacts';
 import { deriveMessageTriggerMeta, type MemoryReadReceipt } from '@tidehand/remote-protocol';
-import type { Item, PreparedRun, PromptPart, Run, Store, SystemSegments, ToolDefinition } from '../../../shared/host';
+import type { Item, PreparedRun, PromptPart, Run, SystemSegments, ToolDefinition } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
+import { evaluateRunCapabilities } from '../../capabilities/evaluate-run';
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
-import { toPromptMemories, type MemorySnapshot } from '../../context/memory-helpers';
+import { toPromptMemories } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
@@ -19,10 +19,10 @@ import {
   prependTurnContext,
   renderTurnContextBlock,
   type TurnContextSection,
-  type TurnContextSessionStore,
 } from '../../context/turn-context';
 import { resolveFrozenWorkspaceInstructions } from '../../context/workspace-instructions-snapshot';
-import { isOwnerPolicy, isRunMemoryAllowed, resolveEffectiveRunPolicy, type RemoteAclStore } from '../../remote/acl';
+import { isOwnerPolicy, isRunMemoryAllowed, resolveEffectiveRunPolicy } from '../../remote/acl';
+import { collectBotProjectTurnContextSections } from '../projects/watcher';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -31,7 +31,6 @@ import {
 } from '../trusted-policy';
 import { resolveEffectiveExecutorPolicy } from '../../policy/trusted-policy';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
-import type { Attachments } from '../attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
 import { text } from '../common';
 import {
@@ -58,11 +57,9 @@ import { formatWorkspaceRosterPrompt } from '../object-calls';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt';
 import { resolveSettledGuardrailNotices } from '../../policy/run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
-import { isQuietTrailingToolLoop, type ProactiveSettleOutcome } from '../proactive/settlement';
-import type { createBotAutoCompactor } from './auto-compaction';
+import { isQuietTrailingToolLoop } from '../proactive/settlement';
 import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import { consumeRunMemoryReads, formatMemoryReadPreview, mergeMemoryReadReceipts } from './memory-read-collector';
-import type { createScheduleDigestStore } from './schedule-digests';
 import { resolveEffectiveBotSessionSelection, shouldMarkExplicitModelSwitch } from './session-model-override';
 import { isEphemeralSubagentRun, prepareEphemeralSubagentRun, settleEphemeralSubagentRun } from '../subagents';
 import { materializeDeferredUserMessageIfNeeded } from './deferred-user-message';
@@ -77,30 +74,9 @@ import {
   type Session,
   type SessionSyncWatermark,
 } from './types';
+import type { BotRunLifecycleDeps, OnProactiveSettle } from './run-lifecycle-types';
 
-export { isInternalProactiveReflectionRun, resolveBotRunSessionId };
-
-export type OnProactiveSettle = (run: Run, options?: { hasDeliverableAttachments?: boolean }) => ProactiveSettleOutcome;
-
-export interface BotRunLifecycleDeps {
-  store: Store;
-  memory: (botId: string) => MemorySnapshot;
-  attachments?: Attachments;
-  getActiveBot: (botId: string) => Bot;
-  getSession: (botId: string, sessionId: string, requireActive?: boolean) => Session;
-  sessionMessages: (botId: string, sessionId: string) => Message[];
-  writeMessage: (session: Session, role: Message['role'], body: string, fields?: Partial<Message>) => Message;
-  autoCompactor: ReturnType<typeof createBotAutoCompactor>;
-  scheduleDigests: ReturnType<typeof createScheduleDigestStore>;
-  dataRoot?: string;
-  aclStore?: RemoteAclStore;
-  getUserProfile?: () => { version: number; displayName?: string; text: string };
-  onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
-  onSessionChanged?: (botId: string, sessionId: string) => void;
-  onProactiveSettle?: OnProactiveSettle;
-  getCapabilityProbes?: () => RunCapabilityProbes | undefined;
-  turnContextSessions?: TurnContextSessionStore;
-}
+export { isInternalProactiveReflectionRun, resolveBotRunSessionId, type BotRunLifecycleDeps, type OnProactiveSettle };
 
 export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
   const {
@@ -120,6 +96,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     onSessionChanged,
     onProactiveSettle,
     getCapabilityProbes,
+    getProjectRecentExternalEditsSince,
   } = deps;
   const turnContextSessions = deps.turnContextSessions ?? createTurnContextSessionStore();
   const pendingTurnContextCommits = new Map<string, (syncWatermark?: SessionSyncWatermark) => void>();
@@ -590,6 +567,23 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ownMessage,
     });
     if (mobileContextSection) turnContextSections.push(mobileContextSection);
+    turnContextSections.push(
+      ...collectBotProjectTurnContextSections({
+        store,
+        botId: bot.id,
+        session,
+        messages,
+        ownMessageId: ownMessage?.id,
+        attemptTime,
+        sinceMs: prior.at(-1)?.createdAt ?? 0,
+        rawContextRefs: input.contextRefs,
+        isGroupChannel,
+        isNativeGroupChat,
+        nonOwnerRun,
+        callerPolicy,
+        getProjectRecentExternalEditsSince,
+      }),
+    );
     current = prependTurnContext(current, renderTurnContextBlock(turnContextSections));
 
     const allowHostAttachmentPaths = !isGroupChannel && !nonOwnerRun;

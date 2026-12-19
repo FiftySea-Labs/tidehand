@@ -59,7 +59,7 @@ export interface GroupChatAndRosterActionDeps {
     location?: never,
     contextRefs?: never,
     cardAction?: MessageCardActionMeta,
-  ) => Promise<void>;
+  ) => Promise<unknown>;
   registerGroupRunStreams: (
     rpc: RemoteRpcClient,
     groupChatId: string,
@@ -365,7 +365,14 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
     ) => {
       const rpc = requireOnlineHandle(getActiveRpc());
       const reqId = `mob_grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const res = await rpc.invoke<{ groupSessionId: string; roundId?: string; runIds?: string[] }>('groupChats.send', {
+      const res = await rpc.invoke<{
+        groupSessionId: string;
+        sessionId?: string;
+        roundId?: string;
+        runIds?: string[];
+        rolledOverFromSessionId?: string;
+        rolloverReason?: 'daily_idle' | 'context_threshold';
+      }>('groupChats.send', {
         groupChatId,
         groupSessionId: sessionId,
         requestId: reqId,
@@ -374,11 +381,17 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         ...(contextRefs?.length ? { contextRefs } : {}),
         ...(cardAction ? { cardAction } : {}),
       });
-      const targetSid = res?.groupSessionId ?? sessionId;
+      const targetSid = res?.groupSessionId ?? res?.sessionId ?? sessionId;
       if (targetSid && Array.isArray(res?.runIds) && res.runIds.length > 0) {
         await registerGroupRunStreams(rpc, groupChatId, targetSid, res.runIds, res.roundId);
       }
       await loadGroupConversation(groupChatId, targetSid);
+      return {
+        groupSessionId: targetSid,
+        sessionId: targetSid,
+        ...(res?.rolledOverFromSessionId ? { rolledOverFromSessionId: res.rolledOverFromSessionId } : {}),
+        ...(res?.rolloverReason ? { rolloverReason: res.rolloverReason } : {}),
+      };
     },
     [getActiveRpc, loadGroupConversation, registerGroupRunStreams],
   );

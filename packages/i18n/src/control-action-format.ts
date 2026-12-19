@@ -87,6 +87,8 @@ export function resolveControlActionDomain(kind: string): ControlActionDomain {
       return 'schedule';
     case 'save_memory':
     case 'forget_memory':
+    case 'project_memory_write':
+    case 'project_memory_propose':
       return 'memory';
     case 'create_flow':
     case 'flow_update':
@@ -440,6 +442,10 @@ export function formatControlActionSummary(action: ControlActionFormattable, loc
     }
     case 'forget_memory':
       return t('controlActions.item.memoryForgotten', { name: name || raw });
+    case 'project_memory_write':
+      return t('controlActions.item.projectMemoryUpdated', { name: name || 'MEMORY.md' });
+    case 'project_memory_propose':
+      return t('controlActions.item.projectMemoryProposed', { name: name || 'MEMORY.md' });
 
     case 'create_flow':
       return t('controlActions.item.flowCreated', { name: name || raw });

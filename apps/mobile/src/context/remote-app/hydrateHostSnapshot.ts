@@ -30,6 +30,7 @@ import {
 } from '../../features/flows/flowStore';
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import { PROJECTS_CAPABILITY, type MobileProjectSummary } from '../../features/projects/projectClient';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import { applyPendingReadQueueToSnapshot, type DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import { applyInboxUnreadToRosterSetters } from '../../features/inbox/unreadSyncHelpers';
@@ -63,6 +64,7 @@ export interface FetchedHostSnapshot {
   flowGroupList: MobileFlowGroup[] | null;
   prefsRes: MobileSidebarPrefs | null;
   groupChatList: MobileGroupChat[] | null;
+  projectList?: MobileProjectSummary[] | null;
   overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null;
 }
 
@@ -212,6 +214,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
   let flowGroupList: MobileFlowGroup[] | null = null;
   let prefsRes: MobileSidebarPrefs | null = null;
   let groupChatList: MobileGroupChat[] | null = null;
+  let projectList: MobileProjectSummary[] | null = null;
   let overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null = null;
 
   const cachedCursor = syncCursorByHost.get(hostId);
@@ -235,6 +238,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
           flowGroups?: MobileFlowGroup[];
           sidebarPrefs?: MobileSidebarPrefs;
           groupChats?: MobileGroupChat[];
+          projects?: MobileProjectSummary[];
           flows?: MobileFlowSummary[];
           schedules?: MobileScheduleSummary[];
           attentions?: MobileAttentionItem[];
@@ -284,6 +288,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
       flowGroupList: null,
       prefsRes: null,
       groupChatList: null,
+      projectList: null,
       overview: null,
     };
   }
@@ -307,6 +312,12 @@ export async function fetchHostSnapshotOrLegacy(params: {
     flowGroupList = Array.isArray(snapshot.flowGroups) ? snapshot.flowGroups : null;
     prefsRes = snapshot.sidebarPrefs ?? null;
     groupChatList = Array.isArray(snapshot.groupChats) ? snapshot.groupChats : null;
+    if (Array.isArray(snapshot.projects)) {
+      projectList = snapshot.projects;
+    } else if (rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)) {
+      const projRes = await rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null);
+      if (Array.isArray(projRes?.projects)) projectList = projRes.projects;
+    }
     overview = {
       flows: Array.isArray(snapshot.flows) ? normalizeMobileFlowList(snapshot.flows) : [],
       schedules: snapshot.schedules !== undefined ? normalizeScheduleList(snapshot.schedules) : [],
@@ -324,24 +335,29 @@ export async function fetchHostSnapshotOrLegacy(params: {
       activeRunIds = new Set(snapshot.activeEntityRuns.map((r) => r.runId));
     }
   } else {
-    const [reconciled, legacyBots, legacyOverview, legacyGroups, legacyPrefs, legacyGroupChats] = await Promise.all([
-      reconcileReconnectedHost({
-        rpc,
-        activeRunCursors,
-        onRunEvents: () => {},
-      }).catch(() => null),
-      chatCtrl.listBots().catch(() => null),
-      flowCtrl.listOverview().catch(() => null),
-      rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),
-      rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
-      rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
-    ]);
+    const [reconciled, legacyBots, legacyOverview, legacyGroups, legacyPrefs, legacyGroupChats, legacyProjects] =
+      await Promise.all([
+        reconcileReconnectedHost({
+          rpc,
+          activeRunCursors,
+          onRunEvents: () => {},
+        }).catch(() => null),
+        chatCtrl.listBots().catch(() => null),
+        flowCtrl.listOverview().catch(() => null),
+        rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),
+        rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
+        rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
+        rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)
+          ? rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null)
+          : Promise.resolve(null),
+      ]);
     summary = (reconciled?.hostSummary as HostSummarySnapshot | null) ?? null;
     botList = legacyBots;
     overview = legacyOverview;
     groupList = legacyGroups;
     prefsRes = legacyPrefs;
     groupChatList = legacyGroupChats;
+    projectList = Array.isArray(legacyProjects?.projects) ? legacyProjects.projects : null;
     if (reconciled?.pendingAttentions) {
       const items = reconciled.pendingAttentions as unknown as MobileAttentionItem[];
       attList = attCtrl ? attCtrl.hydrate(items) : items;
@@ -371,6 +387,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
     flowGroupList,
     prefsRes,
     groupChatList,
+    projectList,
     overview,
   };
 }
@@ -410,6 +427,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   setFlowGroups: (v: MobileFlowGroup[]) => void;
   setSidebarPrefs: (v: MobileSidebarPrefs | null) => void;
   setGroupChats: (v: MobileGroupChat[]) => void;
+  setProjects?: (v: MobileProjectSummary[]) => void;
   setFlows: (v: MobileFlowSummary[]) => void;
   setSchedules: (v: MobileScheduleSummary[]) => void;
   setHydrationState: (v: WorkspaceHydrationState) => void;
@@ -423,7 +441,8 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   const { hostId, rpc, chatCtrl, fetched } = params;
   if (params.activeHostRef.current?.hostId !== hostId || !fetched.hasFreshSnapshot) return;
 
-  const { summary, attList, botList, groupList, flowGroupList, prefsRes, groupChatList, overview } = fetched;
+  const { summary, attList, botList, groupList, flowGroupList, prefsRes, groupChatList, projectList, overview } =
+    fetched;
   if (summary) params.setHostSummary(summary);
   if (attList !== null) {
     params.reconcileAttentionNotifications(hostId, attList);
@@ -435,6 +454,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
   if (Array.isArray(flowGroupList)) params.setFlowGroups(flowGroupList);
   if (prefsRes) params.setSidebarPrefs(prefsRes);
   if (Array.isArray(groupChatList)) params.setGroupChats(groupChatList);
+  if (Array.isArray(projectList)) params.setProjects?.(projectList);
   if (overview !== null) {
     params.setFlows(overview.flows);
     params.setSchedules(overview.schedules);
@@ -477,6 +497,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     groupChats: Array.isArray(groupChatList) ? groupChatList : useRosterStore.getState().groupChats,
     flows: overview ? overview.flows : useFlowStore.getState().flows,
     schedules: overview ? overview.schedules : useFlowStore.getState().schedules,
+    projects: Array.isArray(projectList) ? projectList : useRosterStore.getState().projects,
     effectiveAcl: useHostSessionStore.getState().effectiveAcl,
     hostCapabilities: useHostSessionStore.getState().hostCapabilities,
     hostSummary: summary ?? useHostSessionStore.getState().hostSummary,

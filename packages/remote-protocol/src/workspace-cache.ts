@@ -20,7 +20,7 @@ import { sanitizeInboxSnapshotForCache } from './workspace-cache-inbox';
 export { sanitizeInboxSnapshotForCache };
 import { normalizeMessageTriggerMeta, type MessageTriggerMeta } from './message-trigger';
 import type { RemoteScheduleFrequency } from './schedule-human';
-import type { EffectiveAclView } from './types';
+import type { EffectiveAclView, ProjectGrantMode } from './types';
 
 export const WORKSPACE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_CACHED_SESSIONS = 8;
@@ -150,6 +150,22 @@ export interface CachedScheduleSkeleton {
   lastOutcome?: string;
 }
 
+export interface CachedProjectSkeleton {
+  id: string;
+  version: number;
+  name: string;
+  folderLabel: string;
+  leadBotId: string;
+  memberBotIds: string[];
+  groupChatIds: string[];
+  flowIds: string[];
+  archived?: boolean;
+  lastActivityAt: number;
+  pendingConsentCount?: number;
+  remoteGrantMode?: ProjectGrantMode;
+  inboxDir?: string;
+}
+
 export interface CachedHostMeta {
   effectiveAcl?: EffectiveAclView;
   hostCapabilities?: string[];
@@ -216,6 +232,7 @@ export interface WorkspaceMetaSnapshot {
   groupChats: CachedGroupChatSkeleton[];
   flows: CachedFlowSkeleton[];
   schedules: CachedScheduleSkeleton[];
+  projects?: CachedProjectSkeleton[];
   hostMeta: CachedHostMeta | null;
   inboxSnapshot: UnifiedInboxSnapshot | null;
 }
@@ -247,6 +264,7 @@ export interface WorkspaceMetaPatch {
   groupChats?: CachedGroupChatSkeleton[];
   flows?: CachedFlowSkeleton[];
   schedules?: CachedScheduleSkeleton[];
+  projects?: CachedProjectSkeleton[];
   hostMeta?: CachedHostMeta | null;
   inboxSnapshot?: UnifiedInboxSnapshot | null;
 }
@@ -267,6 +285,7 @@ interface WorkspaceMetaDocument {
   groupChats?: CachedGroupChatSkeleton[];
   flows: CachedFlowSkeleton[];
   schedules?: CachedScheduleSkeleton[];
+  projects?: CachedProjectSkeleton[];
   hostMeta?: CachedHostMeta | null;
   inboxSnapshot?: UnifiedInboxSnapshot | null;
 }
@@ -452,6 +471,37 @@ function sanitizeSchedules(schedules: readonly CachedScheduleSkeleton[]): Cached
     }));
 }
 
+function sanitizeProjects(projects: CachedProjectSkeleton[] | undefined): CachedProjectSkeleton[] {
+  if (!Array.isArray(projects)) return [];
+  const validModes = new Set<ProjectGrantMode>(['none', 'view_only', 'collaborate', 'manage']);
+  return projects
+    .filter((p): p is CachedProjectSkeleton => Boolean(p && typeof p.id === 'string' && p.id.trim()))
+    .slice(0, 100)
+    .map((p) => ({
+      id: p.id.slice(0, 120),
+      version: typeof p.version === 'number' && Number.isFinite(p.version) ? Math.floor(p.version) : 0,
+      name: (p.name || 'Project').slice(0, 120),
+      folderLabel: (p.folderLabel || p.name || 'Project').slice(0, 120),
+      leadBotId: typeof p.leadBotId === 'string' ? p.leadBotId.slice(0, 120) : '',
+      memberBotIds: Array.isArray(p.memberBotIds)
+        ? p.memberBotIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 32)
+        : [],
+      groupChatIds: Array.isArray(p.groupChatIds)
+        ? p.groupChatIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 32)
+        : [],
+      flowIds: Array.isArray(p.flowIds)
+        ? p.flowIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 32)
+        : [],
+      ...(typeof p.archived === 'boolean' ? { archived: p.archived } : {}),
+      lastActivityAt: typeof p.lastActivityAt === 'number' && Number.isFinite(p.lastActivityAt) ? p.lastActivityAt : 0,
+      ...(typeof p.pendingConsentCount === 'number' && Number.isFinite(p.pendingConsentCount)
+        ? { pendingConsentCount: Math.max(0, Math.floor(p.pendingConsentCount)) }
+        : {}),
+      ...(p.remoteGrantMode && validModes.has(p.remoteGrantMode) ? { remoteGrantMode: p.remoteGrantMode } : {}),
+      ...(typeof p.inboxDir === 'string' && p.inboxDir.trim() ? { inboxDir: p.inboxDir.trim().slice(0, 200) } : {}),
+    }));
+}
+
 function sanitizeHostMeta(meta: CachedHostMeta | null | undefined): CachedHostMeta | null {
   if (!meta || typeof meta !== 'object') return null;
   return {
@@ -535,6 +585,7 @@ function parseMetaDocument(
           groupChats: Array.isArray(parsed.groupChats) ? sanitizeGroupChats(parsed.groupChats) : [],
           flows: Array.isArray(parsed.flows) ? sanitizeFlows(parsed.flows) : [],
           schedules: Array.isArray(parsed.schedules) ? sanitizeSchedules(parsed.schedules) : [],
+          ...(Array.isArray(parsed.projects) ? { projects: sanitizeProjects(parsed.projects) } : {}),
           hostMeta: sanitizeHostMeta(parsed.hostMeta),
           inboxSnapshot: sanitizeInboxSnapshotForCache(parsed.inboxSnapshot),
         },
@@ -887,6 +938,12 @@ export class WorkspaceFrameCache {
       const groupChats = sanitizeGroupChats(patch.groupChats ?? existing?.groupChats ?? []);
       const flows = sanitizeFlows(patch.flows ?? existing?.flows ?? []);
       const schedules = sanitizeSchedules(patch.schedules ?? existing?.schedules ?? []);
+      const projects =
+        patch.projects !== undefined
+          ? sanitizeProjects(patch.projects)
+          : existing?.projects !== undefined
+            ? sanitizeProjects(existing.projects)
+            : undefined;
       const hostMeta = patch.hostMeta !== undefined ? sanitizeHostMeta(patch.hostMeta) : (existing?.hostMeta ?? null);
       const inboxSnapshot =
         patch.inboxSnapshot !== undefined
@@ -909,6 +966,7 @@ export class WorkspaceFrameCache {
         groupChats,
         flows,
         schedules,
+        ...(projects !== undefined ? { projects } : {}),
         hostMeta,
         inboxSnapshot,
       };
@@ -934,6 +992,7 @@ export class WorkspaceFrameCache {
         groupChats,
         flows,
         schedules,
+        ...(projects !== undefined ? { projects } : {}),
         hostMeta,
         inboxSnapshot,
       };

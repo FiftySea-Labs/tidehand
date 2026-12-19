@@ -42,6 +42,7 @@ export type UnifiedInboxItemKind =
   | 'remote_privilege_elevated'
   | 'schedule_or_watcher_paused'
   | 'memory_candidate'
+  | 'project_memory_proposal'
   | 'flow_optimization'
   | 'skill_learning_suggestion'
   | 'proactive_feedback'
@@ -81,6 +82,7 @@ export const INBOX_GROUP_BY_KIND: Readonly<Record<UnifiedInboxItemKind, UnifiedI
   remote_privilege_elevated: 'fix',
   schedule_or_watcher_paused: 'fix',
   memory_candidate: 'suggest',
+  project_memory_proposal: 'suggest',
   flow_optimization: 'suggest',
   skill_learning_suggestion: 'suggest',
   proactive_feedback: 'suggest',

@@ -1,24 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
-  ATTACHMENT_PREVIEW_CAPABILITY,
   computeAllowlistHash,
   DEVICE_LOCATION_REQUEST_TYPE,
   evaluateHandshakeCompatibility,
-  HOST_UPDATE_CAPABILITY,
   isValidPayloadValue,
   MAX_FRAME_BYTES,
   MIN_SUPPORTED_MOBILE_VERSION,
-  MOBILE_ACTION_HANDOFF_CAPABILITY,
-  MOBILE_CONTEXT_CAPABILITY,
-  MOBILE_DEVICE_HANDOFF_CAPABILITY,
   RELAY_MIGRATE_CAPABILITY,
-  SCHEDULE_AUTO_SESSION_CAPABILITY,
   normalizeMobileClientContext,
-  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   REMOTE_PROTOCOL_VERSION,
-  VIDEO_PREVIEW_CAPABILITY,
-  WORKSPACE_SKILL_TRUST_CAPABILITY,
   RemoteProtocolError,
   resolveRemoteActionContract,
   type RelayEndpointDescriptor,
@@ -26,6 +17,7 @@ import {
   type RemoteMessage,
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
+import { buildDefaultGatewayCapabilities } from './gateway-capabilities';
 import { HostError, type Data, type HostResponse, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
@@ -33,8 +25,10 @@ import {
   createRemoteAclStore,
   getBotGrantMode,
   getFlowGrantMode,
+  getProjectGrantMode,
   isBotWritable,
   isOwnerPolicy,
+  isProjectCollaborator,
   OWNER_PRINCIPAL_ID,
   projectEffectiveAcl,
   resolveRunAccess,
@@ -147,45 +141,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     dataRoot: deps.stagingRoot,
     now,
   });
-  const baseCapabilities = [
-    'diff-v1',
-    'voice-host-stt-v1',
-    'sync-v1',
-    'compress-v1',
-    'no-redundant-ack-v1',
-    'delta-sync-v1',
-    'bot-groups-v1',
-    'flow-groups-v1',
-    'group-chat-v1',
-    'projects-v1',
-    'projects-v2',
-    'mobile-manage-v1',
-    'attachment-download-v1',
-    ATTACHMENT_PREVIEW_CAPABILITY,
-    'search-v1',
-    'usage-v1',
-    'capabilities-manage-v1',
-    MOBILE_CONTEXT_CAPABILITY,
-    MOBILE_DEVICE_HANDOFF_CAPABILITY,
-    'composer-ux-v1',
-    'library-v1',
-    'proactive-v1',
-    'proactive-presence-v1',
-    'webhook-remote-v1',
-    'memory-lifecycle-v1',
-    'unified-inbox-v1',
-    'settings-overview-v1',
-    'onboarding-v1',
-    'device-oauth-v1',
-    HOST_UPDATE_CAPABILITY,
-    MOBILE_ACTION_HANDOFF_CAPABILITY,
-    SCHEDULE_AUTO_SESSION_CAPABILITY,
-    REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
-    WORKSPACE_SKILL_TRUST_CAPABILITY,
-    RELAY_MIGRATE_CAPABILITY,
-  ];
-  const withVideoCap = videoPreview.isAvailable() ? [...baseCapabilities, VIDEO_PREVIEW_CAPABILITY] : baseCapabilities;
-  const defaultCapabilities = deps.pushService ? [...withVideoCap, 'push-seal-v1'] : withVideoCap;
+  const defaultCapabilities = buildDefaultGatewayCapabilities({
+    videoPreviewAvailable: videoPreview.isAvailable(),
+    pushEnabled: Boolean(deps.pushService),
+  });
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();
   const activeSessionTokens = new Map<string, symbol>();
@@ -484,6 +443,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'groupChats.sessions.list' ||
           action === 'schedules.list' ||
           action === 'schedules.occurrences' ||
+          action.startsWith('workspace.') ||
           action.startsWith('projects.')
             ? {
                 ...effectiveInput,
@@ -827,6 +787,18 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           }
         }
       }
+      if (caps.has('delta-sync-v1') && action === 'projects.watchStart') {
+        const pid =
+          (response.value && typeof response.value === 'object'
+            ? (response.value as { projectId?: unknown }).projectId
+            : undefined) ?? sanitizedInput.projectId;
+        if (typeof pid === 'string' && pid.trim()) {
+          const topic: RemoteTopic = `project:${pid.trim()}:fs`;
+          if (aclEnforcer.authorizeTopic(policy, topic)) {
+            eventBus.subscribeIfRoom(device.deviceId, [topic]);
+          }
+        }
+      }
       const scoped = aclEnforcer.filterRpcResult(policy, action, sanitizedInput, response.value);
       let projectionOptions: { grantedToolNames?: ReadonlySet<string> } | undefined;
       if (action === 'tools.list' || action === 'tools.setEnabled') {
@@ -1077,6 +1049,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       allowUploadOwner: (owner) => {
         if (!policy.capabilities.attachmentUpload) return false;
         if (owner.kind === 'bot') return isBotWritable(getBotGrantMode(policy, owner.id));
+        if (owner.kind === 'project') return isProjectCollaborator(getProjectGrantMode(policy, owner.id));
         return getFlowGrantMode(policy, owner.id) === 'run';
       },
       allowDownloadRun: (runId) => {
@@ -1088,6 +1061,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         if (!policy.capabilities.artifactDownload) return false;
         if (owner.kind === 'bot') return getBotGrantMode(policy, owner.id) !== 'none';
         return getFlowGrantMode(policy, owner.id) !== 'none';
+      },
+      allowDownloadProject: (projectId) => {
+        if (!policy.capabilities.artifactDownload) return false;
+        return getProjectGrantMode(policy, projectId) !== 'none';
       },
     });
     eventBus.emitAclUpdated(deviceId, projectEffectiveAcl(policy, deps.store));

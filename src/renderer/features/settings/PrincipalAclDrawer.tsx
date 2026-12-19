@@ -2,9 +2,12 @@ import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type {
   ApprovalAuthority,
   BotGrantMode,
+  FlowGrantMode,
   GroupGrantMode,
   PrincipalRolePreset,
-  FlowGrantMode,
+  ProjectConversationMode,
+  ProjectGrantMode,
+  ProjectGrantScope,
 } from '@tidehand/remote-protocol';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
@@ -31,6 +34,11 @@ export interface PrincipalAclPolicyView {
     defaultMode: FlowGrantMode;
     grants: Record<string, FlowGrantMode>;
     canToggleSchedules: boolean;
+  };
+  projects?: {
+    defaultMode: ProjectGrantMode;
+    grants: Record<string, ProjectGrantMode>;
+    scopes?: Record<string, ProjectGrantScope>;
   };
   capabilities: {
     approvalAuthority: ApprovalAuthority;
@@ -74,6 +82,14 @@ export interface AclFlowOption {
   name: string;
 }
 
+export interface AclProjectOption {
+  id: string;
+  name: string;
+  leadBotId: string;
+  memberBotIds: string[];
+  groupChatIds: string[];
+}
+
 export interface PrincipalSavePayload {
   id?: string;
   expectedVersion?: number;
@@ -88,6 +104,10 @@ export interface PrincipalSavePayload {
   flows: {
     grants: Record<string, FlowGrantMode>;
     canToggleSchedules: boolean;
+  };
+  projects?: {
+    grants: Record<string, ProjectGrantMode>;
+    scopes?: Record<string, ProjectGrantScope>;
   };
   capabilities: PrincipalAclPolicyView['capabilities'];
   notifications: PrincipalAclPolicyView['notifications'];
@@ -137,6 +157,7 @@ export function PrincipalAclDrawer(props: {
   bots: AclBotOption[];
   groupChats?: AclGroupChatOption[];
   flows: AclFlowOption[];
+  projects?: AclProjectOption[];
   pending?: boolean;
   onClose: () => void;
   onSave: (params: { assignPrincipalId?: string; savePrincipal?: PrincipalSavePayload }) => Promise<void>;
@@ -149,6 +170,9 @@ export function PrincipalAclDrawer(props: {
   const [botGrants, setBotGrants] = createSignal<Record<string, BotGrantMode>>({});
   const [groupGrants, setGroupGrants] = createSignal<Record<string, GroupGrantMode>>({});
   const [flowGrants, setFlowGrants] = createSignal<Record<string, FlowGrantMode>>({});
+  const [projectGrants, setProjectGrants] = createSignal<Record<string, ProjectGrantMode>>({});
+  const [projectScopes, setProjectScopes] = createSignal<Record<string, ProjectGrantScope>>({});
+  const [excludedDraftByProject, setExcludedDraftByProject] = createSignal<Record<string, string>>({});
   const [canToggleSchedules, setCanToggleSchedules] = createSignal(false);
   const [capabilities, setCapabilities] = createSignal<PrincipalAclPolicyView['capabilities']>(
     defaultCapabilitiesForPreset('family'),
@@ -172,6 +196,9 @@ export function PrincipalAclDrawer(props: {
         setBotGrants({});
         setGroupGrants({});
         setFlowGrants({});
+        setProjectGrants({});
+        setProjectScopes({});
+        setExcludedDraftByProject({});
         setCanToggleSchedules(false);
         setCapabilities(defaultCapabilitiesForPreset('family'));
         setReceiveAuthorizedFlowResults(false);
@@ -186,6 +213,16 @@ export function PrincipalAclDrawer(props: {
       setBotGrants({ ...existing.bots.grants });
       setGroupGrants({ ...(existing.groups?.grants ?? {}) });
       setFlowGrants({ ...existing.flows.grants });
+      setProjectGrants({ ...(existing.projects?.grants ?? {}) });
+      const copiedScopes: Record<string, ProjectGrantScope> = {};
+      for (const [projectId, scope] of Object.entries(existing.projects?.scopes ?? {})) {
+        copiedScopes[projectId] = {
+          ...(scope.conversationMode ? { conversationMode: scope.conversationMode } : {}),
+          ...(Array.isArray(scope.excludedSubdirs) ? { excludedSubdirs: [...scope.excludedSubdirs] } : {}),
+        };
+      }
+      setProjectScopes(copiedScopes);
+      setExcludedDraftByProject({});
       setCanToggleSchedules(existing.flows.canToggleSchedules);
       setCapabilities({ ...existing.capabilities });
       setReceiveAuthorizedFlowResults(existing.notifications.receiveAuthorizedFlowResults);
@@ -211,6 +248,13 @@ export function PrincipalAclDrawer(props: {
           const next: Record<string, FlowGrantMode> = {};
           for (const [id, mode] of Object.entries(prev)) {
             if (mode !== 'none') next[id] = 'view_results';
+          }
+          return next;
+        });
+        setProjectGrants((prev) => {
+          const next: Record<string, ProjectGrantMode> = {};
+          for (const [id, mode] of Object.entries(prev)) {
+            if (mode !== 'none') next[id] = 'view_only';
           }
           return next;
         });
@@ -261,6 +305,93 @@ export function PrincipalAclDrawer(props: {
     });
   }
 
+  function setProjectMode(projectId: string, mode: ProjectGrantMode) {
+    setProjectGrants((prev) => {
+      const next = { ...prev };
+      if (mode === 'none') delete next[projectId];
+      else next[projectId] = mode;
+      return next;
+    });
+    if (mode === 'none') {
+      setProjectScopes((prev) => {
+        if (!prev[projectId]) return prev;
+        const next = { ...prev };
+        delete next[projectId];
+        return next;
+      });
+      return;
+    }
+    // Mirror group-chat grant coordination: ensure bound BOTs and groups receive at least base access.
+    const prj = (props.projects ?? []).find((p) => p.id === projectId);
+    if (!prj) return;
+    const minBotMode: BotGrantMode = mode === 'view_only' ? 'read_only' : 'chat_isolated';
+    const minGroupMode: GroupGrantMode = mode === 'view_only' ? 'read_only' : 'chat_isolated';
+    const boundBotIds = [...new Set([prj.leadBotId, ...prj.memberBotIds].filter(Boolean))];
+    if (boundBotIds.length > 0) {
+      setBotGrants((prev) => {
+        const next = { ...prev };
+        for (const botId of boundBotIds) {
+          if (!next[botId] || next[botId] === 'none') next[botId] = minBotMode;
+        }
+        return next;
+      });
+    }
+    if (prj.groupChatIds.length > 0) {
+      setGroupGrants((prev) => {
+        const next = { ...prev };
+        for (const groupChatId of prj.groupChatIds) {
+          if (!next[groupChatId] || next[groupChatId] === 'none') next[groupChatId] = minGroupMode;
+        }
+        return next;
+      });
+    }
+  }
+
+  function setProjectConversationMode(projectId: string, mode: ProjectConversationMode) {
+    setProjectScopes((prev) => ({
+      ...prev,
+      [projectId]: {
+        ...(prev[projectId] ?? {}),
+        conversationMode: mode,
+      },
+    }));
+  }
+
+  function addProjectExcludedSubdir(projectId: string) {
+    const raw = (excludedDraftByProject()[projectId] ?? '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    if (!raw || raw.split('/').some((s) => !s || s === '.' || s === '..')) return;
+    setProjectScopes((prev) => {
+      const existing = prev[projectId]?.excludedSubdirs ?? [];
+      if (existing.some((item) => item.toLowerCase() === raw.toLowerCase()) || existing.length >= 64) return prev;
+      return {
+        ...prev,
+        [projectId]: {
+          ...(prev[projectId] ?? {}),
+          excludedSubdirs: [...existing, raw],
+        },
+      };
+    });
+    setExcludedDraftByProject((prev) => ({ ...prev, [projectId]: '' }));
+  }
+
+  function removeProjectExcludedSubdir(projectId: string, relPath: string) {
+    setProjectScopes((prev) => {
+      const current = prev[projectId];
+      if (!current) return prev;
+      const nextExcluded = (current.excludedSubdirs ?? []).filter((item) => item !== relPath);
+      return {
+        ...prev,
+        [projectId]: {
+          ...current,
+          excludedSubdirs: nextExcluded,
+        },
+      };
+    });
+  }
+
   const canSubmit = () => {
     if (props.pending) return false;
     if (isOwnerSelected()) return true;
@@ -293,6 +424,10 @@ export function PrincipalAclDrawer(props: {
         flows: {
           grants: flowGrants(),
           canToggleSchedules: canToggleSchedules(),
+        },
+        projects: {
+          grants: projectGrants(),
+          scopes: projectScopes(),
         },
         capabilities: capabilities(),
         notifications: {
@@ -508,6 +643,111 @@ export function PrincipalAclDrawer(props: {
                 </ul>
               </Show>
             </div>
+
+            {/* Authorized Projects */}
+            <Show when={(props.projects ?? []).length > 0}>
+              <div class="remote-acl-section">
+                <div class="remote-acl-section-head">
+                  <h4>{t('desktop.settingsRemote.allowedProjects')}</h4>
+                  <small class="muted">{t('desktop.settingsRemote.allowedProjectsHint')}</small>
+                </div>
+                <ul class="remote-acl-list">
+                  <For each={props.projects ?? []}>
+                    {(prj) => {
+                      const mode = () => projectGrants()[prj.id] ?? 'none';
+                      const scope = () => projectScopes()[prj.id];
+                      const convMode = (): ProjectConversationMode => scope()?.conversationMode ?? 'isolated';
+                      const excluded = () => scope()?.excludedSubdirs ?? [];
+                      return (
+                        <li class="remote-acl-item">
+                          <div class="remote-acl-item-top">
+                            <span class="remote-acl-item-name">{prj.name}</span>
+                            <SelectMenu
+                              variant="compact"
+                              align="end"
+                              class="setting-select remote-acl-mode-select"
+                              ariaLabel={prj.name}
+                              value={mode()}
+                              options={[
+                                { value: 'none', label: t('desktop.settingsRemote.noAccess') },
+                                { value: 'view_only', label: t('desktop.settingsRemote.projectViewOnly') },
+                                { value: 'collaborate', label: t('desktop.settingsRemote.projectCollaborate') },
+                              ]}
+                              onChange={(next) => setProjectMode(prj.id, next as ProjectGrantMode)}
+                            />
+                          </div>
+                          <Show when={mode() !== 'none'}>
+                            <div class="remote-acl-project-scope">
+                              <div class="remote-acl-item-top">
+                                <span class="muted" style={{ 'font-size': '12.5px' }}>
+                                  {t('desktop.projects.sharingConversationsLabel')}
+                                </span>
+                                <SelectMenu
+                                  variant="compact"
+                                  align="end"
+                                  class="setting-select remote-acl-mode-select"
+                                  ariaLabel={`${prj.name} ${t('desktop.projects.sharingConversationsLabel')}`}
+                                  value={convMode()}
+                                  options={[
+                                    { value: 'isolated', label: t('desktop.settingsRemote.projectConvIsolated') },
+                                    { value: 'shared', label: t('desktop.settingsRemote.projectConvShared') },
+                                  ]}
+                                  onChange={(next) =>
+                                    setProjectConversationMode(prj.id, next as ProjectConversationMode)
+                                  }
+                                />
+                              </div>
+                              <div class="remote-acl-excluded-row">
+                                <input
+                                  type="text"
+                                  class="setting-input"
+                                  placeholder={t('desktop.settingsRemote.projectExcludedPlaceholder')}
+                                  value={excludedDraftByProject()[prj.id] ?? ''}
+                                  onInput={(e) =>
+                                    setExcludedDraftByProject((prev) => ({
+                                      ...prev,
+                                      [prj.id]: e.currentTarget.value,
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      addProjectExcludedSubdir(prj.id);
+                                    }
+                                  }}
+                                />
+                                <Action onClick={() => addProjectExcludedSubdir(prj.id)}>
+                                  {t('desktop.settingsRemote.projectExcludedAdd')}
+                                </Action>
+                              </div>
+                              <Show when={excluded().length > 0}>
+                                <div class="remote-acl-chip-list">
+                                  <For each={excluded()}>
+                                    {(relPath) => (
+                                      <span class="remote-acl-excluded-chip">
+                                        <span>{relPath}</span>
+                                        <button
+                                          type="button"
+                                          class="remote-acl-chip-remove"
+                                          aria-label={t('desktop.projects.sharingRemoveExcluded', { path: relPath })}
+                                          onClick={() => removeProjectExcludedSubdir(prj.id, relPath)}
+                                        >
+                                          <Icon name="close" size="xs" />
+                                        </button>
+                                      </span>
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </div>
+                          </Show>
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ul>
+              </div>
+            </Show>
 
             {/* Capabilities & Approval Routing */}
             <div class="remote-acl-section">

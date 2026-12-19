@@ -5,7 +5,9 @@ import {
   type FlowGrantMode,
   type GroupGrantMode,
   type PrincipalRolePreset,
+  type ProjectConversationMode,
   type ProjectGrantMode,
+  type ProjectGrantScope,
 } from '@tidehand/remote-protocol';
 import type { Data, Item } from '../../../shared/host';
 
@@ -35,6 +37,7 @@ export interface PrincipalAclPolicy extends Item {
   projects?: {
     defaultMode: ProjectGrantMode;
     grants: Record<string, ProjectGrantMode>;
+    scopes?: Record<string, ProjectGrantScope>;
   };
   capabilities: {
     approvalAuthority: ApprovalAuthority;
@@ -83,6 +86,7 @@ export interface SavePrincipalInput {
   projects?: {
     defaultMode?: ProjectGrantMode;
     grants?: Record<string, ProjectGrantMode>;
+    scopes?: Record<string, ProjectGrantScope>;
   };
   capabilities?: Partial<PrincipalAclPolicy['capabilities']>;
   notifications?: Partial<PrincipalAclPolicy['notifications']>;
@@ -113,6 +117,9 @@ export const VALID_BOT_MODES = new Set<BotGrantMode>([
 export const VALID_GROUP_MODES = new Set<GroupGrantMode>(['none', 'read_only', 'chat_isolated', 'chat_shared']);
 export const VALID_FLOW_MODES = new Set<FlowGrantMode>(['none', 'view_results', 'run']);
 export const VALID_PROJECT_MODES = new Set<ProjectGrantMode>(['none', 'view_only', 'collaborate', 'manage']);
+export const VALID_PROJECT_CONVERSATION_MODES = new Set<ProjectConversationMode>(['isolated', 'shared']);
+export const MAX_PROJECT_EXCLUDED_SUBDIRS = 64;
+export type { ProjectConversationMode, ProjectGrantScope };
 export const VALID_APPROVAL_AUTHORITIES = new Set<ApprovalAuthority>([
   'owner_full',
   'delegate_to_owner',

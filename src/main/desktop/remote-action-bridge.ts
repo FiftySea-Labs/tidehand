@@ -15,7 +15,12 @@ import { isInlinePlayableVideo } from '../domains/file-preview';
 import { isVideoMimeOrExt } from '../platform/video-transcoder';
 import { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST } from '../remote-client/capabilities';
 import type { DesktopRemoteClientPool } from '../remote-client/pool';
-import { downloadArtifactFromRemoteHost, downloadAttachmentFromRemoteHost } from '../remote-client/transfers';
+import {
+  downloadArtifactFromRemoteHost,
+  downloadAttachmentFromRemoteHost,
+  downloadProjectFileFromRemoteHost,
+} from '../remote-client/transfers';
+import { MAX_PDF_DEEP_READ_BYTES } from '../domains/pdf-extract';
 import { registerPreviewBuffer } from './preview-protocol';
 
 export { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST };
@@ -25,6 +30,7 @@ const BRIDGED_REMOTE_ACTIONS: ReadonlySet<string> = new Set([
   'attachments.export',
   'library.preview',
   'library.revealOrOpen',
+  'previewProtocol.registerProjectFile',
   'bots.save',
   'bots.archive',
   'bots.restore',
@@ -446,6 +452,31 @@ export async function tryHandleDesktopRemoteBridgeAction(
         return { ok: true, value: { ok: true, exported: true } };
       }
       return { ok: false, error: { code: 'ACTION_UNSUPPORTED' } };
+    } catch (error) {
+      return mapError(error);
+    }
+  }
+
+  if (action === 'previewProtocol.registerProjectFile') {
+    const session = remoteClients.getSession(activeHostId);
+    if (!session) return { ok: false, error: { code: 'HOST_OFFLINE', details: { hostId: activeHostId } } };
+    const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+    const relPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+    if (!projectId || !relPath) return { ok: false, error: { code: 'INVALID_INPUT' } };
+    try {
+      const downloaded = await downloadProjectFileFromRemoteHost(session.rpc, {
+        projectId,
+        relPath,
+        transport: session.route,
+      });
+      const { mimeType } = classifyAttachment(downloaded.name, downloaded.mimeType);
+      const registered = registerPreviewBuffer({
+        bytes: downloaded.bytes,
+        name: downloaded.name,
+        mimeType,
+        maxBytes: MAX_PDF_DEEP_READ_BYTES,
+      });
+      return { ok: true, value: { ...registered, sha256: downloaded.sha256, bytes: downloaded.bytes.byteLength } };
     } catch (error) {
       return mapError(error);
     }

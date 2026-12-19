@@ -26,9 +26,21 @@ export function MobilePdfPreview(props: {
   name: string;
   language: MobileLanguage;
   compact?: boolean;
+  targetPage?: number;
+  targetPageSeq?: number;
+  onPageChange?: (page: number, totalPages: number) => void;
   onExpandFullscreen?: () => void;
 }) {
-  const { localUri, name, language, compact = false, onExpandFullscreen } = props;
+  const {
+    localUri,
+    name,
+    language,
+    compact = false,
+    targetPage,
+    targetPageSeq,
+    onPageChange,
+    onExpandFullscreen,
+  } = props;
   const { theme } = useMobileTheme();
   const webViewRef = useRef<SandboxedWebViewHandle | null>(null);
   const mountedRef = useRef(true);
@@ -36,6 +48,25 @@ export function MobilePdfPreview(props: {
   const pdfTransferIdRef = useRef(0);
   const languageRef = useRef(language);
   languageRef.current = language;
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
+  const targetPageRef = useRef(targetPage);
+  targetPageRef.current = targetPage;
+  const lastHandledJumpSeqRef = useRef(0);
+  const pendingJumpRef = useRef<{ seq: number; page: number } | null>(null);
+  if (
+    typeof targetPageSeq === 'number' &&
+    targetPageSeq > 0 &&
+    targetPageSeq !== lastHandledJumpSeqRef.current &&
+    pendingJumpRef.current?.seq !== targetPageSeq &&
+    typeof targetPage === 'number' &&
+    targetPage >= 1
+  ) {
+    pendingJumpRef.current = { seq: targetPageSeq, page: Math.floor(targetPage) };
+  }
+  const pendingTargetPageRef = useRef<number | null>(
+    !targetPageSeq && targetPage && targetPage > 1 ? Math.floor(targetPage) : null,
+  );
 
   const [runtime, setRuntime] = useState<PdfWebViewRuntime | null>(null);
   const [pdfBase64, setPdfBase64] = useState<string | null>(null);
@@ -109,6 +140,7 @@ export function MobilePdfPreview(props: {
   }, [localUri]);
 
   useEffect(() => {
+    lastHandledJumpSeqRef.current = 0;
     setSearchOpen(false);
     setSearchQuery('');
     setSearchMatches(0);
@@ -153,6 +185,20 @@ export function MobilePdfPreview(props: {
     sendCommand({ type: 'loadPdfCommit', transferId });
   }, [pdfBase64, readyTick, sendCommand]);
 
+  // React ONLY to explicit programmatic jumps (`targetPageSeq`), never scroll-driven `targetPage` feedback.
+  useEffect(() => {
+    if (typeof targetPageSeq !== 'number' || targetPageSeq <= 0) return;
+    if (targetPageSeq === lastHandledJumpSeqRef.current) return;
+    if (totalPages <= 0) return;
+    const desired = pendingJumpRef.current?.seq === targetPageSeq ? pendingJumpRef.current.page : targetPageRef.current;
+    if (typeof desired !== 'number' || desired < 1) return;
+    const clamped = Math.max(1, Math.min(totalPages, Math.floor(desired)));
+    lastHandledJumpSeqRef.current = targetPageSeq;
+    pendingJumpRef.current = null;
+    pendingTargetPageRef.current = null;
+    sendCommand({ type: 'goToPage', page: clamped });
+  }, [sendCommand, targetPageSeq, totalPages]);
+
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {
       const msg = parsePdfWebViewMessage(event.nativeEvent.data);
@@ -165,6 +211,14 @@ export function MobilePdfPreview(props: {
         setPage(msg.page);
         setTotalPages(msg.pages);
         setPasswordReason(null);
+        onPageChangeRef.current?.(msg.page, msg.pages);
+        if (pendingTargetPageRef.current && msg.pages > 0) {
+          const desired = Math.max(1, Math.min(msg.pages, pendingTargetPageRef.current));
+          pendingTargetPageRef.current = null;
+          if (desired !== msg.page) {
+            sendCommand({ type: 'goToPage', page: desired });
+          }
+        }
         return;
       }
       if (msg.type === 'password') {
@@ -180,7 +234,7 @@ export function MobilePdfPreview(props: {
         setErrorMessage(msg.message || tMobile(language, 'mobile.media.pdfLoadFailed'));
       }
     },
-    [language],
+    [language, sendCommand],
   );
 
   const handleProcessTerminated = useCallback(() => {

@@ -525,7 +525,7 @@ export function createLibrary(options: LibraryDomainOptions) {
       if (!isGroupReadable(mode)) return false;
       if (provenance.sessionId) {
         const gs = maps.groupSessions.get(provenance.sessionId);
-        if (!gs || !canAccessGroupSession(policy, mode, gs)) return false;
+        if (!gs || !canAccessGroupSession(policy, mode, gs, { store, groupChatId: provenance.sourceId })) return false;
       }
       if (provenance.runId) {
         const run = maps.runs.get(provenance.runId);
@@ -542,7 +542,7 @@ export function createLibrary(options: LibraryDomainOptions) {
     if (!isBotReadable(mode)) return false;
     if (provenance.sessionId) {
       const session = maps.sessions.get(provenance.sessionId);
-      if (!session || !canAccessSession(policy, mode, session)) return false;
+      if (!session || !canAccessSession(policy, mode, session, { store, botId: provenance.sourceId })) return false;
     }
     if (provenance.runId) {
       const run = maps.runs.get(provenance.runId);

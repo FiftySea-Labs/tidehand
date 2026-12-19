@@ -15,7 +15,7 @@ import { strFromU8, strToU8, zipSync } from 'fflate';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
-import { resolveSafeOfficeWriteTarget } from './office-docs-path';
+import { assertNotExcludedProjectPath, resolveSafeOfficeWriteTarget } from './office-docs-path';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import {
@@ -23,7 +23,11 @@ import {
   renderMarkdownToHtml,
   type HtmlOffscreenRenderer,
 } from './html-offscreen-renderer';
-import { extractPdfText } from './pdf-extract';
+import { MAX_PDF_DEEP_READ_BYTES } from './pdf-extract';
+import type { RenderPdfPagesOptions, RenderPdfPagesResult } from './pdf-page-renderer';
+import { docsInspectPdfSchema, runDocsInspectPdf } from './office-docs-pdf';
+
+export { docsInspectPdfSchema };
 import { within } from './skills';
 import {
   defineBuiltinTool,
@@ -591,17 +595,6 @@ export function previewPptxBuffer(
 // Zod Schemas & Built-in Tool Specifications
 // ---------------------------------------------------------------------------
 
-export const docsInspectPdfSchema = z.strictObject({
-  path: z.string().trim().min(1).max(4096).describe('Workspace-relative or authorized absolute path to a .pdf file.'),
-  maxChars: z
-    .number()
-    .int()
-    .min(500)
-    .max(48_000)
-    .optional()
-    .describe('Max characters of extracted text to return (default 16000).'),
-});
-
 export const docsReadSheetSchema = z.strictObject({
   path: z
     .string()
@@ -711,8 +704,8 @@ export const DOCS_INSPECT_PDF_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'docs_inspect_pdf',
   domain: 'docs',
   description:
-    'Inspect a local PDF file (size, extracted text, and metadata) within authorized workspace roots (read-only).',
-  searchAlias: 'docs_inspect_pdf pdf read extract 查看pdf 解析pdf',
+    'Inspect a local PDF file by page range (`startPage`/`endPage`), table-of-contents outline (`includeOutline`), or rasterized page images (`renderPages`, up to 4 pages for vision table extraction) within authorized workspace roots (read-only). Cite pages with `[p.N]`.',
+  searchAlias: 'docs_inspect_pdf pdf read extract outline table vision 查看pdf 解析pdf 抽表',
   schema: docsInspectPdfSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -802,7 +795,8 @@ async function resolveReadableDocPath(
   rawPath: string,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
-): Promise<{ realPath: string; relPath: string; size: number }> {
+  maxBytes: number = MAX_READ_DOC_BYTES,
+): Promise<{ realPath: string; relPath: string; size: number; projectId?: string }> {
   const runOutputDir =
     typeof execution.prepared.metadata?.runOutputDir === 'string'
       ? execution.prepared.metadata.runOutputDir
@@ -878,6 +872,12 @@ async function resolveReadableDocPath(
     });
   }
   const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
+  assertNotExcludedProjectPath({
+    projectRootPath: ws.projectRootPath ?? ws.workspacePath,
+    candidatePath: realPath,
+    excludedSubdirs: ws.excludedSubdirs,
+    displayPath: relPath || rawPath,
+  });
   if (!relPath || relPath.startsWith('..') || (!isAttachmentRead && isSensitiveWorkspacePath(relPath))) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
@@ -887,10 +887,10 @@ async function resolveReadableDocPath(
     signal: execution.signal,
   });
   if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
-  if (info.size > MAX_READ_DOC_BYTES) {
-    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_READ_DOC_BYTES });
+  if (info.size > maxBytes) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes });
   }
-  return { realPath, relPath, size: info.size };
+  return { realPath, relPath, size: info.size, projectId: ws.projectId };
 }
 
 async function writeScopedDocument(deps: {
@@ -947,6 +947,8 @@ async function writeScopedDocument(deps: {
     expectedExt,
     overwrite,
     immutableDirs: ws.immutableDirs,
+    excludedSubdirs: ws.excludedSubdirs,
+    projectRootPath: ws.projectRootPath,
   });
 
   const isGroupChannel =
@@ -975,6 +977,11 @@ export async function executeOfficeDocsTool(deps: {
   principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
   htmlRenderer?: HtmlOffscreenRenderer;
+  pdfPageRenderer?: (
+    filePath: string,
+    pages: readonly number[],
+    options?: RenderPdfPagesOptions,
+  ) => Promise<RenderPdfPagesResult>;
 }): Promise<Data> {
   const {
     store,
@@ -988,31 +995,32 @@ export async function executeOfficeDocsTool(deps: {
     principalPolicy,
     dataRoot,
     htmlRenderer,
+    pdfPageRenderer,
   } = deps;
 
   if (name === DOCS_INSPECT_PDF_SPEC.name) {
     const parsed = parseToolArguments(name, docsInspectPdfSchema, input, DOCS_INSPECT_PDF_SPEC.inputSchema);
-    const { realPath, relPath, size } = await resolveReadableDocPath(
+    const { realPath, relPath, size, projectId } = await resolveReadableDocPath(
       store,
       execution,
       activeGrants,
       parsed.path,
       principalPolicy,
       dataRoot,
+      MAX_PDF_DEEP_READ_BYTES,
     );
-    if (extname(realPath).toLowerCase() !== '.pdf') {
-      throw new HostError('INVALID_FIELD', { field: 'path', reason: 'Expected a .pdf file.' });
-    }
-    intent();
-    const maxChars = parsed.maxChars ?? 16_000;
-    const extracted = extractPdfText(realPath, maxChars);
-    return {
-      path: relPath,
-      bytes: size,
-      pageCount: extracted.pageCount,
-      truncated: extracted.truncated,
-      text: redact(extracted.text),
-    };
+    return runDocsInspectPdf({
+      realPath,
+      relPath,
+      size,
+      projectId,
+      dataRoot,
+      execution,
+      parsed,
+      redact,
+      intent,
+      pdfPageRenderer,
+    });
   }
 
   if (name === DOCS_READ_SHEET_SPEC.name) {

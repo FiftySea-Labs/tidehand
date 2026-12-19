@@ -56,6 +56,8 @@ export interface GroupChatFloatingComposerProps {
   onToggleVoice: () => void;
   onCancelRound: (roundId: string) => void;
   onSend: () => void;
+  quickActionsSlot?: React.ReactNode;
+  composerCollarSlot?: React.ReactNode;
 }
 
 /**
@@ -95,6 +97,8 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
 
   return (
     <View style={{ width: '100%', maxWidth, gap: 8 }}>
+      {props.quickActionsSlot ?? null}
+      {props.composerCollarSlot ?? null}
       {composerKit.trigger && writable ? (
         <MobileMentionPalette
           mode={composerKit.trigger.mode}

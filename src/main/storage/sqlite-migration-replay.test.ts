@@ -32,6 +32,7 @@ const EXPECTED_PARTIAL_INDEXES = [
   'idx_run_usage_receipts_unsettled',
   'idx_records_runs_switch_offer',
   'idx_records_runs_group_created',
+  'idx_records_project_file_index_project',
 ];
 
 function getIndexNames(db: DatabaseSync): Set<string> {
@@ -113,12 +114,16 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
     raw.close();
   }
 
-  // 2. Open with production `openWorkspace` to replay migrations 2..15.
+  // 2. Open with production `openWorkspace` to replay migrations 2..17.
   let backupCountAfterUpgrade = 0;
   const store = openWorkspace(dir);
   try {
     assert.ok(store.db, 'WorkspaceStore must expose DatabaseSync instance');
-    assert.equal(getUserVersion(store.db), 16);
+    assert.equal(getUserVersion(store.db), 17);
+    const ftsRow = store.db
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'project_files_fts'")
+      .get() as { name?: string } | undefined;
+    assert.equal(ftsRow?.name, 'project_files_fts');
 
     // Pre-migration backup snapshot must have been taken once.
     const backupEntries = readdirSync(join(dir, 'backups'));
@@ -192,7 +197,7 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
   // 3. Reopen must be completely idempotent without creating duplicate backups.
   const reopened = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(reopened.db!), 16);
+    assert.equal(getUserVersion(reopened.db!), 17);
     assert.equal(readdirSync(join(dir, 'backups')).length, backupCountAfterUpgrade);
     assert.equal(reopened.get('flows', 'task-legacy-1')?.name, 'Nightly Ledger Audit');
     assert.equal(reopened.get('group_messages', 'gmsg-1')?.text, 'Canary green on cluster');
@@ -298,7 +303,7 @@ test('upgrades a legacy v3 usage_ledger without principal_id cleanly through mig
 
   const store = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(store.db!), 16);
+    assert.equal(getUserVersion(store.db!), 17);
     const row = store
       .db!.prepare('SELECT principal_id, executor_kind, trigger_kind, total_tokens FROM usage_ledger WHERE run_id = ?')
       .get('run-v3-1') as
@@ -311,5 +316,60 @@ test('upgrades a legacy v3 usage_ledger without principal_id cleanly through mig
     assert.equal(row.total_tokens, 420);
   } finally {
     store.close();
+  }
+});
+
+test('migration 17 upgrades a v16 database, creates project_files_fts, and clears stale project_file_index rows', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-mig-v16-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // First open normally to get the full schema, then downgrade to simulated v16 state with stale project_file_index rows.
+  const seeded = openWorkspace(dir);
+  try {
+    seeded.put('projects', { id: 'prj-1', name: 'Research Vault', rootPath: '/tmp/vault' });
+    seeded.put('project_file_index', {
+      id: 'prj-1::notes.md',
+      projectId: 'prj-1',
+      relPath: 'notes.md',
+      name: 'notes.md',
+      title: 'Stale v16 Note',
+      bodyText: 'stale v16 truncated preview',
+    });
+    const db = seeded.db!;
+    db.exec('DROP TABLE IF EXISTS project_files_fts;');
+    db.exec('PRAGMA user_version = 16;');
+    const beforeRecords = db
+      .prepare("SELECT COUNT(*) AS cnt FROM records WHERE scope = 'project_file_index'")
+      .get() as { cnt: number };
+    const beforeFts = db
+      .prepare("SELECT COUNT(*) AS cnt FROM records_fts WHERE scope = 'project_file_index'")
+      .get() as { cnt: number };
+    assert.equal(beforeRecords.cnt, 1);
+    assert.equal(beforeFts.cnt, 1);
+  } finally {
+    seeded.close();
+  }
+
+  // Reopen to replay Migration 17.
+  const upgraded = openWorkspace(dir);
+  try {
+    const db = upgraded.db!;
+    assert.equal(getUserVersion(db), 17);
+    const ftsTable = db
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'project_files_fts'")
+      .get() as { name?: string } | undefined;
+    assert.equal(ftsTable?.name, 'project_files_fts');
+
+    // Stale v16 `project_file_index` rows must be cleared from both `records` and `records_fts`.
+    assert.equal(upgraded.list('project_file_index').length, 0);
+    const afterFts = db.prepare("SELECT COUNT(*) AS cnt FROM records_fts WHERE scope = 'project_file_index'").get() as {
+      cnt: number;
+    };
+    assert.equal(afterFts.cnt, 0);
+
+    // Other scopes such as `projects` remain intact.
+    assert.equal(upgraded.get('projects', 'prj-1')?.name, 'Research Vault');
+  } finally {
+    upgraded.close();
   }
 });

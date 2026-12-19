@@ -481,24 +481,42 @@ export function InboxItemBody(props: {
         </div>
       </Match>
 
-      {/* 8. Pending memory candidate */}
-      <Match when={item().kind === 'memory_candidate'}>
+      {/* 8. Pending memory candidate or project memory proposal */}
+      <Match when={item().kind === 'memory_candidate' || item().kind === 'project_memory_proposal'}>
         <Show
           when={editingMemory()}
           fallback={
             <div class="uinbox-inline-row">
               <div class="uinbox-inline-copy">
-                <Show when={memoryPreviousText()}>{(prev) => <span class="uinbox-diff-prev">{prev()}</span>}</Show>
-                <p class="uinbox-inline-title">{memoryFullText()}</p>
-                <p class="uinbox-inline-sub">
-                  {translate(memoryPreviousText() ? 'inbox.status.memoryUpdate' : 'inbox.status.memoryNew')}
+                <Show when={item().kind === 'memory_candidate' && memoryPreviousText()}>
+                  {(prev) => <span class="uinbox-diff-prev">{prev()}</span>}
+                </Show>
+                <p class="uinbox-inline-title">
+                  {item().kind === 'project_memory_proposal' ? item().title : memoryFullText()}
                 </p>
+                <Show
+                  when={item().kind === 'project_memory_proposal'}
+                  fallback={
+                    <p class="uinbox-inline-sub">
+                      {translate(memoryPreviousText() ? 'inbox.status.memoryUpdate' : 'inbox.status.memoryNew')}
+                    </p>
+                  }
+                >
+                  <p class="uinbox-inline-sub">{String(payload().rationale ?? item().summary ?? '')}</p>
+                  <Show when={typeof payload().proposedContent === 'string' && payload().proposedContent}>
+                    <pre class="project-proposal-diff">{String(payload().proposedContent)}</pre>
+                  </Show>
+                </Show>
               </div>
               <div class="uinbox-inline-actions">
                 <Action
                   disabled={props.busy}
                   onClick={() => {
-                    setMemoryDraft(memoryFullText());
+                    setMemoryDraft(
+                      item().kind === 'project_memory_proposal'
+                        ? String(payload().proposedContent ?? '')
+                        : memoryFullText(),
+                    );
                     setEditingMemory(true);
                   }}
                 >

@@ -1,0 +1,419 @@
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import type { LegendListRef } from '@legendapp/list';
+import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
+import type { MobileLanguage } from '../../i18n';
+import { useMobileScrollToBottom } from '../chat/useMobileScrollToBottom';
+import { shouldSettleRouteInit } from '../../context/remote-app/activeRunSyncHelpers';
+import { useKeyCommand } from '../keyboard/useKeyCommand';
+import { formatRemoteErrorMessage } from '../security/aclPermissions';
+import type { MobileAsyncBotTask, MobileChatMessage, MobileModelCatalog } from './botChatStore';
+import { createInitialBottomScrollTracker } from './initialScrollBottom';
+import type { SessionSwitchGuard } from './sessionSwitchGuard';
+import { useMobileChatNavigation } from './useMobileChatNavigation';
+
+export function useEmbeddedBotChatNavigation(params: {
+  botId: string;
+  initialSessionParam: string | undefined;
+  sessionId: string | undefined;
+  resolvedSessionId: string | undefined;
+  embedded: boolean;
+  isFocused: boolean;
+  composerFocused: boolean;
+  connectionKind: string;
+  allowManageV1: boolean;
+  messages: readonly MobileChatMessage[];
+  hasMore: boolean;
+  isStreaming: boolean;
+  anyModalOpen: boolean;
+  composerTriggerActive: boolean;
+  shareSelectMode: boolean;
+  chatKeyboardHeight: number;
+  topChromeHeight: number;
+  bottomComposerClearance: number;
+  reduceMotion: boolean;
+  language: MobileLanguage;
+  listRef: React.RefObject<LegendListRef | null>;
+  nearBottomRef: { current: boolean };
+  sessionGuardRef: { current: SessionSwitchGuard | null };
+  setSessionId: (id: string | undefined) => void;
+  setShowSessions: (v: boolean) => void;
+  setShowModels: (v: boolean) => void;
+  setModelCatalog: (v: MobileModelCatalog | null) => void;
+  setDraftModelOverride: (v: undefined) => void;
+  flashNotice: (msg: string) => void;
+  loadBotConversation: RemoteAppActionsValue['loadBotConversation'];
+  createBotConversation: RemoteAppActionsValue['createBotConversation'];
+  listModels: RemoteAppActionsValue['listModels'];
+  listBotTasks: RemoteAppActionsValue['listBotTasks'];
+  searchBotConversations: RemoteAppActionsValue['searchBotConversations'];
+  setActiveDelegations: React.Dispatch<React.SetStateAction<MobileAsyncBotTask[]>>;
+}) {
+  const {
+    botId,
+    initialSessionParam,
+    sessionId,
+    resolvedSessionId,
+    embedded,
+    isFocused,
+    composerFocused,
+    connectionKind,
+    allowManageV1,
+    messages,
+    hasMore,
+    isStreaming,
+    anyModalOpen,
+    composerTriggerActive,
+    shareSelectMode,
+    chatKeyboardHeight,
+    topChromeHeight,
+    bottomComposerClearance,
+    reduceMotion,
+    language,
+    listRef,
+    nearBottomRef,
+    sessionGuardRef,
+    setSessionId,
+    setShowSessions,
+    setShowModels,
+    setModelCatalog,
+    setDraftModelOverride,
+    flashNotice,
+    loadBotConversation,
+    createBotConversation,
+    listModels,
+    listBotTasks,
+    searchBotConversations,
+    setActiveDelegations,
+  } = params;
+
+  // Preload model catalog for active composer strip, inspector top summary, and model picker.
+  useEffect(() => {
+    if (!botId || connectionKind !== 'online') return;
+    let cancelled = false;
+    void listModels()
+      .then((catalog) => {
+        if (!cancelled) setModelCatalog(catalog);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, connectionKind, listModels, setModelCatalog]);
+
+  // Initial route load & controlled session sync when embedded inside Projects.
+  useEffect(() => {
+    if (!botId) return;
+    const guard = sessionGuardRef.current!;
+    const routeKey = `${botId}::${initialSessionParam ?? ''}`;
+    const init = guard.beginRouteInit(routeKey);
+    if (!init) return;
+    if (init.routeChanged) setSessionId(initialSessionParam);
+    let cancelled = false;
+    void loadBotConversation(botId, initialSessionParam)
+      .then((sid) => {
+        if (cancelled || !guard.isCurrent(init.seq) || !sid) return;
+        if (shouldSettleRouteInit({ sessionId: sid, isOnline: connectionKind === 'online' })) {
+          guard.markInitSettled(init.seq, routeKey);
+        }
+        setSessionId(sid);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, connectionKind, embedded, initialSessionParam, loadBotConversation, sessionGuardRef, setSessionId]);
+
+  // Sync controlled sessionId prop changes when embedded inside Projects.
+  useEffect(() => {
+    if (!embedded) return;
+    if (initialSessionParam !== undefined && initialSessionParam !== sessionId) {
+      setSessionId(initialSessionParam);
+      if (botId) {
+        void loadBotConversation(botId, initialSessionParam).catch(() => {});
+      }
+    }
+  }, [botId, embedded, initialSessionParam, loadBotConversation, sessionId, setSessionId]);
+
+  useEffect(() => {
+    if (!botId || !resolvedSessionId || !allowManageV1) {
+      setActiveDelegations([]);
+      return;
+    }
+    let cancelled = false;
+    void listBotTasks(botId, resolvedSessionId, false).then((rows) => {
+      if (!cancelled) setActiveDelegations(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [allowManageV1, botId, isStreaming, listBotTasks, messages.length, resolvedSessionId, setActiveDelegations]);
+
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<
+    Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>
+  >([]);
+  const initialScrollRef = useRef(createInitialBottomScrollTracker());
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleSearchQueryChange = useCallback(
+    (q: string) => {
+      setSearchQuery(q);
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+      const seq = ++searchSeqRef.current;
+      if (!botId || q.trim().length < 1) {
+        setSearchResults([]);
+        return;
+      }
+      searchDebounceRef.current = setTimeout(() => {
+        searchDebounceRef.current = null;
+        void searchBotConversations(botId, q)
+          .then((hits) => {
+            if (searchSeqRef.current === seq) setSearchResults(hits);
+          })
+          .catch(() => {
+            if (searchSeqRef.current === seq) setSearchResults([]);
+          });
+      }, 250);
+    },
+    [botId, searchBotConversations],
+  );
+
+  const sessionScrollKey = botId && resolvedSessionId ? `${botId}:${resolvedSessionId}` : undefined;
+
+  useEffect(() => {
+    const tracker = initialScrollRef.current;
+    if (!tracker.onMessagesChange(sessionScrollKey, messages.length)) return;
+    nearBottomRef.current = true;
+    const rafId = requestAnimationFrame(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    });
+    const t1 = setTimeout(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 60);
+    const t2 = setTimeout(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 180);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [listRef, messages.length, nearBottomRef, sessionScrollKey]);
+
+  const navSourceMessages = useMemo(
+    () =>
+      messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        createdAt: m.createdAt,
+        attachmentNames: m.attachments?.map((a) => a.name).filter(Boolean),
+        attachmentCount: m.attachments?.length,
+        kind: m.kind,
+      })),
+    [messages],
+  );
+
+  const tailMessageKey = messages.length > 0 ? messages[messages.length - 1]!.id : undefined;
+  const scrollToBottom = useMobileScrollToBottom({
+    sessionKey: sessionScrollKey,
+    tailKey: tailMessageKey,
+    isStreaming,
+    suppressed: Boolean(anyModalOpen || composerTriggerActive || shareSelectMode || messages.length === 0),
+    reduceMotion,
+    nearBottomThresholdPx: 96,
+    listRef,
+    nearBottomRef,
+    initialScrollRef,
+  });
+  const scrollToBottomRef = useRef(scrollToBottom);
+  scrollToBottomRef.current = scrollToBottom;
+
+  useEffect(() => {
+    if (chatKeyboardHeight > 0 && nearBottomRef.current) {
+      scrollToBottomRef.current?.onKeyboardOpenFollow();
+      const t1 = setTimeout(() => {
+        if (nearBottomRef.current) listRef.current?.scrollToEnd({ animated: false });
+      }, 90);
+      const t2 = setTimeout(() => {
+        if (nearBottomRef.current) listRef.current?.scrollToEnd({ animated: true });
+      }, 240);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
+    }
+  }, [chatKeyboardHeight, listRef, nearBottomRef]);
+
+  const handleBeforeChatNavigate = useCallback(() => {
+    initialScrollRef.current.onUserDrag();
+    nearBottomRef.current = false;
+    scrollToBottom.onProgrammaticJumpAway();
+  }, [nearBottomRef, scrollToBottom]);
+
+  const chatNav = useMobileChatNavigation({
+    sessionKey: sessionScrollKey,
+    messages: navSourceMessages,
+    listRef,
+    topChromeHeight,
+    topPadding: topChromeHeight + 12,
+    bottomClearance: bottomComposerClearance,
+    keyboardVisible: chatKeyboardHeight > 0 || anyModalOpen,
+    reduceMotion,
+    onBeforeNavigate: handleBeforeChatNavigate,
+  });
+
+  useKeyCommand(
+    'prevTurn',
+    () => !(!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) && chatNav.stepTurn(-1),
+    isFocused && !anyModalOpen && !composerFocused,
+  );
+  useKeyCommand(
+    'nextTurn',
+    () => !(!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) && chatNav.stepTurn(1),
+    isFocused && !anyModalOpen && !composerFocused,
+  );
+  useKeyCommand(
+    'toggleOutline',
+    () => {
+      if (!isFocused || anyModalOpen) return false;
+      chatNav.toggleSheet();
+      return true;
+    },
+    isFocused && !anyModalOpen,
+  );
+
+  const handleScroll = useCallback(
+    (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (initialScrollRef.current.isSettling()) {
+        nearBottomRef.current = true;
+        scrollToBottom.onScroll(ev);
+        chatNav.onScroll(ev, { wake: false });
+        return;
+      }
+      const { nearBottom } = scrollToBottom.onScroll(ev);
+      nearBottomRef.current = nearBottom;
+      chatNav.onScroll(ev);
+    },
+    [chatNav, nearBottomRef, scrollToBottom],
+  );
+
+  const handleScrollBeginDrag = useCallback(() => {
+    initialScrollRef.current.onUserDrag();
+    scrollToBottom.onScrollBeginDrag();
+    chatNav.onScrollBeginDrag();
+  }, [chatNav, scrollToBottom]);
+
+  const handleContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      scrollToBottom.onContentSizeChange(width, height);
+      if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
+      nearBottomRef.current = true;
+      listRef.current?.scrollToEnd({ animated: false });
+    },
+    [listRef, messages.length, nearBottomRef, scrollToBottom],
+  );
+
+  const handleLoadOlder = useCallback(async () => {
+    if (!botId || !resolvedSessionId || loadingOlder || !hasMore) return;
+    initialScrollRef.current.onLoadOlder();
+    setLoadingOlder(true);
+    try {
+      await loadBotConversation(botId, resolvedSessionId, { loadOlder: true });
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [botId, hasMore, loadBotConversation, loadingOlder, resolvedSessionId]);
+
+  const handleSelectSession = useCallback(
+    async (targetSessionId: string) => {
+      setShowSessions(false);
+      if (!botId) return;
+      const guard = sessionGuardRef.current!;
+      const seq = guard.beginManualSwitch();
+      setSessionId(targetSessionId);
+      nearBottomRef.current = true;
+      try {
+        const resolved = await loadBotConversation(botId, targetSessionId);
+        if (!guard.isCurrent(seq)) return;
+        if (resolved && resolved !== targetSessionId) setSessionId(resolved);
+      } catch (err) {
+        if (!guard.isCurrent(seq)) return;
+        flashNotice(formatRemoteErrorMessage(err, language));
+      }
+    },
+    [botId, flashNotice, language, loadBotConversation, nearBottomRef, sessionGuardRef, setSessionId, setShowSessions],
+  );
+
+  const handleCreateSession = useCallback(async () => {
+    setShowSessions(false);
+    if (!botId) return;
+    const guard = sessionGuardRef.current!;
+    const seq = guard.beginManualSwitch();
+    try {
+      const created = await createBotConversation(botId);
+      setDraftModelOverride(undefined);
+      if (!guard.isCurrent(seq)) return;
+      if (created) {
+        setSessionId(created.id);
+        nearBottomRef.current = true;
+      }
+    } catch (err) {
+      if (!guard.isCurrent(seq)) return;
+      flashNotice(formatRemoteErrorMessage(err, language));
+    }
+  }, [
+    botId,
+    createBotConversation,
+    flashNotice,
+    language,
+    nearBottomRef,
+    sessionGuardRef,
+    setDraftModelOverride,
+    setSessionId,
+    setShowSessions,
+  ]);
+
+  const handleOpenModelPicker = useCallback(async () => {
+    setShowModels(true);
+    const catalog = await listModels().catch(() => ({ connections: [], models: [], routes: [] }));
+    setModelCatalog(catalog);
+  }, [listModels, setModelCatalog, setShowModels]);
+
+  return {
+    loadingOlder,
+    searchQuery,
+    setSearchQuery,
+    searchResults,
+    setSearchResults,
+    handleSearchQueryChange,
+    scrollToBottom,
+    chatNav,
+    handleScroll,
+    handleScrollBeginDrag,
+    handleContentSizeChange,
+    handleLoadOlder,
+    handleSelectSession,
+    handleCreateSession,
+    handleOpenModelPicker,
+  };
+}

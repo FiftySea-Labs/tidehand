@@ -209,11 +209,11 @@ export function applyGroupSessionReadState<T extends GroupSessionLike>(
             s.groupChatId === groupChatId &&
             !s.archived &&
             Boolean(s.lastBotMessageAt) &&
-            (!policy || (groupMode !== null && canAccessGroupSession(policy, groupMode, s))),
+            (!policy || (groupMode !== null && canAccessGroupSession(policy, groupMode, s, { store, groupChatId }))),
         )
         .sort((a, b) => (b.lastBotMessageAt ?? 0) - (a.lastBotMessageAt ?? 0))[0];
   if (!session) return undefined;
-  if (policy && groupMode !== null && !canAccessGroupSession(policy, groupMode, session)) {
+  if (policy && groupMode !== null && !canAccessGroupSession(policy, groupMode, session, { store, groupChatId })) {
     return undefined;
   }
   const next =
@@ -292,7 +292,7 @@ export function countUnreadForBotPrincipal(
   let unread = 0;
   for (const sess of store.list<SessionLike>(STORE_TABLES.bot_sessions)) {
     if (sess.archived || sess.purpose !== 'chat' || sess.botId !== botId) continue;
-    if (policy && botMode && !canAccessSession(policy, botMode, sess)) continue;
+    if (policy && botMode && !canAccessSession(policy, botMode, sess, { store, botId })) continue;
     const readCursor = resolveSessionReadCursor(sess, principalId);
     if (sess.lastAssistantMessageAt && sess.lastAssistantMessageAt > readCursor) {
       unread += 1;
@@ -320,7 +320,8 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
 
   for (const sess of store.list<SessionLike>(STORE_TABLES.bot_sessions)) {
     if (sess.archived || sess.purpose !== 'chat' || !botIdSet.has(sess.botId)) continue;
-    if (policy && !canAccessSession(policy, getBotGrantMode(policy, sess.botId), sess)) continue;
+    if (policy && !canAccessSession(policy, getBotGrantMode(policy, sess.botId), sess, { store, botId: sess.botId }))
+      continue;
     visibleSessionToBot.set(sess.id, sess.botId);
 
     const readCursor = resolveSessionReadCursor(sess, principalId);
@@ -399,7 +400,14 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
 
   for (const sess of store.list<GroupSessionLike>(STORE_TABLES.group_sessions)) {
     if (sess.archived || !groupIdSet.has(sess.groupChatId)) continue;
-    if (policy && !canAccessGroupSession(policy, getGroupGrantMode(policy, sess.groupChatId), sess)) continue;
+    if (
+      policy &&
+      !canAccessGroupSession(policy, getGroupGrantMode(policy, sess.groupChatId), sess, {
+        store,
+        groupChatId: sess.groupChatId,
+      })
+    )
+      continue;
     visibleSessionToGroup.set(sess.id, sess.groupChatId);
 
     const readCursor = resolveSessionReadCursor(sess, principalId);

@@ -3,6 +3,7 @@ import { constants as fsConstants, type Stats } from 'node:fs';
 import { open, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import { isPathInExcludedSubdir } from '../../policy/project-scope';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, readBoundedFileAsync, withFsTimeout } from '../fs-async-guard';
 import { extractPdfText } from '../pdf-extract';
@@ -11,6 +12,7 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath } from '../turn-changes';
+import { recordProjectToolFileReference } from '../projects/lifecycle';
 import {
   getRunReadFilePaths,
   getTrustedDefaultDirectoryPaths,
@@ -412,6 +414,14 @@ export async function executeReadFile(
   const { realPath, matchedRoot } = target;
   const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
   if (
+    ws.excludedSubdirs &&
+    ws.excludedSubdirs.length > 0 &&
+    (ws.projectRootPath || ws.workspacePath) &&
+    isPathInExcludedSubdir(ws.projectRootPath ?? ws.workspacePath!, realPath, ws.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { path: rel || input.path });
+  }
+  if (
     !rel ||
     rel.startsWith('..') ||
     (!isAttachmentRead && !trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
@@ -428,6 +438,7 @@ export async function executeReadFile(
   if (await isPdfTarget(realPath, execution.signal)) {
     const extracted = extractPdfText(realPath);
     const sliced = sliceBoundedText(extracted.text, input.startLine, input.endLine);
+    recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
     return {
       ...sliced,
       format: 'pdf',
@@ -446,10 +457,12 @@ export async function executeReadFile(
 
   const hasLineSlice = input.startLine !== undefined || input.endLine !== undefined;
   if (!hasLineSlice) {
+    const content = await readBoundedFileAsync(realPath, matchedRoot.root, MAX_READ_BYTES, {
+      signal: execution.signal,
+    });
+    recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
     return {
-      text: await readBoundedFileAsync(realPath, matchedRoot.root, MAX_READ_BYTES, {
-        signal: execution.signal,
-      }),
+      text: content,
     };
   }
 
@@ -457,6 +470,7 @@ export async function executeReadFile(
   const fullText = await readBoundedFileAsync(realPath, matchedRoot.root, MAX_SEARCH_FILE_BYTES, {
     signal: execution.signal,
   });
+  recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
   return sliceBoundedText(fullText, input.startLine, input.endLine);
 }
 
@@ -593,6 +607,14 @@ export async function executeReadImage(
     realPath = scoped.realPath;
     rel = relative(scoped.matchedRoot.root, realPath).replace(/\\/g, '/');
     if (
+      ws.excludedSubdirs &&
+      ws.excludedSubdirs.length > 0 &&
+      (ws.projectRootPath || ws.workspacePath) &&
+      isPathInExcludedSubdir(ws.projectRootPath ?? ws.workspacePath!, realPath, ws.excludedSubdirs)
+    ) {
+      throw new HostError('FILE_NOT_FOUND', { path: rel || input.path });
+    }
+    if (
       !rel ||
       rel.startsWith('..') ||
       (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
@@ -602,6 +624,14 @@ export async function executeReadImage(
     ) {
       throwSensitivePathBlocked(realPath);
     }
+  }
+  if (
+    ws.excludedSubdirs &&
+    ws.excludedSubdirs.length > 0 &&
+    (ws.projectRootPath || ws.workspacePath) &&
+    isPathInExcludedSubdir(ws.projectRootPath ?? ws.workspacePath!, realPath, ws.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { path: rel || input.path });
   }
   options?.onIntent?.();
 
@@ -637,6 +667,7 @@ export async function executeReadImage(
   const sha256 = createHash('sha256').update(buf).digest('hex');
   const wantDataUrl = input.includeDataUrl !== false;
   const includeData = wantDataUrl && buf.length <= MAX_IMAGE_DATA_URL_BYTES;
+  recordProjectToolFileReference(store, execution.run, ws.projectId, realPath);
 
   return {
     path: rel,

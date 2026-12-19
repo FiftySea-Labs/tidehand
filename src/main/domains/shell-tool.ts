@@ -16,6 +16,7 @@ import {
 import { limitProcessOutputDrain } from '../models/process';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
+import { isPathInExcludedSubdir } from '../policy/project-scope';
 import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import {
   assessShellCommand,
@@ -356,6 +357,13 @@ export async function prepareShellExecution(params: {
     throw new HostError('MACOS_HEADLESS_CHROME_BLOCKED', buildMacosHeadlessChromeBlockedDetails(headlessChromeMatch));
   }
   const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, params.cwd, execution.signal);
+  if (
+    ws.excludedSubdirs &&
+    ws.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(ws.projectRootPath ?? realWorkspace, realCwd, ws.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { path: displayCwd });
+  }
   const assessment = assessShellCommand(command, realWorkspace);
   const isNativeGroupChat = isNativeGroupChatRun(execution.run);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
@@ -381,6 +389,7 @@ export async function prepareShellExecution(params: {
         workspacePath: realWorkspace,
         ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
         ...(ws.immutableDirs?.length ? { immutableDirs: ws.immutableDirs } : {}),
+        ...(ws.excludedSubdirs?.length ? { excludedSubdirs: ws.excludedSubdirs } : {}),
         allowNetwork,
         dataRoot,
       });

@@ -1,9 +1,29 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
-import { isPathInImmutableDir, isProjectMetadataRelPath } from '../policy/project-scope';
+import { isPathInExcludedSubdir, isPathInImmutableDir, isProjectMetadataRelPath } from '../policy/project-scope';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
+
+/**
+ * Throws `FILE_NOT_FOUND` (anti-oracle) if `candidatePath` falls inside a non-owner's
+ * `excludedSubdirs` for the active project root.
+ */
+export function assertNotExcludedProjectPath(params: {
+  projectRootPath?: string;
+  candidatePath: string;
+  excludedSubdirs?: readonly string[];
+  displayPath: string;
+}): void {
+  if (
+    params.projectRootPath &&
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(params.projectRootPath, params.candidatePath, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { path: params.displayPath });
+  }
+}
 
 /**
  * Resolves and validates a target file path for generated Office/PDF documents inside the
@@ -16,6 +36,8 @@ export function resolveSafeOfficeWriteTarget(params: {
   expectedExt: string;
   overwrite: boolean;
   immutableDirs?: readonly string[];
+  excludedSubdirs?: readonly string[];
+  projectRootPath?: string;
 }): { candidate: string; relPath: string } {
   const finalRawPath =
     extname(params.rawPath).toLowerCase() === params.expectedExt
@@ -54,6 +76,14 @@ export function resolveSafeOfficeWriteTarget(params: {
   if (!within(realWs, resolvedCandidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
   const relPath = relative(realWs, candidate).replace(/\\/g, '/');
   const resolvedRelPath = relative(realWs, resolvedCandidate).replace(/\\/g, '/');
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    (isPathInExcludedSubdir(params.projectRootPath ?? realWs, candidate, params.excludedSubdirs) ||
+      isPathInExcludedSubdir(params.projectRootPath ?? realWs, resolvedCandidate, params.excludedSubdirs))
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { path: relPath });
+  }
   if (
     !relPath ||
     !resolvedRelPath ||

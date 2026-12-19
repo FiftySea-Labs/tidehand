@@ -28,6 +28,7 @@ import type {
   MobileSidebarPrefs,
 } from '../features/groups/groupChatStore';
 import type { HostPoolEntryState } from '../features/hosts/hostPool';
+import type { MobileProjectSummary } from '../features/projects/projectClient';
 import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
 import type { PushRegistrationStatus } from '../features/notifications/pushRegistration';
 import type { MobileLanguage } from '../i18n';
@@ -454,6 +455,7 @@ export interface RosterStoreState {
   botGroups: MobileBotGroup[];
   sidebarPrefs: MobileSidebarPrefs | null;
   groupChats: MobileGroupChat[];
+  projects: MobileProjectSummary[];
   patch: (partial: Partial<Omit<RosterStoreState, 'patch'>>) => void;
 }
 
@@ -462,6 +464,7 @@ export const useRosterStore = create<RosterStoreState>((set) => ({
   botGroups: [],
   sidebarPrefs: null,
   groupChats: [],
+  projects: [],
   patch: (partial) => set(partial),
 }));
 

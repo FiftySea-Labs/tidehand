@@ -96,6 +96,25 @@ export function mapRemoteTopicEventToRendererDispatch(
     };
   }
 
+  if (event.type === 'project.fs_changed') {
+    const payload = event.payload ?? {};
+    const scopes = ['project_files'];
+    if (payload.manifestChanged === true || payload.automationsChanged === true || payload.memoryChanged === true) {
+      scopes.push('projects', 'schedules');
+    }
+    return {
+      scopes,
+      runtime: {
+        kind: 'remote_run_event',
+        hostId,
+        topic: event.topic,
+        seq: event.seq,
+        type: event.type,
+        payload: event.payload,
+      },
+    };
+  }
+
   if (event.type === 'inbox.changed') {
     return {
       scopes: [
@@ -104,6 +123,7 @@ export function mapRemoteTopicEventToRendererDispatch(
         'attention_responses',
         'runs',
         'memory_candidates',
+        'project_memory_proposals',
         'flow_optimization_suggestions',
         'skill_learning_suggestions',
         'follow_ups',

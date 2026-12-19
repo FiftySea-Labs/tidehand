@@ -37,6 +37,9 @@ const QUOTA_GATED_RUN_OR_LLM_ACTIONS = new Set<string>([
   'groupChats.retry',
   'memory.curateNow',
   'inbox.batchAction',
+  'projects.files.commitUpload',
+  'projects.files.analyzeImage',
+  'projects.files.transcribeAudio',
 ]);
 
 /**
@@ -111,10 +114,14 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'inbox.markAllRead',
   'inbox.undo',
   'projects.files.write',
+  'projects.files.patchFrontmatter',
   'projects.files.createEntry',
   'projects.files.rename',
   'projects.files.move',
   'projects.files.trash',
+  'projects.changes.undo',
+  'projects.changes.reapply',
+  'projects.changes.revertHunk',
   'projects.files.updateFrontmatter',
   'projects.files.saveAsset',
 ]);
@@ -131,9 +138,11 @@ const RESULT_FILTERED_READ_ACTIONS = new Set<string>([
   'projects.automations.status',
   'projects.memory.list',
   'projects.memory.get',
+  'projects.memory.proposals.list',
   'projects.conversations.list',
   'projects.conversations.forFile',
   'projects.changes.list',
+  'projects.changes.get',
   'projects.schedules.list',
   'projects.search',
   'botGroups.list',
@@ -218,6 +227,9 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'projects.files.classify',
   'projects.files.listDir',
   'projects.files.read',
+  'projects.files.pdfInfo',
+  'projects.files.downloadInit',
+  'projects.files.thumb',
   'projects.files.preview',
   'projects.files.backlinks',
   'projects.files.propertiesSummary',
@@ -282,6 +294,21 @@ function createRatchetEnv() {
     ownerPrincipalId: OWNER_PRINCIPAL_ID,
     visibility: 'shared',
   });
+  store.put('projects', {
+    id: 'prj-1',
+    version: 1,
+    name: 'Shared Project',
+    rootPath: dir,
+    extraReadPaths: [],
+    leadBotId: 'bot-prj',
+    memberBotIds: ['bot-prj'],
+    groupChatIds: [],
+    flowIds: [],
+    archived: false,
+    lastActivityAt: 1000,
+    createdAt: 1000,
+    updatedAt: 1000,
+  });
 
   const member = aclStore.savePrincipal({
     displayName: 'Collaborator',
@@ -289,6 +316,7 @@ function createRatchetEnv() {
     bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_shared' }, canCreateDedicatedBot: false },
     groups: { defaultMode: 'none', grants: { 'gc-1': 'chat_shared' } },
     flows: { defaultMode: 'none', grants: { 'flow-1': 'run' }, canToggleSchedules: true },
+    projects: { defaultMode: 'none', grants: { 'prj-1': 'collaborate' } },
     capabilities: {
       workspaceBrowseAndDiff: true,
       workspaceApplyUndo: false,
@@ -526,6 +554,9 @@ test('ACL ratchet: every non-owner write action is classified and all run/LLM tr
       'groupChats.retry': { runId: env.memberGroupRun.id },
       'memory.curateNow': { botId: 'bot-1' },
       'inbox.batchAction': { action: 'retry_run', targets: [{ itemId: 'failed_bot_turn:sess-shared' }] },
+      'projects.files.commitUpload': { projectId: 'prj-1', transferId: 'tr-1', autoTriggerLeadBot: true },
+      'projects.files.analyzeImage': { projectId: 'prj-1', relPath: 'chart.png' },
+      'projects.files.transcribeAudio': { projectId: 'prj-1', relPath: 'call.wav' },
     };
 
     // Under quota -> all 16 actions are allowed for our authorized collaborator.

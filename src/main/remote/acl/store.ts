@@ -5,14 +5,19 @@ import type {
   BotGrantMode,
   FlowGrantMode,
   GroupGrantMode,
+  ProjectConversationMode,
   ProjectGrantMode,
+  ProjectGrantScope,
 } from '@tidehand/remote-protocol';
 import { HostError, type Item, type Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
+import { normalizeProjectRelPath } from '../../policy/project-scope';
 import { sanitizeUserDisplayName, syncProfileDisplayNameFromOwner } from '../../policy/user-profile-policy';
 import {
   buildFailClosedPolicy,
   buildPresetPrincipalPolicy,
   isValidPrincipalPolicy,
+  MAX_PROJECT_EXCLUDED_SUBDIRS,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
   type PrincipalUsageSnapshot,
@@ -24,8 +29,82 @@ import {
   VALID_GROUP_MODES,
   VALID_MEMORY_ACCESS,
   VALID_PRESETS,
+  VALID_PROJECT_CONVERSATION_MODES,
   VALID_PROJECT_MODES,
 } from './types';
+
+function sanitizeProjectExcludedSubdirs(raw: unknown, strict: boolean): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    if (strict) throw new HostError('INVALID_INPUT', { field: 'projects.scopes.excludedSubdirs' });
+    return [];
+  }
+  const caseFold = process.platform === 'darwin' || process.platform === 'win32';
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      if (strict) throw new HostError('INVALID_INPUT', { field: 'projects.scopes.excludedSubdirs' });
+      continue;
+    }
+    const trimmed = entry.trim();
+    if (
+      !trimmed ||
+      trimmed.includes('\0') ||
+      trimmed.startsWith('/') ||
+      trimmed.startsWith('\\') ||
+      /^[a-zA-Z]:/.test(trimmed)
+    ) {
+      if (strict) throw new HostError('INVALID_INPUT', { field: 'projects.scopes.excludedSubdirs' });
+      continue;
+    }
+    const normalized = normalizeProjectRelPath(trimmed);
+    const segments = normalized.split('/');
+    if (!normalized || segments.some((seg) => !seg || seg === '.' || seg === '..')) {
+      if (strict) throw new HostError('INVALID_INPUT', { field: 'projects.scopes.excludedSubdirs' });
+      continue;
+    }
+    const dedupKey = caseFold ? normalized.toLowerCase() : normalized;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    result.push(normalized);
+    if (result.length >= MAX_PROJECT_EXCLUDED_SUBDIRS) break;
+  }
+  return result;
+}
+
+function sanitizeProjectScopes(
+  rawScopes: Record<string, ProjectGrantScope> | undefined,
+  activeGrants: Readonly<Record<string, ProjectGrantMode>>,
+  strict: boolean,
+): Record<string, ProjectGrantScope> {
+  if (!rawScopes || typeof rawScopes !== 'object' || Array.isArray(rawScopes)) return {};
+  const scopes: Record<string, ProjectGrantScope> = {};
+  for (const [rawProjectId, rawScope] of Object.entries(rawScopes)) {
+    const projectId = rawProjectId.trim();
+    if (!projectId || !activeGrants[projectId] || activeGrants[projectId] === 'none') continue;
+    if (!rawScope || typeof rawScope !== 'object' || Array.isArray(rawScope)) {
+      if (strict) throw new HostError('INVALID_INPUT', { field: 'projects.scopes' });
+      continue;
+    }
+    const excludedSubdirs = sanitizeProjectExcludedSubdirs(rawScope.excludedSubdirs, strict);
+    let conversationMode: ProjectConversationMode | undefined;
+    if (rawScope.conversationMode !== undefined) {
+      if (!VALID_PROJECT_CONVERSATION_MODES.has(rawScope.conversationMode)) {
+        if (strict) throw new HostError('INVALID_INPUT', { field: 'projects.scopes.conversationMode' });
+      } else {
+        conversationMode = rawScope.conversationMode;
+      }
+    }
+    const entry: ProjectGrantScope = {};
+    if (excludedSubdirs.length > 0) entry.excludedSubdirs = excludedSubdirs;
+    if (conversationMode) entry.conversationMode = conversationMode;
+    if (entry.excludedSubdirs || entry.conversationMode) {
+      scopes[projectId] = entry;
+    }
+  }
+  return scopes;
+}
 
 export function defaultReadUsageFromStore(
   store: Store,
@@ -188,6 +267,13 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         }
       }
 
+      const hasInputProjectScopes = input.projects !== undefined && Object.hasOwn(input.projects, 'scopes');
+      const projectScopes = sanitizeProjectScopes(
+        hasInputProjectScopes ? input.projects?.scopes : existing?.projects?.scopes,
+        projectGrants,
+        hasInputProjectScopes,
+      );
+
       const rawCaps = input.capabilities ?? {};
       const approvalAuthority: ApprovalAuthority =
         rawCaps.approvalAuthority &&
@@ -300,6 +386,7 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         projects: {
           defaultMode: 'none',
           grants: projectGrants,
+          ...(Object.keys(projectScopes).length > 0 ? { scopes: projectScopes } : {}),
         },
         capabilities,
         notifications,
@@ -341,3 +428,57 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
 }
 
 export type RemoteAclStore = ReturnType<typeof createRemoteAclStore>;
+
+/**
+ * Lists active local BOTs, Group Chats, Flows, and Projects available as targets
+ * in Host ACL configuration UIs (`PrincipalAclDrawer` & `ProjectSettingsDrawer`).
+ */
+export function listLocalAclTargets(store: Store) {
+  type RawBot = { id: string; name: string; role?: string; archived?: boolean; permissionPolicy?: string };
+  type RawGroup = { id: string; name: string; archived?: boolean; memberBotIds?: string[] };
+  type RawFlow = { id: string; name: string; goal?: string; archived?: boolean };
+  type RawProject = {
+    id: string;
+    name: string;
+    leadBotId?: string;
+    memberBotIds?: string[];
+    groupChatIds?: string[];
+    archived?: boolean;
+  };
+  const bots = store
+    .list<RawBot>(STORE_TABLES.bots)
+    .filter((item) => !item.archived)
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      role: item.role ?? '',
+      permissionPolicy: item.permissionPolicy,
+    }));
+  const groupChats = store
+    .list<RawGroup>(STORE_TABLES.group_chats)
+    .filter((item) => !item.archived)
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      memberBotIds: Array.isArray(item.memberBotIds) ? item.memberBotIds : [],
+    }));
+  const flows = store
+    .list<RawFlow>(STORE_TABLES.flows)
+    .filter((item) => !item.archived)
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      goal: item.goal ?? '',
+    }));
+  const projects = store
+    .list<RawProject>(STORE_TABLES.projects)
+    .filter((item) => !item.archived)
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      leadBotId: item.leadBotId ?? '',
+      memberBotIds: Array.isArray(item.memberBotIds) ? item.memberBotIds : [],
+      groupChatIds: Array.isArray(item.groupChatIds) ? item.groupChatIds : [],
+    }));
+  return { bots, groupChats, flows, projects };
+}

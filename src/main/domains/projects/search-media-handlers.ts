@@ -1,0 +1,221 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname } from 'node:path';
+import { HostError, type Data, type Handlers, type Models, type Store } from '../../../shared/host';
+import type { FrontmatterValue, ProjectRecord } from '../../../shared/projects';
+import type { Secrets } from '../../models/types';
+import {
+  classifyProjectFileCapability,
+  isPathInExcludedSubdir,
+  isPathInImmutableDir,
+  normalizeProjectRelPath,
+  readProjectImmutableDirsSync,
+} from '../../policy/project-scope';
+import { optionalText, text } from '../common';
+import { transcribeProjectAudio, type TranscribeProjectAudioOptions } from './audio-transcribe';
+import { resolveSafeProjectPath } from './files';
+import { parseMarkdownFrontmatter, patchMarkdownFrontmatter, type DisplayFrontmatterMap } from './frontmatter';
+import type { ProjectIndexer } from './indexer';
+import { writeFileAtomicChecked } from './manifest';
+import { analyzeProjectImage, getOrCreateProjectThumb, PROJECT_THUMB_MAX_REMOTE_BYTES } from './media';
+
+export function patchProjectFileFrontmatter(
+  project: ProjectRecord,
+  params: {
+    relPath: string;
+    patch: Record<string, FrontmatterValue | undefined>;
+    expectedSha256?: string;
+    isRemote?: boolean;
+    isOwner?: boolean;
+    excludedSubdirs?: readonly string[];
+  },
+): {
+  relPath: string;
+  sha256: string;
+  bytes: number;
+  mtimeMs: number;
+  frontmatter?: DisplayFrontmatterMap;
+} {
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.relPath) });
+  }
+  const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, params.relPath, {
+    mustExist: true,
+  });
+  if (isPathInExcludedSubdir(realRoot, absPath, params.excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
+  if (!existsSync(absPath) || !statSync(absPath).isFile()) {
+    throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
+  const ext = extname(relPath).toLowerCase();
+  if (ext !== '.md' && ext !== '.markdown') {
+    throw new HostError('FILE_NOT_EDITABLE', { relPath, reason: 'Frontmatter editing requires a Markdown file.' });
+  }
+  if (params.isRemote && (!params.expectedSha256 || !params.expectedSha256.trim())) {
+    throw new HostError('INVALID_FIELD', {
+      field: 'expectedSha256',
+      reason: 'Remote frontmatter updates require expectedSha256.',
+    });
+  }
+
+  const immutableDirs = readProjectImmutableDirsSync(realRoot);
+  const cap = classifyProjectFileCapability({
+    rootPath: realRoot,
+    relPath,
+    sizeBytes: statSync(absPath).size,
+    immutableDirs,
+    isRemote: params.isRemote,
+    canWrite: true,
+  });
+  if (cap.tier !== 'editable') {
+    throw new HostError('FILE_NOT_EDITABLE', { relPath, tier: cap.tier });
+  }
+  if (!params.isOwner && (cap.aiReadOnly || isPathInImmutableDir(realRoot, absPath, immutableDirs).blocked)) {
+    throw new HostError('IMMUTABLE_SOURCE_DIR', {
+      relPath,
+      reason: 'Files inside protected source directories cannot be modified by non-owner collaborators.',
+    });
+  }
+
+  const currentContent = readFileSync(absPath, 'utf8');
+  const nextContent = patchMarkdownFrontmatter(currentContent, params.patch);
+  const written = writeFileAtomicChecked(absPath, nextContent, params.expectedSha256);
+  const st = statSync(absPath);
+  const frontmatter = parseMarkdownFrontmatter(nextContent);
+  return {
+    relPath,
+    sha256: written.sha256,
+    bytes: written.bytes,
+    mtimeMs: st.mtimeMs,
+    ...(frontmatter ? { frontmatter } : {}),
+  };
+}
+
+export interface ProjectCallerAccess {
+  isRemote: boolean;
+  principalId: string;
+  isOwner: boolean;
+  canWrite: boolean;
+  excludedSubdirs: string[];
+}
+
+export interface ProjectSearchMediaHandlerDeps {
+  store: Store;
+  dataRoot?: string;
+  getProject: (projectId: string) => ProjectRecord;
+  resolveCallerAccess: (input: Data, projectId: string) => ProjectCallerAccess;
+  indexer: ProjectIndexer;
+  markInternalWrite: (projectId: string, relPath: string) => void;
+  getModels?: () => Models | undefined;
+  getSecrets?: () => Secrets | undefined;
+  localAudioRunner?: TranscribeProjectAudioOptions['localRunner'];
+  cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
+  nowFn: () => number;
+  notify: () => void;
+}
+
+const VALID_AUDIO_LANGS = new Set<'auto' | 'zh' | 'en'>(['auto', 'zh', 'en']);
+
+export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHandlerDeps): Handlers {
+  return {
+    'projects.files.patchFrontmatter': async (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = deps.resolveCallerAccess(input, project.id);
+      if (!input.patch || typeof input.patch !== 'object' || Array.isArray(input.patch)) {
+        throw new HostError('INVALID_FIELD', { field: 'patch' });
+      }
+      const expectedSha256 =
+        input.expectedSha256 === '' ? '' : optionalText(input.expectedSha256, 'expectedSha256', 128);
+      deps.markInternalWrite(project.id, relPath);
+      const res = patchProjectFileFrontmatter(project, {
+        relPath,
+        patch: input.patch as Record<string, FrontmatterValue | undefined>,
+        expectedSha256,
+        isRemote: access.isRemote,
+        isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+      await deps.indexer.indexFileNow(project, res.relPath);
+      deps.notify();
+      return res;
+    },
+
+    'projects.files.thumb': async (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = deps.resolveCallerAccess(input, project.id);
+      const thumb = await getOrCreateProjectThumb(project, relPath, {
+        dataRoot: deps.dataRoot,
+        excludedSubdirs: access.excludedSubdirs,
+        maxBytes: PROJECT_THUMB_MAX_REMOTE_BYTES,
+      });
+      return {
+        relPath: thumb.relPath,
+        mimeType: thumb.mimeType,
+        sha256: thumb.sha256,
+        bytes: thumb.bytes.byteLength,
+        dataUrl: thumb.dataUrl,
+      };
+    },
+
+    'projects.files.analyzeImage': async (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = deps.resolveCallerAccess(input, project.id);
+      const models = deps.getModels?.();
+      if (!models) {
+        throw new HostError('VISION_MODEL_UNAVAILABLE', {
+          reason: 'Configure an AI model provider with vision support in Model settings first.',
+        });
+      }
+      const outputLocale = optionalText(input.language, 'language', 16);
+      const result = await analyzeProjectImage({
+        store: deps.store,
+        models,
+        project,
+        relPath,
+        dataRoot: deps.dataRoot,
+        excludedSubdirs: access.excludedSubdirs,
+        outputLocale,
+        now: deps.nowFn,
+      });
+      deps.markInternalWrite(project.id, result.companionNotesRelPath);
+      await deps.indexer.indexFileNow(project, result.companionNotesRelPath);
+      deps.notify();
+      return result;
+    },
+
+    'projects.files.transcribeAudio': async (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = deps.resolveCallerAccess(input, project.id);
+      const mode = input.mode === 'local' || input.mode === 'cloud' ? input.mode : 'auto';
+      const rawLang = typeof input.language === 'string' ? input.language.trim() : '';
+      const audioLang: 'auto' | 'zh' | 'en' = VALID_AUDIO_LANGS.has(rawLang as 'auto' | 'zh' | 'en')
+        ? (rawLang as 'auto' | 'zh' | 'en')
+        : 'auto';
+      const result = await transcribeProjectAudio({
+        store: deps.store,
+        secrets: deps.getSecrets?.(),
+        dataRoot: deps.dataRoot,
+        project,
+        relPath,
+        mode,
+        language: audioLang,
+        excludedSubdirs: access.excludedSubdirs,
+        now: deps.nowFn,
+        localRunner: deps.localAudioRunner,
+        cloudTranscriber: deps.cloudAudioTranscriber,
+      });
+      deps.markInternalWrite(project.id, result.companionNotesRelPath);
+      await deps.indexer.indexFileNow(project, result.companionNotesRelPath);
+      deps.notify();
+      return result;
+    },
+  };
+}

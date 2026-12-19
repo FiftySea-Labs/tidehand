@@ -46,7 +46,7 @@ describe('Remote L1 high-risk confirmation parity and human-readable error copy'
       'src/renderer/features/bots/SessionPopover.tsx',
       'src/renderer/features/groups/GroupSessionPopover.tsx',
       'src/renderer/features/bots/BotPage.tsx',
-      'src/renderer/features/bots/SecondarySessionPane.tsx',
+      'src/renderer/features/bots/EmbeddedBotChatPane.tsx',
       'src/renderer/features/bots/RewindPreviewModal.tsx',
       'src/renderer/shared/execution/TurnChangesCard.tsx',
       'src/renderer/shared/execution/InlineAttentionCard.tsx',

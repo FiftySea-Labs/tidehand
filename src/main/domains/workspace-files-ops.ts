@@ -96,7 +96,9 @@ function readBoundedFileBytes(filePath: string, maxBytes: number): Buffer {
 }
 
 export interface WorkspaceFileOpsDeps {
-  getApprovedRoots: (botId: string) => ApprovedWorkspaceRoot[];
+  getApprovedRoots: (botId: string, input?: Record<string, unknown>) => ApprovedWorkspaceRoot[];
+  isExcludedForInput?: (botId: string, candidatePath: string, input?: Record<string, unknown>) => boolean;
+  containsExcludedForInput?: (botId: string, candidatePath: string, input?: Record<string, unknown>) => boolean;
   resolveTargetInRoots: (
     requestedPath: string,
     roots: ReadonlyArray<ApprovedWorkspaceRoot>,
@@ -121,6 +123,8 @@ export interface WorkspaceFileOpsDeps {
 export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Handlers {
   const {
     getApprovedRoots,
+    isExcludedForInput,
+    containsExcludedForInput,
     resolveTargetInRoots,
     resolveDirectoryTargetInRoots,
     buildDisplayPath,
@@ -135,9 +139,12 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const requested = optionalText(input.path, 'path', 4096) ?? text(input.relativePath, 'relativePath', 4096);
       const requestedSheet = optionalText(input.sheet, 'sheet', 160);
       const isRemote = input.remote === true;
-      const roots = getApprovedRoots(botId);
+      const roots = getApprovedRoots(botId, input);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
       const { realPath, relPath, matchedRoot } = resolveTargetInRoots(requested, roots, false);
+      if (isExcludedForInput?.(botId, realPath, input)) {
+        throw new HostError('FILE_NOT_FOUND');
+      }
 
       let info: import('node:fs').Stats;
       try {
@@ -238,11 +245,14 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const parentPath = optionalText(input.parentPath, 'parentPath', 4096) ?? '';
       const kind = input.kind === 'directory' ? 'directory' : 'file';
       const entryName = validateWorkspaceEntryName(text(input.name, 'name', 255));
-      const roots = getApprovedRoots(botId);
+      const roots = getApprovedRoots(botId, input);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
 
       const parent = resolveDirectoryTargetInRoots(parentPath, roots, true);
       const targetPath = join(parent.realPath, entryName);
+      if (isExcludedForInput?.(botId, parent.realPath, input) || isExcludedForInput?.(botId, targetPath, input)) {
+        throw new HostError('FILE_NOT_FOUND');
+      }
       if (!within(parent.matchedRoot.root, targetPath)) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
@@ -285,7 +295,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const botId = text(input.botId, 'botId', 200);
       const requested = text(input.path, 'path', 4096);
       const newName = validateWorkspaceEntryName(text(input.newName, 'newName', 255));
-      const roots = getApprovedRoots(botId);
+      const roots = getApprovedRoots(botId, input);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
 
       const source = resolveTargetInRoots(requested, roots, true);
@@ -294,6 +304,14 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       }
       const oldDisplayPath = buildDisplayPath(roots, source.matchedRoot.label, source.relPath);
       const destPath = join(dirname(source.realPath), newName);
+      if (
+        isExcludedForInput?.(botId, source.realPath, input) ||
+        isExcludedForInput?.(botId, destPath, input) ||
+        containsExcludedForInput?.(botId, source.realPath, input) ||
+        containsExcludedForInput?.(botId, destPath, input)
+      ) {
+        throw new HostError('FILE_NOT_FOUND');
+      }
       if (!within(source.matchedRoot.root, destPath)) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
@@ -349,9 +367,12 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         .slice(0, MAX_DROP_COPY_COUNT);
       if (!sourcePaths.length) throw new HostError('INVALID_FIELD', { field: 'sourcePaths' });
 
-      const roots = getApprovedRoots(botId);
+      const roots = getApprovedRoots(botId, input);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
       const destParent = resolveDirectoryTargetInRoots(targetDir, roots, true);
+      if (isExcludedForInput?.(botId, destParent.realPath, input)) {
+        throw new HostError('FILE_NOT_FOUND');
+      }
 
       const copied: WorkspaceFileEntryLike[] = [];
       for (const rawSource of sourcePaths) {
@@ -424,12 +445,18 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       if (!trashItem) throw new HostError('ACTION_UNSUPPORTED');
       const botId = text(input.botId, 'botId', 200);
       const requested = text(input.path, 'path', 4096);
-      const roots = getApprovedRoots(botId);
+      const roots = getApprovedRoots(botId, input);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
 
       const target = resolveTargetInRoots(requested, roots, true);
       if (target.realPath === target.matchedRoot.root) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      }
+      if (
+        isExcludedForInput?.(botId, target.realPath, input) ||
+        containsExcludedForInput?.(botId, target.realPath, input)
+      ) {
+        throw new HostError('FILE_NOT_FOUND');
       }
       await trashItem(target.realPath);
       notifyWorkspaceChanged?.();

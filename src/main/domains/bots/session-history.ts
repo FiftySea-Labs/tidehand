@@ -92,7 +92,9 @@ export function searchBotSessionHistory(
     deps.store
       .list<Session>(STORE_TABLES.bot_sessions)
       .filter((row) => row.botId === botId && !row.archived)
-      .filter((row) => !principalPolicy || canAccessSession(principalPolicy, botMode, row))
+      .filter(
+        (row) => !principalPolicy || canAccessSession(principalPolicy, botMode, row, { store: deps.store, botId }),
+      )
       .map((row) => [row.id, row]),
   );
 
@@ -208,7 +210,7 @@ export function readBotSessionHistory(
   }
   if (options?.principalPolicy) {
     const botMode = getBotGrantMode(options.principalPolicy, botId);
-    if (!canAccessSession(options.principalPolicy, botMode, session)) {
+    if (!canAccessSession(options.principalPolicy, botMode, session, { store: deps.store, botId })) {
       throw new HostError('SESSION_NOT_FOUND');
     }
   }

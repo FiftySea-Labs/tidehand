@@ -1,6 +1,8 @@
 import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import type { Handlers, Item, Store } from '../../shared/host';
+import type { ProjectFileIndexRecord, ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isPathInExcludedSubdir } from '../policy/project-scope';
 import {
   canAccessBotMemory,
   canAccessGroupSession,
@@ -9,6 +11,7 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectExcludedSubdirs,
   getProjectGrantMode,
   isBotReadable,
   isGroupReadable,
@@ -41,6 +44,7 @@ export interface GlobalSearchHit {
   groupChatId?: string;
   projectId?: string;
   relPath?: string;
+  page?: number;
   sessionId?: string;
   messageId?: string;
   archived?: boolean;
@@ -211,7 +215,13 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             !canAccessSession(
               policy,
               getBotGrantMode(policy, botId),
-              body as { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+              body as {
+                botId?: string;
+                projectId?: string;
+                ownerPrincipalId?: string;
+                visibility?: 'private' | 'shared';
+              },
+              { store, botId },
             )
           ) {
             continue;
@@ -234,15 +244,19 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           const botId = typeof body.botId === 'string' ? body.botId : '';
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
           if (!botId || !sessionId || !canAccessBotAcl(botId)) continue;
-          const session = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            'bot_sessions',
-            sessionId,
-          );
+          const session = store.get<
+            Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          >('bot_sessions', sessionId);
           if (!session) continue;
           const bot = getBot(botId);
           const msgArchived = session.archived === true || bot?.archived === true;
           if (!matchesArchiveFilter(msgArchived, archiveFilter)) continue;
-          if (nonOwner && policy && !canAccessSession(policy, getBotGrantMode(policy, botId), session)) continue;
+          if (
+            nonOwner &&
+            policy &&
+            !canAccessSession(policy, getBotGrantMode(policy, botId), session, { store, botId })
+          )
+            continue;
           const key = `message:${row.id}`;
           if (seen.has(key)) continue;
           const rawMsgText = String(body.text ?? '');
@@ -345,7 +359,7 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
               false,
             );
             if (visibleMembers.length === 0) continue;
-            if (!canAccessGroupSession(policy, groupMode, session)) continue;
+            if (!canAccessGroupSession(policy, groupMode, session, { store, groupChatId })) continue;
             const sender =
               body.sender && typeof body.sender === 'object' ? (body.sender as Record<string, unknown>) : undefined;
             if (
@@ -393,12 +407,18 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           const projectId = typeof body.projectId === 'string' ? body.projectId : '';
           const relPath = typeof body.relPath === 'string' ? body.relPath : '';
           if (!projectId || !relPath) continue;
-          const proj = store.get<Item & { name?: string; archived?: boolean }>(STORE_TABLES.projects, projectId);
+          const proj = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
           if (!proj) continue;
           const projArchived = proj.archived === true;
           if (!matchesArchiveFilter(projArchived, archiveFilter)) continue;
-          if (nonOwner && policy && !isProjectReadable(getProjectGrantMode(policy, projectId))) continue;
-          const key = `project_file:${row.id}`;
+          if (nonOwner && policy) {
+            if (!isProjectReadable(getProjectGrantMode(policy, projectId))) continue;
+            const excluded = getProjectExcludedSubdirs(policy, projectId);
+            if (excluded.length > 0 && isPathInExcludedSubdir(proj.rootPath, relPath, excluded)) {
+              continue;
+            }
+          }
+          const key = `project_file:${projectId}:${relPath}`;
           if (seen.has(key)) continue;
           seen.add(key);
           const snippetSource = String(body.bodyText ?? '') || String(body.frontmatterTokens ?? '') || relPath;
@@ -412,6 +432,54 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             relPath,
             ...(projArchived ? { archived: true } : {}),
             updatedAt: typeof body.mtimeMs === 'number' ? body.mtimeMs : undefined,
+          });
+        }
+      }
+
+      // Include authorized project files from host-local FTS5 index (strictly enforcing ACL + excludedSubdirs).
+      if (hits.length < limit) {
+        const remaining = limit - hits.length;
+        const projectHits = store.searchProjectFilesFts
+          ? store.searchProjectFilesFts({
+              query,
+              limit:
+                nonOwner || archiveFilter !== 'active' ? Math.min(200, remaining * 6) : Math.min(80, remaining * 3),
+            })
+          : [];
+        const projectCache = new Map<string, ProjectRecord | undefined>();
+        const getProject = (pid: string) => {
+          if (!projectCache.has(pid)) projectCache.set(pid, store.get<ProjectRecord>(STORE_TABLES.projects, pid));
+          return projectCache.get(pid);
+        };
+        for (const pHit of projectHits) {
+          if (hits.length >= limit) break;
+          const project = getProject(pHit.projectId);
+          if (!project) continue;
+          if (!matchesArchiveFilter(project.archived === true, archiveFilter)) continue;
+          if (nonOwner && policy) {
+            if (!isProjectReadable(getProjectGrantMode(policy, project.id))) continue;
+            const excluded = getProjectExcludedSubdirs(policy, project.id);
+            if (excluded.length > 0 && isPathInExcludedSubdir(project.rootPath, pHit.relPath, excluded)) {
+              continue;
+            }
+          }
+          const key = `project_file:${project.id}:${pHit.relPath}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const idxMeta = store.get<ProjectFileIndexRecord>(
+            STORE_TABLES.project_file_index,
+            `${project.id}:${pHit.relPath}`,
+          );
+          hits.push({
+            kind: 'project_file',
+            id: `${project.id}:${pHit.relPath}`,
+            title: `${project.name} · ${pHit.title || pHit.relPath}`,
+            snippet: pHit.snippet || buildSnippet(pHit.relPath, query),
+            path: `projects/${encodeURIComponent(project.id)}`,
+            projectId: project.id,
+            relPath: pHit.relPath,
+            ...(project.archived ? { archived: true } : {}),
+            ...(typeof idxMeta?.mtimeMs === 'number' ? { updatedAt: idxMeta.mtimeMs } : {}),
           });
         }
       }

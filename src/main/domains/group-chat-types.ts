@@ -1,0 +1,113 @@
+import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
+import type { AttachmentMeta, Item, UiBlock } from '../../shared/host';
+import type { GroupBotCompaction } from './group-chat-compaction';
+import type { GroupBotCursor } from './group-chat-history';
+
+export const GROUP_CHATS_TABLE = 'group_chats';
+export const GROUP_SESSIONS_TABLE = 'group_sessions';
+export const GROUP_MESSAGES_TABLE = 'group_messages';
+export const GROUP_ROUNDS_TABLE = 'group_rounds';
+export const GROUP_REQUESTS_TABLE = 'group_requests';
+
+export type GroupDefaultResponder = 'lead' | 'mentions_only' | 'auto';
+
+export interface GroupChat extends Item {
+  id: string;
+  version: number;
+  name: string;
+  summary?: string;
+  groupId?: string;
+  memberBotIds: string[];
+  leadBotId: string;
+  defaultResponder: GroupDefaultResponder;
+  allowHandoff: boolean;
+  instructions?: string;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastActivityAt: number;
+}
+
+export interface GroupSession extends Item {
+  id: string;
+  version: number;
+  groupChatId: string;
+  projectId?: string;
+  title: string;
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
+  referencedRelPaths?: string[];
+  rolloverFromSessionId?: string;
+  handoffSummary?: string;
+  nextSeq: number;
+  completedSeq: number;
+  botCursors: Record<string, GroupBotCursor>;
+  botCompactions?: Record<string, GroupBotCompaction>;
+  pinned?: boolean;
+  lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
+  lastBotMessageAt?: number;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type GroupRoutingReason = 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
+
+export interface GroupMessage extends Item {
+  id: string;
+  groupChatId: string;
+  groupSessionId: string;
+  seq: number;
+  roundId?: string;
+  sender: {
+    kind: 'user' | 'bot' | 'system';
+    principalId?: string;
+    botId?: string;
+    displayName: string;
+  };
+  text: string;
+  mentionedBotIds?: string[];
+  mentionedAll?: boolean;
+  replyToMessageId?: string;
+  replyPreview?: string;
+  runId?: string;
+  routingMeta?: {
+    reason: GroupRoutingReason;
+    fromBotId?: string;
+    confidence?: number;
+  };
+  attachments?: AttachmentMeta[];
+  cardAction?: MessageCardActionMeta;
+  uiBlocks?: UiBlock[];
+  systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped' | 'handoff';
+  hiddenNoReply?: boolean;
+  createdAt: number;
+}
+
+export interface GroupRound extends Item {
+  id: string;
+  groupChatId: string;
+  groupSessionId: string;
+  triggerMessageId: string;
+  originPrincipalId: string;
+  status: 'running' | 'completed' | 'cancelled' | 'failed';
+  targetBotIds: string[];
+  activeRunIds: string[];
+  completedRunIds: string[];
+  hopCount: number;
+  replyCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type GroupRequestReceipt = Item & {
+  fingerprint: string;
+  groupChatId: string;
+  groupSessionId: string;
+  messageId: string;
+  roundId?: string;
+  runIds: string[];
+  rolledOverFromSessionId?: string;
+  rolloverReason?: 'daily_idle' | 'context_threshold';
+};

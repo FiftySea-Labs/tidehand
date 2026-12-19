@@ -313,6 +313,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const includeFlowGroups = caps.has('flow-groups-v1');
     const includeGroupChats = caps.has('group-chat-v1');
     const includeUnifiedInbox = caps.has('unified-inbox-v1');
+    const includeProjects = caps.has('projects-v1');
     const skipped = (): Promise<HostResponse> => Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } });
 
     const authoritativeOrigin = ctx.buildAuthoritativeOrigin(device, policy);
@@ -326,6 +327,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       groupChatsRes,
       flowGroupsRes,
       inboxRes,
+      projectsRes,
     ] = await Promise.all([
       safeInvoke('bots.list', { origin: authoritativeOrigin }),
       safeInvoke('flows.list'),
@@ -342,6 +344,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
             origin: authoritativeOrigin,
           })
         : skipped(),
+      includeProjects ? safeInvoke('projects.list', { origin: authoritativeOrigin }) : skipped(),
     ]);
 
     const projectedFlows = scopeAndProject('flows.list', flowsRes);
@@ -386,6 +389,19 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
                 'inbox.snapshot',
                 ctx.aclEnforcer.filterRpcResult(policy, 'inbox.snapshot', {}, inboxRes.value),
               ),
+            }
+          : {}),
+        ...(includeProjects && projectsRes.ok
+          ? {
+              projects: (() => {
+                const scoped = ctx.aclEnforcer.filterRpcResult(policy, 'projects.list', {}, projectsRes.value);
+                const projected = projectRemoteResult('projects.list', scoped);
+                return projected &&
+                  typeof projected === 'object' &&
+                  Array.isArray((projected as { projects?: unknown[] }).projects)
+                  ? (projected as { projects: unknown[] }).projects
+                  : [];
+              })(),
             }
           : {}),
       },

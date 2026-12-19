@@ -78,6 +78,7 @@ export type ScheduleDigestRecord = Item & {
 export type Session = Item & {
   version: number;
   botId: string;
+  projectId?: string;
   title: string;
   purpose: 'chat' | 'schedule' | 'call' | 'channel';
   purposeRef?: string;
@@ -85,6 +86,9 @@ export type Session = Item & {
   visibility?: 'private' | 'shared';
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
+  referencedRelPaths?: string[];
+  rolloverFromSessionId?: string;
+  handoffSummary?: string;
   planMode?: boolean;
   /** Conversation-scoped temporary model override (undefined = inherit BOT / workspace default). */
   modelOverride?: ModelSelection;
@@ -153,6 +157,8 @@ export type ConversationRequest = Item & {
   runId: string;
   queued?: boolean;
   resolvedAttentionId?: string;
+  rolledOverFromSessionId?: string;
+  rolloverReason?: 'daily_idle' | 'context_threshold';
 };
 
 export function sanitizeContextRefsInput(raw: unknown): StructuredContextRef[] {

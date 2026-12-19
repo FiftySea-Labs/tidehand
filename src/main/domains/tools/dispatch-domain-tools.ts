@@ -58,6 +58,8 @@ import {
   OBJECT_DISCOVERY_TOOL_NAMES,
 } from '../object-calls';
 import { executeOfficeDocsTool, OFFICE_DOCS_TOOL_NAMES } from '../office-docs-tools';
+import { executeProjectMemoryTool, PROJECT_MEMORY_TOOL_NAMES } from '../projects/memory-tools';
+import { executeProjectSearchTool, PROJECT_SEARCH_SPEC } from '../projects/search-tool';
 import { executeScheduleTool, SCHEDULE_TOOL_NAMES } from '../schedule-tools';
 import { executeSecretHandoffTool, REQUEST_MCP_SETUP_SPEC, SECRET_HANDOFF_TOOL_NAMES } from '../secret-handoff-tools';
 import { executeSessionLifecycleTool, SESSION_LIFECYCLE_TOOL_NAMES } from '../session-tools';
@@ -717,6 +719,32 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       flows: extras?.flows,
       scheduleHooks: extras?.scheduleHooks,
       controlActions: extras?.controlActions,
+    });
+    return { handled: true, result };
+  }
+
+  if (name === PROJECT_SEARCH_SPEC.name && extras?.projectIndexer) {
+    const result = await executeProjectSearchTool({
+      store,
+      execution,
+      ctx,
+      input,
+      intent,
+      indexer: extras.projectIndexer,
+    });
+    return { handled: true, result };
+  }
+
+  if (PROJECT_MEMORY_TOOL_NAMES.has(name)) {
+    const result = executeProjectMemoryTool({
+      store,
+      execution,
+      ctx,
+      name,
+      input,
+      intent,
+      controlActions: extras?.controlActions,
+      markProjectInternalWrite: extras?.markProjectInternalWrite,
     });
     return { handled: true, result };
   }

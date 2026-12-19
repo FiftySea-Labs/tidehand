@@ -1,7 +1,12 @@
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
-import { collapseGitWorktreeRoot, findProjectForExecutor, readProjectImmutableDirsSync } from './project-scope';
+import {
+  collapseGitWorktreeRoot,
+  findProjectForExecutor,
+  normalizeProjectRelPath,
+  readProjectImmutableDirsSync,
+} from './project-scope';
 import { normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
 import {
   isExternalGroupChannel,
@@ -22,6 +27,9 @@ export interface WorkspacePrincipalPolicy {
   readonly projects?: {
     readonly defaultMode?: string;
     readonly grants?: Readonly<Record<string, string>>;
+    readonly scopes?: Readonly<
+      Record<string, { readonly excludedSubdirs?: readonly string[]; readonly conversationMode?: string }>
+    >;
   };
   readonly capabilities?: {
     readonly workspaceApplyUndo?: boolean;
@@ -35,7 +43,9 @@ export type WorkspacePolicyInfo = {
   workspacePath?: string;
   readWorkspacePath?: string;
   projectId?: string;
+  projectRootPath?: string;
   immutableDirs?: string[];
+  excludedSubdirs?: string[];
   policy: 'ask' | 'workspace_auto' | 'trusted';
   allowWorkspaceWrite: boolean;
   isEphemeralOutput?: boolean;
@@ -140,9 +150,20 @@ export function resolveExecutorWorkspace(
         ? undefined
         : rawEntityWorkspace;
   const immutableDirs = workspacePath ? readProjectImmutableDirsSync(workspacePath) : [];
+  const rawExcludedSubdirs =
+    isNonOwner && linkedProject && canInheritProjectRoot
+      ? (principalPolicy?.projects?.scopes?.[linkedProject.id]?.excludedSubdirs ?? [])
+      : [];
+  const excludedSubdirs = rawExcludedSubdirs
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map(normalizeProjectRelPath)
+    .filter((entry) => entry.length > 0 && !entry.split('/').includes('..'));
   const projectMeta = {
-    ...(linkedProject && canInheritProjectRoot ? { projectId: linkedProject.id } : {}),
+    ...(linkedProject && canInheritProjectRoot
+      ? { projectId: linkedProject.id, projectRootPath: linkedProject.rootPath }
+      : {}),
     ...(immutableDirs.length > 0 ? { immutableDirs } : {}),
+    ...(excludedSubdirs.length > 0 ? { excludedSubdirs } : {}),
   };
 
   // Fail-closed: non-owner external IM turns (DM guests and group members) never inherit

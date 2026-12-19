@@ -27,7 +27,7 @@ import { Icon, type IconName } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import { toast } from '../../ui/toast';
 
-const ENTITY_ROUTE_RE = /^(?:bots|flows)\/[A-Za-z0-9._-]+$/;
+const ENTITY_ROUTE_RE = /^(?:(?:bots|flows|projects)\/[A-Za-z0-9._-]+|inbox)$/;
 const LONG_LIST_COLLAPSE_THRESHOLD = 6;
 
 const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
@@ -89,6 +89,12 @@ function resolveActionNavigation(item: ControlActionRecord): { path: string; lab
     };
   }
   if (ENTITY_ROUTE_RE.test(candidate)) {
+    if (candidate === 'inbox') {
+      return { path: candidate, labelKey: 'desktop.execution.action.view' };
+    }
+    if (candidate.startsWith('projects/')) {
+      return { path: candidate, labelKey: 'desktop.execution.action.view' };
+    }
     if (candidate.startsWith('bots/')) {
       return { path: candidate, labelKey: 'desktop.execution.action.viewBot' };
     }

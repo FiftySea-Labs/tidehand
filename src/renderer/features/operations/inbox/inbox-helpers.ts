@@ -125,6 +125,34 @@ export function partitionMixedDismissTargets(items: readonly UnifiedInboxItem[])
   return byKind;
 }
 
+export function buildApplyInboxMemoryRpc(
+  item: UnifiedInboxItem,
+  editedText?: string,
+  tier?: 'essential' | 'searchable',
+): { action: string; input: Record<string, unknown> } {
+  if (item.kind === 'project_memory_proposal') {
+    return {
+      action: 'projects.memory.proposals.apply',
+      input: {
+        projectId: item.payload.projectId,
+        proposalId: item.payload.proposalId ?? item.ref,
+        ...(editedText ? { editedContent: editedText, forceOverwrite: true } : {}),
+        ...(item.payload.hasConflict === true ? { forceOverwrite: true } : {}),
+      },
+    };
+  }
+  return {
+    action: 'memory.applyCandidate',
+    input: {
+      botId: item.payload.botId,
+      candidateId: item.payload.candidateId,
+      expectedVersion: item.payload.version,
+      ...(editedText ? { editedText } : {}),
+      ...(tier ? { tier } : {}),
+    },
+  };
+}
+
 export function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(

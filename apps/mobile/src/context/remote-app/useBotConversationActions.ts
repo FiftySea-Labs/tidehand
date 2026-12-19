@@ -46,6 +46,8 @@ import type { PairedHostCredential } from '../../transport/secureStore';
 import { createBotConversationsLoader, type InFlightBotConversationLoad } from './botConversationListLoader';
 import {
   buildAttachmentLocalUriMap,
+  buildBotSendResolutionMeta,
+  moveOptimisticMessageToSession,
   removeQueuedSessionRun,
   resolveQueuedSendLabel,
   shouldQueueBotSendOptimistically,
@@ -799,14 +801,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         locale: localeInfo?.languageTag ?? undefined,
         location: location ?? undefined,
       });
-      let res: {
-        sessionId?: string;
-        messageId?: string;
-        runId?: string;
-        queued?: boolean;
-        requestId?: string;
-        resolvedAttentionId?: string;
-      };
+      let res: Awaited<ReturnType<typeof ctrl.sendMessage>>;
       try {
         res = await ctrl.sendMessage({
           botId,
@@ -852,22 +847,33 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         }
         throw err;
       }
+      const sendMeta = buildBotSendResolutionMeta(sessionId, res);
+      const effectiveSessionId = sendMeta.sessionId;
+      if (effectiveSessionId !== sessionId) {
+        setMessagesBySession((prev) => moveOptimisticMessageToSession(prev, sessionId, effectiveSessionId, optimistic));
+      }
       if (optimisticQueueId) setQueuedBySession((prev) => removeQueuedSessionRun(prev, sessionId, optimisticQueueId));
       if (res.queued === true && res.runId && !res.resolvedAttentionId) {
         if (!optimisticQueueId) {
           setMessagesBySession((prev) => ({
             ...prev,
-            [sessionId]: (prev[sessionId] ?? []).filter((m) => m.id !== optimistic.id),
+            [effectiveSessionId]: (prev[effectiveSessionId] ?? []).filter((m) => m.id !== optimistic.id),
           }));
         }
-        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
-        setQueuedBySession((prev) => upsertQueuedSessionRun(prev, sessionId, { runId: res.runId!, text: queueLabel }));
-        return;
+        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId: effectiveSessionId });
+        setQueuedBySession((prev) =>
+          upsertQueuedSessionRun(prev, effectiveSessionId, { runId: res.runId!, text: queueLabel }),
+        );
+        return sendMeta;
       }
-      if (optimisticQueueId) {
-        setMessagesBySession((prev) => ({ ...prev, [sessionId]: [...(prev[sessionId] ?? []), optimistic] }));
+      if (optimisticQueueId && effectiveSessionId === sessionId) {
+        setMessagesBySession((prev) => ({
+          ...prev,
+          [effectiveSessionId]: [...(prev[effectiveSessionId] ?? []), optimistic],
+        }));
       }
-      registerSentRunAndRefresh(ctrl, hostId, botId, sessionId, res, localUriById);
+      registerSentRunAndRefresh(ctrl, hostId, botId, effectiveSessionId, res, localUriById);
+      return sendMeta;
     },
     [
       activeHostRef,

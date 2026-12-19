@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
 import { VIDEO_PREVIEW_CAPABILITY } from '@tidehand/remote-protocol';
 import { HostError, type AttachmentMeta, type Data, type Item, type ObjectRef } from '../../../shared/host';
+import { MAX_PROJECT_BINARY_STREAM_BYTES, type ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { getBotGrantMode, getFlowGrantMode, isOwnerPolicy } from '../acl';
+import { getBotGrantMode, getFlowGrantMode, isBotWritable, isOwnerPolicy } from '../acl';
 import { defaultReadUsageFromStore } from '../acl/store';
 import { localDayKey } from '../acl/types';
 import type { GatewayNativeActionHandler } from './types';
@@ -110,6 +113,117 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
     ok: true,
     value: ctx.transferManager.cancelTransfer(device.deviceId, input),
   }),
+
+  'projects.files.commitUpload': async (ctx, input, device, policy) => {
+    const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+    const transferId = typeof input.transferId === 'string' ? input.transferId.trim() : '';
+    if (!projectId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'projectId' } } };
+    if (!transferId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'transferId' } } };
+
+    const consumed = ctx.transferManager.consumeRawTransferBytes(device.deviceId, transferId, {
+      expectedOwner: { kind: 'project', id: projectId },
+    });
+    if (!consumed.ok) {
+      return {
+        ok: false,
+        error: { code: consumed.code, ...(consumed.details ? { details: consumed.details } : {}) },
+      };
+    }
+
+    const fileName =
+      typeof input.fileName === 'string' && input.fileName.trim() ? input.fileName.trim() : consumed.name;
+    const origin = ctx.buildAuthoritativeOrigin(device, policy);
+    const saved = await ctx.invokeHostAction('projects.files.commitUpload', {
+      projectId,
+      bytes: consumed.bytes,
+      fileName,
+      ...(input.targetRelDir !== undefined ? { targetRelDir: input.targetRelDir } : {}),
+      origin,
+    });
+    if (!saved.ok || !saved.value || typeof saved.value !== 'object') {
+      return saved;
+    }
+
+    const resultValue = { ...(saved.value as { relPath: string; size: number; sha256: string; sessionId?: string }) };
+    if (input.autoTriggerLeadBot === true && typeof resultValue.relPath === 'string' && resultValue.relPath) {
+      const project = ctx.store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      const leadBotId = project?.leadBotId;
+      const canWriteLeadBot = Boolean(
+        leadBotId && (isOwnerPolicy(policy) || isBotWritable(getBotGrantMode(policy, leadBotId))),
+      );
+      if (leadBotId && canWriteLeadBot) {
+        const note = typeof input.note === 'string' ? input.note.trim().slice(0, 1000) : '';
+        const promptText = note
+          ? `Saved \`${resultValue.relPath}\` into this project.\n\nNote: ${note}\n\nPlease review and summarize it.`
+          : `Saved \`${resultValue.relPath}\` into this project. Please review and summarize its key takeaways.`;
+        try {
+          const sent = await ctx.invokeHostAction('conversations.send', {
+            botId: leadBotId,
+            requestId: randomUUID(),
+            text: promptText,
+            contextRefs: [{ kind: 'file', id: resultValue.relPath, label: basename(resultValue.relPath) }],
+            origin,
+          });
+          if (sent.ok && sent.value && typeof sent.value === 'object') {
+            const sid = (sent.value as { sessionId?: unknown }).sessionId;
+            if (typeof sid === 'string' && sid) {
+              resultValue.sessionId = sid;
+            }
+          }
+        } catch {
+          // Best-effort follow-up trigger; the saved file result still succeeds cleanly.
+        }
+      }
+    }
+
+    return { ok: true, value: resultValue };
+  },
+
+  'projects.files.downloadInit': async (ctx, input, device, policy) => {
+    const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+    const rawRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+    if (!projectId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'projectId' } } };
+    if (!rawRelPath) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'relPath' } } };
+
+    const origin = ctx.buildAuthoritativeOrigin(device, policy);
+    const loaded = await ctx.invokeHostAction('projects.files.downloadInit', {
+      projectId,
+      relPath: rawRelPath,
+      origin,
+    });
+    if (!loaded.ok || !loaded.value || typeof loaded.value !== 'object') {
+      return loaded;
+    }
+
+    const file = loaded.value as {
+      projectId?: string;
+      relPath?: string;
+      name?: string;
+      mimeType?: string;
+      bytes?: Buffer;
+    };
+    if (!Buffer.isBuffer(file.bytes) || !file.name || !file.relPath) {
+      return { ok: false, error: { code: 'RESOURCE_UNREADABLE' } };
+    }
+    try {
+      const chunkSize = typeof input.chunkSize === 'number' ? input.chunkSize : undefined;
+      return {
+        ok: true,
+        value: ctx.transferManager.initProjectFileDownload(device.deviceId, {
+          projectId,
+          relPath: file.relPath,
+          name: file.name,
+          mimeType: file.mimeType || 'application/octet-stream',
+          bytes: file.bytes,
+          maxBytes: MAX_PROJECT_BINARY_STREAM_BYTES,
+          chunkSize,
+        }),
+      };
+    } catch (error) {
+      if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
+      return { ok: false, error: { code: 'APPLICATION_ERROR' } };
+    }
+  },
 
   'remote.transferPullChunk': async (ctx, input, device) => {
     try {

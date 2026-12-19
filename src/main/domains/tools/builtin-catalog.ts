@@ -47,6 +47,12 @@ import {
   PROACTIVE_QUEUE_BRIEFING_SPEC,
   PROACTIVE_STAY_SILENT_SPEC,
 } from '../proactive-tools';
+import {
+  PROJECT_MEMORY_PROPOSE_SPEC,
+  PROJECT_MEMORY_READ_SPEC,
+  PROJECT_MEMORY_WRITE_SPEC,
+} from '../projects/memory-tools';
+import { PROJECT_SEARCH_SPEC } from '../projects/search-tool';
 import { ALL_SCHEDULE_SPECS } from '../schedule-tools';
 import { REQUEST_MCP_SETUP_SPEC, REQUEST_SECRET_HANDOFF_SPEC, VAULT_LIST_SPEC } from '../secret-handoff-tools';
 import { SESSION_LIFECYCLE_TOOL_SPECS } from '../session-tools';
@@ -183,6 +189,11 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     DOCS_MAKE_DOCX_SPEC,
     DOCS_MAKE_PPTX_SPEC,
     DOCS_RENDER_PDF_SPEC,
+    // Projects (Shared Memory & Full-Text Search)
+    PROJECT_MEMORY_READ_SPEC,
+    PROJECT_MEMORY_WRITE_SPEC,
+    PROJECT_MEMORY_PROPOSE_SPEC,
+    PROJECT_SEARCH_SPEC,
     // Built-in Browser
     ...BUILTIN_BROWSER_SPECS,
     // Engineering & Declarative Owner Modules

@@ -81,6 +81,8 @@ export interface BotChatFloatingComposerBodyProps {
   onPasteError?: (error: PastedNativeError) => void;
   onComposerFocusChange: (focused: boolean) => void;
   onSend: () => void;
+  quickActionsSlot?: React.ReactNode;
+  composerCollarSlot?: React.ReactNode;
 }
 
 export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyProps) {
@@ -156,6 +158,8 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
 
   return (
     <View style={{ width: '100%', maxWidth, gap: 8 }}>
+      {props.quickActionsSlot ?? null}
+      {props.composerCollarSlot ?? null}
       <BotChatComposerAttachmentsBar
         language={language}
         quotedMessage={quotedMessage}

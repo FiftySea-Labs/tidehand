@@ -142,6 +142,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'attention_responses',
       'runs',
       'memory_candidates',
+      'project_memory_proposals',
       'flow_optimization_suggestions',
       'skill_learning_suggestions',
       'follow_ups',
@@ -221,6 +222,8 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'projects',
       'project_automation_consents',
       'project_file_index',
+      'project_memory_proposals',
+      'project_files',
       'bots',
       'group_chats',
       'flows',
@@ -301,7 +304,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     return ['remote_clients'];
   }
   if (action === 'remote.listLocalAclTargets') {
-    return ['bots', 'group_chats', 'flows'];
+    return ['bots', 'group_chats', 'flows', 'projects'];
   }
   if (action.startsWith('remote.')) {
     return [

@@ -8,6 +8,7 @@ import {
   inlineChatMath,
   isStaticSvgMarkup,
   parseMentionTokens,
+  parsePdfPageCitations,
   scanMarkdownFences,
   type MentionKind,
 } from '@tidehand/composer-kit';
@@ -139,6 +140,34 @@ function renderMentionPlaceholders(source: string): { text: string; tokens: Map<
   }
   text = text.replace(new RegExp(`${codePrefix}(\\d+)END`, 'g'), (_, idx: string) => codeSpans[Number(idx)] ?? '');
   return { text, tokens };
+}
+
+const PDF_CITE_ICON_SVG =
+  '<svg class="md-link-icon md-pdf-cite-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5h4.5a2 2 0 0 1 2 2v8a1.5 1.5 0 0 0-1.5-1.5H2v-8.5z"/><path d="M14 3.5H9.5a2 2 0 0 0-2 2v8a1.5 1.5 0 0 1 1.5-1.5H14v-8.5z"/></svg>';
+
+function renderPdfCitationPlaceholders(source: string): { text: string; tokens: Map<string, string> } {
+  const tokens = new Map<string, string>();
+  if (!source.includes('[')) return { text: source, tokens };
+  const citations = parsePdfPageCitations(source);
+  if (citations.length === 0) return { text: source, tokens };
+
+  let prefix = 'TIDEHANDPDFCITE';
+  while (source.includes(prefix)) prefix += 'X';
+  let out = '';
+  let cursor = 0;
+  let seq = 0;
+  for (const cite of citations) {
+    if (cite.start > cursor) out += source.slice(cursor, cite.start);
+    const key = `${prefix}${seq++}END`;
+    const fileAttr = cite.fileName ? ` data-pdf-cite-file="${escapeHtml(cite.fileName)}"` : '';
+    const endAttr = cite.endPage !== undefined ? ` data-pdf-cite-end-page="${cite.endPage}"` : '';
+    const html = `<span role="link" tabindex="0" class="md-link md-link-chip md-pdf-cite-chip" data-pdf-cite-page="${cite.page}"${endAttr}${fileAttr} title="${escapeHtml(cite.label)}">${PDF_CITE_ICON_SVG}<span class="md-link-chip-label md-pdf-cite-label">${escapeHtml(cite.label)}</span></span>`;
+    tokens.set(key, html);
+    out += key;
+    cursor = cite.end;
+  }
+  if (cursor < source.length) out += source.slice(cursor);
+  return { text: out, tokens };
 }
 
 function tokensContainImage(tokens: readonly Token[] | undefined): boolean {
@@ -499,8 +528,13 @@ export function splitMarkdownSegments(raw: string): ContentSegment[] {
   return segments;
 }
 
-export function renderProseHtml(text: string, allowRemoteImages: boolean, loadImageLabel: string): string {
-  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}\u0000${text}`;
+export function renderProseHtml(
+  text: string,
+  allowRemoteImages: boolean,
+  loadImageLabel: string,
+  enablePdfCitations = false,
+): string {
+  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}\u0000${text}`;
   const cached = lruGet(proseHtmlCache, cacheKey);
   if (cached !== undefined) {
     proseCacheHits += 1;
@@ -508,30 +542,47 @@ export function renderProseHtml(text: string, allowRemoteImages: boolean, loadIm
   }
   proseCacheMisses += 1;
   const { text: withMentions, tokens: mentionTokens } = renderMentionPlaceholders(text);
+  const { text: prepared, tokens: citeTokens } = enablePdfCitations
+    ? renderPdfCitationPlaceholders(withMentions)
+    : { text: withMentions, tokens: new Map<string, string>() };
   const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
-  let html = parser.parse(withMentions, { async: false }) as string;
+  let html = parser.parse(prepared, { async: false }) as string;
   if (!allowRemoteImages && html.includes(REMOTE_IMAGE_LOAD_LABEL_TOKEN)) {
     html = html.replaceAll(REMOTE_IMAGE_LOAD_LABEL_TOKEN, escapeHtml(loadImageLabel));
   }
   for (const [key, rendered] of mentionTokens) {
     html = html.replaceAll(key, () => rendered);
   }
+  for (const [key, rendered] of citeTokens) {
+    html = html.replaceAll(key, () => rendered);
+  }
   lruSet(proseHtmlCache, cacheKey, html, PROSE_CACHE_LIMIT);
   return html;
 }
 
-export function renderInlineCellHtml(text: string, allowRemoteImages: boolean, loadImageLabel: string): string {
+export function renderInlineCellHtml(
+  text: string,
+  allowRemoteImages: boolean,
+  loadImageLabel: string,
+  enablePdfCitations = false,
+): string {
   if (!text) return '';
-  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}\u0000${text}`;
+  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}\u0000${text}`;
   const cached = lruGet(inlineCellHtmlCache, cacheKey);
   if (cached !== undefined) return cached;
   const { text: withMentions, tokens: mentionTokens } = renderMentionPlaceholders(text);
+  const { text: prepared, tokens: citeTokens } = enablePdfCitations
+    ? renderPdfCitationPlaceholders(withMentions)
+    : { text: withMentions, tokens: new Map<string, string>() };
   const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
-  let html = parser.parseInline(withMentions, { async: false }) as string;
+  let html = parser.parseInline(prepared, { async: false }) as string;
   if (!allowRemoteImages && html.includes(REMOTE_IMAGE_LOAD_LABEL_TOKEN)) {
     html = html.replaceAll(REMOTE_IMAGE_LOAD_LABEL_TOKEN, escapeHtml(loadImageLabel));
   }
   for (const [key, rendered] of mentionTokens) {
+    html = html.replaceAll(key, () => rendered);
+  }
+  for (const [key, rendered] of citeTokens) {
     html = html.replaceAll(key, () => rendered);
   }
   lruSet(inlineCellHtmlCache, cacheKey, html, INLINE_CELL_CACHE_LIMIT);

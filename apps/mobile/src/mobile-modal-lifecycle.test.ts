@@ -162,7 +162,9 @@ test('All mobile screens and components route native Modal through SafeModal to 
 });
 
 test('BOT chat, Group chat, and Flow detail use AnchoredHeaderMenu and keep KeyboardStickyView mounted', () => {
-  const botScreen = readFileSync(join(mobileRoot, 'app/bots/[botId]/index.tsx'), 'utf8');
+  const botScreen = ['src/features/bots/EmbeddedBotChatView.tsx', 'src/features/bots/BotChatFloatingComposerDock.tsx']
+    .map((rel) => readFileSync(join(mobileRoot, rel), 'utf8'))
+    .join('\n');
   assert.match(botScreen, /<AnchoredHeaderMenu/);
   assert.match(botScreen, /createModalTransitionController/);
   assert.match(botScreen, /<KeyboardStickyView\s+enabled=\{!anyModalOpen\}/);
@@ -178,7 +180,7 @@ test('BOT chat, Group chat, and Flow detail use AnchoredHeaderMenu and keep Keyb
   assert.doesNotMatch(flowScreen, /scheduleNextModal/);
   assert.doesNotMatch(flowScreen, /\{show(?:DefinitionModal|MoreMenu|EditFlow|AddSchedule|DiffModal)\s*\?/);
 
-  const groupScreen = readFileSync(join(mobileRoot, 'app/groups/[groupId]/index.tsx'), 'utf8');
+  const groupScreen = readFileSync(join(mobileRoot, 'src/features/groups/EmbeddedGroupChatView.tsx'), 'utf8');
   assert.match(groupScreen, /<KeyboardStickyView\s+enabled=\{!anyModalOpen\}/);
   assert.doesNotMatch(groupScreen, /const GroupComposerContainer\s*=\s*anyModalOpen/);
   assert.doesNotMatch(groupScreen, /\{showInspector\s*\?/);

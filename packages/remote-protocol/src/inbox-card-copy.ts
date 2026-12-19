@@ -148,6 +148,22 @@ export function resolveInboxItemFullCopy(
     };
   }
 
+  if (item.kind === 'project_memory_proposal') {
+    const projectName = cleanMultiline(payload.projectName);
+    const targetFileName = cleanMultiline(payload.targetFileName) || 'MEMORY.md';
+    const heading =
+      projectName && targetFileName ? `${projectName} · ${targetFileName}` : fallbackTitle || targetFileName;
+    const proposed = cleanMultiline(payload.proposedContent) || fallbackSummary;
+    const rationale = cleanMultiline(payload.rationale);
+    return {
+      title: heading,
+      summary: rationale || proposed,
+      ...(proposed && rationale ? { detailBody: proposed } : {}),
+      isDeferredBriefing: false,
+      sourceLinkKind,
+    };
+  }
+
   if (item.kind === 'follow_up') {
     const followUp = asRecord(payload.followUp);
     const title = cleanMultiline(followUp?.title) || fallbackTitle;

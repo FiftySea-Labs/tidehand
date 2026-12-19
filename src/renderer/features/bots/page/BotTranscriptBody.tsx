@@ -109,6 +109,7 @@ export interface BotTranscriptBodyProps {
   onInsertDraft: (text: string) => void;
   onDismissFailedRun: (runId: string) => void;
   onNotice: (text: string) => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   modelSetupBannerMode?: ModelSetupBannerMode;
   share?: DesktopConversationShareController;
   onStepsCollapse?: () => void;
@@ -408,6 +409,7 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
       onA2uiAction={props.onA2uiAction}
       onMcpAppMessage={props.onSendMessage}
       onReadyContinue={props.onSendMessage}
+      onOpenPdfCitation={props.onOpenPdfCitation}
       onOpenMemoryPanel={props.onOpenMemoryPanel}
       onInsertDraft={props.onInsertDraft}
       onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}

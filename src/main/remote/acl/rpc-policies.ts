@@ -1,5 +1,6 @@
 import { SKILL_OWNER_RPC_ACTIONS } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
+import { findProjectForExecutor } from '../../policy/project-scope';
 import {
   canAccessBotMemory,
   canApproveAttention,
@@ -8,6 +9,7 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectConversationMode,
   getProjectGrantMode,
   isBotReadable,
   isBotWritable,
@@ -40,9 +42,8 @@ import {
   evalTransferInitPolicy,
   evalTurnChangesApplyPolicy,
   evalTurnChangesReadPolicy,
-  PROJECT_COLLABORATE_ACTIONS,
   PROJECT_OWNER_ONLY_ACTIONS,
-  PROJECT_READ_ACTIONS,
+  PROJECT_RPC_ACL_RULES,
 } from './rpc-policy-evaluators';
 import { OWNER_PRINCIPAL_ID, type AclDecision, type PrincipalAclPolicy } from './types';
 
@@ -291,9 +292,18 @@ const evalFlowHandoffToBot: RpcAclEvaluator = (ctx, policy, input) => {
     }
     if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
       const sess = ctx.store.get<
-        Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        Item & {
+          groupChatId?: string;
+          projectId?: string;
+          ownerPrincipalId?: string;
+          visibility?: 'private' | 'shared';
+        }
       >('group_sessions', input.sessionId.trim());
-      if (!sess || sess.groupChatId !== groupChatId || !canWriteGroupSession(policy, groupMode, sess)) {
+      if (
+        !sess ||
+        sess.groupChatId !== groupChatId ||
+        !canWriteGroupSession(policy, groupMode, sess, { store: ctx.store, groupChatId })
+      ) {
         return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
       }
     }
@@ -917,8 +927,17 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
           const check = ctx.checkSessionAccess(policy, botId, input.sessionId.trim(), true);
           if (!check.allowed) return check;
-        } else if (input.visibility === 'shared' && mode !== 'chat_shared') {
-          return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+        } else if (input.visibility === 'shared') {
+          const explicitProjectId =
+            typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
+          const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'bot', botId)?.id;
+          if (projectId) {
+            if (getProjectConversationMode(policy, projectId) !== 'shared') {
+              return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+            }
+          } else if (mode !== 'chat_shared') {
+            return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+          }
         }
         const attachCheck = ctx.checkAttachmentsOwnership(policy, botId, input.attachmentIds);
         if (!attachCheck.allowed) return attachCheck;
@@ -1162,8 +1181,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       },
     },
   },
-  ruleEntries(PROJECT_READ_ACTIONS, { kind: 'project_read' }),
-  ruleEntries(PROJECT_COLLABORATE_ACTIONS, { kind: 'project_collaborate' }),
+  PROJECT_RPC_ACL_RULES,
 );
 
 export function evaluateRpcAclPolicy(

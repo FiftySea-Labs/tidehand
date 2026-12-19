@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { HostError, type Store } from '../../../shared/host';
 import {
   MAX_PROJECT_PINNED_FILES,
@@ -28,6 +28,60 @@ function sanitizeInstructionsFileName(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   return ALLOWED_INSTRUCTIONS_FILES.has(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * Validates and normalizes a project `inboxDir` relative path.
+ * - `null`, `undefined`, or empty/whitespace string normalizes to `undefined` (project root `""`).
+ * - Rejects absolute paths, `..`, `.`, `.tidehand`, `.git`, and NUL bytes.
+ */
+export function validateInboxDirInput(raw: unknown): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    throw new HostError('INVALID_FIELD', { field: 'inboxDir', reason: 'inboxDir must be a string or null.' });
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (
+    trimmed.includes('\0') ||
+    isAbsolute(trimmed) ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\') ||
+    /^[a-zA-Z]:[\\/]/.test(trimmed)
+  ) {
+    throw new HostError('INVALID_FIELD', { field: 'inboxDir', reason: 'inboxDir must be a project-relative path.' });
+  }
+  const rawSegments = trimmed.split(/[\\/]+/).filter((seg) => seg.length > 0);
+  if (rawSegments.length === 0) return undefined;
+  for (const seg of rawSegments) {
+    const lower = seg.toLowerCase();
+    if (seg === '.' || seg === '..' || lower === PROJECT_METADATA_DIR || lower === '.git') {
+      throw new HostError('INVALID_FIELD', {
+        field: 'inboxDir',
+        reason: 'inboxDir cannot traverse parent directories or target .tidehand/.git.',
+      });
+    }
+  }
+  const normalized = normalizeProjectRelPath(trimmed);
+  if (!normalized) return undefined;
+  const normalizedSegments = normalized.split('/');
+  if (
+    normalizedSegments.some((seg) => {
+      const lower = seg.toLowerCase();
+      return !seg || seg === '.' || seg === '..' || lower === PROJECT_METADATA_DIR || lower === '.git';
+    })
+  ) {
+    throw new HostError('INVALID_FIELD', { field: 'inboxDir' });
+  }
+  return normalized;
+}
+
+function sanitizeInboxDir(raw: unknown): string | undefined {
+  try {
+    return validateInboxDirInput(raw);
+  } catch {
+    return undefined;
+  }
 }
 
 export function sha256Utf8(content: string): string {
@@ -125,6 +179,7 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
     : undefined;
 
   const safeInstructionsFile = sanitizeInstructionsFileName(raw.instructionsFile);
+  const safeInboxDir = sanitizeInboxDir(raw.inboxDir);
 
   return {
     schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
@@ -134,11 +189,10 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
     ...(typeof raw.templateId === 'string' && raw.templateId.trim() ? { templateId: raw.templateId.trim() } : {}),
     ...(typeof raw.templateVersion === 'number' ? { templateVersion: raw.templateVersion } : {}),
     ...(safeInstructionsFile ? { instructionsFile: safeInstructionsFile } : {}),
-    ...(typeof raw.inboxDir === 'string' && raw.inboxDir.trim()
-      ? { inboxDir: normalizeProjectRelPath(raw.inboxDir) }
-      : {}),
+    ...(safeInboxDir ? { inboxDir: safeInboxDir } : {}),
     ...(immutableDirs ? { immutableDirs } : {}),
     ...(pinnedFiles ? { pinnedFiles } : {}),
+    ...(typeof raw.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: raw.autoRolloverEnabled } : {}),
     ...(Array.isArray(raw.actions) ? { actions: raw.actions } : {}),
   };
 }

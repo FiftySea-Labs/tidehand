@@ -1,5 +1,9 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { HostError } from '../../shared/host';
 
@@ -8,11 +12,46 @@ const MAX_PDF_INFLATED_STREAM_BYTES = 8 * 1024 * 1024;
 const MAX_PDF_TOTAL_INFLATED_BYTES = 32 * 1024 * 1024;
 const MAX_EXTRACTED_CHARS = 512_000;
 
+export const MAX_PDF_DEEP_READ_BYTES = 30 * 1024 * 1024; // 30 MiB
+export const MAX_PDF_DEEP_READ_PAGES = 500;
+export const MAX_PDF_DEEP_READ_CHARS = 1_000_000;
+export const PDF_DEEP_READ_TIMEOUT_MS = 20_000;
+
 export interface PdfExtractResult {
   text: string;
   pageCount: number;
   engine: 'pdftotext' | 'builtin';
   truncated: boolean;
+}
+
+export interface PdfPageEntry {
+  page: number;
+  charCount: number;
+  text: string;
+}
+
+export interface PdfOutlineItem {
+  title: string;
+  page: number;
+  children?: PdfOutlineItem[];
+}
+
+export interface PdfPagesExtractResult {
+  sha256: string;
+  pageCount: number;
+  outline: PdfOutlineItem[];
+  pages: PdfPageEntry[];
+  engine: 'pdftotext' | 'pdfjs' | 'builtin';
+  truncated: boolean;
+}
+
+export interface ExtractPdfPagesOptions {
+  maxPages?: number;
+  maxChars?: number;
+  timeoutMs?: number;
+  includeOutline?: boolean;
+  /** Force skipping `pdftotext` (useful for testing `pdfjs-dist` fallback). */
+  disablePdftotext?: boolean;
 }
 
 function decodePdfLiteralString(raw: string): string {
@@ -381,4 +420,426 @@ export function extractPdfText(filePath: string, maxChars: number = MAX_EXTRACTE
     engine: 'builtin',
     truncated,
   };
+}
+
+/**
+ * Splits `pdftotext` UTF-8 output on `\f` form-feed page breaks into exact 1-indexed
+ * page entries while respecting page count and total character guardrails.
+ */
+export function splitPdftotextPages(
+  rawOutput: string,
+  maxPages: number = MAX_PDF_DEEP_READ_PAGES,
+  maxChars: number = MAX_PDF_DEEP_READ_CHARS,
+): { pages: PdfPageEntry[]; totalPages: number; truncated: boolean } {
+  const normalized = rawOutput.replace(/\r\n?/g, '\n');
+  const rawSegments = normalized.split('\f');
+  // `pdftotext` appends a trailing `\f` after the final page; drop only that single trailing empty segment.
+  if (rawSegments.length > 1 && rawSegments[rawSegments.length - 1] === '') {
+    rawSegments.pop();
+  }
+  const totalPages = Math.max(1, rawSegments.length);
+  const pages: PdfPageEntry[] = [];
+  let usedChars = 0;
+  let charTruncated = false;
+  const pageTruncated = rawSegments.length > maxPages;
+
+  const limit = Math.min(rawSegments.length, maxPages);
+  for (let i = 0; i < limit; i += 1) {
+    let text = rawSegments[i]!.replace(/[ \t]+\n/g, '\n').trim();
+    const remaining = maxChars - usedChars;
+    if (remaining <= 0) {
+      charTruncated = true;
+      break;
+    }
+    if (text.length > remaining) {
+      text = text.slice(0, remaining);
+      charTruncated = true;
+    }
+    pages.push({ page: i + 1, charCount: text.length, text });
+    usedChars += text.length;
+    if (charTruncated) break;
+  }
+
+  return { pages, totalPages, truncated: pageTruncated || charTruncated };
+}
+
+function tryPdftotextAsync(filePath: string, timeoutMs: number): Promise<string | null> {
+  if (process.env.TIDEHAND_DISABLE_PDFTOTEXT === '1') return Promise.resolve(null);
+  const bins = ['pdftotext', '/opt/homebrew/bin/pdftotext', '/usr/local/bin/pdftotext'];
+
+  const attempt = (idx: number): Promise<string | null> => {
+    if (idx >= bins.length) return Promise.resolve(null);
+    return new Promise((resolveAttempt) => {
+      execFile(
+        bins[idx]!,
+        ['-enc', 'UTF-8', '-layout', filePath, '-'],
+        {
+          encoding: 'utf8',
+          maxBuffer: 16 * 1024 * 1024,
+          timeout: timeoutMs,
+        },
+        (err, stdout) => {
+          if (!err && typeof stdout === 'string') {
+            resolveAttempt(stdout);
+            return;
+          }
+          void attempt(idx + 1).then(resolveAttempt);
+        },
+      );
+    });
+  };
+  return attempt(0);
+}
+
+interface PdfjsLegacyTextItem {
+  str?: string;
+  hasEOL?: boolean;
+}
+
+interface PdfjsLegacyOutlineNode {
+  title?: string;
+  dest?: string | unknown[] | null;
+  items?: PdfjsLegacyOutlineNode[];
+}
+
+interface PdfjsLegacyDocument {
+  numPages: number;
+  getPage(pageNumber: number): Promise<{
+    getTextContent(): Promise<{ items: PdfjsLegacyTextItem[] }>;
+    cleanup?(): void;
+  }>;
+  getOutline(): Promise<PdfjsLegacyOutlineNode[] | null>;
+  getDestination(id: string): Promise<unknown[] | null>;
+  getPageIndex(ref: unknown): Promise<number>;
+  cleanup?(): Promise<void> | void;
+}
+
+interface PdfjsLegacyModule {
+  GlobalWorkerOptions?: { workerSrc?: string };
+  getDocument(params: Record<string, unknown>): {
+    promise: Promise<PdfjsLegacyDocument>;
+    destroy?(): Promise<void> | void;
+  };
+}
+
+let cachedPdfjsRuntime: {
+  mod: PdfjsLegacyModule;
+  cMapUrl?: string;
+  standardFontDataUrl?: string;
+} | null = null;
+
+function resolvePdfjsAssets(): { workerUrl?: string; cMapUrl?: string; standardFontDataUrl?: string } {
+  try {
+    const anchor =
+      typeof __filename === 'string' && __filename
+        ? __filename
+        : pathToFileURL(process.argv[1] || `${process.cwd()}/index.js`).href;
+    const req = createRequire(anchor);
+    const workerPath = req.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    const pkgDir = dirname(dirname(dirname(workerPath)));
+    const cmapsDir = join(pkgDir, 'cmaps');
+    const fontsDir = join(pkgDir, 'standard_fonts');
+    const toDirUrl = (dir: string) => {
+      const href = pathToFileURL(dir).href;
+      return href.endsWith('/') ? href : `${href}/`;
+    };
+    return {
+      workerUrl: pathToFileURL(workerPath).href,
+      ...(existsSync(cmapsDir) ? { cMapUrl: toDirUrl(cmapsDir) } : {}),
+      ...(existsSync(fontsDir) ? { standardFontDataUrl: toDirUrl(fontsDir) } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function loadPdfjsLegacy(): Promise<{
+  mod: PdfjsLegacyModule;
+  cMapUrl?: string;
+  standardFontDataUrl?: string;
+}> {
+  if (cachedPdfjsRuntime) return cachedPdfjsRuntime;
+  const mod = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as PdfjsLegacyModule;
+  const assets = resolvePdfjsAssets();
+  if (assets.workerUrl && mod.GlobalWorkerOptions) {
+    mod.GlobalWorkerOptions.workerSrc = assets.workerUrl;
+  }
+  cachedPdfjsRuntime = {
+    mod,
+    cMapUrl: assets.cMapUrl,
+    standardFontDataUrl: assets.standardFontDataUrl,
+  };
+  return cachedPdfjsRuntime;
+}
+
+async function resolveOutlineDestPage(
+  doc: PdfjsLegacyDocument,
+  dest: string | unknown[] | null | undefined,
+): Promise<number | null> {
+  if (!dest) return null;
+  try {
+    const explicit = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+    if (!Array.isArray(explicit) || explicit.length === 0) return null;
+    const ref = explicit[0];
+    if (typeof ref === 'number' && Number.isInteger(ref) && ref >= 0) {
+      return ref + 1;
+    }
+    if (ref && typeof ref === 'object') {
+      const idx = await doc.getPageIndex(ref);
+      if (Number.isInteger(idx) && idx >= 0) return idx + 1;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function convertPdfjsOutline(
+  doc: PdfjsLegacyDocument,
+  nodes: readonly PdfjsLegacyOutlineNode[] | null | undefined,
+  depth = 0,
+): Promise<PdfOutlineItem[]> {
+  if (!nodes || nodes.length === 0 || depth > 6) return [];
+  const out: PdfOutlineItem[] = [];
+  for (const node of nodes.slice(0, 200)) {
+    const title = typeof node.title === 'string' ? node.title.replace(/\s+/g, ' ').trim() : '';
+    const page = (await resolveOutlineDestPage(doc, node.dest)) ?? 1;
+    const children =
+      Array.isArray(node.items) && node.items.length > 0 ? await convertPdfjsOutline(doc, node.items, depth + 1) : [];
+    if (title || children.length > 0) {
+      out.push({
+        title: title || `Page ${page}`,
+        page,
+        ...(children.length > 0 ? { children } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+function joinPdfjsTextItems(items: readonly PdfjsLegacyTextItem[]): string {
+  const parts: string[] = [];
+  for (const item of items) {
+    const str = typeof item.str === 'string' ? item.str : '';
+    if (str) parts.push(str);
+    if (item.hasEOL) parts.push('\n');
+    else if (str && !str.endsWith(' ')) parts.push(' ');
+  }
+  return parts
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function runWithTimeout<T>(timeoutMs: number, task: (checkExpired: () => void) => Promise<T>): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  const checkExpired = () => {
+    if (Date.now() > deadline) {
+      throw new HostError('TOOL_TIMEOUT', { message: `PDF extraction timed out after ${timeoutMs}ms.` });
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task(checkExpired),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new HostError('TOOL_TIMEOUT', { message: `PDF extraction timed out after ${timeoutMs}ms.` }));
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function extractWithPdfjs(
+  buf: Buffer,
+  options: {
+    maxPages: number;
+    maxChars: number;
+    timeoutMs: number;
+    includeOutline: boolean;
+    outlineOnly?: boolean;
+  },
+): Promise<{ pageCount: number; outline: PdfOutlineItem[]; pages: PdfPageEntry[]; truncated: boolean }> {
+  return runWithTimeout(options.timeoutMs, async (checkExpired) => {
+    const { mod, cMapUrl, standardFontDataUrl } = await loadPdfjsLegacy();
+    const loadingTask = mod.getDocument({
+      data: new Uint8Array(buf),
+      useSystemFonts: true,
+      disableFontFace: true,
+      isEvalSupported: false,
+      verbosity: 0,
+      ...(cMapUrl ? { cMapUrl, cMapPacked: true } : {}),
+      ...(standardFontDataUrl ? { standardFontDataUrl } : {}),
+    });
+    let doc: PdfjsLegacyDocument | undefined;
+    try {
+      doc = await loadingTask.promise;
+      checkExpired();
+      const pageCount = Math.max(1, doc.numPages);
+      let outline: PdfOutlineItem[] = [];
+      if (options.includeOutline) {
+        try {
+          const rawOutline = await doc.getOutline();
+          outline = await convertPdfjsOutline(doc, rawOutline);
+        } catch {
+          outline = [];
+        }
+      }
+      if (options.outlineOnly) {
+        return { pageCount, outline, pages: [], truncated: false };
+      }
+
+      const pages: PdfPageEntry[] = [];
+      let usedChars = 0;
+      let charTruncated = false;
+      const pageTruncated = pageCount > options.maxPages;
+      const limit = Math.min(pageCount, options.maxPages);
+      for (let pageNum = 1; pageNum <= limit; pageNum += 1) {
+        checkExpired();
+        const page = await doc.getPage(pageNum);
+        const content = await page.getTextContent();
+        page.cleanup?.();
+        let text = joinPdfjsTextItems(content.items ?? []);
+        const remaining = options.maxChars - usedChars;
+        if (remaining <= 0) {
+          charTruncated = true;
+          break;
+        }
+        if (text.length > remaining) {
+          text = text.slice(0, remaining);
+          charTruncated = true;
+        }
+        pages.push({ page: pageNum, charCount: text.length, text });
+        usedChars += text.length;
+        if (charTruncated) break;
+      }
+      return { pageCount, outline, pages, truncated: pageTruncated || charTruncated };
+    } finally {
+      try {
+        await doc?.cleanup?.();
+      } catch {
+        // Ignore cleanup errors.
+      }
+      try {
+        await loadingTask.destroy?.();
+      } catch {
+        // Ignore destroy errors.
+      }
+    }
+  });
+}
+
+/**
+ * Extracts per-page UTF-8 text and optional document outline (TOC) from a PDF file.
+ *
+ * - Path A (fast primary): `pdftotext -enc UTF-8 -layout <file> -`, splitting on `\f`
+ *   form-feed page breaks into exact 1-indexed pages;
+ * - Path B (zero-binary fallback + outline extraction): `pdfjs-dist/legacy/build/pdf.mjs`
+ *   using locally bundled `cmaps` and `standard_fonts` (zero CDN egress);
+ * - Guardrails: max 30 MiB file, max 500 pages, max 1,000,000 chars, 20s timeout.
+ */
+export async function extractPdfPages(
+  filePath: string,
+  options: ExtractPdfPagesOptions = {},
+): Promise<PdfPagesExtractResult> {
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(filePath);
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+  if (!info.isFile()) {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+  if (info.size > MAX_PDF_DEEP_READ_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_PDF_DEEP_READ_BYTES });
+  }
+
+  let buf: Buffer;
+  try {
+    buf = readFileSync(filePath);
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+  if (buf.length > MAX_PDF_DEEP_READ_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_PDF_DEEP_READ_BYTES });
+  }
+  const header = buf.subarray(0, 8).toString('latin1');
+  if (!header.startsWith('%PDF-')) {
+    throw new HostError('INVALID_PDF_FILE');
+  }
+
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+  const maxPages = Math.max(1, Math.min(options.maxPages ?? MAX_PDF_DEEP_READ_PAGES, MAX_PDF_DEEP_READ_PAGES));
+  const maxChars = Math.max(1_000, Math.min(options.maxChars ?? MAX_PDF_DEEP_READ_CHARS, MAX_PDF_DEEP_READ_CHARS));
+  const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? PDF_DEEP_READ_TIMEOUT_MS, 60_000));
+  const includeOutline = options.includeOutline === true;
+
+  // Path A: fast `pdftotext` primary preserving `\f` page breaks.
+  if (!options.disablePdftotext) {
+    const raw = await tryPdftotextAsync(filePath, timeoutMs);
+    if (raw !== null) {
+      const split = splitPdftotextPages(raw, maxPages, maxChars);
+      let outline: PdfOutlineItem[] = [];
+      let pageCount = split.totalPages;
+      if (includeOutline) {
+        try {
+          const meta = await extractWithPdfjs(buf, {
+            maxPages,
+            maxChars,
+            timeoutMs: Math.min(timeoutMs, 8_000),
+            includeOutline: true,
+            outlineOnly: true,
+          });
+          outline = meta.outline;
+          if (meta.pageCount > 0) pageCount = meta.pageCount;
+        } catch {
+          // Outline extraction is best-effort when pdftotext succeeded.
+        }
+      }
+      return {
+        sha256,
+        pageCount,
+        outline,
+        pages: split.pages,
+        engine: 'pdftotext',
+        truncated: split.truncated,
+      };
+    }
+  }
+
+  // Path B: zero-binary `pdfjs-dist/legacy/build/pdf.mjs` fallback (with full CJK/CIDFont + outline).
+  try {
+    const parsed = await extractWithPdfjs(buf, {
+      maxPages,
+      maxChars,
+      timeoutMs,
+      includeOutline,
+    });
+    return {
+      sha256,
+      pageCount: parsed.pageCount,
+      outline: parsed.outline,
+      pages: parsed.pages,
+      engine: 'pdfjs',
+      truncated: parsed.truncated,
+    };
+  } catch (err) {
+    if (err instanceof HostError && err.code === 'TOOL_TIMEOUT') throw err;
+    // Last-resort fallback to built-in FlateDecode stream parser for malformed PDFs.
+    const builtin = extractPdfText(filePath, Math.min(maxChars, MAX_EXTRACTED_CHARS));
+    return {
+      sha256,
+      pageCount: builtin.pageCount,
+      outline: [],
+      pages: [{ page: 1, charCount: builtin.text.length, text: builtin.text }],
+      engine: 'builtin',
+      truncated: builtin.truncated,
+    };
+  }
 }

@@ -33,6 +33,7 @@ import {
   type HostPoolConnectionHandle,
   type HostPoolProfile,
 } from '../../features/hosts/hostPool';
+import type { ProjectOfflineCache } from '../../features/projects/projectOfflineCache';
 import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
 import { dismissDeliveredNotificationsForHost } from '../../features/notifications/notificationRuntime';
 import { unregisterHostSealedPush } from '../../features/notifications/pushRegistration';
@@ -61,6 +62,7 @@ export interface MultiHostPoolDeps {
   secretStorage: ReturnType<typeof createMobileSecretStorage>;
   nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
   workspaceCache: WorkspaceFrameCache;
+  projectOfflineCache?: ProjectOfflineCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
   durableOutbox: DurableOutboxStore;
   durableReadQueue: DurableReadQueueStore;
@@ -109,6 +111,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     secretStorage,
     nativePushSealBridge,
     workspaceCache,
+    projectOfflineCache,
     draftStore,
     durableOutbox,
     durableReadQueue,
@@ -809,6 +812,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           sharedModelSwitchWriteFence.clearHost(revokedHostId);
           metaPersister.cancelHost(revokedHostId);
           workspaceCache.invalidateHost(revokedHostId);
+          projectOfflineCache?.invalidateHost(revokedHostId);
           deferredPageWritesRef.current.delete(revokedHostId);
           const revokedConn = connectionsByHostRef.current.get(revokedHostId);
           connectionsByHostRef.current.delete(revokedHostId);
@@ -827,6 +831,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           });
           await Promise.all([
             hostManager.wipeRevokedHost(revokedHostId),
+            projectOfflineCache?.wipeHost(revokedHostId).catch(() => {}) ?? Promise.resolve(),
             useRosterPrefsStore.getState().wipeHost(revokedHostId),
             draftStore.wipeHost(revokedHostId),
             durableOutbox.clearHost(revokedHostId),
@@ -1084,6 +1089,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       tryUpgradeLanRef,
       lanDiscoveryRef,
       workspaceCache,
+      projectOfflineCache,
     ],
   );
 

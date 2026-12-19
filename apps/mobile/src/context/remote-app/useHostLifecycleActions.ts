@@ -42,6 +42,7 @@ import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
+import { clearProjectPdfDiskCache } from '../../features/projects/useProjectPdfCitations';
 import { stopMobileSpeechTts } from '../../features/media/mobileSpeechTts';
 import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
 import {
@@ -59,6 +60,8 @@ import {
   type MobileRelayProbeResult,
 } from '../../features/testing/testEnvironment';
 import { useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
+import type { MobileProjectSummary } from '../../features/projects/projectClient';
+import type { ProjectOfflineCache } from '../../features/projects/projectOfflineCache';
 import type { ConnectedHostSession } from '../../transport/connectHost';
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import { executePairingSubmission, executeShortCodePairing } from '../../transport/pairingClient';
@@ -80,6 +83,7 @@ export interface HostLifecycleActionDeps {
   secretStorage: ReturnType<typeof createMobileSecretStorage>;
   nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
   workspaceCache: WorkspaceFrameCache;
+  projectOfflineCache?: ProjectOfflineCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
   durableOutbox: DurableOutboxStore;
   durableReadQueue: DurableReadQueueStore;
@@ -130,6 +134,7 @@ export interface HostLifecycleActionDeps {
   setFlowGroups: React.Dispatch<React.SetStateAction<MobileFlowGroup[]>>;
   setSidebarPrefs: React.Dispatch<React.SetStateAction<MobileSidebarPrefs | null>>;
   setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
+  setProjects?: React.Dispatch<React.SetStateAction<MobileProjectSummary[]>>;
   setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
   setSchedules: React.Dispatch<React.SetStateAction<MobileScheduleSummary[]>>;
   setAttentions: React.Dispatch<React.SetStateAction<MobileAttentionItem[]>>;
@@ -142,6 +147,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     secretStorage,
     nativePushSealBridge,
     workspaceCache,
+    projectOfflineCache,
     draftStore,
     durableOutbox,
     durableReadQueue,
@@ -187,6 +193,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     setFlowGroups,
     setSidebarPrefs,
     setGroupChats,
+    setProjects,
     setFlows,
     setSchedules,
     setAttentions,
@@ -464,6 +471,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       sharedModelSwitchWriteFence.clearHost(hostId);
       metaPersister.cancelHost(hostId);
       workspaceCache.invalidateHost(hostId);
+      projectOfflineCache?.invalidateHost(hostId);
       deferredPageWritesRef.current.delete(hostId);
       clearSessionLocationGrantsForHost(hostId);
       useHostUpdateStore.getState().resetHost(hostId);
@@ -498,6 +506,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       });
       await Promise.all([
         hostManager.wipeRevokedHost(hostId),
+        projectOfflineCache?.wipeHost(hostId).catch(() => {}) ?? Promise.resolve(),
         useRosterPrefsStore.getState().wipeHost(hostId),
         draftStore.wipeHost(hostId),
         durableOutbox.clearHost(hostId),
@@ -505,7 +514,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       ]);
       const remaining = await hostManager.listHosts().catch(() => []);
       if (remaining.length === 0) {
-        await clearAllOfflineMediaDirs().catch(() => {});
+        await Promise.all([clearAllOfflineMediaDirs().catch(() => {}), clearProjectPdfDiskCache().catch(() => {})]);
         clearMobileAvatarMemoryCache();
         clearAttachmentThumbnailCache();
         clearPinnedProjectFileCache();
@@ -540,6 +549,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       nativePushSealBridge,
       pendingAttentionIdsByHostRef,
       poolRef,
+      projectOfflineCache,
       rebuildMultiHostPool,
       secretStorage,
       setActiveHost,
@@ -581,6 +591,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           flowGroups?: MobileFlowGroup[];
           sidebarPrefs?: MobileSidebarPrefs;
           groupChats?: MobileGroupChat[];
+          projects?: MobileProjectSummary[];
           flows?: MobileFlowSummary[];
           schedules?: MobileScheduleSummary[];
           attentions?: MobileAttentionItem[];
@@ -624,6 +635,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           if (Array.isArray(delta.flowGroups)) setFlowGroups(delta.flowGroups);
           if (delta.sidebarPrefs) setSidebarPrefs(delta.sidebarPrefs);
           if (Array.isArray(delta.groupChats)) setGroupChats(delta.groupChats);
+          if (Array.isArray(delta.projects)) setProjects?.(delta.projects);
           if (Array.isArray(delta.flows)) setFlows(normalizeMobileFlowList(delta.flows));
           if (delta.schedules !== undefined) setSchedules(normalizeScheduleList(delta.schedules));
           if (Array.isArray(delta.attentions)) {
@@ -884,12 +896,14 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     metaPersister.resetSignatures();
     await Promise.all([
       ...[...knownHostIds].map((hid) => workspaceCache.wipeHost(hid).catch(() => {})),
+      ...[...knownHostIds].map((hid) => projectOfflineCache?.wipeHost(hid).catch(() => {}) ?? Promise.resolve()),
       useRosterPrefsStore
         .getState()
         .clearAll()
         .catch(() => {}),
       draftStore.clearAll().catch(() => {}),
       clearAllOfflineMediaDirs().catch(() => {}),
+      clearProjectPdfDiskCache().catch(() => {}),
     ]);
     clearMobileAvatarMemoryCache();
     clearAttachmentThumbnailCache();
@@ -914,6 +928,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     hostAccessRevisions,
     metaPersister,
     modelCatalogCache,
+    projectOfflineCache,
     refreshWorkspace,
     syncCursorByHostRef,
     workspaceCache,

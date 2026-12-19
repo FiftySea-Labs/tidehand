@@ -26,6 +26,7 @@ import type { FlowOptimizationBotOption, FlowOptimizationPayloadView } from './F
 import { InboxHandledList } from './InboxHandledList';
 import {
   applyRangeSelectionToggle,
+  buildApplyInboxMemoryRpc,
   buildInboxSourceOptions,
   buildSectionDisplayEntries,
   collectSectionNavigationState,
@@ -400,15 +401,9 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
       void invoke('apps.openMacPrivacy', { area }).catch(() => {});
     },
     onApplyMemory(item, editedText, tier) {
+      const rpc = buildApplyInboxMemoryRpc(item, editedText, tier);
       void action.execute(
-        () =>
-          invoke('memory.applyCandidate', {
-            botId: item.payload.botId,
-            candidateId: item.payload.candidateId,
-            expectedVersion: item.payload.version,
-            ...(editedText ? { editedText } : {}),
-            ...(tier ? { tier } : {}),
-          }),
+        () => invoke(rpc.action, rpc.input),
         () => void runRefresh(),
       );
     },

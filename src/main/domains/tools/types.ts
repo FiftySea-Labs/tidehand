@@ -70,6 +70,8 @@ export type ToolsExtras = {
   dataRoot?: string;
   approvalRules?: ApprovalRules;
   controlActions?: ControlActions;
+  markProjectInternalWrite?: (projectId: string, relPath: string) => void;
+  projectIndexer?: import('../projects/indexer').ProjectIndexer;
   skills?: ReturnType<typeof createSkills>;
   vault?: Vault;
   attachments?: Attachments;

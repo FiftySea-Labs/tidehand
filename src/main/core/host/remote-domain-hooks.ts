@@ -1,4 +1,5 @@
 import type { Run } from '../../../shared/host';
+import type { ProjectFsDeltaEvent } from '../../../shared/projects';
 import { isInternalProactiveReflectionRun } from '../../domains/bots/run-lifecycle';
 import type { RemoteEventBus } from '../../remote/event-bus';
 
@@ -45,6 +46,7 @@ export interface RemoteDomainHooks {
   sessionCompacted?: (botId: string, sessionId: string) => void;
   sessionChanged?: (botId: string, sessionId: string) => void;
   skillsHotReload?: (skillId: string) => void;
+  projectFsChanged?: (event: ProjectFsDeltaEvent) => void;
 }
 
 /**
@@ -55,7 +57,10 @@ export function bindRemoteDomainHooks(
   hooks: RemoteDomainHooks,
   deps: {
     bumpSyncRevision: () => void;
-    eventBus: Pick<RemoteEventBus, 'emitSidebarChanged' | 'emitGroupSessionsChanged' | 'emitBotSessionsChanged'>;
+    eventBus: Pick<
+      RemoteEventBus,
+      'emitSidebarChanged' | 'emitGroupSessionsChanged' | 'emitBotSessionsChanged' | 'emitProjectFsChanged'
+    >;
     onSkillsChanged: (skillId: string) => void;
   },
 ): void {
@@ -79,6 +84,9 @@ export function bindRemoteDomainHooks(
     deps.onSkillsChanged(skillId);
     deps.bumpSyncRevision();
     deps.eventBus.emitSidebarChanged();
+  };
+  hooks.projectFsChanged = (event) => {
+    deps.eventBus.emitProjectFsChanged(event);
   };
 }
 

@@ -85,6 +85,7 @@ export interface MobileGroupMessage {
   routingMeta?: {
     reason: 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
   };
+  systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped' | 'handoff';
   createdAt: number;
   streaming?: boolean;
 }

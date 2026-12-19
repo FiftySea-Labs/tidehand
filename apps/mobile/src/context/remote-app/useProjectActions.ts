@@ -3,26 +3,37 @@ import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import {
   approveRemoteProjectAutomation,
   createRemoteProjectEntry,
+  downloadRemoteProjectFile,
+  evaluateRemoteProjectCrossTopicNudge,
   getRemoteProject,
+  getRemoteProjectChange,
   listRemoteProjectBacklinks,
+  listRemoteProjectChanges,
   listRemoteProjectConversations,
   listRemoteProjectDir,
   listRemoteProjects,
   listRemoteProjectSchedules,
   moveRemoteProjectEntry,
+  patchRemoteProjectFrontmatter,
   readRemoteProjectFile,
   readRemoteProjectMemory,
+  reapplyRemoteProjectChange,
   renameRemoteProjectEntry,
   saveRemoteProjectAsset,
   searchRemoteProject,
   togglePinRemoteProjectFile,
   trashRemoteProjectEntry,
+  undoRemoteProjectChange,
   updateRemoteProject,
   updateRemoteProjectFrontmatter,
+  uploadRemoteProjectFile,
   writeRemoteProjectFile,
   writeRemoteProjectMemory,
   type MobileProjectBacklinkEntry,
+  type MobileProjectChangeDetail,
+  type MobileProjectChangeSummary,
   type MobileProjectConversationSummary,
+  type MobileProjectCrossTopicNudge,
   type MobileProjectDetail,
   type MobileProjectDirResponse,
   type MobileProjectFileReadResult,
@@ -31,20 +42,28 @@ import {
   type MobileProjectSearchResult,
   type MobileProjectSummary,
 } from '../../features/projects/projectClient';
+import type {
+  MobileProjectFileDownloadResult,
+  MobileProjectFileUploadParams,
+  MobileProjectFileUploadResult,
+} from '../../features/media/transferClient';
 import { useHostSessionStore } from '../../stores/remoteStores';
 
 export interface ProjectActionDeps {
   getActiveRpc: () => RemoteRpcClient | null;
+  setProjects?: (next: MobileProjectSummary[]) => void;
 }
 
 export function useProjectActions(deps: ProjectActionDeps) {
-  const { getActiveRpc } = deps;
+  const { getActiveRpc, setProjects } = deps;
 
   const caps = () => useHostSessionStore.getState().hostCapabilities;
 
   const listProjects = useCallback(async (): Promise<MobileProjectSummary[]> => {
-    return listRemoteProjects(getActiveRpc(), caps());
-  }, [getActiveRpc]);
+    const list = await listRemoteProjects(getActiveRpc(), caps());
+    setProjects?.(list);
+    return list;
+  }, [getActiveRpc, setProjects]);
 
   const getProject = useCallback(
     async (projectId: string): Promise<MobileProjectDetail> => {
@@ -66,6 +85,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       relDir?: string;
       filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
       sort?: 'name' | 'recent';
+      includeFrontmatter?: boolean;
     }): Promise<MobileProjectDirResponse> => {
       return listRemoteProjectDir(getActiveRpc(), caps(), params);
     },
@@ -82,6 +102,18 @@ export function useProjectActions(deps: ProjectActionDeps) {
   const writeProjectFile = useCallback(
     async (params: { projectId: string; relPath: string; content: string; expectedSha256?: string }) => {
       return writeRemoteProjectFile(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const patchProjectFrontmatter = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      patch: Record<string, MobileProjectFrontmatterValue | null>;
+      expectedSha256?: string;
+    }) => {
+      return patchRemoteProjectFrontmatter(getActiveRpc(), caps(), params);
     },
     [getActiveRpc],
   );
@@ -107,6 +139,29 @@ export function useProjectActions(deps: ProjectActionDeps) {
       initialContent?: string;
     }) => {
       return createRemoteProjectEntry(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const uploadProjectFile = useCallback(
+    async (params: MobileProjectFileUploadParams): Promise<MobileProjectFileUploadResult> => {
+      const conn = useHostSessionStore.getState().connectionState;
+      const transport = params.transport ?? (conn.kind === 'online' ? conn.route : undefined);
+      return uploadRemoteProjectFile(getActiveRpc(), caps(), { ...params, transport });
+    },
+    [getActiveRpc],
+  );
+
+  const downloadProjectFile = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      signal?: AbortSignal;
+      onProgress?: (percent: number) => void;
+    }): Promise<MobileProjectFileDownloadResult> => {
+      const conn = useHostSessionStore.getState().connectionState;
+      const transport = conn.kind === 'online' ? conn.route : undefined;
+      return downloadRemoteProjectFile(getActiveRpc(), caps(), { ...params, transport });
     },
     [getActiveRpc],
   );
@@ -194,9 +249,48 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const listProjectChanges = useCallback(
+    async (projectId: string, limit = 30): Promise<MobileProjectChangeSummary[]> => {
+      return listRemoteProjectChanges(getActiveRpc(), caps(), projectId, limit);
+    },
+    [getActiveRpc],
+  );
+
+  const getProjectChange = useCallback(
+    async (projectId: string, changeSetId: string): Promise<MobileProjectChangeDetail> => {
+      return getRemoteProjectChange(getActiveRpc(), caps(), projectId, changeSetId);
+    },
+    [getActiveRpc],
+  );
+
+  const undoProjectChange = useCallback(
+    async (projectId: string, changeSetId: string) => {
+      return undoRemoteProjectChange(getActiveRpc(), caps(), projectId, changeSetId);
+    },
+    [getActiveRpc],
+  );
+
+  const reapplyProjectChange = useCallback(
+    async (projectId: string, changeSetId: string) => {
+      return reapplyRemoteProjectChange(getActiveRpc(), caps(), projectId, changeSetId);
+    },
+    [getActiveRpc],
+  );
+
   const approveProjectAutomation = useCallback(
     async (params: { projectId: string; key: string; sha256: string }) => {
       return approveRemoteProjectAutomation(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const evaluateProjectCrossTopicNudge = useCallback(
+    async (params: {
+      sessionReferencedRelPaths: readonly string[];
+      turnCount: number;
+      openedFileRelPath: string;
+    }): Promise<MobileProjectCrossTopicNudge> => {
+      return evaluateRemoteProjectCrossTopicNudge(getActiveRpc(), caps(), params);
     },
     [getActiveRpc],
   );
@@ -209,8 +303,11 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjectDir,
       readProjectFile,
       writeProjectFile,
+      patchProjectFrontmatter,
       updateProjectFrontmatter,
       createProjectEntry,
+      uploadProjectFile,
+      downloadProjectFile,
       renameProjectEntry,
       moveProjectEntry,
       trashProjectEntry,
@@ -222,7 +319,12 @@ export function useProjectActions(deps: ProjectActionDeps) {
       writeProjectMemory,
       listProjectConversations,
       listProjectSchedules,
+      listProjectChanges,
+      getProjectChange,
+      undoProjectChange,
+      reapplyProjectChange,
       approveProjectAutomation,
+      evaluateProjectCrossTopicNudge,
     }),
     [
       listProjects,
@@ -231,8 +333,11 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjectDir,
       readProjectFile,
       writeProjectFile,
+      patchProjectFrontmatter,
       updateProjectFrontmatter,
       createProjectEntry,
+      uploadProjectFile,
+      downloadProjectFile,
       renameProjectEntry,
       moveProjectEntry,
       trashProjectEntry,
@@ -244,7 +349,12 @@ export function useProjectActions(deps: ProjectActionDeps) {
       writeProjectMemory,
       listProjectConversations,
       listProjectSchedules,
+      listProjectChanges,
+      getProjectChange,
+      undoProjectChange,
+      reapplyProjectChange,
       approveProjectAutomation,
+      evaluateProjectCrossTopicNudge,
     ],
   );
 }

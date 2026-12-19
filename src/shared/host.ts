@@ -25,6 +25,14 @@ export interface Store {
   list<T extends Item = Item>(table: string): T[];
   search?<T extends Item = Item>(table: string, ownerId: string, query: string): T[];
   searchGlobal?(query: string, limit?: number): Array<{ scope: string; id: string; ownerId?: string; body: Item }>;
+  upsertProjectFileFts?(entry: import('./projects').ProjectFileFtsEntry): void;
+  deleteProjectFileFts?(projectId: string, relPath: string): void;
+  deleteAllProjectFilesFts?(projectId: string): void;
+  searchProjectFilesFts?(params: {
+    projectId?: string;
+    query: string;
+    limit?: number;
+  }): import('./projects').ProjectFileFtsHit[];
   put<K extends KnownStoreTable, T extends StoreTableRecordMap[K]>(table: K, item: T): T;
   put<T extends Item>(table: string, item: T): T;
   /** Writes a record while emitting a narrower change scope (e.g. `runs:delta` or `runs:step`) to avoid waking lifecycle-only observers. */
@@ -123,6 +131,8 @@ export type ControlActionKind =
   | 'skill_update'
   | 'save_memory'
   | 'forget_memory'
+  | 'project_memory_write'
+  | 'project_memory_propose'
   | 'user_profile_update'
   | 'session_create'
   | 'session_rename'
@@ -220,6 +230,7 @@ export type TurnChangeSetSummary = Item & {
   runId: string;
   anchorMessageId: string;
   cwd: string;
+  projectId?: string;
   source: 'controlled-cow' | 'git-shadow' | 'hybrid';
   state: 'complete' | 'partial';
   workspaceState: 'applied' | 'undone';

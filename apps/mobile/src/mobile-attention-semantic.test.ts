@@ -157,7 +157,7 @@ test('Mobile screens wire onLoadFullPayload and fallback leaves unknown sandboxe
   const mobileRoot = resolve(__dirname, '..');
   const screens = [
     'app/(tabs)/inbox.tsx',
-    'app/groups/[groupId]/index.tsx',
+    'src/features/groups/EmbeddedGroupChatView.tsx',
     'app/flows/[flowId]/index.tsx',
     'app/flows/[flowId]/runs/[runId].tsx',
     'src/components/BotChatStreamView.tsx',

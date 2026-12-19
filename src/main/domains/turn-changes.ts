@@ -71,6 +71,7 @@ type PendingTurn = {
   runId: string;
   anchorMessageId: string;
   cwd: string;
+  projectId?: string;
   createdAt: number;
   captured: Map<string, CapturedFileState>;
   capturedBytes: number;
@@ -291,6 +292,7 @@ export function createTurnChanges(
     runId: string;
     anchorMessageId?: string;
     workspacePath?: string;
+    projectId?: string;
   }): void {
     if (!params.workspacePath || !params.anchorMessageId) return;
     let realCwd: string;
@@ -318,6 +320,7 @@ export function createTurnChanges(
       runId: params.runId,
       anchorMessageId: params.anchorMessageId,
       cwd: realCwd,
+      ...(params.projectId ? { projectId: params.projectId } : {}),
       createdAt: Date.now(),
       captured: new Map(),
       capturedBytes: 0,
@@ -343,14 +346,22 @@ export function createTurnChanges(
     }
   }
 
-  function beginFlowRun(params: { flowId: string; runId: string; workspacePath?: string }): void {
+  function beginFlowRun(params: { flowId: string; runId: string; workspacePath?: string; projectId?: string }): void {
     beginTurn({
       botId: `flow:${params.flowId}`,
       sessionId: `flow-run:${params.runId}`,
       runId: params.runId,
       anchorMessageId: params.runId,
       workspacePath: params.workspacePath,
+      projectId: params.projectId,
     });
+  }
+
+  function setPendingProjectId(runId: string, projectId: string): void {
+    const pending = pendingByRun.get(runId);
+    if (pending && projectId) {
+      pending.projectId = projectId;
+    }
   }
 
   function capturePreimage(runId: string, absolutePath: string): void {
@@ -515,6 +526,7 @@ export function createTurnChanges(
         runId: pending.runId,
         anchorMessageId: pending.anchorMessageId,
         cwd: pending.cwd,
+        ...(pending.projectId ? { projectId: pending.projectId } : {}),
         source: seenPaths.size > 0 && usedGit ? 'hybrid' : usedGit ? 'git-shadow' : 'controlled-cow',
         state: incompleteReasons.length === 0 ? 'complete' : 'partial',
         workspaceState,
@@ -895,22 +907,9 @@ export function createTurnChanges(
     };
     const inflight = inFlightFinalizations.get(changeSetId);
     if (inflight) inflight.mutated = true;
-    store.put<TurnChangeSetSummary>('turn_change_sets', nextSummary);
+    store.put<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, nextSummary);
 
-    return {
-      ...nextSummary,
-      unifiedDiff: nextUnified,
-      diffs: nextFiles.map((f) => ({
-        path: f.path,
-        status: f.status,
-        additions: f.additions,
-        deletions: f.deletions,
-        beforeSha256: f.beforeSha256,
-        afterSha256: f.afterSha256,
-        unifiedDiff: f.unifiedDiff,
-        hunks: parseHunksFromUnified(f.unifiedDiff),
-      })),
-    } satisfies TurnChangeSetDetail;
+    return { ...nextSummary, unifiedDiff: nextUnified, diffs: buildFileDiffs(nextFiles) } satisfies TurnChangeSetDetail;
   }
 
   function previewRewindFiles(
@@ -1089,6 +1088,35 @@ export function createTurnChanges(
     }
   }
 
+  function buildFileDiffs(files: readonly PersistedFileSnapshot[]): TurnChangeFileDiff[] {
+    return files.map((f) => ({
+      path: f.path,
+      status: f.status,
+      additions: f.additions,
+      deletions: f.deletions,
+      beforeSha256: f.beforeSha256,
+      afterSha256: f.afterSha256,
+      unifiedDiff: f.unifiedDiff,
+      hunks: parseHunksFromUnified(f.unifiedDiff),
+    }));
+  }
+
+  function getDetail(botId: string, sessionId: string, changeSetId: string): TurnChangeSetDetail {
+    if (botId.startsWith('flow:')) assertFlow?.(botId.slice(5));
+    else assertSession?.(botId, sessionId);
+    const summary = store.get<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, changeSetId);
+    if (!summary || summary.botId !== botId || summary.sessionId !== sessionId) {
+      throw new HostError('TURN_CHANGE_NOT_FOUND');
+    }
+    const detail = readDetail(summary.sessionId, changeSetId);
+    if (!detail) throw new HostError('TURN_CHANGE_DETAIL_UNAVAILABLE');
+    return {
+      ...summary,
+      unifiedDiff: detail.unifiedDiff,
+      diffs: buildFileDiffs(detail.files),
+    } satisfies TurnChangeSetDetail;
+  }
+
   const handlers: Handlers = {
     'turnChanges.list': (input) => {
       if (typeof input.flowId === 'string' && input.flowId.trim()) {
@@ -1105,40 +1133,16 @@ export function createTurnChanges(
     },
     'turnChanges.get': (input) => {
       const changeSetId = text(input.changeSetId ?? input.id, 'changeSetId', 200);
-      let summary: TurnChangeSetSummary | undefined;
       if (typeof input.flowId === 'string' && input.flowId.trim()) {
         const flowId = text(input.flowId, 'flowId', 200);
         assertFlow?.(flowId);
-        const found = store.get<TurnChangeSetSummary>('turn_change_sets', changeSetId);
+        const found = store.get<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, changeSetId);
         if (!found || found.botId !== `flow:${flowId}`) throw new HostError('TURN_CHANGE_NOT_FOUND');
-        summary = found;
-      } else {
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        assertSession?.(botId, sessionId);
-        const found = store.get<TurnChangeSetSummary>('turn_change_sets', changeSetId);
-        if (!found || found.botId !== botId || found.sessionId !== sessionId) {
-          throw new HostError('TURN_CHANGE_NOT_FOUND');
-        }
-        summary = found;
+        return getDetail(`flow:${flowId}`, found.sessionId, changeSetId);
       }
-      const detail = readDetail(summary.sessionId, changeSetId);
-      if (!detail) throw new HostError('TURN_CHANGE_DETAIL_UNAVAILABLE');
-      const diffs: TurnChangeFileDiff[] = detail.files.map((f) => ({
-        path: f.path,
-        status: f.status,
-        additions: f.additions,
-        deletions: f.deletions,
-        beforeSha256: f.beforeSha256,
-        afterSha256: f.afterSha256,
-        unifiedDiff: f.unifiedDiff,
-        hunks: parseHunksFromUnified(f.unifiedDiff),
-      }));
-      return {
-        ...summary,
-        unifiedDiff: detail.unifiedDiff,
-        diffs,
-      } satisfies TurnChangeSetDetail;
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      return getDetail(botId, sessionId, changeSetId);
     },
     'turnChanges.applyAction': (input) => {
       const changeSetId = text(input.changeSetId ?? input.id, 'changeSetId', 200);
@@ -1176,11 +1180,14 @@ export function createTurnChanges(
     handlers,
     beginTurn,
     beginFlowRun,
+    setPendingProjectId,
     capturePreimage,
     finalizeTurn,
     finalizeTurnAsync,
     listForSession,
     listForFlow,
+    getDetail,
+    applyAction,
     revertHunk,
     previewRewindFiles,
     revertForRewind,

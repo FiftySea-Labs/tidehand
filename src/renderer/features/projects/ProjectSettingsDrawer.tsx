@@ -1,6 +1,6 @@
 import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
-import type { ProjectGrantMode } from '../../../shared/projects';
+import type { ProjectMemoryProposalRecord } from '../../../shared/projects';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
@@ -14,7 +14,7 @@ import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
 import { GroupAvatar } from '../groups/GroupAvatar';
 import type { GroupChat } from '../groups/live-types';
-import type { ProjectDetailResponse, ProjectRecord } from './live-types';
+import type { ProjectDetailResponse, ProjectFileEntry, ProjectRecord } from './live-types';
 import {
   PROJECT_ICON_CHOICES,
   PROJECT_TONES,
@@ -25,13 +25,7 @@ import {
   type ProjectTone,
 } from './project-identity';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
-
-interface RemotePrincipalLike {
-  id: string;
-  displayName: string;
-  preset?: string;
-  projects?: { grants?: Record<string, ProjectGrantMode> };
-}
+import { ProjectSharingSection } from './ProjectSharingSection';
 
 export function ProjectSettingsDrawer(props: {
   project: ProjectRecord;
@@ -55,7 +49,12 @@ export function ProjectSettingsDrawer(props: {
     untrack(() => resolveProjectIcon(props.project.icon, props.project.templateId)),
   );
   const [leadBotDraft, setLeadBotDraft] = createSignal(untrack(() => props.project.leadBotId));
-  const [inboxDirDraft, setInboxDirDraft] = createSignal(untrack(() => props.detail?.manifest?.inboxDir ?? '00-Inbox'));
+  const [inboxDraft, setInboxDraft] = createSignal(untrack(() => props.detail?.manifest?.inboxDir ?? ''));
+  const [inboxDirty, setInboxDirty] = createSignal(false);
+  const [savingInbox, setSavingInbox] = createSignal(false);
+  const [inboxPickerOpen, setInboxPickerOpen] = createSignal(false);
+  const [inboxPickerDir, setInboxPickerDir] = createSignal('');
+  const [savingRollover, setSavingRollover] = createSignal(false);
   const [immutableInput, setImmutableInput] = createSignal('');
   const [immutableList, setImmutableList] = createSignal<string[]>(
     untrack(() => [...(props.detail?.manifest?.immutableDirs ?? [])]),
@@ -66,17 +65,152 @@ export function ProjectSettingsDrawer(props: {
   const [importJsonText, setImportJsonText] = createSignal('');
   const [deleteConfirmStep, setDeleteConfirmStep] = createSignal(false);
 
+  const currentInboxDir = () => props.detail?.manifest?.inboxDir ?? '';
+
+  createEffect(
+    () => props.detail?.manifest?.inboxDir,
+    (val) => {
+      if (!inboxDirty()) setInboxDraft(val ?? '');
+    },
+  );
+
+  const inboxDirListQuery = createHostQuery<{ relDir: string; entries: ProjectFileEntry[] }>(
+    'projects.files.listDir',
+    () => (inboxPickerOpen() ? { projectId: props.project.id, relDir: inboxPickerDir() } : undefined),
+    false,
+  );
+
+  const pickerFolders = () => (inboxDirListQuery.data()?.entries ?? []).filter((entry) => entry.kind === 'dir');
+
+  async function saveInboxDir(nextValue: string | null) {
+    if (!props.canManage || savingInbox()) return;
+    const normalized = typeof nextValue === 'string' ? nextValue.trim() : '';
+    setSavingInbox(true);
+    try {
+      await invoke('projects.update', {
+        projectId: props.project.id,
+        expectedVersion: props.project.version,
+        inboxDir: normalized ? normalized : null,
+      });
+      setInboxDraft(normalized);
+      setInboxDirty(false);
+      setInboxPickerOpen(false);
+      refreshHostViews();
+      toast.success(t('desktop.projects.saved'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingInbox(false);
+    }
+  }
+
+  function navigateInboxPickerUp() {
+    const cur = inboxPickerDir();
+    if (!cur) return;
+    const idx = cur.lastIndexOf('/');
+    setInboxPickerDir(idx > 0 ? cur.slice(0, idx) : '');
+  }
+
+  const autoRolloverEnabled = () => props.detail?.manifest?.autoRolloverEnabled !== false;
+
+  async function toggleAutoRollover() {
+    if (!props.canManage || savingRollover()) return;
+    setSavingRollover(true);
+    try {
+      await invoke('projects.update', {
+        projectId: props.project.id,
+        expectedVersion: props.project.version,
+        autoRolloverEnabled: !autoRolloverEnabled(),
+      });
+      refreshHostViews();
+      toast.success(t('desktop.projects.saved'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingRollover(false);
+    }
+  }
+
   const memoryQuery = createHostQuery<{ content: string; sha256: string; bytes: number }>(
     'projects.memory.get',
     () => ({ projectId: props.project.id }),
     false,
   );
-
-  const principalsQuery = createHostQuery<RemotePrincipalLike[] | { principals?: RemotePrincipalLike[] }>(
-    'remote.listPrincipals',
-    () => (props.canManage && !remote.isRemote() ? {} : undefined),
-    false,
+  const proposalsQuery = createHostQuery<{ proposals: ProjectMemoryProposalRecord[] }>(
+    'projects.memory.proposals.list',
+    () => (props.canManage ? { projectId: props.project.id, status: 'pending', limit: 30 } : undefined),
+    true,
   );
+  const [busyProposalId, setBusyProposalId] = createSignal<string | null>(null);
+  const [conflictProposalIds, setConflictProposalIds] = createSignal<ReadonlySet<string>>(new Set());
+
+  const pendingProposals = createMemo(() => proposalsQuery.data()?.proposals ?? []);
+  const botNameMap = createMemo(() => {
+    const map = new Map<string, string>();
+    for (const bot of props.bots) map.set(bot.id, bot.name);
+    return map;
+  });
+
+  async function applyProposal(prop: ProjectMemoryProposalRecord, forceOverwrite = false) {
+    setBusyProposalId(prop.id);
+    try {
+      await invoke('projects.memory.proposals.apply', {
+        projectId: props.project.id,
+        proposalId: prop.id,
+        ...(forceOverwrite ? { forceOverwrite: true } : {}),
+      });
+      setConflictProposalIds((prev) => {
+        const next = new Set(prev);
+        next.delete(prop.id);
+        return next;
+      });
+      proposalsQuery.refresh();
+      memoryQuery.refresh();
+      refreshHostViews();
+      toast.success(t('desktop.projects.memoryProposalAppliedToast', { file: prop.targetFileName }));
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'FILE_CONFLICT') {
+        setConflictProposalIds((prev) => new Set([...prev, prop.id]));
+        toast.warning(t('desktop.projects.memoryProposalConflictHint'));
+      } else {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setBusyProposalId(null);
+    }
+  }
+
+  async function rejectProposal(prop: ProjectMemoryProposalRecord) {
+    setBusyProposalId(prop.id);
+    try {
+      const res = await invoke<{ undoToken?: string }>('projects.memory.proposals.reject', {
+        projectId: props.project.id,
+        proposalId: prop.id,
+      });
+      proposalsQuery.refresh();
+      refreshHostViews();
+      toast.info(t('desktop.projects.memoryProposalRejectedToast'), {
+        ...(res?.undoToken
+          ? {
+              action: {
+                label: t('desktop.flows.undo'),
+                onClick: () => {
+                  void invoke('inbox.undo', { undoToken: res.undoToken }).then(() => {
+                    proposalsQuery.refresh();
+                    refreshHostViews();
+                  });
+                },
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyProposalId(null);
+    }
+  }
 
   createEffect(
     () => memoryQuery.data()?.content,
@@ -116,9 +250,10 @@ export function ProjectSettingsDrawer(props: {
         color: colorDraft(),
         leadBotId: leadBotDraft(),
         immutableDirs: immutableList(),
-        inboxDir: inboxDirDraft().trim(),
+        inboxDir: inboxDraft().trim() ? inboxDraft().trim() : null,
         ...(!remote.isRemote() ? { extraReadPaths: extraPaths() } : {}),
       });
+      setInboxDirty(false);
       refreshHostViews();
       toast.success(t('desktop.projects.saved'));
     } catch (err) {
@@ -203,26 +338,6 @@ export function ProjectSettingsDrawer(props: {
       toast.error(err instanceof Error ? err.message : String(err));
     }
   }
-
-  async function updateMemberGrant(principal: RemotePrincipalLike, mode: ProjectGrantMode) {
-    try {
-      const nextGrants = { ...(principal.projects?.grants ?? {}), [props.project.id]: mode };
-      await invoke('remote.savePrincipal', {
-        ...principal,
-        projects: { ...(principal.projects ?? {}), grants: nextGrants },
-      });
-      principalsQuery.refresh();
-      toast.success(t('desktop.projects.saved'));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  const principalsList = (): RemotePrincipalLike[] => {
-    const raw = principalsQuery.data();
-    const list = Array.isArray(raw) ? raw : (raw?.principals ?? []);
-    return list.filter((p) => p.id !== 'owner');
-  };
 
   const memberBotSet = () => new Set([props.project.leadBotId, ...(props.project.memberBotIds ?? [])]);
   const memberGroupSet = () => new Set(props.project.groupChatIds ?? []);
@@ -361,31 +476,159 @@ export function ProjectSettingsDrawer(props: {
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '8px' }}>
-                  <div>
-                    <div style={{ 'font-size': '11.5px', color: 'var(--muted)', 'margin-bottom': '4px' }}>
-                      {t('desktop.projects.leadBotLabel')}
-                    </div>
-                    <SelectMenu
-                      value={leadBotDraft()}
-                      options={activeBots().map((b) => ({ value: b.id, label: b.name }))}
-                      onChange={setLeadBotDraft}
-                      variant="compact"
-                      ariaLabel={t('desktop.projects.leadBotLabel')}
-                    />
+                <div>
+                  <div style={{ 'font-size': '11.5px', color: 'var(--muted)', 'margin-bottom': '4px' }}>
+                    {t('desktop.projects.leadBotLabel')}
                   </div>
-                  <div>
-                    <div style={{ 'font-size': '11.5px', color: 'var(--muted)', 'margin-bottom': '4px' }}>
-                      {t('desktop.projects.inboxDirLabel')}
+                  <SelectMenu
+                    value={leadBotDraft()}
+                    options={activeBots().map((b) => ({ value: b.id, label: b.name }))}
+                    onChange={setLeadBotDraft}
+                    variant="compact"
+                    ariaLabel={t('desktop.projects.leadBotLabel')}
+                  />
+                </div>
+
+                {/* Default capture folder (Owner-only configurable inboxDir; defaults to project root) */}
+                <div
+                  class="project-settings-toggle-row"
+                  style={{ 'flex-direction': 'column', 'align-items': 'stretch', gap: '8px' }}
+                >
+                  <div class="project-settings-toggle-copy">
+                    <div class="project-settings-toggle-title">{t('desktop.projects.settingsInboxDir')}</div>
+                    <div class="project-conv-meta" style={{ 'white-space': 'normal' }}>
+                      {t('desktop.projects.settingsInboxDirHint')}
                     </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
                     <input
                       type="text"
                       class="project-settings-input"
-                      value={inboxDirDraft()}
-                      onInput={(e) => setInboxDirDraft(e.currentTarget.value)}
-                      style={{ width: '100%' }}
+                      value={inboxDraft()}
+                      placeholder={t('desktop.projects.settingsInboxDirPlaceholder')}
+                      onInput={(e) => {
+                        setInboxDirty(true);
+                        setInboxDraft(e.currentTarget.value);
+                      }}
+                      style={{ flex: 1, 'min-width': '160px' }}
                     />
+                    <button
+                      type="button"
+                      class="project-ghost-btn"
+                      disabled={savingInbox()}
+                      onClick={() => {
+                        setInboxPickerDir('');
+                        setInboxPickerOpen((v) => !v);
+                      }}
+                    >
+                      <Icon name="folder" size="xs" />
+                      <span>{t('desktop.projects.settingsInboxDirPick')}</span>
+                    </button>
+                    <Show when={Boolean(currentInboxDir() || inboxDraft().trim())}>
+                      <button
+                        type="button"
+                        class="project-ghost-btn"
+                        disabled={savingInbox()}
+                        onClick={() => void saveInboxDir(null)}
+                      >
+                        {t('desktop.projects.settingsInboxDirResetRoot')}
+                      </button>
+                    </Show>
+                    <Show when={inboxDraft().trim() !== currentInboxDir()}>
+                      <button
+                        type="button"
+                        class="project-neutral-cta"
+                        disabled={savingInbox()}
+                        onClick={() => void saveInboxDir(inboxDraft())}
+                      >
+                        {savingInbox() ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
+                      </button>
+                    </Show>
                   </div>
+                  <Show when={inboxPickerOpen()}>
+                    <div class="project-sharing-picker" data-testid="project-inbox-picker">
+                      <div
+                        class="project-sharing-picker-bar"
+                        style={{ display: 'flex', 'justify-content': 'space-between', gap: '8px' }}
+                      >
+                        <button
+                          type="button"
+                          class="project-ghost-btn"
+                          disabled={!inboxPickerDir()}
+                          onClick={() => navigateInboxPickerUp()}
+                        >
+                          <Icon name="back" size="xs" />
+                          <span>{inboxPickerDir() || t('desktop.projects.settingsInboxDirRoot')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="project-ghost-btn"
+                          disabled={savingInbox()}
+                          onClick={() => void saveInboxDir(inboxPickerDir() || null)}
+                        >
+                          <Icon name="check" size="xs" />
+                          <span>{t('desktop.projects.settingsInboxDirSelectHere')}</span>
+                        </button>
+                      </div>
+                      <div class="project-sharing-picker-list">
+                        <For
+                          each={pickerFolders()}
+                          fallback={
+                            <div class="project-sharing-hint" style={{ padding: '6px 8px' }}>
+                              {t('desktop.projects.emptyFolder')}
+                            </div>
+                          }
+                        >
+                          {(entry) => (
+                            <div class="project-sharing-picker-item">
+                              <button
+                                type="button"
+                                class={[
+                                  'project-sharing-picker-toggle',
+                                  { 'is-selected': currentInboxDir() === entry.relPath },
+                                ]}
+                                onClick={() => void saveInboxDir(entry.relPath)}
+                              >
+                                <Icon name="folder" size="xs" />
+                                <span class="project-sharing-picker-name">{entry.name}</span>
+                                <Show when={currentInboxDir() === entry.relPath}>
+                                  <Icon name="check" size="xs" />
+                                </Show>
+                              </button>
+                              <button
+                                type="button"
+                                class="project-ghost-btn project-sharing-picker-open"
+                                aria-label={t('desktop.projects.sharingPickerBrowse')}
+                                onClick={() => setInboxPickerDir(entry.relPath)}
+                              >
+                                <Icon name="next" size="xs" />
+                              </button>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  </Show>
+                </div>
+
+                {/* Auto-rollover toggle */}
+                <div class="project-settings-toggle-row">
+                  <div class="project-settings-toggle-copy">
+                    <div class="project-settings-toggle-title">{t('desktop.projects.settingsAutoRollover')}</div>
+                    <div class="project-conv-meta" style={{ 'white-space': 'normal' }}>
+                      {t('desktop.projects.settingsAutoRolloverHint')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoRolloverEnabled() ? 'true' : 'false'}
+                    class={['project-switch-btn', { 'is-on': autoRolloverEnabled() }]}
+                    disabled={savingRollover()}
+                    onClick={() => void toggleAutoRollover()}
+                  >
+                    <span class="project-switch-thumb" />
+                  </button>
                 </div>
 
                 {/* Immutable Directories (AI read-only source vaults) */}
@@ -560,47 +803,12 @@ export function ProjectSettingsDrawer(props: {
               </div>
             </div>
 
-            {/* Remote Member Project Sharing (MVP ACL) */}
-            <Show when={props.canManage && !remote.isRemote() && principalsList().length > 0}>
-              <div>
-                <div style={{ 'font-weight': 600, 'font-size': '13.5px', 'margin-bottom': '6px' }}>
-                  {t('desktop.projects.sharingTitle')}
-                </div>
-                <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                  <For each={principalsList()}>
-                    {(principal) => {
-                      const currentGrant = () => principal.projects?.grants?.[props.project.id] ?? 'none';
-                      return (
-                        <div
-                          class="project-l2-card"
-                          style={{
-                            display: 'flex',
-                            'justify-content': 'space-between',
-                            'align-items': 'center',
-                            padding: '8px 12px',
-                          }}
-                        >
-                          <span style={{ 'font-size': '13px', 'font-weight': 500 }}>{principal.displayName}</span>
-                          <SelectMenu
-                            value={currentGrant()}
-                            options={[
-                              { value: 'none', label: t('desktop.projects.grantNone') },
-                              { value: 'view_only', label: t('desktop.projects.grantViewOnly') },
-                              { value: 'collaborate', label: t('desktop.projects.grantCollaborate') },
-                            ]}
-                            onChange={(val) => void updateMemberGrant(principal, val as ProjectGrantMode)}
-                            variant="compact"
-                            ariaLabel={principal.displayName}
-                          />
-                        </div>
-                      );
-                    }}
-                  </For>
-                </div>
-              </div>
+            {/* Remote Member Project Sharing & Scope Controls */}
+            <Show when={props.canManage && !remote.isRemote()}>
+              <ProjectSharingSection project={props.project} />
             </Show>
 
-            {/* Single-Writer Shared Memory & Config Snapshot */}
+            {/* Single-Writer Shared Memory, Pending Proposals & Config Snapshot */}
             <div>
               <div
                 style={{
@@ -610,11 +818,72 @@ export function ProjectSettingsDrawer(props: {
                   'margin-bottom': '6px',
                 }}
               >
-                <strong style={{ 'font-size': '13.5px' }}>{t('desktop.projects.settingsMemory')}</strong>
+                <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px' }}>
+                  <strong style={{ 'font-size': '13.5px' }}>{t('desktop.projects.settingsMemory')}</strong>
+                  <Show when={props.canManage && pendingProposals().length > 0}>
+                    <span class="project-proposal-badge">
+                      {t('desktop.projects.memoryProposalsBadge', { count: pendingProposals().length })}
+                    </span>
+                  </Show>
+                </span>
                 <span class="project-conv-meta" style={{ 'font-variant-numeric': 'tabular-nums' }}>
                   {memoryBytes()} / 6144 B
                 </span>
               </div>
+              <Show when={props.canManage && pendingProposals().length > 0}>
+                <div class="project-proposals-list">
+                  <div class="project-proposals-heading">
+                    {t('desktop.projects.memoryProposalsTitle', { count: pendingProposals().length })}
+                  </div>
+                  <For each={pendingProposals()}>
+                    {(prop) => {
+                      const hasConflict = () => conflictProposalIds().has(prop.id);
+                      const isBusy = () => busyProposalId() === prop.id;
+                      return (
+                        <div class="project-proposal-card">
+                          <div class="project-proposal-meta">
+                            <span class="project-proposal-target">{prop.targetFileName}</span>
+                            <span class="project-conv-meta">
+                              {' · '}
+                              {botNameMap().get(prop.proposerBotId) ?? prop.proposerBotId}
+                              {' · '}
+                              {prop.operation}
+                              {prop.sectionHeading ? ` (${prop.sectionHeading})` : ''}
+                            </span>
+                          </div>
+                          <p class="project-proposal-rationale">{prop.rationale}</p>
+                          <pre class="project-proposal-diff">{prop.proposedContent}</pre>
+                          <Show when={hasConflict()}>
+                            <p class="project-proposal-conflict">{t('desktop.projects.memoryProposalConflictHint')}</p>
+                          </Show>
+                          <div class="project-proposal-actions">
+                            <button
+                              type="button"
+                              class="project-ghost-btn"
+                              disabled={isBusy()}
+                              onClick={() => void rejectProposal(prop)}
+                            >
+                              {t('desktop.projects.memoryProposalReject')}
+                            </button>
+                            <button
+                              type="button"
+                              class="project-neutral-cta"
+                              disabled={isBusy()}
+                              onClick={() => void applyProposal(prop, hasConflict())}
+                            >
+                              {t(
+                                hasConflict()
+                                  ? 'desktop.projects.memoryProposalOverwriteApply'
+                                  : 'desktop.projects.memoryProposalApply',
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
               <div class="project-memory-meter" style={{ 'margin-bottom': '8px' }}>
                 <div
                   class={[

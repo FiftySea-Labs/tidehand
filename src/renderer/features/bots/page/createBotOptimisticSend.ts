@@ -52,7 +52,12 @@ export interface CreateBotOptimisticSendOptions {
   onAnnotationBurnFailed: () => void;
   onBeforeSendClear?: () => void;
   pinToBottom: () => void;
-  onSessionResolved?: (botId: string, resolvedSessionId: string) => void;
+  extraContextRefs?: () => StructuredContextRef[];
+  onSessionResolved?: (
+    botId: string,
+    resolvedSessionId: string,
+    meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
+  ) => void;
 }
 
 export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions) {
@@ -129,8 +134,17 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     sessionModelOverride?: ModelSelection,
     composerControl?: BotComposerSendControl,
   ): Promise<boolean> {
+    const extraRefs = options.extraContextRefs?.() ?? [];
+    const mergedContextRefs: StructuredContextRef[] = [];
+    const seenContextRefKeys = new Set<string>();
+    for (const ref of [...(contextRefs ?? []), ...extraRefs]) {
+      const key = `${ref.kind}:${ref.id}`;
+      if (seenContextRefKeys.has(key)) continue;
+      seenContextRefKeys.add(key);
+      mergedContextRefs.push(ref);
+    }
     if (
-      (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
+      (!messageText.trim() && !attachmentIds.length && mergedContextRefs.length === 0) ||
       options.isArchived() ||
       options.isBurningAnnotations()
     ) {
@@ -169,7 +183,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     });
     const activeRunAtSend = options.activeRun();
     const isDirectAskUserCandidate = Boolean(
-      options.hasPendingAskUser?.() && !replySnapshot && finalIds.length === 0 && !(contextRefs?.length ?? 0),
+      options.hasPendingAskUser?.() && !replySnapshot && finalIds.length === 0 && mergedContextRefs.length === 0,
     );
     const willQueueOptimistically = Boolean(sessionIdAtSend && activeRunAtSend && !isDirectAskUserCandidate);
     const optimisticQueuedRunId = willQueueOptimistically ? makeOptimisticRunId(clientReqId) : undefined;
@@ -235,13 +249,15 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         runId?: string;
         queued?: boolean;
         resolvedAttentionId?: string;
+        rolledOverFromSessionId?: string;
+        rolloverReason?: 'daily_idle' | 'context_threshold';
       }>('conversations.send', {
         botId: botIdAtSend,
         sessionId: effectiveSessionId,
         requestId: clientReqId,
         text: messageText,
         ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-        ...(contextRefs?.length ? { contextRefs } : {}),
+        ...(mergedContextRefs.length ? { contextRefs: mergedContextRefs } : {}),
         ...(replyId ? { replyToMessageId: replyId } : {}),
         ...(!effectiveSessionId && sessionModelOverride ? { sessionModelOverride } : {}),
       });
@@ -335,7 +351,16 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
       if (stillInOriginalView) {
         options.pinToBottom();
         if (resolvedSessionId) {
-          options.onSessionResolved?.(botIdAtSend, resolvedSessionId);
+          options.onSessionResolved?.(
+            botIdAtSend,
+            resolvedSessionId,
+            result.rolledOverFromSessionId
+              ? {
+                  rolledOverFromSessionId: result.rolledOverFromSessionId,
+                  rolloverReason: result.rolloverReason,
+                }
+              : undefined,
+          );
         }
       }
       refreshHostScopes(

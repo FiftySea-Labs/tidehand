@@ -4,7 +4,7 @@ import { Keyboard, Platform, Share, type TextInput } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
-import { renderMentionDisplayText, type SlashCommandSpec } from '@tidehand/composer-kit';
+import { renderMentionDisplayText, type SlashCommandSpec, type StructuredContextRef } from '@tidehand/composer-kit';
 import type { BotChatComposerQuote } from '../../components/bot-chat/BotChatComposerAttachmentsBar';
 import { useRemoteActions, type RemoteAppActionsValue } from '../../context/RemoteAppContext';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
@@ -73,6 +73,11 @@ export function useBotChatSlashAndSend(params: {
   steerOrQueueBotMessage: RemoteAppActionsValue['steerOrQueueBotMessage'];
   sendBotMessage: RemoteAppActionsValue['sendBotMessage'];
   retryBotMessage: RemoteAppActionsValue['retryBotMessage'];
+  extraContextRefs?: readonly StructuredContextRef[];
+  onSessionResolved?: (
+    sessionId: string,
+    meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
+  ) => void;
 }) {
   const {
     botId,
@@ -119,6 +124,8 @@ export function useBotChatSlashAndSend(params: {
     steerOrQueueBotMessage,
     sendBotMessage,
     retryBotMessage,
+    extraContextRefs,
+    onSessionResolved,
   } = params;
   const { dismissInboxItems } = useRemoteActions();
 
@@ -400,15 +407,39 @@ export function useBotChatSlashAndSend(params: {
           return;
         }
 
-        await sendBotMessage(
+        const mergedContextRefs: StructuredContextRef[] = [];
+        const seenContextKeys = new Set<string>();
+        for (const ref of [...contextRefs, ...(extraContextRefs ?? [])]) {
+          const key = `${ref.kind}:${ref.id}`;
+          if (seenContextKeys.has(key)) continue;
+          seenContextKeys.add(key);
+          mergedContextRefs.push(ref);
+        }
+
+        const sendResult = await sendBotMessage(
           botId,
           targetSessionId,
           text,
           attachmentIds.length ? attachmentIds : undefined,
           attachmentPreviews.length ? attachmentPreviews : undefined,
           locationToSend,
-          contextRefs.length ? contextRefs : undefined,
+          mergedContextRefs.length ? mergedContextRefs : undefined,
         );
+        const resolvedNextSessionId = sendResult?.sessionId ?? targetSessionId;
+        if (resolvedNextSessionId && resolvedNextSessionId !== targetSessionId) {
+          setSessionId(resolvedNextSessionId);
+        }
+        if (resolvedNextSessionId) {
+          onSessionResolved?.(
+            resolvedNextSessionId,
+            sendResult?.rolledOverFromSessionId
+              ? {
+                  rolledOverFromSessionId: sendResult.rolledOverFromSessionId,
+                  rolloverReason: sendResult.rolloverReason,
+                }
+              : undefined,
+          );
+        }
         // Clean up any non-image pasted temp files right after send; pasted image URIs remain
         // available for in-session thumbnail cache and are swept after 24h on startup.
         for (const sentAtt of rollbackSnapshot.attachments) {

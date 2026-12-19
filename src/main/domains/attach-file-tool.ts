@@ -11,6 +11,7 @@ import {
   type Store,
 } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { isPathInExcludedSubdir } from '../policy/project-scope';
 import { classifyAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { validateImageBuffer } from './image-validation';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
@@ -180,6 +181,14 @@ export async function resolveAuthorizedFileForExport(
   }
 
   const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
+  if (
+    ws.excludedSubdirs &&
+    ws.excludedSubdirs.length > 0 &&
+    (ws.projectRootPath || ws.workspacePath) &&
+    isPathInExcludedSubdir(ws.projectRootPath ?? ws.workspacePath!, realPath, ws.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { path: relPath || requestedPath });
+  }
   if (
     !relPath ||
     relPath.startsWith('..') ||

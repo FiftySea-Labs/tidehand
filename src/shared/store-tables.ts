@@ -1,5 +1,10 @@
 import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, Run, TurnChangeSetSummary } from './host';
-import type { ProjectAutomationConsentRecord, ProjectFileIndexRecord, ProjectRecord } from './projects';
+import type {
+  ProjectAutomationConsentRecord,
+  ProjectFileIndexRecord,
+  ProjectMemoryProposalRecord,
+  ProjectRecord,
+} from './projects';
 
 /**
  * Minimal structural record definitions for core SQLite store scopes.
@@ -194,6 +199,7 @@ export interface StoreTableRecordMap {
   proactive_configs: Item & { botId?: string; enabled?: boolean };
   project_automation_consents: ProjectAutomationConsentRecord;
   project_file_index: ProjectFileIndexRecord;
+  project_memory_proposals: ProjectMemoryProposalRecord;
   projects: ProjectRecord;
   remote_devices: Item & { deviceId?: string; principalId?: string; status?: string };
   remote_settings: Item;
@@ -304,6 +310,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'proactive_configs',
   'project_automation_consents',
   'project_file_index',
+  'project_memory_proposals',
   'projects',
   'remote_devices',
   'remote_settings',

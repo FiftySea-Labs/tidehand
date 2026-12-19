@@ -53,8 +53,13 @@ test('mobile initial bottom tracker yields immediately on user drag and loadOlde
 
 test('mobile BOT and group chat screens wire initialScrollIndex and initial bottom scroll callbacks', () => {
   const streamSrc = readFileSync(join(mobileRoot, 'src/components/BotChatStreamView.tsx'), 'utf8');
-  const botScreenSrc = readFileSync(join(mobileRoot, 'app/bots/[botId]/index.tsx'), 'utf8');
-  const groupScreenSrc = readFileSync(join(mobileRoot, 'app/groups/[groupId]/index.tsx'), 'utf8');
+  const botScreenSrc = [
+    'src/features/bots/EmbeddedBotChatView.tsx',
+    'src/features/bots/useEmbeddedBotChatNavigation.ts',
+  ]
+    .map((rel) => readFileSync(join(mobileRoot, rel), 'utf8'))
+    .join('\n');
+  const groupScreenSrc = readFileSync(join(mobileRoot, 'src/features/groups/EmbeddedGroupChatView.tsx'), 'utf8');
 
   assert.match(streamSrc, /initialScrollIndex=\{props\.initialScrollIndex\}/);
   assert.match(streamSrc, /onScrollBeginDrag=\{props\.onScrollBeginDrag\}/);

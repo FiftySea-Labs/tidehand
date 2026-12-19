@@ -28,8 +28,11 @@ import type {
   WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
+import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
 import type {
   MobileProjectBacklinkEntry,
+  MobileProjectChangeDetail,
+  MobileProjectChangeSummary,
   MobileProjectConversationSummary,
   MobileProjectDetail,
   MobileProjectDirResponse,
@@ -298,7 +301,14 @@ export interface RemoteAppContextValue {
     location?: MobileLocationSnapshot,
     contextRefs?: StructuredContextRef[],
     cardAction?: MessageCardActionMeta,
-  ) => Promise<void>;
+  ) => Promise<
+    | {
+        sessionId?: string;
+        rolledOverFromSessionId?: string;
+        rolloverReason?: 'daily_idle' | 'context_threshold';
+      }
+    | undefined
+  >;
   retryOutboxMessage: (entryId: string) => Promise<void>;
   cancelOutboxMessage: (entryId: string) => Promise<void>;
   retryBotMessage: (botId: string, sessionId: string, messageId?: string, runId?: string) => Promise<void>;
@@ -350,7 +360,15 @@ export interface RemoteAppContextValue {
     replyToMessageId?: string,
     contextRefs?: StructuredContextRef[],
     cardAction?: MessageCardActionMeta,
-  ) => Promise<void>;
+  ) => Promise<
+    | {
+        groupSessionId?: string;
+        sessionId?: string;
+        rolledOverFromSessionId?: string;
+        rolloverReason?: 'daily_idle' | 'context_threshold';
+      }
+    | undefined
+  >;
   cancelGroupRound: (roundId: string) => Promise<void>;
   cancelGroupMemberRun: (runId: string) => Promise<void>;
   createGroupChat: (input: {
@@ -1012,6 +1030,7 @@ export interface RemoteAppContextValue {
     relDir?: string;
     filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
     sort?: 'name' | 'recent';
+    includeFrontmatter?: boolean;
   }) => Promise<MobileProjectDirResponse>;
   readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
   writeProjectFile: (params: {
@@ -1020,6 +1039,18 @@ export interface RemoteAppContextValue {
     content: string;
     expectedSha256?: string;
   }) => Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }>;
+  patchProjectFrontmatter: (params: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, string | string[] | number | boolean | null>;
+    expectedSha256?: string;
+  }) => Promise<{
+    relPath: string;
+    sha256: string;
+    bytes: number;
+    mtimeMs: number;
+    frontmatter?: Record<string, string | string[] | number | boolean>;
+  }>;
   createProjectEntry: (params: {
     projectId: string;
     parentRelDir?: string;
@@ -1027,6 +1058,13 @@ export interface RemoteAppContextValue {
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
   }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
+  uploadProjectFile: (params: MobileProjectFileUploadParams) => Promise<MobileProjectFileUploadResult>;
+  downloadProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+    signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
+  }) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }>;
   listProjectConversations: (params: {
     projectId: string;
     relPath?: string;
@@ -1035,7 +1073,21 @@ export interface RemoteAppContextValue {
     limit?: number;
   }) => Promise<MobileProjectConversationSummary[]>;
   listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
+  listProjectChanges: (projectId: string, limit?: number) => Promise<MobileProjectChangeSummary[]>;
+  getProjectChange: (projectId: string, changeSetId: string) => Promise<MobileProjectChangeDetail>;
+  undoProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
+  reapplyProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
   approveProjectAutomation: (params: { projectId: string; key: string; sha256: string }) => Promise<unknown>;
+  evaluateProjectCrossTopicNudge: (params: {
+    sessionReferencedRelPaths: readonly string[];
+    turnCount: number;
+    openedFileRelPath: string;
+  }) => Promise<{
+    shouldNudge: boolean;
+    currentFocusDir?: string;
+    newTargetDir?: string;
+    newFileRelPath?: string;
+  }>;
   updateProject: (params: {
     projectId: string;
     expectedVersion?: number;

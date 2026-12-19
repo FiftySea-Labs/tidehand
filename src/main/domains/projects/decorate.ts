@@ -2,10 +2,15 @@ import type { StructuredContextRef } from '@tidehand/composer-kit';
 import type { PreparedRun, PromptSegmentBlock, Run, Store } from '../../../shared/host';
 import type { ProjectEntityKind, ProjectRecord } from '../../../shared/projects';
 import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../../context/segments';
-import { findProjectForExecutor, readProjectImmutableDirsSync } from '../../policy/project-scope';
+import {
+  findProjectForExecutor,
+  isPathInExcludedSubdir,
+  readProjectImmutableDirsSync,
+} from '../../policy/project-scope';
 import type { WorkspacePrincipalPolicy } from '../../policy/workspace-scope';
 import {
   createRemoteAclStore,
+  getProjectExcludedSubdirs,
   getProjectGrantMode,
   isProjectReadable,
   resolveRunPrincipalId,
@@ -108,14 +113,17 @@ export function decorateProjectRun(
   // Confused-deputy defense: when a non-owner talks to a shared BOT/Group/Flow that happens to
   // be bound to a Project, verify the caller holds a readable grant on that Project before
   // injecting any project name, immutableDirs, or metadata into the prompt.
+  let excludedSubdirs: string[] = [];
   if (isNonOwner) {
     const resolvedPolicy =
       options?.principalPolicy ??
       (options?.aclStore ?? createRemoteAclStore(store)).resolvePolicy(resolveRunPrincipalId(run));
-    const grantMode = getProjectGrantMode(resolvedPolicy as Parameters<typeof getProjectGrantMode>[0], ctx.project.id);
+    const aclPolicy = resolvedPolicy as Parameters<typeof getProjectGrantMode>[0];
+    const grantMode = getProjectGrantMode(aclPolicy, ctx.project.id);
     if (!isProjectReadable(grantMode)) {
       return;
     }
+    excludedSubdirs = getProjectExcludedSubdirs(aclPolicy, ctx.project.id);
   }
 
   const meta = prepared.metadata ?? {};
@@ -127,6 +135,9 @@ export function decorateProjectRun(
   }
   if (ctx.immutableDirs.length > 0) {
     meta.immutableDirs = ctx.immutableDirs;
+  }
+  if (excludedSubdirs.length > 0) {
+    meta.excludedSubdirs = excludedSubdirs;
   }
   prepared.metadata = meta;
 
@@ -201,6 +212,9 @@ export function decorateProjectRun(
     const kind = isGroupChatRun ? 'group' : 'bot';
     for (const ref of options.contextRefs) {
       if ((ref.kind === 'file' || ref.kind === 'dir') && typeof ref.id === 'string' && ref.id.trim()) {
+        if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(ctx.rootPath, ref.id, excludedSubdirs)) {
+          continue;
+        }
         recordSessionFileReference(store, kind, sessionId, ref.id, ctx.project.id);
       }
     }

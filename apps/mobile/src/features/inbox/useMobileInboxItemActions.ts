@@ -35,7 +35,7 @@ export function useMobileInboxItemActions(deps: {
   dismissInboxItems: (itemIds: string[], hostId?: string) => Promise<{ dismissedIds: string[]; undoToken?: string }>;
   runInboxBatchAction: (
     action: InboxBatchActionType,
-    targets: Array<{ itemId: string; expectedVersion?: number }>,
+    targets: Array<{ itemId: string; expectedVersion?: number; extra?: Record<string, unknown> }>,
     hostId?: string,
   ) => Promise<{ appliedCount: number; undoToken?: string }>;
   respondSwitchOffer: (params: { runId: string; accept: boolean }) => Promise<unknown>;
@@ -166,13 +166,30 @@ export function useMobileInboxItemActions(deps: {
       async onApplyMemory(item, editedText) {
         setBusy(true);
         try {
-          await applyMemoryCandidate(
-            String(item.payload.botId ?? item.entity.id),
-            String(item.payload.candidateId ?? item.ref),
-            Number(item.payload.version ?? item.version ?? 1),
-            editedText,
-          );
-          if (hasUnifiedCap) void fetchUnifiedInbox(item.entity.hostId || activeHostId);
+          if (item.kind === 'project_memory_proposal') {
+            await runInboxBatchAction(
+              'apply_memory',
+              [
+                {
+                  itemId: item.id,
+                  expectedVersion: item.version,
+                  extra: {
+                    ...(editedText ? { editedContent: editedText, forceOverwrite: true } : {}),
+                    ...(item.payload.hasConflict === true ? { forceOverwrite: true } : {}),
+                  },
+                },
+              ],
+              item.entity.hostId,
+            );
+          } else {
+            await applyMemoryCandidate(
+              String(item.payload.botId ?? item.entity.id),
+              String(item.payload.candidateId ?? item.ref),
+              Number(item.payload.version ?? item.version ?? 1),
+              editedText,
+            );
+            if (hasUnifiedCap) void fetchUnifiedInbox(item.entity.hostId || activeHostId);
+          }
         } finally {
           setBusy(false);
         }

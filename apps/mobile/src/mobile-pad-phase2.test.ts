@@ -334,13 +334,21 @@ test('Pad Phase 2 (AC-P2-2/3/4/6): shell tree stability, sidebar toggles, DAG au
   const tabBarSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/FloatingGlassTabBar.tsx'), 'utf8');
   assert.ok(tabBarSrc.includes('shell.geometry.showRail'));
 
-  const botScreen = fs.readFileSync(path.join(mobileRoot, 'app/bots/[botId]/index.tsx'), 'utf8');
+  const botScreen = ['app/bots/[botId]/index.tsx', 'src/features/bots/EmbeddedBotChatView.tsx']
+    .map((rel) => fs.readFileSync(path.join(mobileRoot, rel), 'utf8'))
+    .join('\n');
   assert.ok(botScreen.includes('useSplitDetailRoot()'));
   assert.ok(botScreen.includes("shell.geometry.showRail ? 'sidebar' : 'back'"));
 
-  const groupScreen = fs.readFileSync(path.join(mobileRoot, 'app/groups/[groupId]/index.tsx'), 'utf8');
+  const groupScreen = [
+    'app/groups/[groupId]/index.tsx',
+    'src/features/groups/EmbeddedGroupChatView.tsx',
+    'src/components/group-chat/GroupChatFloatingHeader.tsx',
+  ]
+    .map((rel) => fs.readFileSync(path.join(mobileRoot, rel), 'utf8'))
+    .join('\n');
   assert.ok(groupScreen.includes('useSplitDetailRoot()'));
-  assert.ok(groupScreen.includes("shell.geometry.showRail ? 'sidebar' : 'back'"));
+  assert.ok(groupScreen.includes("showRail ? 'sidebar' : 'back'"));
 
   const flowScreen = fs.readFileSync(path.join(mobileRoot, 'app/flows/[flowId]/index.tsx'), 'utf8');
   assert.ok(flowScreen.includes('useSplitDetailRoot()'));
