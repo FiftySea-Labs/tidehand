@@ -26,6 +26,8 @@ import { id, optionalText, text } from './common';
 import type { createControlActions } from './control-actions';
 import { BUILTIN_FLOW_TEMPLATES } from './flow-templates';
 import { assertNoSecretFields } from './settings-tools';
+import { parseCron } from '../schedules/calendar';
+import { firstTaskModels, firstTaskSelection, startFirstTask } from './onboarding-first-task';
 
 const PLAN_TIMEOUT_MS = 12_000;
 const MAX_PROMPT_CHARS = 2_000;
@@ -298,22 +300,47 @@ function normalizeLanguage(value: unknown): SupportedLocale {
   return normalizeLocale(value);
 }
 
-function parseCronToSimpleSchedule(cron: string): {
-  frequency: 'daily' | 'weekdays' | 'weekly';
+function parseCronToScheduleTiming(cron: string): {
+  frequency: 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'cron';
   time: string;
   weekday?: number;
+  minute?: number;
+  dayOfMonth?: number;
+  cronExpr?: string;
 } {
-  const parts = cron.trim().split(/\s+/u);
+  const trimmed = cron.trim();
+  const parts = trimmed.split(/\s+/u);
   if (parts.length !== 5) return { frequency: 'weekdays', time: '09:00' };
-  const minute = Number.parseInt(parts[0]!, 10);
-  const hour = Number.parseInt(parts[1]!, 10);
-  const dow = parts[4]!;
-  const hh = Number.isFinite(hour) && hour >= 0 && hour <= 23 ? String(hour).padStart(2, '0') : '09';
-  const mm = Number.isFinite(minute) && minute >= 0 && minute <= 59 ? String(minute).padStart(2, '0') : '00';
+  try {
+    parseCron(trimmed);
+  } catch {
+    return { frequency: 'weekdays', time: '09:00' };
+  }
+  const [minPart, hourPart, dom, month, dow] = parts as [string, string, string, string, string];
+  const isSimpleMin = /^(?:[0-5]?\d)$/u.test(minPart);
+  const isSimpleHour = /^(?:[01]?\d|2[0-3])$/u.test(hourPart);
+  const minute = isSimpleMin ? Number.parseInt(minPart, 10) : 0;
+  const hour = isSimpleHour ? Number.parseInt(hourPart, 10) : 9;
+  const hh = String(hour).padStart(2, '0');
+  const mm = String(minute).padStart(2, '0');
   const time = `${hh}:${mm}`;
-  if (dow === '1-5') return { frequency: 'weekdays', time };
-  if (/^[0-6]$/u.test(dow)) return { frequency: 'weekly', time, weekday: Number.parseInt(dow, 10) };
-  return { frequency: 'daily', time };
+
+  if (isSimpleMin && hourPart === '*' && dom === '*' && month === '*' && dow === '*') {
+    return { frequency: 'hourly', time: `00:${mm}`, minute };
+  }
+  if (isSimpleMin && isSimpleHour && month === '*') {
+    if (dom === '*') {
+      if (dow === '*') return { frequency: 'daily', time };
+      if (dow === '1-5') return { frequency: 'weekdays', time };
+      if (/^[0-7]$/u.test(dow)) {
+        const parsedDow = Number.parseInt(dow, 10);
+        return { frequency: 'weekly', time, weekday: parsedDow === 7 ? 0 : parsedDow };
+      }
+    } else if (dow === '*' && /^(?:[1-9]|[12]\d|3[01])$/u.test(dom)) {
+      return { frequency: 'monthly', time, dayOfMonth: Number.parseInt(dom, 10) };
+    }
+  }
+  return { frequency: 'cron', time, cronExpr: trimmed };
 }
 
 function resolveDefaultTimeZone(): string {
@@ -331,6 +358,7 @@ export interface OnboardingDomainPorts {
   models: Models;
   probeColdStart: (options?: { language?: 'en' | 'zh-CN'; refresh?: boolean }) => Promise<ColdStartProbeResult>;
   saveBot: (input: Data) => Data;
+  sendMessage?: (input: Data) => Data;
   saveFlow: (input: Data) => Data;
   archiveBot?: (input: Data) => unknown;
   archiveFlow?: (input: Data) => unknown;
@@ -433,6 +461,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
       instruction,
     });
 
+    const modelOverride = input.connectionId && !input.origin ? firstTaskSelection(ports.store, input) : undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), PLAN_TIMEOUT_MS);
     timer.unref?.();
@@ -444,6 +473,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
         id: ephemeralRunId,
         request: {
           requestId: ephemeralRunId,
+          ...(modelOverride ? { modelOverride } : {}),
           trigger: 'bot_message',
           executor: { kind: 'bot', id: 'onboarding-planner' },
           target: {},
@@ -550,7 +580,14 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
       throw new HostError('INVALID_FIELD', { field: 'blueprint' });
     }
     const blueprint = parsed.data;
-    const runInitialTask = input.runInitialTask === true;
+    const selectedModel =
+      input.connectionId && !input.origin && input.draftOnly !== true
+        ? firstTaskSelection(ports.store, input)
+        : undefined;
+    const hasUsableModel =
+      buildModelReadinessSummary(ports.store, 0).readyCount > 0 || firstTaskModels(ports.store).length > 0;
+    const canExecute = input.draftOnly !== true && hasUsableModel;
+    const runInitialTask = input.runInitialTask === true && canExecute;
     const rawOrigin =
       input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
         ? (input.origin as Data)
@@ -565,6 +602,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
         summary: draft.summary.slice(0, 240),
         role: text(draft.role, 'role'),
         ...(draft.avatar ? { avatar: draft.avatar, avatarColor: draft.avatar.tone } : {}),
+        ...(selectedModel ? { selection: selectedModel } : {}),
         permissionPolicy: draft.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto',
         allowShell: isNonOwnerRemote ? false : draft.allowShell !== false,
         allowWebSearch: draft.allowWebSearch === true,
@@ -577,8 +615,8 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
       const targetRoute = `bots/${botId}`;
 
       let scheduleId: string | undefined;
-      if (draft.optionalSchedule?.enabled && ports.saveSchedule) {
-        const sched = parseCronToSimpleSchedule(draft.optionalSchedule.cron);
+      if (canExecute && draft.optionalSchedule?.enabled && ports.saveSchedule) {
+        const sched = parseCronToScheduleTiming(draft.optionalSchedule.cron);
         try {
           const createdSchedule = ports.saveSchedule({
             mode: 'bot',
@@ -589,6 +627,10 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
             frequency: sched.frequency,
             time: sched.time,
             ...(sched.weekday !== undefined ? { weekday: sched.weekday } : {}),
+            ...(sched.minute !== undefined ? { minute: sched.minute } : {}),
+            ...(sched.dayOfMonth !== undefined ? { dayOfMonth: sched.dayOfMonth } : {}),
+            ...(sched.cronExpr !== undefined ? { cronExpr: sched.cronExpr } : {}),
+            ...(selectedModel ? { modelOverride: selectedModel } : {}),
             timeZone: resolveDefaultTimeZone(),
             enabled: true,
           });
@@ -660,6 +702,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
       outputMode: flowDraft.outputMode,
       completion: flowDraft.completion,
       silentWhenNoUpdate: flowDraft.silentWhenNoUpdate === true,
+      ...(selectedModel ? { selection: selectedModel } : {}),
       permissionPolicy: 'workspace_auto',
       allowShell: !isNonOwnerRemote,
     });
@@ -670,8 +713,8 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
     const targetRoute = `flows/${flowId}`;
 
     let scheduleId: string | undefined;
-    if (flowDraft.optionalSchedule?.enabled && ports.saveSchedule) {
-      const sched = parseCronToSimpleSchedule(flowDraft.optionalSchedule.cron);
+    if (canExecute && flowDraft.optionalSchedule?.enabled && ports.saveSchedule) {
+      const sched = parseCronToScheduleTiming(flowDraft.optionalSchedule.cron);
       try {
         const createdSchedule = ports.saveSchedule({
           mode: 'flow',
@@ -682,6 +725,10 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
           frequency: sched.frequency,
           time: sched.time,
           ...(sched.weekday !== undefined ? { weekday: sched.weekday } : {}),
+          ...(sched.minute !== undefined ? { minute: sched.minute } : {}),
+          ...(sched.dayOfMonth !== undefined ? { dayOfMonth: sched.dayOfMonth } : {}),
+          ...(sched.cronExpr !== undefined ? { cronExpr: sched.cronExpr } : {}),
+          ...(selectedModel ? { modelOverride: selectedModel } : {}),
           timeZone: resolveDefaultTimeZone(),
           enabled: true,
         });
@@ -720,6 +767,8 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
   }
 
   const handlers: Handlers = {
+    'onboarding.taskModels': () => firstTaskModels(ports.store),
+    'onboarding.startTask': (input) => startFirstTask(ports, input),
     'onboarding.probe': (input) => probe(input),
     'onboarding.templates': (input) => templates(input),
     'onboarding.planBlueprint': (input) => planBlueprint(input),

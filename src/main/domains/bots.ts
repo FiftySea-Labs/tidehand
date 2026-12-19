@@ -452,7 +452,12 @@ export function createBots(
         }
       }
       const runOrigin: Data | undefined = retry
-        ? { ...(explicitOrigin ?? {}), retryOf: retry.id, ...(modelOverride ? { switchOnce: true } : {}) }
+        ? {
+            ...(explicitOrigin ?? {}),
+            retryOf: retry.id,
+            ...(modelOverride ? { switchOnce: true } : {}),
+            ...(retry.request.origin?.onboardingTextOnly === true ? { onboardingTextOnly: true } : {}),
+          }
         : explicitOrigin;
       const retriedMessageExists = Boolean(
         retry &&

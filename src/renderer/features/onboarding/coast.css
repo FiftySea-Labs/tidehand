@@ -1,0 +1,124 @@
+.first-coast {
+  width: min(100%, 620px);
+  color: var(--coast-pine);
+  pointer-events: none;
+  margin: 0 auto 16px;
+}
+.first-coast svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.first-coast .coast-beam {
+  opacity: 0;
+}
+.first-reply-lit .coast-beam {
+  animation: coast-light 1600ms var(--ease-out) both;
+}
+.first-opening .coast-plane {
+  animation: coast-flight 820ms var(--ease-out) both;
+}
+.first-opening .coast-wave-a {
+  animation: coast-rise 800ms var(--ease-out) both;
+}
+.first-opening .coast-wave-b {
+  animation: coast-rise 800ms 80ms var(--ease-out) both;
+}
+.first-opening .coast-trail {
+  animation: coast-reveal 780ms var(--ease-out) both;
+}
+.first-opening .brand-emblem-arm-accent {
+  animation: coast-lock var(--motion-enter) var(--ease-out) both;
+}
+.first-opening .brand-emblem-arm-ink {
+  --arm-offset: 64px;
+  animation: coast-lock var(--motion-enter) var(--ease-out) both;
+}
+.first-coast-small .first-coast {
+  width: min(58%, 300px);
+  margin-bottom: 8px;
+}
+.first-coast-small :is(.coast-plane, .coast-trail) {
+  visibility: hidden;
+}
+.first-quiet .first-coast * {
+  animation: none;
+}
+@keyframes coast-lock {
+  from {
+    transform: translateX(var(--arm-offset, -64px));
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+@keyframes coast-rise {
+  from {
+    transform: translateY(2px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes coast-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes coast-flight {
+  0% {
+    transform: translate(-167px, 39px) rotate(14deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  56% {
+    transform: translate(-51px, 7px) rotate(22deg);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0);
+    opacity: 1;
+  }
+}
+@keyframes coast-light {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  26%,
+  52% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .first-opening *,
+  :root .first-reply-lit * {
+    animation: none;
+    transition: none;
+  }
+}
+:root[data-motion="reduce"] :is(.first-opening, .first-reply-lit) * {
+  animation: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-first-handoff]:not([data-motion="reduce"]) #main-content .composer-anchor {
+    animation: first-composer-arrival var(--motion-enter) var(--ease-out) backwards;
+  }
+}
+@keyframes first-composer-arrival {
+  from {
+    opacity: 0;
+    transform: translateY(-24px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

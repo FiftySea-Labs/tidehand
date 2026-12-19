@@ -66,6 +66,7 @@ export function ProviderWizard(props: {
   initialKind?: WizardRuntimeKind;
   initialPresetId?: string;
   onClose: () => void;
+  autoStartOAuth?: boolean;
   onConnected?: (connectionId: string) => void;
 }) {
   const { t, language } = usePreferences();
@@ -76,6 +77,7 @@ export function ProviderWizard(props: {
   );
   const [useApiKey, setUseApiKey] = createSignal(false);
   const [useCodexCli, setUseCodexCli] = createSignal(props.initialKind === 'codex');
+  const [allowAutoStartOAuth, setAllowAutoStartOAuth] = createSignal(Boolean(props.autoStartOAuth));
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();
   const official = (item: ProviderPreset) => isOfficialPresetId(item.id);
@@ -167,6 +169,7 @@ export function ProviderWizard(props: {
   function back() {
     setUseApiKey(false);
     setUseCodexCli(false);
+    setAllowAutoStartOAuth(false);
     setActive(undefined);
   }
 
@@ -328,7 +331,7 @@ export function ProviderWizard(props: {
             <Icon name="back" />
             {t('desktop.base.back')}
           </button>
-          <AntigravityConnect onClose={props.onClose} />
+          <AntigravityConnect onClose={props.onClose} onConnected={props.onConnected} />
           <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
@@ -337,7 +340,7 @@ export function ProviderWizard(props: {
             <Icon name="back" />
             {t('desktop.base.back')}
           </button>
-          <OpenCodeConnect onClose={props.onClose} />
+          <OpenCodeConnect onClose={props.onClose} onConnected={props.onConnected} />
           <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
@@ -346,7 +349,7 @@ export function ProviderWizard(props: {
             <Icon name="back" />
             {t('desktop.base.back')}
           </button>
-          <DeepSeekHarnessConnect onClose={props.onClose} />
+          <DeepSeekHarnessConnect onClose={props.onClose} onConnected={props.onConnected} />
           <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
@@ -368,7 +371,7 @@ export function ProviderWizard(props: {
             <Icon name="back" />
             {t('desktop.base.back')}
           </button>
-          <AcpPluginConnect onClose={props.onClose} />
+          <AcpPluginConnect onClose={props.onClose} onConnected={props.onConnected} />
           <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
@@ -424,17 +427,19 @@ export function ProviderWizard(props: {
             </Match>
 
             <Match when={activePreset()?.id === 'openai-api' && !useApiKey() && useCodexCli()}>
-              <CodexConnect onClose={props.onClose} onApi={() => setUseApiKey(true)} />
+              <CodexConnect onClose={props.onClose} onApi={() => setUseApiKey(true)} onConnected={props.onConnected} />
               <ExternalHarnessImportBanner onNavigate={props.onClose} />
             </Match>
 
             <Match when={activePreset()?.id === 'anthropic-api' && !useApiKey()}>
-              <ClaudeConnect onClose={props.onClose} onApi={() => setUseApiKey(true)} />
+              <ClaudeConnect onClose={props.onClose} onApi={() => setUseApiKey(true)} onConnected={props.onConnected} />
               <ExternalHarnessImportBanner onNavigate={props.onClose} />
             </Match>
 
             <Match when={activePreset() && activeOAuth() && !useApiKey()}>
               <OAuthConnect
+                autoStart={allowAutoStartOAuth()}
+                onConnected={props.onConnected}
                 preset={activePreset()!}
                 descriptor={activeOAuth()!}
                 onClose={props.onClose}

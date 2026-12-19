@@ -18,7 +18,11 @@ type PendingSubscriptionAction = 'local' | 'browser';
  * When another OpenAI subscription already exists, prompts for multi-account
  * placement as a dedicated second step only for subscription methods.
  */
-export function CodexConnect(props: { onClose: () => void; onApi: () => void }) {
+export function CodexConnect(props: {
+  onClose: () => void;
+  onApi: () => void;
+  onConnected?: (connectionId: string) => void;
+}) {
   const { t } = usePreferences();
   const local = createHostQuery<LocalCodexInfo>('models.localCodex');
   const action = createHostAction();
@@ -40,16 +44,22 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
 
   function useLocal() {
     setStatus('');
-    void action.execute(async () => {
-      try {
-        const account = await invoke<LocalCodexInfo>('models.localCodex');
-        if (!account.available) throw new HostFailure('MODEL_LOCAL_ACCOUNT_MISSING');
-        await runtime.prepare();
-        return await invoke('models.connectLocalCodex', { poolMode: poolMode() });
-      } finally {
-        local.refresh();
-      }
-    }, props.onClose);
+    void action.execute(
+      async () => {
+        try {
+          const account = await invoke<LocalCodexInfo>('models.localCodex');
+          if (!account.available) throw new HostFailure('MODEL_LOCAL_ACCOUNT_MISSING');
+          await runtime.prepare();
+          return await invoke<ModelConnection>('models.connectLocalCodex', { poolMode: poolMode() });
+        } finally {
+          local.refresh();
+        }
+      },
+      (saved) => {
+        if (saved?.id) props.onConnected?.(saved.id);
+        props.onClose();
+      },
+    );
   }
 
   function checkLogin(id: string, attempt: number, remaining: number) {
@@ -59,6 +69,7 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
         if (generation !== attempt) return;
         if (result.ready) {
           refreshHostViews();
+          props.onConnected?.(id);
           props.onClose();
         } else if (remaining > 0) {
           retry = setTimeout(() => checkLogin(id, attempt, remaining - 1), 2_000);

@@ -16,6 +16,14 @@ let desktop;
 const errors = [];
 try {
   const env = { ...process.env };
+  Object.assign(env, {
+    HOME: profile,
+    CODEX_HOME: join(profile, '.codex'),
+    CLAUDE_CONFIG_DIR: join(profile, '.claude'),
+    XDG_CONFIG_HOME: join(profile, '.config'),
+    XDG_DATA_HOME: join(profile, '.local', 'share'),
+    TIDEHAND_TELEMETRY_DISABLED: '1',
+  });
   delete env.ELECTRON_RUN_AS_NODE;
   desktop = await electron.launch({
     ...(executable ? { executablePath: executable } : {}),
@@ -75,32 +83,35 @@ try {
     await page.screenshot({ path: join(evidence, name), animations: 'disabled' });
   };
 
-  // 1. Fresh empty workspace in Light zh-CN: C-position dual-track choice + Intent-First composer
+  // A fresh Mac workspace accepts input while the model probe is running.
+  const mac = process.platform === 'darwin';
+  const entry = page.locator(mac ? '.first-visit textarea' : '.onboarding-dual-choice');
   await setThemeMode('light');
   await setLanguage('zh-CN');
-  await page.locator('.onboarding-launchpad').waitFor();
-  await page.locator('.onboarding-dual-choice').waitFor();
+  await entry.waitFor();
   await shot('01-choice-light-zh.png', [1280, 820]);
 
-  // 2. Compact narrow width (760px): dual-track cards stack cleanly without overflow
+  // 2. Compact narrow width (760px): the entry stays usable without overflow
   await shot('02-choice-compact-light-zh.png', [760, 820]);
 
   // 3. Stone Dark mode in English
   await setThemeMode('dark');
   await setLanguage('en');
-  await page.locator('.onboarding-dual-choice').waitFor();
+  await entry.waitFor();
   await shot('03-choice-dark-en.png', [1280, 820]);
 
   // 4. Switch back to Light zh-CN and test Intent-First Park -> QuickModelConnectBar + Draft Escape
   await setThemeMode('light');
   await setLanguage('zh-CN');
-  await page.locator('.onboarding-textarea').fill('每周五帮我汇总本周产品反馈并输出结构化周报');
-  await page.locator('.onboarding-submit-btn').click();
-  await page.locator('.onboarding-connect-panel').waitFor();
+  await page
+    .locator(mac ? '.first-visit textarea' : '.onboarding-textarea')
+    .fill('每周五帮我汇总本周产品反馈并输出结构化周报');
+  await page.locator(mac ? '.first-dock .first-primary' : '.onboarding-submit-btn').click();
+  await page.locator(mac ? '.first-model' : '.onboarding-connect-panel').waitFor();
   await shot('04-connect-panel-light-zh.png', [1280, 820]);
 
   // Click Draft Escape -> opens deterministic Flow blueprint preview (0-model graceful fallback)
-  await page.locator('.onboarding-draft-escape button').click();
+  await page.locator(mac ? '.first-save' : '.onboarding-draft-escape button').click();
   await page.locator('.onboarding-preview').waitFor();
   await shot('05-blueprint-flow-light-zh.png', [1280, 820]);
 
@@ -116,6 +127,8 @@ try {
   await page.waitForFunction(() => location.hash.startsWith('#/bots/'));
   await page.waitForTimeout(450);
   assert.equal(await page.locator('.onboarding-launchpad').count(), 0, 'Launchpad should exit after creation');
+  assert.equal((await invoke('schedules.list')).rules.length, 0);
+  assert.equal(await page.locator('.first-visit,.turn-error-card').count(), 0);
   await shot('07-created-bot-chat-light-zh.png', [1280, 820]);
 
   // 6. Verify + New menu has Guided Create entry & BotEditor allows name-only creation with template pills

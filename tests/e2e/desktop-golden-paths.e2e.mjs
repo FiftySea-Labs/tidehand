@@ -62,6 +62,14 @@ try {
 
   const toggle = session.page.locator('.workspace-sidebar-toggle');
   await toggle.waitFor({ state: 'visible', timeout: 10_000 });
+  if (process.platform === 'darwin') {
+    await session.page.locator('.first-visit').waitFor();
+    await toggle.click();
+    await session.page.locator('.app-shell:not(.sidebar-collapsed)').waitFor();
+    await session.page.waitForFunction(
+      () => document.querySelector('.workspace-sidebar-toggle').getBoundingClientRect().left > 200,
+    );
+  }
   const expandedRect = await toggle.evaluate((el) => {
     const r = el.getBoundingClientRect();
     return {
@@ -146,7 +154,10 @@ try {
   await composer.waitFor({ state: 'visible', timeout: 10_000 });
   await composer.fill('Ping E2E fixture');
   await session.page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await session.page.getByText('E2E fixture reply.', { exact: true }).waitFor({ timeout: 25_000 });
+  await session.page
+    .locator('#main-content')
+    .getByText('E2E fixture reply.', { exact: true })
+    .waitFor({ timeout: 25_000 });
   assert.ok(provider.requests.length >= 1, 'Expected fake OpenAI server to receive at least one streaming request');
   assert.equal(
     JSON.stringify(provider.requests).includes('Ping E2E fixture'),
@@ -254,7 +265,10 @@ try {
     'Flow step-2 coordinates must survive Electron restart',
   );
   await session.navigate(`bots/${bot.id}`);
-  await session.page.getByText('E2E fixture reply.', { exact: true }).waitFor({ timeout: 15_000 });
+  await session.page
+    .locator('#main-content')
+    .getByText('E2E fixture reply.', { exact: true })
+    .waitFor({ timeout: 15_000 });
   assert.deepEqual(
     session.pageErrors,
     [],

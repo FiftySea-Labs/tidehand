@@ -189,9 +189,21 @@ export function deleteQueryCacheEntry(action: string, paramsKey: string, hostSco
   map.delete(makeActionKey(action, paramsKey));
 }
 
+const clearAllListeners = new Set<() => void>();
+
+export function onClearAllQueryCache(listener: () => void): () => void {
+  clearAllListeners.add(listener);
+  return () => {
+    clearAllListeners.delete(listener);
+  };
+}
+
 export function clearAllQueryCache(): void {
   entriesByHost.clear();
   activeHostScope = 'local';
+  for (const listener of clearAllListeners) {
+    listener();
+  }
 }
 
 /**

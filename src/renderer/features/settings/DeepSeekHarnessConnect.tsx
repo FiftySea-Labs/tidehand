@@ -24,7 +24,7 @@ type LocalDeepSeekHarnessInfo = {
  * installation when prerequisites are missing, and connects over ACP v1 with
  * an isolated `DSH_HOME` and TideHand's in-process HTTP MCP bridge.
  */
-export function DeepSeekHarnessConnect(props: { onClose: () => void }) {
+export function DeepSeekHarnessConnect(props: { onClose: () => void; onConnected?: (connectionId: string) => void }) {
   const { t } = usePreferences();
   const local = createHostQuery<LocalDeepSeekHarnessInfo>('models.localDeepSeekHarness');
   const [name, setName] = createSignal('DeepSeek Harness (ACP)');
@@ -142,7 +142,11 @@ export function DeepSeekHarnessConnect(props: { onClose: () => void }) {
             ...(apiKey().trim() ? { apiKey: apiKey().trim() } : {}),
           })
         }
-        onSuccess={props.onClose}
+        onSuccess={(saved) => {
+          const id = (saved as ModelConnection | undefined)?.id;
+          if (id) props.onConnected?.(id);
+          props.onClose();
+        }}
       >
         <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
         <Field

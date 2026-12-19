@@ -11,11 +11,64 @@ import { ProviderImport } from '../settings/ProviderImport';
 import { ProviderWizard } from '../settings/ProviderWizard';
 import { ChatGptConnect } from './ChatGptConnect';
 
+export async function connectLocalCandidate(candidate: ColdStartModelCandidate, preparePi?: () => Promise<void>) {
+  if (candidate.kind === 'local_cli_reuse') {
+    if (candidate.runtimeKind === 'codex') {
+      return invoke<{ id: string }>('models.connectLocalCodex', { poolMode: 'pooled' });
+    } else if (candidate.runtimeKind === 'claude') {
+      return invoke<{ id: string }>('models.connectLocalClaude', { poolMode: 'pooled' });
+    } else if (candidate.runtimeKind === 'antigravity') {
+      return invoke<{ id: string }>('models.connectLocalAntigravity', { poolMode: 'pooled' });
+    }
+  } else if (candidate.kind === 'local_server' && candidate.detail) {
+    const baseUrl = String(candidate.detail.baseUrl ?? '');
+    const protocol = String(candidate.detail.protocol ?? 'openai-chat');
+    const models = Array.isArray(candidate.detail.models)
+      ? (candidate.detail.models as Array<{
+          modelId: string;
+          name: string;
+          thinking?: boolean;
+          vision?: boolean;
+          tools?: boolean;
+          efforts?: string[];
+          images?: boolean;
+          contextWindow?: number;
+          maxOutput?: number;
+          price?: unknown;
+          supplierLabel?: string;
+          opaqueRoute?: boolean;
+        }>)
+      : [];
+    const maxInitialModels = candidate.serverId === 'magpie' ? 50 : 20;
+    if (preparePi) await preparePi();
+    else await invoke('models.prepareRuntime', { kind: 'pi', requestId: crypto.randomUUID() });
+    const saved = await invoke<{ id: string }>('models.saveConnection', {
+      name: candidate.label,
+      kind: 'pi',
+      presetId: candidate.serverId,
+      baseUrl,
+      protocol,
+      configuredModels: models.length > 0,
+      models: models.slice(0, maxInitialModels).map((m) => ({
+        ...m,
+        modelId: m.modelId,
+        name: m.name || m.modelId,
+      })),
+    });
+    if (saved?.id && models.length === 0) {
+      await refreshCatalogBounded(saved.id);
+    }
+    return saved;
+  }
+  throw new Error('MODEL_SELECTION_REQUIRED');
+}
+
 export function QuickModelConnectBar(props: {
   candidates: readonly ColdStartModelCandidate[];
   localImportCount: number;
   localImportSources: readonly string[];
-  onConnected: () => void;
+  section?: 'accounts' | 'other';
+  onConnected: (id?: string) => void;
   onBack?: () => void;
   onStartFree?: () => void;
   onBeforeDetourToSettings?: () => void;
@@ -28,6 +81,7 @@ export function QuickModelConnectBar(props: {
   );
   const [wizardPresetId, setWizardPresetId] = createSignal<string | undefined>(undefined);
   const [wizardOpen, setWizardOpen] = createSignal(false);
+  const [wizardAutoStart, setWizardAutoStart] = createSignal(false);
   const [importOpen, setImportOpen] = createSignal(false);
   const [chatgptOpen, setChatgptOpen] = createSignal(false);
   const [confirmEnvKey, setConfirmEnvKey] = createSignal<{
@@ -37,9 +91,19 @@ export function QuickModelConnectBar(props: {
   } | null>(null);
   const [importingEnv, setImportingEnv] = createSignal(false);
 
-  const readyLocal = () => props.candidates.filter((c) => c.tier === 'ready_local');
-  const directProviders = () => props.candidates.filter((c) => c.tier === 'direct_signin');
-  const envKeys = () => props.candidates.filter((c) => c.kind === 'env_api_key');
+  const readyLocal = () =>
+    props.candidates.filter(
+      (c) =>
+        c.tier === 'ready_local' &&
+        props.section !== 'accounts' &&
+        (!props.section || c.actionType !== 'one_click_connect'),
+    );
+  const directProviders = () =>
+    props.candidates.filter(
+      (c) =>
+        c.tier === 'direct_signin' && (!props.section || (props.section === 'other') === (c.id === 'direct:deepseek')),
+    );
+  const envKeys = () => props.candidates.filter((c) => c.kind === 'env_api_key' && props.section !== 'accounts');
 
   async function handleCandidateClick(candidate: ColdStartModelCandidate) {
     if (busyId()) return;
@@ -71,6 +135,7 @@ export function QuickModelConnectBar(props: {
       setWizardPresetId(
         candidate.presetId ?? (candidate.runtimeKind === 'deepseek-harness' ? 'deepseek-harness' : undefined),
       );
+      setWizardAutoStart(false);
       setWizardOpen(true);
       return;
     }
@@ -78,6 +143,7 @@ export function QuickModelConnectBar(props: {
     if (candidate.actionType === 'start_oauth') {
       setWizardKind(undefined);
       setWizardPresetId(candidate.presetId);
+      setWizardAutoStart(props.section === 'accounts');
       setWizardOpen(true);
       return;
     }
@@ -90,54 +156,9 @@ export function QuickModelConnectBar(props: {
     // One-click connect for signed-in local CLIs or running local model servers.
     setBusyId(candidate.id);
     try {
-      if (candidate.kind === 'local_cli_reuse') {
-        if (candidate.runtimeKind === 'codex') {
-          await invoke('models.connectLocalCodex', { poolMode: 'pooled' });
-        } else if (candidate.runtimeKind === 'claude') {
-          await invoke('models.connectLocalClaude', { poolMode: 'pooled' });
-        } else if (candidate.runtimeKind === 'antigravity') {
-          await invoke('models.connectLocalAntigravity', { poolMode: 'pooled' });
-        }
-      } else if (candidate.kind === 'local_server' && candidate.detail) {
-        const baseUrl = String(candidate.detail.baseUrl ?? '');
-        const protocol = String(candidate.detail.protocol ?? 'openai-chat');
-        const models = Array.isArray(candidate.detail.models)
-          ? (candidate.detail.models as Array<{
-              modelId: string;
-              name: string;
-              thinking?: boolean;
-              vision?: boolean;
-              tools?: boolean;
-              efforts?: string[];
-              images?: boolean;
-              contextWindow?: number;
-              maxOutput?: number;
-              price?: unknown;
-              supplierLabel?: string;
-              opaqueRoute?: boolean;
-            }>)
-          : [];
-        const maxInitialModels = candidate.serverId === 'magpie' ? 50 : 20;
-        await invoke('models.prepareRuntime', { kind: 'pi', requestId: crypto.randomUUID() }).catch(() => undefined);
-        const saved = await invoke<{ id?: string }>('models.saveConnection', {
-          name: candidate.label,
-          kind: 'pi',
-          presetId: candidate.serverId,
-          baseUrl,
-          protocol,
-          configuredModels: models.length > 0,
-          models: models.slice(0, maxInitialModels).map((m) => ({
-            ...m,
-            modelId: m.modelId,
-            name: m.name || m.modelId,
-          })),
-        });
-        if (saved?.id && models.length === 0) {
-          await refreshCatalogBounded(saved.id);
-        }
-      }
+      const saved = await connectLocalCandidate(candidate);
       refreshHostViews();
-      props.onConnected();
+      props.onConnected(saved.id);
     } catch (err) {
       setError(err);
     } finally {
@@ -151,10 +172,13 @@ export function QuickModelConnectBar(props: {
     setImportingEnv(true);
     setError(null);
     try {
-      await invoke('models.importEnvApiKey', { envVar: target.envVar, confirm: true });
+      const imported = await invoke<{ connection?: { id: string } }>('models.importEnvApiKey', {
+        envVar: target.envVar,
+        confirm: true,
+      });
       setConfirmEnvKey(null);
       refreshHostViews();
-      props.onConnected();
+      props.onConnected(imported.connection?.id);
     } catch (err) {
       setError(err);
     } finally {
@@ -218,34 +242,35 @@ export function QuickModelConnectBar(props: {
         </div>
       </Show>
 
-      <div class="onboarding-connect-group">
-        <div class="onboarding-section-label">{t('desktop.onboarding.directSignInSection')}</div>
-        <div class="onboarding-connect-list">
-          <For each={directProviders()}>
-            {(item) => (
-              <button
-                type="button"
-                class="onboarding-connect-row"
-                disabled={busyId() !== null}
-                onClick={() => void handleCandidateClick(item)}
-              >
-                <Icon name="plug" size="sm" />
-                <span class="onboarding-connect-row-copy">
-                  <span class="onboarding-connect-row-title">{item.label}</span>
-                  <Show when={item.subtitle}>
-                    <span class="onboarding-connect-row-sub">{item.subtitle}</span>
+      <Show when={directProviders().length}>
+        <div class="onboarding-connect-group">
+          <div class="onboarding-section-label">{t('desktop.onboarding.directSignInSection')}</div>
+          <div class="onboarding-connect-list">
+            <For each={directProviders()}>
+              {(item) => (
+                <button
+                  type="button"
+                  class="onboarding-connect-row"
+                  disabled={busyId() !== null}
+                  onClick={() => void handleCandidateClick(item)}
+                >
+                  <Icon name="plug" size="sm" />
+                  <span class="onboarding-connect-row-copy">
+                    <span class="onboarding-connect-row-title">{item.label}</span>
+                    <Show when={item.subtitle}>
+                      <span class="onboarding-connect-row-sub">{item.subtitle}</span>
+                    </Show>
+                  </span>
+                  <Show when={item.badge}>
+                    <span class="onboarding-badge">{item.badge}</span>
                   </Show>
-                </span>
-                <Show when={item.badge}>
-                  <span class="onboarding-badge">{item.badge}</span>
-                </Show>
-                <Icon name="next" size="sm" />
-              </button>
-            )}
-          </For>
+                  <Icon name="next" size="sm" />
+                </button>
+              )}
+            </For>
+          </div>
         </div>
-      </div>
-
+      </Show>
       <Show when={envKeys().length > 0}>
         <div class="onboarding-connect-group">
           <div class="onboarding-section-label">{t('desktop.onboarding.envKeysSection')}</div>
@@ -276,27 +301,45 @@ export function QuickModelConnectBar(props: {
         </div>
       </Show>
 
-      <div class="onboarding-connect-footer">
-        <Show when={props.localImportCount > 0}>
-          <button type="button" class="onboarding-text-link" onClick={() => setImportOpen(true)}>
-            <Icon name="download" size="sm" />
-            <span>
-              {t('desktop.onboarding.previewImportLink', { count: props.localImportCount })}
-              {props.localImportSources.length > 0 ? ` (${props.localImportSources.join(' · ')})` : ''}
-            </span>
-          </button>
-        </Show>
-        <Action onClick={openAllSettingsModels}>{t('desktop.onboarding.moreProviders')}</Action>
-      </div>
-
+      <Show
+        when={props.section !== 'accounts'}
+        fallback={
+          <div class="onboarding-connect-footer">
+            <Action
+              onClick={() => {
+                setWizardKind(undefined);
+                setWizardPresetId(undefined);
+                setWizardAutoStart(false);
+                setWizardOpen(true);
+              }}
+            >
+              {t('desktop.onboarding.firstMoreSubscriptions')}
+            </Action>
+          </div>
+        }
+      >
+        <div class="onboarding-connect-footer">
+          <Show when={props.localImportCount > 0}>
+            <button type="button" class="onboarding-text-link" onClick={() => setImportOpen(true)}>
+              <Icon name="download" size="sm" />
+              <span>
+                {t('desktop.onboarding.previewImportLink', { count: props.localImportCount })}
+                {props.localImportSources.length > 0 ? ` (${props.localImportSources.join(' · ')})` : ''}
+              </span>
+            </button>
+          </Show>
+          <Action onClick={openAllSettingsModels}>{t('desktop.onboarding.moreProviders')}</Action>
+        </div>
+      </Show>
       <Show when={chatgptOpen()}>
         <Modal title={t('desktop.onboarding.chatgptTitle')} onClose={() => setChatgptOpen(false)}>
           <ChatGptConnect
+            autoStart={Boolean(props.section)}
             onClose={() => setChatgptOpen(false)}
-            onConnected={() => {
+            onConnected={(id) => {
               setChatgptOpen(false);
               refreshHostViews();
-              props.onConnected();
+              props.onConnected(id);
             }}
           />
         </Modal>
@@ -333,11 +376,16 @@ export function QuickModelConnectBar(props: {
         <ProviderWizard
           initialKind={wizardKind()}
           initialPresetId={wizardPresetId()}
-          onClose={() => setWizardOpen(false)}
-          onConnected={() => {
+          autoStartOAuth={wizardAutoStart()}
+          onClose={() => {
             setWizardOpen(false);
+            setWizardAutoStart(false);
+          }}
+          onConnected={(id) => {
+            setWizardOpen(false);
+            setWizardAutoStart(false);
             refreshHostViews();
-            props.onConnected();
+            props.onConnected(id);
           }}
         />
       </Show>

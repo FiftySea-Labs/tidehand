@@ -28,6 +28,7 @@ export function ChatGptConnect(props: {
   const [callbackUrl, setCallbackUrl] = createSignal('');
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let active = true;
+  let starting = false;
 
   function stopPolling() {
     clearTimeout(pollTimer);
@@ -79,23 +80,34 @@ export function ChatGptConnect(props: {
     if (typeof window !== 'undefined') {
       window.removeEventListener('focus', handleWindowFocus);
     }
+    if (starting || snapshot()?.state === 'signing-in') {
+      void invoke('models.cancelChatGptSignIn', {}).catch(() => {});
+    }
   });
 
   async function startSignIn(consent = false) {
     stopPolling();
     setCopiedLink(false);
     setCallbackUrl('');
-    await action.execute(async () => {
-      const next = await invoke<ChatGptSignInSnapshot>('models.startChatGptSignIn', { consent });
-      if (!active) return;
-      setSnapshot(next);
-      if (next.state === 'signing-in') {
-        schedulePoll();
-      }
-      if (next.authUrl) {
-        await invoke('links.open', { url: next.authUrl });
-      }
-    });
+    starting = true;
+    try {
+      await action.execute(async () => {
+        const next = await invoke<ChatGptSignInSnapshot>('models.startChatGptSignIn', { consent });
+        if (!active) {
+          void invoke('models.cancelChatGptSignIn', {}).catch(() => {});
+          return;
+        }
+        setSnapshot(next);
+        if (next.state === 'signing-in') {
+          schedulePoll();
+        }
+        if (next.authUrl) {
+          await invoke('links.open', { url: next.authUrl });
+        }
+      });
+    } finally {
+      starting = false;
+    }
   }
 
   async function cancelSignIn() {
@@ -138,6 +150,7 @@ export function ChatGptConnect(props: {
 
   // Initial status hydration (lazy, never triggers OS Keychain prompts on fresh signed-out machines).
   void refreshStatus(false).then((initial) => {
+    if (!active) return;
     if (props.autoStart && initial && (initial.state === 'signed-out' || initial.state === 'needs-sign-in')) {
       void startSignIn(false);
     }

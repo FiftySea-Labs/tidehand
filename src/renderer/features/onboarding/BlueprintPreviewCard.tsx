@@ -21,13 +21,13 @@ export function BlueprintPreviewCard(props: {
   onBack: () => void;
 }) {
   const { t } = usePreferences();
-  const [runInitialTask, setRunInitialTask] = createSignal(Boolean(props.blueprint.detectedInitialTask));
+  const [runInitialTask, setRunInitialTask] = createSignal(false);
   const [refineInput, setRefineInput] = createSignal('');
 
   createKeyedEffect(
-    () => props.blueprint.detectedInitialTask,
-    (detected) => {
-      setRunInitialTask(Boolean(detected));
+    () => props.hasModel && props.blueprint.recommendedKind === 'bot' && props.blueprint.detectedInitialTask,
+    () => {
+      setRunInitialTask(false);
     },
   );
 
@@ -99,6 +99,18 @@ export function BlueprintPreviewCard(props: {
   const scheduleDraft = () =>
     kind() === 'bot' ? props.blueprint.bot.optionalSchedule : props.blueprint.flow?.optionalSchedule;
 
+  const sendTask = () =>
+    Boolean(runInitialTask() && props.hasModel && kind() === 'bot' && props.blueprint.detectedInitialTask);
+  const actionLabel = () =>
+    props.hasModel && scheduleDraft()?.enabled
+      ? sendTask()
+        ? t('desktop.onboarding.saveSendSchedule')
+        : t('desktop.onboarding.saveWithSchedule')
+      : sendTask()
+        ? t('desktop.onboarding.saveAndSend')
+        : kind() === 'bot'
+          ? t('desktop.onboarding.saveBot')
+          : t('desktop.onboarding.saveFlow');
   const canCommit = () =>
     !props.committing &&
     !props.refining &&
@@ -109,7 +121,12 @@ export function BlueprintPreviewCard(props: {
   return (
     <section class="onboarding-preview" aria-label={t('desktop.onboarding.previewTitle')}>
       <div class="onboarding-preview-top">
-        <button type="button" class="onboarding-back-link" onClick={props.onBack} disabled={props.committing}>
+        <button
+          type="button"
+          class="onboarding-back-link"
+          onClick={props.onBack}
+          disabled={props.committing || props.refining}
+        >
           <Icon name="back" size="sm" />
           <span>{t('desktop.onboarding.editAgain')}</span>
         </button>
@@ -221,7 +238,7 @@ export function BlueprintPreviewCard(props: {
         </div>
       </Show>
 
-      <Show when={scheduleDraft()}>
+      <Show when={props.hasModel && scheduleDraft()}>
         {(sched) => (
           <label class="onboarding-check-row">
             <input
@@ -265,8 +282,8 @@ export function BlueprintPreviewCard(props: {
           </label>
         </Show>
         <div class="onboarding-preview-actions">
-          <Action primary disabled={!canCommit()} onClick={() => props.onCommit(runInitialTask())}>
-            {props.committing ? t('desktop.onboarding.creating') : t('desktop.onboarding.createAndOpen')}
+          <Action primary disabled={!canCommit()} onClick={() => props.onCommit(sendTask())}>
+            {props.committing ? t('desktop.onboarding.creating') : actionLabel()}
           </Action>
         </div>
       </div>

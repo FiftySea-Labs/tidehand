@@ -31,6 +31,8 @@ import { persistFailedTurnDismiss } from './dismissFailedBotTurn';
 import { Action, Empty } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Loading } from '../../../ui/live';
+import { firstReply, hasIlluminatedFirstReply, illuminateFirstReply } from '../../onboarding/first-visit';
+import { Coast } from '../../onboarding/Coast';
 import { Avatar } from '../Avatar';
 import { MessageItem } from '../MessageItem';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, TurnChangeSetSummary } from '../live-types';
@@ -120,6 +122,37 @@ export interface BotTranscriptBodyProps {
 }
 
 export function BotTranscriptBody(props: BotTranscriptBodyProps) {
+  const wasLitOnVisit = createMemo(() => (props.session?.id ? hasIlluminatedFirstReply(props.session.id) : false));
+  const firstResult = createMemo(() => {
+    const receipt = firstReply();
+    if (
+      !receipt ||
+      props.bot.id !== receipt.botId ||
+      props.session?.id !== receipt.sessionId ||
+      props.inProgress ||
+      props.bot.archived ||
+      props.session.archived
+    )
+      return;
+    const run = props.latestRun;
+    const last = props.transcript.at(-1);
+    const assistantMessages = props.transcript.filter((msg) => msg.role === 'assistant');
+    const isFirstRun =
+      run?.id === receipt.runId ||
+      run?.request.origin?.retryOf === receipt.runId ||
+      run?.request.origin?.onboardingTextOnly === true;
+    if (
+      isFirstRun &&
+      run?.status === 'succeeded' &&
+      assistantMessages.length === 1 &&
+      last?.role === 'assistant' &&
+      last.runId === run.id &&
+      last.text.trim()
+    ) {
+      if (!receipt.weekly && wasLitOnVisit()) return;
+      return receipt;
+    }
+  });
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const { formatError } = useI18n();
@@ -501,6 +534,24 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
               </For>
             </div>
           </Show>
+        </Show>
+
+        <Show when={firstResult()}>
+          {(result) => (
+            <div class="first-reply" ref={(element) => illuminateFirstReply(element, result().sessionId)}>
+              <Coast />
+              <Show when={result().weekly}>
+                <button
+                  class="first-link"
+                  type="button"
+                  onClick={() => go('schedules/new/bot/' + props.bot.id + '/weekly')}
+                >
+                  <Icon name="calendar" size="sm" />
+                  {t('desktop.onboarding.firstRepeat')}
+                </button>
+              </Show>
+            </div>
+          )}
         </Show>
 
         <Show

@@ -20,6 +20,14 @@ try {
     OPENAI_API_KEY: 'sk-proj-smoke-secret-value-9f2a',
     DEEPSEEK_API_KEY: 'sk-ds-smoke-secret-value-44bb',
   };
+  Object.assign(env, {
+    HOME: profile,
+    CODEX_HOME: join(profile, '.codex'),
+    CLAUDE_CONFIG_DIR: join(profile, '.claude'),
+    XDG_CONFIG_HOME: join(profile, '.config'),
+    XDG_DATA_HOME: join(profile, '.local', 'share'),
+    TIDEHAND_TELEMETRY_DISABLED: '1',
+  });
   delete env.ELECTRON_RUN_AS_NODE;
   desktop = await electron.launch({
     ...(executable ? { executablePath: executable } : {}),
@@ -48,6 +56,22 @@ try {
     await page.waitForFunction(() => !!window.tidehand?.invoke);
   };
 
+  const mac = process.platform === 'darwin';
+  async function openModelOptions(section) {
+    if (mac) {
+      if (!(await page.locator('.first-model').count())) await page.locator('.first-picker').click();
+      if (await page.locator('.first-choices').count()) await page.locator('.first-model button').first().click();
+      await page
+        .getByRole('button', {
+          name:
+            section === 'accounts' ? /使用已有订阅|Use a subscription/ : /API Key 或其他方式|API key or other options/,
+        })
+        .click();
+    } else if (!(await page.locator('.onboarding-connect-panel').count())) {
+      await page.locator('.onboarding-choice-option').nth(1).click();
+    }
+    await page.locator('.onboarding-connect-panel').waitFor();
+  }
   const setThemeMode = async (mode) => {
     await invoke('appearance.update', { mode });
     const target = mode === 'dark' ? 'dark' : 'light';
@@ -84,10 +108,8 @@ try {
   // 1. Expand right track -> verify ChatGPT SIWC (Tier B) + masked env API keys (Tier C)
   await setThemeMode('light');
   await setLanguage('zh-CN');
-  await page.locator('.onboarding-dual-choice').waitFor();
-  await page.locator('.onboarding-choice-option').nth(1).click();
-  await page.locator('.onboarding-connect-panel').waitFor();
-  await page.getByText('ChatGPT 套餐直登').waitFor();
+  await openModelOptions('other');
+  if (!mac) await page.getByText('ChatGPT 套餐直登').waitFor();
   await page.getByText(/OPENAI_API_KEY.*9f2a/).waitFor();
   await shot('01-connect-panel-siwc-and-env-light-zh.png', [1280, 860]);
 
@@ -99,15 +121,20 @@ try {
   await page.waitForTimeout(150);
 
   // 3. Click ChatGPT SIWC row -> opens ChatGptConnect modal
-  await page.getByText('ChatGPT 套餐直登').click();
-  await page.locator('.chatgpt-siwc-panel').waitFor();
-  await shot('03-chatgpt-siwc-modal-light-zh.png', [1280, 860]);
-  await page.locator('dialog[open] button[aria-label]').first().click();
-  await page.waitForTimeout(150);
-
+  await openModelOptions('accounts');
+  await page.getByText('ChatGPT 套餐直登').waitFor();
+  // Mac starts the external sign-in on click. Exercise the embedded panel via the wizard below.
+  if (!mac) {
+    await page.getByText('ChatGPT 套餐直登').click();
+    await page.locator('.chatgpt-siwc-panel').waitFor();
+    await shot('03-chatgpt-siwc-modal-light-zh.png', [1280, 860]);
+    await page.locator('dialog[open] button[aria-label]').first().click();
+    await page.waitForTimeout(150);
+  }
+  await openModelOptions('other');
   // 4. Open ProviderWizard -> OpenAI in Dark mode -> verify all 3 paths (SIWC + Codex + API Key)
   await setThemeMode('dark');
-  await page.getByText('DeepSeek', { exact: true }).first().click();
+  await page.locator('.onboarding-connect-row').filter({ hasText: 'DeepSeek' }).first().click();
   await page.locator('dialog[open] .provider-wizard, dialog[open]').waitFor();
   await page
     .locator('dialog[open] .back, dialog[open] button')

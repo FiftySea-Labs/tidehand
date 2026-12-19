@@ -16,6 +16,7 @@ import { BrowserDockPane } from '../features/browser/BrowserDockPane';
 import { closeBrowserDock, useBrowserDockOpen } from '../features/browser/browser-dock-store';
 import { exampleBots } from '../features/bots/examples';
 import { exampleRuns, exampleSchedules } from '../features/operations/examples';
+import { finishIntro, shouldIntroduce } from '../features/onboarding/first-visit';
 import { OnboardingParkCollar } from '../features/onboarding/OnboardingParkCollar';
 import { TelemetryNoticePill } from '../features/diagnostics/TelemetryNoticePill';
 import {
@@ -269,11 +270,10 @@ export function App() {
     () => (desktop ? {} : undefined),
     false,
   );
-  const platformCaps = createHostQuery<{ windowChrome?: 'traffic_lights' | 'window_controls' }>(
-    'desktop.platformCapabilities',
-    () => (desktop ? {} : undefined),
-    false,
-  );
+  const platformCaps = createHostQuery<{
+    primaryWindow?: boolean;
+    windowChrome?: 'traffic_lights' | 'window_controls';
+  }>('desktop.platformCapabilities', () => (desktop ? {} : undefined), false);
   const showWindowControls = () => desktop && platformCaps.data()?.windowChrome === 'window_controls';
   const desktopSettings = createHostQuery<{
     sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
@@ -668,6 +668,56 @@ export function App() {
     },
   );
 
+  const [introOpen, setIntroOpen] = createSignal(shouldIntroduce());
+  const [introNavigation, setIntroNavigation] = createSignal(false);
+  const hasAnyActiveLocalEntity = createMemo(
+    () =>
+      activeHostId() === 'local' &&
+      Boolean(
+        liveBots.data()?.some((b) => !b.archived) ||
+          liveGroupChats.data()?.some((g) => !g.archived) ||
+          liveFlows.data()?.some((f) => !f.archived),
+      ),
+  );
+  createEffect(
+    () => hasAnyActiveLocalEntity(),
+    (hasEntity) => {
+      if (hasEntity && introOpen()) {
+        finishIntro();
+        setIntroOpen(false);
+      }
+    },
+  );
+  const firstVisitPending = createMemo(() => {
+    if (!desktop || page() !== 'home' || !introOpen() || activeHostId() !== 'local') return false;
+    const caps = platformCaps.data();
+    if (caps && (caps.windowChrome !== 'traffic_lights' || !caps.primaryWindow)) return false;
+    if (remoteHosts().length > 0 || hasAnyActiveLocalEntity()) return false;
+    return Boolean(
+      (!caps && !platformCaps.error()) ||
+        (!liveRemoteClients.data() && !liveRemoteClients.error()) ||
+        (!liveBots.data() && !liveBots.error()) ||
+        (!liveGroupChats.data() && !liveGroupChats.error()) ||
+        (!liveFlows.data() && !liveFlows.error()),
+    );
+  });
+  const firstVisit = createMemo(() =>
+    Boolean(
+      desktop &&
+        page() === 'home' &&
+        introOpen() &&
+        platformCaps.data()?.windowChrome === 'traffic_lights' &&
+        platformCaps.data()?.primaryWindow &&
+        activeHostId() === 'local' &&
+        liveRemoteClients.data() &&
+        remoteHosts().length === 0 &&
+        liveBots.data()?.every((b) => b.archived) &&
+        liveGroupChats.data()?.every((g) => g.archived) &&
+        liveFlows.data()?.every((f) => f.archived),
+    ),
+  );
+  const sidebarOpen = () => (firstVisit() || firstVisitPending() ? introNavigation() : panels.sidebarOpen());
+
   function toggleSidebar() {
     if (panels.compact()) {
       if (panels.navigationOpen()) closeMobileNav();
@@ -677,7 +727,8 @@ export function App() {
       }
       return;
     }
-    panels.toggleSidebar();
+    if (firstVisit()) setIntroNavigation((v) => !v);
+    else panels.toggleSidebar();
   }
 
   function selectKind(next: EntityKind) {
@@ -774,13 +825,13 @@ export function App() {
     },
   );
 
-  const sidebarHidden = () => (panels.compact() ? !panels.navigationOpen() : !panels.sidebarOpen());
+  const sidebarHidden = () => (panels.compact() ? !panels.navigationOpen() : !sidebarOpen());
   const showCollapsedRemoteChip = () => Boolean(activeRemoteHost()) && sidebarHidden();
 
   const sidebarToggleLabel = () =>
     panels.compact()
       ? t(panels.navigationOpen() ? 'desktop.base.closeNav' : 'desktop.base.openNav')
-      : t(panels.sidebarOpen() ? 'desktop.base.collapseSidebar' : 'desktop.base.expandSidebar');
+      : t(sidebarOpen() ? 'desktop.base.collapseSidebar' : 'desktop.base.expandSidebar');
 
   return (
     <RemoteContextProvider
@@ -812,7 +863,7 @@ export function App() {
             'app-shell',
             {
               'mobile-nav-open': panels.navigationOpen(),
-              'sidebar-collapsed': !panels.compact() && !panels.sidebarOpen(),
+              'sidebar-collapsed': !panels.compact() && !sidebarOpen(),
               'has-collapsed-remote-chip': showCollapsedRemoteChip(),
               'is-resizing-sidebar': resizingSidebar(),
               'is-desktop': Boolean(desktop),
@@ -954,6 +1005,9 @@ export function App() {
                 <div ref={workspaceDockSplitEl} class="workspace-dock-split">
                   <div class="workspace-dock-main">
                     <DesktopContent
+                      firstVisit={firstVisit()}
+                      firstVisitPending={firstVisitPending()}
+                      onFinishIntro={() => setIntroOpen(false)}
                       page={page()}
                       parts={parts()}
                       bots={liveBots.data() ?? []}
@@ -1009,7 +1063,7 @@ export function App() {
             inert={panels.navigationOpen()}
             aria-label={sidebarToggleLabel()}
             aria-controls="workspace-navigation"
-            aria-expanded={panels.sidebarOpen() ? 'true' : 'false'}
+            aria-expanded={sidebarOpen() ? 'true' : 'false'}
             aria-keyshortcuts="Meta+\ Control+\"
             title={sidebarToggleLabel()}
             onClick={toggleSidebar}

@@ -393,6 +393,7 @@ export function createCoreHost(
             probedAt: Date.now(),
           }),
     saveBot: (botInput) => domains.handlers['bots.save']!(botInput) as Data,
+    sendMessage: (input) => domains.handlers['conversations.send']!(input) as Data,
     saveFlow: (flowInput) => domains.handlers['flows.save']!(flowInput) as Data,
     archiveBot: (botInput) => domains.handlers['bots.archive']?.(botInput),
     archiveFlow: (flowInput) => domains.handlers['flows.archive']?.(flowInput),

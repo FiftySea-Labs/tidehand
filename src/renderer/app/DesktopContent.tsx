@@ -1,3 +1,4 @@
+import { FirstVisit } from '../features/onboarding/FirstVisit';
 import { Match, Show, Switch } from 'solid-js';
 import type { ObjectRef } from '../../shared/host';
 import { BotPage } from '../features/bots/BotPage';
@@ -18,6 +19,9 @@ import type { SettingsPage } from './navigation';
 import type { WorkspacePanel } from './workspace/WorkspaceLayout';
 
 export function DesktopContent(props: {
+  firstVisit?: boolean;
+  firstVisitPending?: boolean;
+  onFinishIntro?: () => void;
   page: string;
   parts: string[];
   bots: Bot[];
@@ -88,6 +92,7 @@ export function DesktopContent(props: {
               <DesktopSchedules
                 id={props.parts[1]}
                 newOwner={owner()}
+                weekly={props.parts[4] === 'weekly'}
                 bots={props.bots}
                 flows={props.flows}
                 onNew={() => props.onNew('newSchedule')}
@@ -104,6 +109,18 @@ export function DesktopContent(props: {
                 routeId={props.parts[3] === 'route' ? props.parts[4] : undefined}
                 desktop
               />
+            </Match>
+            <Match when={props.firstVisit}>
+              <FirstVisit
+                onNew={props.onNew}
+                onConnectHost={props.onConnectRemoteHost}
+                onFinish={props.onFinishIntro}
+              />
+            </Match>
+            <Match when={props.firstVisitPending}>
+              <section class="empty-home">
+                <Loading active />
+              </section>
             </Match>
             <Match when={true}>
               <section class="empty-home">

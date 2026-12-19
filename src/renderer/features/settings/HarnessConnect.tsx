@@ -15,7 +15,7 @@ type OpenCodeSetupView = 'picker' | 'api-key' | 'advanced';
  * (via official signed OpenCode CLI + Zen anonymous lane), OpenCode API key
  * setup for Zen/Go, and advanced compatible/direct profile configuration.
  */
-export function OpenCodeConnect(props: { onClose: () => void }) {
+export function OpenCodeConnect(props: { onClose: () => void; onConnected?: (connectionId: string) => void }) {
   const { t } = usePreferences();
   const local = createHostQuery<LocalOpenCodeInfo>('models.localOpenCode');
   const action = createHostAction();
@@ -39,10 +39,16 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
     !!name().trim() && !!modelId().trim() && (mode() === 'direct' ? !!apiKey().trim() : !!baseUrl().trim());
 
   function connectFree() {
-    void action.execute(async () => {
-      await runtime.prepare();
-      return await invoke<ModelConnection>('models.connectFreeOpenCode');
-    }, props.onClose);
+    void action.execute(
+      async () => {
+        await runtime.prepare();
+        return await invoke<ModelConnection>('models.connectFreeOpenCode');
+      },
+      (saved) => {
+        if (saved?.id) props.onConnected?.(saved.id);
+        props.onClose();
+      },
+    );
   }
 
   return (
@@ -143,7 +149,11 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               await invoke('models.refreshCatalog', { connectionId: saved.id });
               return saved;
             }}
-            onSuccess={props.onClose}
+            onSuccess={(saved) => {
+              const id = (saved as ModelConnection | undefined)?.id;
+              if (id) props.onConnected?.(id);
+              props.onClose();
+            }}
           >
             <Field label={t('desktop.base.name')} required value={keyName()} onInput={setKeyName} />
             <Field
@@ -179,7 +189,11 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
                 models: [{ modelId: modelId().trim(), name: modelId().trim() }],
               });
             }}
-            onSuccess={props.onClose}
+            onSuccess={(saved) => {
+              const id = (saved as ModelConnection | undefined)?.id;
+              if (id) props.onConnected?.(id);
+              props.onClose();
+            }}
           >
             <div class="guidance-note">
               <span class={`status-chip ${localReady() ? 'passed' : 'muted'}`}>
@@ -246,7 +260,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
  * Standalone local ACP plugin engine registration form.
  * Declares local manifest metadata and explicit capability boundaries (fail-closed).
  */
-export function AcpPluginConnect(props: { onClose: () => void }) {
+export function AcpPluginConnect(props: { onClose: () => void; onConnected?: (connectionId: string) => void }) {
   const { t } = usePreferences();
   const [name, setName] = createSignal('');
   const [pluginId, setPluginId] = createSignal('');
@@ -281,7 +295,11 @@ export function AcpPluginConnect(props: { onClose: () => void }) {
           models,
         });
       }}
-      onSuccess={props.onClose}
+      onSuccess={(saved) => {
+        const id = (saved as ModelConnection | undefined)?.id;
+        if (id) props.onConnected?.(id);
+        props.onClose();
+      }}
     >
       <div class="guidance-note">
         <span class="status-chip">{t('desktop.settingsModels.standaloneLocalAcpOnly')}</span>
