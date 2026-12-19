@@ -72,6 +72,8 @@ export function PairCodeInputSheet({
 }: PairCodeInputSheetProps) {
   const { theme } = useMobileTheme();
   const inputRef = useRef<TextInput>(null);
+  const inputSession = useRef(0);
+  const submitting = useRef(false);
   const [rawInput, setRawInput] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [customEndpoint, setCustomEndpoint] = useState('');
@@ -79,7 +81,14 @@ export function PairCodeInputSheet({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!visible) return;
+    inputSession.current++;
+    if (!visible) {
+      submitting.current = false;
+      setRawInput('');
+      setCustomEndpoint('');
+      setAdvancedOpen(false);
+      return;
+    }
     setLocalError(null);
     const savedEndpoint = prefsStorage.getItemSync(CUSTOM_PAIR_ENDPOINT_STORAGE_KEY);
     setCustomEndpoint(savedEndpoint ?? '');
@@ -118,9 +127,11 @@ export function PairCodeInputSheet({
   }
 
   async function handlePasteClipboard() {
+    const session = inputSession.current;
     setLocalError(null);
     try {
       const clip = (await Clipboard.getStringAsync()).trim();
+      if (session !== inputSession.current) return;
       if (!clip) {
         setLocalError(tMobile(language, 'mobile.pair.clipboardEmpty'));
         return;
@@ -130,21 +141,29 @@ export function PairCodeInputSheet({
       }
       handleChangeText(clip);
     } catch {
+      if (session !== inputSession.current) return;
       setLocalError(tMobile(language, 'mobile.pair.clipboardEmpty'));
     }
   }
 
   async function handleSubmit() {
+    if (submitting.current || busy || !visible) return;
     setLocalError(null);
     if (parsedUri) {
       if (countdown?.expired) {
         setLocalError(tMobile(language, 'mobile.pair.thisPairingLinkHasExpired'));
         return;
       }
-      await onSubmitPairUri(parsedUri);
+      submitting.current = true;
+      try {
+        await onSubmitPairUri(parsedUri);
+      } finally {
+        submitting.current = false;
+      }
       return;
     }
     if (normalizedShortCode) {
+      submitting.current = true;
       const endpoint = sanitizeCustomPairEndpointForStorage(customEndpoint);
       if (endpoint !== customEndpoint.trim()) {
         setCustomEndpoint(endpoint);
@@ -154,7 +173,11 @@ export function PairCodeInputSheet({
       } else {
         void Promise.resolve(prefsStorage.removeItem(CUSTOM_PAIR_ENDPOINT_STORAGE_KEY)).catch(() => {});
       }
-      await onSubmitShortCode(normalizedShortCode, endpoint || undefined);
+      try {
+        await onSubmitShortCode(normalizedShortCode, endpoint || undefined);
+      } finally {
+        submitting.current = false;
+      }
       return;
     }
     setLocalError(
@@ -165,7 +188,13 @@ export function PairCodeInputSheet({
   }
 
   return (
-    <KeyboardAwareBottomSheet visible={visible} onClose={onClose} maxHeightRatio={0.82} testID="pair.codeSheet">
+    <KeyboardAwareBottomSheet
+      alignRightOnExpanded
+      visible={visible}
+      onClose={onClose}
+      maxHeightRatio={0.82}
+      testID="pair.codeSheet"
+    >
       <ScrollView
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
@@ -174,6 +203,7 @@ export function PairCodeInputSheet({
         <View style={styles.headerRow}>
           <View style={styles.headerTextCol}>
             <Text
+              accessibilityRole="header"
               style={{
                 color: theme.colors.text,
                 fontFamily: theme.typography.fontSemiBold,
@@ -197,6 +227,8 @@ export function PairCodeInputSheet({
           </View>
           <Pressable
             testID="pair.codeSheetClose"
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'common.action.dismiss')}
             onPress={onClose}
             hitSlop={10}
             style={[styles.closeBtn, { backgroundColor: theme.colors.quiet }]}
@@ -221,6 +253,7 @@ export function PairCodeInputSheet({
           <TextInput
             ref={inputRef}
             testID="pair.uriInput"
+            accessibilityLabel={tMobile(language, 'mobile.pair.enterCodeTitle')}
             value={rawInput}
             onChangeText={handleChangeText}
             placeholder="XXXX-XXXX"
@@ -229,6 +262,7 @@ export function PairCodeInputSheet({
             autoCorrect={false}
             spellCheck={false}
             multiline={isLinkCandidate}
+            submitBehavior="submit"
             returnKeyType="go"
             onSubmitEditing={() => {
               if (canSubmit) void handleSubmit();
@@ -296,6 +330,7 @@ export function PairCodeInputSheet({
             </View>
             <Pressable
               testID="pair.pasteClipboardBtn"
+              accessibilityRole="button"
               onPress={() => void handlePasteClipboard()}
               hitSlop={8}
               style={({ pressed }) => [
@@ -318,6 +353,8 @@ export function PairCodeInputSheet({
           <View style={styles.advancedWrap}>
             <Pressable
               testID="pair.advancedToggle"
+              accessibilityRole="button"
+              accessibilityState={{ expanded: advancedOpen }}
               onPress={() => setAdvancedOpen((v) => !v)}
               hitSlop={6}
               style={styles.advancedToggle}
@@ -337,6 +374,7 @@ export function PairCodeInputSheet({
               <View style={styles.advancedField}>
                 <TextInput
                   testID="pair.customEndpointInput"
+                  accessibilityLabel={tMobile(language, 'mobile.pair.customServerToggle')}
                   value={customEndpoint}
                   onChangeText={(next) => {
                     if (next.includes('#') && next.includes('key=')) {
@@ -372,12 +410,19 @@ export function PairCodeInputSheet({
         {localError ? (
           <View style={styles.errorRow}>
             <Reicon name="alertCircle" color={theme.colors.danger} size={14} boxSize={16} />
-            <Text style={{ color: theme.colors.danger, fontSize: 12.5, lineHeight: 18, flex: 1 }}>{localError}</Text>
+            <Text
+              accessibilityRole="alert"
+              style={{ color: theme.colors.danger, fontSize: 12.5, lineHeight: 18, flex: 1 }}
+            >
+              {localError}
+            </Text>
           </View>
         ) : null}
 
         <Pressable
           testID="pair.connectButton"
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !canSubmit }}
           disabled={!canSubmit}
           onPress={() => void handleSubmit()}
           style={({ pressed }) => [

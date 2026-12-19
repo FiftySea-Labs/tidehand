@@ -313,28 +313,37 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           method: options?.method ?? 'qr',
           signal: abort.signal,
           onPhase: (phase, info) => {
-            setPairingState({ phase, verifyCode: info.verifyCode, hostHint: info.endpoint, expiresAt: pairExpiresAt });
+            if (abort.signal.aborted) return;
+            setPairingState({
+              phase,
+              method: options?.method ?? 'qr',
+              verifyCode: info.verifyCode,
+              hostHint: info.endpoint,
+              expiresAt: info.expiresAt ?? pairExpiresAt,
+            });
           },
         });
 
+        if (abort.signal.aborted) return false;
         setPairingState({
           phase: 'connecting',
           method: options?.method ?? 'qr',
-          verifyCode: result.verifyCode,
           hostHint: defaultHostHint,
         });
 
+        await hostManager.registerPairedHost(result.credential, { setActive: false });
+        if (abort.signal.aborted) return false;
         onBeforeRealHostActivated?.();
-        await hostManager.registerPairedHost(result.credential);
         await rebuildMultiHostPool(result.credential.hostId);
+        if (abort.signal.aborted) return false;
         setPairingState({
           phase: 'connected',
           method: options?.method ?? 'qr',
-          verifyCode: result.verifyCode,
           hostHint: defaultHostHint,
         });
         return true;
       } catch (err) {
+        if (abort.signal.aborted) return false;
         if (err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED') {
           setPairingState({ phase: 'idle' });
           return false;
@@ -383,6 +392,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           platform,
           signal: abort.signal,
           onPhase: (phase, info) => {
+            if (abort.signal.aborted) return;
             setPairingState({
               phase,
               method: 'short_code',
@@ -393,24 +403,26 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           },
         });
 
+        if (abort.signal.aborted) return false;
         setPairingState({
           phase: 'connecting',
           method: 'short_code',
-          verifyCode: result.verifyCode,
           hostHint: result.credential.lanHint || result.credential.relayUrl,
         });
 
+        await hostManager.registerPairedHost(result.credential, { setActive: false });
+        if (abort.signal.aborted) return false;
         onBeforeRealHostActivated?.();
-        await hostManager.registerPairedHost(result.credential);
         await rebuildMultiHostPool(result.credential.hostId);
+        if (abort.signal.aborted) return false;
         setPairingState({
           phase: 'connected',
           method: 'short_code',
-          verifyCode: result.verifyCode,
           hostHint: result.credential.lanHint || result.credential.relayUrl,
         });
         return true;
       } catch (err) {
+        if (abort.signal.aborted) return false;
         if (err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED') {
           setPairingState({ phase: 'idle' });
           return false;

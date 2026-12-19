@@ -74,7 +74,7 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.hostSwitchManage': 'Connected Macs',
   'mobile.base.hostSwitchTitle': 'Connected Mac',
   'mobile.base.pairCameraDeniedBody':
-    'Allow camera access in Settings to scan your Mac QR code, or paste the pairing link instead.',
+    'Allow camera access in Settings to scan your Mac QR code, or enter the pairing code instead.',
   'mobile.base.pairCameraDeniedTitle': 'Camera permission needed',
   'mobile.base.pairCameraPermissionHint': 'Camera access is needed only to scan your Mac pairing QR code.',
   'mobile.base.pairCancel': 'Cancel',
@@ -90,7 +90,7 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.pairScanAction': 'Scan QR code',
   'mobile.base.pairScanGuide': 'Point camera at the QR code in Mac Settings → Remote Access',
   'mobile.base.pairMultitaskingHint':
-    'If Split View pauses the camera, switch to full screen or paste the pairing link below.',
+    'If Split View pauses the camera, switch to full screen or tap Enter pairing code below.',
   'mobile.base.pairTitle': 'Connect your Mac',
   'mobile.base.pairUnreachable': 'Could not reach your Mac or relay. Check network and try again.',
   'mobile.base.pairVerifyTitle': 'Confirm code on your Mac',

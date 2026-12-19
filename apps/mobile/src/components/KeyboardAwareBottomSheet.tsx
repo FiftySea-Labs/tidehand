@@ -19,10 +19,13 @@ import {
   computeModalKeyboardLift,
   computeModalPresentation,
   updateTrackedFullHeight,
+  type KeyboardFrameMetrics,
 } from '../features/ui/keyboardGeometry';
+import { EXPANDED_MIN_WIDTH } from '../theme/adaptiveLayout';
 import { MOBILE_EASE_OUT, MOBILE_MOTION, MOBILE_SPRING_SHEET } from '../theme/motion';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useMeasuredViewport } from './useMeasuredViewport';
 import { SafeModal } from './SafeModal';
 
 /**
@@ -30,12 +33,14 @@ import { SafeModal } from './SafeModal';
  * Uses pure keyboard geometry rules so iPad floating keyboards, hardware keyboard shortcut bars,
  * and Android edge-to-edge layouts never produce bogus bottom padding.
  */
-export function useKeyboardHeight(enabled = true): number {
+export function useKeyboardHeight(enabled = true, viewport?: { width: number; height: number }): number {
   const [keyboardHeight, setKeyboardHeight] = useState(0);
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const window = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = viewport ?? window;
   const insets = useSafeAreaInsets();
   const trackedRef = useRef({ fullHeight: windowHeight, width: windowWidth });
   const metricsRef = useRef({ windowWidth, windowHeight, systemBarBottom: insets.bottom });
+  const lastFrameRef = useRef<KeyboardFrameMetrics | null>(null);
 
   trackedRef.current = updateTrackedFullHeight(
     trackedRef.current.fullHeight,
@@ -51,6 +56,7 @@ export function useKeyboardHeight(enabled = true): number {
 
   useEffect(() => {
     if (!enabled) {
+      lastFrameRef.current = null;
       setKeyboardHeight(0);
       return;
     }
@@ -58,6 +64,20 @@ export function useKeyboardHeight(enabled = true): number {
     const isPad = Platform.OS === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
     const platformKind: 'ios' | 'android' | 'other' =
       Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'other';
+
+    const recompute = (frame: KeyboardFrameMetrics | null) => {
+      const live = metricsRef.current;
+      const computed = computeModalKeyboardLift({
+        platform: platformKind,
+        frame,
+        viewportWidth: live.windowWidth,
+        viewportHeight: live.windowHeight,
+        fullViewportHeight: trackedRef.current.fullHeight,
+        systemBarBottom: live.systemBarBottom,
+        isPad,
+      });
+      setKeyboardHeight(computed);
+    };
 
     const animateWithEvent = (event: KeyboardEvent) => {
       if (Platform.OS === 'ios' && event.duration && event.duration > 0) {
@@ -73,28 +93,21 @@ export function useKeyboardHeight(enabled = true): number {
     const handleShow = (event: KeyboardEvent) => {
       animateWithEvent(event);
       const coords = event.endCoordinates;
-      const live = metricsRef.current;
-      const computed = computeModalKeyboardLift({
-        platform: platformKind,
-        frame: coords
-          ? {
-              screenX: coords.screenX,
-              screenY: coords.screenY,
-              width: coords.width,
-              height: coords.height,
-            }
-          : null,
-        viewportWidth: live.windowWidth,
-        viewportHeight: live.windowHeight,
-        fullViewportHeight: trackedRef.current.fullHeight,
-        systemBarBottom: live.systemBarBottom,
-        isPad,
-      });
-      setKeyboardHeight(computed);
+      const frame: KeyboardFrameMetrics | null = coords
+        ? {
+            screenX: coords.screenX,
+            screenY: coords.screenY,
+            width: coords.width,
+            height: coords.height,
+          }
+        : null;
+      lastFrameRef.current = frame;
+      recompute(frame);
     };
 
     const handleHide = (event: KeyboardEvent) => {
       animateWithEvent(event);
+      lastFrameRef.current = null;
       setKeyboardHeight(0);
     };
 
@@ -112,6 +125,24 @@ export function useKeyboardHeight(enabled = true): number {
     };
   }, [enabled]);
 
+  useEffect(() => {
+    if (!enabled || !lastFrameRef.current) return;
+    const isPad = Platform.OS === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
+    const platformKind: 'ios' | 'android' | 'other' =
+      Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'other';
+    setKeyboardHeight(
+      computeModalKeyboardLift({
+        platform: platformKind,
+        frame: lastFrameRef.current,
+        viewportWidth: windowWidth,
+        viewportHeight: windowHeight,
+        fullViewportHeight: trackedRef.current.fullHeight,
+        systemBarBottom: insets.bottom,
+        isPad,
+      }),
+    );
+  }, [enabled, insets.bottom, windowHeight, windowWidth]);
+
   return keyboardHeight;
 }
 
@@ -121,13 +152,16 @@ function KeyboardAwareBottomSheetContent(props: {
   sheetStyle?: StyleProp<ViewStyle>;
   maxHeightRatio?: number;
   maxWidth?: number;
+  alignRightOnExpanded?: boolean;
   testID?: string;
 }) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const keyboardHeight = useKeyboardHeight(true);
+  const { viewport, onLayout } = useMeasuredViewport();
+  const { width: windowWidth, height: windowHeight } = viewport;
+  const keyboardHeight = useKeyboardHeight(true, viewport);
 
+  const alignRight = props.alignRightOnExpanded && windowWidth >= EXPANDED_MIN_WIDTH;
   const presentation = computeModalPresentation({
     width: windowWidth,
     height: windowHeight,
@@ -135,7 +169,7 @@ function KeyboardAwareBottomSheetContent(props: {
     topInset: insets.top,
     bottomInset: insets.bottom,
     maxHeightRatio: props.maxHeightRatio,
-    preferredMaxWidth: props.maxWidth,
+    preferredMaxWidth: alignRight ? Math.min(460, Math.floor(windowWidth * 0.45) - 32) : props.maxWidth,
   });
 
   const enterOpacity = useSharedValue(theme.reduceMotion ? 1 : 0);
@@ -162,7 +196,7 @@ function KeyboardAwareBottomSheetContent(props: {
   return (
     /* Keep the scrim Pressable as a sibling behind a box-none sheet host so scrollable
        lists and interactive rows inside the sheet never sit inside nested Pressables. */
-    <View style={styles.modalRoot}>
+    <View onLayout={onLayout} style={styles.modalRoot}>
       <Pressable
         testID={props.testID ? `${props.testID}.backdrop` : undefined}
         accessibilityRole="button"
@@ -179,7 +213,7 @@ function KeyboardAwareBottomSheetContent(props: {
           styles.sheetHost,
           {
             justifyContent: presentation.centered ? 'center' : 'flex-end',
-            alignItems: presentation.centered ? 'center' : 'stretch',
+            alignItems: alignRight ? 'flex-end' : presentation.centered ? 'center' : 'stretch',
             paddingTop: presentation.paddingTop,
             paddingBottom: presentation.paddingBottom,
             paddingHorizontal: presentation.paddingHorizontal,
@@ -223,6 +257,7 @@ export function KeyboardAwareBottomSheet(props: {
   sheetStyle?: StyleProp<ViewStyle>;
   maxHeightRatio?: number;
   maxWidth?: number;
+  alignRightOnExpanded?: boolean;
   testID?: string;
 }) {
   return (
@@ -239,6 +274,7 @@ export function KeyboardAwareBottomSheet(props: {
           sheetStyle={props.sheetStyle}
           maxHeightRatio={props.maxHeightRatio}
           maxWidth={props.maxWidth}
+          alignRightOnExpanded={props.alignRightOnExpanded}
           testID={props.testID}
         >
           {props.children}

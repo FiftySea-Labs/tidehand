@@ -50,7 +50,10 @@ export interface ExecutePairingOptions {
   maxPollAttempts?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
-  onPhase?: (phase: 'submitting' | 'awaiting_approval', info: { verifyCode: string; endpoint: string }) => void;
+  onPhase?: (
+    phase: 'submitting' | 'awaiting_approval',
+    info: { verifyCode: string; endpoint: string; expiresAt?: number },
+  ) => void;
 }
 
 /**

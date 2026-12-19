@@ -82,3 +82,26 @@ test('CR regressions (P0-5 & P1-3): serializes concurrent credential writes with
   const active = await manager.getActiveHost();
   assert.equal(active?.hostId, 'host-a');
 });
+
+test('concurrent registerPairedHost with setActive:false preserves hostIndex and never overwrites active host', async () => {
+  const storage = createDelayedMemoryStorage(3);
+  const manager = createMobileHostManager({
+    secrets: storage,
+    workspaceCache: {
+      wipeHost: async () => {},
+    } as never,
+  });
+
+  await manager.registerPairedHost(makeCred('host-b', 'https://relay-b.example.com'));
+  assert.equal((await manager.getActiveHost())?.hostId, 'host-b');
+
+  // Simulate a stale/aborted pairing A finishing credential persistence concurrently with a new host C.
+  await Promise.all([
+    manager.registerPairedHost(makeCred('host-a', 'https://relay-a.example.com'), { setActive: false }),
+    manager.registerPairedHost(makeCred('host-c', 'https://relay-c.example.com'), { setActive: false }),
+  ]);
+
+  const ids = (await manager.listHosts()).map((h) => h.hostId).sort();
+  assert.deepEqual(ids, ['host-a', 'host-b', 'host-c']);
+  assert.equal((await manager.getActiveHost())?.hostId, 'host-b');
+});

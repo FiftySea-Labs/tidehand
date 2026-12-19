@@ -12,7 +12,11 @@ import {
 } from '@tidehand/remote-protocol';
 import { nobleCryptoProvider } from '@tidehand/remote-protocol/noble';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
-import { executeShortCodePairingSubmission, normalizeShortResolveEndpoint } from '@tidehand/remote-client';
+import {
+  executePairingSubmission,
+  executeShortCodePairingSubmission,
+  normalizeShortResolveEndpoint,
+} from '@tidehand/remote-client';
 import { startRelayServer } from '@tidehand/remote-relay';
 import type { Item, Store } from '../../shared/host';
 import { createRemoteDeviceStore } from './devices';
@@ -461,5 +465,113 @@ describe('short pairing code end-to-end Commit-Reveal SAS flow', () => {
     } finally {
       await relay.close();
     }
+  });
+
+  it('uses server-issued approval expiresAt after submit so near-expiry QR/short codes do not falsely expire during Mac approval', async () => {
+    const now = Date.now();
+    const codeExpiresAt = now + 1_000;
+    const approvalExpiresAt = now + 300_000;
+    const hostSeed = nodeCryptoProvider.randomBytes(32);
+    const hostPubKey = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(hostSeed));
+
+    // 1. QR / URI pairing: submitting reports QR expiresAt, awaiting_approval switches to submit response expiresAt.
+    const qrPhases: Array<{ phase: string; expiresAt?: number }> = [];
+    const qrAbort = new AbortController();
+    const qrFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/v1/pair/submit')) {
+        return new Response(
+          JSON.stringify({ requestId: 'req-qr', pollToken: 'tok-qr', expiresAt: approvalExpiresAt }),
+          { status: 202 },
+        );
+      }
+      qrAbort.abort();
+      return new Response(JSON.stringify({ status: 'pending' }), { status: 200 });
+    };
+    await assert.rejects(
+      () =>
+        executePairingSubmission({
+          crypto: nobleCryptoProvider,
+          payload: {
+            v: 1,
+            hostId: 'host-ttl-qr',
+            hostPubKey,
+            relayUrl: 'https://relay.tidehand.app',
+            joinCode: encodeBase64Url(nodeCryptoProvider.randomBytes(16)),
+            pairSecret: encodeBase64Url(nodeCryptoProvider.randomBytes(32)),
+            expiresAt: codeExpiresAt,
+          },
+          deviceName: 'Test iPhone',
+          platform: 'ios',
+          signal: qrAbort.signal,
+          fetchImpl: qrFetch,
+          onPhase(phase, info) {
+            qrPhases.push({ phase, expiresAt: info.expiresAt });
+          },
+        }),
+      (err: unknown) => err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED',
+    );
+    assert.deepEqual(qrPhases, [
+      { phase: 'submitting', expiresAt: codeExpiresAt },
+      { phase: 'awaiting_approval', expiresAt: approvalExpiresAt },
+    ]);
+
+    // 2. Short-code pairing: handshaking and awaiting_approval switch to server approval expiresAt.
+    const code = 'K7M9-X2P4';
+    const normalized = normalizeShortPairCode(code)!;
+    const lookupHash = deriveShortPairLookupHash(nodeCryptoProvider, normalized);
+    const offerKey = deriveShortPairOfferKey(nodeCryptoProvider, normalized, lookupHash);
+    const hostNonce = encodeBase64Url(nodeCryptoProvider.randomBytes(32));
+    const commitH = computeShortPairCommit(nodeCryptoProvider, 'host-ttl-short', hostPubKey, hostNonce);
+    const sealedOffer = sealShortPairOffer(nodeCryptoProvider, offerKey, {
+      v: 1,
+      hostId: 'host-ttl-short',
+      hostPubKey,
+      relayUrl: 'https://relay.tidehand.app',
+      joinCode: encodeBase64Url(nodeCryptoProvider.randomBytes(32)),
+      commitH,
+      expiresAt: codeExpiresAt,
+    });
+    const shortPhases: Array<{ phase: string; expiresAt?: number }> = [];
+    const shortAbort = new AbortController();
+    const shortFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/v1/pair/short/resolve')) {
+        return new Response(JSON.stringify({ sealedOffer, expiresAt: codeExpiresAt }), { status: 200 });
+      }
+      if (url.endsWith('/v1/pair/submit')) {
+        return new Response(
+          JSON.stringify({ requestId: 'req-short', pollToken: 'tok-short', expiresAt: approvalExpiresAt }),
+          { status: 202 },
+        );
+      }
+      if (url.includes('afterReveal=1')) {
+        shortAbort.abort();
+        return new Response(JSON.stringify({ status: 'pending' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: 'pending', hostNonce }), { status: 200 });
+    };
+    await assert.rejects(
+      () =>
+        executeShortCodePairingSubmission({
+          crypto: nobleCryptoProvider,
+          shortCode: code,
+          resolveEndpoints: ['https://relay.tidehand.app'],
+          deviceName: 'Test iPad',
+          platform: 'ios',
+          signal: shortAbort.signal,
+          fetchImpl: shortFetch,
+          onPhase(phase, info) {
+            shortPhases.push({ phase, expiresAt: info.expiresAt });
+          },
+        }),
+      (err: unknown) => err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED',
+    );
+    assert.deepEqual(shortPhases, [
+      { phase: 'resolving', expiresAt: undefined },
+      { phase: 'submitting', expiresAt: codeExpiresAt },
+      { phase: 'handshaking', expiresAt: approvalExpiresAt },
+      { phase: 'awaiting_approval', expiresAt: approvalExpiresAt },
+    ]);
   });
 });

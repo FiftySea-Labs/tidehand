@@ -2,8 +2,6 @@ import { defineTranslation } from '../../../message';
 import { enMobilePair } from '../../en/mobile/pair';
 
 export const zhCNMobilePair = defineTranslation(enMobilePair, {
-  'mobile.pair.accountlessLanDirectFirstEd25519':
-    '免注册账号 · 局域网直连优先 · Ed25519 + X25519 + AES-256-GCM 端到端加密',
   'mobile.pair.backToDemo': '返回演示',
   'mobile.pair.clipboardEmpty': '剪贴板为空',
   'mobile.pair.codeOrLinkHint': '自动识别 8 位短配对码，也支持粘贴完整的 tidehand://pair 链接。',
@@ -23,7 +21,6 @@ export const zhCNMobilePair = defineTranslation(enMobilePair, {
   'mobile.pair.errorShortCodeUnavailable': '当前中继暂不支持短配对码，请改用扫码或粘贴完整配对链接。',
   'mobile.pair.establishingEncryptedSession': '正在建立加密通道…',
   'mobile.pair.handshakingWithMac': '正在与 Mac 安全握手…',
-  'mobile.pair.heroSubtitle': '随时在手机上遥控你的本地助手、自动化流程与高危操作审批。',
   'mobile.pair.invalidPairingLink': '配对链接格式无效，请从 Mac 设置页重新复制。',
   'mobile.pair.invalidShortCodeFormat': '请输入 8 位短配对码（如 K7M9-X2P4），或粘贴完整的配对链接。',
   'mobile.pair.linkValidFor': '链接有效倒计时 {label}',
@@ -37,12 +34,6 @@ export const zhCNMobilePair = defineTranslation(enMobilePair, {
   'mobile.pair.running': '{activeRunCount} 个运行中',
   'mobile.pair.shortCodeHandshakeReady': '短配对码已验证 · 请在 Mac 端核对下方验证码',
   'mobile.pair.shortCodeReady': '已识别 8 位短配对码',
-  'mobile.pair.step1Desc': '在 Mac 端打开「设置 › 远程连接」，并开启允许远程连接本机。',
-  'mobile.pair.step1Title': '打开 Mac 端「远程连接」',
-  'mobile.pair.step2Desc': '点击「连接新设备」，同时生成配对二维码与 8 位短配对码。',
-  'mobile.pair.step2Title': '显示二维码或短配对码',
-  'mobile.pair.step3Desc': '扫码或输码并核对 6 位验证码，在 Mac 点击允许即完成连接。',
-  'mobile.pair.step3Title': '扫码 / 输码并在 Mac 批准',
   'mobile.pair.thisPairingLinkHasExpired': '此链接已过期，请从 Mac 端重新生成',
   'mobile.pair.tryDemoMode': '先体验演示模式',
   'mobile.pair.up': '已运行 {up}',

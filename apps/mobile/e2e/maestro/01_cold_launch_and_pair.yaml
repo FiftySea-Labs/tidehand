@@ -6,6 +6,26 @@ appId: ${APP_ID:-app.tidehand.mobile}
     visible:
       id: "pair.screen"
     timeout: 10000
+- extendedWaitUntil:
+    visible:
+      id: "onboarding.skip"
+    timeout: 5000
+- takeScreenshot:
+    path: visual-voyage-intro
+- tapOn:
+    id: "onboarding.next"
+- tapOn:
+    id: "onboarding.next"
+- tapOn:
+    id: "onboarding.next"
+- tapOn:
+    id: "onboarding.save"
+- tapOn:
+    id: "onboarding.again"
+- tapOn:
+    id: "onboarding.send"
+- tapOn:
+    id: "onboarding.next"
 - assertVisible:
     id: "pair.scanButton"
 - assertVisible:
@@ -18,8 +38,9 @@ appId: ${APP_ID:-app.tidehand.mobile}
     id: "pair.uriInput"
 - tapOn:
     id: "pair.uriInput"
-- inputText: "invalid-pair-uri"
-- tapOn:
+- inputText: "abc"
+- assertVisible:
     id: "pair.connectButton"
+    enabled: false
 - takeScreenshot:
     path: visual-pair-invalid-uri
