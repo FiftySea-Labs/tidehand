@@ -1,3 +1,4 @@
+import { firstReply } from '../onboarding/first-visit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ObjectRef } from '../../../shared/host';
 import { formatScheduleHuman } from '../../../shared/schedule-human';
@@ -58,6 +59,7 @@ function latestOccurrenceMap(occurrences: readonly Occurrence[]): Map<string, Oc
 export function DesktopSchedules(props: {
   id?: string;
   newOwner?: ObjectRef;
+  weekly?: boolean;
   bots: Bot[];
   flows: Flow[];
   onNew: () => void;
@@ -399,6 +401,18 @@ export function DesktopSchedules(props: {
             bots={props.bots}
             flows={props.flows}
             owner={props.newOwner}
+            defaultFrequency={props.weekly ? 'weekly' : undefined}
+            defaultSessionId={
+              props.weekly && props.newOwner?.id === firstReply()?.botId ? firstReply()?.sessionId : undefined
+            }
+            weeklyReport={
+              props.weekly
+                ? {
+                    name: t('desktop.onboarding.firstWeeklyName'),
+                    instruction: t('desktop.onboarding.firstWeeklyInstruction'),
+                  }
+                : undefined
+            }
             defaultDate={quickAddDate()}
             onSave={(item) => {
               setQuickAddDate(undefined);

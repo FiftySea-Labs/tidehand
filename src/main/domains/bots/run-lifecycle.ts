@@ -1,3 +1,4 @@
+import { prepareFirstTask } from '../onboarding-first-task';
 import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
@@ -144,17 +145,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         session = getSession(bot.id, session.id, true);
       }
     }
-    if (
-      materializeDeferredUserMessageIfNeeded(
-        { store, getSession, writeMessage, onSessionChanged },
-        bot.id,
-        session.id,
-        run,
-      )
-    ) {
+    const materializer = { store, getSession, writeMessage, onSessionChanged };
+    if (materializeDeferredUserMessageIfNeeded(materializer, bot.id, session.id, run)) {
       session = getSession(bot.id, session.id, true);
     }
     const input = run.request.input ?? {};
+    if (run.request.trigger === 'bot_message' && run.request.origin?.onboardingTextOnly === true)
+      return prepareFirstTask(bot, session, input);
     const instruction = input.text ?? input.instruction ?? input.request;
     let current = resolveRunTurnInstruction({
       instruction,

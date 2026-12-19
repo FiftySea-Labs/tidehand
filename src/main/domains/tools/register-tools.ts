@@ -182,9 +182,11 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     mcpServerSecurityStamp,
   } = deps;
 
-  // Post-conversation open-loop capture is pure JSON reflection with zero tool access
-  // to prevent untrusted conversation excerpts from triggering external reads or exfiltration.
-  if (run.request.trigger === 'proactive' && run.request.origin?.kind === 'loop_capture') {
+  // First-use text requests and open-loop reflection must expose no host or provider tools.
+  if (
+    (run.request.trigger === 'proactive' && run.request.origin?.kind === 'loop_capture') ||
+    prepared.metadata?.onboardingTextOnly === true
+  ) {
     const emptyIndex: PreparedToolIndex = {
       all: [],
       deferred: [],

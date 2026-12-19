@@ -178,6 +178,27 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     ].join('\n'),
   },
   {
+    key: 'mac-first-task',
+    title: 'Getting started on a new Mac workspace',
+    summary: 'Write your first request, try a local sample, or connect your own model.',
+    aliases: [
+      'Mac onboarding',
+      'first task',
+      'connect a model',
+      'first launch',
+      '首次使用',
+      '连接模型',
+      '周报示例',
+      '新手引导',
+    ],
+    content: [
+      'In the main Mac window, start with a request or preview the built-in weekly update. The sample works offline. Use the top right controls to change language or connect an existing host. Use + for templates or manual creation.',
+      'Continue to choose a detected service, a subscription, an API key, or OpenCode Zen. Check the provider and data notice before agreeing to send. A local sign-in can use cloud quota. Returning from sign-in leaves the request ready for review. Enter credentials only in the connection form.',
+      'Save a draft on this Mac to resume later. Sending a one-time request creates a regular BOT with a private conversation. Its first answer uses only the submitted text, with tools disabled. After a successful weekly update, review and save a weekly schedule if desired.',
+      'Creating a BOT or a Flow opens an editable plan. Without a model you can prepare it locally and save without running or scheduling it. When connected, first execution and schedules require an explicit choice.',
+    ].join('\n'),
+  },
+  {
     key: 'mobile-pairing',
     title: 'Pairing Mobile App (QR Code, Short Pairing Code & Demo Mode)',
     summary:

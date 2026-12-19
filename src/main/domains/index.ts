@@ -874,14 +874,17 @@ export function createDomains(
       const rawContextRefs = Array.isArray(run.request.input?.contextRefs)
         ? (run.request.input.contextRefs as import('@tidehand/composer-kit').StructuredContextRef[])
         : undefined;
-      const referencedContextBlock = await resolveRunContextMentions(run, rawUserText, rawContextRefs);
+      const textOnly = run.request.trigger === 'bot_message' && run.request.origin?.onboardingTextOnly === true;
+      const referencedContextBlock = textOnly
+        ? undefined
+        : await resolveRunContextMentions(run, rawUserText, rawContextRefs);
       const prepared =
         run.request.trigger === 'group_message'
           ? await groupChats.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
           : run.request.executor.kind === 'bot'
             ? await bots.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
             : flows.prepare(run);
-      if (run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
+      if (!textOnly && run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
       tools.decorate(run, prepared);
       if (
         run.request.executor.kind === 'bot' &&

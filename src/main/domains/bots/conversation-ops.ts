@@ -567,12 +567,18 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     if (!targetUser) throw new HostError('MESSAGE_NOT_FOUND');
 
     const previousRun = targetUser.runId ? runs.get(targetUser.runId) : undefined;
-    const effectiveContextRefs =
-      explicitContextRefs !== undefined
+    const preserveOnboardingTextOnly =
+      previousRun?.request.origin?.onboardingTextOnly === true && session.completedSeq === 0;
+    const effectiveContextRefs = preserveOnboardingTextOnly
+      ? []
+      : explicitContextRefs !== undefined
         ? explicitContextRefs
         : sanitizeContextRefsInput(previousRun?.request.input?.contextRefs);
-    const attachmentIds = normalizedAttachmentIds ?? targetUser.attachments?.map((a) => a.id) ?? [];
-    const preservedLocation = session.visibility !== 'shared' ? targetUser.location : undefined;
+    const attachmentIds = preserveOnboardingTextOnly
+      ? []
+      : (normalizedAttachmentIds ?? targetUser.attachments?.map((a) => a.id) ?? []);
+    const preservedLocation =
+      !preserveOnboardingTextOnly && session.visibility !== 'shared' ? targetUser.location : undefined;
     if (!rawNextText && !attachmentIds.length && !effectiveContextRefs.length && !preservedLocation) {
       throw new HostError('INVALID_FIELD', { field: 'text' });
     }
@@ -606,8 +612,9 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     invalidateCompactions(store, botId, invalidated);
     for (const msg of toRemove) store.remove(STORE_TABLES.messages, msg.id);
 
-    const boundAttachments =
-      attachmentIds.length && deps.attachments
+    const boundAttachments = preserveOnboardingTextOnly
+      ? []
+      : attachmentIds.length && deps.attachments
         ? deps.attachments.bindToSession(botId, sessionId, attachmentIds)
         : normalizedAttachmentIds !== undefined
           ? []
@@ -618,6 +625,9 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       trigger: 'bot_message',
       executor: { kind: 'bot', id: botId },
       target: { sessionId },
+      ...(preserveOnboardingTextOnly && previousRun?.request.modelOverride
+        ? { modelOverride: previousRun.request.modelOverride }
+        : {}),
       input: {
         text: nextText,
         messageId,
@@ -627,7 +637,11 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
           : {}),
       },
       ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
-      origin: { ...(editOrigin ?? {}), editedMessageId: messageId },
+      origin: {
+        ...(editOrigin ?? {}),
+        editedMessageId: messageId,
+        ...(preserveOnboardingTextOnly ? { onboardingTextOnly: true } : {}),
+      },
     });
     for (const pred of orphanedSteerPredecessors) {
       store.put<Message>(STORE_TABLES.messages, {

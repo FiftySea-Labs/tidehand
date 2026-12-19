@@ -38,6 +38,7 @@ export function ScheduleEditor(props: {
   defaultSessionId?: string;
   defaultDate?: string;
   defaultFrequency?: ScheduleFrequency;
+  weeklyReport?: { name: string; instruction: string };
   lockOwner?: boolean;
   onSave: (rule: Schedule) => void;
   onDelete?: (rule: Schedule) => void;
@@ -48,7 +49,7 @@ export function ScheduleEditor(props: {
     ? { kind: props.existing.mode, id: props.existing.targetId }
     : props.owner;
   const initialSessionId = props.existing ? (props.existing.sessionId ?? '') : (props.defaultSessionId ?? '');
-  const [name, setName] = createSignal(props.existing?.name ?? '');
+  const [name, setName] = createSignal(props.existing?.name ?? props.weeklyReport?.name ?? '');
   const [ownerKey, setOwnerKey] = createSignal(initialOwner ? refKey(initialOwner) : '');
   const [deliveryMode, setDeliveryMode] = createSignal<'conversation' | 'background'>(
     props.existing
@@ -60,7 +61,9 @@ export function ScheduleEditor(props: {
         : 'background',
   );
   const [sessionId, setSessionId] = createSignal(initialSessionId);
-  const [instruction, setInstruction] = createSignal(props.existing?.instruction ?? '');
+  const [instruction, setInstruction] = createSignal(
+    props.existing?.instruction ?? props.weeklyReport?.instruction ?? '',
+  );
   const [values, setValues] = createSignal<Record<string, string>>(
     Object.fromEntries(Object.entries(props.existing?.input ?? {}).map(([key, value]) => [key, encodeInput(value)])),
   );
@@ -68,8 +71,8 @@ export function ScheduleEditor(props: {
     props.existing?.frequency ?? props.defaultFrequency ?? (props.defaultDate ? 'once' : 'weekdays'),
   );
   const [date, setDate] = createSignal(props.existing?.date ?? props.defaultDate ?? todayLocal());
-  const [time, setTime] = createSignal(props.existing?.time ?? '09:00');
-  const [weekday, setWeekday] = createSignal(String(props.existing?.weekday ?? 1));
+  const [time, setTime] = createSignal(props.existing?.time ?? (props.weeklyReport ? '16:00' : '09:00'));
+  const [weekday, setWeekday] = createSignal(String(props.existing?.weekday ?? (props.weeklyReport ? 5 : 1)));
   const [minute, setMinute] = createSignal(String(props.existing?.minute ?? 0));
   const [dayOfMonth, setDayOfMonth] = createSignal(String(props.existing?.dayOfMonth ?? 1));
   const [intervalMinutes, setIntervalMinutes] = createSignal(String(props.existing?.intervalMinutes ?? 120));
@@ -228,6 +231,9 @@ export function ScheduleEditor(props: {
     };
   };
 
+  const weeklyPreview = createHostQuery<{ nextAt?: number }>('schedules.preview', () =>
+    props.weeklyReport && frequency() === 'weekly' && timeZone().trim() ? timeData() : undefined,
+  );
   const humanSummary = () => formatScheduleHuman(timeData(), language());
 
   const quickPresets = () => [
@@ -614,6 +620,10 @@ export function ScheduleEditor(props: {
       </Show>
       <p class="muted schedule-human-line">
         {humanSummary()} · {timeZone()}
+        <Show when={weeklyPreview.data()?.nextAt && !weeklyPreview.loading() && !weeklyPreview.error()}>
+          <br />
+          {t('desktop.base.nextRun')} · {timestamp(weeklyPreview.data()!.nextAt!, language(), timeZone())}
+        </Show>
       </p>
       <Field
         label={t('desktop.base.timezone')}

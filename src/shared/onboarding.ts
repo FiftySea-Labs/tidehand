@@ -166,6 +166,29 @@ export interface OnboardingReadinessSnapshot {
 }
 
 // Unicode-escaped multilingual intent classifiers (Flow/schedule/immediate-task signals).
+export type FirstIntent = 'once' | 'bot' | 'flow';
+
+// Report names describe deliverables. Only explicit creation or recurrence changes the action.
+export function firstIntent(text: string): FirstIntent {
+  if (
+    /(?:\u6bcf(?:\u4e2a)?(?:\u5de5\u4f5c\u65e5|\u5929|\u65e5|\u5468|\u661f\u671f|\u6708|\u665a|\u65e9)|\u5b9a\u65f6|\u5b9a\u671f|\u81ea\u52a8\u6267\u884c|(?:\u521b\u5efa|\u65b0\u5efa|\u642d\u5efa|\u5efa\u4e2a|\u505a\u4e2a).{0,20}(?:\u5de5\u4f5c\u6d41|\u6d41\u7a0b)|\b(?:every\s+(?:weekday|day|week|month|morning|evening|(?:mon|tues|wednes|thurs|fri|satur|sun)day)|(?:^|please\s+|to\s+)schedule\s+(?:this|a|an|my)\b|automate\b|(?:build|create|make|set up)\b.{0,32}\b(?:workflow|flow|pipeline)\b))/iu.test(
+      text,
+    )
+  )
+    return 'flow';
+  if (
+    /(?:\u521b\u5efa|\u65b0\u5efa|\u642d\u5efa|\u5efa\u4e00\u4e2a|\u505a\u4e00\u4e2a|\u5efa\u4e2a|\u505a\u4e2a).{0,24}(?:\u52a9\u624b|\u673a\u5668\u4eba|\u667a\u80fd\u4f53|bot)|\b(?:build|create|make|set up)\b.{0,32}\b(?:assistant|bot|agent)\b/iu.test(
+      text,
+    )
+  )
+    return 'bot';
+  return 'once';
+}
+
+export function isWeeklyReport(text: string) {
+  return /\u5468\u62a5|\u9031\u5831|\bweekly (?:update|report|summary)\b/iu.test(text);
+}
+
 const FLOW_SIGNAL_RE =
   /(\u6bcf\u5929|\u6bcf\u65e5|\u6bcf\u5468|\u6bcf\u6708|\u5b9a\u65f6|\u5b9a\u671f|\u6c47\u603b|\u5468\u62a5|\u65e5\u62a5|\u5de1\u68c0|\u76d1\u63a7|\u96f7\u8fbe|\u6d41\u6c34\u7ebf|\u5de5\u4f5c\u6d41|\u6b65\u9aa4|\u6279\u91cf|\u81ea\u52a8\u6574\u7406|every\s+(day|week|morning|friday|monday)|daily|weekly|scheduled?|digest|report|audit|pipeline|workflow|automate|radar|batch)/iu;
 
@@ -387,4 +410,37 @@ export function blueprintFromFlowTemplate(
         : {}),
     },
   };
+}
+
+export interface FirstTaskModel {
+  connectionId: string;
+  modelId: string;
+  identityEpoch: number;
+  label: string;
+  isDefault: boolean;
+  unverified: boolean;
+}
+
+export interface FirstTaskReceipt {
+  botId: string;
+  sessionId: string;
+  runId: string;
+}
+
+const NON_CHAT_MODEL_RE =
+  /(?:^|[/._:-])(?:embed|embedding|embeddings|rerank|reranker|bge|minilm|e5|gte|mxbai|snowflake-arctic-embed|whisper|tts|dall-e|moderation)(?:$|[/._:-])/iu;
+
+export function isNonChatModelId(modelId: string): boolean {
+  return NON_CHAT_MODEL_RE.test(modelId.trim());
+}
+
+export function pickPreferredChatModel<T extends { modelId: string }>(
+  models: readonly T[],
+  preferredModelId?: string,
+): T | undefined {
+  if (models.length === 0) return undefined;
+  const preferred = preferredModelId ? models.find((m) => m.modelId === preferredModelId) : undefined;
+  if (preferred) return preferred;
+  const chatModels = models.filter((m) => !isNonChatModelId(m.modelId));
+  return chatModels[0] ?? models[0];
 }

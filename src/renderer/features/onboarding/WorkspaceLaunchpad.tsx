@@ -1,3 +1,4 @@
+import { commitReviewedBlueprint, reviewBlueprint } from './review-blueprint';
 import { normalizeLocale, type SupportedLocale } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { localizeBotTemplates, type LocalizedBotTemplate } from '../../../shared/bot-templates';
@@ -7,7 +8,6 @@ import {
   buildHeuristicBlueprint,
   type LocalizedFlowTemplate,
   type OnboardingBlueprint,
-  type OnboardingCommitResult,
   type OnboardingEntityKind,
   type OnboardingPlanResult,
   type OnboardingReadinessSnapshot,
@@ -76,7 +76,6 @@ export function WorkspaceLaunchpad(props: {
   const [error, setError] = createSignal<unknown>(null);
   const [blueprint, setBlueprint] = createSignal<OnboardingBlueprint | null>(null);
   const [fallbackReason, setFallbackReason] = createSignal<OnboardingPlanResult['fallbackReason']>(undefined);
-  const [autoResumeConsumed, setAutoResumeConsumed] = createSignal(false);
 
   const stage = createMemo<Stage>(() => {
     if (blueprint()) return 'preview';
@@ -91,7 +90,7 @@ export function WorkspaceLaunchpad(props: {
     return 'composer';
   });
 
-  // Restore parked draft on initial mount and auto-resume once a model becomes ready.
+  // Restore parked draft on initial mount without submitting on account changes.
   const initialParked = getParkedOnboardingDraft();
   if (initialParked) {
     setPrompt(initialParked.prompt);
@@ -104,24 +103,6 @@ export function WorkspaceLaunchpad(props: {
       if (ready && expanded) {
         setExpandedConnect(false);
       }
-    },
-  );
-
-  createEffect(
-    () => ({
-      consumed: autoResumeConsumed(),
-      parked: getParkedOnboardingDraft(),
-      ready: hasModel(),
-      hasBlueprint: Boolean(blueprint()),
-      isPlanning: planning(),
-    }),
-    ({ consumed, parked, ready, hasBlueprint, isPlanning }) => {
-      if (consumed || !parked || !ready || hasBlueprint || isPlanning) return;
-      setAutoResumeConsumed(true);
-      clearParkedOnboardingDraft();
-      setPrompt(parked.prompt);
-      setPreferredKind(parked.preferredKind);
-      void runPlan(parked.prompt, parked.preferredKind);
     },
   );
 
@@ -143,7 +124,7 @@ export function WorkspaceLaunchpad(props: {
         preferredKind: kindChoice,
         language: lang(),
       });
-      setBlueprint(res.blueprint);
+      setBlueprint(reviewBlueprint(res.blueprint));
       setFallbackReason(res.fallbackReason);
     } catch (err) {
       setBlueprint(buildHeuristicBlueprint(trimmed, lang(), kindChoice));
@@ -180,12 +161,7 @@ export function WorkspaceLaunchpad(props: {
       setConfirmFreeOpen(false);
       setExpandedConnect(false);
       refreshHostViews();
-      await probe.refresh();
-      const pendingText = prompt().trim();
-      if (pendingText) {
-        clearParkedOnboardingDraft();
-        await runPlan(pendingText, preferredKind());
-      }
+      probe.refresh();
     } catch (err) {
       setError(err);
       setConfirmFreeOpen(false);
@@ -194,14 +170,9 @@ export function WorkspaceLaunchpad(props: {
     }
   }
 
-  async function handleModelConnected() {
+  function handleModelConnected() {
     setExpandedConnect(false);
-    await probe.refresh();
-    const pendingText = prompt().trim();
-    if (pendingText) {
-      clearParkedOnboardingDraft();
-      await runPlan(pendingText, preferredKind());
-    }
+    probe.refresh();
   }
 
   function handleSelectBotTemplate(tpl: LocalizedBotTemplate) {
@@ -233,7 +204,7 @@ export function WorkspaceLaunchpad(props: {
         instruction,
         language: lang(),
       });
-      setBlueprint(res.blueprint);
+      setBlueprint(reviewBlueprint(res.blueprint));
       setFallbackReason(res.fallbackReason);
     } catch (err) {
       setError(err);
@@ -248,22 +219,13 @@ export function WorkspaceLaunchpad(props: {
     setCommitting(true);
     setError(null);
     try {
-      const result = await invoke<OnboardingCommitResult>('onboarding.commitBlueprint', {
-        blueprint: current,
+      const result = await commitReviewedBlueprint(
+        current,
         runInitialTask,
-      });
+        !hasModel() || fallbackReason() === 'no_model',
+        t,
+      );
       clearParkedOnboardingDraft();
-      if (result.kind === 'bot' && result.initialPrompt) {
-        try {
-          await invoke('conversations.send', {
-            botId: result.id,
-            text: result.initialPrompt,
-            requestId: crypto.randomUUID(),
-          });
-        } catch (sendErr) {
-          console.warn('[onboarding] Failed to send initial task prompt after BOT creation', sendErr);
-        }
-      }
       refreshHostViews();
       props.onDone?.();
       go(result.targetRoute);
@@ -500,7 +462,7 @@ export function WorkspaceLaunchpad(props: {
             <BlueprintPreviewCard
               blueprint={current()}
               fallbackReason={fallbackReason()}
-              hasModel={hasModel()}
+              hasModel={hasModel() && fallbackReason() !== 'no_model'}
               refining={refining()}
               committing={committing()}
               error={error()}

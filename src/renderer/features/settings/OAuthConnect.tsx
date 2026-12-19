@@ -14,13 +14,15 @@ import { SubscriptionPlacementPicker, type SubscriptionPoolMode } from './Subscr
  * standalone vs account-pool placement after authorization completes.
  */
 export function OAuthConnect(props: {
+  autoStart?: boolean;
+  onConnected?: (id: string) => void;
   preset: ProviderPreset;
   descriptor: ProviderOAuthDescriptor;
   connectionId?: string;
   onClose: () => void;
   onApi?: () => void;
 }) {
-  const { language, t } = usePreferences();
+  const { t } = usePreferences();
   const action = createHostAction();
   const commitAction = createHostAction();
   const callbackAction = createHostAction();
@@ -130,7 +132,12 @@ export function OAuthConnect(props: {
         presetId: props.preset.id,
         ...(props.connectionId ? { connectionId: props.connectionId } : {}),
       });
-      if (!active) return;
+      if (!active) {
+        if (started?.sessionId) {
+          void invoke('models.cancelOAuth', { sessionId: started.sessionId }).catch(() => {});
+        }
+        return;
+      }
       setSession(started);
       maybeAutoOpenAuthUrl(started);
       if (started.phase === 'pending' || started.phase === 'device-code') {
@@ -155,14 +162,21 @@ export function OAuthConnect(props: {
     const id = explicitSessionId ?? (session()?.phase === 'authorized' ? session()?.sessionId : undefined);
     if (!id || commitAction.pending()) return;
     void commitAction.execute(
-      () => invoke('models.commitOAuthConnection', { sessionId: id, poolMode: poolMode() }),
-      () => {
+      () => invoke<{ id: string }>('models.commitOAuthConnection', { sessionId: id, poolMode: poolMode() }),
+      (saved) => {
+        if (!active) return;
         refreshHostViews();
+        if (saved?.id) props.onConnected?.(saved.id);
         props.onClose();
       },
     );
   }
 
+  if (props.autoStart) {
+    queueMicrotask(() => {
+      if (active) startFlow();
+    });
+  }
   const { t: ti } = useI18n();
   const label = () => ti(props.descriptor.labelKey);
   const isDeviceFlow = () => props.descriptor.flow === 'device-code';

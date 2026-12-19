@@ -7,6 +7,7 @@ import {
   getQueryCacheEntry,
   getQueryCacheHostScope,
   isSwrCacheableAction,
+  onClearAllQueryCache,
   setQueryCacheEntry,
   stableQueryKey,
   subscribeQueryCacheHostScope,
@@ -98,6 +99,10 @@ function invokeCoalesced<T>(action: string, input: Data, key: string): Promise<I
   inflightInvokes.set(dedupeKey, promise);
   return promise;
 }
+
+onClearAllQueryCache(() => {
+  inflightInvokes.clear();
+});
 
 export function refreshHostViews(): void {
   invalidation.dispatchEvent(new Event('refresh'));

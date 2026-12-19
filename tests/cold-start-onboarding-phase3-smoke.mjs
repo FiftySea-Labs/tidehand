@@ -16,6 +16,14 @@ let desktop;
 const errors = [];
 try {
   const env = { ...process.env };
+  Object.assign(env, {
+    HOME: profile,
+    CODEX_HOME: join(profile, '.codex'),
+    CLAUDE_CONFIG_DIR: join(profile, '.claude'),
+    XDG_CONFIG_HOME: join(profile, '.config'),
+    XDG_DATA_HOME: join(profile, '.local', 'share'),
+    TIDEHAND_TELEMETRY_DISABLED: '1',
+  });
   delete env.ELECTRON_RUN_AS_NODE;
   desktop = await electron.launch({
     ...(executable ? { executablePath: executable } : {}),
@@ -45,6 +53,22 @@ try {
     await page.waitForFunction(() => !!window.tidehand?.invoke);
   };
 
+  const mac = process.platform === 'darwin';
+  async function openModelOptions(section) {
+    if (mac) {
+      if (!(await page.locator('.first-model').count())) await page.locator('.first-picker').click();
+      if (await page.locator('.first-choices').count()) await page.locator('.first-model button').first().click();
+      await page
+        .getByRole('button', {
+          name:
+            section === 'accounts' ? /使用已有订阅|Use a subscription/ : /API Key 或其他方式|API key or other options/,
+        })
+        .click();
+    } else if (!(await page.locator('.onboarding-connect-panel').count())) {
+      await page.locator('.onboarding-choice-option').nth(1).click();
+    }
+    await page.locator('.onboarding-connect-panel').waitFor();
+  }
   const setThemeMode = async (mode) => {
     await invoke('appearance.update', { mode });
     const target = mode === 'dark' ? 'dark' : 'light';
@@ -87,10 +111,8 @@ try {
   // 2. Open ProviderWizard -> Anthropic -> verify ClaudeConnect + collapsible setup-token disclosure (Light zh-CN)
   await setThemeMode('light');
   await setLanguage('zh-CN');
-  await page.locator('.onboarding-dual-choice').waitFor();
-  await page.locator('.onboarding-choice-option').nth(1).click();
-  await page.locator('.onboarding-connect-panel').waitFor();
-  await page.getByText('DeepSeek', { exact: true }).first().click();
+  await openModelOptions('other');
+  await page.locator('.onboarding-connect-row').filter({ hasText: 'DeepSeek' }).first().click();
   // Rec #5 direct-preset jump opens DeepSeek directly; navigate back to directory to pick Anthropic.
   await page
     .locator('dialog[open] .back, dialog[open] button')
@@ -107,9 +129,7 @@ try {
   // 3. Switch to Dark mode (EN) and verify visual contrast + alignment + submit setup-token live!
   await setThemeMode('dark');
   await setLanguage('en');
-  await page.locator('.onboarding-dual-choice').waitFor();
-  await page.locator('.onboarding-choice-option').nth(1).click();
-  await page.locator('.onboarding-connect-panel').waitFor();
+  await openModelOptions('accounts');
   await page
     .locator('.onboarding-connect-row')
     .filter({ hasText: /Claude/i })

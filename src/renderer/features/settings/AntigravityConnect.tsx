@@ -41,7 +41,7 @@ const DEFAULT_API_KEY_MODELS = [
  * Google account via ACP browser OAuth (with headless paste-code fallback), or
  * connecting with a Gemini API key.
  */
-export function AntigravityConnect(props: { onClose: () => void }) {
+export function AntigravityConnect(props: { onClose: () => void; onConnected?: (connectionId: string) => void }) {
   const { t } = usePreferences();
   const local = createHostQuery<LocalAntigravityInfo>('models.localAntigravity');
   const action = createHostAction();
@@ -87,16 +87,22 @@ export function AntigravityConnect(props: { onClose: () => void }) {
     setStatus('');
     setLoginError(undefined);
     setValidationUrl(undefined);
-    void action.execute(async () => {
-      try {
-        const info = await invoke<LocalAntigravityInfo>('models.localAntigravity');
-        if (!info.available) throw new HostFailure('MODEL_LOCAL_ACCOUNT_MISSING');
-        await runtime.prepare();
-        return await invoke('models.connectLocalAntigravity', { poolMode: poolMode() });
-      } finally {
-        local.refresh();
-      }
-    }, props.onClose);
+    void action.execute(
+      async () => {
+        try {
+          const info = await invoke<LocalAntigravityInfo>('models.localAntigravity');
+          if (!info.available) throw new HostFailure('MODEL_LOCAL_ACCOUNT_MISSING');
+          await runtime.prepare();
+          return await invoke<ModelConnection>('models.connectLocalAntigravity', { poolMode: poolMode() });
+        } finally {
+          local.refresh();
+        }
+      },
+      (saved) => {
+        if (saved?.id) props.onConnected?.(saved.id);
+        props.onClose();
+      },
+    );
   }
 
   function pollLogin(id: string, attempt: number, remaining: number) {
@@ -111,6 +117,7 @@ export function AntigravityConnect(props: { onClose: () => void }) {
         if (generation !== attempt) return;
         if (result.ready) {
           refreshHostViews();
+          props.onConnected?.(id);
           props.onClose();
           return;
         }
@@ -258,7 +265,11 @@ export function AntigravityConnect(props: { onClose: () => void }) {
               void invoke('models.refreshCatalog', { connectionId: saved.id }).catch(() => {});
               return saved;
             }}
-            onSuccess={props.onClose}
+            onSuccess={(saved) => {
+              const id = (saved as ModelConnection | undefined)?.id;
+              if (id) props.onConnected?.(id);
+              props.onClose();
+            }}
           >
             <Field label={t('desktop.base.name')} required value={apiName()} onInput={setApiName} />
             <Field

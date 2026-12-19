@@ -255,7 +255,10 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
       if (action === 'desktop.platformCapabilities') {
         return {
           ok: true,
-          value: detectPlatformCapabilities({ safeStorageAvailable: safeStorage.isEncryptionAvailable() }),
+          value: {
+            ...detectPlatformCapabilities({ safeStorageAvailable: safeStorage.isEncryptionAvailable() }),
+            primaryWindow: deps.getMainWindow()?.webContents === sender,
+          },
         };
       }
       if (action === 'shortcuts.setRecording') {

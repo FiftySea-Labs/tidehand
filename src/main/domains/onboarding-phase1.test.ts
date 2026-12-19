@@ -493,6 +493,25 @@ describe('Cold-Start Onboarding Phase 1 — Remote Allowlist, ACL, Projection & 
         saveSchedule: (schedInput) => scheduler.handlers['schedules.save']!(schedInput) as Data,
       });
 
+      store.put('model_connections', {
+        id: 'conn-sched',
+        version: 1,
+        name: 'TestConn',
+        kind: 'pi',
+        enabled: true,
+        identityEpoch: 1,
+      } as never);
+      store.put('models', {
+        id: 'conn-sched:gpt-test',
+        version: 1,
+        connectionId: 'conn-sched',
+        modelId: 'gpt-test',
+        name: 'GPT Test',
+        identityEpoch: 1,
+        available: true,
+        configured: true,
+      } as never);
+
       const bp = buildHeuristicBlueprint('Weekly Friday digest', 'en', 'bot');
       bp.bot.optionalSchedule = {
         enabled: true,

@@ -8,6 +8,13 @@ description: Manage BOT lifecycle, avatars, groups, ephemeral dynamic subagents,
 
 Use this Skill when creating/updating BOTs or coordinating work across ephemeral subagents, parallel side threads, and persistent specialist BOTs.
 
+## First task on Mac
+
+- In a fresh local Mac workspace, preview the offline weekly update, type a request, or use + for templates and manual creation. The language and existing-host controls are in the top right.
+- Continue opens model choices when needed. A detected login may consume cloud quota. Point users to the connection form for subscription login, API keys, and confirmed imports. Never ask for credentials in chat. Explain the OpenCode Zen data notice before users opt in.
+- Connecting alone and returning from login leave the text unsent. Save a draft explicitly to keep it on this Mac. A one-time send creates a regular BOT and a private session. The first response uses the submitted text with no tools. A successful weekly report offers a weekly schedule for review.
+- Explicit BOT or Flow creation opens an editable plan. Offline drafts do not run or enable schedules. With a connected model, initial execution and schedule activation are separate opt-ins.
+
 ## Choosing the Right Collaboration Pattern
 
 1. **Ephemeral specialist subagent(s) with custom role, focused instructions, and narrowed tools** → `run_subagent` (owner 1:1 only; non-nested `MAX_SUBAGENT_DEPTH = 1`; leaves zero persistent BOTs or chat sessions).

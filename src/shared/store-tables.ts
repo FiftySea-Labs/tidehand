@@ -182,6 +182,7 @@ export interface StoreTableRecordMap {
   model_connections: Item & { kind?: string; name?: string; enabled?: boolean };
   model_routes: Item & { name?: string; kind?: string; candidates?: Data[] };
   model_settings: Item;
+  onboarding_tasks: Item & { botId: string; sessionId: string; runId: string; identityEpoch: number };
   models: Item & { connectionId?: string; modelId?: string; contextWindow?: number };
   notification_deliveries: Item & { key?: string; sentAt?: number };
   pending_briefings: Item & { botId?: string; sessionId?: string };
@@ -288,6 +289,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'model_connections',
   'model_routes',
   'model_settings',
+  'onboarding_tasks',
   'models',
   'notification_deliveries',
   'pending_briefings',

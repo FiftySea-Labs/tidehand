@@ -25,7 +25,11 @@ type PendingSubscriptionAction = 'local' | 'browser';
  * subscription in the browser, or connecting with an Anthropic API key.
  * Mirrors CodexConnect's two-step multi-account placement flow for consistency.
  */
-export function ClaudeConnect(props: { onClose: () => void; onApi: () => void }) {
+export function ClaudeConnect(props: {
+  onClose: () => void;
+  onApi: () => void;
+  onConnected?: (connectionId: string) => void;
+}) {
   const { t } = usePreferences();
   const local = createHostQuery<LocalClaudeInfo>('models.localClaude');
   const runtime = createRuntimePreparation('claude');
@@ -50,16 +54,23 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
 
   function useLocal() {
     setStatus('');
-    void action.execute(async () => {
-      try {
-        const info = await invoke<LocalClaudeInfo>('models.localClaude');
-        if (!info.available)
-          throw new HostFailure(info.executable ? 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE' : 'MODEL_RUNTIME_MISSING');
-        return await invoke('models.connectLocalClaude', { poolMode: poolMode() });
-      } finally {
-        local.refresh();
-      }
-    }, props.onClose);
+    void action.execute(
+      async () => {
+        try {
+          const info = await invoke<LocalClaudeInfo>('models.localClaude');
+          if (!info.available)
+            throw new HostFailure(info.executable ? 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE' : 'MODEL_RUNTIME_MISSING');
+          const saved = await invoke<ModelConnection>('models.connectLocalClaude', { poolMode: poolMode() });
+          return saved;
+        } finally {
+          local.refresh();
+        }
+      },
+      (saved) => {
+        if (saved?.id) props.onConnected?.(saved.id);
+        props.onClose();
+      },
+    );
   }
 
   function pollLogin(id: string, attempt: number, remaining: number) {
@@ -69,6 +80,7 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
         if (generation !== attempt) return;
         if (result.ready) {
           refreshHostViews();
+          props.onConnected?.(id);
           props.onClose();
         } else if (remaining > 0) {
           retry = setTimeout(() => pollLogin(id, attempt, remaining - 1), 2_000);
@@ -142,9 +154,13 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
     if (!raw || action.pending()) return;
     setStatus('');
     void action.execute(async () => {
-      await invoke('models.connectClaudeSetupToken', { token: raw, poolMode: poolMode() });
+      const saved = await invoke<ModelConnection>('models.connectClaudeSetupToken', {
+        token: raw,
+        poolMode: poolMode(),
+      });
       setSetupToken('');
       refreshHostViews();
+      if (saved?.id) props.onConnected?.(saved.id);
       props.onClose();
     });
   }

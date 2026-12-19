@@ -8,6 +8,24 @@
  */
 
 :root {
+  /* First-use coastal illustration */
+  --coast-signal: #db5038;
+  --coast-sea: #598d9a;
+  --coast-lagoon: #aacbcc;
+  --coast-foam: #fbfbef;
+  --coast-deep: #183e48;
+  --coast-pine: #346372;
+  --coast-horizon: #dde9e6;
+  --coast-ridge: #b3ced0;
+  --coast-sun: #f77850;
+  --coast-light: #ffd087;
+  --coast-house: #fff6dc;
+  --coast-white: #fff6df;
+  --coast-ray: #ffcb78;
+  --coast-halo: #ffe3a5;
+  --coast-bulb: #ffda83;
+  --coast-sail: #fff8df;
+  --coast-fold: #ad412c;
   color-scheme: light;
   --font-sans: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "Cascadia Code", monospace;
@@ -179,6 +197,24 @@
 }
 
 :root[data-theme="dark"] {
+  /* First-use coastal illustration */
+  --coast-signal: #ff8266;
+  --coast-sea: #487482;
+  --coast-lagoon: #35535e;
+  --coast-foam: #c7dddf;
+  --coast-deep: #102d36;
+  --coast-pine: #244653;
+  --coast-horizon: #314045;
+  --coast-ridge: #345865;
+  --coast-sun: #ed7953;
+  --coast-light: #ffd087;
+  --coast-house: #fff6dc;
+  --coast-white: #fff6df;
+  --coast-ray: #ffcb78;
+  --coast-halo: #ffe3a5;
+  --coast-bulb: #ffda83;
+  --coast-sail: #fff8df;
+  --coast-fold: #ad412c;
   color-scheme: dark;
   --surface: #151413;
   --sidebar: #1c1b1a;
