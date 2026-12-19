@@ -8,13 +8,14 @@
  * Generated documents can be delivered directly via `attach_file`.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { strFromU8, strToU8, zipSync } from 'fflate';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
+import { resolveSafeOfficeWriteTarget } from './office-docs-path';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import {
@@ -940,23 +941,13 @@ async function writeScopedDocument(deps: {
     });
   }
 
-  const finalRawPath = extname(rawPath).toLowerCase() === expectedExt ? rawPath : `${rawPath}${expectedExt}`;
-  const realWs = realpathSync(ws.workspacePath);
-  const candidate = isAbsolute(finalRawPath) ? resolve(finalRawPath) : resolve(realWs, finalRawPath);
-  if (!within(realWs, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-
-  let probe = existsSync(candidate) ? candidate : dirname(candidate);
-  while (!existsSync(probe)) {
-    const parent = dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-  if (!within(realWs, realpathSync(probe))) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-  const relPath = relative(realWs, candidate).replace(/\\/g, '/');
-  if (!relPath || isSensitiveWorkspacePath(relPath)) throw new HostError('SENSITIVE_PATH_BLOCKED');
-  if (!overwrite && existsSync(candidate)) {
-    throw new HostError('FILE_ALREADY_EXISTS', { path: relPath });
-  }
+  const { candidate, relPath } = resolveSafeOfficeWriteTarget({
+    workspacePath: ws.workspacePath,
+    rawPath,
+    expectedExt,
+    overwrite,
+    immutableDirs: ws.immutableDirs,
+  });
 
   const isGroupChannel =
     execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';

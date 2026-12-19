@@ -629,6 +629,7 @@ export const PROJECT_OWNER_ONLY_ACTIONS = [
   'projects.automations.approve',
   'projects.memory.put',
   'projects.memory.delete',
+  'projects.files.togglePin',
   'projects.config.exportBundle',
   'projects.config.importBundle',
 ] as const;
@@ -652,5 +653,4 @@ export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.createEntry',
   'projects.files.rename',
   'projects.files.trash',
-  'projects.files.togglePin',
 ] as const;

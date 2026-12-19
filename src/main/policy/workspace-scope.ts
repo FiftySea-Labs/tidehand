@@ -1,7 +1,8 @@
 import { realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
-import { findProjectForExecutor, readProjectImmutableDirsSync } from './project-scope';
+import { collapseGitWorktreeRoot, findProjectForExecutor, readProjectImmutableDirsSync } from './project-scope';
+import { normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -77,6 +78,14 @@ export function isDefaultBotWorkspace(dataRoot: string, botId: string, candidate
   }
 }
 
+function isPathMatchingOrWithinProjectRoot(candidatePath: string, projectRootPath: string): boolean {
+  const canonicalCandidate = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(candidatePath)));
+  const canonicalProject = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(projectRootPath)));
+  if (canonicalCandidate === canonicalProject) return true;
+  const rel = relative(canonicalProject, canonicalCandidate);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
 export function resolveExecutorWorkspace(
   store: Store,
   run: Run,
@@ -124,7 +133,10 @@ export function resolveExecutorWorkspace(
   const workspacePath =
     linkedProject && canInheritProjectRoot && (!rawEntityWorkspace || entityUsesDefaultDir || originGroupChatId)
       ? linkedProject.rootPath
-      : linkedProject && !canInheritProjectRoot && rawEntityWorkspace === linkedProject.rootPath
+      : linkedProject &&
+          !canInheritProjectRoot &&
+          rawEntityWorkspace &&
+          isPathMatchingOrWithinProjectRoot(rawEntityWorkspace, linkedProject.rootPath)
         ? undefined
         : rawEntityWorkspace;
   const immutableDirs = workspacePath ? readProjectImmutableDirsSync(workspacePath) : [];
@@ -173,9 +185,12 @@ export function resolveExecutorWorkspace(
       nonOwnerRun: isNonOwner,
       isNativeGroupChat: isNativeGroupChatRun(run),
     });
-  const allowWorkspaceWrite = isBot
-    ? Boolean(workspacePath)
-    : Boolean(workspacePath && (entity?.allowWorkspaceWrite === true || trustedOwnerFlow));
+  const projectReadOnlyForNonOwner = Boolean(isNonOwner && linkedProject && projectGrantMode !== 'collaborate');
+  const allowWorkspaceWrite = projectReadOnlyForNonOwner
+    ? false
+    : isBot
+      ? Boolean(workspacePath)
+      : Boolean(workspacePath && (entity?.allowWorkspaceWrite === true || trustedOwnerFlow));
   if (!isBot && !allowWorkspaceWrite && runOutputDir && !isNonOwner) {
     return {
       workspacePath: runOutputDir,

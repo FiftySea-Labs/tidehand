@@ -47,11 +47,34 @@ export function ProjectFileStage(props: {
   const [saving, setSaving] = createSignal(false);
   const [csvHeaders, setCsvHeaders] = createSignal<string[]>([]);
   const [csvRows, setCsvRows] = createSignal<string[][]>([]);
+  const [csvDirty, setCsvDirty] = createSignal(false);
+  const [folderModePickedFor, setFolderModePickedFor] = createSignal<string>();
   const [pdfView, setPdfView] = createSignal<'source' | 'split' | 'notes'>('split');
   const [pdfPageAnchor, setPdfPageAnchor] = createSignal<number>(1);
   const [notesDraft, setNotesDraft] = createSignal('');
   const [notesEditing, setNotesEditing] = createSignal(false);
   const [relatedOpen, setRelatedOpen] = createSignal(false);
+
+  createEffect(
+    () => relatedOpen(),
+    (isOpen) => {
+      if (!isOpen) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setRelatedOpen(false);
+      };
+      const onPointerDown = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('.project-anchored-popover') || target?.closest('.project-ghost-btn')) return;
+        setRelatedOpen(false);
+      };
+      window.addEventListener('keydown', onKey);
+      window.addEventListener('pointerdown', onPointerDown);
+      return () => {
+        window.removeEventListener('keydown', onKey);
+        window.removeEventListener('pointerdown', onPointerDown);
+      };
+    },
+  );
 
   const dirQuery = createHostQuery<ProjectListDirResponse>(
     'projects.files.listDir',
@@ -107,17 +130,20 @@ export function ProjectFileStage(props: {
     () => `${props.selection.kind}:${props.selection.relPath}`,
     () => {
       setEditing(false);
+      setCsvDirty(false);
       setNotesEditing(false);
       setRelatedOpen(false);
       setPdfPageAnchor(1);
     },
   );
 
-  // Pick smart default folder view once directory entries load (gallery for image folders, table for frontmatter MD folders).
+  // Pick smart default folder view once per opened directory (never overriding user toggles on refresh).
   createEffect(
     () => dirQuery.data(),
     (data) => {
       if (!data || props.selection.kind !== 'dir') return;
+      if (folderModePickedFor() === props.selection.relPath) return;
+      setFolderModePickedFor(props.selection.relPath);
       const files = data.entries.filter((e) => e.kind === 'file');
       if (files.length === 0) {
         setFolderMode('list');
@@ -131,11 +157,11 @@ export function ProjectFileStage(props: {
     },
   );
 
-  // Sync CSV editable buffer when a CSV file loads.
+  // Sync CSV editable buffer when a CSV file loads (without clobbering dirty edits).
   createEffect(
     () => fileQuery.data()?.csvPreview,
     (preview) => {
-      if (!preview) return;
+      if (!preview || csvDirty()) return;
       setCsvHeaders([...preview.headers]);
       setCsvRows(preview.rows.map((r) => [...r]));
     },
@@ -173,7 +199,7 @@ export function ProjectFileStage(props: {
 
   async function saveCsvEdit() {
     const f = fileQuery.data();
-    if (!f) return;
+    if (!f || f.csvPreview?.truncated) return;
     setSaving(true);
     try {
       const content = serializeCsv(csvHeaders(), csvRows());
@@ -183,6 +209,7 @@ export function ProjectFileStage(props: {
         content,
         expectedSha256: f.sha256,
       });
+      setCsvDirty(false);
       fileQuery.refresh();
       props.onFileMutated();
       toast.success(t('desktop.projects.saved'));
@@ -337,11 +364,21 @@ export function ProjectFileStage(props: {
               </Show>
             </Show>
 
-            <Show when={fileQuery.data()?.csvPreview && fileQuery.data()?.capability.editable && props.canWrite}>
+            <Show
+              when={
+                fileQuery.data()?.csvPreview &&
+                !fileQuery.data()?.csvPreview?.truncated &&
+                fileQuery.data()?.capability.editable &&
+                props.canWrite
+              }
+            >
               <button
                 type="button"
                 class="project-ghost-btn"
-                onClick={() => setCsvRows((rows) => [...rows, csvHeaders().map(() => '')])}
+                onClick={() => {
+                  setCsvDirty(true);
+                  setCsvRows((rows) => [...rows, csvHeaders().map(() => '')]);
+                }}
               >
                 <Icon name="plus" size="xs" />
                 <span>{t('desktop.projects.addRow')}</span>
@@ -398,9 +435,9 @@ export function ProjectFileStage(props: {
                     <table class="project-csv-table">
                       <thead>
                         <tr>
-                          <th>Name</th>
+                          <th>{t('desktop.projects.colName')}</th>
                           <For each={frontmatterColumns()}>{(col) => <th>{col}</th>}</For>
-                          <th>Size</th>
+                          <th>{t('desktop.projects.colSize')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -462,6 +499,11 @@ export function ProjectFileStage(props: {
                 <Switch>
                   {/* L1 Editable CSV */}
                   <Match when={f().csvPreview}>
+                    <Show when={f().csvPreview?.truncated}>
+                      <div class="project-rollover-rail" style={{ 'margin-bottom': '10px' }}>
+                        {t('desktop.projects.csvTruncatedNotice')}
+                      </div>
+                    </Show>
                     <div class="project-csv-wrap">
                       <table class="project-csv-table">
                         <thead>
@@ -478,10 +520,16 @@ export function ProjectFileStage(props: {
                                     <td>
                                       <input
                                         class="project-csv-cell-input"
+                                        size={12}
                                         value={cell}
-                                        readonly={!props.canWrite || !f().capability.editable}
+                                        readonly={
+                                          !props.canWrite ||
+                                          !f().capability.editable ||
+                                          Boolean(f().csvPreview?.truncated)
+                                        }
                                         onInput={(e) => {
                                           const val = e.currentTarget.value;
+                                          setCsvDirty(true);
                                           setCsvRows((prev) =>
                                             prev.map((r, i) =>
                                               i === rIdx() ? r.map((c, j) => (j === cIdx() ? val : c)) : r,

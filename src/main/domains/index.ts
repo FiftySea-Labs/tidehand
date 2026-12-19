@@ -311,8 +311,11 @@ export function createDomains(
   });
   const projects = createProjectsDomain(store, {
     dataRoot: root,
+    aclStore,
     trashItem: options.trashItem,
     onChanged: options.onBotGroupsChanged,
+    onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
+    onWatcherChanged: (watcherId) => watchersRef?.syncWatcher(watcherId),
     ...(options.now ? { now: options.now } : {}),
   });
   projectsRef = projects;
@@ -896,7 +899,7 @@ export function createDomains(
             ? await bots.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
             : flows.prepare(run);
       if (!textOnly && run.request.trigger !== 'follow_up') {
-        projects.decorate(run, prepared, { contextRefs: rawContextRefs });
+        projects.decorate(run, prepared, { contextRefs: rawContextRefs, aclStore });
         skills.decorate(run, prepared);
       }
       tools.decorate(run, prepared);

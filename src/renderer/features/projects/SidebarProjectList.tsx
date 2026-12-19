@@ -29,13 +29,17 @@ export function SidebarProjectList(props: {
       </span>
       <span class="sidebar-project-meta">
         <span class="sidebar-project-name">{item.name}</span>
-        <span class="sidebar-project-sub">
-          {item.folderLabel}
-          <Show when={(item.pendingConsentCount ?? 0) > 0}>
-            {' · '}
-            {item.pendingConsentCount}
-          </Show>
-        </span>
+        <Show when={(item.folderLabel && item.folderLabel !== item.name) || (item.pendingConsentCount ?? 0) > 0}>
+          <span class="sidebar-project-sub">
+            <Show when={item.folderLabel && item.folderLabel !== item.name}>{item.folderLabel}</Show>
+            <Show when={item.folderLabel && item.folderLabel !== item.name && (item.pendingConsentCount ?? 0) > 0}>
+              {' · '}
+            </Show>
+            <Show when={(item.pendingConsentCount ?? 0) > 0}>
+              {t('desktop.projects.pendingApprovalCount', { count: item.pendingConsentCount ?? 0 })}
+            </Show>
+          </span>
+        </Show>
       </span>
       <Show when={props.onTogglePin}>
         <button

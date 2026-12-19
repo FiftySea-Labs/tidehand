@@ -11,7 +11,7 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
-import { isPathInImmutableDir } from '../../policy/project-scope';
+import { isPathInImmutableDir, isProjectMetadataRelPath } from '../../policy/project-scope';
 import { isProtectedExternalPath, pathExists, resolveExecutorWorkspace } from './path-policy';
 import {
   EDIT_FILE_SPEC,
@@ -162,6 +162,9 @@ export async function executeWorkspaceWrite(
 
     const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
     const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
+    if (isInsideWorkspace && (isProjectMetadataRelPath(displayPath) || isProjectMetadataRelPath(resolvedRelPath))) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
     if (isInsideWorkspace && ws.immutableDirs && ws.immutableDirs.length > 0) {
       const immutable = isPathInImmutableDir(realWorkspace, resolvedCandidate, ws.immutableDirs);
       if (immutable.blocked) {

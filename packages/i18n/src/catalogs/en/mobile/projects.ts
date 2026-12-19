@@ -43,4 +43,7 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.backToRoot': 'Root',
   'mobile.projects.showSplitChat': 'Split chat',
   'mobile.projects.hideSplitChat': 'Full document',
+  'mobile.projects.pendingApprovalCount': '{count} pending',
+  'mobile.projects.capturePlaceholder': 'Type a quick note, idea, or link to save into inbox…',
+  'mobile.projects.csvTruncatedHint': 'Large CSV (>400 rows): view-only preview to prevent truncation.',
 });

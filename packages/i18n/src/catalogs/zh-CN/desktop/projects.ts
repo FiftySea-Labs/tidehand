@@ -108,4 +108,18 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.trashFile': '移至废纸篓',
   'desktop.projects.emptyFolder': '当前文件夹为空。',
   'desktop.projects.toggleRail': '展开/收起项目侧栏',
+  'desktop.projects.colName': '名称',
+  'desktop.projects.colSize': '大小',
+  'desktop.projects.leadRoleBadge': '主助手',
+  'desktop.projects.createValidationError': '请先选择本地文件夹、填写项目名称并选择项目主助手。',
+  'desktop.projects.capturePlaceholder': '输入要收录到收集目录的灵感、纪要或链接…',
+  'desktop.projects.enterNamePlaceholder': '输入文件或文件夹名称',
+  'desktop.projects.confirmTrash': '确认将「{name}」移至废纸篓？',
+  'desktop.projects.csvTruncatedNotice':
+    '大型 CSV（超过 400 行）：已锁定表格回写以防截断丢数据，请用外部表格或文本编辑器修改。',
+  'desktop.projects.pauseSchedule': '暂停任务',
+  'desktop.projects.resumeSchedule': '恢复任务',
+  'desktop.projects.renameProject': '保存新名称',
+  'desktop.projects.archiveProject': '归档项目',
+  'desktop.projects.pendingApprovalCount': '{count} 项待审批',
 });

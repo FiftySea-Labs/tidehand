@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,6 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
+import { SafeModal } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import {
   canEditProjectRemotely,
@@ -34,9 +36,10 @@ import {
 import { tMobile } from '../../../src/i18n';
 import { useChatStore, useHostSessionStore, useRosterStore } from '../../../src/stores/remoteStores';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
+import { MOBILE_OVERLAY_COLORS } from '../../../src/theme/tokens';
 
 type PhoneTab = 'chat' | 'files' | 'tasks';
-type PadRailTab = 'files' | 'history';
+type PadRailTab = 'files' | 'history' | 'tasks';
 
 export default function ProjectDetailScreen() {
   const { projectId } = useLocalSearchParams<{ projectId: string }>();
@@ -48,6 +51,7 @@ export default function ProjectDetailScreen() {
     listProjectDir,
     readProjectFile,
     writeProjectFile,
+    createProjectEntry,
     listProjectConversations,
     listProjectSchedules,
     approveProjectAutomation,
@@ -83,49 +87,87 @@ export default function ProjectDetailScreen() {
   const [activeEntity, setActiveEntity] = useState<{ kind: 'bot' | 'group'; id: string } | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
   const [draft, setDraft] = useState('');
   const [savingFile, setSavingFile] = useState(false);
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const refreshAll = useCallback(async () => {
+  // Use wide split layout only when viewport has genuine landscape split budget (>= 960pt).
+  const useWideSplit = adaptive.isDesktopWide;
+
+  const refreshMetadata = useCallback(async () => {
     if (!projectId) return;
     try {
-      const [det, dir, convs, sched] = await Promise.all([
+      const [det, convs, sched] = await Promise.all([
         getProject(projectId),
-        listProjectDir({ projectId, relDir }),
         listProjectConversations({ projectId, limit: 40 }),
         listProjectSchedules(projectId),
       ]);
       setDetail(det);
-      setDirData(dir);
       setAllConvs(convs);
       setSchedules(sched);
       setActiveEntity((prev) => prev ?? { kind: 'bot', id: det.project.leadBotId });
     } catch {
-      // Keep current state on transient failure.
+      // Keep existing state on transient offline error.
     } finally {
       setLoading(false);
     }
-  }, [getProject, listProjectConversations, listProjectDir, listProjectSchedules, projectId, relDir]);
+  }, [getProject, listProjectConversations, listProjectSchedules, projectId]);
+
+  const refreshDir = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const dir = await listProjectDir({ projectId, relDir });
+      setDirData(dir);
+    } catch {
+      // Keep existing directory listing on transient error.
+    }
+  }, [listProjectDir, projectId, relDir]);
 
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    void refreshMetadata();
+  }, [refreshMetadata]);
+
+  useEffect(() => {
+    void refreshDir();
+  }, [refreshDir]);
 
   useEffect(() => {
     if (!activeEntity) return;
+    let cancelled = false;
     if (activeEntity.kind === 'bot') {
       void loadBotConversation(activeEntity.id, activeSessionId);
     } else {
-      void loadGroupConversation(activeEntity.id, activeSessionId);
+      void loadGroupConversation(activeEntity.id, activeSessionId).then((resolvedId) => {
+        if (!cancelled && resolvedId && !activeSessionId) {
+          setActiveSessionId(resolvedId);
+        }
+      });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeEntity, activeSessionId, loadBotConversation, loadGroupConversation]);
 
   const openFileRelPath = useCallback(
-    async (relPath: string) => {
+    async (relPath: string, createNotesIfMissing = false) => {
       if (!projectId) return;
       try {
+        if (createNotesIfMissing) {
+          await writeProjectFile({
+            projectId,
+            relPath,
+            content: `# ${
+              relPath
+                .split('/')
+                .pop()
+                ?.replace(/\.notes\.md$/i, '') ?? 'Notes'
+            }\n\n- [p.1] `,
+            expectedSha256: '',
+          });
+          await refreshDir();
+        }
         const [f, rel] = await Promise.all([
           readProjectFile(projectId, relPath),
           listProjectConversations({ projectId, relPath }),
@@ -136,19 +178,19 @@ export default function ProjectDetailScreen() {
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
       }
     },
-    [language, listProjectConversations, projectId, readProjectFile],
+    [language, listProjectConversations, projectId, readProjectFile, refreshDir, writeProjectFile],
   );
 
   const handleSelectFile = useCallback(
     (entry: MobileProjectFileEntry) => {
-      void openFileRelPath(entry.relPath);
+      void openFileRelPath(entry.relPath, false);
     },
     [openFileRelPath],
   );
 
   const handleSaveFile = useCallback(
-    async (nextContent: string) => {
-      if (!projectId || !openedFile) return;
+    async (nextContent: string): Promise<boolean> => {
+      if (!projectId || !openedFile) return false;
       setSavingFile(true);
       try {
         await writeProjectFile({
@@ -159,6 +201,7 @@ export default function ProjectDetailScreen() {
         });
         const reloaded = await readProjectFile(projectId, openedFile.relPath);
         setOpenedFile(reloaded);
+        return true;
       } catch (err) {
         const code = (err as { code?: string })?.code;
         Alert.alert(
@@ -169,6 +212,7 @@ export default function ProjectDetailScreen() {
               ? err.message
               : String(err),
         );
+        return false;
       } finally {
         setSavingFile(false);
       }
@@ -213,7 +257,9 @@ export default function ProjectDetailScreen() {
     if (!raw || !activeEntity || sending) return;
     setSending(true);
     try {
-      const text = openedFile ? `[Reading: ${openedFile.relPath}]\n${raw}` : raw;
+      const contextRefs = openedFile
+        ? [{ kind: 'file' as const, id: openedFile.relPath, path: openedFile.relPath, label: openedFile.name }]
+        : undefined;
       if (activeEntity.kind === 'bot') {
         let sid = activeSessionId ?? allConvs.find((c) => c.entityId === activeEntity.id)?.sessionId;
         if (!sid) {
@@ -222,12 +268,15 @@ export default function ProjectDetailScreen() {
           if (sid) setActiveSessionId(sid);
         }
         if (sid) {
-          await sendBotMessage(activeEntity.id, sid, text);
+          await sendBotMessage(activeEntity.id, sid, raw, undefined, undefined, undefined, contextRefs);
         }
       } else {
-        await sendGroupMessage(activeEntity.id, activeSessionId, text);
+        await sendGroupMessage(activeEntity.id, activeSessionId, raw, undefined, contextRefs);
+        const resolved = await loadGroupConversation(activeEntity.id, activeSessionId);
+        if (resolved && !activeSessionId) setActiveSessionId(resolved);
       }
       setDraft('');
+      void refreshMetadata();
     } catch (err) {
       Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
     } finally {
@@ -240,26 +289,92 @@ export default function ProjectDetailScreen() {
     createBotConversation,
     draft,
     language,
+    loadGroupConversation,
     openedFile,
+    refreshMetadata,
     sendBotMessage,
     sendGroupMessage,
     sending,
   ]);
 
-  const handleQuickAction = useCallback((qa: MobileProjectQuickAction) => {
-    if (qa.kind === 'prompt_bot' && qa.promptTemplate) {
-      setDraft(qa.promptTemplate);
-    } else if (qa.kind === 'run_automation') {
-      setPhoneTab('tasks');
+  const handleQuickAction = useCallback(
+    (qa: MobileProjectQuickAction) => {
+      if (qa.kind === 'prompt_bot' && qa.promptTemplate) {
+        setDraft(qa.promptTemplate);
+        return;
+      }
+      if (qa.kind === 'capture_modal') {
+        setCaptureSheet({
+          title: qa.label,
+          targetDir: qa.targetDir ?? detail?.manifest?.inboxDir ?? '00-Inbox',
+          text: '',
+        });
+        return;
+      }
+      if (qa.kind === 'run_automation') {
+        if (useWideSplit) setPadRailTab('tasks');
+        else setPhoneTab('tasks');
+      }
+    },
+    [detail?.manifest?.inboxDir, useWideSplit],
+  );
+
+  const submitCapture = useCallback(async () => {
+    if (!projectId || !captureSheet) return;
+    const text = captureSheet.text.trim();
+    if (!text) return;
+    setCaptureSheet(null);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
+    try {
+      await createProjectEntry({
+        projectId,
+        parentRelDir: captureSheet.targetDir,
+        name: `capture-${stamp}.md`,
+        kind: 'md',
+        initialContent: `# Capture ${stamp}\n\n${text}\n`,
+      });
+      await refreshDir();
+    } catch (err) {
+      Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [captureSheet, createProjectEntry, language, projectId, refreshDir]);
+
+  const handleApproveAutomation = useCallback(
+    async (key: string, sha256: string) => {
+      if (!projectId) return;
+      try {
+        await approveProjectAutomation({ projectId, key, sha256 });
+        await refreshMetadata();
+      } catch (err) {
+        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+      }
+    },
+    [approveProjectAutomation, language, projectId, refreshMetadata],
+  );
+
+  const handleRunScheduleNow = useCallback(
+    async (scheduleId: string) => {
+      try {
+        await runScheduleNow(scheduleId);
+        await refreshMetadata();
+      } catch (err) {
+        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+      }
+    },
+    [language, refreshMetadata, runScheduleNow],
+  );
 
   const canEdit = canEditProjectRemotely(effectiveAcl, detail?.remoteGrantMode);
   const actions = detail?.manifest?.actions ?? [];
+  const activePillBg = theme.scheme === 'dark' ? theme.colors.raised : theme.colors.surface;
 
   const renderChatPane = () => (
-    <View style={[styles.chatColumn, { backgroundColor: theme.colors.background }]}>
-      <ScrollView contentContainerStyle={styles.chatList}>
+    <KeyboardAvoidingView
+      style={[styles.chatColumn, { backgroundColor: theme.colors.background }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 96 : 0}
+    >
+      <ScrollView contentContainerStyle={styles.chatList} keyboardShouldPersistTaps="handled">
         {currentMessages.map((msg) => (
           <View
             key={msg.id}
@@ -329,7 +444,7 @@ export default function ProjectDetailScreen() {
           </Pressable>
         </View>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 
   return (
@@ -347,7 +462,7 @@ export default function ProjectDetailScreen() {
           <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
             {detail?.project.name ?? tMobile(language, 'mobile.projects.title')}
           </Text>
-          {detail?.folderLabel ? (
+          {detail?.folderLabel && detail.folderLabel !== detail.project.name ? (
             <Text style={[styles.subTitle, { color: theme.colors.muted }]} numberOfLines={1}>
               {detail.folderLabel}
             </Text>
@@ -369,26 +484,35 @@ export default function ProjectDetailScreen() {
         <View style={styles.centerWrap}>
           <ActivityIndicator color={theme.colors.accent} />
         </View>
-      ) : adaptive.isWide ? (
-        /* iPad Adaptive Layout: Left [Files | History] Rail + Center File + Right Split Chat */
+      ) : useWideSplit ? (
+        /* iPad Landscape Split Workspace: Left [Files | History | Tasks] Rail + Center File + Right Split Chat */
         <View style={styles.padBody}>
           <View
             style={[styles.padRail, { backgroundColor: theme.colors.surface, borderRightColor: theme.colors.border }]}
           >
-            <View style={[styles.segWrap, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
-              {(['files', 'history'] as const).map((tab) => (
+            <View
+              style={[
+                styles.segWrap,
+                styles.padSegMargin,
+                { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+              ]}
+            >
+              {(
+                [
+                  ['files', 'mobile.projects.railFiles'],
+                  ['history', 'mobile.projects.railConversations'],
+                  ['tasks', 'mobile.projects.tabTasks'],
+                ] as const
+              ).map(([tab, labelKey]) => (
                 <Pressable
                   key={tab}
                   onPress={() => setPadRailTab(tab)}
-                  style={[styles.segBtn, padRailTab === tab ? { backgroundColor: theme.colors.surface } : undefined]}
+                  style={[styles.segBtn, padRailTab === tab ? { backgroundColor: activePillBg } : undefined]}
                 >
                   <Text
                     style={[styles.segText, { color: padRailTab === tab ? theme.colors.text : theme.colors.muted }]}
                   >
-                    {tMobile(
-                      language,
-                      tab === 'files' ? 'mobile.projects.railFiles' : 'mobile.projects.railConversations',
-                    )}
+                    {tMobile(language, labelKey)}
                   </Text>
                 </Pressable>
               ))}
@@ -403,7 +527,7 @@ export default function ProjectDetailScreen() {
                 onNavigateDir={setRelDir}
                 onSelectFile={handleSelectFile}
               />
-            ) : (
+            ) : padRailTab === 'history' ? (
               <ScrollView contentContainerStyle={styles.historyList}>
                 {allConvs.map((conv) => (
                   <Pressable
@@ -428,38 +552,37 @@ export default function ProjectDetailScreen() {
                   </Pressable>
                 ))}
               </ScrollView>
+            ) : (
+              <MobileProjectTasksView
+                theme={theme}
+                language={language}
+                summary={schedules}
+                isOwner={Boolean(effectiveAcl?.isOwner)}
+                onApprove={handleApproveAutomation}
+                onRunNow={handleRunScheduleNow}
+              />
             )}
           </View>
 
           <View style={styles.padStage}>
             {openedFile ? (
               <View style={[styles.padDocPane, { borderRightColor: theme.colors.border }]}>
-                <View style={styles.padSplitBar}>
-                  <Pressable
-                    onPress={() => setPadShowSplitChat((v) => !v)}
-                    style={[
-                      styles.chipBtn,
-                      { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: theme.colors.text }]}>
-                      {tMobile(
-                        language,
-                        padShowSplitChat ? 'mobile.projects.hideSplitChat' : 'mobile.projects.showSplitChat',
-                      )}
-                    </Text>
-                  </Pressable>
-                </View>
                 <MobileProjectFileViewer
+                  key={openedFile.relPath}
                   theme={theme}
                   language={language}
                   file={openedFile}
                   relatedConversations={relatedConvs}
                   canEdit={canEdit}
                   saving={savingFile}
+                  splitToggleLabel={tMobile(
+                    language,
+                    padShowSplitChat ? 'mobile.projects.hideSplitChat' : 'mobile.projects.showSplitChat',
+                  )}
+                  onToggleSplit={() => setPadShowSplitChat((v) => !v)}
                   onBack={() => setOpenedFile(null)}
                   onSaveContent={handleSaveFile}
-                  onOpenCompanionNotes={(rel) => void openFileRelPath(rel)}
+                  onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
                   onSelectConversation={(conv) => {
                     setActiveEntity({ kind: conv.kind, id: conv.entityId });
                     setActiveSessionId(conv.sessionId);
@@ -475,7 +598,7 @@ export default function ProjectDetailScreen() {
           </View>
         </View>
       ) : (
-        /* iPhone Compact Layout: 3-Segment Switcher [Chat | Files | Tasks] */
+        /* iPhone / Narrow Tablet Compact Layout: 3-Segment Switcher [Chat | Files | Tasks] */
         <View style={styles.root}>
           <View style={[styles.phoneSegBar, { borderBottomColor: theme.colors.border }]}>
             <View style={[styles.segWrap, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
@@ -489,7 +612,7 @@ export default function ProjectDetailScreen() {
                 <Pressable
                   key={tab}
                   onPress={() => setPhoneTab(tab)}
-                  style={[styles.segBtn, phoneTab === tab ? { backgroundColor: theme.colors.surface } : undefined]}
+                  style={[styles.segBtn, phoneTab === tab ? { backgroundColor: activePillBg } : undefined]}
                 >
                   <Text style={[styles.segText, { color: phoneTab === tab ? theme.colors.text : theme.colors.muted }]}>
                     {tMobile(language, labelKey)}
@@ -504,6 +627,7 @@ export default function ProjectDetailScreen() {
           {phoneTab === 'files' ? (
             openedFile ? (
               <MobileProjectFileViewer
+                key={openedFile.relPath}
                 theme={theme}
                 language={language}
                 file={openedFile}
@@ -512,7 +636,7 @@ export default function ProjectDetailScreen() {
                 saving={savingFile}
                 onBack={() => setOpenedFile(null)}
                 onSaveContent={handleSaveFile}
-                onOpenCompanionNotes={(rel) => void openFileRelPath(rel)}
+                onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
                 onSelectConversation={(conv) => {
                   setActiveEntity({ kind: conv.kind, id: conv.entityId });
                   setActiveSessionId(conv.sessionId);
@@ -537,27 +661,25 @@ export default function ProjectDetailScreen() {
               language={language}
               summary={schedules}
               isOwner={Boolean(effectiveAcl?.isOwner)}
-              onApprove={async (key, sha256) => {
-                if (!projectId) return;
-                await approveProjectAutomation({ projectId, key, sha256 });
-                await refreshAll();
-              }}
-              onRunNow={async (scheduleId) => {
-                await runScheduleNow(scheduleId);
-                await refreshAll();
-              }}
+              onApprove={handleApproveAutomation}
+              onRunNow={handleRunScheduleNow}
             />
           ) : null}
         </View>
       )}
 
-      {/* BOT / Group Switcher Modal Sheet */}
-      <Modal visible={switcherOpen} transparent animationType="fade" onRequestClose={() => setSwitcherOpen(false)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => setSwitcherOpen(false)}>
+      {/* BOT / Group Switcher Sheet via SafeModal */}
+      <SafeModal visible={switcherOpen} transparent animationType="fade" onRequestClose={() => setSwitcherOpen(false)}>
+        <View style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setSwitcherOpen(false)} />
           <View
             style={[
               styles.sheetCard,
-              { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.fieldBorder },
+              {
+                backgroundColor: theme.colors.surfaceL3,
+                borderColor: theme.colors.fieldBorder,
+                shadowColor: MOBILE_OVERLAY_COLORS.shadow,
+              },
             ]}
           >
             <Text style={[styles.title, { color: theme.colors.text, marginBottom: 10 }]}>
@@ -591,8 +713,75 @@ export default function ProjectDetailScreen() {
               </Pressable>
             ))}
           </View>
-        </Pressable>
-      </Modal>
+        </View>
+      </SafeModal>
+
+      {/* Capture Quick-Action Modal via SafeModal */}
+      <SafeModal
+        visible={Boolean(captureSheet)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCaptureSheet(null)}
+      >
+        <View style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setCaptureSheet(null)} />
+          <View
+            style={[
+              styles.sheetCard,
+              {
+                backgroundColor: theme.colors.surfaceL3,
+                borderColor: theme.colors.fieldBorder,
+                shadowColor: MOBILE_OVERLAY_COLORS.shadow,
+              },
+            ]}
+          >
+            <Text style={[styles.title, { color: theme.colors.text, marginBottom: 10 }]}>
+              {captureSheet?.title ?? ''}
+            </Text>
+            <TextInput
+              multiline
+              value={captureSheet?.text ?? ''}
+              onChangeText={(text) => setCaptureSheet((cur) => (cur ? { ...cur, text } : null))}
+              placeholder={tMobile(language, 'mobile.projects.capturePlaceholder')}
+              placeholderTextColor={theme.colors.muted}
+              textAlignVertical="top"
+              style={[
+                styles.captureInput,
+                {
+                  backgroundColor: theme.colors.surfaceL2,
+                  borderColor: theme.colors.fieldBorder,
+                  color: theme.colors.text,
+                },
+              ]}
+            />
+            <View style={styles.captureActions}>
+              <Pressable
+                onPress={() => setCaptureSheet(null)}
+                style={[styles.chipBtn, { borderColor: theme.colors.border }]}
+              >
+                <Text style={[styles.chipText, { color: theme.colors.textSecondary }]}>
+                  {tMobile(language, 'mobile.projects.cancel')}
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={!captureSheet?.text.trim()}
+                onPress={() => void submitCapture()}
+                style={[
+                  styles.captureSaveBtn,
+                  {
+                    backgroundColor: theme.colors.ctaNeutral,
+                    opacity: captureSheet?.text.trim() ? 1 : 0.45,
+                  },
+                ]}
+              >
+                <Text style={[styles.captureSaveText, { color: theme.colors.onCtaNeutral }]}>
+                  {tMobile(language, 'mobile.projects.save')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </SafeModal>
     </SafeAreaView>
   );
 }
@@ -641,6 +830,10 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  padSegMargin: {
+    marginHorizontal: 14,
+    marginBottom: 4,
+  },
   segBtn: {
     flex: 1,
     height: 30,
@@ -648,19 +841,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  segText: { fontSize: 13, fontWeight: '600' },
+  segText: { fontSize: 12.5, fontWeight: '600' },
   padBody: { flex: 1, flexDirection: 'row' },
   padRail: {
-    width: 268,
+    width: 272,
     borderRightWidth: StyleSheet.hairlineWidth,
     paddingTop: 10,
   },
   padStage: { flex: 1, flexDirection: 'row' },
   padDocPane: { flex: 1, borderRightWidth: StyleSheet.hairlineWidth },
-  padSplitBar: { paddingHorizontal: 16, paddingTop: 10, alignItems: 'flex-end' },
   padChatSplit: { width: 380 },
   padChatFull: { flex: 1 },
-  historyList: { padding: 12, gap: 8 },
+  historyList: { padding: 14, gap: 8 },
   historyRow: {
     padding: 10,
     borderRadius: 10,
@@ -723,6 +915,10 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     padding: 16,
     gap: 4,
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 8,
   },
   sheetRow: {
     flexDirection: 'row',
@@ -732,4 +928,23 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderRadius: 12,
   },
+  captureInput: {
+    minHeight: 110,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    fontSize: 14,
+    marginBottom: 12,
+  },
+  captureActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  captureSaveBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  captureSaveText: { fontSize: 13, fontWeight: '600' },
 });

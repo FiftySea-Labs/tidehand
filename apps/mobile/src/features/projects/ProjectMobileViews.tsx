@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Reicon, type ReiconName } from '../../components/Reicon';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
@@ -18,6 +18,13 @@ function iconForFile(entry: MobileProjectFileEntry): ReiconName {
   if (entry.ext === '.png' || entry.ext === '.jpg' || entry.ext === '.jpeg' || entry.ext === '.webp') return 'image';
   if (entry.ext === '.ts' || entry.ext === '.js' || entry.ext === '.py' || entry.ext === '.json') return 'fileCode';
   return 'fileText';
+}
+
+function stripFrontmatterBlock(content: string): string {
+  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return content;
+  const endMatch = content.slice(3).match(/\r?\n---(?:\r?\n|$)/);
+  if (!endMatch || endMatch.index === undefined) return content;
+  return content.slice(3 + endMatch.index + endMatch[0].length).replace(/^\r?\n+/, '');
 }
 
 export function MobileProjectFileBrowser(props: {
@@ -65,7 +72,7 @@ export function MobileProjectFileBrowser(props: {
               ]}
             >
               <Reicon name="pin" color={theme.colors.accent} size={13} boxSize={18} />
-              <Text style={[styles.fileName, { color: theme.colors.text }]} numberOfLines={1}>
+              <Text style={[styles.rowFileName, { color: theme.colors.text }]} numberOfLines={1}>
                 {entry.name}
               </Text>
             </Pressable>
@@ -95,7 +102,7 @@ export function MobileProjectFileBrowser(props: {
             ]}
           >
             <Reicon name={iconForFile(entry)} color={theme.colors.textSecondary} size={15} boxSize={20} />
-            <Text style={[styles.fileName, { color: theme.colors.text }]} numberOfLines={1}>
+            <Text style={[styles.rowFileName, { color: theme.colors.text }]} numberOfLines={1}>
               {entry.name}
             </Text>
             {entry.aiReadOnly ? (
@@ -129,9 +136,11 @@ export function MobileProjectFileViewer(props: {
   relatedConversations: MobileProjectConversationSummary[];
   canEdit: boolean;
   saving: boolean;
+  splitToggleLabel?: string;
+  onToggleSplit?: () => void;
   onBack: () => void;
-  onSaveContent: (content: string) => Promise<void>;
-  onOpenCompanionNotes?: (relPath: string) => void;
+  onSaveContent: (content: string) => Promise<boolean>;
+  onOpenCompanionNotes?: (relPath: string, exists: boolean) => void;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
 }) {
   const { theme, language, file } = props;
@@ -139,11 +148,23 @@ export function MobileProjectFileViewer(props: {
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
 
-  const editable = props.canEdit && file.capability.editable && file.capability.tier === 'editable';
+  // Reset edit buffer whenever the active file path or version changes so drafts never leak across files.
+  useEffect(() => {
+    setEditing(false);
+    setDraft(file.content ?? '');
+    setShowRelated(false);
+  }, [file.relPath, file.sha256, file.content]);
+
+  const csvTruncated = Boolean(file.csvPreview?.truncated);
+  const editable = props.canEdit && file.capability.editable && file.capability.tier === 'editable' && !csvTruncated;
+  const displayProse = file.frontmatter ? stripFrontmatterBlock(file.content ?? '') : (file.content ?? '');
 
   return (
-    <ScrollView contentContainerStyle={styles.viewerPad}>
-      <View style={[styles.viewerBar, { borderBottomColor: theme.colors.border }]}>
+    <View style={styles.viewerRoot}>
+      {/* Fixed top bar outside ScrollView so Back / Edit / Save never clip or scroll off screen */}
+      <View
+        style={[styles.viewerBar, { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+      >
         <Pressable onPress={props.onBack} hitSlop={8} style={styles.inlineBtn}>
           <Reicon name="back" color={theme.colors.text} size={15} boxSize={18} />
           <Text style={[styles.fileName, { color: theme.colors.text }]} numberOfLines={1}>
@@ -151,19 +172,31 @@ export function MobileProjectFileViewer(props: {
           </Text>
         </Pressable>
         <View style={styles.inlineActions}>
-          <Pressable
-            onPress={() => setShowRelated((v) => !v)}
-            style={[styles.ghostBtn, { borderColor: theme.colors.border }]}
-          >
-            <Text style={[styles.ghostBtnText, { color: theme.colors.textSecondary }]}>
-              {tMobile(language, 'mobile.projects.relatedConversations', { count: props.relatedConversations.length })}
-            </Text>
-          </Pressable>
+          {!editing && props.onToggleSplit && props.splitToggleLabel ? (
+            <Pressable onPress={props.onToggleSplit} style={[styles.ghostBtn, { borderColor: theme.colors.border }]}>
+              <Text style={[styles.ghostBtnText, { color: theme.colors.textSecondary }]}>{props.splitToggleLabel}</Text>
+            </Pressable>
+          ) : null}
+          {!editing ? (
+            <Pressable
+              onPress={() => setShowRelated((v) => !v)}
+              style={[styles.ghostBtn, { borderColor: theme.colors.border }]}
+            >
+              <Text style={[styles.ghostBtnText, { color: theme.colors.textSecondary }]}>
+                {tMobile(language, 'mobile.projects.relatedConversations', {
+                  count: props.relatedConversations.length,
+                })}
+              </Text>
+            </Pressable>
+          ) : null}
           {editable ? (
             editing ? (
               <>
                 <Pressable
-                  onPress={() => setEditing(false)}
+                  onPress={() => {
+                    setDraft(file.content ?? '');
+                    setEditing(false);
+                  }}
                   style={[styles.ghostBtn, { borderColor: theme.colors.border }]}
                 >
                   <Text style={[styles.ghostBtnText, { color: theme.colors.textSecondary }]}>
@@ -173,9 +206,14 @@ export function MobileProjectFileViewer(props: {
                 <Pressable
                   disabled={props.saving}
                   onPress={() => {
-                    void props.onSaveContent(draft).then(() => setEditing(false));
+                    void props.onSaveContent(draft).then((ok) => {
+                      if (ok) setEditing(false);
+                    });
                   }}
-                  style={[styles.neutralCta, { backgroundColor: theme.colors.ctaNeutral }]}
+                  style={[
+                    styles.neutralCta,
+                    { backgroundColor: theme.colors.ctaNeutral, opacity: props.saving ? 0.5 : 1 },
+                  ]}
                 >
                   <Text style={[styles.neutralCtaText, { color: theme.colors.onCtaNeutral }]}>
                     {props.saving
@@ -201,86 +239,139 @@ export function MobileProjectFileViewer(props: {
         </View>
       </View>
 
-      {showRelated ? (
-        <View style={[styles.cardL2, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}>
-          {props.relatedConversations.length === 0 ? (
-            <Text style={[styles.metaText, { color: theme.colors.muted }]}>
-              {tMobile(language, 'mobile.projects.noRelatedConversations')}
-            </Text>
-          ) : (
-            props.relatedConversations.map((conv) => (
-              <Pressable
-                key={conv.sessionId}
-                onPress={() => props.onSelectConversation(conv)}
-                style={styles.relatedRow}
-              >
-                <Text style={[styles.fileName, { color: theme.colors.text }]} numberOfLines={1}>
-                  {conv.title}
-                </Text>
-                <Text style={[styles.metaText, { color: theme.colors.muted }]}>{conv.entityName}</Text>
-              </Pressable>
-            ))
-          )}
-        </View>
-      ) : null}
-
-      {file.frontmatter ? (
-        <View style={[styles.frontmatterRail, { borderLeftColor: theme.colors.fieldBorder }]}>
-          {Object.entries(file.frontmatter).map(([k, v]) => (
-            <Text key={k} style={[styles.metaText, { color: theme.colors.muted }]}>
-              {k}: {Array.isArray(v) ? v.join(', ') : String(v)}
-            </Text>
-          ))}
-        </View>
-      ) : null}
-
-      {file.capability.tier === 'editable' ? (
-        editing ? (
-          <TextInput
-            multiline
-            value={draft}
-            onChangeText={setDraft}
-            textAlignVertical="top"
-            style={[
-              styles.editorInput,
-              {
-                backgroundColor: theme.colors.surfaceL2,
-                borderColor: theme.colors.fieldBorder,
-                color: theme.colors.text,
-              },
-            ]}
-          />
-        ) : (
-          <Text selectable style={[styles.proseText, { color: theme.colors.text }]}>
-            {file.content ?? ''}
-          </Text>
-        )
-      ) : (
-        <View style={[styles.cardL2, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}>
-          <Text style={[styles.fileName, { color: theme.colors.text }]}>{file.name}</Text>
-          <Text style={[styles.metaText, { color: theme.colors.muted, marginTop: 6 }]}>
-            {tMobile(language, 'mobile.projects.readOnlyHint')}
-          </Text>
-          {file.ext === '.pdf' && props.onOpenCompanionNotes ? (
-            <Pressable
-              onPress={() =>
-                props.onOpenCompanionNotes?.(
-                  file.capability.companionNotesRelPath ?? `${file.relPath.replace(/\.pdf$/i, '')}.notes.md`,
-                )
-              }
-              style={[
-                styles.neutralCta,
-                { backgroundColor: theme.colors.ctaNeutral, alignSelf: 'flex-start', marginTop: 12 },
-              ]}
-            >
-              <Text style={[styles.neutralCtaText, { color: theme.colors.onCtaNeutral }]}>
-                {tMobile(language, 'mobile.projects.openCompanionNotes')}
+      <ScrollView contentContainerStyle={styles.viewerPad} keyboardShouldPersistTaps="handled">
+        {showRelated ? (
+          <View style={[styles.cardL2, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}>
+            {props.relatedConversations.length === 0 ? (
+              <Text style={[styles.metaText, { color: theme.colors.muted }]}>
+                {tMobile(language, 'mobile.projects.noRelatedConversations')}
               </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      )}
-    </ScrollView>
+            ) : (
+              props.relatedConversations.map((conv) => (
+                <Pressable
+                  key={conv.sessionId}
+                  onPress={() => props.onSelectConversation(conv)}
+                  style={styles.relatedRow}
+                >
+                  <Text style={[styles.fileName, { color: theme.colors.text }]} numberOfLines={1}>
+                    {conv.title}
+                  </Text>
+                  <Text style={[styles.metaText, { color: theme.colors.muted }]}>{conv.entityName}</Text>
+                </Pressable>
+              ))
+            )}
+          </View>
+        ) : null}
+
+        {!editing && file.frontmatter ? (
+          <View style={[styles.frontmatterRail, { borderLeftColor: theme.colors.fieldBorder }]}>
+            {Object.entries(file.frontmatter).map(([k, v]) => (
+              <Text key={k} style={[styles.metaText, { color: theme.colors.muted }]}>
+                {k}: {Array.isArray(v) ? v.join(', ') : String(v)}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+
+        {file.capability.tier === 'editable' ? (
+          editing ? (
+            <TextInput
+              multiline
+              value={draft}
+              onChangeText={setDraft}
+              textAlignVertical="top"
+              style={[
+                styles.editorInput,
+                {
+                  backgroundColor: theme.colors.surfaceL2,
+                  borderColor: theme.colors.fieldBorder,
+                  color: theme.colors.text,
+                },
+              ]}
+            />
+          ) : file.csvPreview ? (
+            <View style={styles.csvContainer}>
+              {csvTruncated ? (
+                <Text style={[styles.metaText, { color: theme.colors.muted, marginBottom: 8 }]}>
+                  {tMobile(language, 'mobile.projects.csvTruncatedHint')}
+                </Text>
+              ) : null}
+              <ScrollView horizontal showsHorizontalScrollIndicator>
+                <View
+                  style={[
+                    styles.csvTable,
+                    { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.csvRow,
+                      { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
+                    ]}
+                  >
+                    {file.csvPreview.headers.map((header, hIdx) => (
+                      <Text
+                        key={`h-${hIdx}`}
+                        style={[styles.csvCell, styles.csvHeaderText, { color: theme.colors.textSecondary }]}
+                      >
+                        {header}
+                      </Text>
+                    ))}
+                  </View>
+                  {file.csvPreview.rows.map((row, rIdx) => (
+                    <View key={`r-${rIdx}`} style={[styles.csvRow, { borderBottomColor: theme.colors.border }]}>
+                      {row.map((cell, cIdx) => (
+                        <Text key={`c-${cIdx}`} style={[styles.csvCell, { color: theme.colors.text }]}>
+                          {cell}
+                        </Text>
+                      ))}
+                    </View>
+                  ))}
+                </View>
+              </ScrollView>
+            </View>
+          ) : (
+            <Text selectable style={[styles.proseText, { color: theme.colors.text }]}>
+              {displayProse}
+            </Text>
+          )
+        ) : file.dataUrl ? (
+          <View
+            style={[
+              styles.cardL2,
+              { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border, alignItems: 'center' },
+            ]}
+          >
+            <Image source={{ uri: file.dataUrl }} style={styles.previewImage} resizeMode="contain" />
+          </View>
+        ) : (
+          <View style={[styles.cardL2, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}>
+            <Text style={[styles.fileName, { color: theme.colors.text }]}>{file.name}</Text>
+            <Text style={[styles.metaText, { color: theme.colors.muted, marginTop: 6 }]}>
+              {tMobile(language, 'mobile.projects.readOnlyHint')}
+            </Text>
+            {file.ext === '.pdf' && props.onOpenCompanionNotes ? (
+              <Pressable
+                onPress={() =>
+                  props.onOpenCompanionNotes?.(
+                    file.capability.companionNotesRelPath ?? `${file.relPath.replace(/\.pdf$/i, '')}.notes.md`,
+                    Boolean(file.capability.companionNotesRelPath),
+                  )
+                }
+                style={[
+                  styles.neutralCta,
+                  { backgroundColor: theme.colors.ctaNeutral, alignSelf: 'flex-start', marginTop: 12 },
+                ]}
+              >
+                <Text style={[styles.neutralCtaText, { color: theme.colors.onCtaNeutral }]}>
+                  {tMobile(language, 'mobile.projects.openCompanionNotes')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+      </ScrollView>
+    </View>
   );
 }
 
@@ -293,6 +384,7 @@ export function MobileProjectTasksView(props: {
   onRunNow: (scheduleId: string) => Promise<void>;
 }) {
   const { theme, language, summary } = props;
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   return (
     <ScrollView contentContainerStyle={styles.listPad}>
@@ -327,40 +419,54 @@ export function MobileProjectTasksView(props: {
       {(summary?.pendingConsents?.length ?? 0) > 0 ? (
         <View
           style={[
-            styles.consentCard,
-            {
-              backgroundColor: theme.colors.surfaceL3,
-              borderColor: theme.colors.fieldBorder,
-              borderLeftColor: theme.colors.warning,
-            },
+            styles.consentCardShell,
+            { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.fieldBorder },
           ]}
         >
-          <Text style={[styles.fileName, { color: theme.colors.text }]}>
-            {tMobile(language, 'mobile.projects.pendingConsentTitle')}
-          </Text>
-          <Text style={[styles.metaText, { color: theme.colors.muted }]}>
-            {tMobile(language, 'mobile.projects.pendingConsentDesc')}
-          </Text>
-          {summary?.pendingConsents.map((item) => (
-            <View key={item.key} style={styles.consentRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.fileName, { color: theme.colors.text }]}>{item.name}</Text>
-                <Text style={[styles.metaText, { color: theme.colors.muted }]}>
-                  {item.kind} · {item.sha256.slice(0, 10)}
-                </Text>
-              </View>
-              {props.isOwner ? (
-                <Pressable
-                  onPress={() => void props.onApprove(item.key, item.sha256)}
-                  style={[styles.neutralCta, { backgroundColor: theme.colors.ctaNeutral }]}
-                >
-                  <Text style={[styles.neutralCtaText, { color: theme.colors.onCtaNeutral }]}>
-                    {tMobile(language, 'mobile.projects.approve')}
+          <View style={[styles.accentRail, { backgroundColor: theme.colors.warning }]} />
+          <View style={styles.consentCardBody}>
+            <Text style={[styles.fileName, { color: theme.colors.text }]}>
+              {tMobile(language, 'mobile.projects.pendingConsentTitle')}
+            </Text>
+            <Text style={[styles.metaText, { color: theme.colors.muted }]}>
+              {tMobile(language, 'mobile.projects.pendingConsentDesc')}
+            </Text>
+            {summary?.pendingConsents.map((item, idx) => (
+              <View
+                key={item.key}
+                style={[
+                  styles.consentRow,
+                  idx > 0
+                    ? { borderTopColor: theme.colors.border, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10 }
+                    : undefined,
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.fileName, { color: theme.colors.text }]}>{item.name}</Text>
+                  <Text style={[styles.metaText, { color: theme.colors.muted }]}>
+                    {item.kind} · {item.sha256.slice(0, 10)}
                   </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ))}
+                </View>
+                {props.isOwner ? (
+                  <Pressable
+                    disabled={busyKey === item.key}
+                    onPress={() => {
+                      setBusyKey(item.key);
+                      void props.onApprove(item.key, item.sha256).finally(() => setBusyKey(null));
+                    }}
+                    style={[
+                      styles.neutralCta,
+                      { backgroundColor: theme.colors.ctaNeutral, opacity: busyKey === item.key ? 0.5 : 1 },
+                    ]}
+                  >
+                    <Text style={[styles.neutralCtaText, { color: theme.colors.onCtaNeutral }]}>
+                      {tMobile(language, 'mobile.projects.approve')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+          </View>
         </View>
       ) : null}
 
@@ -373,56 +479,61 @@ export function MobileProjectTasksView(props: {
           <View
             key={item.id}
             style={[
-              styles.scheduleCard,
-              {
-                backgroundColor: theme.colors.surfaceL2,
-                borderColor: theme.colors.border,
-                borderLeftColor: item.hasFailure ? theme.colors.danger : theme.colors.border,
-                borderLeftWidth: item.hasFailure ? 2.5 : StyleSheet.hairlineWidth,
-              },
+              styles.scheduleCardShell,
+              { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
             ]}
           >
-            <View style={{ flex: 1, gap: 3 }}>
-              <Text style={[styles.fileName, { color: theme.colors.text }]}>{item.name}</Text>
-              <Text style={[styles.metaText, { color: theme.colors.muted }]}>
-                {item.targetName} · {item.rhythmLabel}
-              </Text>
-              {item.lastSummary ? (
-                <Text style={[styles.metaText, { color: theme.colors.muted }]} numberOfLines={2}>
-                  {item.lastSummary}
+            {item.hasFailure ? <View style={[styles.accentRail, { backgroundColor: theme.colors.danger }]} /> : null}
+            <View style={styles.scheduleCardBody}>
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={[styles.fileName, { color: theme.colors.text }]}>{item.name}</Text>
+                <Text style={[styles.metaText, { color: theme.colors.muted }]}>
+                  {item.targetName} · {item.rhythmLabel}
                 </Text>
-              ) : null}
-              <View style={styles.dotRow}>
-                {item.recentDots.map((dot, idx) => (
-                  <View
-                    key={`${item.id}-d-${idx}`}
-                    style={[
-                      styles.healthDot,
-                      {
-                        backgroundColor:
-                          dot === 'ok'
-                            ? theme.colors.success
-                            : dot === 'fail'
-                              ? theme.colors.danger
-                              : dot === 'running'
-                                ? theme.colors.accent
-                                : theme.colors.fieldBorder,
-                      },
-                    ]}
-                  />
-                ))}
+                {item.lastSummary ? (
+                  <Text style={[styles.metaText, { color: theme.colors.muted }]} numberOfLines={2}>
+                    {item.lastSummary}
+                  </Text>
+                ) : null}
+                <View style={styles.dotRow}>
+                  {item.recentDots.map((dot, idx) => (
+                    <View
+                      key={`${item.id}-d-${idx}`}
+                      style={[
+                        styles.healthDot,
+                        {
+                          backgroundColor:
+                            dot === 'ok'
+                              ? theme.colors.success
+                              : dot === 'fail'
+                                ? theme.colors.danger
+                                : dot === 'running'
+                                  ? theme.colors.accent
+                                  : theme.colors.fieldBorder,
+                        },
+                      ]}
+                    />
+                  ))}
+                </View>
               </View>
+              {item.kind === 'schedule' ? (
+                <Pressable
+                  disabled={busyKey === item.id}
+                  onPress={() => {
+                    setBusyKey(item.id);
+                    void props.onRunNow(item.id).finally(() => setBusyKey(null));
+                  }}
+                  style={[
+                    styles.ghostBtn,
+                    { borderColor: theme.colors.border, opacity: busyKey === item.id ? 0.5 : 1 },
+                  ]}
+                >
+                  <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                    {tMobile(language, 'mobile.projects.runNow')}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
-            {item.kind === 'schedule' ? (
-              <Pressable
-                onPress={() => void props.onRunNow(item.id)}
-                style={[styles.ghostBtn, { borderColor: theme.colors.border }]}
-              >
-                <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
-                  {tMobile(language, 'mobile.projects.runNow')}
-                </Text>
-              </Pressable>
-            ) : null}
           </View>
         ))
       )}
@@ -431,6 +542,7 @@ export function MobileProjectTasksView(props: {
 }
 
 const styles = StyleSheet.create({
+  viewerRoot: { flex: 1 },
   listPad: { padding: 14, gap: 10 },
   viewerPad: { padding: 16, gap: 14 },
   crumbRow: {
@@ -454,6 +566,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  rowFileName: { fontSize: 14, fontWeight: '600', flex: 1 },
   fileName: { fontSize: 14, fontWeight: '600', flexShrink: 1 },
   pill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
   pillText: { fontSize: 11, fontWeight: '500' },
@@ -463,7 +576,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingBottom: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   inlineBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
@@ -503,6 +617,25 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     lineHeight: 20,
   },
+  csvContainer: { width: '100%' },
+  csvTable: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  csvRow: {
+    flexDirection: 'row',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  csvCell: {
+    minWidth: 92,
+    maxWidth: 180,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 12.5,
+  },
+  csvHeaderText: { fontWeight: '600' },
+  previewImage: { width: '100%', height: 320, borderRadius: 10 },
   metricsRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -512,21 +645,33 @@ const styles = StyleSheet.create({
   },
   metricCell: { flex: 1, gap: 4 },
   metricNum: { fontSize: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  consentCard: {
-    padding: 14,
+  consentCardShell: {
+    flexDirection: 'row',
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
-    borderLeftWidth: 2.5,
+    overflow: 'hidden',
+  },
+  consentCardBody: {
+    flex: 1,
+    padding: 14,
     gap: 8,
   },
+  accentRail: {
+    width: 3,
+  },
   consentRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 4 },
-  scheduleCard: {
+  scheduleCardShell: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  scheduleCardBody: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     padding: 13,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   dotRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
   healthDot: { width: 7, height: 7, borderRadius: 4 },

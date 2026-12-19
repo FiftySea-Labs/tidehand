@@ -131,7 +131,9 @@ export default function ProjectsListScreen() {
                 </Text>
                 <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
                   {item.folderLabel}
-                  {(item.pendingConsentCount ?? 0) > 0 ? ` · ${item.pendingConsentCount}` : ''}
+                  {(item.pendingConsentCount ?? 0) > 0
+                    ? ` · ${tMobile(language, 'mobile.projects.pendingApprovalCount', { count: item.pendingConsentCount ?? 0 })}`
+                    : ''}
                 </Text>
               </View>
               <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={18} />

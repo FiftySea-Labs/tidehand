@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { createHostQuery, invoke } from '../../app/host';
+import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
@@ -34,10 +34,11 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     try {
       await invoke('projects.automations.approve', {
         projectId: props.project.id,
-        key,
+        automationKey: key,
         sha256,
       });
       summary.refresh();
+      refreshHostViews();
       toast.success(t('desktop.projects.approveAutomation'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -46,7 +47,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
 
   async function handleRunNow(scheduleId: string) {
     try {
-      await invoke('schedules.runNow', { id: scheduleId });
+      await invoke('schedules.runNow', { id: scheduleId, requestId: requestId() });
       summary.refresh();
       toast.success(t('desktop.projects.runNow'));
     } catch (err) {
@@ -54,9 +55,13 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
     }
   }
 
-  async function handleToggle(scheduleId: string, enabled: boolean) {
+  async function handleToggle(scheduleId: string, enabled: boolean, expectedVersion?: number) {
     try {
-      await invoke('schedules.setEnabled', { id: scheduleId, enabled: !enabled });
+      await invoke('schedules.setEnabled', {
+        id: scheduleId,
+        enabled: !enabled,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
       summary.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -174,7 +179,11 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                     <button
                       type="button"
                       class="project-ghost-btn"
-                      onClick={() => void handleToggle(item.id, item.enabled)}
+                      title={t(item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule')}
+                      aria-label={t(
+                        item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule',
+                      )}
+                      onClick={() => void handleToggle(item.id, item.enabled, (item as { version?: number }).version)}
                     >
                       <Icon name={item.enabled ? 'pause' : 'play'} size="xs" />
                     </button>

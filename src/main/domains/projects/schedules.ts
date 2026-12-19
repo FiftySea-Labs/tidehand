@@ -9,6 +9,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { evaluateProjectAutomationsConsent } from './manifest';
 
 interface ScheduleRow extends Item {
+  version?: number;
   name?: string;
   mode?: 'bot' | 'flow';
   targetId?: string;
@@ -16,6 +17,7 @@ interface ScheduleRow extends Item {
   deleted?: boolean;
   frequency?: string;
   cron?: string;
+  cronExpr?: string;
   hour?: number;
   minute?: number;
   weekdays?: number[];
@@ -36,6 +38,7 @@ interface OccurrenceRow extends Item {
 }
 
 interface WatcherRow extends Item {
+  version?: number;
   botId?: string;
   name?: string;
   kind?: 'file_added' | 'file_changed' | 'git_change';
@@ -52,6 +55,7 @@ function pad2(n: number): string {
 }
 
 function formatScheduleRhythm(rule: ScheduleRow): string {
+  if (typeof rule.cronExpr === 'string' && rule.cronExpr.trim()) return rule.cronExpr.trim();
   if (typeof rule.cron === 'string' && rule.cron.trim()) return rule.cron.trim();
   const time =
     typeof rule.hour === 'number' && typeof rule.minute === 'number'
@@ -187,6 +191,7 @@ export function listProjectSchedules(
 
     items.push({
       id: rule.id,
+      ...(typeof rule.version === 'number' ? { version: rule.version } : {}),
       kind: 'schedule',
       name: rule.name || targetId,
       enabled: rule.enabled === true,
@@ -231,6 +236,7 @@ export function listProjectSchedules(
     ];
     items.push({
       id: watcher.id,
+      ...(typeof watcher.version === 'number' ? { version: watcher.version } : {}),
       kind: 'watcher',
       name: watcher.name || rhythmLabel,
       enabled: watcher.enabled === true,

@@ -34,6 +34,16 @@
   padding-left: 248px;
 }
 
+.app-shell.has-window-controls .project-header {
+  padding-right: 138px;
+}
+
+@media (max-width: 720px) {
+  .project-header {
+    padding-left: 126px;
+  }
+}
+
 .project-header-left,
 .project-header-center,
 .project-header-right {
@@ -207,9 +217,10 @@
 }
 
 .project-rail-back-chat.is-active {
-  border-color: var(--accent-outline);
-  background: var(--accent-wash);
-  color: var(--accent);
+  border-color: var(--field-line);
+  background: var(--selected);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .project-rail-toolbar {
@@ -573,6 +584,12 @@
   font-size: var(--text-code);
   line-height: 1.65;
   resize: vertical;
+  outline: none;
+}
+
+.project-editor-textarea:focus {
+  border-color: var(--field-line-focus);
+  background: var(--surface);
 }
 
 /* L2 calm container for CSV table, PDF viewer, external card */
@@ -613,7 +630,8 @@
 
 .project-csv-cell-input {
   width: 100%;
-  min-width: 72px;
+  min-width: 76px;
+  max-width: 180px;
   border: 1px solid transparent;
   border-radius: 6px;
   padding: 3px 6px;
@@ -624,7 +642,7 @@
 
 .project-csv-cell-input:focus {
   outline: none;
-  border-color: var(--focus);
+  border-color: var(--field-line-focus);
   background: var(--surface);
 }
 
@@ -1110,6 +1128,37 @@
 .project-ghost-btn:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.project-ghost-btn.is-active {
+  background: var(--selected);
+  border-color: var(--field-line-focus);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.project-create-folder-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.project-create-folder-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sidebar-project-row:hover .project-tree-more,
+.sidebar-project-row:focus-within .project-tree-more {
+  opacity: 1;
 }
 
 /* Global Sidebar Project Row (matches 62px uniform row grammar) */

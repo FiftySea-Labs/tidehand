@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError } from '../../../shared/host';
 import {
@@ -8,19 +18,24 @@ import {
   type ProjectCsvPreview,
   type ProjectFileEntry,
   type ProjectFileFilterKind,
-  type ProjectFileReadResult,
   type ProjectFileSortMode,
+  type ProjectFileReadResult,
   type ProjectRecord,
 } from '../../../shared/projects';
 import {
   classifyProjectFileCapability,
   companionNotesRelPathFor,
+  doesPathContainImmutableDir,
   isCompanionNotesPath,
   isPathInImmutableDir,
   normalizeProjectRelPath,
   readProjectImmutableDirsSync,
 } from '../../policy/project-scope';
-import { isSensitiveCredentialPath, isZeroFloorProtectedPath } from '../../policy/sensitive-paths';
+import {
+  isSensitiveCredentialPath,
+  isSensitiveWorkspacePath,
+  isZeroFloorProtectedPath,
+} from '../../policy/sensitive-paths';
 import { readProjectManifest, sha256Utf8, writeFileAtomicChecked, writeProjectManifest } from './manifest';
 
 const IGNORED_DIR_ENTRIES = new Set([
@@ -78,9 +93,28 @@ function isWithinRoot(realRoot: string, candidate: string): boolean {
   return rel === '' || (!isAbsolute(rel) && !rel.startsWith('..') && !rel.startsWith(`..${sep}`));
 }
 
+function hasBlockedInternalSegment(relPath: string): boolean {
+  return relPath
+    .split('/')
+    .filter(Boolean)
+    .some((seg) => {
+      const lower = seg.toLowerCase();
+      return lower === PROJECT_METADATA_DIR || lower === '.git';
+    });
+}
+
+function isDanglingSymlink(targetPath: string): boolean {
+  try {
+    return lstatSync(targetPath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolves a project-relative path strictly inside `project.rootPath`, defending against
- * path traversal, symlink escapes, `.tidehand` / `.git` internal mutations, and sensitive paths.
+ * path traversal, case-insensitive `.tidehand` / `.git` bypasses, symlink & dangling-symlink
+ * escapes, and sensitive credential/workspace paths.
  */
 export function resolveSafeProjectPath(
   rootPath: string,
@@ -99,7 +133,7 @@ export function resolveSafeProjectPath(
   if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
     throw new HostError('INVALID_FIELD', { field: 'relPath' });
   }
-  if (!options.allowMetadataDir && (segments[0] === PROJECT_METADATA_DIR || segments[0] === '.git')) {
+  if (!options.allowMetadataDir && hasBlockedInternalSegment(relPath)) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath });
   }
 
@@ -115,27 +149,44 @@ export function resolveSafeProjectPath(
       throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath });
     }
   } else {
+    // Reject dangling symlinks at the target or any intermediate non-existent segment.
+    let probe = candidate;
+    while (!existsSync(probe) && probe !== dirname(probe)) {
+      if (isDanglingSymlink(probe)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath });
+      }
+      probe = dirname(probe);
+    }
     if (options.mustExist) {
       throw new HostError('FILE_NOT_FOUND', { relPath });
-    }
-    // Verify the nearest existing ancestor stays inside `realRoot` so new files cannot cross symlinks.
-    let probe = dirname(candidate);
-    while (!existsSync(probe) && probe !== dirname(probe)) {
-      probe = dirname(probe);
     }
     if (existsSync(probe)) {
       const realProbe = realpathSync(probe);
       if (!isWithinRoot(realRoot, realProbe)) {
         throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath });
       }
+      const tail = relative(probe, candidate);
+      checkPath = tail ? resolve(realProbe, tail) : realProbe;
+      if (!isWithinRoot(realRoot, checkPath)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath });
+      }
     }
   }
 
+  const realRelPath = relative(realRoot, checkPath).split(sep).join('/');
+  if (
+    !options.allowMetadataDir &&
+    (hasBlockedInternalSegment(realRelPath) ||
+      isSensitiveWorkspacePath(realRelPath) ||
+      isSensitiveWorkspacePath(relPath))
+  ) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath });
+  }
   if (isSensitiveCredentialPath(checkPath) || isZeroFloorProtectedPath(checkPath)) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath });
   }
 
-  return { realRoot, relPath, absPath: existsSync(candidate) ? checkPath : candidate };
+  return { realRoot, relPath: realRelPath || relPath, absPath: checkPath };
 }
 
 /**
@@ -331,10 +382,13 @@ export function listProjectDir(
     if (foldedCompanionNames.has(name)) continue;
 
     const childAbs = join(absPath, name);
+    let realChild: string;
     let st: ReturnType<typeof statSync>;
     try {
-      const realChild = realpathSync(childAbs);
+      realChild = realpathSync(childAbs);
       if (!isWithinRoot(realRoot, realChild)) continue;
+      const realChildRel = relative(realRoot, realChild).split(sep).join('/');
+      if (hasBlockedInternalSegment(realChildRel) || isSensitiveWorkspacePath(realChildRel)) continue;
       if (isSensitiveCredentialPath(realChild) || isZeroFloorProtectedPath(realChild)) continue;
       st = statSync(realChild);
     } catch {
@@ -343,7 +397,7 @@ export function listProjectDir(
 
     const childRel = relDir ? `${relDir}/${name}` : name;
     if (st.isDirectory()) {
-      const imm = isPathInImmutableDir(realRoot, childRel, immutableDirs);
+      const imm = isPathInImmutableDir(realRoot, realChild, immutableDirs);
       entries.push({
         name,
         relPath: childRel,
@@ -454,7 +508,7 @@ export function listProjectDir(
     }
   }
 
-  const aiReadOnlyDir = relDir ? isPathInImmutableDir(realRoot, relDir, immutableDirs).blocked : false;
+  const aiReadOnlyDir = relDir ? isPathInImmutableDir(realRoot, absPath, immutableDirs).blocked : false;
   return { relDir, entries, pinnedEntries, aiReadOnlyDir, truncated };
 }
 
@@ -543,6 +597,15 @@ export function writeProjectFile(
   },
 ): { relPath: string; sha256: string; bytes: number; mtimeMs: number } {
   const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, params.relPath);
+  if (params.isRemote) {
+    const isNewCompanionNotes = params.expectedSha256 === '' && isCompanionNotesPath(relPath) && !existsSync(absPath);
+    if (!isNewCompanionNotes && (!params.expectedSha256 || !params.expectedSha256.trim())) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'expectedSha256',
+        reason: 'Remote file writes require a non-empty expectedSha256.',
+      });
+    }
+  }
   const byteLen = Buffer.byteLength(params.content, 'utf8');
   const maxBytes = params.isRemote ? MAX_PROJECT_REMOTE_EDIT_BYTES : MAX_LOCAL_READ_BYTES;
   if (byteLen > maxBytes) {
@@ -562,7 +625,7 @@ export function writeProjectFile(
     throw new HostError('FILE_NOT_EDITABLE', { relPath, tier: cap.tier });
   }
   // Non-owner collaborators cannot mutate files inside `immutableDirs` (owner human edits remain allowed).
-  if (!params.isOwner && cap.aiReadOnly) {
+  if (!params.isOwner && (cap.aiReadOnly || isPathInImmutableDir(realRoot, absPath, immutableDirs).blocked)) {
     throw new HostError('IMMUTABLE_SOURCE_DIR', {
       relPath,
       reason: 'Files inside protected source directories cannot be modified by non-owner collaborators.',
@@ -586,6 +649,7 @@ export function createProjectEntry(
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
+    isRemote?: boolean;
     isOwner?: boolean;
   },
 ): { relPath: string; kind: 'file' | 'dir'; sha256?: string } {
@@ -606,20 +670,20 @@ export function createProjectEntry(
 
   const parentClean = normalizeProjectRelPath(params.parentRelDir ?? '');
   const relPath = parentClean ? `${parentClean}/${fileName}` : fileName;
-  const { realRoot, absPath } = resolveSafeProjectPath(project.rootPath, relPath);
+  const { realRoot, relPath: canonicalRelPath, absPath } = resolveSafeProjectPath(project.rootPath, relPath);
 
   if (existsSync(absPath)) {
-    throw new HostError('FILE_ALREADY_EXISTS', { relPath });
+    throw new HostError('FILE_ALREADY_EXISTS', { relPath: canonicalRelPath });
   }
 
   const immutableDirs = readProjectImmutableDirsSync(realRoot);
-  if (!params.isOwner && isPathInImmutableDir(realRoot, relPath, immutableDirs).blocked) {
-    throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath });
+  if (!params.isOwner && isPathInImmutableDir(realRoot, absPath, immutableDirs).blocked) {
+    throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: canonicalRelPath });
   }
 
   if (params.kind === 'folder') {
     mkdirSync(absPath, { recursive: true });
-    return { relPath, kind: 'dir' };
+    return { relPath: canonicalRelPath, kind: 'dir' };
   }
 
   const title = fileName.replace(/\.(md|markdown|csv)$/i, '');
@@ -652,8 +716,14 @@ export function createProjectEntry(
     }
   }
 
+  const byteLen = Buffer.byteLength(content, 'utf8');
+  const maxBytes = params.isRemote ? MAX_PROJECT_REMOTE_EDIT_BYTES : MAX_LOCAL_READ_BYTES;
+  if (byteLen > maxBytes) {
+    throw new HostError('FILE_TOO_LARGE', { relPath: canonicalRelPath, bytes: byteLen, maxBytes });
+  }
+
   const written = writeFileAtomicChecked(absPath, content);
-  return { relPath, kind: 'file', sha256: written.sha256 };
+  return { relPath: canonicalRelPath, kind: 'file', sha256: written.sha256 };
 }
 
 export function renameProjectEntry(
@@ -678,14 +748,16 @@ export function renameProjectEntry(
   const dst = resolveSafeProjectPath(project.rootPath, newRelPath);
 
   if (existsSync(dst.absPath)) {
-    throw new HostError('FILE_ALREADY_EXISTS', { relPath: newRelPath });
+    throw new HostError('FILE_ALREADY_EXISTS', { relPath: dst.relPath });
   }
 
   const immutableDirs = readProjectImmutableDirsSync(src.realRoot);
   if (
     !params.isOwner &&
-    (isPathInImmutableDir(src.realRoot, src.relPath, immutableDirs).blocked ||
-      isPathInImmutableDir(src.realRoot, newRelPath, immutableDirs).blocked)
+    (isPathInImmutableDir(src.realRoot, src.absPath, immutableDirs).blocked ||
+      isPathInImmutableDir(src.realRoot, dst.absPath, immutableDirs).blocked ||
+      doesPathContainImmutableDir(src.realRoot, src.absPath, immutableDirs).blocked ||
+      doesPathContainImmutableDir(src.realRoot, dst.absPath, immutableDirs).blocked)
   ) {
     throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: src.relPath });
   }
@@ -701,7 +773,11 @@ export async function trashProjectEntry(
 ): Promise<{ relPath: string; trashed: true }> {
   const target = resolveSafeProjectPath(project.rootPath, params.relPath, { mustExist: true });
   const immutableDirs = readProjectImmutableDirsSync(target.realRoot);
-  if (!params.isOwner && isPathInImmutableDir(target.realRoot, target.relPath, immutableDirs).blocked) {
+  if (
+    !params.isOwner &&
+    (isPathInImmutableDir(target.realRoot, target.absPath, immutableDirs).blocked ||
+      doesPathContainImmutableDir(target.realRoot, target.absPath, immutableDirs).blocked)
+  ) {
     throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: target.relPath });
   }
 

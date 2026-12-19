@@ -196,8 +196,8 @@ export function scaffoldProjectTemplate(params: {
     createdFiles.push('05-Journal/trades.csv');
   }
 
+  const mergedImmutable = [...new Set(['04-Research', ...(params.immutableDirs ?? [])])];
   if (!existingManifest.exists) {
-    const mergedImmutable = [...new Set(['04-Research', ...(params.immutableDirs ?? [])])];
     writeProjectManifest(params.rootPath, {
       name: params.projectName,
       ...(params.icon ? { icon: params.icon } : {}),
@@ -210,6 +210,20 @@ export function scaffoldProjectTemplate(params: {
       actions: INVESTING_ACTIONS,
     });
     createdFiles.push('.tidehand/project.json');
+  } else if (
+    existingManifest.data &&
+    !existingManifest.corruptError &&
+    !existingManifest.readOnlyHigherVersion &&
+    (!existingManifest.data.immutableDirs || existingManifest.data.immutableDirs.length === 0)
+  ) {
+    writeProjectManifest(
+      params.rootPath,
+      {
+        ...existingManifest.data,
+        immutableDirs: mergedImmutable,
+      },
+      existingManifest.sha256,
+    );
   }
 
   const existingAutos = readProjectAutomations(params.rootPath);

@@ -17,6 +17,9 @@ import { bool, id, optionalText, text, version } from './common';
 import type { ProactiveDomain } from './proactive';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
+import { STORE_TABLES } from '../../shared/store-tables';
+import type { ProjectRecord } from '../../shared/projects';
+import { findProjectForExecutor } from '../policy/project-scope';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
 export const WORKSPACE_WATCHERS_TABLE = 'workspace_watchers';
@@ -26,9 +29,22 @@ const MAX_BATCH_FILES = 20;
 const DEFAULT_COOLDOWN_SECONDS = 300;
 const DEFAULT_MAX_RUNS = 100;
 
-const IGNORED_SEGMENTS = new Set(['node_modules', 'dist', 'build', '.next', '.turbo', '.cache', '.DS_Store']);
+const IGNORED_SEGMENTS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  '.next',
+  '.turbo',
+  '.cache',
+  '.DS_Store',
+  '.tidehand',
+]);
 
-export type WorkspaceWatcherRecord = Item & WorkspaceWatcherPublic;
+export type WorkspaceWatcherRecord = Item &
+  WorkspaceWatcherPublic & {
+    projectId?: string;
+    automationKey?: string;
+  };
 
 function isIgnoredPath(relPath: string, kind: WorkspaceWatcherKind): boolean {
   const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -148,9 +164,22 @@ export function createWatchersDomain(
     return row;
   }
 
-  function resolveAuthorizedWatchDir(botId: string, relInput: string): { absDir: string; normalizedRel: string } {
+  function resolveAuthorizedWatchDir(
+    botId: string,
+    relInput: string,
+    projectId?: string,
+  ): { absDir: string; normalizedRel: string } {
     const bot = store.get<Bot>('bots', botId);
-    if (!bot || bot.archived || !bot.workspacePath) {
+    if (!bot || bot.archived) {
+      throw new HostError('WORKSPACE_REQUIRED', {
+        reason: 'Assign a workspace folder to this BOT before adding a file watcher.',
+      });
+    }
+    const project = projectId
+      ? store.get<ProjectRecord>(STORE_TABLES.projects, projectId)
+      : findProjectForExecutor(store, 'bot', botId);
+    const effectiveWorkspacePath = (project && !project.archived ? project.rootPath : undefined) ?? bot.workspacePath;
+    if (!effectiveWorkspacePath) {
       throw new HostError('WORKSPACE_REQUIRED', {
         reason: 'Assign a workspace folder to this BOT before adding a file watcher.',
       });
@@ -159,14 +188,14 @@ export function createWatchersDomain(
     if (cleanRel.includes('..')) {
       throw new HostError('WATCHER_PATH_OUTSIDE_WORKSPACE');
     }
-    if (!existsSync(bot.workspacePath)) {
+    if (!existsSync(effectiveWorkspacePath)) {
       throw new HostError('WATCHER_WORKSPACE_NOT_FOUND', {
         reason: 'The assigned workspace folder no longer exists on disk.',
       });
     }
     let realRoot: string;
     try {
-      realRoot = realpathSync(bot.workspacePath);
+      realRoot = realpathSync(effectiveWorkspacePath);
     } catch {
       throw new HostError('WATCHER_WORKSPACE_NOT_FOUND', {
         reason: 'Unable to resolve the assigned workspace folder.',
@@ -352,7 +381,7 @@ export function createWatchersDomain(
     stopLiveWatcher(watcher.id);
     if (!enableFsWatch || !watcher.enabled) return;
     try {
-      const { absDir } = resolveAuthorizedWatchDir(watcher.botId, watcher.relativePath);
+      const { absDir } = resolveAuthorizedWatchDir(watcher.botId, watcher.relativePath, watcher.projectId);
       const fsWatcher = watch(absDir, { recursive: true }, (eventType, filename) => {
         const name = typeof filename === 'string' ? filename : filename ? String(filename) : undefined;
         if (watcher.kind === 'file_added') {
@@ -547,12 +576,22 @@ export function createWatchersDomain(
     return { updated: true, watcher: updated };
   }
 
+  function syncWatcher(watcherId: string): void {
+    const row = store.get<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, watcherId);
+    if (!row) {
+      stopLiveWatcher(watcherId);
+      return;
+    }
+    syncLiveWatcher(row);
+  }
+
   return {
     handlers,
     saveWatcher,
     recordFileEvent,
     dispatchBatch,
     startAll,
+    syncWatcher,
     stopForBot,
     close,
     executeTool,

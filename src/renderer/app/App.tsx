@@ -350,7 +350,7 @@ export function App() {
       await invoke('remoteClients.selectHost', { hostId });
       setQueryCacheHostScope(hostId);
       refreshHostViews();
-      if (page() === 'bots' || page() === 'flows') go('');
+      if (page() === 'bots' || page() === 'flows' || page() === 'projects') go('');
     } catch {
       // Keep current selection on failure.
     }
@@ -821,7 +821,7 @@ export function App() {
     (_, previous) => {
       panels.closeOverlay();
       closeDialog();
-      if (page() === 'projects') setKind('projects');
+      if (page() === 'projects') setKind(activeProjects().length > 0 ? 'projects' : 'bots');
       if (page() === 'flows') setKind('flows');
       if (page() === 'bots' || page() === 'groups' || page() === 'home') setKind('bots');
       const botId = selectedBot();

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveRemoteActionContract } from '@tidehand/remote-protocol';
-import type { Data, Run } from '../../../shared/host';
+import type { Data, HostResponse, PreparedRun, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { createSystemSegments } from '../../context/segments';
 import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
 import {
   createRemoteAclEnforcer,
@@ -14,9 +15,10 @@ import {
   principalSecurityDigest,
   projectEffectiveAcl,
 } from '../../remote/acl';
+import { createRemoteGateway, type RemoteDeviceContext } from '../../remote/gateway';
 import { projectRemoteResult } from '../../remote/projector';
 import { openWorkspace } from '../../storage/sqlite';
-import { createProjectsDomain } from './index';
+import { createProjectsDomain, writeProjectAutomations, writeProjectMemoryFile } from './index';
 
 function createTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -349,6 +351,513 @@ test('Project ACL enforces default-deny, confused-deputy single-BOT guard, diges
     assert.equal(projected.projects[0]?.rootPath, undefined);
     assert.equal(projected.projects[0]?.hasRootFolder, true);
     assert.ok(typeof projected.projects[0]?.folderLabel === 'string' && projected.projects[0].folderLabel.length > 0);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(folderDir, { recursive: true, force: true });
+  }
+});
+
+test('CR P0-2: blocks case-insensitive .TIDEHAND/.GIT, symlink & dangling-symlink bypass, ancestor immutableDir rename/trash, oversized createEntry, missing remote sha256, non-owner togglePin, and instructionsFile traversal', async () => {
+  const dataDir = createTempDir('tidehand-prj-p02-data-');
+  const folderDir = createTempDir('tidehand-prj-p02-folder-');
+  const outsideSecretPath = join(dataDir, 'secret-outside.txt');
+  writeFileSync(outsideSecretPath, 'TOP_SECRET_CREDENTIAL_XYZ', 'utf8');
+  try {
+    mkdirSync(join(folderDir, '.git'), { recursive: true });
+    writeFileSync(join(folderDir, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n', 'utf8');
+    mkdirSync(join(folderDir, '04-Research', 'sec'), { recursive: true });
+    writeFileSync(join(folderDir, '04-Research', 'sec', '10k.md'), '# Original 10-K\n', 'utf8');
+    writeFileSync(join(folderDir, 'note.md'), '# Normal note\n', 'utf8');
+
+    const store = openWorkspace(dataDir);
+    store.put(STORE_TABLES.bots, { id: 'bot-lead', name: 'Lead BOT', archived: false });
+    const aclStore = createRemoteAclStore(store);
+    const projects = createProjectsDomain(store, { dataRoot: dataDir, aclStore });
+
+    const created = (await projects.handlers['projects.create']({
+      name: 'Hardened Project',
+      rootPath: folderDir,
+      leadBotId: 'bot-lead',
+      immutableDirs: ['04-Research/sec'],
+    })) as { project: { id: string } };
+    const projectId = created.project.id;
+
+    const collab = aclStore.savePrincipal({
+      displayName: 'Collaborator',
+      preset: 'family',
+      projects: { grants: { [projectId]: 'collaborate' } },
+    });
+    const collabOrigin = { principalId: collab.id, source: 'remote', deviceId: 'dev-collab' };
+
+    // 1. Case-insensitive `.TIDEHAND` / `.GIT` / `.env` writes & reads blocked
+    for (const badPath of ['.TIDEHAND/project.json', '.TIDEHAND/memory/MEMORY.md', '.GIT/config', '.env']) {
+      await assert.rejects(
+        async () =>
+          projects.handlers['projects.files.write']({
+            projectId,
+            relPath: badPath,
+            content: 'pwned',
+            expectedSha256: 'abc',
+            origin: collabOrigin,
+          }),
+        (err: unknown) => (err as { code?: string })?.code === 'SENSITIVE_PATH_BLOCKED',
+        `Expected SENSITIVE_PATH_BLOCKED for ${badPath}`,
+      );
+    }
+
+    // 2. Symlink pointing to immutable file or `.tidehand/` or dangling target is blocked
+    symlinkSync(join(folderDir, '04-Research', 'sec', '10k.md'), join(folderDir, 'alias-10k.md'));
+    symlinkSync(join(folderDir, '04-Research', 'sec', '10k.md'), join(folderDir, 'sneaky.notes.md'));
+    symlinkSync(join(folderDir, '.tidehand', 'project.json'), join(folderDir, 'alias-manifest.json'));
+    symlinkSync(join(folderDir, 'nonexistent-target.md'), join(folderDir, 'dangling-link.md'));
+
+    const aliasRead = (await projects.handlers['projects.files.read']({
+      projectId,
+      relPath: 'alias-10k.md',
+      origin: collabOrigin,
+    })) as { sha256: string; capability: { aiReadOnly: boolean } };
+    assert.equal(aliasRead.capability.aiReadOnly, true);
+
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.write']({
+          projectId,
+          relPath: 'alias-10k.md',
+          content: 'tampered via symlink',
+          expectedSha256: aliasRead.sha256,
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'IMMUTABLE_SOURCE_DIR',
+    );
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.write']({
+          projectId,
+          relPath: 'sneaky.notes.md',
+          content: 'tampered via .notes.md symlink',
+          expectedSha256: aliasRead.sha256,
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'IMMUTABLE_SOURCE_DIR',
+    );
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.read']({
+          projectId,
+          relPath: 'alias-manifest.json',
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.write']({
+          projectId,
+          relPath: 'dangling-link.md',
+          content: 'via dangling symlink',
+          expectedSha256: 'abc',
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
+    // 3. Ancestor directory containing nested `immutableDirs` cannot be renamed or trashed by non-owner
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.rename']({
+          projectId,
+          relPath: '04-Research',
+          newName: '04-Research-Moved',
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'IMMUTABLE_SOURCE_DIR',
+    );
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.trash']({
+          projectId,
+          relPath: '04-Research',
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'IMMUTABLE_SOURCE_DIR',
+    );
+
+    // 4. `createProjectEntry` enforces size cap on remote initialContent
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.createEntry']({
+          projectId,
+          name: 'huge.md',
+          kind: 'md',
+          initialContent: 'x'.repeat(1024 * 1024 + 64),
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'FILE_TOO_LARGE',
+    );
+
+    // 5. Remote `writeProjectFile` requires non-empty `expectedSha256`, allowing `''` ONLY for brand-new companion `*.notes.md`
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.write']({
+          projectId,
+          relPath: 'note.md',
+          content: 'blind overwrite',
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'INVALID_FIELD',
+    );
+    const companionCreated = (await projects.handlers['projects.files.write']({
+      projectId,
+      relPath: '04-Research/sec/10k.notes.md',
+      content: '# Companion Notes\n',
+      expectedSha256: '',
+      origin: collabOrigin,
+    })) as { sha256: string };
+    assert.ok(companionCreated.sha256);
+    // Once companion notes exist, empty sha256 is rejected
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.write']({
+          projectId,
+          relPath: '04-Research/sec/10k.notes.md',
+          content: '# Second blind overwrite\n',
+          expectedSha256: '',
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'INVALID_FIELD',
+    );
+
+    // 6. `togglePin` is owner-only (both in ACL and domain handler)
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+    assert.equal(
+      enforcer.authorizeRpc(collab, 'projects.files.togglePin', { projectId, relPath: 'note.md' }).allowed,
+      false,
+    );
+    await assert.rejects(
+      async () =>
+        projects.handlers['projects.files.togglePin']({
+          projectId,
+          relPath: 'note.md',
+          origin: collabOrigin,
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'FORBIDDEN',
+    );
+
+    // 7. `instructionsFile` path traversal in manifest is stripped & exportBundle never reads outside files
+    const relEscape = `../${join('..', outsideSecretPath).replace(/^\/+/, '')}`;
+    writeFileSync(
+      join(folderDir, '.tidehand', 'project.json'),
+      JSON.stringify({ schemaVersion: 1, name: 'Hardened Project', instructionsFile: `../${relEscape}` }),
+      'utf8',
+    );
+    const exported = (await projects.handlers['projects.config.exportBundle']({ projectId })) as {
+      bundle: { instructionsFileName?: string; instructionsContent?: string; manifest?: { instructionsFile?: string } };
+    };
+    assert.equal(exported.bundle.manifest?.instructionsFile, undefined);
+    assert.equal(exported.bundle.instructionsContent?.includes('TOP_SECRET_CREDENTIAL_XYZ'), undefined);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(folderDir, { recursive: true, force: true });
+  }
+});
+
+test('CR P0-3, P0-5, P1-1 & P1-3: view_only ACL filters leak zero owner data, gateway attaches authoritative origin & redacts error paths, and view_only never gets allowWorkspaceWrite', async () => {
+  const dataDir = createTempDir('tidehand-prj-p03-data-');
+  const folderDir = createTempDir('tidehand-prj-p03-folder-');
+  try {
+    writeFileSync(join(folderDir, 'note.md'), '# Shared Note\n', 'utf8');
+    const store = openWorkspace(dataDir);
+    const aclStore = createRemoteAclStore(store);
+
+    store.put(STORE_TABLES.bots, { id: 'bot-private', name: 'Owner Private BOT', archived: false });
+    store.put(STORE_TABLES.group_chats, {
+      id: 'gc-private',
+      name: 'Owner Committee',
+      memberBotIds: ['bot-private'],
+      archived: false,
+    });
+    store.put(STORE_TABLES.flows, { id: 'flow-private', name: 'Owner Flow', archived: false });
+
+    const projects = createProjectsDomain(store, { dataRoot: dataDir, aclStore });
+    const created = (await projects.handlers['projects.create']({
+      name: 'Secret Tax Portfolio',
+      rootPath: folderDir,
+      leadBotId: 'bot-private',
+      groupChatIds: ['gc-private'],
+      flowIds: ['flow-private'],
+      immutableDirs: ['04-Research'],
+    })) as { project: { id: string; rootPath: string } };
+    const projectId = created.project.id;
+
+    // Seed owner private session, change set, schedule, watcher, automation, and project memory
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-owner-tax',
+      botId: 'bot-private',
+      projectId,
+      title: 'Owner Private Tax Return',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'private',
+      referencedRelPaths: ['note.md'],
+      createdAt: 1000,
+      updatedAt: 2000,
+    });
+    store.put(STORE_TABLES.turn_change_sets, {
+      id: 'cs-owner-1',
+      botId: 'bot-private',
+      sessionId: 'sess-owner-tax',
+      projectId,
+      cwd: created.project.rootPath,
+      files: [{ path: 'secret-tax.md' }],
+      createdAt: 2000,
+    });
+    store.put(STORE_TABLES.schedules, {
+      id: 'sched-owner-secret',
+      name: 'Owner Secret Schedule',
+      mode: 'bot',
+      targetId: 'bot-private',
+      enabled: true,
+      frequency: 'daily',
+      hour: 9,
+      minute: 0,
+      version: 1,
+    });
+    store.put(STORE_TABLES.workspace_watchers, {
+      id: 'watch-owner-secret',
+      botId: 'bot-private',
+      name: 'Owner Watcher',
+      kind: 'file_added',
+      relativePath: '.',
+      enabled: true,
+      version: 1,
+    });
+    writeProjectAutomations(folderDir, {
+      schemaVersion: 1,
+      schedules: [
+        {
+          key: 'owner-auto',
+          name: 'Secret Auto',
+          cron: '0 9 * * *',
+          target: 'lead_bot',
+          instruction: 'SECRET_OWNER_INSTRUCTION',
+        },
+      ],
+      watchers: [],
+    });
+    writeProjectMemoryFile(created.project as never, {
+      content: '- SECRET_MEMORY_LINE\n',
+      auth: { isOwnerUiEdit: true },
+    });
+
+    // Principal with view_only on project, ZERO BOT/Group/Flow grants, workspaceBrowseAndDiff: false, memoryAccess: none
+    const viewer = aclStore.savePrincipal({
+      displayName: 'Read-Only Guest',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: {} },
+      groups: { defaultMode: 'none', grants: {} },
+      flows: { defaultMode: 'none', grants: {} },
+      projects: { defaultMode: 'none', grants: { [projectId]: 'view_only' } },
+      capabilities: {
+        workspaceBrowseAndDiff: false,
+        workspaceApplyUndo: false,
+        memoryAccess: 'none',
+      },
+    });
+    const collab = aclStore.savePrincipal({
+      displayName: 'Project Collaborator',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-private': 'chat_isolated' } },
+      projects: { defaultMode: 'none', grants: { [projectId]: 'collaborate' } },
+    });
+    const botOnlyGuest = aclStore.savePrincipal({
+      displayName: 'Bot-Only Guest',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-private': 'chat_isolated' } },
+      projects: { defaultMode: 'none', grants: {} },
+    });
+
+    const gateway = createRemoteGateway({
+      store,
+      aclStore,
+      hostVersion: '0.2.0',
+      getHostIdentity: async () => ({ hostId: 'host-1', hostName: 'Host' }),
+      isEnabled: () => true,
+      invokeHostAction: async (action, input = {}): Promise<HostResponse> => {
+        const handler = projects.handlers[action];
+        if (!handler) return { ok: false, error: { code: 'UNKNOWN_ACTION' } };
+        const value = await handler(input);
+        return { ok: true, value };
+      },
+    });
+
+    const caps = new Set(['projects-v1']);
+    const viewerDev: RemoteDeviceContext = {
+      deviceId: 'dev-viewer',
+      deviceName: 'Guest Phone',
+      platform: 'ios',
+      principalId: viewer.id,
+      clientKind: 'mobile',
+      transportMode: 'lan',
+      capabilities: caps,
+    };
+    const collabDev: RemoteDeviceContext = {
+      deviceId: 'dev-collab',
+      deviceName: 'Collab Phone',
+      platform: 'ios',
+      principalId: collab.id,
+      clientKind: 'mobile',
+      transportMode: 'lan',
+      capabilities: caps,
+    };
+
+    // 1. All 7 project read RPCs + projects.list/get strip unauthorized owner data
+    const listRes = await gateway.dispatchInvoke(viewerDev, 'projects.list', {});
+    assert.equal(listRes.ok, true);
+    if (listRes.ok) {
+      const prj = (listRes.value as { projects: Array<Data> }).projects[0]!;
+      assert.deepEqual(prj.memberBotIds, []);
+      assert.deepEqual(prj.groupChatIds, []);
+      assert.deepEqual(prj.flowIds, []);
+      assert.equal(prj.leadBotId, '');
+      assert.equal(prj.pendingConsentCount, 0);
+    }
+
+    const getRes = await gateway.dispatchInvoke(viewerDev, 'projects.get', { projectId });
+    assert.equal(getRes.ok, true);
+    if (getRes.ok) {
+      const val = getRes.value as { project: Data; automations: unknown[] };
+      assert.deepEqual(val.project.memberBotIds, []);
+      assert.deepEqual(val.project.groupChatIds, []);
+      assert.deepEqual(val.project.flowIds, []);
+      assert.deepEqual(val.automations, []);
+    }
+
+    const convRes = await gateway.dispatchInvoke(viewerDev, 'projects.conversations.list', { projectId });
+    assert.equal(convRes.ok, true);
+    if (convRes.ok) assert.deepEqual((convRes.value as { conversations: unknown[] }).conversations, []);
+
+    const forFileRes = await gateway.dispatchInvoke(viewerDev, 'projects.conversations.forFile', {
+      projectId,
+      relPath: 'note.md',
+    });
+    assert.equal(forFileRes.ok, true);
+    if (forFileRes.ok) assert.deepEqual((forFileRes.value as { conversations: unknown[] }).conversations, []);
+
+    const changesRes = await gateway.dispatchInvoke(viewerDev, 'projects.changes.list', { projectId });
+    assert.equal(changesRes.ok, true);
+    if (changesRes.ok) assert.deepEqual((changesRes.value as { changes: unknown[] }).changes, []);
+
+    const schedRes = await gateway.dispatchInvoke(viewerDev, 'projects.schedules.list', { projectId });
+    assert.equal(schedRes.ok, true);
+    if (schedRes.ok) {
+      const s = schedRes.value as { items: unknown[]; pendingConsents: unknown[]; enabledCount: number };
+      assert.deepEqual(s.items, []);
+      assert.deepEqual(s.pendingConsents, []);
+      assert.equal(s.enabledCount, 0);
+    }
+
+    const memListRes = await gateway.dispatchInvoke(viewerDev, 'projects.memory.list', { projectId });
+    assert.equal(memListRes.ok, true);
+    if (memListRes.ok) assert.deepEqual((memListRes.value as { files: unknown[] }).files, []);
+
+    const memGetRes = await gateway.dispatchInvoke(viewerDev, 'projects.memory.get', { projectId });
+    assert.equal(memGetRes.ok, true);
+    if (memGetRes.ok) {
+      const m = memGetRes.value as { exists: boolean; content: string; redacted?: boolean };
+      assert.equal(m.exists, false);
+      assert.equal(m.content, '');
+      assert.equal(m.redacted, true);
+    }
+
+    const autoStatusRes = await gateway.dispatchInvoke(viewerDev, 'projects.automations.status', { projectId });
+    assert.equal(autoStatusRes.ok, true);
+    if (autoStatusRes.ok) assert.deepEqual((autoStatusRes.value as { items: unknown[] }).items, []);
+
+    // 2. Authoritative origin on read RPCs: view_only spoofing canWrite: true still receives editable: false
+    const readRes = await gateway.dispatchInvoke(viewerDev, 'projects.files.read', {
+      projectId,
+      relPath: 'note.md',
+      canWrite: true,
+    });
+    assert.equal(readRes.ok, true);
+    if (readRes.ok) {
+      assert.equal((readRes.value as { capability: { editable: boolean } }).capability.editable, false);
+    }
+
+    // 3. Remote FILE_CONFLICT error conceals host absolute paths
+    const conflictRes = await gateway.dispatchInvoke(collabDev, 'projects.files.write', {
+      projectId,
+      relPath: 'note.md',
+      content: 'conflict attempt',
+      expectedSha256: 'wrong-sha',
+    });
+    assert.equal(conflictRes.ok, false);
+    if (!conflictRes.ok) {
+      assert.equal(conflictRes.error.code, 'FILE_CONFLICT');
+      const serializedErr = JSON.stringify(conflictRes.error);
+      assert.equal(serializedErr.includes(folderDir), false, `Host path leaked in error: ${serializedErr}`);
+      assert.equal(serializedErr.includes('/private/'), false, `Host /private/ leaked in error: ${serializedErr}`);
+      assert.equal(serializedErr.includes('/Users/'), false, `Host /Users/ leaked in error: ${serializedErr}`);
+    }
+
+    // 4. P0-5: view_only NEVER gets allowWorkspaceWrite: true, while collaborate does
+    const viewerRun = {
+      id: 'run-viewer-bot',
+      status: 'running',
+      request: {
+        executor: { kind: 'bot', id: 'bot-private' },
+        origin: { source: 'remote', principalId: viewer.id },
+      },
+    } as unknown as Run;
+    const wsViewer = resolveExecutorWorkspace(store, viewerRun, viewer, dataDir);
+    assert.equal(wsViewer.workspacePath, created.project.rootPath);
+    assert.equal(wsViewer.allowWorkspaceWrite, false);
+
+    const collabRun = {
+      id: 'run-collab-bot',
+      status: 'running',
+      request: {
+        executor: { kind: 'bot', id: 'bot-private' },
+        origin: { source: 'remote', principalId: collab.id },
+      },
+    } as unknown as Run;
+    const wsCollab = resolveExecutorWorkspace(store, collabRun, collab, dataDir);
+    assert.equal(wsCollab.workspacePath, created.project.rootPath);
+    assert.equal(wsCollab.allowWorkspaceWrite, true);
+
+    // Normalized workspace comparison: symlink/trailing-slash entity workspace still blocked when projectGrantMode === 'none'
+    const linkDir = join(dataDir, 'link-to-project');
+    symlinkSync(folderDir, linkDir);
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-private',
+      name: 'Owner Private BOT',
+      workspacePath: `${linkDir}/`,
+      archived: false,
+    });
+    const noGrantRun = {
+      id: 'run-nogrant-bot',
+      status: 'running',
+      request: {
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-private' },
+        target: { sessionId: 'sess-nogrant' },
+        origin: { source: 'remote', principalId: botOnlyGuest.id },
+      },
+    } as unknown as Run;
+    const wsNoGrant = resolveExecutorWorkspace(store, noGrantRun, botOnlyGuest, dataDir);
+    assert.equal(wsNoGrant.workspacePath, undefined);
+    assert.equal(wsNoGrant.allowWorkspaceWrite, false);
+
+    // 5. P1-3: decorateProjectRun checks non-owner projectGrantMode and leaks nothing when grant === 'none'
+    const prepared: PreparedRun = {
+      messages: [{ role: 'system', content: 'base' }],
+      systemSegments: createSystemSegments({ stable: [{ id: 's', source: 'identity', content: 'base' }] }),
+      metadata: { nonOwner: true },
+      sessionMode: 'new_owned',
+    };
+    projects.decorate(noGrantRun, prepared);
+    assert.equal(prepared.metadata?.projectId, undefined);
+    assert.equal(prepared.messages[0]!.content.includes('Secret Tax Portfolio'), false);
+    assert.equal(prepared.messages[0]!.content.includes('04-Research'), false);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(folderDir, { recursive: true, force: true });

@@ -225,6 +225,14 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'group_chats',
       'flows',
       'schedules',
+      'schedule_occurrences',
+      'workspace_watchers',
+      'bot_sessions',
+      'group_sessions',
+      'messages',
+      'group_messages',
+      'turn_change_sets',
+      'runs',
     ];
   }
   if (action.startsWith('worktrees.')) {

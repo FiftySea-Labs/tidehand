@@ -263,5 +263,9 @@ export async function approveRemoteProjectAutomation(
   params: { projectId: string; key: string; sha256: string },
 ): Promise<unknown> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
-  return active.invoke('projects.automations.approve', params);
+  return active.invoke('projects.automations.approve', {
+    projectId: params.projectId,
+    automationKey: params.key,
+    sha256: params.sha256,
+  });
 }

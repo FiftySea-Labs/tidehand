@@ -1,8 +1,9 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { invoke, refreshHostViews } from '../../app/host';
+import { invoke, refreshHostViews, requestId } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import type { Flow } from '../flows/live-types';
 import type { ProjectRecord } from './live-types';
@@ -22,6 +23,8 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
     return props.flows.filter((f) => !idSet.has(f.id) && !f.archived);
   });
 
+  const availableFlowOptions = createMemo(() => availableFlows().map((f) => ({ value: f.id, label: f.name })));
+
   async function handleLinkFlow() {
     const flowId = selectedFlowId() || availableFlows()[0]?.id;
     if (!flowId) return;
@@ -29,7 +32,7 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
     try {
       await invoke('projects.linkEntity', {
         projectId: props.project.id,
-        kind: 'flow',
+        entityKind: 'flow',
         entityId: flowId,
       });
       setSelectedFlowId('');
@@ -45,7 +48,7 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
     try {
       await invoke('projects.unlinkEntity', {
         projectId: props.project.id,
-        kind: 'flow',
+        entityKind: 'flow',
         entityId: flowId,
       });
       refreshHostViews();
@@ -56,7 +59,7 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
 
   async function handleRunFlow(flowId: string) {
     try {
-      await invoke('flows.start', { flowId, input: {} });
+      await invoke('flows.start', { flowId, input: {}, requestId: requestId() });
       toast.success(t('desktop.projects.runFlow'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -70,13 +73,13 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
           <h2 style={{ margin: 0, 'font-size': '16px', 'font-weight': 600 }}>{t('desktop.projects.flowsTitle')}</h2>
           <Show when={props.canManage && availableFlows().length > 0}>
             <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-              <select
+              <SelectMenu
                 value={selectedFlowId() || availableFlows()[0]?.id || ''}
-                onChange={(e) => setSelectedFlowId(e.currentTarget.value)}
-                style={{ height: '30px', 'border-radius': '8px' }}
-              >
-                <For each={availableFlows()}>{(f) => <option value={f.id}>{f.name}</option>}</For>
-              </select>
+                options={availableFlowOptions()}
+                onChange={setSelectedFlowId}
+                variant="compact"
+                ariaLabel={t('desktop.projects.linkFlow')}
+              />
               <button
                 type="button"
                 class="project-neutral-cta"
@@ -112,6 +115,7 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
                       type="button"
                       class="icon-button"
                       title={t('desktop.projects.unlinkFlow')}
+                      aria-label={t('desktop.projects.unlinkFlow')}
                       onClick={() => void handleUnlinkFlow(flow.id)}
                     >
                       <Icon name="close" size="xs" />

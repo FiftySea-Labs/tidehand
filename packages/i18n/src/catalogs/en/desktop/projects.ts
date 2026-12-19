@@ -108,4 +108,18 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.trashFile': 'Move to Trash',
   'desktop.projects.emptyFolder': 'This folder is empty.',
   'desktop.projects.toggleRail': 'Toggle project sidebar',
+  'desktop.projects.colName': 'Name',
+  'desktop.projects.colSize': 'Size',
+  'desktop.projects.leadRoleBadge': 'Lead',
+  'desktop.projects.createValidationError': 'Please choose a folder, name, and lead BOT.',
+  'desktop.projects.capturePlaceholder': 'Type a quick note, idea, or link to save into inbox…',
+  'desktop.projects.enterNamePlaceholder': 'Enter file or folder name',
+  'desktop.projects.confirmTrash': 'Move "{name}" to Trash?',
+  'desktop.projects.csvTruncatedNotice':
+    'Large CSV (>400 rows): table editing is locked to prevent truncation. Edit in an external app or text editor.',
+  'desktop.projects.pauseSchedule': 'Pause schedule',
+  'desktop.projects.resumeSchedule': 'Resume schedule',
+  'desktop.projects.renameProject': 'Rename project',
+  'desktop.projects.archiveProject': 'Archive project',
+  'desktop.projects.pendingApprovalCount': '{count} pending',
 });

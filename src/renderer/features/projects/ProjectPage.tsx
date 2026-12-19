@@ -1,7 +1,8 @@
-import { createEffect, createSignal, Match, Show, Switch } from 'solid-js';
+import { createSignal, Match, Show, Switch } from 'solid-js';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
 import type { GroupChat } from '../groups/live-types';
@@ -47,8 +48,8 @@ export function ProjectPage(props: {
 
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
 
-  // Reset active state cleanly when switching between projects.
-  createEffect(
+  // Reset active state cleanly only when switching to a different project ID.
+  createKeyedEffect(
     () => props.project.id,
     () => {
       setTopTab('home');
@@ -118,8 +119,10 @@ export function ProjectPage(props: {
           <div class="project-title-pill">
             <Icon name="folder" size="sm" />
             <span class="project-title-name">{props.project.name}</span>
-            <span class="project-title-sep">·</span>
-            <span class="project-title-folder">{props.project.folderLabel}</span>
+            <Show when={props.project.folderLabel && props.project.folderLabel !== props.project.name}>
+              <span class="project-title-sep">·</span>
+              <span class="project-title-folder">{props.project.folderLabel}</span>
+            </Show>
           </div>
         </div>
 

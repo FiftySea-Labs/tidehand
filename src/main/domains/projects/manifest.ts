@@ -22,6 +22,13 @@ import { normalizeProjectRelPath } from '../../policy/project-scope';
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const USER_RULES_START = '<!-- tidehand:user-rules-start -->';
 const USER_RULES_END = '<!-- tidehand:user-rules-end -->';
+const ALLOWED_INSTRUCTIONS_FILES = new Set<string>(['PROJECT.md', 'AGENTS.md', 'CLAUDE.md']);
+
+function sanitizeInstructionsFileName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return ALLOWED_INSTRUCTIONS_FILES.has(trimmed) ? trimmed : undefined;
+}
 
 export function sha256Utf8(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
@@ -117,6 +124,8 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
       ].slice(0, MAX_PROJECT_PINNED_FILES)
     : undefined;
 
+  const safeInstructionsFile = sanitizeInstructionsFileName(raw.instructionsFile);
+
   return {
     schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
     ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name.trim() } : {}),
@@ -124,9 +133,7 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
     ...(typeof raw.color === 'string' && raw.color.trim() ? { color: raw.color.trim() } : {}),
     ...(typeof raw.templateId === 'string' && raw.templateId.trim() ? { templateId: raw.templateId.trim() } : {}),
     ...(typeof raw.templateVersion === 'number' ? { templateVersion: raw.templateVersion } : {}),
-    ...(typeof raw.instructionsFile === 'string' && raw.instructionsFile.trim()
-      ? { instructionsFile: raw.instructionsFile.trim() }
-      : {}),
+    ...(safeInstructionsFile ? { instructionsFile: safeInstructionsFile } : {}),
     ...(typeof raw.inboxDir === 'string' && raw.inboxDir.trim()
       ? { inboxDir: normalizeProjectRelPath(raw.inboxDir) }
       : {}),
@@ -309,13 +316,14 @@ export function evaluateProjectAutomationsConsent(
  * `CLAUDE.md` when present so binding an existing repository never creates a duplicate rules file.
  */
 export function resolveInstructionsFileName(rootPath: string, manifest?: ProjectManifestV1): string {
-  if (manifest?.instructionsFile && existsSync(join(rootPath, manifest.instructionsFile))) {
-    return manifest.instructionsFile;
+  const safeConfigured = sanitizeInstructionsFileName(manifest?.instructionsFile);
+  if (safeConfigured && existsSync(join(rootPath, safeConfigured))) {
+    return safeConfigured;
   }
   for (const candidate of ['AGENTS.md', 'CLAUDE.md', PROJECT_DEFAULT_INSTRUCTIONS_FILE]) {
     if (existsSync(join(rootPath, candidate))) return candidate;
   }
-  return manifest?.instructionsFile || PROJECT_DEFAULT_INSTRUCTIONS_FILE;
+  return safeConfigured || PROJECT_DEFAULT_INSTRUCTIONS_FILE;
 }
 
 /**

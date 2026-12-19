@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Store } from '../../shared/host';
@@ -13,6 +13,7 @@ import {
 } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { readBoundedFile } from '../platform/safe-fs';
+import { resolveRealOrParentStrict } from './sensitive-paths';
 
 const EDITABLE_TEXT_EXTS = new Set([
   '.md',
@@ -93,6 +94,45 @@ export function normalizeProjectRelPath(raw: string): string {
   return raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
 }
 
+/**
+ * Returns true if any segment of `relPath` targets the `.tidehand` metadata directory
+ * (case-insensitive to protect macOS/Windows case-insensitive filesystems).
+ */
+export function isProjectMetadataRelPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/');
+  return normalized
+    .split('/')
+    .filter(Boolean)
+    .some((seg) => seg.toLowerCase() === PROJECT_METADATA_DIR);
+}
+
+/**
+ * Collapses a linked Git worktree directory back to its main repository root using pure FS
+ * `.git` file inspection (no subprocess spawn), preserving single-project identity across worktrees.
+ */
+export function collapseGitWorktreeRoot(realDir: string): string {
+  const dotGit = join(realDir, '.git');
+  if (!existsSync(dotGit)) return realDir;
+  try {
+    if (!statSync(dotGit).isFile()) return realDir;
+    const raw = readFileSync(dotGit, 'utf8');
+    const match = raw.match(/^\s*gitdir:\s*(.+?)\s*$/m);
+    if (!match?.[1]) return realDir;
+    const gitDirPath = resolve(realDir, match[1]);
+    const normalized = gitDirPath.replace(/\\/g, '/');
+    const marker = '/.git/worktrees/';
+    const idx = normalized.lastIndexOf(marker);
+    if (idx <= 0) return realDir;
+    const mainRepoCandidate = normalized.slice(0, idx);
+    if (existsSync(mainRepoCandidate) && statSync(mainRepoCandidate).isDirectory()) {
+      return realpathSync(mainRepoCandidate);
+    }
+  } catch {
+    // Fall back cleanly to the validated directory realpath when `.git` cannot be resolved.
+  }
+  return realDir;
+}
+
 export function isCompanionNotesPath(filePath: string): boolean {
   return basename(filePath).toLowerCase().endsWith(COMPANION_NOTES_SUFFIX);
 }
@@ -104,19 +144,10 @@ export function companionNotesRelPathFor(relPath: string): string {
   return `${stem}${COMPANION_NOTES_SUFFIX}`;
 }
 
-/**
- * Checks whether `candidatePath` lies inside any declared `immutableDirs` of `rootPath`.
- * Companion `*.notes.md` files remain writable so AI can attach notes beside read-only
- * research PDFs or source assets without mutating the original files.
- */
-export function isPathInImmutableDir(
+function resolveProjectRelPosix(
   rootPath: string,
   candidatePath: string,
-  immutableDirs?: readonly string[],
-): { blocked: boolean; matchedDir?: string } {
-  if (!immutableDirs || immutableDirs.length === 0) return { blocked: false };
-  if (isCompanionNotesPath(candidatePath)) return { blocked: false };
-
+): { resolvedCandidate: string; relPosix?: string } {
   let realRoot: string;
   try {
     realRoot = realpathSync(rootPath);
@@ -124,27 +155,69 @@ export function isPathInImmutableDir(
     realRoot = resolve(rootPath);
   }
 
+  const candidateAbs = isAbsolute(candidatePath) ? candidatePath : resolve(realRoot, candidatePath);
   let resolvedCandidate: string;
-  if (isAbsolute(candidatePath)) {
-    try {
-      resolvedCandidate = realpathSync(candidatePath);
-    } catch {
-      resolvedCandidate = resolve(candidatePath);
-    }
-  } else {
-    resolvedCandidate = resolve(realRoot, candidatePath);
+  try {
+    resolvedCandidate = resolveRealOrParentStrict(candidateAbs);
+  } catch {
+    resolvedCandidate = resolve(candidateAbs);
   }
 
   const rel = relative(realRoot, resolvedCandidate);
-  if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) {
-    return { blocked: false };
+  if (rel === '' || rel === '.') {
+    return { resolvedCandidate, relPosix: '' };
   }
-  const relPosix = rel.split(sep).join('/').toLowerCase();
+  if (rel.startsWith('..') || isAbsolute(rel)) {
+    return { resolvedCandidate };
+  }
+  return { resolvedCandidate, relPosix: rel.split(sep).join('/').toLowerCase() };
+}
+
+/**
+ * Checks whether `candidatePath` lies inside any declared `immutableDirs` of `rootPath`.
+ * Resolves symlinks strictly before checking companion `*.notes.md` exemptions so a symlink
+ * named `foo.notes.md` pointing at a protected source file cannot bypass immutability.
+ */
+export function isPathInImmutableDir(
+  rootPath: string,
+  candidatePath: string,
+  immutableDirs?: readonly string[],
+): { blocked: boolean; matchedDir?: string } {
+  if (!immutableDirs || immutableDirs.length === 0) return { blocked: false };
+
+  const { resolvedCandidate, relPosix } = resolveProjectRelPosix(rootPath, candidatePath);
+  if (!relPosix) return { blocked: false };
+  if (isCompanionNotesPath(resolvedCandidate)) return { blocked: false };
 
   for (const rawDir of immutableDirs) {
     const dirPosix = normalizeProjectRelPath(rawDir).toLowerCase();
     if (!dirPosix || dirPosix === '.') continue;
     if (relPosix === dirPosix || relPosix.startsWith(`${dirPosix}/`)) {
+      return { blocked: true, matchedDir: normalizeProjectRelPath(rawDir) };
+    }
+  }
+  return { blocked: false };
+}
+
+/**
+ * Checks whether `candidatePath` is an ancestor directory containing any configured `immutableDir`
+ * (e.g. `04-Research` when `immutableDirs` includes `04-Research/sec`), blocking directory
+ * rename/trash operations that would silently relocate or delete protected subtrees.
+ */
+export function doesPathContainImmutableDir(
+  rootPath: string,
+  candidatePath: string,
+  immutableDirs?: readonly string[],
+): { blocked: boolean; matchedDir?: string } {
+  if (!immutableDirs || immutableDirs.length === 0) return { blocked: false };
+
+  const { relPosix } = resolveProjectRelPosix(rootPath, candidatePath);
+  if (relPosix === undefined) return { blocked: false };
+
+  for (const rawDir of immutableDirs) {
+    const dirPosix = normalizeProjectRelPath(rawDir).toLowerCase();
+    if (!dirPosix || dirPosix === '.') continue;
+    if (relPosix === '' || dirPosix === relPosix || dirPosix.startsWith(`${relPosix}/`)) {
       return { blocked: true, matchedDir: normalizeProjectRelPath(rawDir) };
     }
   }

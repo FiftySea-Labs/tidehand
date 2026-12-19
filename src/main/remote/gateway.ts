@@ -482,7 +482,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'conversations.exportMarkdown' ||
           action === 'groupChats.sessions.list' ||
           action === 'schedules.list' ||
-          action === 'schedules.occurrences'
+          action === 'schedules.occurrences' ||
+          action.startsWith('projects.')
             ? {
                 ...effectiveInput,
                 origin: buildAuthoritativeOrigin(device, policy),
@@ -492,7 +493,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           response = await deps.invokeHostAction(action, forwardedInput);
         } catch (error) {
           if (error instanceof HostError) {
-            return { ok: false, error: { code: error.code, details: error.details } };
+            const safeDetails =
+              error.details !== undefined ? (projectRemoteResult('__error__', error.details) as Data) : undefined;
+            return {
+              ok: false,
+              error: { code: error.code, ...(safeDetails !== undefined ? { details: safeDetails } : {}) },
+            };
           }
           return { ok: false, error: { code: 'APPLICATION_ERROR' } };
         }
@@ -624,7 +630,18 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         }
       }
 
-      if (!response.ok) return response;
+      if (!response.ok) {
+        const err = response.error;
+        const safeDetails =
+          err.details !== undefined ? (projectRemoteResult('__error__', err.details) as Data) : undefined;
+        return {
+          ok: false,
+          error: {
+            ...err,
+            ...(safeDetails !== undefined ? { details: safeDetails } : {}),
+          },
+        };
+      }
       const blockedAfter = getDeviceBlockedCode(device.deviceId);
       if (blockedAfter) {
         return { ok: false, error: { code: blockedAfter } };

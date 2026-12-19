@@ -3,6 +3,14 @@ import type { PreparedRun, PromptSegmentBlock, Run, Store } from '../../../share
 import type { ProjectEntityKind, ProjectRecord } from '../../../shared/projects';
 import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../../context/segments';
 import { findProjectForExecutor, readProjectImmutableDirsSync } from '../../policy/project-scope';
+import type { WorkspacePrincipalPolicy } from '../../policy/workspace-scope';
+import {
+  createRemoteAclStore,
+  getProjectGrantMode,
+  isProjectReadable,
+  resolveRunPrincipalId,
+  type RemoteAclStore,
+} from '../../remote/acl';
 import { readWorkspaceInstructions } from '../context';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import { recordSessionFileReference } from './lifecycle';
@@ -72,6 +80,8 @@ export function decorateProjectRun(
   prepared: PreparedRun,
   options?: {
     contextRefs?: readonly StructuredContextRef[];
+    principalPolicy?: WorkspacePrincipalPolicy;
+    aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   },
 ): void {
   const isGroupChatRun = isNativeGroupChatRun(run) || run.request.trigger === 'group_message';
@@ -79,7 +89,7 @@ export function decorateProjectRun(
     typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
       ? run.request.origin.groupChatId.trim()
       : undefined;
-  const isNonOwner = prepared.metadata?.nonOwner === true || isNonOwnerRun(run);
+  const isNonOwner = prepared.metadata?.nonOwner === true || isNonOwnerRun(run, options?.principalPolicy);
   const isExternalGroup = isExternalGroupChannel(run);
   const isEphemeralSubagent = run.request.origin?.ephemeralSubagent === true;
 
@@ -93,6 +103,19 @@ export function decorateProjectRun(
     isNonOwner,
   });
   if (!ctx) return;
+
+  // Confused-deputy defense: when a non-owner talks to a shared BOT/Group/Flow that happens to
+  // be bound to a Project, verify the caller holds a readable grant on that Project before
+  // injecting any project name, immutableDirs, or metadata into the prompt.
+  if (isNonOwner) {
+    const resolvedPolicy =
+      options?.principalPolicy ??
+      (options?.aclStore ?? createRemoteAclStore(store)).resolvePolicy(resolveRunPrincipalId(run));
+    const grantMode = getProjectGrantMode(resolvedPolicy as Parameters<typeof getProjectGrantMode>[0], ctx.project.id);
+    if (!isProjectReadable(grantMode)) {
+      return;
+    }
+  }
 
   const meta = prepared.metadata ?? {};
   meta.projectId = ctx.project.id;

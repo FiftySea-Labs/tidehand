@@ -44,4 +44,7 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.backToRoot': '根目录',
   'mobile.projects.showSplitChat': '分栏对话',
   'mobile.projects.hideSplitChat': '全宽阅读',
+  'mobile.projects.pendingApprovalCount': '{count} 项待审批',
+  'mobile.projects.capturePlaceholder': '输入要收录到收集目录的灵感、纪要或链接…',
+  'mobile.projects.csvTruncatedHint': '大型 CSV（超过 400 行）：已切换为只读预览以防截断。',
 });

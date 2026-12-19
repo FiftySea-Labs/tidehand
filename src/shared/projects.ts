@@ -257,6 +257,7 @@ export type ProjectScheduleHealthDot = 'ok' | 'quiet' | 'fail' | 'running' | 'em
 
 export interface ProjectScheduleItem {
   id: string;
+  version?: number;
   kind: 'schedule' | 'watcher';
   name: string;
   enabled: boolean;

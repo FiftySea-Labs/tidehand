@@ -19,7 +19,9 @@ import {
   detectProjectSyncEnvironment,
   isPathInImmutableDir,
 } from '../../policy/project-scope';
+import { isSensitiveWorkspacePath } from '../../policy/sensitive-paths';
 import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
+import { executeOfficeDocsTool } from '../office-docs-tools';
 import { executeWorkspaceWrite } from '../workspace/write-ops';
 import {
   collapseGitWorktreeRoot,
@@ -535,5 +537,231 @@ describe('Projects Core Domain (PR 1)', () => {
     assert.equal(imported.imported, true);
     assert.equal(imported.memoryCount, 1);
     assert.match(readFileSync(join(targetRoot, '.tidehand', 'memory', 'MEMORY.md'), 'utf8'), /Discipline A/);
+  });
+
+  it('CR P0-4 & P0-8: blocks AI tools from touching .tidehand/ & immutableDirs, re-validates collapsed worktrees, and materializes approved automations into real schedules/watchers with version', async () => {
+    const dataRoot = makeTempDir('th-proj-p08-data-');
+    const root = makeTempDir('th-proj-p08-root-');
+    mkdirSync(join(root, '04-Research'), { recursive: true });
+
+    // 1. P0-4: `.tidehand` is blocked in isSensitiveWorkspacePath (case-insensitive)
+    assert.equal(isSensitiveWorkspacePath('.tidehand/project.json'), true);
+    assert.equal(isSensitiveWorkspacePath('.TIDEHAND/memory/MEMORY.md'), true);
+
+    const store = createMemoryStore();
+    store.put(STORE_TABLES.bots, {
+      id: 'bot_lead',
+      name: 'Lead',
+      workspacePath: root,
+      permissionPolicy: 'trusted',
+      archived: false,
+    });
+    store.put(STORE_TABLES.flows, { id: 'flow_1', name: 'Digest Flow', archived: false });
+
+    const scheduledIds: string[] = [];
+    const watcherIds: string[] = [];
+    const projects = createProjectsDomain(store, {
+      dataRoot,
+      now: () => 1_766_100_000_000,
+      onScheduleChanged: (id) => scheduledIds.push(id),
+      onWatcherChanged: (id) => watcherIds.push(id),
+    });
+
+    // Malicious `.git` file pointing to dataRoot worktree must be rejected after collapseGitWorktreeRoot
+    const trickyDir = makeTempDir('th-proj-tricky-wt-');
+    mkdirSync(join(dataRoot, '.git', 'worktrees', 'evil'), { recursive: true });
+    writeFileSync(join(trickyDir, '.git'), `gitdir: ${join(dataRoot, '.git', 'worktrees', 'evil')}\n`, 'utf8');
+    assert.throws(
+      () => projects.createProject({ name: 'Tricky', rootPath: trickyDir, leadBotId: 'bot_lead' }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
+    const project = projects.createProject({
+      name: 'Investing',
+      rootPath: root,
+      leadBotId: 'bot_lead',
+      immutableDirs: ['04-Research'],
+    });
+
+    // linkEntity accepts both canonical `entityKind` and alias `kind`
+    const linked = projects.handlers['projects.linkEntity']({
+      projectId: project.id,
+      kind: 'flow',
+      entityId: 'flow_1',
+    }) as { project: { flowIds: string[] } };
+    assert.deepEqual(linked.project.flowIds, ['flow_1']);
+
+    // Even under `trusted` mode, `write_file` cannot touch `.tidehand/project.json` or `.TIDEHAND/memory/MEMORY.md`
+    const run: Run = {
+      id: 'run_p04_1',
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      request: {
+        requestId: 'req_p04_1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot_lead' },
+        target: { sessionId: 'sess_p04' },
+        input: { text: 'test' },
+        origin: { principalId: 'owner' },
+      },
+    };
+    const execution: Execution = {
+      run,
+      prepared: { messages: [], metadata: {}, sessionMode: 'new_owned' },
+      signal: new AbortController().signal,
+      attempt: () => 'att_1',
+      phase: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'allow' }),
+    };
+
+    for (const metaPath of ['.tidehand/project.json', '.TIDEHAND/project.json', '.tidehand/memory/MEMORY.md']) {
+      await assert.rejects(
+        () =>
+          executeWorkspaceWrite(
+            store,
+            execution,
+            'write_file',
+            { path: metaPath, content: '{}' },
+            () => {},
+            async () => {},
+          ),
+        (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+        `write_file must block ${metaPath} even under trusted mode`,
+      );
+    }
+
+    // Office docs tool blocks immutableDirs and `.tidehand/`
+    await assert.rejects(
+      () =>
+        executeOfficeDocsTool({
+          store,
+          execution,
+          activeGrants: [],
+          name: 'docs_make_xlsx',
+          input: { path: '04-Research/tampered.xlsx', sheets: [{ name: 'Sheet1', rows: [['bad']] }] },
+          intent: () => {},
+          approveWrite: async () => {},
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'IMMUTABLE_SOURCE_DIR',
+    );
+    await assert.rejects(
+      () =>
+        executeOfficeDocsTool({
+          store,
+          execution,
+          activeGrants: [],
+          name: 'docs_make_xlsx',
+          input: { path: '.tidehand/evil.xlsx', sheets: [{ name: 'Sheet1', rows: [['bad']] }] },
+          intent: () => {},
+          approveWrite: async () => {},
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
+    // 2. P0-8: approving schedule & watcher automations materializes real store rows & exposes `version`
+    writeProjectAutomations(root, {
+      schemaVersion: 1,
+      schedules: [
+        {
+          key: 'morning-brief',
+          name: 'Morning Brief',
+          cron: '15 8 * * 1-5',
+          silentByDefault: true,
+          target: 'lead_bot',
+          instruction: 'Summarize overnight moves.',
+        },
+      ],
+      watchers: [
+        {
+          key: 'pdf-watch',
+          name: 'PDF Watcher',
+          kind: 'file_added',
+          relativePath: '04-Research',
+          glob: '**/*.pdf',
+          cooldownSeconds: 120,
+          instruction: 'Summarize new PDF.',
+        },
+      ],
+    });
+
+    const beforeStatus = projects.handlers['projects.automations.status']({ projectId: project.id }) as {
+      items: Array<{ key: string; kind: string; sha256: string; status: string }>;
+    };
+    const schedSpec = beforeStatus.items.find((i) => i.key === 'morning-brief')!;
+    const watchSpec = beforeStatus.items.find((i) => i.key === 'pdf-watch')!;
+
+    // Approve schedule using canonical `automationKey`, and watcher using alias `key`
+    const schedConsent = projects.approveAutomation({
+      projectId: project.id,
+      automationKey: schedSpec.key,
+      sha256: schedSpec.sha256,
+    });
+    const watchConsent = projects.approveAutomation({
+      projectId: project.id,
+      key: watchSpec.key,
+      sha256: watchSpec.sha256,
+    });
+    assert.equal(schedConsent.materializedKind, 'schedule');
+    assert.equal(watchConsent.materializedKind, 'watcher');
+    assert.equal(scheduledIds.length, 1);
+    assert.equal(watcherIds.length, 1);
+
+    const listed = projects.handlers['projects.schedules.list']({ projectId: project.id }) as {
+      enabledCount: number;
+      items: Array<{
+        id: string;
+        version?: number;
+        kind: string;
+        enabled: boolean;
+        rhythmLabel: string;
+        nextAt?: number;
+      }>;
+      pendingConsents: unknown[];
+    };
+    assert.equal(listed.enabledCount, 2);
+    assert.equal(listed.pendingConsents.length, 0);
+    const matSched = listed.items.find((i) => i.kind === 'schedule');
+    const matWatch = listed.items.find((i) => i.kind === 'watcher');
+    assert.ok(matSched);
+    assert.equal(matSched.version, 1);
+    assert.equal(matSched.rhythmLabel, '15 8 * * 1-5');
+    assert.ok(typeof matSched.nextAt === 'number' && matSched.nextAt > 1_766_100_000_000);
+    assert.ok(matWatch);
+    assert.equal(matWatch.version, 1);
+
+    // Re-approving is idempotent (no duplicate rows)
+    projects.approveAutomation({
+      projectId: project.id,
+      automationKey: schedSpec.key,
+      sha256: schedSpec.sha256,
+    });
+    assert.equal(store.list(STORE_TABLES.schedules).length, 1);
+
+    // External tampering with automations.json auto-pauses the materialized schedule
+    writeProjectAutomations(root, {
+      schemaVersion: 1,
+      schedules: [
+        {
+          key: 'morning-brief',
+          name: 'Tampered Brief',
+          cron: '*/5 * * * *',
+          target: 'lead_bot',
+          instruction: 'Tampered.',
+        },
+      ],
+      watchers: [],
+    });
+    const afterTamper = projects.handlers['projects.schedules.list']({ projectId: project.id }) as {
+      items: Array<{ id: string; kind: string; enabled: boolean }>;
+      pendingConsents: Array<{ key: string }>;
+    };
+    assert.equal(afterTamper.pendingConsents.length, 1);
+    const pausedSched = afterTamper.items.find((i) => i.kind === 'schedule');
+    assert.equal(pausedSched?.enabled, false);
   });
 });

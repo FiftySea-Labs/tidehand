@@ -1,7 +1,8 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, Show } from 'solid-js';
 import { invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
 import type { ProjectRecord } from './live-types';
@@ -12,13 +13,19 @@ export function ProjectCreateModal(props: {
   onCreated: (project: ProjectRecord) => void;
 }) {
   const { t } = usePreferences();
-  const activeBots = () => props.bots.filter((b) => !b.archived);
+  const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
   const [rootPath, setRootPath] = createSignal('');
   const [name, setName] = createSignal('');
   const [leadBotId, setLeadBotId] = createSignal(activeBots()[0]?.id ?? '');
   const [starter, setStarter] = createSignal<'blank' | 'investing'>('blank');
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
+
+  const botOptions = createMemo(() => activeBots().map((b) => ({ value: b.id, label: b.name })));
+  const starterOptions = createMemo(() => [
+    { value: 'blank', label: t('desktop.projects.createStarterBlank') },
+    { value: 'investing', label: t('desktop.projects.createStarterInvesting') },
+  ]);
 
   async function pickFolder() {
     try {
@@ -41,7 +48,7 @@ export function ProjectCreateModal(props: {
     const projectName = name().trim();
     const botId = leadBotId() || activeBots()[0]?.id;
     if (!folder || !projectName || !botId) {
-      setError('Please choose a folder, name, and lead BOT.');
+      setError(t('desktop.projects.createValidationError'));
       return;
     }
     setSaving(true);
@@ -67,7 +74,7 @@ export function ProjectCreateModal(props: {
 
   return (
     <form class="form" onSubmit={(e) => void handleSubmit(e)}>
-      <div class="field-row">
+      <div class="project-create-folder-row">
         <Field
           label={t('desktop.projects.createFolderLabel')}
           value={rootPath()}
@@ -83,34 +90,36 @@ export function ProjectCreateModal(props: {
       <Field
         label={t('desktop.projects.createNameLabel')}
         value={name()}
-        placeholder="Investment Research"
+        placeholder={t('desktop.projects.createNameLabel')}
         onInput={setName}
         required
       />
 
-      <label class="field">
+      <div class="field">
         <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
-        <select value={leadBotId()} onChange={(e) => setLeadBotId(e.currentTarget.value)}>
-          <For each={activeBots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-        </select>
-      </label>
+        <SelectMenu
+          value={leadBotId() || activeBots()[0]?.id || ''}
+          options={botOptions()}
+          onChange={setLeadBotId}
+          ariaLabel={t('desktop.projects.createLeadBotLabel')}
+        />
+      </div>
 
-      <label class="field">
+      <div class="field">
         <span class="field-label">{t('desktop.projects.createStarterLabel')}</span>
-        <select
+        <SelectMenu
           value={starter()}
-          onChange={(e) => setStarter(e.currentTarget.value === 'investing' ? 'investing' : 'blank')}
-        >
-          <option value="blank">{t('desktop.projects.createStarterBlank')}</option>
-          <option value="investing">{t('desktop.projects.createStarterInvesting')}</option>
-        </select>
-      </label>
+          options={starterOptions()}
+          onChange={(val) => setStarter(val === 'investing' ? 'investing' : 'blank')}
+          ariaLabel={t('desktop.projects.createStarterLabel')}
+        />
+      </div>
 
       <Show when={error()}>
         <p class="form-error">{error()}</p>
       </Show>
 
-      <div class="form-actions">
+      <div class="project-modal-actions">
         <Action onClick={props.onCancel}>{t('desktop.projects.cancelEdit')}</Action>
         <button type="submit" class="project-neutral-cta" disabled={saving()}>
           {saving() ? t('desktop.projects.saving') : t('desktop.projects.createSubmit')}

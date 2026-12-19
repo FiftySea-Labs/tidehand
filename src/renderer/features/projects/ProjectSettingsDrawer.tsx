@@ -18,7 +18,10 @@ export function ProjectSettingsDrawer(props: {
 }) {
   const { t } = usePreferences();
   const [memoryDraft, setMemoryDraft] = createSignal('');
+  const [memoryDirty, setMemoryDirty] = createSignal(false);
   const [savingMem, setSavingMem] = createSignal(false);
+  const [nameDraft, setNameDraft] = createSignal(props.project.name);
+  const [savingName, setSavingName] = createSignal(false);
 
   const memoryQuery = createHostQuery<{ content: string; sha256: string; bytes: number }>(
     'projects.memory.get',
@@ -29,7 +32,7 @@ export function ProjectSettingsDrawer(props: {
   createEffect(
     () => memoryQuery.data()?.content,
     (val) => {
-      if (typeof val === 'string') setMemoryDraft(val);
+      if (typeof val === 'string' && !memoryDirty()) setMemoryDraft(val);
     },
   );
 
@@ -41,12 +44,42 @@ export function ProjectSettingsDrawer(props: {
         content: memoryDraft(),
         expectedSha256: memoryQuery.data()?.sha256,
       });
+      setMemoryDirty(false);
       memoryQuery.refresh();
       toast.success(t('desktop.projects.saved'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingMem(false);
+    }
+  }
+
+  async function saveProjectName() {
+    const trimmed = nameDraft().trim();
+    if (!trimmed || trimmed === props.project.name) return;
+    setSavingName(true);
+    try {
+      await invoke('projects.update', {
+        projectId: props.project.id,
+        expectedVersion: props.project.version,
+        name: trimmed,
+      });
+      refreshHostViews();
+      toast.success(t('desktop.projects.saved'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingName(false);
+    }
+  }
+
+  async function archiveProject() {
+    try {
+      await invoke('projects.archive', { projectId: props.project.id, archived: true });
+      refreshHostViews();
+      props.onClose();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -66,7 +99,7 @@ export function ProjectSettingsDrawer(props: {
     try {
       await invoke(linked ? 'projects.unlinkEntity' : 'projects.linkEntity', {
         projectId: props.project.id,
-        kind,
+        entityKind: kind,
         entityId,
       });
       refreshHostViews();
@@ -94,6 +127,27 @@ export function ProjectSettingsDrawer(props: {
               {t('desktop.projects.settingsImmutableDirs')}: {immutableDirs().join(', ')}
             </div>
           </Show>
+          <Show when={props.canManage}>
+            <div style={{ display: 'flex', gap: '8px', 'margin-top': '10px', 'align-items': 'center' }}>
+              <input
+                type="text"
+                value={nameDraft()}
+                onInput={(e) => setNameDraft(e.currentTarget.value)}
+                style={{ flex: 1, height: '30px', padding: '0 10px', 'border-radius': '8px' }}
+              />
+              <button
+                type="button"
+                class="project-ghost-btn"
+                disabled={savingName() || !nameDraft().trim() || nameDraft().trim() === props.project.name}
+                onClick={() => void saveProjectName()}
+              >
+                {t('desktop.projects.renameProject')}
+              </button>
+              <button type="button" class="project-ghost-btn" onClick={() => void archiveProject()}>
+                {t('desktop.projects.archiveProject')}
+              </button>
+            </div>
+          </Show>
         </div>
 
         <div>
@@ -115,7 +169,7 @@ export function ProjectSettingsDrawer(props: {
                     <Icon name={linked() ? 'check' : 'plus'} size="xs" />
                     <span>
                       {bot.name}
-                      {isLead ? ' · Lead' : ''}
+                      {isLead ? ` · ${t('desktop.projects.leadRoleBadge')}` : ''}
                     </span>
                   </button>
                 );
@@ -160,7 +214,10 @@ export function ProjectSettingsDrawer(props: {
             style={{ 'min-height': '160px' }}
             value={memoryDraft()}
             readonly={!props.canManage}
-            onInput={(e) => setMemoryDraft(e.currentTarget.value)}
+            onInput={(e) => {
+              setMemoryDirty(true);
+              setMemoryDraft(e.currentTarget.value);
+            }}
           />
           <Show when={props.canManage}>
             <div style={{ display: 'flex', 'justify-content': 'space-between', 'margin-top': '10px' }}>

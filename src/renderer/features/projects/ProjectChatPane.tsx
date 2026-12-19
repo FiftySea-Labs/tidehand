@@ -1,8 +1,9 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
-import { createHostQuery, invoke, refreshHostScopes } from '../../app/host';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createHostQuery, invoke, refreshHostScopes, requestId } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
+import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import { Avatar } from '../bots/Avatar';
@@ -39,12 +40,37 @@ export function ProjectChatPane(props: {
   const { t } = usePreferences();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [switcherQuery, setSwitcherQuery] = createSignal('');
+  const [captureDialog, setCaptureDialog] = createSignal<{ title: string; targetDir: string; text: string }>();
   const [draft, setDraft] = createSignal('');
   const [sending, setSending] = createSignal(false);
   const [focusDismissedFor, setFocusDismissedFor] = createSignal<string>();
   const [nudgeDismissedFor, setNudgeDismissedFor] = createSignal<string>();
   const [nudge, setNudge] = createSignal<ProjectCrossTopicNudge>();
   const [floatOffset, setFloatOffset] = createSignal({ x: 0, y: 0 });
+  let stopDragListeners: (() => void) | undefined;
+
+  onCleanup(() => stopDragListeners?.());
+
+  createEffect(
+    () => switcherOpen(),
+    (isOpen) => {
+      if (!isOpen) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setSwitcherOpen(false);
+      };
+      const onPointerDown = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('.project-anchored-popover') || target?.closest('.project-entity-switcher-btn')) return;
+        setSwitcherOpen(false);
+      };
+      window.addEventListener('keydown', onKey);
+      window.addEventListener('pointerdown', onPointerDown);
+      return () => {
+        window.removeEventListener('keydown', onKey);
+        window.removeEventListener('pointerdown', onPointerDown);
+      };
+    },
+  );
 
   const boundBots = createMemo(() => {
     const ids = new Set([props.project.leadBotId, ...(props.project.memberBotIds ?? [])]);
@@ -86,7 +112,7 @@ export function ProjectChatPane(props: {
   );
 
   const groupMessages = createHostQuery<{
-    items?: Array<{ id: string; role?: string; text?: string; botId?: string }>;
+    items?: Array<{ id: string; role?: string; text?: string; botId?: string; sender?: { kind?: string } }>;
   }>(
     'groupChats.messages.page',
     () =>
@@ -103,7 +129,7 @@ export function ProjectChatPane(props: {
     }
     return (groupMessages.data()?.items ?? []).map((m) => ({
       id: m.id,
-      role: m.role ?? (m.botId ? 'assistant' : 'user'),
+      role: m.sender?.kind === 'user' || m.role === 'user' ? 'user' : 'assistant',
       text: m.text ?? '',
     }));
   });
@@ -166,12 +192,16 @@ export function ProjectChatPane(props: {
     try {
       const sid = effectiveSessionId() ?? (await createFreshSession());
       const focus = activeFocusRelPath();
-      const messageText = focus ? `[Reading: ${focus}]\n${raw}` : raw;
+      const contextRefs = focus
+        ? [{ kind: 'file', id: focus, path: focus, label: focus.split('/').pop() ?? focus }]
+        : undefined;
       if (props.activeEntity.kind === 'bot') {
         await invoke('conversations.send', {
           botId: props.activeEntity.id,
           sessionId: sid,
-          text: messageText,
+          text: raw,
+          requestId: requestId(),
+          ...(contextRefs ? { contextRefs } : {}),
         });
         refreshHostScopes(['messages', 'bot_sessions', 'runs']);
         botMessages.refresh();
@@ -179,7 +209,9 @@ export function ProjectChatPane(props: {
         await invoke('groupChats.send', {
           groupChatId: props.activeEntity.id,
           groupSessionId: sid,
-          text: messageText,
+          text: raw,
+          requestId: requestId(),
+          ...(contextRefs ? { contextRefs } : {}),
         });
         refreshHostScopes(['group_messages', 'group_sessions', 'runs']);
         groupMessages.refresh();
@@ -193,28 +225,17 @@ export function ProjectChatPane(props: {
     }
   }
 
-  async function triggerQuickAction(action: ProjectQuickAction) {
+  function triggerQuickAction(action: ProjectQuickAction) {
     if (action.kind === 'prompt_bot' && action.promptTemplate) {
       setDraft(action.promptTemplate);
       return;
     }
     if (action.kind === 'capture_modal') {
-      const text = window.prompt(action.label, '')?.trim();
-      if (!text) return;
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
-      try {
-        await invoke('projects.files.createEntry', {
-          projectId: props.project.id,
-          parentRelDir: action.targetDir ?? props.inboxDir ?? '00-Inbox',
-          name: `capture-${stamp}.md`,
-          kind: 'md',
-          initialContent: `# Capture ${stamp}\n\n${text}\n`,
-        });
-        props.onFilesMutated?.();
-        toast.success(t('desktop.projects.saved'));
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
+      setCaptureDialog({
+        title: action.label,
+        targetDir: action.targetDir ?? props.inboxDir ?? '00-Inbox',
+        text: '',
+      });
       return;
     }
     if (action.kind === 'run_flow') {
@@ -226,9 +247,33 @@ export function ProjectChatPane(props: {
     }
   }
 
+  async function submitCaptureDialog(e: Event) {
+    e.preventDefault();
+    const dlg = captureDialog();
+    if (!dlg) return;
+    const text = dlg.text.trim();
+    if (!text) return;
+    setCaptureDialog(undefined);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
+    try {
+      await invoke('projects.files.createEntry', {
+        projectId: props.project.id,
+        parentRelDir: dlg.targetDir,
+        name: `capture-${stamp}.md`,
+        kind: 'md',
+        initialContent: `# Capture ${stamp}\n\n${text}\n`,
+      });
+      props.onFilesMutated?.();
+      toast.success(t('desktop.projects.saved'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   function startFloatingDrag(e: PointerEvent) {
     if (props.chatMode !== 'floating' || e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button')) return;
+    stopDragListeners?.();
     const startX = e.clientX;
     const startY = e.clientY;
     const base = floatOffset();
@@ -238,31 +283,16 @@ export function ProjectChatPane(props: {
         y: Math.min(0, Math.max(-360, base.y + (ev.clientY - startY))),
       });
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      stopDragListeners = undefined;
     };
+    stopDragListeners = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  }
-
-  if (props.chatMode === 'minimized') {
-    return (
-      <button type="button" class="project-chat-minimized-pill" onClick={() => props.onChangeChatMode('floating')}>
-        <Show
-          when={currentBot()}
-          fallback={
-            <Show when={currentGroup()}>
-              {(gc) => <GroupAvatar members={resolveGroupMembers(gc())} size="small" />}
-            </Show>
-          }
-        >
-          {(bot) => <Avatar bot={bot()} size="sm" />}
-        </Show>
-        <span>{currentName()}</span>
-        <Icon name="expand" size="xs" />
-      </button>
-    );
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   }
 
   const filteredBots = () => {
@@ -275,251 +305,295 @@ export function ProjectChatPane(props: {
   };
 
   return (
-    <section
-      class={['project-chat-pane', `is-${props.chatMode}`]}
-      style={
-        props.chatMode === 'floating'
-          ? { transform: `translate(${floatOffset().x}px, ${floatOffset().y}px)` }
-          : undefined
+    <Show
+      when={props.chatMode !== 'minimized'}
+      fallback={
+        <button type="button" class="project-chat-minimized-pill" onClick={() => props.onChangeChatMode('floating')}>
+          <Show
+            when={currentBot()}
+            fallback={
+              <Show when={currentGroup()}>
+                {(gc) => <GroupAvatar members={resolveGroupMembers(gc())} size="small" />}
+              </Show>
+            }
+          >
+            {(bot) => <Avatar bot={bot()} size="sm" />}
+          </Show>
+          <span>{currentName()}</span>
+          <Icon name="expand" size="xs" />
+        </button>
       }
     >
-      <div class="project-chat-topbar" onPointerDown={startFloatingDrag}>
-        <div class="project-entity-cluster">
-          <button
-            type="button"
-            class="project-avatar-btn"
-            title={t('desktop.projects.editEntityInfo')}
-            onClick={() => {
-              if (props.activeEntity.kind === 'bot') go(`bots/${props.activeEntity.id}`);
-              else go(`groups/${props.activeEntity.id}`);
-            }}
-          >
-            <Show
-              when={currentBot()}
-              fallback={
-                <Show when={currentGroup()}>
-                  {(gc) => <GroupAvatar members={resolveGroupMembers(gc())} size="small" />}
-                </Show>
-              }
-            >
-              {(bot) => <Avatar bot={bot()} size="sm" />}
-            </Show>
-          </button>
-
-          <button
-            type="button"
-            class="project-entity-switcher-btn"
-            title={t('desktop.projects.switchEntity')}
-            onClick={() => setSwitcherOpen((v) => !v)}
-          >
-            <span class="project-tree-name">{currentName()}</span>
-            <Icon name="down" size="xs" />
-          </button>
-
-          {/* Anchored Popover directly beneath BOT/Group switcher matching sidebar roster */}
-          <Show when={switcherOpen()}>
-            <div class="project-anchored-popover">
-              <div class="project-conv-search" style={{ padding: '4px 4px 6px' }}>
-                <input
-                  type="search"
-                  value={switcherQuery()}
-                  placeholder={t('desktop.projects.switchEntity')}
-                  onInput={(e) => setSwitcherQuery(e.currentTarget.value)}
-                />
-              </div>
-              <For each={filteredBots()}>
-                {(bot) => (
-                  <button
-                    type="button"
-                    class={[
-                      'project-popover-item',
-                      { 'is-selected': props.activeEntity.kind === 'bot' && props.activeEntity.id === bot.id },
-                    ]}
-                    onClick={() => {
-                      setSwitcherOpen(false);
-                      props.onChangeEntity({ kind: 'bot', id: bot.id });
-                      props.onChangeSession(undefined);
-                    }}
-                  >
-                    <Avatar bot={bot} size="sm" />
-                    <span class="project-tree-name">{bot.name}</span>
-                  </button>
-                )}
-              </For>
-              <For each={filteredGroups()}>
-                {(gc) => (
-                  <button
-                    type="button"
-                    class={[
-                      'project-popover-item',
-                      { 'is-selected': props.activeEntity.kind === 'group' && props.activeEntity.id === gc.id },
-                    ]}
-                    onClick={() => {
-                      setSwitcherOpen(false);
-                      props.onChangeEntity({ kind: 'group', id: gc.id });
-                      props.onChangeSession(undefined);
-                    }}
-                  >
-                    <GroupAvatar members={resolveGroupMembers(gc)} size="small" />
-                    <span class="project-tree-name">{gc.name}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-
-        <div class="project-file-actions">
-          <button
-            type="button"
-            class="icon-button"
-            title={t('desktop.projects.newConversation')}
-            onClick={() => void createFreshSession()}
-          >
-            <Icon name="plus" size="sm" />
-          </button>
-          <Show when={props.selection}>
+      <section
+        class={['project-chat-pane', `is-${props.chatMode}`]}
+        style={
+          props.chatMode === 'floating'
+            ? { transform: `translate(${floatOffset().x}px, ${floatOffset().y}px)` }
+            : undefined
+        }
+      >
+        <div class="project-chat-topbar" onPointerDown={startFloatingDrag}>
+          <div class="project-entity-cluster">
             <button
               type="button"
-              class="icon-button"
-              title={t(props.chatMode === 'split' ? 'desktop.projects.modeFloating' : 'desktop.projects.modeSplit')}
-              onClick={() => props.onChangeChatMode(props.chatMode === 'split' ? 'floating' : 'split')}
+              class="project-avatar-btn"
+              title={t('desktop.projects.editEntityInfo')}
+              onClick={() => {
+                if (props.activeEntity.kind === 'bot') go(`bots/${props.activeEntity.id}`);
+                else go(`groups/${props.activeEntity.id}`);
+              }}
             >
-              <Icon name={props.chatMode === 'split' ? 'layers' : 'split'} size="sm" />
-            </button>
-            <button
-              type="button"
-              class="icon-button"
-              title={t('desktop.projects.modeMinimize')}
-              onClick={() => props.onChangeChatMode('minimized')}
-            >
-              <Icon name="close" size="sm" />
-            </button>
-          </Show>
-        </div>
-      </div>
-
-      <div class="project-chat-stream">
-        <div class="project-chat-measure">
-          <Show when={currentConvMeta()?.hasHandoffSummary}>
-            <div class="project-rollover-rail">{t('desktop.projects.rolloverNotice')}</div>
-          </Show>
-          <For each={displayedMessages()}>
-            {(msg) => (
               <Show
-                when={msg.role === 'user'}
+                when={currentBot()}
                 fallback={
-                  <div class="project-msg-assistant">
-                    <MarkdownContent text={msg.text} scopeKey={`${props.project.id}:${msg.id}`} />
-                  </div>
+                  <Show when={currentGroup()}>
+                    {(gc) => <GroupAvatar members={resolveGroupMembers(gc())} size="small" />}
+                  </Show>
                 }
               >
-                <div class="project-msg-user">{msg.text}</div>
+                {(bot) => <Avatar bot={bot()} size="sm" />}
               </Show>
-            )}
-          </For>
-        </div>
-      </div>
+            </button>
 
-      <div class="project-composer-wrap">
-        <div class="project-composer-inner">
-          <Show when={(props.actions?.length ?? 0) > 0 && props.chatMode === 'full'}>
-            <div class="project-quick-actions-row">
-              <For each={props.actions ?? []}>
-                {(qa) => (
-                  <button type="button" class="project-ghost-btn" onClick={() => void triggerQuickAction(qa)}>
-                    <Icon name={qa.kind === 'capture_modal' ? 'plus' : 'sparkles'} size="xs" />
-                    <span>{qa.label}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-          <Show
-            when={(nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) || activeFocusRelPath()}
-          >
-            <div class="project-composer-collar">
-              <Show when={activeFocusRelPath()}>
-                {(rel) => (
-                  <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '5px' }}>
-                    <Icon name="file" size="xs" />
-                    <span>
-                      {t('desktop.projects.readingFocus')}: {rel()}
-                    </span>
+            <button
+              type="button"
+              class="project-entity-switcher-btn"
+              title={t('desktop.projects.switchEntity')}
+              onClick={() => setSwitcherOpen((v) => !v)}
+            >
+              <span class="project-tree-name">{currentName()}</span>
+              <Icon name="down" size="xs" />
+            </button>
+
+            {/* Anchored Popover directly beneath BOT/Group switcher matching sidebar roster */}
+            <Show when={switcherOpen()}>
+              <div class="project-anchored-popover">
+                <div class="project-conv-search" style={{ padding: '4px 4px 6px' }}>
+                  <input
+                    type="search"
+                    value={switcherQuery()}
+                    placeholder={t('desktop.projects.switchEntity')}
+                    onInput={(e) => setSwitcherQuery(e.currentTarget.value)}
+                  />
+                </div>
+                <For each={filteredBots()}>
+                  {(bot) => (
                     <button
                       type="button"
-                      class="project-tree-more"
-                      style={{ opacity: 1 }}
-                      onClick={() => setFocusDismissedFor(rel())}
-                    >
-                      <Icon name="close" size="xs" />
-                    </button>
-                  </span>
-                )}
-              </Show>
-              <Show when={nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath}>
-                {(_n) => (
-                  <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px' }}>
-                    <span>{t('desktop.projects.nudgePrefix', { dir: nudge()?.currentFocusDir ?? '' })}</span>
-                    <button
-                      type="button"
-                      class="project-ghost-btn"
+                      class={[
+                        'project-popover-item',
+                        { 'is-selected': props.activeEntity.kind === 'bot' && props.activeEntity.id === bot.id },
+                      ]}
                       onClick={() => {
-                        setNudgeDismissedFor(nudge()?.newFileRelPath);
-                        void createFreshSession();
+                        setSwitcherOpen(false);
+                        props.onChangeEntity({ kind: 'bot', id: bot.id });
+                        props.onChangeSession(undefined);
                       }}
                     >
-                      {t('desktop.projects.nudgeNewChat', { dir: nudge()?.newTargetDir ?? '' })}
+                      <Avatar bot={bot} size="sm" />
+                      <span class="project-tree-name">{bot.name}</span>
                     </button>
+                  )}
+                </For>
+                <For each={filteredGroups()}>
+                  {(gc) => (
                     <button
                       type="button"
-                      class="project-ghost-btn"
-                      onClick={() => setNudgeDismissedFor(nudge()?.newFileRelPath)}
+                      class={[
+                        'project-popover-item',
+                        { 'is-selected': props.activeEntity.kind === 'group' && props.activeEntity.id === gc.id },
+                      ]}
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        props.onChangeEntity({ kind: 'group', id: gc.id });
+                        props.onChangeSession(undefined);
+                      }}
                     >
-                      {t('desktop.projects.nudgeStay')}
+                      <GroupAvatar members={resolveGroupMembers(gc)} size="small" />
+                      <span class="project-tree-name">{gc.name}</span>
                     </button>
-                  </span>
-                )}
-              </Show>
-            </div>
-          </Show>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
 
-          <div
-            class={[
-              'project-composer-dock',
-              {
-                'has-collar': Boolean(
-                  (nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) || activeFocusRelPath(),
-                ),
-              },
-            ]}
-          >
-            <textarea
-              value={draft()}
-              placeholder={t('desktop.projects.askPlaceholder', { name: currentName() })}
-              onInput={(e) => setDraft(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-            />
-            <div class="project-composer-bar">
-              <span class="project-conv-meta">{props.project.name}</span>
+          <div class="project-file-actions">
+            <button
+              type="button"
+              class="icon-button"
+              title={t('desktop.projects.newConversation')}
+              onClick={() => void createFreshSession()}
+            >
+              <Icon name="plus" size="sm" />
+            </button>
+            <Show when={props.selection}>
               <button
                 type="button"
-                class="project-send-btn"
-                disabled={!draft().trim() || sending()}
-                onClick={() => void handleSend()}
+                class="icon-button"
+                title={t(props.chatMode === 'split' ? 'desktop.projects.modeFloating' : 'desktop.projects.modeSplit')}
+                onClick={() => props.onChangeChatMode(props.chatMode === 'split' ? 'floating' : 'split')}
               >
-                <Icon name="send" size="xs" />
-                <span>{t('desktop.projects.send')}</span>
+                <Icon name={props.chatMode === 'split' ? 'layers' : 'split'} size="sm" />
               </button>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.modeMinimize')}
+                aria-label={t('desktop.projects.modeMinimize')}
+                onClick={() => props.onChangeChatMode('minimized')}
+              >
+                <Icon name="down" size="sm" />
+              </button>
+            </Show>
+          </div>
+        </div>
+
+        <div class="project-chat-stream">
+          <div class="project-chat-measure">
+            <Show when={currentConvMeta()?.hasHandoffSummary}>
+              <div class="project-rollover-rail">{t('desktop.projects.rolloverNotice')}</div>
+            </Show>
+            <For each={displayedMessages()}>
+              {(msg) => (
+                <Show
+                  when={msg.role === 'user'}
+                  fallback={
+                    <div class="project-msg-assistant">
+                      <MarkdownContent text={msg.text} scopeKey={`${props.project.id}:${msg.id}`} />
+                    </div>
+                  }
+                >
+                  <div class="project-msg-user">{msg.text}</div>
+                </Show>
+              )}
+            </For>
+          </div>
+        </div>
+
+        <div class="project-composer-wrap">
+          <div class="project-composer-inner">
+            <Show when={(props.actions?.length ?? 0) > 0 && props.chatMode === 'full'}>
+              <div class="project-quick-actions-row">
+                <For each={props.actions ?? []}>
+                  {(qa) => (
+                    <button type="button" class="project-ghost-btn" onClick={() => triggerQuickAction(qa)}>
+                      <Icon name={qa.kind === 'capture_modal' ? 'plus' : 'sparkles'} size="xs" />
+                      <span>{qa.label}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show
+              when={(nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) || activeFocusRelPath()}
+            >
+              <div class="project-composer-collar">
+                <Show when={activeFocusRelPath()}>
+                  {(rel) => (
+                    <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '5px' }}>
+                      <Icon name="file" size="xs" />
+                      <span>
+                        {t('desktop.projects.readingFocus')}: {rel()}
+                      </span>
+                      <button
+                        type="button"
+                        class="project-tree-more"
+                        style={{ opacity: 1 }}
+                        onClick={() => setFocusDismissedFor(rel())}
+                      >
+                        <Icon name="close" size="xs" />
+                      </button>
+                    </span>
+                  )}
+                </Show>
+                <Show when={nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath}>
+                  {(_n) => (
+                    <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px' }}>
+                      <span>{t('desktop.projects.nudgePrefix', { dir: nudge()?.currentFocusDir ?? '' })}</span>
+                      <button
+                        type="button"
+                        class="project-ghost-btn"
+                        onClick={() => {
+                          setNudgeDismissedFor(nudge()?.newFileRelPath);
+                          void createFreshSession();
+                        }}
+                      >
+                        {t('desktop.projects.nudgeNewChat', { dir: nudge()?.newTargetDir ?? '' })}
+                      </button>
+                      <button
+                        type="button"
+                        class="project-ghost-btn"
+                        onClick={() => setNudgeDismissedFor(nudge()?.newFileRelPath)}
+                      >
+                        {t('desktop.projects.nudgeStay')}
+                      </button>
+                    </span>
+                  )}
+                </Show>
+              </div>
+            </Show>
+
+            <div
+              class={[
+                'project-composer-dock',
+                {
+                  'has-collar': Boolean(
+                    (nudge()?.shouldNudge && nudgeDismissedFor() !== nudge()?.newFileRelPath) || activeFocusRelPath(),
+                  ),
+                },
+              ]}
+            >
+              <textarea
+                value={draft()}
+                placeholder={t('desktop.projects.askPlaceholder', { name: currentName() })}
+                onInput={(e) => setDraft(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+              />
+              <div class="project-composer-bar">
+                <span class="project-conv-meta">{props.project.name}</span>
+                <button
+                  type="button"
+                  class="project-send-btn"
+                  disabled={!draft().trim() || sending()}
+                  onClick={() => void handleSend()}
+                >
+                  <Icon name="send" size="xs" />
+                  <span>{t('desktop.projects.send')}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    </section>
+        <Show when={captureDialog()}>
+          {(dlg) => (
+            <Modal title={dlg().title} onClose={() => setCaptureDialog(undefined)}>
+              <form class="form" onSubmit={(e) => void submitCaptureDialog(e)}>
+                <textarea
+                  class="project-editor-textarea"
+                  style={{ 'min-height': '140px' }}
+                  placeholder={t('desktop.projects.capturePlaceholder')}
+                  value={dlg().text}
+                  onInput={(e) =>
+                    setCaptureDialog((cur) => (cur ? { ...cur, text: e.currentTarget.value } : undefined))
+                  }
+                />
+                <div class="project-modal-actions">
+                  <Action onClick={() => setCaptureDialog(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
+                  <button type="submit" class="project-neutral-cta" disabled={!dlg().text.trim()}>
+                    {t('desktop.projects.saveFile')}
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
+        </Show>
+      </section>
+    </Show>
   );
 }
