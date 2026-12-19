@@ -4,6 +4,13 @@ import {
   type ProjectGrantMode,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
+import {
+  downloadProjectFileChunked,
+  uploadProjectFileChunked,
+  type MobileProjectFileDownloadResult,
+  type MobileProjectFileUploadParams,
+  type MobileProjectFileUploadResult,
+} from '../media/transferClient';
 
 export const PROJECTS_CAPABILITY = 'projects-v1';
 export const PROJECTS_V2_CAPABILITY = 'projects-v2';
@@ -35,6 +42,7 @@ export interface MobileProjectSummary {
   lastActivityAt: number;
   pendingConsentCount?: number;
   remoteGrantMode?: ProjectGrantMode;
+  inboxDir?: string;
 }
 
 export interface MobileProjectDetail {
@@ -72,6 +80,9 @@ export interface MobileProjectFileEntry {
   hasCompanionNotes?: boolean;
   companionNotesRelPath?: string;
   childCount?: number;
+  sha256?: string;
+  frontmatter?: Record<string, string | string[] | number | boolean>;
+  title?: string;
 }
 
 export interface MobileProjectDirResponse {
@@ -140,7 +151,15 @@ export interface MobileProjectConversationSummary {
   updatedAt: number;
   messageCount: number;
   referencedRelPaths: string[];
+  rolloverFromSessionId?: string;
   hasHandoffSummary: boolean;
+}
+
+export interface MobileProjectCrossTopicNudge {
+  shouldNudge: boolean;
+  currentFocusDir?: string;
+  newTargetDir?: string;
+  newFileRelPath?: string;
 }
 
 export interface MobileProjectScheduleItem {
@@ -173,6 +192,40 @@ export interface MobileProjectSchedulesSummary {
     sha256: string;
     status: 'approved' | 'pending_consent';
   }>;
+}
+
+export interface MobileProjectChangeFileSummary {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  additions: number;
+  deletions: number;
+}
+
+export interface MobileProjectChangeSummary {
+  id: string;
+  botId: string;
+  sessionId: string;
+  runId: string;
+  workspaceState: 'applied' | 'undone';
+  isReversible: boolean;
+  files: MobileProjectChangeFileSummary[];
+  fileCount: number;
+  additions: number;
+  deletions: number;
+  createdAt: number;
+}
+
+export interface MobileProjectChangeFileDiff extends MobileProjectChangeFileSummary {
+  unifiedDiff: string;
+  hunks: Array<{
+    header: string;
+    lines: Array<{ type: 'context' | 'add' | 'del'; oldLine?: number; newLine?: number; text: string }>;
+  }>;
+}
+
+export interface MobileProjectChangeDetail extends MobileProjectChangeSummary {
+  unifiedDiff: string;
+  diffs: MobileProjectChangeFileDiff[];
 }
 
 export type MobileCapabilitiesCollection = ReadonlySet<string> | readonly string[];
@@ -255,6 +308,7 @@ export async function listRemoteProjectDir(
     relDir?: string;
     filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
     sort?: 'name' | 'recent';
+    includeFrontmatter?: boolean;
   },
 ): Promise<MobileProjectDirResponse> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
@@ -278,6 +332,26 @@ export async function writeRemoteProjectFile(
 ): Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.write', params);
+}
+
+export async function patchRemoteProjectFrontmatter(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, MobileProjectFrontmatterValue | null>;
+    expectedSha256?: string;
+  },
+): Promise<{
+  relPath: string;
+  sha256: string;
+  bytes: number;
+  mtimeMs: number;
+  frontmatter?: Record<string, MobileProjectFrontmatterValue>;
+}> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.files.patchFrontmatter', params);
 }
 
 export async function updateRemoteProjectFrontmatter(
@@ -312,6 +386,30 @@ export async function createRemoteProjectEntry(
 ): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.createEntry', params);
+}
+
+export async function uploadRemoteProjectFile(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: MobileProjectFileUploadParams,
+): Promise<MobileProjectFileUploadResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return uploadProjectFileChunked(active, params);
+}
+
+export async function downloadRemoteProjectFile(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relPath: string;
+    transport?: string;
+    signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
+  },
+): Promise<MobileProjectFileDownloadResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return downloadProjectFileChunked(active, params);
 }
 
 export async function renameRemoteProjectEntry(
@@ -433,4 +531,125 @@ export async function approveRemoteProjectAutomation(
     automationKey: params.key,
     sha256: params.sha256,
   });
+}
+
+function normalizeRelPathLocal(raw: string): string {
+  return raw.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/').replace(/\/$/, '');
+}
+
+function extractTopicDirectoryKeyLocal(relPath: string): string | undefined {
+  const clean = normalizeRelPathLocal(relPath);
+  if (!clean) return undefined;
+  const parts = clean.split('/').filter(Boolean);
+  if (parts.length < 2) return undefined;
+  return parts.length >= 3 ? `${parts[0]}/${parts[1]}` : parts[0];
+}
+
+/**
+ * Local zero-LLM fallback matching host `evaluateProjectCrossTopicNudge` so mobile & iPad
+ * surface consistent cross-directory topic-shift nudges even on older hosts or offline.
+ */
+export function evaluateLocalProjectCrossTopicNudge(params: {
+  sessionReferencedRelPaths: readonly string[];
+  turnCount: number;
+  openedFileRelPath: string;
+  minTurns?: number;
+}): MobileProjectCrossTopicNudge {
+  const minTurns = params.minTurns ?? 4;
+  if (params.turnCount < minTurns || params.sessionReferencedRelPaths.length === 0) {
+    return { shouldNudge: false };
+  }
+  const targetDir = extractTopicDirectoryKeyLocal(params.openedFileRelPath);
+  if (!targetDir) return { shouldNudge: false };
+  const dirCounts = new Map<string, number>();
+  for (const rel of params.sessionReferencedRelPaths) {
+    const key = extractTopicDirectoryKeyLocal(rel);
+    if (!key) continue;
+    dirCounts.set(key, (dirCounts.get(key) ?? 0) + 1);
+  }
+  let dominantDir: string | undefined;
+  let dominantCount = 0;
+  for (const [dir, count] of dirCounts.entries()) {
+    if (count > dominantCount) {
+      dominantDir = dir;
+      dominantCount = count;
+    }
+  }
+  if (!dominantDir || dominantDir.toLowerCase() === targetDir.toLowerCase()) {
+    return { shouldNudge: false };
+  }
+  if (dirCounts.has(targetDir)) return { shouldNudge: false };
+  return {
+    shouldNudge: true,
+    currentFocusDir: dominantDir,
+    newTargetDir: targetDir,
+    newFileRelPath: normalizeRelPathLocal(params.openedFileRelPath),
+  };
+}
+
+export async function evaluateRemoteProjectCrossTopicNudge(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    sessionReferencedRelPaths: readonly string[];
+    turnCount: number;
+    openedFileRelPath: string;
+  },
+): Promise<MobileProjectCrossTopicNudge> {
+  if (!rpc || !hostSupportsProjects(hostCapabilities)) {
+    return evaluateLocalProjectCrossTopicNudge(params);
+  }
+  try {
+    return await rpc.invoke<MobileProjectCrossTopicNudge>('projects.conversations.evaluateNudge', {
+      sessionReferencedRelPaths: [...params.sessionReferencedRelPaths],
+      turnCount: params.turnCount,
+      openedFileRelPath: params.openedFileRelPath,
+    });
+  } catch {
+    return evaluateLocalProjectCrossTopicNudge(params);
+  }
+}
+
+export async function listRemoteProjectChanges(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+  limit = 30,
+): Promise<MobileProjectChangeSummary[]> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const res = await active.invoke<{ changes?: MobileProjectChangeSummary[] }>('projects.changes.list', {
+    projectId,
+    limit,
+  });
+  return Array.isArray(res?.changes) ? res.changes : [];
+}
+
+export async function getRemoteProjectChange(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+  changeSetId: string,
+): Promise<MobileProjectChangeDetail> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke<MobileProjectChangeDetail>('projects.changes.get', { projectId, changeSetId });
+}
+
+export async function undoRemoteProjectChange(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+  changeSetId: string,
+): Promise<{ action: 'undo'; changed: boolean; summary: MobileProjectChangeSummary }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.changes.undo', { projectId, changeSetId });
+}
+
+export async function reapplyRemoteProjectChange(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+  changeSetId: string,
+): Promise<{ action: 'reapply'; changed: boolean; summary: MobileProjectChangeSummary }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  return active.invoke('projects.changes.reapply', { projectId, changeSetId });
 }

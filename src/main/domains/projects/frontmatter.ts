@@ -1,11 +1,392 @@
 import { Document, isMap, parseDocument } from 'yaml';
 import { HostError } from '../../../shared/host';
 import type {
+  FrontmatterValue,
   ProjectDirectoryPropertySchema,
   ProjectFrontmatterValue,
   ProjectManifestV1,
 } from '../../../shared/projects';
 import { normalizeProjectRelPath } from '../../policy/project-scope';
+
+const FRONTMATTER_KEY_RE = /^([a-zA-Z0-9_.-]+):(.*)$/;
+const VALID_KEY_RE = /^[a-zA-Z0-9_.-]+$/;
+const NUMBER_RE = /^-?\d+(?:\.\d+)?$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+export type ParsedFrontmatterMap = Record<string, FrontmatterValue>;
+export type DisplayFrontmatterMap = Record<string, string | string[] | number | boolean>;
+
+function detectEol(text: string): '\r\n' | '\n' {
+  const idx = text.indexOf('\n');
+  if (idx > 0 && text[idx - 1] === '\r') return '\r\n';
+  return '\n';
+}
+
+function unquoteYamlString(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed
+      .slice(1, -1)
+      .replace(/\\(["\\ntr])/g, (_, ch: string) => (ch === 'n' ? '\n' : ch === 't' ? '\t' : ch === 'r' ? '\r' : ch));
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'");
+  }
+  return trimmed;
+}
+
+function stripInlineComment(raw: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === '\\' && inDouble) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(raw[i - 1]!))) {
+      return raw.slice(0, i).trimEnd();
+    }
+  }
+  return raw.trimEnd();
+}
+
+function splitInlineYamlArray(inner: string): string[] {
+  const items: string[] = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch === '\\' && inDouble && i + 1 < inner.length) {
+      current += ch + inner[i + 1]!;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += ch;
+      continue;
+    }
+    if (ch === ',' && !inSingle && !inDouble) {
+      const cleaned = unquoteYamlString(current);
+      if (cleaned) items.push(cleaned);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  const tail = unquoteYamlString(current);
+  if (tail) items.push(tail);
+  return items;
+}
+
+function parseYamlScalar(rawInput: string): FrontmatterValue {
+  const trimmed = stripInlineComment(rawInput).trim();
+  if (!trimmed || trimmed === 'null' || trimmed === '~') return null;
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return splitInlineYamlArray(trimmed.slice(1, -1));
+  }
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return unquoteYamlString(trimmed);
+  }
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (ISO_DATE_RE.test(trimmed)) return trimmed;
+  if (NUMBER_RE.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+  }
+  return trimmed;
+}
+
+function locateFrontmatterBlock(content: string): {
+  eol: '\r\n' | '\n';
+  headerEndIdx: number;
+  blockText: string;
+  bodyText: string;
+} | null {
+  const eol = detectEol(content);
+  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return null;
+  const openLen = content.startsWith('---\r\n') ? 5 : 4;
+  const rest = content.slice(openLen);
+  // Empty frontmatter block (`---\n---`)
+  if (rest.startsWith('---') && (rest.length === 3 || rest[3] === '\n' || rest[3] === '\r')) {
+    const closeMatch = rest.match(/^---(?:\r?\n|$)/);
+    const consumed = closeMatch ? closeMatch[0].length : 3;
+    return {
+      eol,
+      headerEndIdx: openLen + consumed,
+      blockText: '',
+      bodyText: rest.slice(consumed),
+    };
+  }
+  const endMatch = rest.match(/\r?\n---(?:\r?\n|$)/);
+  if (!endMatch || endMatch.index === undefined) return null;
+  const blockText = rest.slice(0, endMatch.index);
+  const bodyStart = endMatch.index + endMatch[0].length;
+  return {
+    eol,
+    headerEndIdx: openLen + bodyStart,
+    blockText,
+    bodyText: rest.slice(bodyStart),
+  };
+}
+
+/**
+ * Full-featured zero-dependency YAML frontmatter parser supporting scalars,
+ * quoted strings with escapes, booleans, numbers, dates, null values,
+ * inline bracketed lists, and multi-line `- item` YAML lists.
+ */
+export function parseMarkdownFrontmatterFull(content: string): ParsedFrontmatterMap | undefined {
+  const located = locateFrontmatterBlock(content);
+  if (!located || !located.blockText.trim()) return undefined;
+
+  const lines = located.blockText.split(/\r?\n/);
+  const result: ParsedFrontmatterMap = {};
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]!;
+    if (!rawLine.trim() || rawLine.trimStart().startsWith('#')) continue;
+    // Skip indented nested lines not directly following a list key
+    if (/^\s/.test(rawLine)) continue;
+
+    const match = FRONTMATTER_KEY_RE.exec(rawLine);
+    if (!match) continue;
+    const key = match[1]!;
+    const rawVal = stripInlineComment(match[2] ?? '').trim();
+
+    if (!rawVal) {
+      // Collect following indented `- item` list lines (if any).
+      const listItems: string[] = [];
+      let sawNestedObject = false;
+      let j = i + 1;
+      while (j < lines.length) {
+        const nextLine = lines[j]!;
+        if (!nextLine.trim() || nextLine.trimStart().startsWith('#')) {
+          j += 1;
+          continue;
+        }
+        if (!/^\s/.test(nextLine)) break;
+        const itemMatch = /^\s+-\s*(.*)$/.exec(nextLine);
+        if (itemMatch) {
+          const itemRaw = stripInlineComment(itemMatch[1] ?? '').trim();
+          const parsedItem = unquoteYamlString(itemRaw);
+          if (parsedItem) listItems.push(parsedItem);
+        } else {
+          sawNestedObject = true;
+        }
+        j += 1;
+      }
+      if (listItems.length > 0) {
+        result[key] = listItems;
+        i = j - 1;
+      } else if (sawNestedObject) {
+        // Leave untouched complex nested YAML blocks out of flat scalar table map.
+        i = j - 1;
+      } else {
+        result[key] = null;
+      }
+      continue;
+    }
+
+    result[key] = parseYamlScalar(rawVal);
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/**
+ * Backwards-compatible frontmatter parser returning display-safe non-null values
+ * for `ProjectFileEntry` and `ProjectFileReadResult`.
+ */
+export function parseMarkdownFrontmatter(content: string): DisplayFrontmatterMap | undefined {
+  const full = parseMarkdownFrontmatterFull(content);
+  if (!full) return undefined;
+  const out: DisplayFrontmatterMap = {};
+  for (const [key, val] of Object.entries(full)) {
+    if (val === null) continue;
+    out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function formatYamlString(val: string): string {
+  if (val === '') return '""';
+  const needsQuotes =
+    /^\s|\s$/.test(val) ||
+    val === 'true' ||
+    val === 'false' ||
+    val === 'null' ||
+    val === '~' ||
+    NUMBER_RE.test(val) ||
+    /[:#[\]{}&*!|>'"%@`,?\n\r]/.test(val);
+  if (!needsQuotes) return val;
+  const escaped = val
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t');
+  return `"${escaped}"`;
+}
+
+function formatYamlEntry(
+  key: string,
+  value: FrontmatterValue,
+  eol: '\r\n' | '\n',
+  preferMultilineList = false,
+): string {
+  if (value === null) {
+    return `${key}: null`;
+  }
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return `${key}: ${String(value)}`;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return `${key}: []`;
+    if (preferMultilineList || value.length > 4 || value.some((item) => item.includes(',') || item.length > 28)) {
+      return `${key}:${eol}${value.map((item) => `  - ${formatYamlString(item)}`).join(eol)}`;
+    }
+    return `${key}: [${value.map((item) => formatYamlString(item)).join(', ')}]`;
+  }
+  return `${key}: ${formatYamlString(value)}`;
+}
+
+interface FrontmatterSegment {
+  kind: 'raw' | 'entry';
+  key?: string;
+  lines: string[];
+  wasMultilineList?: boolean;
+}
+
+function segmentFrontmatterLines(lines: string[]): FrontmatterSegment[] {
+  const segments: FrontmatterSegment[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (!line.trim() || line.trimStart().startsWith('#') || /^\s/.test(line)) {
+      segments.push({ kind: 'raw', lines: [line] });
+      i += 1;
+      continue;
+    }
+    const match = FRONTMATTER_KEY_RE.exec(line);
+    if (!match) {
+      segments.push({ kind: 'raw', lines: [line] });
+      i += 1;
+      continue;
+    }
+    const key = match[1]!;
+    const entryLines = [line];
+    let wasMultilineList = false;
+    let j = i + 1;
+    while (j < lines.length) {
+      const next = lines[j]!;
+      if (/^\s/.test(next) && next.trim().length > 0) {
+        if (/^\s+-\s/.test(next)) wasMultilineList = true;
+        entryLines.push(next);
+        j += 1;
+      } else {
+        break;
+      }
+    }
+    segments.push({ kind: 'entry', key, lines: entryLines, wasMultilineList });
+    i = j;
+  }
+  return segments;
+}
+
+/**
+ * Format-preserving Markdown frontmatter patcher:
+ * - Preserves original line endings (`\n` vs `\r\n`), existing key order, comments,
+ *   and untouched complex/nested YAML keys.
+ * - Prepends a clean `---` block when the document has no frontmatter yet.
+ * - Passing `undefined` deletes a key; passing `null` deletes a key cleanly.
+ */
+export function patchMarkdownFrontmatter(
+  sourceText: string,
+  patch: Record<string, FrontmatterValue | undefined>,
+): string {
+  const normalizedEntries: Array<[string, FrontmatterValue | undefined]> = [];
+  for (const [rawKey, rawVal] of Object.entries(patch)) {
+    const key = rawKey.trim();
+    if (!key || !VALID_KEY_RE.test(key)) {
+      throw new HostError('INVALID_FIELD', { field: 'patch', key: rawKey });
+    }
+    if (
+      rawVal !== undefined &&
+      rawVal !== null &&
+      typeof rawVal !== 'string' &&
+      typeof rawVal !== 'number' &&
+      typeof rawVal !== 'boolean' &&
+      !(Array.isArray(rawVal) && rawVal.every((item) => typeof item === 'string'))
+    ) {
+      throw new HostError('INVALID_FIELD', { field: 'patch', key });
+    }
+    const cleanVal = Array.isArray(rawVal) ? rawVal.map((item) => item.trim()).filter(Boolean) : rawVal;
+    normalizedEntries.push([key, cleanVal]);
+  }
+  if (normalizedEntries.length === 0) return sourceText;
+
+  const located = locateFrontmatterBlock(sourceText);
+  if (!located) {
+    const eol = detectEol(sourceText);
+    const createdLines: string[] = [];
+    for (const [key, val] of normalizedEntries) {
+      if (val === undefined || val === null) continue;
+      createdLines.push(formatYamlEntry(key, val, eol));
+    }
+    if (createdLines.length === 0) return sourceText;
+    const prefix = `---${eol}${createdLines.join(eol)}${eol}---${eol}`;
+    const separator = sourceText.startsWith('\n') || sourceText.startsWith('\r\n') || !sourceText ? '' : eol;
+    return `${prefix}${separator}${sourceText}`;
+  }
+
+  const { eol, blockText, bodyText } = located;
+  const rawLines = blockText ? blockText.split(/\r?\n/) : [];
+  const segments = segmentFrontmatterLines(rawLines);
+  const patchMap = new Map<string, FrontmatterValue | undefined>(normalizedEntries);
+  const handledKeys = new Set<string>();
+
+  const outLines: string[] = [];
+  for (const seg of segments) {
+    if (seg.kind === 'raw' || !seg.key || !patchMap.has(seg.key)) {
+      outLines.push(...seg.lines);
+      continue;
+    }
+    handledKeys.add(seg.key);
+    const nextVal = patchMap.get(seg.key);
+    if (nextVal === undefined || nextVal === null) {
+      // Key deleted cleanly.
+      continue;
+    }
+    outLines.push(...formatYamlEntry(seg.key, nextVal, eol, seg.wasMultilineList).split(eol));
+  }
+
+  for (const [key, val] of normalizedEntries) {
+    if (handledKeys.has(key) || val === undefined || val === null) continue;
+    outLines.push(...formatYamlEntry(key, val, eol).split(eol));
+  }
+
+  const nextBlock = outLines.join(eol);
+  if (!nextBlock.trim()) {
+    return bodyText.replace(/^\r?\n/, '');
+  }
+  return `---${eol}${nextBlock}${eol}---${eol}${bodyText}`;
+}
 
 export interface FrontmatterSlices {
   hasFrontmatter: boolean;

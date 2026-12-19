@@ -11,6 +11,7 @@ export * from './local-image-href';
 export * from './long-message';
 export * from './markdown-fences';
 export * from './mermaid-autofix';
+export * from './pdf-citations';
 export * from './reading-navigation';
 export * from './search';
 export * from './session-status';

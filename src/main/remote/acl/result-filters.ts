@@ -32,6 +32,20 @@ import {
 import { createProjectRpcResultFilters } from './project-result-filters';
 import type { PrincipalAclPolicy } from './types';
 
+type BotSessionAclRow = Item & {
+  botId?: string;
+  projectId?: string;
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
+};
+
+type GroupSessionAclRow = Item & {
+  groupChatId?: string;
+  projectId?: string;
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
+};
+
 export interface RpcResultFilterContext {
   store: Store;
   readBotId: (input: Data) => string;
@@ -100,11 +114,8 @@ function isTurnChangeSetReadable(
   if (botId && sessionId) {
     const mode = getBotGrantMode(policy, botId);
     if (!isBotReadable(mode)) return false;
-    const sess = ctx.store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-      STORE_TABLES.bot_sessions,
-      sessionId,
-    );
-    return Boolean(sess && sess.botId === botId && canAccessSession(policy, mode, sess));
+    const sess = ctx.store.get<BotSessionAclRow>(STORE_TABLES.bot_sessions, sessionId);
+    return Boolean(sess && sess.botId === botId && canAccessSession(policy, mode, sess, { store: ctx.store, botId }));
   }
   if (runId) {
     const run = ctx.store.get<Run>(STORE_TABLES.runs, runId);
@@ -167,11 +178,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           const mode = getBotGrantMode(policy, entity.id);
           if (!isBotReadable(mode)) return false;
           if (entity.sessionId) {
-            const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-              'bot_sessions',
-              entity.sessionId,
-            );
-            return Boolean(sess && canAccessSession(policy, mode, sess));
+            const sess = ctx.store.get<BotSessionAclRow>('bot_sessions', entity.sessionId);
+            return Boolean(sess && canAccessSession(policy, mode, sess, { store: ctx.store, botId: entity.id }));
           }
           return true;
         }
@@ -183,11 +191,10 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           const gc = ctx.store.get<Item & { memberBotIds?: string[] }>('group_chats', entity.id);
           if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
           if (entity.sessionId) {
-            const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-              'group_sessions',
-              entity.sessionId,
+            const sess = ctx.store.get<GroupSessionAclRow>('group_sessions', entity.sessionId);
+            return Boolean(
+              sess && canAccessGroupSession(policy, mode, sess, { store: ctx.store, groupChatId: entity.id }),
             );
-            return Boolean(sess && canAccessGroupSession(policy, mode, sess));
           }
           return true;
         }
@@ -203,6 +210,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           !owner &&
           (item.kind === 'mcp_auth_required' ||
             item.kind === 'memory_candidate' ||
+            item.kind === 'project_memory_proposal' ||
             item.kind === 'flow_optimization' ||
             item.kind === 'skill_learning_suggestion' ||
             item.kind === 'proactive_feedback' ||
@@ -259,6 +267,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           !owner &&
           (entry.kind === 'mcp_auth_required' ||
             entry.kind === 'memory_candidate' ||
+            entry.kind === 'project_memory_proposal' ||
             entry.kind === 'flow_optimization' ||
             entry.kind === 'skill_learning_suggestion' ||
             entry.kind === 'proactive_feedback' ||
@@ -429,8 +438,10 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       return value
         .filter((item) => {
           if (!item || typeof item !== 'object') return false;
-          const sess = item as { ownerPrincipalId?: string; visibility?: 'private' | 'shared' };
-          return canAccessGroupSession(policy, groupMode, sess);
+          return canAccessGroupSession(policy, groupMode, item as GroupSessionAclRow, {
+            store: ctx.store,
+            groupChatId,
+          });
         })
         .map((item) => {
           const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = item as Record<string, unknown>;
@@ -506,8 +517,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       const botMode = getBotGrantMode(policy, botId);
       return value.filter((item) => {
         if (!item || typeof item !== 'object') return false;
-        const sess = item as { ownerPrincipalId?: string; visibility?: 'private' | 'shared' };
-        return canAccessSession(policy, botMode, sess);
+        return canAccessSession(policy, botMode, item as BotSessionAclRow, { store: ctx.store, botId });
       });
     },
   },
@@ -521,9 +531,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       return value
         .filter((entry) => {
           if (!entry || typeof entry !== 'object') return false;
-          const sess = (entry as { session?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' } })
-            .session;
-          return Boolean(sess && canAccessSession(policy, botMode, sess));
+          const sess = (entry as { session?: BotSessionAclRow }).session;
+          return Boolean(sess && canAccessSession(policy, botMode, sess, { store: ctx.store, botId }));
         })
         .map((entry) => {
           if (memoryAllowed || !entry || typeof entry !== 'object') return entry;
@@ -790,10 +799,12 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         if (!isBotReadable(mode)) return false;
         const sessionId = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
         if (!sessionId) return false;
-        const sess = ctx.store.get<
-          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-        >('bot_sessions', sessionId);
-        return Boolean(sess && sess.botId === row.botId && canAccessSession(policy, mode, sess));
+        const sess = ctx.store.get<BotSessionAclRow>('bot_sessions', sessionId);
+        return Boolean(
+          sess &&
+            sess.botId === row.botId &&
+            canAccessSession(policy, mode, sess, { store: ctx.store, botId: row.botId }),
+        );
       });
     },
   },
@@ -813,11 +824,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         const mode = getBotGrantMode(policy, row.parentBotId);
         if (!isBotReadable(mode)) return false;
         if (row.parentSessionId) {
-          const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            'bot_sessions',
-            row.parentSessionId,
-          );
-          return Boolean(sess && canAccessSession(policy, mode, sess));
+          const sess = ctx.store.get<BotSessionAclRow>('bot_sessions', row.parentSessionId);
+          return Boolean(sess && canAccessSession(policy, mode, sess, { store: ctx.store, botId: row.parentBotId }));
         }
         // Fail-closed when parentSessionId is absent: verify ownership via parentRunId or childRunId.
         if (row.parentRunId) {
@@ -855,19 +863,18 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           const gMode = getGroupGrantMode(policy, groupChatId);
           if (!isGroupReadable(gMode)) return false;
           if (meta.sessionId) {
-            const gSess = ctx.store.get<
-              Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-            >(STORE_TABLES.group_sessions, meta.sessionId);
-            return Boolean(gSess && gSess.groupChatId === groupChatId && canAccessGroupSession(policy, gMode, gSess));
+            const gSess = ctx.store.get<GroupSessionAclRow>(STORE_TABLES.group_sessions, meta.sessionId);
+            return Boolean(
+              gSess &&
+                gSess.groupChatId === groupChatId &&
+                canAccessGroupSession(policy, gMode, gSess, { store: ctx.store, groupChatId }),
+            );
           }
           return resolveAttachmentUploaderPrincipalId(meta) === policy.id;
         }
         if (meta.sessionId) {
-          const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            STORE_TABLES.bot_sessions,
-            meta.sessionId,
-          );
-          return Boolean(sess && canAccessSession(policy, mode, sess));
+          const sess = ctx.store.get<BotSessionAclRow>(STORE_TABLES.bot_sessions, meta.sessionId);
+          return Boolean(sess && canAccessSession(policy, mode, sess, { store: ctx.store, botId }));
         }
         return resolveAttachmentUploaderPrincipalId(meta) === policy.id;
       });
@@ -916,10 +923,10 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         if (!isBotReadable(mode)) continue;
         let verified = false;
         if (sessionId) {
-          const sess = ctx.store.get<
-            Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-          >(STORE_TABLES.bot_sessions, sessionId);
-          if (!sess || sess.botId !== botId || !canAccessSession(policy, mode, sess)) continue;
+          const sess = ctx.store.get<BotSessionAclRow>(STORE_TABLES.bot_sessions, sessionId);
+          if (!sess || sess.botId !== botId || !canAccessSession(policy, mode, sess, { store: ctx.store, botId })) {
+            continue;
+          }
           verified = true;
         }
         if (runId) {
@@ -1038,7 +1045,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       >(STORE_TABLES.bot_sessions)) {
         if (sess.archived || typeof sess.botId !== 'string') continue;
         const botMode = authorizedBotModeById.get(sess.botId);
-        if (!botMode || !canAccessSession(policy, botMode, sess)) continue;
+        if (!botMode || !canAccessSession(policy, botMode, sess, { store: ctx.store, botId: sess.botId })) continue;
         if (sess.modelOverride?.kind === 'direct' && typeof sess.modelOverride.modelId === 'string') {
           usedModelIds.add(sess.modelOverride.modelId);
         }

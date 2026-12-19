@@ -393,7 +393,7 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </Pressable>
         ) : null}
 
-        {editingMemory && item.kind === 'memory_candidate' ? (
+        {editingMemory && (item.kind === 'memory_candidate' || item.kind === 'project_memory_proposal') ? (
           <View style={{ gap: 8 }}>
             <TextInput
               multiline
@@ -534,15 +534,19 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
                   </Pressable>
                 ) : null}
               </>
-            ) : item.kind === 'memory_candidate' ? (
+            ) : item.kind === 'memory_candidate' || item.kind === 'project_memory_proposal' ? (
               <>
                 <Pressable
                   disabled={busy}
                   onPress={() => {
                     const rawText =
-                      typeof item.payload.text === 'string' && item.payload.text.trim()
-                        ? item.payload.text.trim()
-                        : renderedTitle;
+                      item.kind === 'project_memory_proposal'
+                        ? typeof item.payload.proposedContent === 'string' && item.payload.proposedContent.trim()
+                          ? item.payload.proposedContent.trim()
+                          : renderedTitle
+                        : typeof item.payload.text === 'string' && item.payload.text.trim()
+                          ? item.payload.text.trim()
+                          : renderedTitle;
                     setMemoryDraft(rawText);
                     setEditingMemory(true);
                   }}

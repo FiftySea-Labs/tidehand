@@ -343,8 +343,7 @@ test('Desktop Perf-6: Structural performance contracts stay wired across preload
   const groupChat = readFileSync(join(repoRoot, 'src/renderer/features/groups/GroupChatPage.tsx'), 'utf8');
   assert.match(groupChat, /createChatScrollController/);
   assert.match(groupChat, /keyed=\{\(item\) => item\.id\}/);
-  assert.match(groupChat, /streaming=\{isStreaming\(\)\}/);
-  assert.match(groupChat, /disabled=\{readOnly\(\) \|\| isStreaming\(\)\}/);
+  assert.match(groupChat, /<GroupTranscriptRow/);
   assert.match(groupChat, /<Show when=\{props\.panel\.open\}>/);
 
   const flowCanvas = readFileSync(join(repoRoot, 'src/renderer/features/flows/canvas/FlowCanvas.tsx'), 'utf8');

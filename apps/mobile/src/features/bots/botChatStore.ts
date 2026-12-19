@@ -1086,11 +1086,14 @@ export function createBotChatController(
       draftKey?: string;
       requestId?: string;
     }): Promise<{
+      sessionId?: string;
       runId?: string;
       messageId?: string;
       queued?: boolean;
       requestId: string;
       resolvedAttentionId?: string;
+      rolledOverFromSessionId?: string;
+      rolloverReason?: 'daily_idle' | 'context_threshold';
     }> {
       const key = params.requestId ?? params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
       let entry = outbox.get(key);
@@ -1111,10 +1114,13 @@ export function createBotChatController(
         params.clientContext && client.hasNegotiatedCapability(MOBILE_CONTEXT_CAPABILITY),
       );
       const result = await client.invoke<{
+        sessionId?: string;
         runId?: string;
         messageId?: string;
         queued?: boolean;
         resolvedAttentionId?: string;
+        rolledOverFromSessionId?: string;
+        rolloverReason?: 'daily_idle' | 'context_threshold';
       }>('conversations.send', {
         botId: entry.botId,
         sessionId: entry.sessionId,

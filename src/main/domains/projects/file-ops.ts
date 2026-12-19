@@ -20,6 +20,7 @@ import {
 import {
   classifyProjectFileCapability,
   doesPathContainImmutableDir,
+  isPathInExcludedSubdir,
   isPathInImmutableDir,
   normalizeProjectRelPath,
   readProjectImmutableDirsSync,
@@ -63,6 +64,7 @@ export function updateProjectFileFrontmatter(
     expectedSha256?: string;
     isRemote?: boolean;
     isOwner?: boolean;
+    excludedSubdirs?: readonly string[];
   },
 ): {
   relPath: string;
@@ -72,7 +74,17 @@ export function updateProjectFileFrontmatter(
   frontmatter?: Record<string, ProjectFrontmatterValue>;
   content: string;
 } {
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.relPath) });
+  }
   const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, params.relPath, { mustExist: true });
+  if (isPathInExcludedSubdir(realRoot, absPath, params.excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
   const ext = extname(relPath).toLowerCase();
   if (ext !== '.md' && ext !== '.markdown') {
     throw new HostError('FILE_NOT_EDITABLE', { relPath, reason: 'Frontmatter updates only apply to Markdown files.' });
@@ -128,11 +140,33 @@ export function updateProjectFileFrontmatter(
  */
 export function moveProjectEntry(
   project: ProjectRecord,
-  params: { relPath: string; targetParentRelDir?: string; isOwner?: boolean },
+  params: {
+    relPath: string;
+    targetParentRelDir?: string;
+    isOwner?: boolean;
+    excludedSubdirs?: readonly string[];
+  },
 ): { oldRelPath: string; newRelPath: string } {
+  if (params.excludedSubdirs && params.excludedSubdirs.length > 0) {
+    if (isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs)) {
+      throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.relPath) });
+    }
+    if (
+      params.targetParentRelDir &&
+      isPathInExcludedSubdir(project.rootPath, params.targetParentRelDir, params.excludedSubdirs)
+    ) {
+      throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.targetParentRelDir) });
+    }
+  }
   const src = resolveSafeProjectPath(project.rootPath, params.relPath, { mustExist: true });
   const targetParent = normalizeProjectRelPath(params.targetParentRelDir ?? '');
   const dstDir = resolveSafeProjectPath(project.rootPath, targetParent, { allowEmpty: true, mustExist: true });
+  if (
+    isPathInExcludedSubdir(src.realRoot, src.absPath, params.excludedSubdirs) ||
+    isPathInExcludedSubdir(dstDir.realRoot, dstDir.absPath, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: src.relPath });
+  }
   if (!statSync(dstDir.absPath).isDirectory()) {
     throw new HostError('INVALID_DIRECTORY', { relDir: targetParent });
   }
@@ -147,6 +181,9 @@ export function moveProjectEntry(
   }
 
   const dst = resolveSafeProjectPath(project.rootPath, newRelPath);
+  if (isPathInExcludedSubdir(dst.realRoot, dst.absPath, params.excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: dst.relPath });
+  }
   if (existsSync(dst.absPath)) {
     throw new HostError('FILE_ALREADY_EXISTS', { relPath: dst.relPath });
   }
@@ -205,8 +242,17 @@ export function saveProjectAsset(
     dataBase64: string;
     isRemote?: boolean;
     isOwner?: boolean;
+    excludedSubdirs?: readonly string[];
   },
 ): { relPath: string; markdownRelPath: string; bytes: number } {
+  if (
+    params.currentRelPath &&
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, params.currentRelPath, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.currentRelPath) });
+  }
   const cleanB64 = params.dataBase64.replace(/^data:[^;]+;base64,/, '').trim();
   const maxBase64Chars = Math.ceil((MAX_SAVED_ASSET_BYTES * 4) / 3) + 16;
   if (cleanB64.length > maxBase64Chars) {
@@ -257,6 +303,9 @@ export function saveProjectAsset(
 
   if (!params.isOwner && isPathInImmutableDir(finalAssetsDir.realRoot, finalAssetsDir.absPath, immutableDirs).blocked) {
     throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: finalAssetsDir.relPath });
+  }
+  if (isPathInExcludedSubdir(finalAssetsDir.realRoot, finalAssetsDir.absPath, params.excludedSubdirs)) {
+    throw new HostError('FORBIDDEN', { reason: 'Target asset directory is outside your allowed project scope.' });
   }
 
   if (!existsSync(finalAssetsDir.absPath)) {
@@ -347,7 +396,7 @@ export function importLocalProjectFiles(
 export function previewProjectFile(
   project: ProjectRecord,
   rawRelPath: string,
-  options: { requestedSheet?: string; isRemote?: boolean } = {},
+  options: { requestedSheet?: string; isRemote?: boolean; excludedSubdirs?: readonly string[] } = {},
 ): UnifiedFilePreviewBody & {
   relPath: string;
   name: string;
@@ -356,7 +405,17 @@ export function previewProjectFile(
   bytes: number;
   mtimeMs: number;
 } {
-  const { relPath, absPath } = resolveSafeProjectPath(project.rootPath, rawRelPath, { mustExist: true });
+  if (
+    options.excludedSubdirs &&
+    options.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, rawRelPath, options.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(rawRelPath) });
+  }
+  const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, rawRelPath, { mustExist: true });
+  if (isPathInExcludedSubdir(realRoot, absPath, options.excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
   const st = statSync(absPath);
   if (!st.isFile()) {
     throw new HostError('INVALID_FIELD', { field: 'relPath', reason: 'Path is not a file.' });

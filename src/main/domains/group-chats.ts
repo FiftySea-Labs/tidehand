@@ -6,7 +6,6 @@ import {
 } from '../storage/indexed-queries';
 import {
   HostError,
-  type AttachmentMeta,
   type Data,
   type Handlers,
   type Item,
@@ -14,7 +13,6 @@ import {
   type Run,
   type Runs,
   type Store,
-  type UiBlock,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { savedDefaultSelection } from '../models/settings';
@@ -27,6 +25,11 @@ import {
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
+import {
+  collectGroupSessionHandoffNotes,
+  maybeAutoRolloverGroupSession,
+  resolveLinkedProjectForCaller,
+} from './projects/rollover';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import * as entityEnrichment from './entity-list-enrichment';
@@ -70,7 +73,6 @@ import { digest, heading, integer, optionalText, requestId, terminal, text, vers
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow, type CompactionSummarizer } from './context';
 import { localDateString } from './memory-model';
 import { removeSessionMemorySnapshots } from './memory-prompt';
-import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
 import {
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
@@ -83,11 +85,34 @@ import {
   renderMentionDisplayText,
 } from './group-mentions';
 
-export const GROUP_CHATS_TABLE = 'group_chats';
-export const GROUP_SESSIONS_TABLE = 'group_sessions';
-export const GROUP_MESSAGES_TABLE = 'group_messages';
-export const GROUP_ROUNDS_TABLE = 'group_rounds';
-export const GROUP_REQUESTS_TABLE = 'group_requests';
+import {
+  GROUP_CHATS_TABLE,
+  GROUP_MESSAGES_TABLE,
+  GROUP_REQUESTS_TABLE,
+  GROUP_ROUNDS_TABLE,
+  GROUP_SESSIONS_TABLE,
+  type GroupChat,
+  type GroupDefaultResponder,
+  type GroupMessage,
+  type GroupRequestReceipt,
+  type GroupRound,
+  type GroupRoutingReason,
+  type GroupSession,
+} from './group-chat-types';
+
+export {
+  GROUP_CHATS_TABLE,
+  GROUP_MESSAGES_TABLE,
+  GROUP_REQUESTS_TABLE,
+  GROUP_ROUNDS_TABLE,
+  GROUP_SESSIONS_TABLE,
+  type GroupChat,
+  type GroupDefaultResponder,
+  type GroupMessage,
+  type GroupRound,
+  type GroupRoutingReason,
+  type GroupSession,
+};
 
 const MAX_GROUP_MEMBERS = 8;
 const MAX_GROUP_NAME_CHARS = 80;
@@ -95,103 +120,6 @@ const MAX_GROUP_SUMMARY_CHARS = 240;
 const MAX_GROUP_INSTRUCTIONS_CHARS = 4_000;
 const MAX_TRANSCRIPT_MESSAGES = 30;
 const MAX_TRANSCRIPT_CHARS = 30_000;
-
-export type GroupDefaultResponder = 'lead' | 'mentions_only' | 'auto';
-
-export interface GroupChat extends Item {
-  id: string;
-  version: number;
-  name: string;
-  summary?: string;
-  groupId?: string;
-  memberBotIds: string[];
-  leadBotId: string;
-  defaultResponder: GroupDefaultResponder;
-  allowHandoff: boolean;
-  instructions?: string;
-  archived: boolean;
-  createdAt: number;
-  updatedAt: number;
-  lastActivityAt: number;
-}
-
-export interface GroupSession extends Item {
-  id: string;
-  version: number;
-  groupChatId: string;
-  title: string;
-  ownerPrincipalId?: string;
-  visibility?: 'private' | 'shared';
-  nextSeq: number;
-  completedSeq: number;
-  botCursors: Record<string, GroupBotCursor>;
-  botCompactions?: Record<string, GroupBotCompaction>;
-  pinned?: boolean;
-  lastReadAt?: number;
-  readByPrincipal?: Record<string, number>;
-  lastBotMessageAt?: number;
-  archived: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export type GroupRoutingReason = 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
-
-export interface GroupMessage extends Item {
-  id: string;
-  groupChatId: string;
-  groupSessionId: string;
-  seq: number;
-  roundId?: string;
-  sender: {
-    kind: 'user' | 'bot' | 'system';
-    principalId?: string;
-    botId?: string;
-    displayName: string;
-  };
-  text: string;
-  mentionedBotIds?: string[];
-  mentionedAll?: boolean;
-  replyToMessageId?: string;
-  replyPreview?: string;
-  runId?: string;
-  routingMeta?: {
-    reason: GroupRoutingReason;
-    fromBotId?: string;
-    confidence?: number;
-  };
-  attachments?: AttachmentMeta[];
-  cardAction?: MessageCardActionMeta;
-  uiBlocks?: UiBlock[];
-  systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped';
-  hiddenNoReply?: boolean;
-  createdAt: number;
-}
-
-export interface GroupRound extends Item {
-  id: string;
-  groupChatId: string;
-  groupSessionId: string;
-  triggerMessageId: string;
-  originPrincipalId: string;
-  status: 'running' | 'completed' | 'cancelled' | 'failed';
-  targetBotIds: string[];
-  activeRunIds: string[];
-  completedRunIds: string[];
-  hopCount: number;
-  replyCount: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-type GroupRequestReceipt = Item & {
-  fingerprint: string;
-  groupChatId: string;
-  groupSessionId: string;
-  messageId: string;
-  roundId?: string;
-  runIds: string[];
-};
 
 /**
  * Native Multi-BOT Group Chat domain.
@@ -210,8 +138,10 @@ export function createGroupChats(
     onGroupChanged?: (groupChatId: string, groupSessionId?: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
     getCompactionSummarizer?: () => CompactionSummarizer | undefined;
+    now?: () => number;
   },
 ) {
+  const clockNow = extras?.now ?? Date.now;
   const groupTurnCtx = createGroupTurnContextManager(store);
   const groupAutoCompactor = createGroupAutoCompactor(store, extras?.getCompactionSummarizer);
 
@@ -255,15 +185,19 @@ export function createGroupChats(
     title: string,
     ownerPrincipalId: string,
     visibility: 'private' | 'shared',
+    meta?: { projectId?: string; rolloverFromSessionId?: string; handoffSummary?: string },
   ): GroupSession {
-    const now = Date.now();
+    const now = clockNow();
     return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
       id: `gsess_${randomUUID()}`,
       version: 1,
       groupChatId,
+      ...(meta?.projectId ? { projectId: meta.projectId } : {}),
       title,
       ownerPrincipalId,
       visibility,
+      ...(meta?.rolloverFromSessionId ? { rolloverFromSessionId: meta.rolloverFromSessionId } : {}),
+      ...(meta?.handoffSummary ? { handoffSummary: meta.handoffSummary } : {}),
       nextSeq: 0,
       completedSeq: 0,
       botCursors: {},
@@ -279,7 +213,7 @@ export function createGroupChats(
     messageText: string,
     extra: Partial<GroupMessage> = {},
   ): GroupMessage {
-    const now = Date.now();
+    const now = clockNow();
     const seq = session.nextSeq + 1;
     const updatedSession: GroupSession = {
       ...session,
@@ -517,6 +451,9 @@ export function createGroupChats(
     let { frozenWorkspaceDoc, frozenGroupMemory } = freezeSnapshotsForCursor(cursor);
     let workspaceDoc = frozenWorkspaceDoc.frozenDoc;
 
+    const allMessages = listSessionMessages(groupChatId, groupSessionId);
+    const handoffNotes = collectGroupSessionHandoffNotes(session, allMessages);
+
     const canUseSharedCompaction = !nonOwnerRun || visibleMemberBots.length >= groupChat.memberBotIds.length;
     const initialCompaction = canUseSharedCompaction ? session.botCompactions?.[bot.id] : undefined;
     const buildGroupSystem = (compactionSummary?: string) =>
@@ -533,6 +470,7 @@ export function createGroupChats(
         workspaceDoc,
         frozenMemoryBlock: frozenGroupMemory?.snapshot.renderedBlock,
         compactionSummary,
+        ...(handoffNotes.length > 0 ? { handoffNotes } : {}),
       });
     let assembledGroup = buildGroupSystem(initialCompaction?.summary);
     let systemSegments = assembledGroup.segments;
@@ -540,7 +478,6 @@ export function createGroupChats(
     const handoffSystem = [`You are ${bot.name}.`, bot.role, `Group chat: ${groupChat.name}`].join('\n');
 
     // Dynamic User Turn Delta (placed in user message to preserve System Prompt cache).
-    const allMessages = listSessionMessages(groupChatId, groupSessionId);
     const triggerMessageId = typeof run.request.input?.messageId === 'string' ? run.request.input.messageId : undefined;
     const triggerMessage = triggerMessageId ? allMessages.find((m) => m.id === triggerMessageId) : undefined;
 
@@ -1438,19 +1375,11 @@ export function createGroupChats(
       const result = store.transaction(() => {
         const groupChat = getActiveGroupChat(groupChatId);
         const requestedSessionId = optionalText(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-        const session = requestedSessionId
-          ? getGroupSession(groupChatId, requestedSessionId, true)
-          : (latestActiveSessionForPrincipal(groupChatId, principalId, groupMode) ??
-            createSessionRecord(
-              groupChatId,
-              heading(renderMentionDisplayText(rawText), groupChat.name),
-              principalId,
-              principalId === OWNER_PRINCIPAL_ID || groupMode === 'chat_shared' ? 'shared' : 'private',
-            ));
+        const linkedProject = resolveLinkedProjectForCaller(store, 'group', groupChatId, callerPolicy);
 
         const receiptKey = `${groupChatId}:${principalId}:${reqId}`;
         const fingerprint = buildGroupSendFingerprint({
-          groupSessionId: session.id,
+          groupSessionId: requestedSessionId ?? '',
           rawText,
           replyToMessageId,
           attachmentIds,
@@ -1462,11 +1391,50 @@ export function createGroupChats(
           return {
             groupChatId: previous.groupChatId,
             groupSessionId: previous.groupSessionId,
+            sessionId: previous.groupSessionId,
             messageId: previous.messageId,
             roundId: previous.roundId,
             runIds: previous.runIds,
+            ...(previous.rolledOverFromSessionId ? { rolledOverFromSessionId: previous.rolledOverFromSessionId } : {}),
+            ...(previous.rolloverReason ? { rolloverReason: previous.rolloverReason } : {}),
           };
         }
+
+        const defaultVisibility: 'private' | 'shared' =
+          principalId === OWNER_PRINCIPAL_ID || groupMode === 'chat_shared' ? 'shared' : 'private';
+        const nextTitle = heading(renderMentionDisplayText(rawText), groupChat.name);
+        const existingSession = requestedSessionId
+          ? getGroupSession(groupChatId, requestedSessionId, true)
+          : latestActiveSessionForPrincipal(groupChatId, principalId, groupMode);
+        const initialSession =
+          existingSession ??
+          createSessionRecord(
+            groupChatId,
+            nextTitle,
+            principalId,
+            defaultVisibility,
+            linkedProject ? { projectId: linkedProject.id } : undefined,
+          );
+        const rollover = maybeAutoRolloverGroupSession({
+          store,
+          groupChat,
+          existingSession,
+          session: initialSession,
+          input,
+          replyToMessageId,
+          principalId,
+          callerPolicy,
+          defaultVisibility,
+          newSessionTitle: nextTitle,
+          nowMs: clockNow(),
+          listMessages: (sid) => listSessionMessages(groupChatId, sid),
+          createSessionRecord,
+          writeHandoffMessage: (s, summary) =>
+            writeGroupMessage(s, { kind: 'system', displayName: 'Handoff' }, summary, { systemEvent: 'handoff' }),
+          reloadSession: (sid) => getGroupSession(groupChatId, sid, true),
+        });
+        const session = rollover.session;
+        const { rolledOverFromSessionId, rolloverReason } = rollover;
 
         // Resolve eligible members (enforcing M18 Confused-Deputy filtering for non-owners).
         const eligibleMembers = eligibleMembersForPrincipal(groupChat, callerPolicy, true);
@@ -1553,15 +1521,14 @@ export function createGroupChats(
         const output = {
           groupChatId,
           groupSessionId: session.id,
+          sessionId: session.id,
           messageId: userMsg.id,
           ...(round ? { roundId: round.id } : {}),
           runIds,
+          ...(rolledOverFromSessionId ? { rolledOverFromSessionId } : {}),
+          ...(rolloverReason ? { rolloverReason } : {}),
         };
-        store.put<GroupRequestReceipt>(GROUP_REQUESTS_TABLE, {
-          id: receiptKey,
-          fingerprint,
-          ...output,
-        });
+        store.put<GroupRequestReceipt>(GROUP_REQUESTS_TABLE, { id: receiptKey, fingerprint, ...output });
         return output;
       });
 

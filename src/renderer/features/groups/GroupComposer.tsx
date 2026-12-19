@@ -20,7 +20,8 @@ import {
   type TrackedDraftMention,
   type TrayContextRef,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
@@ -63,6 +64,11 @@ export function GroupComposer(props: {
   onNotice?: (text: string) => void;
   onCancelMemberRun: (runId: string) => void;
   onCancelRound: () => void;
+  compactMode?: boolean;
+  toastAnchorId?: string;
+  composerCollarSlot?: JSX.Element;
+  quickActionsSlot?: JSX.Element;
+  onRegisterDraftSetter?: (setter: (value: string) => void) => void;
 }) {
   const { t, language } = usePreferences();
   const [draft, setDraft] = createSignal('');
@@ -513,9 +519,26 @@ export function GroupComposer(props: {
     () => true,
     () => registerInlineSpeechHost(),
   );
+  createEffect(
+    () => props.onRegisterDraftSetter,
+    (register) => {
+      register?.((next: string) => {
+        setDraft(next);
+        queueMicrotask(() => editorHandle?.focus());
+      });
+    },
+  );
+
+  const toastAnchorRef = useToastBottomAnchor(
+    untrack(() => props.toastAnchorId || 'group-composer'),
+    () => props.toastAnchorId !== '',
+  );
 
   return (
-    <div ref={useToastBottomAnchor('group-composer')} class="composer-wrap">
+    <div ref={toastAnchorRef} class={['composer-wrap', { 'is-compact': Boolean(props.compactMode) }]}>
+      <Show when={props.quickActionsSlot}>
+        <div class="composer-quick-actions-slot">{props.quickActionsSlot}</div>
+      </Show>
       <Show when={props.activeRuns.length > 0}>
         <div class="group-activity-strip" role="status" data-testid="group-activity-strip">
           <For each={props.activeRuns}>
@@ -603,6 +626,10 @@ export function GroupComposer(props: {
           <div class="group-speech-collar">
             <SpeechTtsBar variant="collar" />
           </div>
+        </Show>
+
+        <Show when={props.composerCollarSlot}>
+          <div class="group-embedded-collar">{props.composerCollarSlot}</div>
         </Show>
 
         <div class="composer composer-group-pill">

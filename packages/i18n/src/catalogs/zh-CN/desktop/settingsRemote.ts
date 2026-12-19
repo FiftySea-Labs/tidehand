@@ -309,4 +309,12 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.deviceRelaySyncPending': '待同步新中继',
   'desktop.settingsRemote.deviceRelaySyncNeedsUpdate': '需升级移动端',
   'desktop.settingsRemote.deviceRelaySyncLegacy': '需重新扫码',
+  'desktop.settingsRemote.allowedProjects': '允许访问的项目',
+  'desktop.settingsRemote.allowedProjectsHint': '授予项目权限时将自动补齐项目关联助手与群聊的基础访问权限。',
+  'desktop.settingsRemote.projectViewOnly': '仅查看',
+  'desktop.settingsRemote.projectCollaborate': '可协作',
+  'desktop.settingsRemote.projectConvIsolated': '各自独立对话',
+  'desktop.settingsRemote.projectConvShared': '共同协作对话',
+  'desktop.settingsRemote.projectExcludedPlaceholder': '输入要隐藏的相对路径（如 05-Journal）',
+  'desktop.settingsRemote.projectExcludedAdd': '隐藏',
 });

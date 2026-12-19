@@ -21,6 +21,7 @@ import type {
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
+import type { MobileProjectSummary } from '../../features/projects/projectClient';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
 import { applyPendingReadQueueToSnapshot, type DurableReadQueueStore } from '../../features/inbox/durableReadQueue';
 import {
@@ -48,6 +49,7 @@ export interface OfflineCacheHydrationDeps {
   setFlowGroups: React.Dispatch<React.SetStateAction<MobileFlowGroup[]>>;
   setSidebarPrefs: React.Dispatch<React.SetStateAction<MobileSidebarPrefs | null>>;
   setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
+  setProjects?: React.Dispatch<React.SetStateAction<MobileProjectSummary[]>>;
   setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
   setSchedules: React.Dispatch<React.SetStateAction<MobileScheduleSummary[]>>;
   setEffectiveAcl: React.Dispatch<React.SetStateAction<EffectiveAclView | null>>;
@@ -78,6 +80,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
     setFlowGroups,
     setSidebarPrefs,
     setGroupChats,
+    setProjects,
     setFlows,
     setSchedules,
     setEffectiveAcl,
@@ -133,6 +136,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       setFlowGroups(hydrated.flowGroups);
       setSidebarPrefs(hydrated.sidebarPrefs);
       setGroupChats(reconciledRoster ? reconciledRoster.groupChats : hydrated.groupChats);
+      setProjects?.(hydrated.projects);
       setFlows(hydrated.flows);
       setSchedules(hydrated.schedules);
       if (hydrated.effectiveAcl) setEffectiveAcl(hydrated.effectiveAcl);
@@ -145,6 +149,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
         hydrated.bots.length > 0 ||
         hydrated.flows.length > 0 ||
         hydrated.groupChats.length > 0 ||
+        hydrated.projects.length > 0 ||
         hydrated.schedules.length > 0 ||
         hydrated.hostSummary !== null ||
         hydrated.effectiveAcl !== null;
@@ -173,6 +178,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
       setHostCapabilities,
       setHostSummary,
       setHydrationState,
+      setProjects,
       setQuietStartUntil,
       setSchedules,
       setSidebarPrefs,

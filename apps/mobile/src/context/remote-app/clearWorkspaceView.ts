@@ -21,6 +21,7 @@ import type {
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
+import type { MobileProjectSummary } from '../../features/projects/projectClient';
 import {
   type createStreamBatcher,
   useAttentionStore,
@@ -44,6 +45,7 @@ export interface ClearWorkspaceViewRefs {
   setFlowGroups: React.Dispatch<React.SetStateAction<MobileFlowGroup[]>>;
   setSidebarPrefs: React.Dispatch<React.SetStateAction<MobileSidebarPrefs | null>>;
   setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
+  setProjects?: React.Dispatch<React.SetStateAction<MobileProjectSummary[]>>;
   setGroupSessionsByChat: React.Dispatch<React.SetStateAction<Record<string, MobileGroupSession[]>>>;
   setGroupMessagesBySession: React.Dispatch<React.SetStateAction<Record<string, MobileGroupMessage[]>>>;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
@@ -80,6 +82,7 @@ export function resetActiveWorkspaceView(refs: ClearWorkspaceViewRefs): void {
   refs.setFlowGroups([]);
   refs.setSidebarPrefs(null);
   refs.setGroupChats([]);
+  refs.setProjects?.([]);
   refs.setGroupSessionsByChat({});
   refs.setGroupMessagesBySession({});
   refs.setConversationsByBot({});

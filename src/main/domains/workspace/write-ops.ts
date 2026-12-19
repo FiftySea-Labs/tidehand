@@ -11,7 +11,8 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
-import { isPathInImmutableDir, isProjectMetadataRelPath } from '../../policy/project-scope';
+import { isPathInExcludedSubdir, isPathInImmutableDir, isProjectMetadataRelPath } from '../../policy/project-scope';
+import { recordProjectToolFileReference } from '../projects/lifecycle';
 import { isProtectedExternalPath, pathExists, resolveExecutorWorkspace } from './path-policy';
 import {
   EDIT_FILE_SPEC,
@@ -182,6 +183,14 @@ export async function executeWorkspaceWrite(
       ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/')
       : resolvedCandidate;
     const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
+    if (
+      ws.excludedSubdirs &&
+      ws.excludedSubdirs.length > 0 &&
+      (isPathInExcludedSubdir(ws.projectRootPath ?? realWorkspace, candidate, ws.excludedSubdirs) ||
+        isPathInExcludedSubdir(ws.projectRootPath ?? realWorkspace, resolvedCandidate, ws.excludedSubdirs))
+    ) {
+      throw new HostError('FILE_NOT_FOUND', { path: displayPath });
+    }
     if (isInsideWorkspace && (isProjectMetadataRelPath(displayPath) || isProjectMetadataRelPath(resolvedRelPath))) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
@@ -215,6 +224,13 @@ export async function executeWorkspaceWrite(
   // callers cannot use distinct error codes as a filesystem existence/content oracle.
   const deferPreApprovalProbe = isGroupChannel || (!lexicallyInsideWorkspace && !trustedOwnerBypass);
   if (deferPreApprovalProbe) {
+    if (
+      ws.excludedSubdirs &&
+      ws.excludedSubdirs.length > 0 &&
+      isPathInExcludedSubdir(ws.projectRootPath ?? realWorkspace, candidate, ws.excludedSubdirs)
+    ) {
+      throw new HostError('FILE_NOT_FOUND');
+    }
     const previewDisplayPath = lexicallyInsideWorkspace
       ? relative(realWorkspace, candidate).replace(/\\/g, '/')
       : candidate;
@@ -378,6 +394,9 @@ export async function executeWorkspaceWrite(
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal: execution.signal,
     });
+    if (isInsideWorkspace) {
+      recordProjectToolFileReference(store, execution.run, ws.projectId, candidate);
+    }
     return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
   }
 
@@ -418,5 +437,8 @@ export async function executeWorkspaceWrite(
     timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
     signal: execution.signal,
   });
+  if (isInsideWorkspace) {
+    recordProjectToolFileReference(store, execution.run, ws.projectId, candidate);
+  }
   return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
 }

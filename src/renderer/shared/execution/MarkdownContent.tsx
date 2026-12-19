@@ -47,7 +47,13 @@ import {
   splitMarkdownSegments,
 } from './markdown-parser';
 
-export { createMarkdownParser, getMarkdownCacheStats };
+import {
+  cleanupOrphanMermaidErrorNode,
+  computeClampedMermaidPngCanvas,
+  rasterizeMermaidSvgToPngBlob,
+} from './mermaid-export';
+
+export { cleanupOrphanMermaidErrorNode, computeClampedMermaidPngCanvas, createMarkdownParser, getMarkdownCacheStats };
 
 const LONG_MESSAGE_COLLAPSE_CHARS = 20_000;
 const LONG_MESSAGE_PREVIEW_CHARS = 3_000;
@@ -348,93 +354,6 @@ let mermaidSeq = 0;
 const mermaidCache = new Map<string, string>();
 const MERMAID_CACHE_LIMIT = 80;
 
-const MAX_MERMAID_PNG_CANVAS_EDGE = 8_192;
-const MAX_MERMAID_PNG_CANVAS_PIXELS = 32_000_000;
-
-/**
- * Removes orphan error containers left in `document.body` by Mermaid v10/v11
- * (which inserts `#d${renderId}`) after a failed `mermaid.render(renderId, ...)`.
- */
-export function cleanupOrphanMermaidErrorNode(renderId: string): void {
-  if (typeof document === 'undefined') return;
-  try {
-    document.getElementById(`d${renderId}`)?.remove();
-    document.getElementById(`d-${renderId}`)?.remove();
-    document.getElementById(renderId)?.remove();
-  } catch {
-    // Best-effort DOM cleanup for failed Mermaid render nodes.
-  }
-}
-
-/**
- * Computes safe PNG rasterization dimensions and scale factor, clamping both edge
- * length (<= 8192 px) and total pixel area (<= 32M px) to avoid browser canvas OOM.
- */
-export function computeClampedMermaidPngCanvas(
-  width: number,
-  height: number,
-  pad = 24,
-  desiredScale = 2,
-): { canvasWidth: number; canvasHeight: number; scale: number } {
-  const safeW = Number.isFinite(width) && width > 0 ? width : 800;
-  const safeH = Number.isFinite(height) && height > 0 ? height : 480;
-  const rawW = safeW + pad * 2;
-  const rawH = safeH + pad * 2;
-  const edgeBoundScale = Math.min(MAX_MERMAID_PNG_CANVAS_EDGE / rawW, MAX_MERMAID_PNG_CANVAS_EDGE / rawH);
-  const pixelBoundScale = Math.sqrt(MAX_MERMAID_PNG_CANVAS_PIXELS / (rawW * rawH));
-  const scale = Math.max(0.05, Math.min(desiredScale, edgeBoundScale, pixelBoundScale));
-  const canvasWidth = Math.max(1, Math.min(MAX_MERMAID_PNG_CANVAS_EDGE, Math.floor(rawW * scale)));
-  const canvasHeight = Math.max(1, Math.min(MAX_MERMAID_PNG_CANVAS_EDGE, Math.floor(rawH * scale)));
-  return { canvasWidth, canvasHeight, scale };
-}
-
-async function rasterizeMermaidSvgToPngBlob(svgMarkup: string, backgroundColor: string): Promise<Blob | null> {
-  if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(svgMarkup, 'image/svg+xml');
-  const svgEl = doc.documentElement;
-  if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg') return null;
-
-  let width = Number.parseFloat(svgEl.getAttribute('width') ?? '');
-  let height = Number.parseFloat(svgEl.getAttribute('height') ?? '');
-  const viewBox = svgEl
-    .getAttribute('viewBox')
-    ?.trim()
-    .split(/[\s,]+/)
-    .map(Number);
-  if ((!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) && viewBox?.length === 4) {
-    width = viewBox[2] ?? 800;
-    height = viewBox[3] ?? 480;
-  }
-  if (!Number.isFinite(width) || width <= 0) width = 800;
-  if (!Number.isFinite(height) || height <= 0) height = 480;
-
-  const pad = 24;
-  const { canvasWidth, canvasHeight, scale } = computeClampedMermaidPngCanvas(width, height, pad, 2);
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasWidth;
-  canvas.height = canvasHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-  const img = await new Promise<HTMLImageElement>((resolveImg, rejectImg) => {
-    const el = new Image();
-    el.onload = () => resolveImg(el);
-    el.onerror = () => rejectImg(new Error('SVG_RASTERIZE_FAILED'));
-    el.src = encoded;
-  });
-
-  ctx.scale(scale, scale);
-  ctx.fillStyle = backgroundColor;
-  ctx.fillRect(0, 0, width + pad * 2, height + pad * 2);
-  ctx.drawImage(img, pad, pad, width, height);
-
-  return new Promise<Blob | null>((resolveBlob) => {
-    canvas.toBlob((blob) => resolveBlob(blob), 'image/png');
-  });
-}
-
 function MermaidBlockView(props: { code: string; streaming?: boolean }) {
   const { t } = usePreferences();
   const { scheme, tokens, themeSignature } = useResolvedTheme();
@@ -666,6 +585,7 @@ function MarkdownProseBlockItem(props: {
   dotState: 'live' | 'exiting' | 'hidden';
   allowRemoteImages: boolean;
   loadImageLabel: string;
+  enablePdfCitations?: boolean;
   animateEnter: boolean;
 }) {
   const [entering, setEntering] = createSignal(untrack(() => props.animateEnter && !isDesktopReducedMotion()));
@@ -699,7 +619,12 @@ function MarkdownProseBlockItem(props: {
     pruneTick();
     const isActiveTail = props.isTailBlock && (props.revealing || props.dotState !== 'hidden');
     const source = props.isTailBlock && props.revealing ? remend(props.text, STREAMING_REMEND_OPTIONS) : props.text;
-    const baseHtml = renderProseHtml(source, props.allowRemoteImages, props.loadImageLabel);
+    const baseHtml = renderProseHtml(
+      source,
+      props.allowRemoteImages,
+      props.loadImageLabel,
+      Boolean(props.enablePdfCitations),
+    );
     if (!isActiveTail) {
       prevVisibleUnits = null;
       visibleTrail = [];
@@ -780,6 +705,7 @@ function MarkdownProseSegment(props: {
   dotState: 'live' | 'exiting' | 'hidden';
   allowRemoteImages: boolean;
   loadImageLabel: string;
+  enablePdfCitations?: boolean;
   segmentEnteredLive: boolean;
   onClick: (event: MouseEvent) => void;
   onKeyDown: (event: KeyboardEvent) => void;
@@ -806,6 +732,7 @@ function MarkdownProseSegment(props: {
             dotState={props.isTailSegment && blockIdx() === blocks().length - 1 ? props.dotState : 'hidden'}
             allowRemoteImages={props.allowRemoteImages}
             loadImageLabel={props.loadImageLabel}
+            enablePdfCitations={props.enablePdfCitations}
             animateEnter={Boolean(props.revealing && blockIdx() >= initialBlockCount)}
           />
         )}
@@ -834,6 +761,7 @@ export function MarkdownContent(props: {
   onArtifactMessage?: (text: string) => void;
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }) {
   const { remoteChatContentEnabled, t } = usePreferences();
   const remote = useRemoteContext();
@@ -970,8 +898,30 @@ export function MarkdownContent(props: {
     if (normalized) go(normalized);
   }
 
+  function openPdfCitationElement(el: HTMLElement | null): boolean {
+    if (!el || !props.onOpenPdfCitation) return false;
+    const rawPage = el.dataset.pdfCitePage;
+    if (!rawPage) return false;
+    const page = Number.parseInt(rawPage, 10);
+    if (!Number.isInteger(page) || page < 1) return false;
+    const rawEnd = el.dataset.pdfCiteEndPage;
+    const endPage = rawEnd ? Number.parseInt(rawEnd, 10) : undefined;
+    const fileName = el.dataset.pdfCiteFile?.trim() || undefined;
+    props.onOpenPdfCitation({
+      ...(fileName ? { fileName } : {}),
+      page,
+      ...(endPage && Number.isInteger(endPage) && endPage >= page ? { endPage } : {}),
+    });
+    return true;
+  }
+
   function handleProseClick(event: MouseEvent) {
     const target = event.target as HTMLElement | null;
+    const pdfCiteEl = target?.closest<HTMLElement>('[data-pdf-cite-page]');
+    if (pdfCiteEl && openPdfCitationElement(pdfCiteEl)) {
+      event.preventDefault();
+      return;
+    }
     const internalEl = target?.closest<HTMLElement>('[data-internal-route]');
     if (internalEl?.dataset.internalRoute) {
       event.preventDefault();
@@ -1012,6 +962,11 @@ export function MarkdownContent(props: {
   function handleProseKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const target = event.target as HTMLElement | null;
+    const pdfCiteEl = target?.closest<HTMLElement>('[data-pdf-cite-page]');
+    if (pdfCiteEl && openPdfCitationElement(pdfCiteEl)) {
+      event.preventDefault();
+      return;
+    }
     const internalEl = target?.closest<HTMLElement>('[data-internal-route]');
     if (internalEl?.dataset.internalRoute) {
       event.preventDefault();
@@ -1046,6 +1001,7 @@ export function MarkdownContent(props: {
                 dotState={segIndex() === segments().length - 1 ? tailDotState() : 'hidden'}
                 allowRemoteImages={remoteChatContentEnabled()}
                 loadImageLabel={t('desktop.execution.loadImage')}
+                enablePdfCitations={Boolean(props.onOpenPdfCitation)}
                 segmentEnteredLive={Boolean(reveal.revealing() && segIndex() >= initialSegmentCount)}
                 onClick={handleProseClick}
                 onKeyDown={handleProseKeyDown}
@@ -1074,7 +1030,12 @@ export function MarkdownContent(props: {
                     : []
                 }
                 renderCellHtml={(cellText) =>
-                  renderInlineCellHtml(cellText, remoteChatContentEnabled(), t('desktop.execution.loadImage'))
+                  renderInlineCellHtml(
+                    cellText,
+                    remoteChatContentEnabled(),
+                    t('desktop.execution.loadImage'),
+                    Boolean(props.onOpenPdfCitation),
+                  )
                 }
                 onProseClick={handleProseClick}
                 onProseKeyDown={handleProseKeyDown}

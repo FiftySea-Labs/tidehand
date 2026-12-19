@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { EffectiveAclView } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../../features/bots/botChatStore';
 import {
@@ -10,6 +10,8 @@ import {
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import type { MobileProjectSummary } from '../../features/projects/projectClient';
+import { getSharedProjectOfflineCache } from '../../features/projects/projectOfflineCache';
 import type { MobileLanguage } from '../../i18n';
 import {
   useAttentionStore,
@@ -34,6 +36,7 @@ export interface LiveMetaPersistenceParams {
   flowGroups: MobileFlowGroup[];
   sidebarPrefs: MobileSidebarPrefs | null;
   groupChats: MobileGroupChat[];
+  projects?: MobileProjectSummary[];
   flows: MobileFlowSummary[];
   schedules: MobileScheduleSummary[];
   effectiveAcl: EffectiveAclView | null;
@@ -51,6 +54,7 @@ function buildCurrentMetaPatch(hostId: string, language: MobileLanguage, syncCur
     groupChats: useRosterStore.getState().groupChats,
     flows: useFlowStore.getState().flows,
     schedules: useFlowStore.getState().schedules,
+    projects: useRosterStore.getState().projects,
     effectiveAcl: useHostSessionStore.getState().effectiveAcl,
     hostCapabilities: useHostSessionStore.getState().hostCapabilities,
     hostSummary: useHostSessionStore.getState().hostSummary,
@@ -78,6 +82,7 @@ export function useLiveMetaPersistence(params: LiveMetaPersistenceParams) {
     flowGroups,
     sidebarPrefs,
     groupChats,
+    projects,
     flows,
     schedules,
     effectiveAcl,
@@ -113,10 +118,22 @@ export function useLiveMetaPersistence(params: LiveMetaPersistenceParams) {
     language,
     languageRef,
     metaPersister,
+    projects,
     schedules,
     sidebarPrefs,
     syncCursorByHostRef,
   ]);
+
+  // Enforce strict Tier-2 project cache ACL fence whenever active host ACL changes.
+  const prevAclByHostRef = useRef<Map<string, EffectiveAclView | null>>(new Map());
+  useEffect(() => {
+    if (!activeHostId || !effectiveAcl) return;
+    const prev = prevAclByHostRef.current.get(activeHostId);
+    prevAclByHostRef.current.set(activeHostId, effectiveAcl);
+    void getSharedProjectOfflineCache()
+      ?.reconcileAcl(activeHostId, effectiveAcl, prev)
+      .catch(() => {});
+  }, [activeHostId, effectiveAcl]);
 
   // Also persist redacted Unified Inbox updates when inbox.changed arrives while live.
   useEffect(() => {

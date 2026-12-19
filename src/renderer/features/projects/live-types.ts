@@ -32,6 +32,7 @@ export type {
 
 export interface ProjectListItem extends ProjectRecord {
   folderLabel: string;
+  inboxDir?: string;
   manifestStatus?: 'ok' | 'corrupt' | 'higher_version';
   pendingConsentCount?: number;
   remoteGrantMode?: ProjectGrantMode;

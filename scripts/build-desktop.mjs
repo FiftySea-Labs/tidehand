@@ -230,6 +230,17 @@ export async function buildRenderer(mode = 'production') {
       sourcemap: mode === 'development' ? true : hiddenSourcemaps ? 'hidden' : false,
     },
   });
+
+  // Ship local pdfjs-dist CMaps and Standard Fonts inside out/renderer/pdfjs/ for zero-CDN CJK PDF rendering.
+  const pdfjsRoot = resolve(root, 'node_modules/pdfjs-dist');
+  const pdfjsCmaps = resolve(pdfjsRoot, 'cmaps');
+  const pdfjsFonts = resolve(pdfjsRoot, 'standard_fonts');
+  if (existsSync(pdfjsCmaps)) {
+    cpSync(pdfjsCmaps, resolve(root, 'out/renderer/pdfjs/cmaps'), { recursive: true });
+  }
+  if (existsSync(pdfjsFonts)) {
+    cpSync(pdfjsFonts, resolve(root, 'out/renderer/pdfjs/standard_fonts'), { recursive: true });
+  }
 }
 
 const isDirectEntry = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

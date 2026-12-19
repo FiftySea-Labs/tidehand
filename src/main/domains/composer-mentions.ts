@@ -14,12 +14,14 @@ import {
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
 import type { Data, Handlers, Item, ObjectRef, Run, Store } from '../../shared/host';
+import { findProjectForExecutor, isPathInExcludedSubdir } from '../policy/project-scope';
 import {
   canAccessSession,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectExcludedSubdirs,
   isBotReadable,
   isGroupReadable,
   isOwnerPolicy,
@@ -50,6 +52,7 @@ type WorkspaceFilesBridge = {
     botId: string,
     query?: string,
     maxEntries?: number,
+    principalId?: string,
   ): Promise<{
     hasWorkspace: boolean;
     truncated: boolean;
@@ -60,6 +63,7 @@ type WorkspaceFilesBridge = {
     kind: 'file' | 'dir',
     relPath: string,
     maxInlineBytes?: number,
+    principalId?: string,
   ): Promise<
     | { kind: 'file'; displayPath: string; bytes: number; excerpt?: string; truncated?: boolean; binary?: boolean }
     | { kind: 'dir'; displayPath: string; entries: string[]; truncated: boolean }
@@ -212,10 +216,21 @@ export function createComposerMentions(
       if (workspaceBotId && allowWorkspace) {
         const canReadBot = !policy || isBotReadable(getBotGrantMode(policy, workspaceBotId));
         if (canReadBot) {
-          const ws = await deps.workspaceFiles.listMentionEntries(workspaceBotId, query, fileLimit);
+          const linkedProject =
+            (groupChatId ? findProjectForExecutor(store, 'group', groupChatId) : undefined) ??
+            findProjectForExecutor(store, 'bot', workspaceBotId);
+          const excludedSubdirs = policy && linkedProject ? getProjectExcludedSubdirs(policy, linkedProject.id) : [];
+          const ws = await deps.workspaceFiles.listMentionEntries(workspaceBotId, query, fileLimit, principalId);
           hasWorkspace = ws.hasWorkspace;
           truncatedFiles = ws.truncated;
           for (const entry of ws.items) {
+            if (
+              linkedProject &&
+              excludedSubdirs.length > 0 &&
+              isPathInExcludedSubdir(linkedProject.rootPath, entry.relPath, excludedSubdirs)
+            ) {
+              continue;
+            }
             items.push({
               kind: entry.kind,
               id: entry.relPath,
@@ -325,7 +340,7 @@ export function createComposerMentions(
           .filter((s) => {
             if (s.botId !== botId || s.archived) return false;
             if (s.purpose && s.purpose !== 'chat') return false;
-            if (policy && !canAccessSession(policy, botMode, s)) return false;
+            if (policy && !canAccessSession(policy, botMode, s, { store, botId })) return false;
             return true;
           })
           .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -411,11 +426,23 @@ export function createComposerMentions(
 
       if (ref.kind === 'file' || ref.kind === 'dir') {
         if (!allowWorkspace || !canReadFileSourceBot) continue;
+        if (policy) {
+          const linkedProject =
+            (params.groupChatId ? findProjectForExecutor(store, 'group', params.groupChatId) : undefined) ??
+            findProjectForExecutor(store, 'bot', fileSourceBotId);
+          if (linkedProject) {
+            const excludedSubdirs = getProjectExcludedSubdirs(policy, linkedProject.id);
+            if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(linkedProject.rootPath, ref.id, excludedSubdirs)) {
+              continue;
+            }
+          }
+        }
         const target = await deps.workspaceFiles.readMentionTarget(
           fileSourceBotId,
           ref.kind,
           ref.id,
           Math.min(10_000, remainingBudget - 256),
+          params.principalId ?? OWNER_PRINCIPAL_ID,
         );
         if (!target) continue;
         if (target.kind === 'file') {
@@ -506,7 +533,7 @@ export function createComposerMentions(
         const sess = store.get<BotSessionRow>('bot_sessions', ref.id);
         if (!sess || sess.botId !== params.botId || sess.archived) continue;
         const botMode = policy ? getBotGrantMode(policy, params.botId) : 'chat_shared';
-        if (policy && !canAccessSession(policy, botMode, sess)) continue;
+        if (policy && !canAccessSession(policy, botMode, sess, { store, botId: params.botId })) continue;
         const msgs = store
           .list<MessageRow>('messages')
           .filter((m) => m.botId === params.botId && m.sessionId === sess.id && m.kind !== 'compaction')

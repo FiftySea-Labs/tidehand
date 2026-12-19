@@ -75,3 +75,42 @@ export function buildAttachmentLocalUriMap(
   }
   return map.size > 0 ? map : undefined;
 }
+
+export interface BotSendResolutionMeta {
+  sessionId: string;
+  rolledOverFromSessionId?: string;
+  rolloverReason?: 'daily_idle' | 'context_threshold';
+}
+
+/**
+ * Extracts normalized session + auto-rollover metadata from a `conversations.send` response.
+ */
+export function moveOptimisticMessageToSession<T extends { id: string }>(
+  prev: Record<string, T[]>,
+  fromSessionId: string,
+  toSessionId: string,
+  optimistic: T,
+): Record<string, T[]> {
+  if (fromSessionId === toSessionId) return prev;
+  return {
+    ...prev,
+    [fromSessionId]: (prev[fromSessionId] ?? []).filter((m) => m.id !== optimistic.id),
+    [toSessionId]: [...(prev[toSessionId] ?? []), optimistic],
+  };
+}
+
+export function buildBotSendResolutionMeta(
+  fallbackSessionId: string,
+  res: {
+    sessionId?: string;
+    rolledOverFromSessionId?: string;
+    rolloverReason?: 'daily_idle' | 'context_threshold';
+  },
+): BotSendResolutionMeta {
+  const sessionId = res.sessionId || fallbackSessionId;
+  return {
+    sessionId,
+    ...(res.rolledOverFromSessionId ? { rolledOverFromSessionId: res.rolledOverFromSessionId } : {}),
+    ...(res.rolloverReason ? { rolloverReason: res.rolloverReason } : {}),
+  };
+}

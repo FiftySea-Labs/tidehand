@@ -157,14 +157,16 @@ test('SessionSwitchGuard: prevents out-of-order responses from clobbering faster
 });
 
 test('BotChatScreen and GroupChatScreen wire SessionSwitchGuard across init, switch, create, and fork flows', () => {
-  const botScreen = readFileSync(join(mobileRoot, 'app/bots/[botId]/index.tsx'), 'utf8');
+  const botScreen = ['src/features/bots/EmbeddedBotChatView.tsx', 'src/features/bots/useEmbeddedBotChatNavigation.ts']
+    .map((rel) => readFileSync(join(mobileRoot, rel), 'utf8'))
+    .join('\n');
   assert.match(botScreen, /createSessionSwitchGuard/);
   assert.match(botScreen, /beginRouteInit\(routeKey\)/);
   assert.match(botScreen, /guard\.beginManualSwitch\(\)/);
   assert.match(botScreen, /guard\.isCurrent\(seq\)/);
   assert.match(botScreen, /guard\.markInitSettled\(init\.seq,\s*routeKey\)/);
 
-  const groupScreen = readFileSync(join(mobileRoot, 'app/groups/[groupId]/index.tsx'), 'utf8');
+  const groupScreen = readFileSync(join(mobileRoot, 'src/features/groups/EmbeddedGroupChatView.tsx'), 'utf8');
   assert.match(groupScreen, /createSessionSwitchGuard/);
   assert.match(groupScreen, /beginRouteInit\(decodedId\)/);
   assert.match(groupScreen, /guard\.beginManualSwitch\(\)/);

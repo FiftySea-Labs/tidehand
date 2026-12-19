@@ -57,6 +57,8 @@ import type {
   MobileSidebarPrefs,
 } from '../features/groups/groupChatStore';
 import type { createMultiHostPool, HostPoolEntryState } from '../features/hosts/hostPool';
+import type { MobileProjectSummary } from '../features/projects/projectClient';
+import { bindSharedProjectOfflineCache, createProjectOfflineCache } from '../features/projects/projectOfflineCache';
 import { createNativePushSealBridge } from '../features/notifications/nativePushToken';
 import { bindLiveActivityPrefsStorage } from '../features/notifications/liveActivityController';
 import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
@@ -171,6 +173,9 @@ const encryptedPagesStorage = createEncryptedKeyValueStorage({
   secrets: secretStorage,
 });
 const workspaceCache = new WorkspaceFrameCache(encryptedMetaStorage, Date.now, encryptedPagesStorage);
+const projectOfflineCache = bindSharedProjectOfflineCache(
+  createProjectOfflineCache({ storage: encryptedPagesStorage }),
+);
 const draftStore = bindSharedMobileDraftStore(() => encryptedMetaStorage);
 const durableOutbox = createDurableOutboxStore({ storage: encryptedMetaStorage });
 const durableReadQueue = createDurableReadQueueStore({ storage: encryptedMetaStorage });
@@ -180,6 +185,7 @@ const resilienceDeps = {
   durableReadQueue,
   hostAccessRevisions,
   modelCatalogCache: hostAccessRevisions.createCatalogCache<MobileModelCatalog>(),
+  projectOfflineCache,
 };
 bindRosterPrefsStorage(() => cacheStorage);
 bindLiveActivityPrefsStorage(() => cacheStorage);
@@ -230,6 +236,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const [flowGroups, setFlowGroups] = useState<MobileFlowGroup[]>([]);
   const [sidebarPrefs, setSidebarPrefs] = useState<MobileSidebarPrefs | null>(null);
   const [groupChats, setGroupChats] = useState<MobileGroupChat[]>([]);
+  const [projects, setProjects] = useState<MobileProjectSummary[]>([]);
   const [groupSessionsByChat, setGroupSessionsByChat] = useState<Record<string, MobileGroupSession[]>>({});
   const [groupMessagesBySession, setGroupMessagesBySession] = useState<Record<string, MobileGroupMessage[]>>({});
   const [conversationsByBot, setConversationsByBot] = useState<Record<string, MobileConversationItem[]>>({});
@@ -513,6 +520,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       setFlowGroups,
       setSidebarPrefs,
       setGroupChats,
+      setProjects,
       setGroupSessionsByChat,
       setGroupMessagesBySession,
       setConversationsByBot,
@@ -692,6 +700,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setFlowGroups,
         setSidebarPrefs,
         setGroupChats,
+        setProjects,
         setProjectedGroupSessions,
         setProjectedGroupMessages,
         setProjectedSessionMessages,
@@ -829,6 +838,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setFlowGroups,
         setSidebarPrefs,
         setGroupChats,
+        setProjects,
         setFlows,
         setSchedules,
         setHydrationState,
@@ -1320,6 +1330,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     botGroups,
     sidebarPrefs,
     groupChats,
+    projects,
     conversationsByBot,
     messagesBySession,
     hasMoreBySession,
@@ -1348,6 +1359,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     flowGroups,
     sidebarPrefs,
     groupChats,
+    projects,
     flows,
     schedules,
     effectiveAcl,
@@ -1384,7 +1396,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     languageRef,
   });
 
-  const projectActions = useProjectActions({ getActiveRpc });
+  const projectActions = useProjectActions({ getActiveRpc, setProjects });
 
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({

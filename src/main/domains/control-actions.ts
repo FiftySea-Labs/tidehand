@@ -12,6 +12,8 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import type { ProjectMemoryProposalRecord, ProjectRecord } from '../../shared/projects';
+import { deleteProjectMemoryFile, readProjectMemoryFile, writeProjectMemoryFile } from './projects/memory';
 import { nextPoint, type Timing } from '../schedules/calendar';
 import { queryControlActions } from '../storage/indexed-queries';
 import { id, optionalText, text } from './common';
@@ -277,6 +279,46 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
           }
           throw error;
         }
+      } else if (action.kind === 'project_memory_write') {
+        const snap = action.beforeSnapshot;
+        const projectId = typeof snap?.projectId === 'string' ? snap.projectId : '';
+        const fileName = typeof snap?.fileName === 'string' ? snap.fileName : '';
+        const afterSha256 = typeof action.afterSnapshot?.sha256 === 'string' ? action.afterSnapshot.sha256 : '';
+        const project = projectId ? store.get<ProjectRecord>(STORE_TABLES.projects, projectId) : undefined;
+        if (!project || !fileName) {
+          throw new HostError('CONTROL_ACTION_STALE', {
+            reason: 'The project or memory file is no longer available to undo.',
+          });
+        }
+        const live = readProjectMemoryFile(project.rootPath, fileName);
+        if (afterSha256 && live.sha256 !== afterSha256) {
+          throw new HostError('CONTROL_ACTION_STALE', {
+            reason: 'Project memory file was modified again and cannot be undone here.',
+          });
+        }
+        if (snap?.existed === true) {
+          writeProjectMemoryFile(project, {
+            fileName,
+            content: typeof snap.content === 'string' ? snap.content : '',
+            expectedSha256: live.sha256,
+            auth: { isOwnerUiEdit: true },
+          });
+        } else {
+          deleteProjectMemoryFile(project, fileName, { isOwnerUiEdit: true });
+        }
+      } else if (action.kind === 'project_memory_propose') {
+        const proposal = store.get<ProjectMemoryProposalRecord>(STORE_TABLES.project_memory_proposals, action.targetId);
+        if (!proposal || proposal.status !== 'pending') {
+          throw new HostError('CONTROL_ACTION_STALE', {
+            reason: 'This project memory proposal has already been resolved.',
+          });
+        }
+        store.put<ProjectMemoryProposalRecord>(STORE_TABLES.project_memory_proposals, {
+          ...proposal,
+          version: proposal.version + 1,
+          status: 'rejected',
+          resolvedAt: new Date().toISOString(),
+        });
       } else if (action.kind === 'app_settings_update' || action.kind === 'app_settings_reset') {
         if (!action.beforeSnapshot) {
           throw new HostError('CONTROL_ACTION_STALE', {

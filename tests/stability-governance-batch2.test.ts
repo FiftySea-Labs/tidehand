@@ -649,7 +649,7 @@ test('Issue #17: BotComposer binds stop click unconditionally and BotPage/Second
     'BotComposer stop mode disabled state should reflect cancelling status rather than send pending state',
   );
 
-  for (const rel of ['src/renderer/features/bots/BotPage.tsx', 'src/renderer/features/bots/SecondarySessionPane.tsx']) {
+  for (const rel of ['src/renderer/features/bots/BotPage.tsx', 'src/renderer/features/bots/EmbeddedBotChatPane.tsx']) {
     const src = readFileSync(join(process.cwd(), rel), 'utf8');
     assert.ok(src.includes('const stopAction = createHostAction()'), `${rel} should isolate stopAction`);
     assert.ok(

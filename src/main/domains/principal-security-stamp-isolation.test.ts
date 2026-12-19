@@ -250,6 +250,113 @@ test('AC-1: principalSecurityDigest ignores cosmetic metadata and detects every 
     openDefaultsDigest,
     'Explicit flow none deny override under non-none defaultMode must change digest',
   );
+
+  // Project grant scopes (`excludedSubdirs` + `conversationMode`) must be canonically hashed.
+  const projectMemberBase: PrincipalAclPolicy = {
+    ...memberBase,
+    projects: {
+      defaultMode: 'none',
+      grants: { 'prj-1': 'collaborate' },
+      scopes: {
+        'prj-1': {
+          excludedSubdirs: ['05-Journal', '04-Research/private'],
+          conversationMode: 'isolated',
+        },
+      },
+    },
+  };
+  const projectMemberDigest = principalSecurityDigest(projectMemberBase);
+
+  // Equivalent canonical forms (reordered excludedSubdirs, explicit default scope on another granted project,
+  // or stale scope on an ungranted project) must produce the exact same digest.
+  const projectMemberEquivalent: PrincipalAclPolicy = {
+    ...projectMemberBase,
+    projects: {
+      defaultMode: 'none',
+      grants: { 'prj-1': 'collaborate' },
+      scopes: {
+        'prj-1': {
+          excludedSubdirs: ['04-Research/private/', '05-Journal'],
+          conversationMode: 'isolated',
+        },
+        'prj-ungranted': {
+          excludedSubdirs: ['secret'],
+          conversationMode: 'shared',
+        },
+      },
+    },
+  };
+  assert.equal(
+    principalSecurityDigest(projectMemberEquivalent),
+    projectMemberDigest,
+    'Reordered excludedSubdirs and stale ungranted project scopes must normalize to identical digest',
+  );
+
+  // Default scope `{ conversationMode: 'isolated', excludedSubdirs: [] }` equals omitted scope.
+  const prjNoScope: PrincipalAclPolicy = {
+    ...memberBase,
+    projects: { defaultMode: 'none', grants: { 'prj-1': 'view_only' } },
+  };
+  const prjDefaultScope: PrincipalAclPolicy = {
+    ...memberBase,
+    projects: {
+      defaultMode: 'none',
+      grants: { 'prj-1': 'view_only' },
+      scopes: { 'prj-1': { conversationMode: 'isolated', excludedSubdirs: [] } },
+    },
+  };
+  assert.equal(
+    principalSecurityDigest(prjDefaultScope),
+    principalSecurityDigest(prjNoScope),
+    'Explicit default project scope must hash identically to omitted scope',
+  );
+
+  // Mutating `excludedSubdirs` or `conversationMode` MUST change the digest.
+  assert.notEqual(
+    principalSecurityDigest({
+      ...projectMemberBase,
+      projects: {
+        ...projectMemberBase.projects!,
+        scopes: {
+          'prj-1': { excludedSubdirs: ['05-Journal'], conversationMode: 'isolated' },
+        },
+      },
+    }),
+    projectMemberDigest,
+    'Removing an excludedSubdir entry must change principalSecurityDigest',
+  );
+  assert.notEqual(
+    principalSecurityDigest({
+      ...projectMemberBase,
+      projects: {
+        ...projectMemberBase.projects!,
+        scopes: {
+          'prj-1': {
+            excludedSubdirs: ['05-Journal', '04-Research/private', 'Tax-2026'],
+            conversationMode: 'isolated',
+          },
+        },
+      },
+    }),
+    projectMemberDigest,
+    'Adding an excludedSubdir entry must change principalSecurityDigest',
+  );
+  assert.notEqual(
+    principalSecurityDigest({
+      ...projectMemberBase,
+      projects: {
+        ...projectMemberBase.projects!,
+        scopes: {
+          'prj-1': {
+            excludedSubdirs: ['05-Journal', '04-Research/private'],
+            conversationMode: 'shared',
+          },
+        },
+      },
+    }),
+    projectMemberDigest,
+    'Toggling project conversationMode isolated -> shared must change principalSecurityDigest',
+  );
 });
 
 test('AC-2 & AC-3: mid-run profile.save, remote.savePrincipal rename, and app_settings_update(user_profile) do not trigger TOOL_GRANT_CHANGED', async () => {

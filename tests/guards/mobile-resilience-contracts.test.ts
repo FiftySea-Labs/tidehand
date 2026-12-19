@@ -211,7 +211,10 @@ test('mobile file sharing across src and app uses safeSharing, handles busy sile
 
   // Group Chat voice dictation must use the generation-fenced controller, wire onError so
   // failures surface an error Toast cleanly, and wire postSendGuard into its floating composer.
-  const groupScreenSrc = readFileSync(join(MOBILE_ROOT, 'app', 'groups', '[groupId]', 'index.tsx'), 'utf8');
+  const groupScreenSrc = readFileSync(
+    join(MOBILE_ROOT, 'src', 'features', 'groups', 'EmbeddedGroupChatView.tsx'),
+    'utf8',
+  );
   assert.match(groupScreenSrc, /createVoiceDictationController\(/);
   assert.match(groupScreenSrc, /ctrl\.toggle\(\{[\s\S]*?onError:/);
   assert.match(groupScreenSrc, /postSendGuard=\{postSendGuardRef\.current\}/);

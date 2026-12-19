@@ -320,4 +320,13 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.deviceRelaySyncPending': 'Pending relay sync',
   'desktop.settingsRemote.deviceRelaySyncNeedsUpdate': 'Update mobile app',
   'desktop.settingsRemote.deviceRelaySyncLegacy': 'Re-scan required',
+  'desktop.settingsRemote.allowedProjects': 'Allowed Projects',
+  'desktop.settingsRemote.allowedProjectsHint':
+    'Granting a project also ensures its bound BOTs and groups have matching base access.',
+  'desktop.settingsRemote.projectViewOnly': 'View only',
+  'desktop.settingsRemote.projectCollaborate': 'Collaborate',
+  'desktop.settingsRemote.projectConvIsolated': 'Isolated conversations',
+  'desktop.settingsRemote.projectConvShared': 'Shared conversations',
+  'desktop.settingsRemote.projectExcludedPlaceholder': 'Add relative path to hide (e.g. 05-Journal)',
+  'desktop.settingsRemote.projectExcludedAdd': 'Hide',
 });

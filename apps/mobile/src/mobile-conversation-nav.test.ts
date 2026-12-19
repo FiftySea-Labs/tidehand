@@ -336,7 +336,9 @@ test('Mobile Nav (Integration & Hardware Keys): keyboard commands, screens, and 
   assert.ok(kotlinSrc.includes('"toggleOutline"'));
   assert.ok(kotlinSrc.includes('attachedWindow?.currentFocus is EditText'));
 
-  const botScreen = fs.readFileSync(path.join(mobileRoot, 'app/bots/[botId]/index.tsx'), 'utf8');
+  const botScreen = ['src/features/bots/EmbeddedBotChatView.tsx', 'src/features/bots/useEmbeddedBotChatNavigation.ts']
+    .map((rel) => fs.readFileSync(path.join(mobileRoot, rel), 'utf8'))
+    .join('\n');
   assert.ok(botScreen.includes('useMobileChatNavigation'));
   assert.ok(botScreen.includes('<MobileChatNavPill'));
   assert.ok(botScreen.includes('<ChatNavigationSheet'));
@@ -344,7 +346,7 @@ test('Mobile Nav (Integration & Hardware Keys): keyboard commands, screens, and 
   assert.ok(botScreen.includes('chatNav.onScroll(ev, { wake: false })'));
   assert.ok(botScreen.includes('isFocused && !anyModalOpen && !composerFocused'));
 
-  const groupScreen = fs.readFileSync(path.join(mobileRoot, 'app/groups/[groupId]/index.tsx'), 'utf8');
+  const groupScreen = fs.readFileSync(path.join(mobileRoot, 'src/features/groups/EmbeddedGroupChatView.tsx'), 'utf8');
   assert.ok(groupScreen.includes('useMobileChatNavigation'));
   assert.ok(groupScreen.includes('<MobileChatNavPill'));
   assert.ok(groupScreen.includes('<ChatNavigationSheet'));

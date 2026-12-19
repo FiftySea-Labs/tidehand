@@ -159,6 +159,7 @@ export type CoreHostAdapters = {
   onBotDeleted?: (botId: string) => void;
   onLanguageChange?: (language: 'en' | 'zh-CN') => void;
   onLocalRunEvent?: (event: LocalRuntimeRunEvent) => void;
+  onProjectFsChanged?: (event: import('../../shared/projects').ProjectFsDeltaEvent) => void;
   updateBackend?: UpdateBackend;
   updateHooks?: HostUpdateHooksConfig;
   pushGatewayDeliver?: (payload: OutboundPushDispatch) => Promise<{ unregistered?: boolean } | void>;
@@ -362,6 +363,17 @@ export function createCoreHost(
     },
     onSkillsHotReload: (skillId) => remoteHooks.skillsHotReload?.(skillId),
     onWorkspaceFilesChanged: () => onChange({ scopes: ['workspace_files'] }),
+    onProjectFsChanged: (event) => {
+      adapters.onProjectFsChanged?.(event);
+      remoteHooks.projectFsChanged?.(event);
+      if (event.manifestChanged || event.automationsChanged || event.memoryChanged) {
+        onChange({ scopes: ['projects', 'schedules', 'project_files'] });
+      } else {
+        onChange({ scopes: ['project_files'] });
+      }
+    },
+    registerProjectProposalRejectUndo: (proposalId, principalId) =>
+      unifiedInbox?.registerProjectProposalRejectUndo?.(proposalId, principalId) ?? '',
     trashItem: platform.trashItem,
     computerOptions: {
       fetchAsset: fetchRuntime,
@@ -882,6 +894,7 @@ export function createCoreHost(
   });
   const shutdownSignal = shutdownAbort.signal;
   domains.bindRuntimePorts?.({
+    models,
     compactionSummarizer: createHostCompactionSummarizer(models),
     skillLearningSynthesizer: createHostSkillLearningSynthesizer({ store, models, dataRoot: root, shutdownSignal }),
     scheduleChangeHook: (scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId),

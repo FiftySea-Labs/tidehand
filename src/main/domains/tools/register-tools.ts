@@ -105,6 +105,13 @@ import {
   PROACTIVE_QUEUE_BRIEFING_SPEC,
   PROACTIVE_STAY_SILENT_SPEC,
 } from '../proactive-tools';
+import {
+  PROJECT_MEMORY_PROPOSE_SPEC,
+  PROJECT_MEMORY_READ_SPEC,
+  PROJECT_MEMORY_WRITE_SPEC,
+  resolveProjectMemoryRunPrivilege,
+} from '../projects/memory-tools';
+import { PROJECT_SEARCH_SPEC, resolveProjectSearchRunAccess } from '../projects/search-tool';
 import { scheduleSpecsForRun } from '../schedule-tools';
 import { REQUEST_MCP_SETUP_SPEC, REQUEST_SECRET_HANDOFF_SPEC, VAULT_LIST_SPEC } from '../secret-handoff-tools';
 import { SESSION_LIFECYCLE_TOOL_SPECS } from '../session-tools';
@@ -484,6 +491,32 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           registerSpec(PROPOSE_MEMORY_SPEC);
           registerSpec(FORGET_MEMORY_SPEC);
         }
+      }
+      const projMemPriv = resolveProjectMemoryRunPrivilege(
+        store,
+        run,
+        typeof prepared.metadata?.projectId === 'string' ? prepared.metadata.projectId : undefined,
+        policy,
+      );
+      if (projMemPriv?.canRead) {
+        registerSpec(PROJECT_MEMORY_READ_SPEC);
+        if (projMemPriv.canDirectWrite) {
+          registerSpec(PROJECT_MEMORY_WRITE_SPEC);
+        }
+        if (projMemPriv.canPropose) {
+          registerSpec(PROJECT_MEMORY_PROPOSE_SPEC);
+        }
+      }
+      if (
+        extras?.projectIndexer &&
+        resolveProjectSearchRunAccess(
+          store,
+          run,
+          typeof prepared.metadata?.projectId === 'string' ? prepared.metadata.projectId : undefined,
+          policy,
+        )
+      ) {
+        registerSpec(PROJECT_SEARCH_SPEC);
       }
       if (extras?.bots && isRunSessionHistoryAllowed(run, policy)) {
         registerSpec(SESSION_HISTORY_SEARCH_SPEC);

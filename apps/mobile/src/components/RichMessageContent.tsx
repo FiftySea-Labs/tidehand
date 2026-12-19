@@ -45,6 +45,7 @@ import { Reicon, type ReiconName } from './Reicon';
 import { HighlightedCodeText } from './rich-content/HighlightedCodeText';
 import { CollapsibleCodeBlock } from './rich-content/MobileCollapsibleCodeBlock';
 import { MobileHtmlArtifactCard } from './rich-content/MobileHtmlArtifactCard';
+import { renderTextWithPdfCitations } from './rich-content/InlinePdfCitationChips';
 import { MobileInlineChartBlock } from './rich-content/MobileInlineChartBlock';
 import { MobileMarkdownImage, type MobileResolvedLocalImage } from './rich-content/MobileMarkdownImage';
 import { MobileKatexMath } from './rich-content/MobileKatexMath';
@@ -133,6 +134,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   copiedKey?: string | null;
   onCopyPath?: (key: string, path: string) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }) {
   const { theme } = useMobileTheme();
   const spans = useMemo(() => props.spans ?? parseInlineSpansCached(props.text), [props.spans, props.text]);
@@ -358,6 +360,17 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
             />
           );
         }
+        if (props.onOpenPdfCitation && span.text.includes('[')) {
+          const cited = renderTextWithPdfCitations({
+            text: span.text,
+            keyPrefix: String(idx),
+            inlineCodeFontSize: textLayout.inlineCodeFontSize,
+            theme,
+            chipStyle: styles.inlineChipPill,
+            onOpenPdfCitation: props.onOpenPdfCitation,
+          });
+          if (cited) return <React.Fragment key={idx}>{cited}</React.Fragment>;
+        }
         return <React.Fragment key={idx}>{span.text}</React.Fragment>;
       })}
       {props.showTailDot !== undefined ? <StreamingTailDot active={props.showTailDot} inline /> : null}
@@ -515,6 +528,7 @@ interface RichBlockItemProps {
   onSubmitA2ui?: (input: A2uiSurfaceActionInput) => Promise<void>;
   onHeadingLayout?: (blockIndex: number, y: number) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }
 
 const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProps) {
@@ -723,6 +737,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             copiedKey={copiedKey}
             onCopyPath={onCopyText}
             onOpenInternalRoute={props.onOpenInternalRoute}
+            onOpenPdfCitation={props.onOpenPdfCitation}
           />
         </View>
       );
@@ -786,6 +801,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             copiedKey={copiedKey}
             onCopyPath={onCopyText}
             onOpenInternalRoute={props.onOpenInternalRoute}
+            onOpenPdfCitation={props.onOpenPdfCitation}
           />
         </View>
       );
@@ -848,6 +864,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                     copiedKey={copiedKey}
                     onCopyPath={onCopyText}
                     onOpenInternalRoute={props.onOpenInternalRoute}
+                    onOpenPdfCitation={props.onOpenPdfCitation}
                   />
                 </View>
               </View>
@@ -910,6 +927,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                 copiedKey={copiedKey}
                 onCopyPath={onCopyText}
                 onOpenInternalRoute={props.onOpenInternalRoute}
+                onOpenPdfCitation={props.onOpenPdfCitation}
               />
             );
           })}
@@ -932,6 +950,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
         copiedKey={copiedKey}
         onCopyPath={onCopyText}
         onOpenInternalRoute={props.onOpenInternalRoute}
+        onOpenPdfCitation={props.onOpenPdfCitation}
       />
     );
   };
@@ -970,6 +989,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
   onRootLayout?: (y: number) => void;
   onHeadingLayout?: (blockIndex: number, y: number) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }) {
   const { theme } = useMobileTheme();
   const selectable = props.selectable ?? true;
@@ -1061,6 +1081,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               onSubmitA2ui={props.onSubmitA2ui}
               onHeadingLayout={onHeadingLayout}
               onOpenInternalRoute={props.onOpenInternalRoute}
+              onOpenPdfCitation={props.onOpenPdfCitation}
             />
           );
         })}

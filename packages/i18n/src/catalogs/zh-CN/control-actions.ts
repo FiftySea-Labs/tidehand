@@ -43,6 +43,8 @@ export const zhCNControlActions = defineTranslation(enControlActions, {
   'controlActions.item.memorySaved': '保存记忆「{name}」',
   'controlActions.item.memoryUpdated': '更新记忆「{name}」',
   'controlActions.item.memoryForgotten': '遗忘记忆「{name}」',
+  'controlActions.item.projectMemoryUpdated': '已更新项目共享记忆 {name}',
+  'controlActions.item.projectMemoryProposed': '已提交项目记忆建议（{name}）',
 
   'controlActions.item.flowCreated': '新建流程「{name}」',
   'controlActions.item.flowUpdated': '更新流程「{name}」',

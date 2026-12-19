@@ -14,6 +14,9 @@ const MEMORY_TOOL_NAMES = new Set([
   'memory_get',
   'memory_update',
   'memory_delete',
+  'project_memory_read',
+  'project_memory_write',
+  'project_memory_propose',
 ]);
 
 function stripToolNamespacePrefix(raw: string): string {

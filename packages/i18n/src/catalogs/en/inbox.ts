@@ -28,6 +28,7 @@ export const enInbox = defineMessages('inbox', {
   'inbox.kind.remote_privilege_elevated': 'Remote privilege',
   'inbox.kind.schedule_or_watcher_paused': 'Automation paused',
   'inbox.kind.memory_candidate': 'Memory suggestion',
+  'inbox.kind.project_memory_proposal': 'Project memory suggestion',
   'inbox.kind.flow_optimization': 'Flow optimization',
   'inbox.kind.skill_learning_suggestion': 'Skill suggestion',
   'inbox.kind.proactive_feedback': 'Proactive note',

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { basename, extname, isAbsolute, relative, resolve } from 'node:path';
 import { classifyLocalImageHref } from '@tidehand/composer-kit';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
 import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
@@ -14,8 +14,14 @@ import { classifyAttachment } from '../../domains/attachments';
 import { buildUnifiedFilePreview } from '../../domains/file-preview';
 import { createElectronOffscreenRenderer } from '../../domains/html-offscreen-renderer';
 import { validateImageBuffer } from '../../domains/image-validation';
+import { PROJECT_AUDIO_EXT_MIMES } from '../../domains/projects/audio-transcribe';
+import { getOrCreateProjectThumb, PROJECT_IMAGE_EXT_MIMES } from '../../domains/projects/media';
 import { within } from '../../domains/skills';
 import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
+import { resolveSafeProjectPath } from '../../domains/projects/files';
+import { isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
+import type { ProjectRecord } from '../../../shared/projects';
+import { MAX_PDF_DEEP_READ_BYTES } from '../../domains/pdf-extract';
 import { MAC_SETTINGS_URLS } from '../../platform/system-permissions/service';
 import type { createArtifacts } from '../../storage/artifacts';
 import type { ChannelCapableDomains, CoreHostPlatformHooks } from '../host';
@@ -349,29 +355,71 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
     },
 
     'previewProtocol.registerProjectFile': (input) => {
-      if (typeof input.projectId !== 'string' || !input.projectId.trim()) throw new HostError('INVALID_INPUT');
-      const relPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
-      if (!relPath) throw new HostError('INVALID_INPUT');
-      if (!domains.resolveProjectFilePath) throw new HostError('ACTION_UNSUPPORTED');
-      const resolved = domains.resolveProjectFilePath(input.projectId.trim(), relPath, false);
+      const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+      const rawRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+      if (!projectId || !rawRelPath) throw new HostError('INVALID_INPUT');
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      if (!project) throw new HostError('PROJECT_NOT_FOUND', { projectId });
+      const excludedSubdirs = Array.isArray(input.excludedSubdirs)
+        ? input.excludedSubdirs.filter((d): d is string => typeof d === 'string')
+        : [];
+      if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(project.rootPath, rawRelPath, excludedSubdirs)) {
+        throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(rawRelPath) });
+      }
+      const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, rawRelPath, {
+        mustExist: true,
+      });
+      if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(realRoot, absPath, excludedSubdirs)) {
+        throw new HostError('FILE_NOT_FOUND', { relPath });
+      }
       let info: import('node:fs').Stats;
       try {
-        info = statSync(resolved.absPath);
+        info = statSync(absPath);
       } catch {
         throw new HostError('RESOURCE_UNREADABLE');
       }
-      if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
-      const maxProjectPreviewBytes = 50 * 1024 * 1024;
-      if (info.size > maxProjectPreviewBytes) {
-        throw new HostError('FILE_TOO_LARGE', { maxBytes: maxProjectPreviewBytes });
+      if (!info.isFile()) throw new HostError('FILE_NOT_FOUND', { relPath });
+      const fileName = basename(absPath);
+      const ext = extname(fileName).toLowerCase();
+      const mimeType =
+        PROJECT_AUDIO_EXT_MIMES[ext] ??
+        PROJECT_IMAGE_EXT_MIMES[ext] ??
+        (ext === '.pdf' ? 'application/pdf' : classifyAttachment(fileName).mimeType);
+      const maxBytes = PROJECT_AUDIO_EXT_MIMES[ext]
+        ? 200 * 1024 * 1024
+        : ext === '.pdf'
+          ? MAX_PDF_DEEP_READ_BYTES
+          : 50 * 1024 * 1024;
+      if (info.size > maxBytes) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes });
       }
-      const fileName = basename(resolved.absPath);
-      const classified = classifyAttachment(fileName);
       return registerPreviewFile({
-        filePath: resolved.absPath,
+        filePath: absPath,
         name: fileName,
-        mimeType: classified.mimeType,
-        maxBytes: maxProjectPreviewBytes,
+        mimeType,
+        maxBytes,
+      });
+    },
+
+    'previewProtocol.registerProjectThumb': async (input) => {
+      const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+      const rawRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+      if (!projectId || !rawRelPath) throw new HostError('INVALID_INPUT');
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      if (!project) throw new HostError('PROJECT_NOT_FOUND', { projectId });
+      const excludedSubdirs = Array.isArray(input.excludedSubdirs)
+        ? input.excludedSubdirs.filter((d): d is string => typeof d === 'string')
+        : [];
+      const thumb = await getOrCreateProjectThumb(project, rawRelPath, {
+        dataRoot: root,
+        maxBytes: 256 * 1024,
+        excludedSubdirs,
+      });
+      return registerPreviewFile({
+        filePath: thumb.filePath,
+        name: `${basename(thumb.relPath)}.thumb.jpg`,
+        mimeType: thumb.mimeType,
+        maxBytes: 256 * 1024,
       });
     },
 

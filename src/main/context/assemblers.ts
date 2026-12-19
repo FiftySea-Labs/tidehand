@@ -270,7 +270,7 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
       promptBlock(
         'bot:handoff_notes',
         'handoff',
-        ['Handoff context from previous conversation:', ...input.handoffNotes.map((t) => t.slice(0, 2000))].join('\n'),
+        ['Handoff context from previous conversation:', ...input.handoffNotes.map((t) => t.slice(0, 3072))].join('\n'),
       ),
     );
   }
@@ -434,6 +434,7 @@ export interface AssembleGroupSystemContextInput {
   workspaceDoc?: { fileName: string; content: string };
   frozenMemoryBlock?: string;
   compactionSummary?: string;
+  handoffNotes?: readonly string[];
 }
 
 /**
@@ -488,6 +489,15 @@ export function assembleGroupSystemContext(input: AssembleGroupSystemContextInpu
   }
   if (input.compactionSummary) {
     context.push(promptBlock('group:compaction_summary', 'compaction_summary', input.compactionSummary));
+  }
+  if (input.handoffNotes && input.handoffNotes.length > 0) {
+    context.push(
+      promptBlock(
+        'group:handoff_notes',
+        'handoff',
+        `Handoff context from previous conversation:\n${input.handoffNotes.join('\n\n')}`,
+      ),
+    );
   }
 
   const volatile: Array<PromptSegmentBlock | undefined> = [

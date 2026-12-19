@@ -11,11 +11,13 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectGrantMode,
   isBotReadable,
   isBotWritable,
   isGroupReadable,
   isGroupWritable,
   isOwnerPolicy,
+  isProjectReadable,
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
   resolveRunPrincipalId,
@@ -82,11 +84,12 @@ export function createRemoteAclEnforcer(params: {
       const botMode = getBotGrantMode(policy, targetId);
       if (!isBotReadable(botMode)) return false;
       if (typeof rule.sessionId === 'string' && rule.sessionId) {
-        const session = params.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-          'bot_sessions',
-          rule.sessionId,
-        );
-        if (session && !canAccessSession(policy, botMode, session)) return false;
+        const session = params.store.get<
+          Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >('bot_sessions', rule.sessionId);
+        if (session && !canAccessSession(policy, botMode, session, { store: params.store, botId: targetId })) {
+          return false;
+        }
       }
       return true;
     }
@@ -106,9 +109,15 @@ export function createRemoteAclEnforcer(params: {
       if (!isBotWritable(botMode)) return false;
       if (typeof rule.sessionId === 'string' && rule.sessionId.trim()) {
         const session = params.store.get<
-          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
         >(STORE_TABLES.bot_sessions, rule.sessionId.trim());
-        if (!session || session.botId !== targetId || !canWriteSession(policy, botMode, session)) return false;
+        if (
+          !session ||
+          session.botId !== targetId ||
+          !canWriteSession(policy, botMode, session, { store: params.store, botId: targetId })
+        ) {
+          return false;
+        }
       }
       return true;
     }
@@ -142,10 +151,12 @@ export function createRemoteAclEnforcer(params: {
     if (!isBotReadable(botMode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
     if (requireWrite && !isBotWritable(botMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
     const session = params.store.get<
-      Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+      Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
     >('bot_sessions', sessionId);
     if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
-    const ok = requireWrite ? canWriteSession(policy, botMode, session) : canAccessSession(policy, botMode, session);
+    const ok = requireWrite
+      ? canWriteSession(policy, botMode, session, { store: params.store, botId })
+      : canAccessSession(policy, botMode, session, { store: params.store, botId });
     if (!ok) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
     return { allowed: true };
   }
@@ -167,11 +178,10 @@ export function createRemoteAclEnforcer(params: {
       const ownerMatches = meta.botId === botId || (meta.owner?.kind === 'bot' && meta.owner?.id === botId);
       if (!ownerMatches) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       if (meta.sessionId) {
-        const session = params.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-          'bot_sessions',
-          meta.sessionId,
-        );
-        if (!session || !canAccessSession(policy, botMode, session)) {
+        const session = params.store.get<
+          Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >('bot_sessions', meta.sessionId);
+        if (!session || !canAccessSession(policy, botMode, session, { store: params.store, botId })) {
           return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
         }
       } else if (resolveAttachmentUploaderPrincipalId(meta) !== policy.id) {
@@ -207,9 +217,18 @@ export function createRemoteAclEnforcer(params: {
             return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
           }
           const gSess = params.store.get<
-            Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            Item & {
+              groupChatId?: string;
+              projectId?: string;
+              ownerPrincipalId?: string;
+              visibility?: 'private' | 'shared';
+            }
           >(STORE_TABLES.group_sessions, meta.sessionId);
-          if (!gSess || gSess.groupChatId !== groupChatId || !canAccessGroupSession(policy, groupMode, gSess)) {
+          if (
+            !gSess ||
+            gSess.groupChatId !== groupChatId ||
+            !canAccessGroupSession(policy, groupMode, gSess, { store: params.store, groupChatId })
+          ) {
             return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
           }
         } else if (uploader !== policy.id) {
@@ -258,12 +277,12 @@ export function createRemoteAclEnforcer(params: {
     const groupMode = getGroupGrantMode(policy, groupChatId);
     if (requireWrite && !isGroupWritable(groupMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
     const session = params.store.get<
-      Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+      Item & { groupChatId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
     >('group_sessions', groupSessionId);
     if (!session || session.groupChatId !== groupChatId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
     const ok = requireWrite
-      ? canWriteGroupSession(policy, groupMode, session)
-      : canAccessGroupSession(policy, groupMode, session);
+      ? canWriteGroupSession(policy, groupMode, session, { store: params.store, groupChatId })
+      : canAccessGroupSession(policy, groupMode, session, { store: params.store, groupChatId });
     if (!ok) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
     return { allowed: true };
   }
@@ -280,6 +299,10 @@ export function createRemoteAclEnforcer(params: {
     const groupMatch = /^group:([^:]+):sessions$/.exec(topic);
     if (groupMatch) {
       return checkGroupChatReadable(policy, groupMatch[1]!).allowed;
+    }
+    const projectMatch = /^project:([^:]+):fs$/.exec(topic);
+    if (projectMatch) {
+      return isProjectReadable(getProjectGrantMode(policy, projectMatch[1]!));
     }
     const runMatch = /^run:(.+)$/.exec(topic);
     if (runMatch) {

@@ -1,5 +1,6 @@
 import type { Data, Item, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { findProjectForExecutor } from '../../policy/project-scope';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -7,14 +8,18 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectConversationMode,
+  getProjectGrantMode,
   isBotReadable,
   isBotWritable,
   isGroupWritable,
+  isProjectCollaborator,
+  isProjectReadable,
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
   resolveRunPrincipalId,
 } from './grants';
-import type { RpcAclEvaluator } from './rpc-policies';
+import type { RpcAclEvaluator, RpcAclRule } from './rpc-policies';
 import { OWNER_PRINCIPAL_ID } from './types';
 
 function readGroupSessionId(input: Data): string {
@@ -77,9 +82,18 @@ function evalDownloadResourceAccess(
       if (meta.sessionId) {
         const groupMode = getGroupGrantMode(policy, groupChatId);
         const gSess = ctx.store.get<
-          Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          Item & {
+            groupChatId?: string;
+            projectId?: string;
+            ownerPrincipalId?: string;
+            visibility?: 'private' | 'shared';
+          }
         >(STORE_TABLES.group_sessions, meta.sessionId);
-        if (!gSess || gSess.groupChatId !== groupChatId || !canAccessGroupSession(policy, groupMode, gSess)) {
+        if (
+          !gSess ||
+          gSess.groupChatId !== groupChatId ||
+          !canAccessGroupSession(policy, groupMode, gSess, { store: ctx.store, groupChatId })
+        ) {
           return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
         }
         return { allowed: true };
@@ -93,11 +107,10 @@ function evalDownloadResourceAccess(
     const botMode = getBotGrantMode(policy, botId);
     if (!botId || !isBotReadable(botMode)) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
     if (meta.sessionId) {
-      const session = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-        STORE_TABLES.bot_sessions,
-        meta.sessionId,
-      );
-      if (!session || !canAccessSession(policy, botMode, session)) {
+      const session = ctx.store.get<
+        Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+      >(STORE_TABLES.bot_sessions, meta.sessionId);
+      if (!session || !canAccessSession(policy, botMode, session, { store: ctx.store, botId })) {
         return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       }
       return { allowed: true };
@@ -155,7 +168,38 @@ export const evalTransferInitPolicy: RpcAclEvaluator = (ctx, policy, input) => {
     }
     return { allowed: true };
   }
+  if (owner?.kind === 'project' && typeof owner.id === 'string') {
+    const projectId = owner.id.trim();
+    const mode = projectId ? getProjectGrantMode(policy, projectId) : 'none';
+    if (!projectId || !isProjectReadable(mode)) return { allowed: false, code: 'PROJECT_NOT_FOUND' };
+    if (!isProjectCollaborator(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+    return { allowed: true };
+  }
   return { allowed: false, code: 'INVALID_INPUT' };
+};
+
+export const evalProjectCommitUploadPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  if (!policy.capabilities.attachmentUpload) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'attachmentUpload' } };
+  }
+  const projectId =
+    typeof input.projectId === 'string' ? input.projectId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+  const mode = projectId ? getProjectGrantMode(policy, projectId) : 'none';
+  if (!projectId || !isProjectReadable(mode)) return { allowed: false, code: 'PROJECT_NOT_FOUND' };
+  if (!isProjectCollaborator(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+  if (input.autoTriggerLeadBot === true) {
+    return ctx.checkQuota(policy);
+  }
+  return { allowed: true };
+};
+
+export const evalProjectQuotaCollaboratePolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const projectId =
+    typeof input.projectId === 'string' ? input.projectId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+  const mode = projectId ? getProjectGrantMode(policy, projectId) : 'none';
+  if (!projectId || !isProjectReadable(mode)) return { allowed: false, code: 'PROJECT_NOT_FOUND' };
+  if (!isProjectCollaborator(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+  return ctx.checkQuota(policy);
 };
 
 export const evalConversationCreatePolicy: RpcAclEvaluator = (ctx, policy, input) => {
@@ -163,8 +207,17 @@ export const evalConversationCreatePolicy: RpcAclEvaluator = (ctx, policy, input
   const mode = getBotGrantMode(policy, botId);
   if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
   if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-  if (input.visibility === 'shared' && mode !== 'chat_shared') {
-    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+  if (input.visibility === 'shared') {
+    const explicitProjectId =
+      typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
+    const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'bot', botId)?.id;
+    if (projectId) {
+      if (getProjectConversationMode(policy, projectId) !== 'shared') {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+      }
+    } else if (mode !== 'chat_shared') {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+    }
   }
   if (
     Object.hasOwn(input, 'modelOverride') &&
@@ -531,8 +584,17 @@ export const evalGroupSessionCreatePolicy: RpcAclEvaluator = (ctx, policy, input
   if (!base.allowed) return base;
   const groupMode = getGroupGrantMode(policy, groupChatId);
   if (!isGroupWritable(groupMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-  if (input.visibility === 'shared' && groupMode !== 'chat_shared') {
-    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+  if (input.visibility === 'shared') {
+    const explicitProjectId =
+      typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
+    const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'group', groupChatId)?.id;
+    if (projectId) {
+      if (getProjectConversationMode(policy, projectId) !== 'shared') {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+      }
+    } else if (groupMode !== 'chat_shared') {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+    }
   }
   return { allowed: true };
 };
@@ -569,8 +631,17 @@ export const evalGroupSendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
   if (groupSessionId) {
     const sessCheck = ctx.checkGroupSessionAccess(policy, groupChatId, groupSessionId, true);
     if (!sessCheck.allowed) return sessCheck;
-  } else if (input.visibility === 'shared' && groupMode !== 'chat_shared') {
-    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+  } else if (input.visibility === 'shared') {
+    const explicitProjectId =
+      typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
+    const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'group', groupChatId)?.id;
+    if (projectId) {
+      if (getProjectConversationMode(policy, projectId) !== 'shared') {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+      }
+    } else if (groupMode !== 'chat_shared') {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+    }
   }
   const attachCheck = ctx.checkGroupAttachmentsOwnership(
     policy,
@@ -629,6 +700,8 @@ export const PROJECT_OWNER_ONLY_ACTIONS = [
   'projects.automations.approve',
   'projects.memory.put',
   'projects.memory.delete',
+  'projects.memory.proposals.apply',
+  'projects.memory.proposals.reject',
   'projects.files.togglePin',
   'projects.config.exportBundle',
   'projects.config.importBundle',
@@ -637,30 +710,61 @@ export const PROJECT_OWNER_ONLY_ACTIONS = [
 
 export const PROJECT_READ_ACTIONS = [
   'projects.get',
+  'projects.search',
   'projects.automations.status',
   'projects.memory.list',
   'projects.memory.get',
+  'projects.memory.proposals.list',
   'projects.conversations.list',
   'projects.conversations.forFile',
   'projects.changes.list',
+  'projects.changes.get',
+  'projects.watchStart',
+  'projects.watchStop',
   'projects.schedules.list',
   'projects.files.classify',
   'projects.files.listDir',
   'projects.files.read',
+  'projects.files.pdfInfo',
+  'projects.files.downloadInit',
+  'projects.files.thumb',
   'projects.files.preview',
   'projects.files.backlinks',
   'projects.files.propertiesSummary',
-  'projects.search',
-  'projects.watchStart',
-  'projects.watchStop',
 ] as const;
 
 export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.write',
+  'projects.files.patchFrontmatter',
+  'projects.files.analyzeImage',
+  'projects.files.transcribeAudio',
   'projects.files.createEntry',
   'projects.files.rename',
   'projects.files.move',
   'projects.files.trash',
+  'projects.changes.undo',
+  'projects.changes.reapply',
+  'projects.changes.revertHunk',
+  'projects.files.commitUpload',
   'projects.files.updateFrontmatter',
   'projects.files.saveAsset',
 ] as const;
+
+const PROJECT_CUSTOM_EVAL_ACTIONS = new Set<string>([
+  'projects.files.commitUpload',
+  'projects.files.analyzeImage',
+  'projects.files.transcribeAudio',
+]);
+
+export const PROJECT_RPC_ACL_RULES: Readonly<Record<string, RpcAclRule>> = {
+  ...Object.fromEntries(PROJECT_READ_ACTIONS.map((action) => [action, { kind: 'project_read' as const }])),
+  ...Object.fromEntries(
+    PROJECT_COLLABORATE_ACTIONS.filter((action) => !PROJECT_CUSTOM_EVAL_ACTIONS.has(action)).map((action) => [
+      action,
+      { kind: 'project_collaborate' as const },
+    ]),
+  ),
+  'projects.files.commitUpload': { kind: 'custom', evaluate: evalProjectCommitUploadPolicy },
+  'projects.files.analyzeImage': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
+  'projects.files.transcribeAudio': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
+};

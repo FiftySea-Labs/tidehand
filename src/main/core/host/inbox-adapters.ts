@@ -143,6 +143,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
         if (
           item.kind === 'mcp_auth_required' ||
           item.kind === 'memory_candidate' ||
+          item.kind === 'project_memory_proposal' ||
           item.kind === 'flow_optimization' ||
           item.kind === 'skill_learning_suggestion' ||
           item.kind === 'proactive_feedback'
@@ -173,7 +174,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
               STORE_TABLES.bot_sessions,
               item.entity.sessionId,
             );
-            return Boolean(sess && canAccessSession(policy, mode, sess));
+            return Boolean(sess && canAccessSession(policy, mode, sess, { store, botId: item.entity.id }));
           }
           return true;
         }
@@ -190,7 +191,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
               STORE_TABLES.group_sessions,
               item.entity.sessionId,
             );
-            return Boolean(sess && canAccessGroupSession(policy, mode, sess));
+            return Boolean(sess && canAccessGroupSession(policy, mode, sess, { store, groupChatId: item.entity.id }));
           }
           return true;
         }
@@ -222,7 +223,12 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
                     sessionId,
                   )
                 : undefined;
-              if (!sess || sess.botId !== item.entity.id || !canWriteSession(policy, mode, sess)) return false;
+              if (
+                !sess ||
+                sess.botId !== item.entity.id ||
+                !canWriteSession(policy, mode, sess, { store, botId: item.entity.id })
+              )
+                return false;
               const failedRunId =
                 typeof item.payload?.runId === 'string' && item.payload.runId.trim()
                   ? item.payload.runId.trim()
@@ -242,7 +248,11 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
             const sess = store.get<
               Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
             >(STORE_TABLES.bot_sessions, followUpSessionId);
-            return Boolean(sess && sess.botId === item.entity.id && canWriteSession(policy, mode, sess));
+            return Boolean(
+              sess &&
+                sess.botId === item.entity.id &&
+                canWriteSession(policy, mode, sess, { store, botId: item.entity.id }),
+            );
           }
           return false;
         },
@@ -257,7 +267,9 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
             const sess = store.get<
               Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
             >(STORE_TABLES.bot_sessions, sessionId);
-            return Boolean(sess && sess.botId === entityId && canAccessSession(policy, mode, sess));
+            return Boolean(
+              sess && sess.botId === entityId && canAccessSession(policy, mode, sess, { store, botId: entityId }),
+            );
           }
           const mode = getGroupGrantMode(policy, entityId);
           if (!isGroupReadable(mode)) return false;
@@ -266,7 +278,11 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
           const sess = store.get<
             Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
           >(STORE_TABLES.group_sessions, sessionId);
-          return Boolean(sess && sess.groupChatId === entityId && canAccessGroupSession(policy, mode, sess));
+          return Boolean(
+            sess &&
+              sess.groupChatId === entityId &&
+              canAccessGroupSession(policy, mode, sess, { store, groupChatId: entityId }),
+          );
         },
       };
     })(),

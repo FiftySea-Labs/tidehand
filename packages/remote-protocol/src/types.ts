@@ -91,6 +91,7 @@ export type RemoteTopic =
   | 'flows:overview'
   | `bot:${string}:sessions`
   | `group:${string}:sessions`
+  | `project:${string}:fs`
   | `run:${string}`;
 
 const ENTITY_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -104,6 +105,8 @@ export function isValidRemoteTopic(value: unknown): value is RemoteTopic {
   if (botMatch) return ENTITY_ID_PATTERN.test(botMatch[1]!);
   const groupMatch = /^group:([^:]+):sessions$/.exec(value);
   if (groupMatch) return ENTITY_ID_PATTERN.test(groupMatch[1]!);
+  const projectMatch = /^project:([^:]+):fs$/.exec(value);
+  if (projectMatch) return ENTITY_ID_PATTERN.test(projectMatch[1]!);
   const runMatch = /^run:(.+)$/.exec(value);
   if (runMatch) return ENTITY_ID_PATTERN.test(runMatch[1]!);
   return false;
@@ -114,6 +117,15 @@ export type BotGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared
 export type GroupGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared';
 export type FlowGrantMode = 'none' | 'view_results' | 'run';
 export type ProjectGrantMode = 'none' | 'view_only' | 'collaborate' | 'manage';
+export type ProjectConversationMode = 'isolated' | 'shared';
+
+export interface ProjectGrantScope {
+  /** Normalized project-relative POSIX subdirs/files hidden from this principal (max 64 per project). */
+  excludedSubdirs?: string[];
+  /** Project conversation visibility ceiling for this principal (defaults to `'isolated'`). */
+  conversationMode?: ProjectConversationMode;
+}
+
 export type ApprovalAuthority = 'owner_full' | 'delegate_to_owner' | 'low_risk_self_only' | 'none';
 
 /** Canonical non-terminal run lifecycle statuses shared across Host, Desktop, and Mobile. */
@@ -184,6 +196,8 @@ export interface EffectiveAclView {
   flowModes: Record<string, Exclude<FlowGrantMode, 'none'>>;
   /** Authorized Project modes visible to this principal (never leaks unauthorized projectIds). */
   projectModes?: Record<string, Exclude<ProjectGrantMode, 'none'>>;
+  /** Effective conversation mode per authorized Project (never leaks `excludedSubdirs` paths). */
+  projectConversationModes?: Record<string, ProjectConversationMode>;
   capabilities: {
     canApproveTools: 'full' | 'low_risk_only' | 'delegate_to_owner' | 'none';
     workspaceBrowseAndDiff: boolean;

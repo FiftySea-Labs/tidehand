@@ -4,10 +4,12 @@ import type {
   EffectiveAclView,
   FlowGrantMode,
   GroupGrantMode,
+  ProjectConversationMode,
   ProjectGrantMode,
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { findProjectForExecutor, normalizeProjectRelPath } from '../../policy/project-scope';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -51,6 +53,34 @@ function normalizeQuotaForDigest(quota: PrincipalAclPolicy['quota'] | undefined)
   return { dailyTokenLimit, monthlyUsdSoftCap, monthlyUsdHardCap };
 }
 
+function sortedEffectiveProjectScopes(
+  policy: PrincipalAclPolicy,
+): Array<[string, { conversationMode: ProjectConversationMode; excludedSubdirs: string[] }]> {
+  if (isOwnerPolicy(policy)) return [];
+  const rawScopes = policy.projects?.scopes;
+  if (!rawScopes || typeof rawScopes !== 'object') return [];
+  const foldCase = process.platform === 'darwin' || process.platform === 'win32';
+  const entries: Array<[string, { conversationMode: ProjectConversationMode; excludedSubdirs: string[] }]> = [];
+  for (const [projectId, scope] of Object.entries(rawScopes)) {
+    if (!projectId || !scope || typeof scope !== 'object') continue;
+    if (getProjectGrantMode(policy, projectId) === 'none') continue;
+    const conversationMode: ProjectConversationMode = scope.conversationMode === 'shared' ? 'shared' : 'isolated';
+    const excludedSubdirs = [
+      ...new Set(
+        (Array.isArray(scope.excludedSubdirs) ? scope.excludedSubdirs : [])
+          .filter((entry): entry is string => typeof entry === 'string')
+          .map((entry) => normalizeProjectRelPath(entry))
+          .filter((entry) => entry.length > 0 && !entry.split('/').includes('..'))
+          .map((entry) => (foldCase ? entry.toLowerCase() : entry)),
+      ),
+    ].sort();
+    // Omit default-equivalent scopes so omitting vs explicitly specifying `{ conversationMode: 'isolated', excludedSubdirs: [] }` hashes identically.
+    if (conversationMode === 'isolated' && excludedSubdirs.length === 0) continue;
+    entries.push([projectId, { conversationMode, excludedSubdirs }]);
+  }
+  return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 /**
  * Computes a deterministic SHA-256 digest over only the authorization-effective
  * fields of a PrincipalAclPolicy, excluding cosmetic metadata (`version`,
@@ -62,6 +92,7 @@ export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined):
     policy.groups?.defaultMode ?? (isOwnerPolicy(policy) ? 'chat_shared' : 'none');
   const effectiveProjectDefaultMode: ProjectGrantMode =
     policy.projects?.defaultMode ?? (isOwnerPolicy(policy) ? 'manage' : 'none');
+  const canonicalProjectScopes = sortedEffectiveProjectScopes(policy);
   const canonical = {
     id: policy.id,
     preset: policy.preset,
@@ -83,6 +114,7 @@ export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined):
     projects: {
       defaultMode: effectiveProjectDefaultMode,
       grants: sortedEffectiveGrants(policy.projects?.grants, effectiveProjectDefaultMode, VALID_PROJECT_MODES),
+      ...(canonicalProjectScopes.length > 0 ? { scopes: canonicalProjectScopes } : {}),
     },
     capabilities: {
       approvalAuthority: policy.capabilities.approvalAuthority,
@@ -129,16 +161,38 @@ export function isGroupWritable(mode: GroupGrantMode): boolean {
   return mode === 'chat_isolated' || mode === 'chat_shared';
 }
 
+export function resolveSessionProjectId(
+  store: Store | undefined,
+  kind: 'bot' | 'group',
+  session: { projectId?: string; botId?: string; groupChatId?: string },
+  entityId?: string,
+): string | undefined {
+  if (typeof session.projectId === 'string' && session.projectId.trim()) {
+    return session.projectId.trim();
+  }
+  if (!store) return undefined;
+  const targetId = entityId?.trim() || (kind === 'bot' ? session.botId?.trim() : session.groupChatId?.trim());
+  if (!targetId) return undefined;
+  return findProjectForExecutor(store, kind, targetId)?.id;
+}
+
 export function canAccessGroupSession(
   policy: PrincipalAclPolicy,
   groupMode: GroupGrantMode,
-  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared'; projectId?: string; groupChatId?: string },
+  options?: { store?: Store; groupChatId?: string; projectId?: string },
 ): boolean {
   if (isOwnerPolicy(policy)) return true;
   if (!isGroupReadable(groupMode)) return false;
   const sessionOwner = session.ownerPrincipalId || OWNER_PRINCIPAL_ID;
   if (sessionOwner === policy.id) return true;
-  if ((groupMode === 'chat_shared' || groupMode === 'read_only') && session.visibility === 'shared') {
+  if (session.visibility !== 'shared') return false;
+  const projectId =
+    options?.projectId ?? resolveSessionProjectId(options?.store, 'group', session, options?.groupChatId);
+  if (projectId) {
+    return getProjectConversationMode(policy, projectId) === 'shared';
+  }
+  if (groupMode === 'chat_shared' || groupMode === 'read_only') {
     return true;
   }
   return false;
@@ -147,9 +201,10 @@ export function canAccessGroupSession(
 export function canWriteGroupSession(
   policy: PrincipalAclPolicy,
   groupMode: GroupGrantMode,
-  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared'; projectId?: string; groupChatId?: string },
+  options?: { store?: Store; groupChatId?: string; projectId?: string },
 ): boolean {
-  return isGroupWritable(groupMode) && canAccessGroupSession(policy, groupMode, session);
+  return isGroupWritable(groupMode) && canAccessGroupSession(policy, groupMode, session, options);
 }
 
 /**
@@ -195,16 +250,39 @@ export function isProjectManager(mode: ProjectGrantMode): boolean {
   return mode === 'manage';
 }
 
+export function getProjectExcludedSubdirs(policy: PrincipalAclPolicy, projectId: string): string[] {
+  if (isOwnerPolicy(policy)) return [];
+  if (!projectId || !isProjectReadable(getProjectGrantMode(policy, projectId))) return [];
+  const raw = policy.projects?.scopes?.[projectId]?.excludedSubdirs;
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  return raw
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map(normalizeProjectRelPath)
+    .filter((entry) => entry.length > 0 && !entry.split('/').includes('..'));
+}
+
+export function getProjectConversationMode(policy: PrincipalAclPolicy, projectId: string): ProjectConversationMode {
+  if (isOwnerPolicy(policy)) return 'shared';
+  if (!projectId || !isProjectReadable(getProjectGrantMode(policy, projectId))) return 'isolated';
+  return policy.projects?.scopes?.[projectId]?.conversationMode === 'shared' ? 'shared' : 'isolated';
+}
+
 export function canAccessSession(
   policy: PrincipalAclPolicy,
   botMode: BotGrantMode,
-  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared'; projectId?: string; botId?: string },
+  options?: { store?: Store; botId?: string; projectId?: string },
 ): boolean {
   if (isOwnerPolicy(policy)) return true;
   if (!isBotReadable(botMode)) return false;
   const sessionOwner = session.ownerPrincipalId || OWNER_PRINCIPAL_ID;
   if (sessionOwner === policy.id) return true;
-  if ((botMode === 'chat_shared' || botMode === 'read_only') && session.visibility === 'shared') {
+  if (session.visibility !== 'shared') return false;
+  const projectId = options?.projectId ?? resolveSessionProjectId(options?.store, 'bot', session, options?.botId);
+  if (projectId) {
+    return getProjectConversationMode(policy, projectId) === 'shared';
+  }
+  if (botMode === 'chat_shared' || botMode === 'read_only') {
     return true;
   }
   return false;
@@ -213,9 +291,10 @@ export function canAccessSession(
 export function canWriteSession(
   policy: PrincipalAclPolicy,
   botMode: BotGrantMode,
-  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared'; projectId?: string; botId?: string },
+  options?: { store?: Store; botId?: string; projectId?: string },
 ): boolean {
-  return isBotWritable(botMode) && canAccessSession(policy, botMode, session);
+  return isBotWritable(botMode) && canAccessSession(policy, botMode, session, options);
 }
 
 export function canAccessBotMemory(policy: PrincipalAclPolicy, botId: string): boolean {
@@ -380,11 +459,17 @@ export function resolveRunAccess(
       const gSessId = run.request.target.groupSessionId ?? run.request.target.sessionId;
       if (typeof gSessId === 'string' && gSessId) {
         const gSess = store.get<
-          Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          Item & {
+            groupChatId?: string;
+            projectId?: string;
+            ownerPrincipalId?: string;
+            visibility?: 'private' | 'shared';
+          }
         >('group_sessions', gSessId);
         if (gSess && gSess.groupChatId === groupChatId) {
-          const readable = canAccessGroupSession(policy, groupMode, gSess);
-          const writable = canWriteGroupSession(policy, groupMode, gSess) && isBotWritable(botMode);
+          const readable = canAccessGroupSession(policy, groupMode, gSess, { store, groupChatId });
+          const writable =
+            canWriteGroupSession(policy, groupMode, gSess, { store, groupChatId }) && isBotWritable(botMode);
           return {
             readable,
             writable,
@@ -402,7 +487,13 @@ export function resolveRunAccess(
     const sessionId = run.request.target.sessionId;
     if (typeof sessionId === 'string' && sessionId) {
       const session = store.get<
-        Item & { botId?: string; purpose?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        Item & {
+          botId?: string;
+          projectId?: string;
+          purpose?: string;
+          ownerPrincipalId?: string;
+          visibility?: 'private' | 'shared';
+        }
       >('bot_sessions', sessionId);
       if (session && session.botId === botId) {
         // Delegated object_call runs execute inside a shared system `purpose: 'call'` session whose
@@ -421,14 +512,25 @@ export function resolveRunAccess(
           if (parentSessionId && callerRef?.kind === 'bot' && typeof callerRef.id === 'string' && callerRef.id) {
             const parentBotMode = getBotGrantMode(policy, callerRef.id);
             const parentSession = store.get<
-              Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+              Item & {
+                botId?: string;
+                projectId?: string;
+                ownerPrincipalId?: string;
+                visibility?: 'private' | 'shared';
+              }
             >('bot_sessions', parentSessionId);
             if (!parentSession || parentSession.botId !== callerRef.id) {
               parentReadable = false;
               parentWritable = false;
             } else {
-              parentReadable = canAccessSession(policy, parentBotMode, parentSession);
-              parentWritable = canWriteSession(policy, parentBotMode, parentSession);
+              parentReadable = canAccessSession(policy, parentBotMode, parentSession, {
+                store,
+                botId: callerRef.id,
+              });
+              parentWritable = canWriteSession(policy, parentBotMode, parentSession, {
+                store,
+                botId: callerRef.id,
+              });
             }
           }
           const readable = isBotReadable(botMode) && parentReadable;
@@ -439,8 +541,8 @@ export function resolveRunAccess(
             ownerPrincipalId: originPrincipal,
           };
         }
-        const readable = canAccessSession(policy, botMode, session);
-        const writable = canWriteSession(policy, botMode, session);
+        const readable = canAccessSession(policy, botMode, session, { store, botId });
+        const writable = canWriteSession(policy, botMode, session, { store, botId });
         return {
           readable,
           writable,
@@ -496,9 +598,13 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
   }
 
   const projects = store.list<Item & { archived?: boolean }>(STORE_TABLES.projects).filter((p) => !p.archived);
+  const projectConversationModes: Record<string, ProjectConversationMode> = {};
   for (const project of projects) {
     const mode = getProjectGrantMode(policy, project.id);
-    if (mode !== 'none') projectModes[project.id] = mode;
+    if (mode !== 'none') {
+      projectModes[project.id] = mode;
+      projectConversationModes[project.id] = getProjectConversationMode(policy, project.id);
+    }
   }
 
   const canApproveTools: EffectiveAclView['capabilities']['canApproveTools'] =
@@ -528,6 +634,7 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
     groupModes,
     flowModes,
     projectModes,
+    projectConversationModes,
     capabilities: {
       canApproveTools,
       workspaceBrowseAndDiff: policy.capabilities.workspaceBrowseAndDiff,

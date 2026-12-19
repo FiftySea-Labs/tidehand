@@ -119,6 +119,7 @@ export function MessageItem(props: {
   onShareText?: (rawText: string) => void;
   onStartShareImage?: (messageId: string) => void;
   onStepsCollapse?: () => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
 }) {
   const { t, language, formatError } = usePreferences();
   const [copied, setCopied] = createSignal(false);
@@ -249,8 +250,9 @@ export function MessageItem(props: {
     );
   }
 
-  if (initialKind === 'compaction' || initialRole === 'system') {
+  if (initialKind === 'compaction' || initialKind === 'handoff' || initialRole === 'system') {
     const comp = untrack(() => props.message.compaction);
+    const isHandoff = initialKind === 'handoff';
     return (
       <div class="compaction-marker">
         <button
@@ -259,10 +261,14 @@ export function MessageItem(props: {
           aria-expanded={showCompactionSummary() ? 'true' : 'false'}
           onClick={() => setShowCompactionSummary((v) => !v)}
         >
-          <Icon name="layers" />
+          <Icon name={isHandoff ? 'next' : 'layers'} />
           <span>
-            {comp?.auto ? t('desktop.bots.autoCompactedContext') : t('desktop.bots.contextCompacted2')}
-            <Show when={comp}>
+            {isHandoff
+              ? t('desktop.projects.rolloverNotice')
+              : comp?.auto
+                ? t('desktop.bots.autoCompactedContext')
+                : t('desktop.bots.contextCompacted2')}
+            <Show when={!isHandoff && comp}>
               {(c) => ` · ${formatCompactTokens(c().beforeTokens)} → ${formatCompactTokens(c().afterTokens)}`}
             </Show>
           </span>
@@ -777,6 +783,7 @@ export function MessageItem(props: {
                     onArtifactMessage={props.onMcpAppMessage}
                     onArtifactDraft={props.onInsertDraft}
                     onNotice={props.onNotice}
+                    onOpenPdfCitation={props.onOpenPdfCitation}
                   />
                 </div>
               </Show>

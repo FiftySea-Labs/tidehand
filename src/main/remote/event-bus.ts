@@ -11,7 +11,9 @@ import {
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../shared/host';
+import type { ProjectFsDeltaEvent, ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isPathInExcludedSubdir } from '../policy/project-scope';
 import { createLogger } from '../diagnostics/logger';
 import {
   canAccessGroupSession,
@@ -22,10 +24,13 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectExcludedSubdirs,
+  getProjectGrantMode,
   isBotReadable,
   isGroupReadable,
   isMemoryStepLike,
   isOwnerPolicy,
+  isProjectReadable,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
   redactMemoryStepRecord,
@@ -633,7 +638,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         if (!isBotReadable(botMode)) continue;
         if (sessionId && options?.store) {
           const sess = getSession();
-          if (!sess || !canAccessSession(policy, botMode, sess)) continue;
+          if (!sess || !canAccessSession(policy, botMode, sess, { store: options.store, botId })) continue;
         }
       }
       let bucket = state.sessionCoalesce.get(topic);
@@ -700,7 +705,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         const chat = getGroupChat();
         if (chat && filterAuthorizedGroupMembers(policy, chat.memberBotIds ?? [], false).length === 0) continue;
         const sess = getSession();
-        if (sess && !canAccessGroupSession(policy, groupMode, sess)) continue;
+        if (sess && !canAccessGroupSession(policy, groupMode, sess, { store: options?.store, groupChatId })) continue;
       }
       let bucket = state.sessionCoalesce.get(topic);
       if (!bucket) {
@@ -820,7 +825,11 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
             if (!isBotReadable(botMode)) continue;
             if (typeof rule.sessionId === 'string' && rule.sessionId.trim()) {
               const sess = getScheduleSession(rule.sessionId.trim());
-              if (!sess || sess.botId !== targetId || !canAccessSession(policy, botMode, sess)) {
+              if (
+                !sess ||
+                sess.botId !== targetId ||
+                !canAccessSession(policy, botMode, sess, { store: options?.store, botId: targetId })
+              ) {
                 continue;
               }
             }
@@ -930,6 +939,60 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     }
   }
 
+  /**
+   * Broadcasts a project filesystem delta (`project.fs_changed`) to subscribers of `project:<id>:fs`,
+   * filtering out `excludedSubdirs` (and owner-only metadata flags) per non-owner principal before sending.
+   * When all paths in a non-fullRefresh delta are excluded for a principal, no event is emitted (anti-oracle).
+   */
+  function emitProjectFsChanged(event: ProjectFsDeltaEvent): void {
+    if (devices.size === 0 || !event.projectId) return;
+    const topic = `project:${event.projectId}:fs` as RemoteTopic;
+    if (!hasTopicSubscriber(topic)) return;
+    const project = options?.store?.get<ProjectRecord>(STORE_TABLES.projects, event.projectId);
+
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has(topic)) continue;
+      const policy = resolvePolicyForDevice(deviceId);
+      let outbound: ProjectFsDeltaEvent = event;
+      if (policy && !isOwnerPolicy(policy)) {
+        if (!isProjectReadable(getProjectGrantMode(policy, event.projectId))) continue;
+        const excludedSubdirs = getProjectExcludedSubdirs(policy, event.projectId);
+        const filteredRelPaths =
+          project && excludedSubdirs.length > 0
+            ? event.relPaths.filter((rel) => !isPathInExcludedSubdir(project.rootPath, rel, excludedSubdirs))
+            : [...event.relPaths];
+        const memoryChanged = policy.capabilities.memoryAccess === 'full' ? event.memoryChanged : false;
+        const automationsChanged = false;
+        const manifestChanged = event.manifestChanged;
+        if (
+          !event.fullRefresh &&
+          !manifestChanged &&
+          !automationsChanged &&
+          !memoryChanged &&
+          filteredRelPaths.length === 0
+        ) {
+          // Suppress completely so excluded subdir edits leak zero timing or existence signals.
+          continue;
+        }
+        outbound = {
+          projectId: event.projectId,
+          relPaths: filteredRelPaths,
+          fullRefresh: event.fullRefresh,
+          manifestChanged,
+          automationsChanged,
+          memoryChanged,
+        };
+      }
+      state.sink({
+        kind: 'topic.event',
+        topic,
+        seq: nextSyntheticSeq(state, topic),
+        type: 'project.fs_changed',
+        payload: outbound as unknown as Record<string, unknown>,
+      });
+    }
+  }
+
   function close(): void {
     if (sidebarChangedTimer) {
       clearTimeout(sidebarChangedTimer);
@@ -990,6 +1053,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitInboxChanged,
     emitBotSessionsChanged,
     emitGroupSessionsChanged,
+    emitProjectFsChanged,
     emitSidebarChanged,
     emitFlowsOverview,
     emitScheduleSelfHealed,

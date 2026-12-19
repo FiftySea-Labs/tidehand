@@ -1,12 +1,21 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, extname } from 'node:path';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
-import type {
-  ProjectFileFilterKind,
-  ProjectFileSortMode,
-  ProjectFrontmatterValue,
-  ProjectRecord,
+import {
+  MAX_PROJECT_BINARY_STREAM_BYTES,
+  type ProjectFileFilterKind,
+  type ProjectFileSortMode,
+  type ProjectFrontmatterValue,
+  type ProjectRecord,
+  type ProjectSearchKind,
 } from '../../../shared/projects';
-import { classifyProjectFileCapability, readProjectImmutableDirsSync } from '../../policy/project-scope';
+import {
+  classifyProjectFileCapability,
+  isPathInExcludedSubdir,
+  normalizeProjectRelPath,
+  readProjectImmutableDirsSync,
+} from '../../policy/project-scope';
+import { classifyAttachment } from '../attachments';
 import { optionalText, text } from '../common';
 import {
   importLocalProjectFiles,
@@ -21,6 +30,7 @@ import {
   readProjectFile,
   renameProjectEntry,
   resolveSafeProjectPath,
+  saveProjectUploadedFile,
   togglePinnedProjectFile,
   trashProjectEntry,
   writeProjectFile,
@@ -31,34 +41,53 @@ import {
   invalidateProjectIndexCache,
   listProjectBacklinks,
   removeSingleProjectFileIndex,
-  searchProject,
   syncProjectIndex,
+  type ProjectIndexer,
 } from './indexer';
+import { getOrExtractProjectPdfSidecar } from './pdf-sidecar';
+import type { ProjectWatcher } from './watcher';
+
+const VALID_SEARCH_KINDS = new Set<ProjectSearchKind>(['all', 'md', 'pdf', 'media', 'sheet', 'code']);
 
 export interface ProjectFileHandlersDeps {
   store: Store;
+  dataRoot?: string;
   getProject: (id: string) => ProjectRecord;
   resolveCallerAccess: (
     input: Data,
     projectId: string,
-  ) => { isRemote: boolean; principalId: string; isOwner: boolean; canWrite: boolean };
+  ) => {
+    isRemote: boolean;
+    principalId: string;
+    isOwner: boolean;
+    canWrite: boolean;
+    excludedSubdirs: string[];
+  };
   assertOwnerDirectOrigin: (input: Data) => string;
   nowFn: () => number;
   notify: () => void;
   trashItem?: (targetPath: string) => Promise<void>;
-  projectWatchers: {
-    start: (dir: string) => { watchId: string; active: boolean };
-    stop: (watchId: string) => { stopped: boolean };
-    hasWatchId?: (watchId: string) => boolean;
-  };
+  projectWatcher: ProjectWatcher;
+  projectIndexer: ProjectIndexer;
 }
 
 /**
- * Registers all `projects.files.*`, `projects.search`, `projects.index.*`, and `projects.watch*` RPC handlers.
+ * Registers all `projects.files.*`, `projects.search`, `projects.index.*`, and `projects.watch*` RPC handlers,
+ * strictly enforcing per-principal `excludedSubdirs` and `immutableDirs` across every surface.
  */
 export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handlers {
-  const { store, getProject, resolveCallerAccess, assertOwnerDirectOrigin, nowFn, notify, trashItem, projectWatchers } =
-    deps;
+  const {
+    store,
+    dataRoot,
+    getProject,
+    resolveCallerAccess,
+    assertOwnerDirectOrigin,
+    nowFn,
+    notify,
+    trashItem,
+    projectWatcher,
+    projectIndexer,
+  } = deps;
   const watchOwners = new Map<string, { projectId: string; principalId: string }>();
   const MAX_WATCHES_PER_PRINCIPAL = 6;
 
@@ -68,23 +97,30 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     try {
       const resolved = resolveSafeProjectPath(project.rootPath, newRelPath, { mustExist: true });
       if (statSync(resolved.absPath).isDirectory()) {
-        syncProjectIndex(store, project, { force: false, nowMs: nowFn() });
+        syncProjectIndex(store, project, { force: false, nowMs: nowFn(), dataRoot });
         return;
       }
     } catch {
       // Fall through to single-file reindex.
     }
-    indexSingleProjectFile(store, project, newRelPath, nowFn());
+    indexSingleProjectFile(store, project, newRelPath, nowFn(), dataRoot);
   }
 
   return {
     'projects.files.classify': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
-      const { realRoot, relPath, absPath } = resolveSafeProjectPath(
-        project.rootPath,
-        text(input.relPath, 'relPath', 600),
-      );
+      const rawRelPath = text(input.relPath, 'relPath', 600);
       const access = resolveCallerAccess(input, project.id);
+      if (
+        access.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(project.rootPath, rawRelPath, access.excludedSubdirs)
+      ) {
+        throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(rawRelPath) });
+      }
+      const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, rawRelPath);
+      if (isPathInExcludedSubdir(realRoot, absPath, access.excludedSubdirs)) {
+        throw new HostError('FILE_NOT_FOUND', { relPath });
+      }
       const sizeBytes =
         typeof input.sizeBytes === 'number'
           ? input.sizeBytes
@@ -116,6 +152,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         isRemote: access.isRemote,
         canWrite: access.canWrite,
         includeFrontmatter: input.includeFrontmatter === true,
+        excludedSubdirs: access.excludedSubdirs,
       });
     },
     'projects.files.read': (input) => {
@@ -125,7 +162,61 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       return readProjectFile(project, relPath, {
         isRemote: access.isRemote,
         canWrite: access.canWrite,
+        excludedSubdirs: access.excludedSubdirs,
       });
+    },
+    'projects.files.pdfInfo': async (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const rawRelPath = text(input.relPath, 'relPath', 600);
+      const access = resolveCallerAccess(input, project.id);
+      if (
+        access.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(project.rootPath, rawRelPath, access.excludedSubdirs)
+      ) {
+        throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(rawRelPath) });
+      }
+      const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, rawRelPath, {
+        mustExist: true,
+      });
+      if (isPathInExcludedSubdir(realRoot, absPath, access.excludedSubdirs)) {
+        throw new HostError('FILE_NOT_FOUND', { relPath });
+      }
+      if (extname(absPath).toLowerCase() !== '.pdf') {
+        throw new HostError('INVALID_FIELD', { field: 'relPath', reason: 'Expected a .pdf file.' });
+      }
+      const sidecar = await getOrExtractProjectPdfSidecar({
+        dataRoot,
+        projectId: project.id,
+        filePath: absPath,
+      });
+      void projectIndexer.indexFileNow(project, relPath).catch(() => {});
+      return { relPath, pageCount: sidecar.pageCount, outline: sidecar.outline, sha256: sidecar.sha256 };
+    },
+    'projects.files.downloadInit': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const rawRelPath = text(input.relPath, 'relPath', 600);
+      const access = resolveCallerAccess(input, project.id);
+      if (
+        access.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(project.rootPath, rawRelPath, access.excludedSubdirs)
+      ) {
+        throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(rawRelPath) });
+      }
+      const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, rawRelPath, {
+        mustExist: true,
+      });
+      if (isPathInExcludedSubdir(realRoot, absPath, access.excludedSubdirs)) {
+        throw new HostError('FILE_NOT_FOUND', { relPath });
+      }
+      const info = statSync(absPath);
+      if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+      if (info.size > MAX_PROJECT_BINARY_STREAM_BYTES) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_PROJECT_BINARY_STREAM_BYTES });
+      }
+      const bytes = readFileSync(absPath);
+      const name = basename(absPath);
+      const { mimeType } = classifyAttachment(name);
+      return { projectId: project.id, relPath, name, mimeType, bytes };
     },
     'projects.files.write': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
@@ -134,6 +225,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const expectedSha256 =
         input.expectedSha256 === '' ? '' : optionalText(input.expectedSha256, 'expectedSha256', 128);
       const access = resolveCallerAccess(input, project.id);
+      projectWatcher.markInternalWrite(project.id, relPath);
       const res = writeProjectFile(project, {
         relPath,
         content,
@@ -141,8 +233,9 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         autoTouchFrontmatter: input.autoTouchFrontmatter === true,
         isRemote: access.isRemote,
         isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
       });
-      indexSingleProjectFile(store, project, res.relPath, nowFn());
+      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
       notify();
       return res;
     },
@@ -160,9 +253,11 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
         isRemote: access.isRemote,
         isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
       });
+      projectWatcher.markInternalWrite(project.id, res.relPath);
       if (res.kind === 'file') {
-        indexSingleProjectFile(store, project, res.relPath, nowFn());
+        indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
       }
       notify();
       return res;
@@ -170,11 +265,15 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     'projects.files.rename': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
+      const relPath = text(input.relPath, 'relPath', 600);
+      projectWatcher.markInternalWrite(project.id, relPath);
       const res = renameProjectEntry(project, {
-        relPath: text(input.relPath, 'relPath', 600),
+        relPath,
         newName: text(input.newName, 'newName', 160),
         isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
       });
+      projectWatcher.markInternalWrite(project.id, res.newRelPath);
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
       return res;
@@ -182,11 +281,15 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     'projects.files.move': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
+      const relPath = text(input.relPath, 'relPath', 600);
+      projectWatcher.markInternalWrite(project.id, relPath);
       const res = moveProjectEntry(project, {
-        relPath: text(input.relPath, 'relPath', 600),
+        relPath,
         targetParentRelDir: optionalText(input.targetParentRelDir, 'targetParentRelDir', 600),
         isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
       });
+      projectWatcher.markInternalWrite(project.id, res.newRelPath);
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
       return res;
@@ -194,11 +297,14 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     'projects.files.trash': async (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
+      const relPath = text(input.relPath, 'relPath', 600);
+      projectWatcher.markInternalWrite(project.id, relPath);
       const res = await trashProjectEntry(
         project,
         {
-          relPath: text(input.relPath, 'relPath', 600),
+          relPath,
           isOwner: access.isOwner,
+          excludedSubdirs: access.excludedSubdirs,
         },
         trashItem,
       );
@@ -214,6 +320,29 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       notify();
       return res;
     },
+    'projects.files.commitUpload': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const access = resolveCallerAccess(input, project.id);
+      const fileName = text(input.fileName ?? input.name, 'fileName', 200);
+      const rawBytes = Buffer.isBuffer(input.bytes)
+        ? input.bytes
+        : typeof input.base64 === 'string' && input.base64.length > 0
+          ? Buffer.from(input.base64, 'base64')
+          : Buffer.alloc(0);
+      const targetRelDir =
+        input.targetRelDir === '' ? '' : typeof input.targetRelDir === 'string' ? input.targetRelDir : undefined;
+      const res = saveProjectUploadedFile(project, {
+        bytes: rawBytes,
+        fileName,
+        targetRelDir,
+        isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+      projectWatcher.markInternalWrite(project.id, res.relPath);
+      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+      notify();
+      return res;
+    },
     'projects.files.updateFrontmatter': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const relPath = text(input.relPath, 'relPath', 600);
@@ -223,14 +352,16 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       }
       const expectedSha256 = optionalText(input.expectedSha256, 'expectedSha256', 128);
       const access = resolveCallerAccess(input, project.id);
+      projectWatcher.markInternalWrite(project.id, relPath);
       const res = updateProjectFileFrontmatter(project, {
         relPath,
         patch: rawPatch as Record<string, ProjectFrontmatterValue | null | undefined>,
         expectedSha256,
         isRemote: access.isRemote,
         isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
       });
-      indexSingleProjectFile(store, project, res.relPath, nowFn());
+      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
       notify();
       return res;
     },
@@ -244,8 +375,10 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         dataBase64,
         isRemote: access.isRemote,
         isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
       });
-      indexSingleProjectFile(store, project, res.relPath, nowFn());
+      projectWatcher.markInternalWrite(project.id, res.relPath);
+      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
       notify();
       return res;
     },
@@ -265,7 +398,8 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         targetParentRelDir: optionalText(input.targetParentRelDir, 'targetParentRelDir', 600),
       });
       for (const item of res.imported) {
-        indexSingleProjectFile(store, project, item.relPath, nowFn());
+        projectWatcher.markInternalWrite(project.id, item.relPath);
+        indexSingleProjectFile(store, project, item.relPath, nowFn(), dataRoot);
       }
       notify();
       return res;
@@ -277,23 +411,40 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       return previewProjectFile(project, relPath, {
         requestedSheet: optionalText(input.sheet, 'sheet', 160),
         isRemote: access.isRemote,
+        excludedSubdirs: access.excludedSubdirs,
       });
     },
     'projects.files.backlinks': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const relPath = text(input.relPath, 'relPath', 600);
-      return { backlinks: listProjectBacklinks(store, project, relPath) };
+      const access = resolveCallerAccess(input, project.id);
+      return {
+        backlinks: listProjectBacklinks(store, project, relPath, {
+          excludedSubdirs: access.excludedSubdirs,
+          dataRoot,
+        }),
+      };
     },
     'projects.files.propertiesSummary': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
-      return getProjectPropertiesSummary(store, project);
+      const access = resolveCallerAccess(input, project.id);
+      return getProjectPropertiesSummary(store, project, {
+        excludedSubdirs: access.excludedSubdirs,
+        dataRoot,
+      });
     },
     'projects.search': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
+      const access = resolveCallerAccess(input, project.id);
       const query = optionalText(input.query, 'query', 240) ?? '';
       const dirPrefix = optionalText(input.dirPrefix, 'dirPrefix', 400);
       const ext = optionalText(input.ext, 'ext', 24);
-      const limit = typeof input.limit === 'number' ? input.limit : undefined;
+      const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : undefined;
+      const rawKinds = Array.isArray(input.kinds)
+        ? input.kinds.filter(
+            (k): k is ProjectSearchKind => typeof k === 'string' && VALID_SEARCH_KINDS.has(k as ProjectSearchKind),
+          )
+        : undefined;
       const properties =
         input.properties && typeof input.properties === 'object' && !Array.isArray(input.properties)
           ? Object.fromEntries(
@@ -302,23 +453,25 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
                 .map(([k, v]) => [k, String(v).trim()]),
             )
           : undefined;
-      return searchProject(store, project, { query, dirPrefix, ext, limit, properties });
+      return projectIndexer.search({
+        project,
+        query,
+        dirPrefix,
+        ext,
+        kinds: rawKinds,
+        limit,
+        properties,
+        excludedSubdirs: access.excludedSubdirs,
+      });
     },
     'projects.index.rebuild': (input) => {
       assertOwnerDirectOrigin(input);
       const project = getProject(text(input.projectId, 'projectId', 200));
-      return syncProjectIndex(store, project, { force: true, nowMs: nowFn() });
+      return syncProjectIndex(store, project, { force: true, nowMs: nowFn(), dataRoot });
     },
     'projects.watchStart': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
-      if (projectWatchers.hasWatchId) {
-        for (const token of [...watchOwners.keys()]) {
-          if (!projectWatchers.hasWatchId(token)) {
-            watchOwners.delete(token);
-          }
-        }
-      }
       let ownedCount = 0;
       for (const entry of watchOwners.values()) {
         if (entry.principalId === access.principalId) ownedCount += 1;
@@ -326,18 +479,19 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       if (ownedCount >= MAX_WATCHES_PER_PRINCIPAL) {
         throw new HostError('LIMIT_EXCEEDED', { resource: 'projectWatchers', limit: MAX_WATCHES_PER_PRINCIPAL });
       }
-      const started = projectWatchers.start(project.rootPath);
+      projectIndexer.scheduleFullIndex(project);
+      const started = projectWatcher.start(project.id, project.rootPath);
       if (started.active && started.watchId) {
         watchOwners.set(started.watchId, { projectId: project.id, principalId: access.principalId });
       }
-      return started;
+      return { ...started, projectId: project.id };
     },
     'projects.watchStop': (input) => {
       const projectId = optionalText(input.projectId, 'projectId', 200);
       const watchId = optionalText(input.watchId, 'watchId', 200) ?? '';
       if (!watchId) return { stopped: false };
       const owner = watchOwners.get(watchId);
-      if (!owner) return { stopped: false };
+      if (!owner) return projectWatcher.stop(watchId);
       const access = resolveCallerAccess(input, projectId ?? owner.projectId);
       if (projectId && owner.projectId !== projectId) {
         throw new HostError('FORBIDDEN', { reason: 'Watch token does not belong to this project.' });
@@ -346,7 +500,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         throw new HostError('FORBIDDEN', { reason: 'Cannot stop a watcher owned by another principal.' });
       }
       watchOwners.delete(watchId);
-      return projectWatchers.stop(watchId);
+      return projectWatcher.stop(watchId);
     },
   };
 }

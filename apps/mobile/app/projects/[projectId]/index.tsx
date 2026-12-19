@@ -1,37 +1,40 @@
+import type { StructuredContextRef } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../../src/components/EntityAvatar';
 import { Reicon } from '../../../src/components/Reicon';
-import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
-import { StreamingIndicator } from '../../../src/components/StreamingIndicator';
+import { mobileToast } from '../../../src/components/toast';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import { EmbeddedBotChatView } from '../../../src/features/bots/EmbeddedBotChatView';
+import { EmbeddedGroupChatView } from '../../../src/features/groups/EmbeddedGroupChatView';
+import { applyMobileFrontmatterPatch } from '../../../src/features/projects/MobileProjectFolderTable';
 import {
   MobileProjectIdentityBadge,
-  MobileProjectStudioLanding,
   MobileSlidingSegmentedControl,
 } from '../../../src/features/projects/MobileProjectPrimitives';
+import {
+  MobileProjectModals,
+  type MobileProjectEntryDialogState,
+} from '../../../src/features/projects/MobileProjectSheets';
 import { cachePinnedProjectFile, readCachedPinnedProjectFile } from '../../../src/features/projects/offlineCache';
+import {
+  MobileProjectFileBrowser,
+  MobileProjectFileViewer,
+  MobileProjectFlowsView,
+  MobileProjectTasksView,
+} from '../../../src/features/projects/ProjectMobileViews';
 import {
   canEditProjectRemotely,
   hostSupportsProjectsV2,
   type MobileProjectBacklinkEntry,
+  type MobileProjectChangeSummary,
   type MobileProjectConversationSummary,
+  type MobileProjectCrossTopicNudge,
   type MobileProjectDetail,
   type MobileProjectDirResponse,
   type MobileProjectFileEntry,
@@ -41,24 +44,15 @@ import {
   type MobileProjectSchedulesSummary,
   type MobileProjectSearchFileHit,
 } from '../../../src/features/projects/projectClient';
+import { projectDetailStyles as styles } from '../../../src/features/projects/projectDetailStyles';
 import {
-  MobileProjectModals,
-  type MobileProjectEntryDialogState,
-} from '../../../src/features/projects/MobileProjectSheets';
-import {
-  MobileProjectFileBrowser,
-  MobileProjectFileViewer,
-  MobileProjectFlowsView,
-  MobileProjectTasksView,
-} from '../../../src/features/projects/ProjectMobileViews';
+  getSharedProjectOfflineCache,
+  resolveProjectCacheFence,
+} from '../../../src/features/projects/projectOfflineCache';
+import { useProjectMediaDrop } from '../../../src/features/projects/useProjectMediaDrop';
+import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
 import { tMobile } from '../../../src/i18n';
-import {
-  useChatStore,
-  useFlowStore,
-  useHostSessionStore,
-  useRosterStore,
-  useRunStreamStore,
-} from '../../../src/stores/remoteStores';
+import { useFlowStore, useHostSessionStore, useRosterStore } from '../../../src/stores/remoteStores';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 
 type PhoneTab = 'chat' | 'files' | 'flows' | 'tasks';
@@ -75,8 +69,11 @@ export default function ProjectDetailScreen() {
     listProjectDir,
     readProjectFile,
     writeProjectFile,
+    patchProjectFrontmatter,
     updateProjectFrontmatter,
     createProjectEntry,
+    uploadProjectFile,
+    downloadProjectFile,
     renameProjectEntry,
     moveProjectEntry,
     trashProjectEntry,
@@ -87,36 +84,52 @@ export default function ProjectDetailScreen() {
     writeProjectMemory,
     listProjectConversations,
     listProjectSchedules,
+    listProjectChanges,
+    getProjectChange,
+    undoProjectChange,
+    reapplyProjectChange,
     approveProjectAutomation,
+    evaluateProjectCrossTopicNudge,
     createBotConversation,
-    loadBotConversation,
-    sendBotMessage,
-    loadGroupConversation,
-    sendGroupMessage,
+    createGroupSession,
     runScheduleNow,
     startFlow,
   } = useRemoteActions();
 
-  const { language, effectiveAcl, hostCapabilities, activeHost } = useHostSessionStore(
+  const { language, effectiveAcl, hostCapabilities, activeHost, connectionState } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
       effectiveAcl: s.effectiveAcl,
       hostCapabilities: s.hostCapabilities,
       activeHost: s.activeHost,
+      connectionState: s.connectionState,
     })),
   );
+  const { bots, groupChats, projects } = useRosterStore(
+    useShallow((s) => ({ bots: s.bots, groupChats: s.groupChats, projects: s.projects })),
+  );
+  const flows = useFlowStore((s) => s.flows);
+
+  const isOnline = connectionState.kind === 'online';
   const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
   const activeHostId = activeHost?.hostId ?? 'default';
-  const { bots, groupChats } = useRosterStore(useShallow((s) => ({ bots: s.bots, groupChats: s.groupChats })));
-  const flows = useFlowStore((s) => s.flows);
-  const { messagesBySession, groupMessagesBySession } = useChatStore(
-    useShallow((s) => ({
-      messagesBySession: s.messagesBySession,
-      groupMessagesBySession: s.groupMessagesBySession,
-    })),
+  const cacheFence = useMemo(
+    () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
+    [activeHost?.hostId, effectiveAcl],
   );
+  const rosterSummary = useMemo(() => projects.find((p) => p.id === projectId) ?? null, [projectId, projects]);
 
-  const [detail, setDetail] = useState<MobileProjectDetail | null>(null);
+  const [detail, setDetail] = useState<MobileProjectDetail | null>(() =>
+    rosterSummary
+      ? {
+          project: rosterSummary,
+          folderLabel: rosterSummary.folderLabel,
+          manifest: rosterSummary.inboxDir ? { schemaVersion: 1, inboxDir: rosterSummary.inboxDir } : undefined,
+          automations: [],
+          remoteGrantMode: rosterSummary.remoteGrantMode,
+        }
+      : null,
+  );
   const [phoneTab, setPhoneTab] = useState<PhoneTab>('chat');
   const [padRailTab, setPadRailTab] = useState<PadRailTab>('files');
   const [padShowSplitChat, setPadShowSplitChat] = useState(true);
@@ -132,7 +145,10 @@ export default function ProjectDetailScreen() {
   const [relatedConvs, setRelatedConvs] = useState<MobileProjectConversationSummary[]>([]);
   const [allConvs, setAllConvs] = useState<MobileProjectConversationSummary[]>([]);
   const [schedules, setSchedules] = useState<MobileProjectSchedulesSummary | null>(null);
-  const [activeEntity, setActiveEntity] = useState<{ kind: 'bot' | 'group'; id: string } | null>(null);
+  const [changes, setChanges] = useState<MobileProjectChangeSummary[]>([]);
+  const [activeEntity, setActiveEntity] = useState<{ kind: 'bot' | 'group'; id: string } | null>(() =>
+    rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null,
+  );
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -142,45 +158,82 @@ export default function ProjectDetailScreen() {
   const [entryMenuTarget, setEntryMenuTarget] = useState<MobileProjectFileEntry | null>(null);
   const [entryDialog, setEntryDialog] = useState<MobileProjectEntryDialogState>(null);
   const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
-  const [draft, setDraft] = useState('');
+  const [focusDismissedFor, setFocusDismissedFor] = useState<string | undefined>();
+  const [nudge, setNudge] = useState<MobileProjectCrossTopicNudge | null>(null);
+  const [nudgeDismissedFor, setNudgeDismissedFor] = useState<string | undefined>();
+  const [rolledOverHint, setRolledOverHint] = useState<{ sessionId: string; fromSessionId: string } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !rosterSummary);
+  const draftSetterRef = useRef<((value: string) => void) | null>(null);
 
   // Use wide split layout for standard 1024pt iPad landscape (detailPaneWidth ~956pt after 68pt rail).
   const useWideSplit = adaptive.width >= 900;
 
   const refreshMetadata = useCallback(async () => {
     if (!projectId) return;
+    const cache = getSharedProjectOfflineCache();
+    if (cache && cacheFence) {
+      const cachedDetail = await cache.readDetail(cacheFence, projectId).catch(() => null);
+      if (cachedDetail) {
+        setDetail((prev) => prev ?? cachedDetail);
+        setActiveEntity((prev) => prev ?? { kind: 'bot', id: cachedDetail.project.leadBotId });
+        setLoading(false);
+      }
+    }
+    if (!isOnline) {
+      setLoading(false);
+      return;
+    }
     try {
-      const [det, convs, sched] = await Promise.all([
+      const [det, convs, sched, chgs] = await Promise.all([
         getProject(projectId),
         listProjectConversations({ projectId, limit: 40 }),
         listProjectSchedules(projectId),
+        listProjectChanges(projectId, 20).catch(() => [] as MobileProjectChangeSummary[]),
       ]);
       setDetail(det);
       setAllConvs(convs);
       setSchedules(sched);
+      setChanges(chgs);
       setActiveEntity((prev) => prev ?? { kind: 'bot', id: det.project.leadBotId });
+      if (cache && cacheFence) {
+        void cache.saveDetail(cacheFence, projectId, det).catch(() => {});
+      }
     } catch {
-      // Keep existing state on transient offline error.
+      // Keep cached/existing state on transient offline error.
     } finally {
       setLoading(false);
     }
-  }, [getProject, listProjectConversations, listProjectSchedules, projectId]);
+  }, [cacheFence, getProject, isOnline, listProjectChanges, listProjectConversations, listProjectSchedules, projectId]);
 
   const refreshDir = useCallback(async () => {
     if (!projectId) return;
-    try {
-      const dir = await listProjectDir({ projectId, relDir, filter: fileFilter, sort: fileSort });
-      setDirData(dir);
-    } catch {
-      // Keep existing directory listing on transient error.
+    const isDefaultQuery = fileFilter === 'all' && fileSort === 'name';
+    const cache = getSharedProjectOfflineCache();
+    if (isDefaultQuery && cache && cacheFence) {
+      const cachedDir = await cache.readDir(cacheFence, projectId, relDir).catch(() => null);
+      if (cachedDir) setDirData(cachedDir);
     }
-  }, [fileFilter, fileSort, listProjectDir, projectId, relDir]);
+    if (!isOnline) return;
+    try {
+      const dir = await listProjectDir({
+        projectId,
+        relDir,
+        filter: fileFilter,
+        sort: fileSort,
+        includeFrontmatter: true,
+      });
+      setDirData(dir);
+      if (isDefaultQuery && cache && cacheFence) {
+        void cache.saveDir(cacheFence, projectId, relDir, dir).catch(() => {});
+      }
+    } catch {
+      // Keep cached/existing directory listing on transient error.
+    }
+  }, [cacheFence, fileFilter, fileSort, isOnline, listProjectDir, projectId, relDir]);
 
   useEffect(() => {
-    if (!projectId || !supportsV2 || !searchQuery.trim()) {
+    if (!projectId || !supportsV2 || !isOnline || !searchQuery.trim()) {
       setSearchHits([]);
       return;
     }
@@ -198,7 +251,7 @@ export default function ProjectDetailScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [projectId, searchProject, searchQuery, supportsV2]);
+  }, [isOnline, projectId, searchProject, searchQuery, supportsV2]);
 
   useEffect(() => {
     void refreshMetadata();
@@ -208,30 +261,62 @@ export default function ProjectDetailScreen() {
     void refreshDir();
   }, [refreshDir]);
 
+  const effectiveSessionId = useMemo(
+    () => activeSessionId ?? allConvs.find((c) => c.entityId === activeEntity?.id)?.sessionId,
+    [activeEntity?.id, activeSessionId, allConvs],
+  );
+
+  const currentConvMeta = useMemo(
+    () => allConvs.find((c) => c.sessionId === effectiveSessionId),
+    [allConvs, effectiveSessionId],
+  );
+
+  // Evaluate cross-directory topic-shift nudge whenever opened file or conversation changes.
   useEffect(() => {
-    if (!activeEntity) return;
-    let cancelled = false;
-    if (activeEntity.kind === 'bot') {
-      void loadBotConversation(activeEntity.id, activeSessionId).then((resolvedId) => {
-        if (!cancelled && typeof resolvedId === 'string' && resolvedId && !activeSessionId) {
-          setActiveSessionId(resolvedId);
-        }
-      });
-    } else {
-      void loadGroupConversation(activeEntity.id, activeSessionId).then((resolvedId) => {
-        if (!cancelled && resolvedId && !activeSessionId) {
-          setActiveSessionId(resolvedId);
-        }
-      });
+    if (!openedFile || !currentConvMeta) {
+      setNudge(null);
+      return;
     }
+    let cancelled = false;
+    void evaluateProjectCrossTopicNudge({
+      sessionReferencedRelPaths: currentConvMeta.referencedRelPaths,
+      turnCount: Math.floor(currentConvMeta.messageCount / 2),
+      openedFileRelPath: openedFile.relPath,
+    })
+      .then((res) => {
+        if (!cancelled) setNudge(res.shouldNudge ? res : null);
+      })
+      .catch(() => {
+        if (!cancelled) setNudge(null);
+      });
     return () => {
       cancelled = true;
     };
-  }, [activeEntity, activeSessionId, loadBotConversation, loadGroupConversation]);
+  }, [currentConvMeta, evaluateProjectCrossTopicNudge, openedFile]);
 
   const openFileRelPath = useCallback(
     async (relPath: string, createNotesIfMissing = false) => {
       if (!projectId) return;
+      const cache = getSharedProjectOfflineCache();
+      let servedFromCache = false;
+      if (!createNotesIfMissing) {
+        const cachedFile =
+          (cache && cacheFence ? await cache.readFile(cacheFence, projectId, relPath).catch(() => null) : null) ??
+          readCachedPinnedProjectFile(activeHostId, projectId, relPath);
+        if (cachedFile) {
+          setOpenedFile(cachedFile);
+          setOpenedOffline(!isOnline);
+          setRelatedConvs([]);
+          setBacklinks([]);
+          servedFromCache = true;
+        }
+      }
+      if (!isOnline) {
+        if (!servedFromCache) {
+          mobileToast.info(tMobile(language, 'mobile.projects.offlineUnavailable'));
+        }
+        return;
+      }
       try {
         if (createNotesIfMissing) {
           await writeProjectFile({
@@ -258,16 +343,15 @@ export default function ProjectDetailScreen() {
         setOpenedOffline(false);
         setRelatedConvs(rel);
         setBacklinks(bl);
+        if (cache && cacheFence) {
+          void cache.saveFile(cacheFence, projectId, f).catch(() => {});
+        }
         if (detail?.manifest?.pinnedFiles?.includes(relPath)) {
           cachePinnedProjectFile(activeHostId, projectId, f);
         }
       } catch (err) {
-        const cached = readCachedPinnedProjectFile(activeHostId, projectId, relPath);
-        if (cached) {
-          setOpenedFile(cached);
+        if (servedFromCache) {
           setOpenedOffline(true);
-          setRelatedConvs([]);
-          setBacklinks([]);
           return;
         }
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
@@ -275,7 +359,9 @@ export default function ProjectDetailScreen() {
     },
     [
       activeHostId,
+      cacheFence,
       detail?.manifest?.pinnedFiles,
+      isOnline,
       language,
       listProjectBacklinks,
       listProjectConversations,
@@ -287,29 +373,66 @@ export default function ProjectDetailScreen() {
     ],
   );
 
-  const handlePatchFrontmatter = useCallback(
+  const handleViewerPatchFrontmatter = useCallback(
     async (patch: Record<string, MobileProjectFrontmatterValue | null>) => {
       if (!projectId || !openedFile) return;
       try {
-        await updateProjectFrontmatter({
-          projectId,
-          relPath: openedFile.relPath,
-          patch,
-          expectedSha256: openedFile.sha256,
-        });
+        if (supportsV2) {
+          await updateProjectFrontmatter({
+            projectId,
+            relPath: openedFile.relPath,
+            patch,
+            expectedSha256: openedFile.sha256,
+          });
+        } else {
+          await patchProjectFrontmatter({
+            projectId,
+            relPath: openedFile.relPath,
+            patch,
+            expectedSha256: openedFile.sha256,
+          });
+        }
         const reloaded = await readProjectFile(projectId, openedFile.relPath);
         setOpenedFile(reloaded);
+        const cache = getSharedProjectOfflineCache();
+        if (cache && cacheFence) {
+          void cache.saveFile(cacheFence, projectId, reloaded).catch(() => {});
+        }
       } catch (err) {
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
       }
     },
-    [language, openedFile, projectId, readProjectFile, updateProjectFrontmatter],
+    [
+      cacheFence,
+      language,
+      openedFile,
+      patchProjectFrontmatter,
+      projectId,
+      readProjectFile,
+      supportsV2,
+      updateProjectFrontmatter,
+    ],
+  );
+
+  const handleTablePatchFrontmatter = useCallback(
+    (entry: MobileProjectFileEntry, key: string, value: MobileProjectFrontmatterValue | null) =>
+      applyMobileFrontmatterPatch({
+        projectId,
+        entry,
+        key,
+        value,
+        language,
+        patchProjectFrontmatter,
+        refreshDir,
+      }),
+    [language, patchProjectFrontmatter, projectId, refreshDir],
   );
 
   const openSettingsSheet = useCallback(async () => {
     if (!projectId || !detail) return;
     setSettingsName(detail.project.name);
     setSettingsOpen(true);
+    if (!isOnline) return;
     try {
       const mem = await readProjectMemory(projectId);
       setSettingsMemory(mem.content ?? '');
@@ -318,7 +441,7 @@ export default function ProjectDetailScreen() {
       setSettingsMemory('');
       setSettingsMemSha('');
     }
-  }, [detail, projectId, readProjectMemory]);
+  }, [detail, isOnline, projectId, readProjectMemory]);
 
   const submitEntryDialog = useCallback(async () => {
     if (!projectId || !entryDialog) return;
@@ -347,6 +470,26 @@ export default function ProjectDetailScreen() {
     [openFileRelPath],
   );
 
+  const {
+    pdfJump,
+    handleDownloadProjectPdf,
+    handleReadCompanionNotes,
+    handleSaveCompanionNotes,
+    handleOpenPdfCitation,
+  } = useProjectPdfCitations({
+    projectId,
+    language,
+    openedFile,
+    useWideSplit,
+    onSwitchToFilesTab: () => setPhoneTab('files'),
+    openFileRelPath,
+    listProjectDir,
+    readProjectFile,
+    writeProjectFile,
+    downloadProjectFile,
+    refreshDir,
+  });
+
   const handleSaveFile = useCallback(
     async (nextContent: string): Promise<boolean> => {
       if (!projectId || !openedFile) return false;
@@ -360,6 +503,10 @@ export default function ProjectDetailScreen() {
         });
         const reloaded = await readProjectFile(projectId, openedFile.relPath);
         setOpenedFile(reloaded);
+        const cache = getSharedProjectOfflineCache();
+        if (cache && cacheFence) {
+          void cache.saveFile(cacheFence, projectId, reloaded).catch(() => {});
+        }
         return true;
       } catch (err) {
         const code = (err as { code?: string })?.code;
@@ -376,7 +523,7 @@ export default function ProjectDetailScreen() {
         setSavingFile(false);
       }
     },
-    [language, openedFile, projectId, readProjectFile, writeProjectFile],
+    [cacheFence, language, openedFile, projectId, readProjectFile, writeProjectFile],
   );
 
   const boundMembers = useMemo(() => {
@@ -392,80 +539,80 @@ export default function ProjectDetailScreen() {
     return list;
   }, [bots, detail, groupChats]);
 
+  const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  const activeBot = activeEntity?.kind === 'bot' ? botsById.get(activeEntity.id) : undefined;
+  const activeGroup = activeEntity?.kind === 'group' ? groupChats.find((g) => g.id === activeEntity.id) : undefined;
+  const activeGroupMembers = useMemo(
+    () =>
+      (activeGroup?.memberBotIds ?? [])
+        .map((id) => botsById.get(id))
+        .filter((b): b is NonNullable<typeof b> => Boolean(b)),
+    [activeGroup?.memberBotIds, botsById],
+  );
+
   const activeName =
     boundMembers.find((m) => m.kind === activeEntity?.kind && m.id === activeEntity?.id)?.name ??
     detail?.project.name ??
     '';
 
-  const currentMessages = useMemo(() => {
-    if (!activeEntity) return [] as Array<{ id: string; role: string; text: string }>;
-    const sid = activeSessionId ?? allConvs.find((c) => c.entityId === activeEntity.id)?.sessionId;
-    if (!sid) return [];
-    if (activeEntity.kind === 'bot') {
-      return (messagesBySession[sid] ?? []).map((m) => ({ id: m.id, role: m.role, text: m.text }));
-    }
-    return (groupMessagesBySession[sid] ?? []).map((m) => ({
-      id: m.id,
-      role: m.sender.kind === 'user' ? 'user' : 'assistant',
-      text: m.text,
-    }));
-  }, [activeEntity, activeSessionId, allConvs, groupMessagesBySession, messagesBySession]);
+  const activeFocusRelPath = openedFile && focusDismissedFor !== openedFile.relPath ? openedFile.relPath : undefined;
 
-  const handleSend = useCallback(async () => {
-    const raw = draft.trim();
-    if (!raw || !activeEntity || sending) return;
-    setSending(true);
+  const extraContextRefs = useMemo<StructuredContextRef[]>(
+    () =>
+      activeFocusRelPath
+        ? [{ kind: 'file', id: activeFocusRelPath, label: activeFocusRelPath.split('/').pop() ?? activeFocusRelPath }]
+        : [],
+    [activeFocusRelPath],
+  );
+
+  const rolloverFromSessionId = useMemo(() => {
+    if (!effectiveSessionId) return undefined;
+    if (rolledOverHint && rolledOverHint.sessionId === effectiveSessionId) return rolledOverHint.fromSessionId;
+    return currentConvMeta?.rolloverFromSessionId;
+  }, [currentConvMeta?.rolloverFromSessionId, effectiveSessionId, rolledOverHint]);
+
+  const showRolloverNotice = Boolean(rolloverFromSessionId || currentConvMeta?.hasHandoffSummary);
+
+  const handleCreateFreshSession = useCallback(async () => {
+    if (!activeEntity) return;
     try {
-      const contextRefs = openedFile
-        ? [{ kind: 'file' as const, id: openedFile.relPath, path: openedFile.relPath, label: openedFile.name }]
-        : undefined;
       if (activeEntity.kind === 'bot') {
-        let sid = activeSessionId ?? allConvs.find((c) => c.entityId === activeEntity.id)?.sessionId;
-        if (!sid) {
-          const created = await createBotConversation(activeEntity.id);
-          sid = created?.id;
-          if (sid) setActiveSessionId(sid);
-        }
-        if (sid) {
-          await sendBotMessage(activeEntity.id, sid, raw, undefined, undefined, undefined, contextRefs);
-        }
+        const created = await createBotConversation(activeEntity.id);
+        if (created?.id) setActiveSessionId(created.id);
       } else {
-        await sendGroupMessage(activeEntity.id, activeSessionId, raw, undefined, contextRefs);
-        const resolved = await loadGroupConversation(activeEntity.id, activeSessionId);
-        if (resolved && !activeSessionId) setActiveSessionId(resolved);
+        const created = await createGroupSession(activeEntity.id);
+        if (created?.id) setActiveSessionId(created.id);
       }
-      setDraft('');
       void refreshMetadata();
     } catch (err) {
       Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
     }
-  }, [
-    activeEntity,
-    activeSessionId,
-    allConvs,
-    createBotConversation,
-    draft,
-    language,
-    loadGroupConversation,
-    openedFile,
-    refreshMetadata,
-    sendBotMessage,
-    sendGroupMessage,
-    sending,
-  ]);
+  }, [activeEntity, createBotConversation, createGroupSession, language, refreshMetadata]);
+
+  const handleSessionResolved = useCallback(
+    (
+      sessionId: string,
+      meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
+    ) => {
+      if (meta?.rolledOverFromSessionId) {
+        setRolledOverHint({ sessionId, fromSessionId: meta.rolledOverFromSessionId });
+      }
+      setActiveSessionId(sessionId);
+      void refreshMetadata();
+    },
+    [refreshMetadata],
+  );
 
   const handleQuickAction = useCallback(
     (qa: MobileProjectQuickAction) => {
       if (qa.kind === 'prompt_bot' && qa.promptTemplate) {
-        setDraft(qa.promptTemplate);
+        draftSetterRef.current?.(qa.promptTemplate);
         return;
       }
       if (qa.kind === 'capture_modal') {
         setCaptureSheet({
           title: qa.label,
-          targetDir: qa.targetDir ?? detail?.manifest?.inboxDir ?? '00-Inbox',
+          targetDir: qa.targetDir ?? detail?.manifest?.inboxDir ?? '',
           text: '',
         });
         return;
@@ -523,31 +670,19 @@ export default function ProjectDetailScreen() {
     [language, refreshMetadata, runScheduleNow],
   );
 
-  const canEdit = canEditProjectRemotely(effectiveAcl, detail?.remoteGrantMode);
+  const canEdit = isOnline && canEditProjectRemotely(effectiveAcl, detail?.remoteGrantMode);
   const actions = (detail?.manifest?.actions ?? []).filter((qa) => canEdit || qa.kind !== 'capture_modal');
-  const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const leadBot = detail ? botsById.get(detail.project.leadBotId) : undefined;
-  const activeBot = activeEntity?.kind === 'bot' ? botsById.get(activeEntity.id) : undefined;
-  const activeGroup = activeEntity?.kind === 'group' ? groupChats.find((g) => g.id === activeEntity.id) : undefined;
-  const activeGroupMembers = useMemo(
-    () =>
-      (activeGroup?.memberBotIds ?? [])
-        .map((id) => botsById.get(id))
-        .filter((b): b is NonNullable<typeof b> => Boolean(b)),
-    [activeGroup?.memberBotIds, botsById],
-  );
-  const resolvedSessionId =
-    activeSessionId ?? (activeEntity ? allConvs.find((c) => c.entityId === activeEntity.id)?.sessionId : undefined);
-  const activeBotStream = useRunStreamStore((s) =>
-    activeEntity?.kind === 'bot' && resolvedSessionId ? s.activeRunsBySession[resolvedSessionId] : undefined,
-  );
-  const isStreaming = Boolean(
-    activeBotStream &&
-      (activeBotStream.status === 'running' ||
-        activeBotStream.status === 'queued' ||
-        activeBotStream.status === 'waiting'),
-  );
   const pendingConsentCount = (schedules?.pendingConsents?.length ?? 0) || (detail?.project.pendingConsentCount ?? 0);
+
+  const { uploadingProgress, handleAddProjectFiles } = useProjectMediaDrop({
+    projectId,
+    projectName: detail?.project.name,
+    targetRelDir: relDir || detail?.manifest?.inboxDir || '',
+    canEdit,
+    language,
+    uploadProjectFile,
+    onUploaded: refreshDir,
+  });
 
   const phoneTabOptions = useMemo(
     () => [
@@ -569,123 +704,236 @@ export default function ProjectDetailScreen() {
     [language, pendingConsentCount],
   );
 
-  const renderChatPane = () => (
-    <KeyboardAvoidingView
-      style={[styles.chatColumn, { backgroundColor: theme.colors.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 96 : 0}
-    >
-      <ScrollView contentContainerStyle={styles.chatList} keyboardShouldPersistTaps="handled">
-        {currentMessages.length === 0 && !isStreaming && detail ? (
-          <MobileProjectStudioLanding
-            theme={theme}
-            language={language}
-            project={detail.project}
-            detail={detail}
-            leadBot={leadBot}
-            actions={actions}
-            onTriggerAction={handleQuickAction}
-            onOpenPinnedFile={(relPath) => {
-              void openFileRelPath(relPath, false);
-              if (!useWideSplit) setPhoneTab('files');
-            }}
-          />
-        ) : (
-          <>
-            {currentMessages.map((msg) => (
-              <View
-                key={msg.id}
-                style={
-                  msg.role === 'user'
-                    ? [styles.userBubble, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]
-                    : styles.assistantBlock
-                }
-              >
-                {msg.role === 'user' ? (
-                  <Text selectable style={[styles.msgText, { color: theme.colors.text }]}>
-                    {msg.text}
-                  </Text>
-                ) : (
-                  <RichMessageContent text={msg.text} language={language} selectable={true} />
-                )}
-              </View>
-            ))}
-            {isStreaming ? (
-              <View style={styles.assistantBlock}>
-                {activeBotStream?.text ? (
-                  <RichMessageContent text={activeBotStream.text} language={language} streaming selectable={false} />
-                ) : (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 }}>
-                    <StreamingIndicator />
-                    <Text style={[styles.subTitle, { color: theme.colors.muted }]}>
-                      {tMobile(language, 'mobile.projects.thinking')}
-                    </Text>
-                  </View>
-                )}
-              </View>
-            ) : null}
-          </>
-        )}
-      </ScrollView>
+  const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
 
-      {actions.length > 0 && currentMessages.length > 0 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-          {actions.map((qa) => (
-            <Pressable
-              key={qa.id}
-              onPress={() => handleQuickAction(qa)}
-              style={[styles.chipBtn, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
-            >
-              <Text style={[styles.chipText, { color: theme.colors.textSecondary }]}>{qa.label}</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      ) : null}
-
-      <View
-        style={[styles.composerWrap, { borderTopColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
-      >
-        {openedFile ? (
-          <Text style={[styles.focusLabel, { color: theme.colors.muted }]} numberOfLines={1}>
-            {tMobile(language, 'mobile.projects.readingFocus')}: {openedFile.relPath}
-          </Text>
-        ) : null}
-        <View style={styles.composerRow}>
-          <TextInput
-            value={draft}
-            onChangeText={setDraft}
-            placeholder={tMobile(language, 'mobile.projects.askPlaceholder', { name: activeName })}
-            placeholderTextColor={theme.colors.muted}
-            multiline
-            style={[
-              styles.composerInput,
-              {
-                backgroundColor: theme.colors.surfaceL2,
-                borderColor: theme.colors.fieldBorder,
-                color: theme.colors.text,
-              },
-            ]}
-          />
+  const quickActionsSlot =
+    actions.length > 0 ? (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+        {actions.map((qa) => (
           <Pressable
-            disabled={!draft.trim() || sending}
-            onPress={() => void handleSend()}
-            style={[
-              styles.sendBtn,
-              {
-                backgroundColor: theme.colors.action,
-                opacity: !draft.trim() || sending ? 0.45 : 1,
-              },
-            ]}
+            key={qa.id}
+            onPress={() => handleQuickAction(qa)}
+            style={[styles.chipBtn, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
           >
-            <Reicon name="arrowUp" color={theme.colors.onAction} size={16} boxSize={20} />
+            <Text style={[styles.chipText, { color: theme.colors.textSecondary }]}>{qa.label}</Text>
           </Pressable>
-        </View>
+        ))}
+      </ScrollView>
+    ) : null;
+
+  const composerCollarSlot =
+    activeFocusRelPath || hasNudge ? (
+      <View
+        style={[styles.collarCard, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.fieldBorder }]}
+      >
+        {activeFocusRelPath ? (
+          <View style={styles.collarRow}>
+            <Reicon name="fileText" color={theme.colors.muted} size={13} boxSize={16} />
+            <Text style={[styles.focusLabel, { color: theme.colors.muted }]} numberOfLines={1}>
+              {tMobile(language, 'mobile.projects.readingFocus')}: {activeFocusRelPath}
+            </Text>
+            <Pressable hitSlop={8} onPress={() => setFocusDismissedFor(activeFocusRelPath)}>
+              <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
+            </Pressable>
+          </View>
+        ) : null}
+        {hasNudge && nudge ? (
+          <View style={styles.nudgeRow}>
+            <Text style={[styles.focusLabel, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+              {tMobile(language, 'mobile.projects.nudgePrefix', { dir: nudge.currentFocusDir ?? '' })}
+            </Text>
+            <View style={styles.nudgeActions}>
+              <Pressable
+                onPress={() => {
+                  setNudgeDismissedFor(nudge.newFileRelPath);
+                  void handleCreateFreshSession();
+                }}
+                style={[styles.nudgeBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              >
+                <Text style={[styles.nudgeBtnText, { color: theme.colors.text }]} numberOfLines={1}>
+                  {tMobile(language, 'mobile.projects.nudgeNewChat', { dir: nudge.newTargetDir ?? '' })}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setNudgeDismissedFor(nudge.newFileRelPath)}
+                style={[styles.nudgeBtn, { borderColor: theme.colors.border }]}
+              >
+                <Text style={[styles.nudgeBtnText, { color: theme.colors.muted }]}>
+                  {tMobile(language, 'mobile.projects.nudgeStay')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
       </View>
-    </KeyboardAvoidingView>
+    ) : null;
+
+  const rolloverNoticeSlot = showRolloverNotice ? (
+    <View style={[styles.rolloverRail, { borderLeftColor: theme.colors.fieldBorder }]}>
+      <Text style={[styles.rolloverText, { color: theme.colors.muted }]}>
+        {tMobile(language, 'mobile.projects.rolloverShort')}
+      </Text>
+      {rolloverFromSessionId ? (
+        <Pressable hitSlop={6} onPress={() => setActiveSessionId(rolloverFromSessionId)} style={styles.rolloverLink}>
+          <Text style={[styles.rolloverLinkText, { color: theme.colors.textSecondary }]}>
+            · {tMobile(language, 'mobile.projects.rolloverViewPrev')}
+          </Text>
+          <Reicon name="chevronRight" color={theme.colors.textSecondary} size={12} boxSize={14} />
+        </Pressable>
+      ) : null}
+    </View>
+  ) : null;
+
+  const renderChatPane = () => {
+    if (!activeEntity) {
+      return (
+        <View style={styles.centerWrap}>
+          <ActivityIndicator color={theme.colors.accent} />
+        </View>
+      );
+    }
+    if (activeEntity.kind === 'group') {
+      return (
+        <EmbeddedGroupChatView
+          key={`group:${activeEntity.id}`}
+          groupId={activeEntity.id}
+          sessionId={effectiveSessionId}
+          embedded
+          projectId={projectId}
+          extraContextRefs={extraContextRefs}
+          composerCollarSlot={composerCollarSlot}
+          quickActionsSlot={quickActionsSlot}
+          rolloverNoticeSlot={rolloverNoticeSlot}
+          onSessionResolved={handleSessionResolved}
+          onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+          onRegisterDraftSetter={(setter) => {
+            draftSetterRef.current = setter;
+          }}
+        />
+      );
+    }
+    return (
+      <EmbeddedBotChatView
+        key={`bot:${activeEntity.id}`}
+        botId={activeEntity.id}
+        sessionId={effectiveSessionId}
+        embedded
+        projectId={projectId}
+        extraContextRefs={extraContextRefs}
+        composerCollarSlot={composerCollarSlot}
+        quickActionsSlot={quickActionsSlot}
+        rolloverNoticeSlot={rolloverNoticeSlot}
+        onSessionResolved={handleSessionResolved}
+        onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+        onRegisterDraftSetter={(setter) => {
+          draftSetterRef.current = setter;
+        }}
+      />
+    );
+  };
+
+  const renderFileBrowser = (selectedPath?: string) => (
+    <MobileProjectFileBrowser
+      theme={theme}
+      language={language}
+      relDir={relDir}
+      dirData={dirData}
+      selectedRelPath={selectedPath}
+      filter={fileFilter}
+      sort={fileSort}
+      searchQuery={searchQuery}
+      searchHits={searchHits}
+      supportsSearch={supportsV2}
+      canEdit={canEdit}
+      canAddFiles={canEdit}
+      isOwner={Boolean(effectiveAcl?.isOwner)}
+      uploadingProgress={uploadingProgress}
+      onFilterChange={setFileFilter}
+      onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
+      onSearchChange={setSearchQuery}
+      onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
+      onAddFiles={(src) => void handleAddProjectFiles(src)}
+      onPatchFrontmatter={handleTablePatchFrontmatter}
+      onNavigateDir={setRelDir}
+      onSelectFile={handleSelectFile}
+      onOpenSearchHit={(rel) => void openFileRelPath(rel, false)}
+      onEntryMenu={setEntryMenuTarget}
+    />
+  );
+
+  const renderFileViewer = (wide: boolean) =>
+    openedFile ? (
+      <MobileProjectFileViewer
+        key={openedFile.relPath}
+        theme={theme}
+        language={language}
+        file={openedFile}
+        backlinks={backlinks}
+        offlineCached={openedOffline}
+        relatedConversations={relatedConvs}
+        canEdit={canEdit}
+        isOwner={Boolean(effectiveAcl?.isOwner)}
+        isWide={wide}
+        saving={savingFile}
+        targetPage={pdfJump?.page}
+        targetPageSeq={pdfJump?.seq}
+        splitToggleLabel={
+          wide
+            ? tMobile(language, padShowSplitChat ? 'mobile.projects.hideSplitChat' : 'mobile.projects.showSplitChat')
+            : undefined
+        }
+        onToggleSplit={wide ? () => setPadShowSplitChat((v) => !v) : undefined}
+        onBack={() => setOpenedFile(null)}
+        onSaveContent={handleSaveFile}
+        onPatchFrontmatter={handleViewerPatchFrontmatter}
+        onOpenLinkedFile={(rel) => void openFileRelPath(rel, false)}
+        onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
+        onDownloadProjectPdf={handleDownloadProjectPdf}
+        onReadCompanionNotes={handleReadCompanionNotes}
+        onSaveCompanionNotes={handleSaveCompanionNotes}
+        onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+        onSelectConversation={(conv) => {
+          setActiveEntity({ kind: conv.kind, id: conv.entityId });
+          setActiveSessionId(conv.sessionId);
+          if (wide) setPadShowSplitChat(true);
+          else setPhoneTab('chat');
+        }}
+      />
+    ) : null;
+
+  const renderTasksView = () => (
+    <MobileProjectTasksView
+      theme={theme}
+      language={language}
+      summary={schedules}
+      changes={changes}
+      isOwner={Boolean(effectiveAcl?.isOwner)}
+      canEdit={canEdit}
+      onApprove={handleApproveAutomation}
+      onRunNow={handleRunScheduleNow}
+      onLoadChangeDetail={(changeSetId) => getProjectChange(projectId!, changeSetId)}
+      onUndoChangeSet={async (changeSetId) => {
+        await undoProjectChange(projectId!, changeSetId);
+        mobileToast.success(tMobile(language, 'mobile.projects.changeUndoneToast'));
+        await refreshMetadata();
+        await refreshDir();
+      }}
+      onReapplyChangeSet={async (changeSetId) => {
+        await reapplyProjectChange(projectId!, changeSetId);
+        mobileToast.success(tMobile(language, 'mobile.projects.changeReappliedToast'));
+        await refreshMetadata();
+        await refreshDir();
+      }}
+    />
+  );
+
+  const projectFlows = useMemo(
+    () => flows.filter((f) => detail?.project.flowIds?.includes(f.id)),
+    [detail?.project.flowIds, flows],
   );
 
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top', 'bottom']}>
+    <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
         <Pressable
           onPress={() => router.back()}
@@ -719,6 +967,15 @@ export default function ProjectDetailScreen() {
         </View>
 
         <Pressable
+          onPress={() => void handleCreateFreshSession()}
+          hitSlop={8}
+          accessibilityLabel={tMobile(language, 'mobile.projects.newChat')}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        >
+          <Reicon name="plus" color={theme.colors.text} size={16} boxSize={20} />
+        </Pressable>
+
+        <Pressable
           onPress={() => {
             void Haptics.selectionAsync().catch(() => {});
             setSwitcherOpen(true);
@@ -750,12 +1007,21 @@ export default function ProjectDetailScreen() {
         </Pressable>
       </View>
 
+      {!isOnline ? (
+        <View style={[styles.offlineBanner, { borderBottomColor: theme.colors.border }]}>
+          <View style={[styles.offlineRail, { borderLeftColor: theme.colors.fieldBorder }]}>
+            <Text style={[styles.offlineText, { color: theme.colors.muted }]}>
+              {tMobile(language, 'mobile.projects.offlineReadOnlyBanner')}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       {loading ? (
         <View style={styles.centerWrap}>
           <ActivityIndicator color={theme.colors.accent} />
         </View>
       ) : useWideSplit ? (
-        /* iPad Landscape Split Workspace: Left [Files | History | Tasks] Rail + Center File + Right Split Chat */
         <View style={styles.padBody}>
           <View
             style={[styles.padRail, { backgroundColor: theme.colors.surface, borderRightColor: theme.colors.border }]}
@@ -769,28 +1035,7 @@ export default function ProjectDetailScreen() {
               />
             </View>
             {padRailTab === 'files' ? (
-              <MobileProjectFileBrowser
-                theme={theme}
-                language={language}
-                relDir={relDir}
-                dirData={dirData}
-                selectedRelPath={openedFile?.relPath}
-                filter={fileFilter}
-                sort={fileSort}
-                searchQuery={searchQuery}
-                searchHits={searchHits}
-                supportsSearch={supportsV2}
-                canEdit={canEdit}
-                isOwner={Boolean(effectiveAcl?.isOwner)}
-                onFilterChange={setFileFilter}
-                onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
-                onSearchChange={setSearchQuery}
-                onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
-                onNavigateDir={setRelDir}
-                onSelectFile={handleSelectFile}
-                onOpenSearchHit={(rel) => void openFileRelPath(rel, false)}
-                onEntryMenu={setEntryMenuTarget}
-              />
+              renderFileBrowser(openedFile?.relPath)
             ) : padRailTab === 'history' ? (
               <ScrollView contentContainerStyle={styles.historyList}>
                 {allConvs.map((conv) => (
@@ -804,7 +1049,7 @@ export default function ProjectDetailScreen() {
                       styles.historyRow,
                       {
                         backgroundColor:
-                          activeSessionId === conv.sessionId ? theme.colors.selected : theme.colors.surfaceL2,
+                          effectiveSessionId === conv.sessionId ? theme.colors.selected : theme.colors.surfaceL2,
                         borderColor: theme.colors.border,
                       },
                     ]}
@@ -820,63 +1065,28 @@ export default function ProjectDetailScreen() {
               <MobileProjectFlowsView
                 theme={theme}
                 language={language}
-                flows={flows.filter((f) => detail?.project.flowIds?.includes(f.id))}
+                flows={projectFlows}
                 onRunFlow={async (fid) => {
                   await startFlow(fid, {});
                 }}
               />
             ) : (
-              <MobileProjectTasksView
-                theme={theme}
-                language={language}
-                summary={schedules}
-                isOwner={Boolean(effectiveAcl?.isOwner)}
-                onApprove={handleApproveAutomation}
-                onRunNow={handleRunScheduleNow}
-              />
+              renderTasksView()
             )}
           </View>
 
           <View style={styles.padStage}>
             {openedFile ? (
               <View style={[styles.padDocPane, { borderRightColor: theme.colors.border }]}>
-                <MobileProjectFileViewer
-                  key={openedFile.relPath}
-                  theme={theme}
-                  language={language}
-                  file={openedFile}
-                  backlinks={backlinks}
-                  offlineCached={openedOffline}
-                  relatedConversations={relatedConvs}
-                  canEdit={canEdit}
-                  isOwner={Boolean(effectiveAcl?.isOwner)}
-                  saving={savingFile}
-                  splitToggleLabel={tMobile(
-                    language,
-                    padShowSplitChat ? 'mobile.projects.hideSplitChat' : 'mobile.projects.showSplitChat',
-                  )}
-                  onToggleSplit={() => setPadShowSplitChat((v) => !v)}
-                  onBack={() => setOpenedFile(null)}
-                  onSaveContent={handleSaveFile}
-                  onPatchFrontmatter={supportsV2 ? handlePatchFrontmatter : undefined}
-                  onOpenLinkedFile={(rel) => void openFileRelPath(rel, false)}
-                  onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
-                  onSelectConversation={(conv) => {
-                    setActiveEntity({ kind: conv.kind, id: conv.entityId });
-                    setActiveSessionId(conv.sessionId);
-                    setPadShowSplitChat(true);
-                  }}
-                />
+                {renderFileViewer(true)}
               </View>
             ) : null}
-
             {!openedFile || padShowSplitChat ? (
               <View style={openedFile ? styles.padChatSplit : styles.padChatFull}>{renderChatPane()}</View>
             ) : null}
           </View>
         </View>
       ) : (
-        /* iPhone / Narrow Tablet Compact Layout: 3-Segment Switcher [Chat | Files | Tasks] */
         <View style={styles.root}>
           <View style={[styles.phoneSegBar, { borderBottomColor: theme.colors.border }]}>
             <MobileSlidingSegmentedControl
@@ -888,84 +1098,25 @@ export default function ProjectDetailScreen() {
           </View>
 
           {phoneTab === 'chat' ? renderChatPane() : null}
-
-          {phoneTab === 'files' ? (
-            openedFile ? (
-              <MobileProjectFileViewer
-                key={openedFile.relPath}
-                theme={theme}
-                language={language}
-                file={openedFile}
-                backlinks={backlinks}
-                offlineCached={openedOffline}
-                relatedConversations={relatedConvs}
-                canEdit={canEdit}
-                isOwner={Boolean(effectiveAcl?.isOwner)}
-                saving={savingFile}
-                onBack={() => setOpenedFile(null)}
-                onSaveContent={handleSaveFile}
-                onPatchFrontmatter={supportsV2 ? handlePatchFrontmatter : undefined}
-                onOpenLinkedFile={(rel) => void openFileRelPath(rel, false)}
-                onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
-                onSelectConversation={(conv) => {
-                  setActiveEntity({ kind: conv.kind, id: conv.entityId });
-                  setActiveSessionId(conv.sessionId);
-                  setPhoneTab('chat');
-                }}
-              />
-            ) : (
-              <MobileProjectFileBrowser
-                theme={theme}
-                language={language}
-                relDir={relDir}
-                dirData={dirData}
-                filter={fileFilter}
-                sort={fileSort}
-                searchQuery={searchQuery}
-                searchHits={searchHits}
-                supportsSearch={supportsV2}
-                canEdit={canEdit}
-                isOwner={Boolean(effectiveAcl?.isOwner)}
-                onFilterChange={setFileFilter}
-                onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
-                onSearchChange={setSearchQuery}
-                onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
-                onNavigateDir={setRelDir}
-                onSelectFile={handleSelectFile}
-                onOpenSearchHit={(rel) => void openFileRelPath(rel, false)}
-                onEntryMenu={setEntryMenuTarget}
-              />
-            )
-          ) : null}
-
+          {phoneTab === 'files' ? (openedFile ? renderFileViewer(false) : renderFileBrowser()) : null}
           {phoneTab === 'flows' ? (
             <MobileProjectFlowsView
               theme={theme}
               language={language}
-              flows={flows.filter((f) => detail?.project.flowIds?.includes(f.id))}
+              flows={projectFlows}
               onRunFlow={async (fid) => {
                 await startFlow(fid, {});
               }}
             />
           ) : null}
-
-          {phoneTab === 'tasks' ? (
-            <MobileProjectTasksView
-              theme={theme}
-              language={language}
-              summary={schedules}
-              isOwner={Boolean(effectiveAcl?.isOwner)}
-              onApprove={handleApproveAutomation}
-              onRunNow={handleRunScheduleNow}
-            />
-          ) : null}
+          {phoneTab === 'tasks' ? renderTasksView() : null}
         </View>
       )}
 
       <MobileProjectModals
         theme={theme}
         language={language}
-        isOwner={Boolean(effectiveAcl?.isOwner)}
+        isOwner={Boolean(effectiveAcl?.isOwner) && isOnline}
         supportsV2={supportsV2}
         switcherOpen={switcherOpen}
         onCloseSwitcher={() => setSwitcherOpen(false)}
@@ -1033,166 +1184,3 @@ export default function ProjectDetailScreen() {
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1 },
-  centerWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  header: {
-    height: 54,
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitleBox: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15.5, fontWeight: '600' },
-  subTitle: { fontSize: 12 },
-  memberPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    height: 32,
-    borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 140,
-  },
-  memberPillText: { fontSize: 12.5, fontWeight: '600', flexShrink: 1 },
-  phoneSegBar: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  segWrap: {
-    flexDirection: 'row',
-    padding: 3,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  padSegMargin: {
-    marginHorizontal: 14,
-    marginBottom: 4,
-  },
-  segBtn: {
-    flex: 1,
-    height: 30,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segText: { fontSize: 12.5, fontWeight: '600' },
-  padBody: { flex: 1, flexDirection: 'row' },
-  padRail: {
-    width: 272,
-    borderRightWidth: StyleSheet.hairlineWidth,
-    paddingTop: 10,
-  },
-  padStage: { flex: 1, flexDirection: 'row' },
-  padDocPane: { flex: 1, borderRightWidth: StyleSheet.hairlineWidth },
-  padChatSplit: { width: 380 },
-  padChatFull: { flex: 1 },
-  historyList: { padding: 14, gap: 8 },
-  historyRow: {
-    padding: 10,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: 2,
-  },
-  historyTitle: { fontSize: 13.5, fontWeight: '600' },
-  chatColumn: { flex: 1 },
-  chatList: { padding: 16, gap: 12 },
-  userBubble: {
-    alignSelf: 'flex-end',
-    maxWidth: '82%',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  assistantBlock: { alignSelf: 'stretch' },
-  msgText: { fontSize: 14.5, lineHeight: 22 },
-  chipsRow: { paddingHorizontal: 14, paddingBottom: 8, gap: 8 },
-  chipBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  chipText: { fontSize: 12.5, fontWeight: '500' },
-  composerWrap: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    gap: 6,
-  },
-  focusLabel: { fontSize: 11.5, paddingHorizontal: 4 },
-  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  composerInput: {
-    flex: 1,
-    minHeight: 38,
-    maxHeight: 110,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    fontSize: 14.5,
-  },
-  sendBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sheetBackdrop: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheetCard: {
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 16,
-    gap: 4,
-    shadowOpacity: 0.14,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 8,
-  },
-  sheetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    borderRadius: 12,
-  },
-  captureInput: {
-    minHeight: 110,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 12,
-    fontSize: 14,
-    marginBottom: 12,
-  },
-  captureActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 8,
-  },
-  captureSaveBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-  },
-  captureSaveText: { fontSize: 13, fontWeight: '600' },
-});

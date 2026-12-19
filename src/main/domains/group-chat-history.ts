@@ -110,6 +110,7 @@ export function selectGroupDeltaWindow(params: {
   const deltaMessages: GroupMessage[] = [];
   for (const msg of allMessages) {
     if (msg.hiddenNoReply) continue;
+    if (msg.systemEvent === 'handoff') continue;
     if (msg.seq <= cursor.lastDeliveredSeq || alreadyDeliveredSeqs.has(msg.seq)) continue;
     if (maxSeq !== undefined && msg.seq > maxSeq) continue;
     if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== botId) {

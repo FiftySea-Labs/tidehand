@@ -144,7 +144,7 @@ export interface ConversationMessage {
   replyToMessageId?: string;
   replyPreview?: string;
   uiBlocks?: UiBlock[];
-  kind?: 'compaction' | 'delegation_result';
+  kind?: 'compaction' | 'delegation_result' | 'handoff';
   compaction?: {
     beforeTokens: number;
     afterTokens: number;

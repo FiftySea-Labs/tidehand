@@ -14,6 +14,8 @@ export type TurnContextKind =
   | 'delegations'
   | 'schedule_digests'
   | 'mobile_context'
+  | 'project_topic_shift'
+  | 'project_external_edits'
   | 'group_note';
 
 export interface TurnContextSection {
@@ -48,7 +50,13 @@ export interface ResumedTurnDeltaInput {
  * Tracks what each channel/category currently holds versus what was last delivered in the
  * active compaction segment, guaranteeing idempotent delta emission and atomic reset on compaction.
  */
-const EPHEMERAL_TURN_CONTEXT_KINDS = new Set<TurnContextKind>(['delegations', 'schedule_digests', 'mobile_context']);
+const EPHEMERAL_TURN_CONTEXT_KINDS = new Set<TurnContextKind>([
+  'delegations',
+  'schedule_digests',
+  'mobile_context',
+  'project_topic_shift',
+  'project_external_edits',
+]);
 
 export class TurnContextState {
   private readonly current = new Map<TurnContextKind, readonly string[]>();

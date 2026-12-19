@@ -97,6 +97,7 @@ export interface BotChatMessageListProps {
   onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   retryingFailedRunId?: string | null;
   hasSessionModelOverride?: boolean;
   onResetModelAndRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;

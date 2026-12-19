@@ -4,6 +4,7 @@ import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import { isPathInExcludedSubdir } from '../../policy/project-scope';
 import { redactInlineSecrets } from '../../policy/redact';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import {
@@ -112,6 +113,15 @@ export async function executeListFiles(
     });
   }
 
+  const exclusionRoot = ws.projectRootPath ?? ws.workspacePath;
+  const isExcludedPath = (targetPath: string): boolean =>
+    Boolean(
+      exclusionRoot &&
+        ws.excludedSubdirs &&
+        ws.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(exclusionRoot, targetPath, ws.excludedSubdirs),
+    );
+
   let scanRoots = allRoots;
   if (input.directory) {
     let resolvedDir: { realPath: string; matchedRoot: { root: string; label: string } };
@@ -145,6 +155,9 @@ export async function executeListFiles(
       }
     }
     const { realPath, matchedRoot } = resolvedDir;
+    if (isExcludedPath(realPath)) {
+      throw new HostError('FILE_NOT_FOUND', { path: input.directory });
+    }
     const dirInfo = await withFsTimeout(() => stat(realPath), {
       targetPath: realPath,
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
@@ -199,6 +212,7 @@ export async function executeListFiles(
       }
       if (IGNORED_DIRS.has(dirent.name) || dirent.name.startsWith('.')) continue;
       const candidate = join(currentDir, dirent.name);
+      if (isExcludedPath(candidate)) continue;
       let real: string;
       let info: Stats;
       try {
@@ -208,6 +222,7 @@ export async function executeListFiles(
           signal: execution.signal,
         });
         if (!within(root, real)) continue;
+        if (isExcludedPath(real)) continue;
         info = await withFsTimeout(() => stat(real), {
           targetPath: real,
           timeoutMs: remainingMs(),
@@ -452,6 +467,15 @@ export async function executeSearchFiles(
     });
   }
 
+  const exclusionRoot = ws.projectRootPath ?? ws.workspacePath;
+  const isExcludedPath = (targetPath: string): boolean =>
+    Boolean(
+      exclusionRoot &&
+        ws.excludedSubdirs &&
+        ws.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(exclusionRoot, targetPath, ws.excludedSubdirs),
+    );
+
   const targets: Array<{ root: string; label: string; startPath: string }> = [];
   if (input.path) {
     let resolvedTarget: { realPath: string; matchedRoot: { root: string; label: string } };
@@ -485,6 +509,9 @@ export async function executeSearchFiles(
       }
     }
     const { realPath, matchedRoot } = resolvedTarget;
+    if (isExcludedPath(realPath)) {
+      throw new HostError('FILE_NOT_FOUND', { path: input.path });
+    }
     targets.push({ root: matchedRoot.root, label: matchedRoot.label, startPath: realPath });
   } else {
     for (const root of allRoots) {
@@ -513,6 +540,11 @@ export async function executeSearchFiles(
         truncated = true;
         break;
       }
+      const excludedGlobFlag = process.platform === 'darwin' || process.platform === 'win32' ? '--iglob' : '--glob';
+      const excludedRgArgs: string[] = [];
+      for (const excluded of ws.excludedSubdirs ?? []) {
+        excludedRgArgs.push(excludedGlobFlag, `!${excluded}`, excludedGlobFlag, `!${excluded}/**`);
+      }
       const rgArgs = [
         '--json',
         '--no-heading',
@@ -522,6 +554,7 @@ export async function executeSearchFiles(
         ...(trustedOwnerBypass
           ? []
           : ['--glob', '!.ssh/**', '--glob', '!.aws/**', '--glob', '!.gnupg/**', '--glob', '!.kube/**']),
+        ...excludedRgArgs,
         '--max-count',
         String(Math.min(limit + 5, 60)),
         ...(input.regex === true ? [] : ['--fixed-strings']),
@@ -588,6 +621,7 @@ export async function executeSearchFiles(
           continue;
         }
         if (!within(target.root, realHit)) continue;
+        if (isExcludedPath(absHit) || isExcludedPath(realHit)) continue;
         const rel = relative(target.root, realHit).replace(/\\/g, '/');
         if (
           !rel ||
@@ -629,6 +663,7 @@ export async function executeSearchFiles(
 
   const inspectFile = async (root: string, label: string, realFile: string): Promise<void> => {
     if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (isExcludedPath(realFile)) return;
     if (Date.now() >= deadline || scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
       truncated = true;
       return;
@@ -752,6 +787,7 @@ export async function executeSearchFiles(
       }
       if (IGNORED_DIRS.has(dirent.name) || dirent.name.startsWith('.')) continue;
       const candidate = join(current, dirent.name);
+      if (isExcludedPath(candidate)) continue;
       let real: string;
       try {
         real = await withFsTimeout(() => realpath(candidate), {
@@ -760,6 +796,7 @@ export async function executeSearchFiles(
           signal: execution.signal,
         });
         if (!within(root, real)) continue;
+        if (isExcludedPath(real)) continue;
       } catch (err) {
         if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
           throw err;

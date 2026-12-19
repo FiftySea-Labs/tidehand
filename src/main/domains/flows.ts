@@ -39,6 +39,7 @@ import { SECRET_CREDENTIAL_RE } from '../policy/redact';
 import { isShellAllowed } from '../policy/shell-policy';
 import { resolveEffectiveExecutorPolicy } from '../policy/trusted-policy';
 import { resolveFlowEffectiveWorkspaceWrite } from '../policy/workspace-scope';
+import { beginFlowProjectTurnChanges } from './projects/changes';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { resolveSettledGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
@@ -1070,9 +1071,7 @@ export function createFlows(
 
     const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
     const effectiveAllowWorkspaceWrite = resolveFlowEffectiveWorkspaceWrite(flow, run, callerPolicy);
-    if (flow.workspacePath && effectiveAllowWorkspaceWrite) {
-      turnChanges?.beginFlowRun({ flowId: flow.id, runId: run.id, workspacePath: flow.workspacePath });
-    }
+    beginFlowProjectTurnChanges(store, turnChanges, flow, run.id, effectiveAllowWorkspaceWrite);
     const runOutputDir = !flow.workspacePath ? allocateFlowRunOutputDir(dataRoot, run.id) : undefined;
 
     const fromStepId = typeof run.request.origin?.fromStepId === 'string' ? run.request.origin.fromStepId : undefined;

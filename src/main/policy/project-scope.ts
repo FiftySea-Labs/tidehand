@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Store } from '../../shared/host';
 import {
   MAX_PROJECT_REMOTE_EDIT_BYTES,
@@ -222,6 +222,139 @@ export function doesPathContainImmutableDir(
     }
   }
   return { blocked: false };
+}
+
+function resolveProjectCandidateRelPosixList(
+  rootPath: string,
+  candidatePath: string,
+  caseInsensitive: boolean,
+): string[] {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(rootPath);
+  } catch {
+    realRoot = resolve(rootPath);
+  }
+  const absRoot = resolve(rootPath);
+  const fold = (value: string) => (caseInsensitive ? value.toLowerCase() : value);
+
+  const relCandidates = new Set<string>();
+  const addIfInsideRoot = (absTarget: string) => {
+    for (const root of realRoot === absRoot ? [realRoot] : [realRoot, absRoot]) {
+      const rel = relative(root, absTarget);
+      if (rel === '' || rel === '.') {
+        relCandidates.add('');
+        return;
+      }
+      if (!rel.startsWith('..') && !isAbsolute(rel)) {
+        relCandidates.add(fold(rel.split(sep).join('/')));
+        return;
+      }
+    }
+  };
+
+  const candidateAbs = isAbsolute(candidatePath) ? resolve(candidatePath) : resolve(realRoot, candidatePath);
+  // 1. Lexical relative path (catches dangling symlinks inside excluded dirs and non-existent paths).
+  addIfInsideRoot(candidateAbs);
+
+  // 2. Strict realpath / nearest-existing-parent resolution (catches symlinks pointing into excluded dirs).
+  try {
+    addIfInsideRoot(resolveRealOrParentStrict(candidateAbs));
+  } catch {
+    // Ignore resolution errors; lexical check and symlink probe below still apply.
+  }
+
+  // 3. Explicit dangling-symlink probe on the leaf and intermediate path segments via lstat/readlink.
+  let probe = candidateAbs;
+  const tailSegments: string[] = [];
+  for (let depth = 0; depth < 64; depth++) {
+    try {
+      const lst = lstatSync(probe);
+      if (lst.isSymbolicLink()) {
+        const linkTarget = readlinkSync(probe);
+        const resolvedLinkBase = isAbsolute(linkTarget) ? resolve(linkTarget) : resolve(dirname(probe), linkTarget);
+        const fullLinkTarget =
+          tailSegments.length > 0 ? resolve(resolvedLinkBase, ...tailSegments.slice().reverse()) : resolvedLinkBase;
+        addIfInsideRoot(fullLinkTarget);
+        try {
+          addIfInsideRoot(resolveRealOrParentStrict(fullLinkTarget));
+        } catch {
+          // Best-effort secondary resolution.
+        }
+      }
+    } catch {
+      // Non-existent intermediate segment; continue walking upward.
+    }
+    if (probe === realRoot || probe === absRoot) break;
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    tailSegments.push(basename(probe));
+    probe = parent;
+  }
+
+  return [...relCandidates];
+}
+
+/**
+ * Checks whether `candidatePath` falls inside any principal-excluded subdirectory/file of `rootPath`.
+ * Symlink-safe, dangling-symlink-safe (`lstat`), case-insensitive on macOS/Windows, and strictly
+ * WITHOUT any `*.notes.md` exemption.
+ */
+export function isPathInExcludedSubdir(
+  rootPath: string,
+  candidatePath: string,
+  excludedSubdirs?: readonly string[],
+  options?: { caseInsensitive?: boolean },
+): boolean {
+  if (!excludedSubdirs || excludedSubdirs.length === 0) return false;
+  const caseInsensitive = options?.caseInsensitive ?? (process.platform === 'darwin' || process.platform === 'win32');
+  const fold = (value: string) => (caseInsensitive ? value.toLowerCase() : value);
+
+  const normalizedExcluded = excludedSubdirs
+    .map((raw) => fold(normalizeProjectRelPath(raw)))
+    .filter((entry) => entry.length > 0 && entry !== '.' && !entry.split('/').includes('..'));
+  if (normalizedExcluded.length === 0) return false;
+
+  const relCandidates = resolveProjectCandidateRelPosixList(rootPath, candidatePath, caseInsensitive);
+  for (const relPosix of relCandidates) {
+    if (!relPosix) continue;
+    for (const dirPosix of normalizedExcluded) {
+      if (relPosix === dirPosix || relPosix.startsWith(`${dirPosix}/`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether `candidatePath` is an ancestor directory containing (or equal to) any configured
+ * `excludedSubdirs`, preventing non-owner rename/trash operations from affecting hidden subtrees.
+ */
+export function doesPathContainExcludedSubdir(
+  rootPath: string,
+  candidatePath: string,
+  excludedSubdirs?: readonly string[],
+  options?: { caseInsensitive?: boolean },
+): boolean {
+  if (!excludedSubdirs || excludedSubdirs.length === 0) return false;
+  const caseInsensitive = options?.caseInsensitive ?? (process.platform === 'darwin' || process.platform === 'win32');
+  const fold = (value: string) => (caseInsensitive ? value.toLowerCase() : value);
+
+  const normalizedExcluded = excludedSubdirs
+    .map((raw) => fold(normalizeProjectRelPath(raw)))
+    .filter((entry) => entry.length > 0 && entry !== '.' && !entry.split('/').includes('..'));
+  if (normalizedExcluded.length === 0) return false;
+
+  const relCandidates = resolveProjectCandidateRelPosixList(rootPath, candidatePath, caseInsensitive);
+  for (const relPosix of relCandidates) {
+    for (const dirPosix of normalizedExcluded) {
+      if (relPosix === '' || dirPosix === relPosix || dirPosix.startsWith(`${relPosix}/`)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**

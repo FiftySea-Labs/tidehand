@@ -38,6 +38,12 @@ import {
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
+import { maybeAutoRolloverBotSession, resolveLinkedProjectForCaller } from './projects/rollover';
+import {
+  appendBotDelegationResultMessage,
+  appendBotHandoffSystemMessage,
+  formatConversationSendResponse,
+} from './bots/session-system-messages';
 import type { TurnChanges } from './turn-changes';
 import {
   queryAllSessionMessages,
@@ -112,7 +118,6 @@ import {
 } from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
 import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from './bots/session-context-usage';
-import { formatDelegationSystemErrorSummary } from './delegation-error-format';
 import {
   hydrateLegacyMessageTriggers,
   readBotSessionHistory,
@@ -127,7 +132,6 @@ import {
   normalizePermissionPolicy,
   normalizeStarterPrompts,
   normalizeWorkspacePath,
-  redactSecretTokens,
   sanitizeContextRefsInput,
   type Bot,
   type ConversationRequest,
@@ -164,6 +168,7 @@ export function createBots(
     onBotDeleted?: (botId: string) => void;
     onSessionDeleted?: (sessionId: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
+    getProjectRecentExternalEditsSince?: (projectId: string, sinceMs: number) => string[];
     now?: () => number;
   },
 ) {
@@ -222,10 +227,17 @@ export function createBots(
     title: string,
     purpose: Session['purpose'] = 'chat',
     purposeRef?: string,
-    ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared'; modelOverride?: ModelSelection },
+    ownership?: {
+      ownerPrincipalId?: string;
+      visibility?: 'private' | 'shared';
+      modelOverride?: ModelSelection;
+      projectId?: string;
+      rolloverFromSessionId?: string;
+      handoffSummary?: string;
+    },
   ) {
     const bot = active(botId);
-    const now = Date.now();
+    const now = nowMs();
     const ownerPrincipalId =
       typeof ownership?.ownerPrincipalId === 'string' && ownership.ownerPrincipalId.trim()
         ? ownership.ownerPrincipalId.trim()
@@ -236,11 +248,14 @@ export function createBots(
       id: id(),
       version: 1,
       botId,
+      ...(ownership?.projectId ? { projectId: ownership.projectId } : {}),
       title,
       purpose,
       purposeRef,
       ownerPrincipalId,
       visibility,
+      ...(ownership?.rolloverFromSessionId ? { rolloverFromSessionId: ownership.rolloverFromSessionId } : {}),
+      ...(ownership?.handoffSummary ? { handoffSummary: ownership.handoffSummary } : {}),
       ...(normalizedOverride ? { modelOverride: normalizedOverride, modelOverrideUpdatedAt: now } : {}),
       archived: false,
       createdAt: now,
@@ -366,29 +381,21 @@ export function createBots(
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
         replayed = true;
-        return {
-          sessionId: previous.sessionId,
-          messageId: previous.messageId,
-          runId: previous.runId,
-          ...(previous.queued ? { queued: true } : {}),
-          ...(previous.resolvedAttentionId ? { resolvedAttentionId: previous.resolvedAttentionId } : {}),
-        };
+        return formatConversationSendResponse(previous);
       }
-      active(botId);
-      const session = requestedSession
+      const activeBot = active(botId);
+      const linkedProject = resolveLinkedProjectForCaller(store, 'bot', botId, callerPolicy);
+      const nextSessionTitle =
+        optionalText(input.sessionTitle, 'sessionTitle', 120) ??
+        heading(messageLocation.resolveSessionHeadingSource(messageText, headingLocation), 'New conversation');
+      let session = requestedSession
         ? getSession(botId, requestedSession, true)
-        : createSession(
-            botId,
-            optionalText(input.sessionTitle, 'sessionTitle', 120) ??
-              heading(messageLocation.resolveSessionHeadingSource(messageText, headingLocation), 'New conversation'),
-            'chat',
-            undefined,
-            {
-              ownerPrincipalId: callerPrincipalId,
-              visibility: requestedVisibility,
-              modelOverride: sessionModelOverride,
-            },
-          );
+        : createSession(botId, nextSessionTitle, 'chat', undefined, {
+            ownerPrincipalId: callerPrincipalId,
+            visibility: requestedVisibility,
+            modelOverride: sessionModelOverride,
+            ...(linkedProject ? { projectId: linkedProject.id } : {}),
+          });
       const oldMessageId = retry?.request.input?.messageId;
       const existingSessionMsgs = retry ? sessionMessages(botId, session.id) : [];
       const { effectiveClientContext, persistedLocation } = messageLocation.finalizeSessionMobileLocation({
@@ -429,6 +436,30 @@ export function createBots(
           }),
       });
       if (directReplyResult) return directReplyResult;
+
+      const rollover = maybeAutoRolloverBotSession({
+        store,
+        bot: activeBot,
+        session,
+        input,
+        retry,
+        replyToMessageId,
+        requestedSession,
+        callerPrincipalId,
+        callerPolicy,
+        requestedVisibility,
+        newSessionTitle: nextSessionTitle,
+        nowMs: nowMs(),
+        dataRoot: extras?.dataRoot,
+        hasBlockingRun: hasBlockingRunForBotSession(store, botId, session.id),
+        sessionMessages: () => sessionMessages(botId, session.id),
+        latestReportedTokens: () => latestSessionReportedTokens(botId, session.id),
+        createSession,
+        appendHandoffMessage,
+        reloadSession: (bid, sid) => getSession(bid, sid, true),
+      });
+      session = rollover.session;
+      const { rolledOverFromSessionId, rolloverReason } = rollover;
       let effectiveReplyToMessageId = replyToMessageId;
       let replyPreview: string | undefined;
       if (effectiveReplyToMessageId) {
@@ -491,7 +522,13 @@ export function createBots(
           ? (runId) => setEphemeralRunClientContext(runId, effectiveClientContext)
           : undefined,
       });
-      const result = { sessionId: session.id, messageId, runId: run.id, ...(deferUserMessage ? { queued: true } : {}) };
+      const result = formatConversationSendResponse({
+        sessionId: session.id,
+        messageId,
+        runId: run.id,
+        ...(deferUserMessage ? { queued: true } : {}),
+        ...(rolledOverFromSessionId ? { rolledOverFromSessionId, rolloverReason } : {}),
+      });
       store.put<ConversationRequest>('conversation_requests', { id: botId + ':' + key, fingerprint, ...result });
       return result;
     });
@@ -708,7 +745,7 @@ export function createBots(
     now: nowMs,
   };
 
-  const handlers: Handlers = {
+  const handlers = {
     'bots.list': (input) =>
       enrichBotsList(
         store,
@@ -1150,7 +1187,7 @@ export function createBots(
       if (input.botId !== original.request.executor.id) throw new HostError('BOT_NOT_FOUND');
       return submit({ ...input, sessionId: original.request.target.sessionId }, original);
     },
-  };
+  } satisfies Handlers;
 
   const autoCompactor = createBotAutoCompactor({
     store,
@@ -1174,13 +1211,7 @@ export function createBots(
     writeMessage,
     autoCompactor,
     scheduleDigests,
-    dataRoot: extras?.dataRoot,
-    aclStore: extras?.aclStore,
-    getUserProfile: extras?.getUserProfile,
-    onTurnSettled: extras?.onTurnSettled,
-    onSessionChanged: extras?.onSessionChanged,
-    onProactiveSettle: extras?.onProactiveSettle,
-    getCapabilityProbes: extras?.getCapabilityProbes,
+    ...extras,
     turnContextSessions,
   });
 
@@ -1244,51 +1275,16 @@ export function createBots(
     return appendSteeredBotMessage(deps, botId, sessionId, runId, body, attachmentIds, messageId, meta);
   }
 
-  /**
-   * Appends an idempotent system result card for a settled background BOT delegation
-   * into the parent conversation so users see outcomes inline without hunting through Runs.
-   */
-  function appendDelegationResult(
+  const systemMsgDeps = { store, active, getSession, sessionMessages, writeMessage };
+  const appendDelegationResult = (
     botId: string,
     sessionId: string,
     payload: DelegationResultMeta,
     resultAttachments?: AttachmentMeta[],
-  ) {
-    return store.transaction(() => {
-      const bot = store.get<Bot>('bots', botId);
-      if (!bot) return undefined;
-      const session = store.get<Session>('bot_sessions', sessionId);
-      if (!session || session.botId !== botId) return undefined;
-      const existing = sessionMessages(botId, sessionId).find(
-        (msg) =>
-          msg.kind === 'delegation_result' &&
-          msg.delegation?.taskId === payload.taskId &&
-          (!payload.childRunId || !msg.delegation?.childRunId || msg.delegation.childRunId === payload.childRunId),
-      );
-      if (existing) return existing;
-      const formattedError = payload.error?.trim()
-        ? formatDelegationSystemErrorSummary(payload.error, payload.errorDetail)
-        : '';
-      const summary = payload.resultExcerpt?.trim() || formattedError || payload.requestSummary;
-      const body = `[${payload.targetBotName} · ${payload.status}] ${summary}`.slice(0, 1200);
-      return writeMessage(session, 'system', body, {
-        kind: 'delegation_result',
-        delegation: payload,
-        runId: payload.childRunId,
-        ...(resultAttachments?.length ? { attachments: resultAttachments } : {}),
-      });
-    });
-  }
+  ) => appendBotDelegationResultMessage(systemMsgDeps, botId, sessionId, payload, resultAttachments);
 
-  function appendHandoffMessage(botId: string, sessionId: string, summary: string) {
-    return store.transaction(() => {
-      active(botId);
-      const session = getSession(botId, sessionId, true);
-      const clean = redactSecretTokens(summary.trim()).slice(0, 2000);
-      if (!clean) return undefined;
-      return writeMessage(session, 'system', clean, { kind: 'handoff' });
-    });
-  }
+  const appendHandoffMessage = (botId: string, sessionId: string, summary: string) =>
+    appendBotHandoffSystemMessage(systemMsgDeps, botId, sessionId, summary);
 
   function mirrorChannelScheduledPush(params: MirrorChannelScheduledPushParams): string | undefined {
     return mirrorChannelScheduledPushRecord({ store, createSession, writeMessage }, params);

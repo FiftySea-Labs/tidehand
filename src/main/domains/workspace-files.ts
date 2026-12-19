@@ -1,7 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { HostError, type Handlers, type Item, type Store } from '../../shared/host';
+import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
+import type { ProjectRecord } from '../../shared/projects';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { doesPathContainExcludedSubdir, findProjectForExecutor, isPathInExcludedSubdir } from '../policy/project-scope';
+import {
+  getProjectExcludedSubdirs,
+  getProjectGrantMode,
+  isOwnerPolicy,
+  isProjectReadable,
+  OWNER_PRINCIPAL_ID,
+  type RemoteAclStore,
+} from '../remote/acl';
 import { integer, optionalText, text } from './common';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
@@ -71,6 +82,7 @@ export type WorkspaceFileEntry = {
 
 export interface CreateWorkspaceFilesOptions {
   dataRoot?: string;
+  aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   trashItem?: (targetPath: string) => Promise<void>;
   notifyWorkspaceChanged?: () => void;
 }
@@ -309,9 +321,11 @@ export async function resolveEntriesConcurrently(
   entries: Array<{ name: string }>,
   remainingBudget?: number,
   includeHidden = false,
+  isExcluded?: (candidatePath: string) => boolean,
 ): Promise<{ resolved: ResolvedDirEntry[]; truncatedByBudget: boolean }> {
   const visible = entries.filter((entry) => {
     if (ALWAYS_HIDDEN_OS_NAMES.has(entry.name)) return false;
+    if (isExcluded?.(join(currentDir, entry.name))) return false;
     if (includeHidden) return true;
     return !IGNORED_NAMES.has(entry.name) && !entry.name.startsWith('.');
   });
@@ -333,6 +347,7 @@ export async function resolveEntriesConcurrently(
         try {
           const real = await realpath(candidate);
           if (!within(root, real)) continue;
+          if (isExcluded?.(real)) continue;
           const info = await stat(real);
           const rel = relative(root, real).replace(/\\/g, '/');
           if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
@@ -363,6 +378,78 @@ export function createWorkspaceFiles(
   options?: CreateWorkspaceFilesOptions,
 ) {
   const watcher = createWorkspaceWatcher(options?.notifyWorkspaceChanged);
+
+  function extractPrincipalId(input?: Record<string, unknown>): string {
+    if (!input) return OWNER_PRINCIPAL_ID;
+    const origin =
+      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? (input.origin as Data)
+        : undefined;
+    const fromOrigin = typeof origin?.principalId === 'string' ? origin.principalId.trim() : '';
+    if (fromOrigin) return fromOrigin;
+    const explicit = typeof input.principalId === 'string' ? input.principalId.trim() : '';
+    return explicit || OWNER_PRINCIPAL_ID;
+  }
+
+  function resolveEffectiveBotWorkspacePath(
+    botId: string,
+    principalId: string,
+    rawWorkspacePath?: string,
+  ): string | undefined {
+    const linkedProject = findProjectForExecutor(store, 'bot', botId);
+    if (!linkedProject) return rawWorkspacePath;
+    if (!principalId || principalId === OWNER_PRINCIPAL_ID || !options?.aclStore) {
+      return rawWorkspacePath || linkedProject.rootPath;
+    }
+    const policy = options.aclStore.resolvePolicy(principalId);
+    if (isOwnerPolicy(policy)) {
+      return rawWorkspacePath || linkedProject.rootPath;
+    }
+    if (!isProjectReadable(getProjectGrantMode(policy, linkedProject.id))) {
+      // Confused-deputy defense: non-owner without project grant cannot browse project root via BOT workspace.
+      if (!rawWorkspacePath) return undefined;
+      try {
+        const realRaw = realpathSync(rawWorkspacePath);
+        const realPrj = realpathSync(linkedProject.rootPath);
+        if (within(realPrj, realRaw)) return undefined;
+      } catch {
+        // Fall through if directory cannot be resolved.
+      }
+      return rawWorkspacePath;
+    }
+    return rawWorkspacePath || linkedProject.rootPath;
+  }
+
+  function resolveExclusionsForPrincipal(principalId: string): Array<{ rootPath: string; excludedSubdirs: string[] }> {
+    if (!principalId || principalId === OWNER_PRINCIPAL_ID || !options?.aclStore) return [];
+    const policy = options.aclStore.resolvePolicy(principalId);
+    if (isOwnerPolicy(policy)) return [];
+    const rawScopes = policy.projects?.scopes;
+    if (!rawScopes) return [];
+    const list: Array<{ rootPath: string; excludedSubdirs: string[] }> = [];
+    for (const projectId of Object.keys(rawScopes)) {
+      const excluded = getProjectExcludedSubdirs(policy, projectId);
+      if (excluded.length === 0) continue;
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      if (!project || project.archived || !project.rootPath) continue;
+      list.push({ rootPath: project.rootPath, excludedSubdirs: excluded });
+    }
+    return list;
+  }
+
+  function buildExclusionPredicate(principalId: string): ((candidatePath: string) => boolean) | undefined {
+    const exclusions = resolveExclusionsForPrincipal(principalId);
+    if (exclusions.length === 0) return undefined;
+    return (candidatePath: string) =>
+      exclusions.some((ex) => isPathInExcludedSubdir(ex.rootPath, candidatePath, ex.excludedSubdirs));
+  }
+
+  function buildContainsExcludedPredicate(principalId: string): ((candidatePath: string) => boolean) | undefined {
+    const exclusions = resolveExclusionsForPrincipal(principalId);
+    if (exclusions.length === 0) return undefined;
+    return (candidatePath: string) =>
+      exclusions.some((ex) => doesPathContainExcludedSubdir(ex.rootPath, candidatePath, ex.excludedSubdirs));
+  }
 
   function buildDisplayPath(
     roots: ReadonlyArray<{ root: string; label: string; writable: boolean }>,
@@ -422,9 +509,12 @@ export function createWorkspaceFiles(
     'workspace.listFiles': async (input) => {
       const botId = text(input.botId, 'botId', 200);
       const bot = getBot(botId);
+      const principalId = extractPrincipalId(input);
+      const isExcluded = buildExclusionPredicate(principalId);
       const query = normalizeSearchText(optionalText(input.query, 'query', 160) ?? '');
       const limit = input.limit === undefined ? 40 : integer(input.limit, 'limit', 1, 100);
-      const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
       if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[] };
 
       const isPathQuery = query.includes('/');
@@ -445,7 +535,14 @@ export function createWorkspaceFiles(
           return;
         }
         entries.sort((a, b) => a.name.localeCompare(b.name));
-        const { resolved } = await resolveEntriesConcurrently(root, currentDir, entries, scanCap - scanned);
+        const { resolved } = await resolveEntriesConcurrently(
+          root,
+          currentDir,
+          entries,
+          scanCap - scanned,
+          false,
+          isExcluded,
+        );
         for (const entry of resolved) {
           if (shouldStop()) break;
           scanned++;
@@ -503,10 +600,13 @@ export function createWorkspaceFiles(
     'workspace.tree': async (input) => {
       const botId = text(input.botId, 'botId', 200);
       const bot = getBot(botId);
+      const principalId = extractPrincipalId(input);
+      const isExcluded = buildExclusionPredicate(principalId);
       const query = normalizeSearchText(optionalText(input.query, 'query', 160) ?? '');
       const maxDepth = input.maxDepth === undefined ? 3 : integer(input.maxDepth, 'maxDepth', 1, MAX_DEPTH);
       const limit = input.limit === undefined ? 120 : integer(input.limit, 'limit', 1, 250);
-      const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
       if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[], truncated: false };
 
       const isPathQuery = query.includes('/');
@@ -546,6 +646,8 @@ export function createWorkspaceFiles(
           currentDir,
           entries,
           scanCap - scanned,
+          false,
+          isExcluded,
         );
         if (truncatedByBudget) truncated = true;
         for (const entry of resolved) {
@@ -612,11 +714,14 @@ export function createWorkspaceFiles(
     'workspace.listDir': async (input) => {
       const botId = text(input.botId, 'botId', 200);
       const bot = getBot(botId);
+      const principalId = extractPrincipalId(input);
+      const isExcluded = buildExclusionPredicate(principalId);
       const rawDirPath = optionalText(input.dirPath, 'dirPath', 4096) ?? '';
       const includeHidden = input.includeHidden === true;
       const limit =
         input.limit === undefined ? DEFAULT_LIST_DIR_ENTRIES : integer(input.limit, 'limit', 1, MAX_LIST_DIR_ENTRIES);
-      const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+      const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
       if (!roots.length) {
         return {
           roots: [] as Array<{ label: string; writable: boolean }>,
@@ -658,6 +763,9 @@ export function createWorkspaceFiles(
       }
 
       const target = resolveDirectoryTargetInRoots(rawDirPath, roots, false);
+      if (isExcluded?.(target.realPath)) {
+        throw new HostError('FILE_NOT_FOUND');
+      }
       let rawEntries: import('node:fs').Dirent[];
       try {
         rawEntries = await readdir(target.realPath, { withFileTypes: true });
@@ -676,6 +784,7 @@ export function createWorkspaceFiles(
         rawEntries,
         limit,
         includeHidden,
+        isExcluded,
       );
       const items: WorkspaceFileEntry[] = resolved
         .filter((entry) => entry.isDirectory || entry.isFile)
@@ -705,7 +814,19 @@ export function createWorkspaceFiles(
     },
 
     ...createWorkspaceFileOpsHandlers({
-      getApprovedRoots: (botId) => resolveApprovedRoots(store, botId, getBot(botId).workspacePath),
+      getApprovedRoots: (botId, input) => {
+        const principalId = extractPrincipalId(input);
+        const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, getBot(botId).workspacePath);
+        return resolveApprovedRoots(store, botId, effectiveWsPath);
+      },
+      isExcludedForInput: (_botId, candidatePath, input) => {
+        const isExcluded = buildExclusionPredicate(extractPrincipalId(input));
+        return Boolean(isExcluded?.(candidatePath));
+      },
+      containsExcludedForInput: (_botId, candidatePath, input) => {
+        const containsExcluded = buildContainsExcludedPredicate(extractPrincipalId(input));
+        return Boolean(containsExcluded?.(candidatePath));
+      },
       resolveTargetInRoots,
       resolveDirectoryTargetInRoots,
       buildDisplayPath,
@@ -731,9 +852,15 @@ export function createWorkspaceFiles(
       const botId = text(input.botId, 'botId', 200);
       const requested = text(input.path, 'path', 4096);
       const bot = getBot(botId);
-      const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+      const principalId = extractPrincipalId(input);
+      const isExcluded = buildExclusionPredicate(principalId);
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+      const roots = resolveApprovedRoots(store, botId, effectiveWsPath);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
       const { realPath, relPath, matchedRoot } = resolveTargetInRoots(requested, roots, false);
+      if (isExcluded?.(realPath)) {
+        throw new HostError('FILE_NOT_FOUND');
+      }
       let info: ReturnType<typeof statSync>;
       try {
         info = statSync(realPath);
@@ -768,9 +895,15 @@ export function createWorkspaceFiles(
         throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_LIGHT_EDIT_BYTES });
       }
       const bot = getBot(botId);
-      const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+      const principalId = extractPrincipalId(input);
+      const isExcluded = buildExclusionPredicate(principalId);
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+      const roots = resolveApprovedRoots(store, botId, effectiveWsPath);
       if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
       const { realPath, relPath, matchedRoot } = resolveTargetInRoots(requested, roots, true);
+      if (isExcluded?.(realPath)) {
+        throw new HostError('FILE_NOT_FOUND');
+      }
       mkdirSync(dirname(realPath), { recursive: true });
       writeFileSync(realPath, input.content, 'utf8');
       options?.notifyWorkspaceChanged?.();
@@ -792,6 +925,7 @@ export function createWorkspaceFiles(
     botId: string,
     rawQuery = '',
     maxEntries = 600,
+    principalId: string = OWNER_PRINCIPAL_ID,
   ): Promise<{
     hasWorkspace: boolean;
     truncated: boolean;
@@ -803,7 +937,9 @@ export function createWorkspaceFiles(
     } catch {
       return { hasWorkspace: false, truncated: false, items: [] };
     }
-    const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+    const isExcluded = buildExclusionPredicate(principalId);
+    const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+    const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
     if (!roots.length) return { hasWorkspace: false, truncated: false, items: [] };
 
     const q = normalizeSearchText(rawQuery.trim());
@@ -844,6 +980,8 @@ export function createWorkspaceFiles(
         currentDir,
         entries,
         scanCap - scanned,
+        false,
+        isExcluded,
       );
       if (truncatedByBudget) truncated = true;
       for (const entry of resolved) {
@@ -890,6 +1028,7 @@ export function createWorkspaceFiles(
     kind: 'file' | 'dir',
     requestedRelPath: string,
     maxInlineBytes = 10_000,
+    principalId: string = OWNER_PRINCIPAL_ID,
   ): Promise<
     | { kind: 'file'; displayPath: string; bytes: number; excerpt?: string; truncated?: boolean; binary?: boolean }
     | { kind: 'dir'; displayPath: string; entries: string[]; truncated: boolean }
@@ -901,7 +1040,9 @@ export function createWorkspaceFiles(
     } catch {
       return undefined;
     }
-    const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+    const isExcluded = buildExclusionPredicate(principalId);
+    const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+    const roots = resolveApprovedRoots(store, botId, effectiveWsPath);
     if (!roots.length) return undefined;
 
     // Resolve multi-root prefixed displayPath (`rootLabel/rel`) or primary root relative path.
@@ -927,6 +1068,9 @@ export function createWorkspaceFiles(
     try {
       resolved = resolveTargetInRoots(candidatePath, scopedRoots, false);
     } catch {
+      return undefined;
+    }
+    if (isExcluded?.(resolved.realPath)) {
       return undefined;
     }
 
@@ -973,6 +1117,8 @@ export function createWorkspaceFiles(
           dirPath,
           rawEntries,
           50 - entries.length,
+          false,
+          isExcluded,
         );
         if (truncatedByBudget) dirTruncated = true;
         for (const item of safeEntries) {

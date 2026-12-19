@@ -26,9 +26,21 @@ export function MobilePdfPreview(props: {
   name: string;
   language: MobileLanguage;
   compact?: boolean;
+  targetPage?: number;
+  targetPageSeq?: number;
+  onPageChange?: (page: number, totalPages: number) => void;
   onExpandFullscreen?: () => void;
 }) {
-  const { localUri, name, language, compact = false, onExpandFullscreen } = props;
+  const {
+    localUri,
+    name,
+    language,
+    compact = false,
+    targetPage,
+    targetPageSeq,
+    onPageChange,
+    onExpandFullscreen,
+  } = props;
   const { theme } = useMobileTheme();
   const webViewRef = useRef<SandboxedWebViewHandle | null>(null);
   const mountedRef = useRef(true);
@@ -36,6 +48,9 @@ export function MobilePdfPreview(props: {
   const pdfTransferIdRef = useRef(0);
   const languageRef = useRef(language);
   languageRef.current = language;
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
+  const pendingTargetPageRef = useRef<number | null>(targetPage && targetPage > 1 ? targetPage : null);
 
   const [runtime, setRuntime] = useState<PdfWebViewRuntime | null>(null);
   const [pdfBase64, setPdfBase64] = useState<string | null>(null);
@@ -153,6 +168,17 @@ export function MobilePdfPreview(props: {
     sendCommand({ type: 'loadPdfCommit', transferId });
   }, [pdfBase64, readyTick, sendCommand]);
 
+  useEffect(() => {
+    if (!targetPage || targetPage < 1) return;
+    if (totalPages > 0) {
+      const clamped = Math.max(1, Math.min(totalPages, Math.floor(targetPage)));
+      pendingTargetPageRef.current = null;
+      sendCommand({ type: 'goToPage', page: clamped });
+    } else {
+      pendingTargetPageRef.current = Math.floor(targetPage);
+    }
+  }, [sendCommand, targetPage, targetPageSeq, totalPages]);
+
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {
       const msg = parsePdfWebViewMessage(event.nativeEvent.data);
@@ -165,6 +191,14 @@ export function MobilePdfPreview(props: {
         setPage(msg.page);
         setTotalPages(msg.pages);
         setPasswordReason(null);
+        onPageChangeRef.current?.(msg.page, msg.pages);
+        if (pendingTargetPageRef.current && msg.pages > 0) {
+          const desired = Math.max(1, Math.min(msg.pages, pendingTargetPageRef.current));
+          pendingTargetPageRef.current = null;
+          if (desired !== msg.page) {
+            sendCommand({ type: 'goToPage', page: desired });
+          }
+        }
         return;
       }
       if (msg.type === 'password') {
@@ -180,7 +214,7 @@ export function MobilePdfPreview(props: {
         setErrorMessage(msg.message || tMobile(language, 'mobile.media.pdfLoadFailed'));
       }
     },
-    [language],
+    [language, sendCommand],
   );
 
   const handleProcessTerminated = useCallback(() => {

@@ -6,17 +6,18 @@ import {
   type Data,
   type Handlers,
   type Item,
+  type Models,
   type Store,
   type TurnChangeSetSummary,
 } from '../../../shared/host';
+import type { Secrets } from '../../models/types';
 import {
   MAX_PROJECT_EXTRA_READ_PATHS,
   type ProjectAutomationConsentRecord,
-  type ProjectAutomationScheduleSpec,
   type ProjectAutomationStatusItem,
-  type ProjectAutomationWatcherSpec,
   type ProjectConfigBundle,
   type ProjectEntityKind,
+  type ProjectFsDeltaEvent,
   type ProjectManifestV1,
   type ProjectRecord,
 } from '../../../shared/projects';
@@ -24,23 +25,27 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   collapseGitWorktreeRoot,
   detectProjectSyncEnvironment,
+  isPathInExcludedSubdir,
   normalizeProjectRelPath,
 } from '../../policy/project-scope';
 import {
   createRemoteAclStore,
+  getProjectExcludedSubdirs,
   getProjectGrantMode,
   isProjectCollaborator,
   OWNER_PRINCIPAL_ID,
   type RemoteAclStore,
 } from '../../remote/acl';
-import { nextPoint, parseCron } from '../../schedules/calendar';
+import {
+  materializeApprovedAutomation as materializeApprovedAutomationHelper,
+  pauseUnapprovedMaterializedAutomations as pauseUnapprovedMaterializedAutomationsHelper,
+} from './automations';
 import { optionalText, text, version } from '../common';
-import { createWorkspaceWatcher } from '../workspace-watcher';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import { decorateProjectRun, resolveProjectPromptContext } from './decorate';
 import { createProjectFileHandlers } from './file-handlers';
 import { resolveSafeProjectPath } from './files';
-import { invalidateProjectIndexCache } from './indexer';
+import { createProjectIndexer, invalidateProjectIndexCache, type ProjectIndexer } from './indexer';
 import {
   evaluateProjectConversationRollover,
   evaluateProjectCrossTopicNudge,
@@ -55,11 +60,21 @@ import {
   evaluateProjectAutomationsConsent,
   projectMetadataDirPath,
   readProjectManifest,
-  sha256Utf8,
+  validateInboxDirInput,
   writeFileAtomicChecked,
   writeProjectAutomations,
   writeProjectManifest,
 } from './manifest';
+import type { TurnChanges } from '../turn-changes';
+import { createProjectChangesHandlers, listProjectChangesInStore } from './changes';
+import {
+  createProjectMemoryProposalHandlers,
+  removeProjectMemoryProposalsForProject,
+  restoreRejectedProjectMemoryProposal,
+} from './memory-proposals';
+import { createProjectSearchAndMediaHandlers } from './search-media-handlers';
+import type { TranscribeProjectAudioOptions } from './audio-transcribe';
+import { createProjectWatcher } from './watcher';
 import {
   deleteProjectMemoryFile,
   listProjectMemoryFiles,
@@ -69,6 +84,14 @@ import {
 } from './memory';
 
 export { collapseGitWorktreeRoot } from '../../policy/project-scope';
+export {
+  getOrExtractProjectPdfSidecar,
+  projectPdfPagesJsonPath,
+  projectPdfParsedDir,
+  projectPdfRenderCachePath,
+  readCachedProjectPdfSidecar,
+  type PdfSidecarPagesV1,
+} from './pdf-sidecar';
 export { decorateProjectRun, resolveProjectPromptContext, type ProjectPromptContext } from './decorate';
 
 export {
@@ -96,17 +119,70 @@ export {
   writeProjectMemoryFile,
 } from './memory';
 
+export {
+  applyMemoryProposalOperation,
+  applyProjectMemoryProposal,
+  createProjectMemoryProposal,
+  createProjectMemoryProposalInboxSource,
+  listProjectMemoryProposals,
+  rejectProjectMemoryProposal,
+  restoreRejectedProjectMemoryProposal,
+} from './memory-proposals';
+export {
+  buildProjectExternalEditsTurnContext,
+  createProjectWatcher,
+  isIgnoredProjectWatchPath,
+  type ProjectWatcher,
+} from './watcher';
+export {
+  createProjectIndexer,
+  getPdfParsedSidecarPath,
+  readPdfParsedSidecar,
+  type ProjectIndexer,
+} from './indexer';
+export {
+  parseMarkdownFrontmatter,
+  parseMarkdownFrontmatterFull,
+  patchMarkdownFrontmatter,
+} from './frontmatter';
+export { patchProjectFileFrontmatter } from './search-media-handlers';
+export {
+  analyzeProjectImage,
+  getOrCreateProjectThumb,
+  PROJECT_IMAGE_EXT_MIMES,
+  PROJECT_THUMB_MAX_REMOTE_BYTES,
+} from './media';
+export {
+  decodeAudioToPcm16Mono16k,
+  decodeWavToPcm16Mono16k,
+  formatAudioTimestamp,
+  formatAudioTranscriptNotesMarkdown,
+  isProjectAudioExt,
+  PROJECT_AUDIO_EXT_MIMES,
+  transcribeProjectAudio,
+} from './audio-transcribe';
+export { executeProjectSearchTool, PROJECT_SEARCH_SPEC, resolveProjectSearchRunAccess } from './search-tool';
+
 const MAX_PROJECTS = 100;
 const MAX_PROJECT_NAME_CHARS = 60;
 
 export interface CreateProjectsDomainOptions {
   dataRoot?: string;
   aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
+  turnChanges?: Pick<TurnChanges, 'getDetail' | 'applyAction' | 'revertHunk'>;
   now?: () => number;
   trashItem?: (targetPath: string) => Promise<void>;
   onChanged?: () => void;
   onScheduleChanged?: (scheduleId: string) => void;
   onWatcherChanged?: (watcherId: string) => void;
+  onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  registerProjectProposalRejectUndo?: (proposalId: string, principalId: string) => string;
+  watcherDebounceMs?: number;
+  indexerDebounceMs?: number;
+  getModels?: () => Models | undefined;
+  getSecrets?: () => Secrets | undefined;
+  localAudioRunner?: TranscribeProjectAudioOptions['localRunner'];
+  cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
 }
 
 function assertOwnerDirectOrigin(input: Data): string {
@@ -131,12 +207,33 @@ function assertOwnerDirectOrigin(input: Data): string {
 export function createProjectsDomain(store: Store, options: CreateProjectsDomainOptions = {}) {
   const nowFn = options.now ?? Date.now;
   const aclStore = options.aclStore ?? createRemoteAclStore(store);
-  const projectWatchers = createWorkspaceWatcher(() => {
-    for (const p of store.list<ProjectRecord>(STORE_TABLES.projects)) {
-      invalidateProjectIndexCache(p.id);
-    }
-    store.emitScopeChange?.(STORE_TABLES.projects, false);
-    notify();
+  const projectIndexer: ProjectIndexer = createProjectIndexer(store, {
+    dataRoot: options.dataRoot,
+    debounceMs: options.indexerDebounceMs,
+    now: nowFn,
+  });
+
+  const projectWatcher = createProjectWatcher({
+    debounceMs: options.watcherDebounceMs,
+    now: nowFn,
+    onDelta: (event) => {
+      invalidateProjectIndexCache(event.projectId);
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, event.projectId);
+      if (project) {
+        if (event.automationsChanged) {
+          try {
+            const consent = evaluateProjectAutomationsConsent(store, project);
+            pauseUnapprovedMaterializedAutomations(project, consent.items);
+          } catch {
+            // Best-effort fail-closed pause if automations file is momentarily unreadable during save.
+          }
+        }
+        projectIndexer.scheduleDelta(project, event.relPaths, event.fullRefresh);
+      }
+      store.emitScopeChange?.(STORE_TABLES.projects, false);
+      options.onProjectFsChanged?.(event);
+      notify();
+    },
   });
 
   function notify() {
@@ -151,6 +248,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     principalId: string;
     isOwner: boolean;
     canWrite: boolean;
+    excludedSubdirs: string[];
   } {
     const origin = input.origin as Data | undefined;
     const isRemote = Boolean(
@@ -165,76 +263,34 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         ? origin.principalId.trim()
         : OWNER_PRINCIPAL_ID;
     const isOwner = principalId === OWNER_PRINCIPAL_ID;
+    const policy = !isOwner ? aclStore.resolvePolicy(principalId) : undefined;
+    const excludedSubdirs = policy ? getProjectExcludedSubdirs(policy, projectId) : [];
     let canWrite: boolean;
     if (isRemote) {
       if (isOwner) {
         canWrite = input.canWrite !== false;
       } else {
-        const policy = aclStore.resolvePolicy(principalId);
-        const mode = getProjectGrantMode(policy, projectId);
+        const mode = getProjectGrantMode(policy!, projectId);
         canWrite = isProjectCollaborator(mode);
       }
     } else {
       canWrite = input.canWrite !== false;
     }
-    return { isRemote, principalId, isOwner, canWrite };
+    return { isRemote, principalId, isOwner, canWrite, excludedSubdirs };
   }
+
+  const automationDeps = {
+    store,
+    now: nowFn,
+    onScheduleChanged: options.onScheduleChanged,
+    onWatcherChanged: options.onWatcherChanged,
+  };
 
   function pauseUnapprovedMaterializedAutomations(
     project: ProjectRecord,
     items: readonly ProjectAutomationStatusItem[],
   ): void {
-    // Fail-closed whitelist: ANY materialized schedule or watcher for this project whose
-    // `automationKey` is no longer in the currently-approved set (drifted, removed, or corrupt manifest)
-    // is paused immediately.
-    const approvedScheduleKeys = new Set(
-      items.filter((i) => i.kind === 'schedule' && i.status === 'approved').map((i) => i.key),
-    );
-    const approvedWatcherKeys = new Set(
-      items.filter((i) => i.kind === 'watcher' && i.status === 'approved').map((i) => i.key),
-    );
-    const now = nowFn();
-    for (const row of store.list<
-      Item & {
-        projectId?: string;
-        automationKey?: string;
-        enabled?: boolean;
-        deleted?: boolean;
-        version?: number;
-      }
-    >(STORE_TABLES.schedules)) {
-      if (row.deleted || !row.enabled) continue;
-      if (row.projectId === project.id && row.automationKey && !approvedScheduleKeys.has(row.automationKey)) {
-        store.put(STORE_TABLES.schedules, {
-          ...row,
-          enabled: false,
-          autoPausedReason: 'AUTOMATION_CONSENT_REQUIRED',
-          version: (row.version ?? 0) + 1,
-          updatedAt: now,
-        });
-        options.onScheduleChanged?.(row.id);
-      }
-    }
-    for (const row of store.list<
-      Item & {
-        projectId?: string;
-        automationKey?: string;
-        enabled?: boolean;
-        version?: number;
-      }
-    >(STORE_TABLES.workspace_watchers)) {
-      if (!row.enabled) continue;
-      if (row.projectId === project.id && row.automationKey && !approvedWatcherKeys.has(row.automationKey)) {
-        store.put(STORE_TABLES.workspace_watchers, {
-          ...row,
-          enabled: false,
-          pausedReason: 'AUTOMATION_CONSENT_REQUIRED',
-          version: (row.version ?? 0) + 1,
-          updatedAt: now,
-        });
-        options.onWatcherChanged?.(row.id);
-      }
-    }
+    pauseUnapprovedMaterializedAutomationsHelper(automationDeps, project, items);
   }
 
   function materializeApprovedAutomation(
@@ -242,127 +298,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     match: ProjectAutomationStatusItem,
     now: number,
   ): { id: string; kind: 'schedule' | 'watcher' } {
-    if (match.kind === 'schedule') {
-      const spec = match.spec as ProjectAutomationScheduleSpec;
-      const cronExpr = typeof spec.cron === 'string' ? spec.cron.trim() : '';
-      parseCron(cronExpr);
-
-      let mode: 'bot' | 'flow' = 'bot';
-      let targetId = project.leadBotId;
-      if (spec.target === 'flow') {
-        const flowIds = project.flowIds ?? [];
-        const matchedFlow = spec.targetKey
-          ? flowIds.find((fid) => {
-              if (fid === spec.targetKey) return true;
-              const f = store.get<Item & { name?: string }>(STORE_TABLES.flows, fid);
-              return f?.name === spec.targetKey;
-            })
-          : flowIds[0];
-        if (!matchedFlow) {
-          throw new HostError('SCHEDULE_TARGET_UNAVAILABLE', {
-            projectId: project.id,
-            automationKey: match.key,
-            targetKey: spec.targetKey,
-          });
-        }
-        mode = 'flow';
-        targetId = matchedFlow;
-      }
-
-      const existing = store
-        .list<
-          Item & {
-            projectId?: string;
-            automationKey?: string;
-            version?: number;
-            createdAt?: number;
-            instruction?: string;
-            deleted?: boolean;
-          }
-        >(STORE_TABLES.schedules)
-        .find((row) => row.projectId === project.id && row.automationKey === match.key && !row.deleted);
-      const scheduleId = existing?.id ?? `prj_sched_${sha256Utf8(`${project.id}:${match.key}`).slice(0, 16)}`;
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-      const timing = { frequency: 'cron' as const, time: '00:00', timeZone, cronExpr };
-      const point = nextPoint(timing, now);
-      const instruction =
-        typeof spec.instruction === 'string' && spec.instruction.trim()
-          ? spec.instruction.trim()
-          : existing?.instruction || (mode === 'bot' ? spec.name || match.key : undefined);
-
-      store.put(STORE_TABLES.schedules, {
-        ...(existing ?? {}),
-        id: scheduleId,
-        version: (existing?.version ?? 0) + 1,
-        owner: { kind: mode, id: targetId },
-        name: spec.name || match.key,
-        mode,
-        targetId,
-        ...(instruction ? { instruction } : {}),
-        frequency: 'cron',
-        time: '00:00',
-        timeZone,
-        cronExpr,
-        silentByDefault: spec.silentByDefault === true,
-        enabled: true,
-        deleted: false,
-        autoPausedReason: undefined,
-        ...(point ? { point, nextAt: point.at } : {}),
-        projectId: project.id,
-        automationKey: match.key,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      });
-      options.onScheduleChanged?.(scheduleId);
-      return { id: scheduleId, kind: 'schedule' };
-    }
-
-    const spec = match.spec as ProjectAutomationWatcherSpec;
-    const cleanRel = normalizeProjectRelPath(spec.relativePath || '.') || '.';
-    if (cleanRel.includes('..')) {
-      throw new HostError('INVALID_FIELD', { field: 'relativePath' });
-    }
-    const cooldownSeconds =
-      typeof spec.cooldownSeconds === 'number' && Number.isFinite(spec.cooldownSeconds)
-        ? Math.max(15, Math.min(86_400, Math.floor(spec.cooldownSeconds)))
-        : 300;
-    const existing = store
-      .list<
-        Item & {
-          projectId?: string;
-          automationKey?: string;
-          version?: number;
-          createdAt?: number;
-          maxRuns?: number;
-          runCount?: number;
-        }
-      >(STORE_TABLES.workspace_watchers)
-      .find((row) => row.projectId === project.id && row.automationKey === match.key);
-    const watcherId = existing?.id ?? `prj_watch_${sha256Utf8(`${project.id}:${match.key}`).slice(0, 16)}`;
-
-    store.put(STORE_TABLES.workspace_watchers, {
-      ...(existing ?? {}),
-      id: watcherId,
-      version: (existing?.version ?? 0) + 1,
-      botId: project.leadBotId,
-      name: spec.name || match.key,
-      enabled: true,
-      pausedReason: undefined,
-      kind: spec.kind === 'file_added' || spec.kind === 'git_change' ? spec.kind : 'file_changed',
-      relativePath: cleanRel,
-      ...(spec.glob ? { glob: spec.glob } : {}),
-      instruction: spec.instruction || spec.name || match.key,
-      silentByDefault: spec.silentByDefault !== false,
-      cooldownSeconds,
-      maxRuns: existing?.maxRuns ?? 100,
-      runCount: existing?.runCount ?? 0,
-      projectId: project.id,
-      automationKey: match.key,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    });
-    options.onWatcherChanged?.(watcherId);
-    return { id: watcherId, kind: 'watcher' };
+    return materializeApprovedAutomationHelper(automationDeps, project, match, now);
   }
 
   function list(includeArchived = false): ProjectRecord[] {
@@ -530,16 +466,20 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
 
     const nextMemberBots = [...new Set([nextLeadBotId, ...current.memberBotIds])];
 
+    const hasInboxDirPatch = Object.hasOwn(patch, 'inboxDir');
+    const validatedInboxDir = hasInboxDirPatch ? validateInboxDirInput(patch.inboxDir) : undefined;
+
     if (
       patch.immutableDirs !== undefined ||
       patch.pinnedFiles !== undefined ||
       patch.actions !== undefined ||
-      patch.inboxDir !== undefined ||
       patch.assetsDir !== undefined ||
       patch.propertySchemas !== undefined ||
       patch.icon !== undefined ||
       patch.color !== undefined ||
-      patch.name !== undefined
+      patch.name !== undefined ||
+      typeof patch.autoRolloverEnabled === 'boolean' ||
+      hasInboxDirPatch
     ) {
       const loaded = readProjectManifest(current.rootPath);
       if (!loaded.corruptError && !loaded.readOnlyHigherVersion) {
@@ -548,7 +488,6 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
           name: nextName,
           ...(nextIcon !== undefined ? { icon: nextIcon } : {}),
           ...(nextColor !== undefined ? { color: nextColor } : {}),
-          ...(typeof patch.inboxDir === 'string' ? { inboxDir: normalizeProjectRelPath(patch.inboxDir) } : {}),
           ...(typeof patch.assetsDir === 'string' ? { assetsDir: normalizeProjectRelPath(patch.assetsDir) } : {}),
           ...(patch.propertySchemas && typeof patch.propertySchemas === 'object'
             ? { propertySchemas: patch.propertySchemas as ProjectManifestV1['propertySchemas'] }
@@ -559,7 +498,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
           ...(Array.isArray(patch.pinnedFiles)
             ? { pinnedFiles: patch.pinnedFiles.filter((f): f is string => typeof f === 'string') }
             : {}),
+          ...(typeof patch.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: patch.autoRolloverEnabled } : {}),
           ...(Array.isArray(patch.actions) ? { actions: patch.actions as ProjectManifestV1['actions'] } : {}),
+          ...(hasInboxDirPatch ? { inboxDir: validatedInboxDir } : {}),
         };
         writeProjectManifest(current.rootPath, nextManifest, loaded.sha256);
       }
@@ -676,6 +617,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         options.onWatcherChanged?.(watcher.id);
       }
     }
+    projectWatcher.stopForProject(projectId);
+    projectIndexer.removeProjectIndex(projectId);
+    removeProjectMemoryProposalsForProject(store, projectId);
     store.remove(STORE_TABLES.projects, projectId);
     notify();
     return { deleted: true, projectId, metadataRemoved };
@@ -723,17 +667,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
   }
 
   function listProjectChanges(projectId: string, limit = 50): TurnChangeSetSummary[] {
-    const project = get(projectId);
-    const boundBotIds = new Set<string>([project.leadBotId, ...project.memberBotIds]);
-    return store
-      .list<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets)
-      .filter((row) => {
-        if ((row as Data).projectId === projectId) return true;
-        if (boundBotIds.has(row.botId) && row.cwd === project.rootPath) return true;
-        return false;
-      })
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, Math.max(1, Math.min(200, limit)));
+    return listProjectChangesInStore(store, get(projectId), limit);
   }
 
   function cleanupDeletedEntity(kind: ProjectEntityKind, entityId: string): void {
@@ -816,6 +750,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         return {
           ...project,
           folderLabel: basename(project.rootPath),
+          ...(manifest.data?.inboxDir ? { inboxDir: manifest.data.inboxDir } : {}),
           manifestStatus: manifest.corruptError ? 'corrupt' : manifest.readOnlyHigherVersion ? 'higher_version' : 'ok',
           pendingConsentCount: automations.items.filter((i) => i.status === 'pending_consent').length,
         };
@@ -878,6 +813,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const fileName = optionalText(input.fileName, 'fileName', 160);
       const content = typeof input.content === 'string' ? input.content : '';
       const expectedSha256 = optionalText(input.expectedSha256, 'expectedSha256', 128);
+      projectWatcher.markInternalWrite(project.id, `.tidehand/memory/${fileName ?? 'MEMORY.md'}`);
       const res = writeProjectMemoryFile(project, {
         fileName,
         content,
@@ -892,24 +828,70 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       assertOwnerDirectOrigin(input);
       const project = get(text(input.projectId, 'projectId', 200));
       const fileName = text(input.fileName, 'fileName', 160);
+      projectWatcher.markInternalWrite(project.id, `.tidehand/memory/${fileName}`);
       const res = deleteProjectMemoryFile(project, fileName, { isOwnerUiEdit: true });
       notify();
       return res;
     },
+    ...createProjectMemoryProposalHandlers({
+      store,
+      getProject: get,
+      assertOwnerDirectOrigin,
+      resolveCallerAccess,
+      nowFn,
+      markInternalWrite: (projectId, relPath) => projectWatcher.markInternalWrite(projectId, relPath),
+      registerRejectUndo: options.registerProjectProposalRejectUndo,
+      notify,
+    }),
     'projects.conversations.list': (input) => {
       const project = get(text(input.projectId, 'projectId', 200));
+      const access = resolveCallerAccess(input, project.id);
+      const relPath = optionalText(input.relPath, 'relPath', 400);
+      if (
+        relPath &&
+        access.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(project.rootPath, relPath, access.excludedSubdirs)
+      ) {
+        return { conversations: [] };
+      }
       const conversations = listProjectConversations(store, project, {
         entityId: optionalText(input.entityId, 'entityId', 200),
         query: optionalText(input.query, 'query', 200),
-        relPath: optionalText(input.relPath, 'relPath', 400),
+        relPath,
         limit: typeof input.limit === 'number' ? input.limit : undefined,
-      });
+      }).map((conv) =>
+        access.excludedSubdirs.length > 0
+          ? {
+              ...conv,
+              referencedRelPaths: conv.referencedRelPaths.filter(
+                (rel) => !isPathInExcludedSubdir(project.rootPath, rel, access.excludedSubdirs),
+              ),
+            }
+          : conv,
+      );
       return { conversations };
     },
     'projects.conversations.forFile': (input) => {
       const project = get(text(input.projectId, 'projectId', 200));
       const relPath = text(input.relPath, 'relPath', 400);
-      return { conversations: listProjectConversations(store, project, { relPath }) };
+      const access = resolveCallerAccess(input, project.id);
+      if (
+        access.excludedSubdirs.length > 0 &&
+        isPathInExcludedSubdir(project.rootPath, relPath, access.excludedSubdirs)
+      ) {
+        return { conversations: [] };
+      }
+      const conversations = listProjectConversations(store, project, { relPath }).map((conv) =>
+        access.excludedSubdirs.length > 0
+          ? {
+              ...conv,
+              referencedRelPaths: conv.referencedRelPaths.filter(
+                (rel) => !isPathInExcludedSubdir(project.rootPath, rel, access.excludedSubdirs),
+              ),
+            }
+          : conv,
+      );
+      return { conversations };
     },
     'projects.conversations.evaluateRollover': (input) =>
       evaluateProjectConversationRollover({
@@ -927,20 +909,25 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         turnCount: typeof input.turnCount === 'number' ? input.turnCount : 0,
         openedFileRelPath: text(input.openedFileRelPath, 'openedFileRelPath', 400),
       }),
-    'projects.changes.list': (input) => {
-      const projectId = text(input.projectId, 'projectId', 200);
-      const limit = typeof input.limit === 'number' ? input.limit : 50;
-      return { changes: listProjectChanges(projectId, limit) };
-    },
+    ...createProjectChangesHandlers({
+      store,
+      getProject: get,
+      resolveCallerAccess,
+      turnChanges: options.turnChanges,
+      markInternalWrite: (projectId, relPath) => projectWatcher.markInternalWrite(projectId, relPath),
+      notify,
+    }),
     ...createProjectFileHandlers({
       store,
+      dataRoot: options.dataRoot,
       getProject: get,
       resolveCallerAccess,
       assertOwnerDirectOrigin,
       nowFn,
       notify,
       trashItem: options.trashItem,
-      projectWatchers,
+      projectWatcher,
+      projectIndexer,
     }),
     'projects.schedules.list': (input) => {
       const project = get(text(input.projectId, 'projectId', 200));
@@ -948,6 +935,20 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       pauseUnapprovedMaterializedAutomations(project, consent.items);
       return listProjectSchedules(store, project, { nowMs: nowFn() });
     },
+    ...createProjectSearchAndMediaHandlers({
+      store,
+      dataRoot: options.dataRoot,
+      getProject: get,
+      resolveCallerAccess,
+      indexer: projectIndexer,
+      markInternalWrite: (projectId, relPath) => projectWatcher.markInternalWrite(projectId, relPath),
+      getModels: options.getModels,
+      getSecrets: options.getSecrets,
+      localAudioRunner: options.localAudioRunner,
+      cloudAudioTranscriber: options.cloudAudioTranscriber,
+      nowFn,
+      notify,
+    }),
     'projects.templates.list': () => ({ templates: listProjectTemplates() }),
     'projects.config.exportBundle': (input) => {
       assertOwnerDirectOrigin(input);
@@ -967,6 +968,17 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     approveAutomation,
     listProjectChanges,
     cleanupDeletedEntity,
+    indexer: projectIndexer,
+    closeWatchers: () => {
+      projectWatcher.closeAll();
+      projectIndexer.close();
+    },
+    markInternalWrite: (projectId: string, relPath: string) => projectWatcher.markInternalWrite(projectId, relPath),
+    recordExternalEdit: (projectId: string, relPath: string, ts?: number) =>
+      projectWatcher.recordExternalEdit(projectId, relPath, ts),
+    getRecentExternalEditsSince: (projectId: string, sinceMs: number) =>
+      projectWatcher.getRecentExternalEditsSince(projectId, sinceMs),
+    restoreRejectedProposal: (proposalId: string) => restoreRejectedProjectMemoryProposal(store, proposalId),
     recordSessionFileReference: (kind: 'bot' | 'group', sessionId: string, relPath: string, projectId?: string) =>
       recordSessionFileReference(store, kind, sessionId, relPath, projectId),
     resolvePromptContext: (params: Parameters<typeof resolveProjectPromptContext>[1]) =>
@@ -980,7 +992,6 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const project = get(projectId);
       return resolveSafeProjectPath(project.rootPath, relPath, { allowEmpty, mustExist: true });
     },
-    closeWatchers: () => projectWatchers.closeAll(),
     handlers,
   };
 }

@@ -27,6 +27,7 @@ export interface ProcessSandboxOptions {
   extraWritableRoots?: readonly string[];
   extraReadFilePaths?: readonly string[];
   immutableDirs?: readonly string[];
+  excludedSubdirs?: readonly string[];
   allowNetwork?: boolean;
   dataRoot?: string;
   homeDir?: string;
@@ -200,6 +201,18 @@ function sbplString(value: string): string {
 
 function escapeSbplRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function escapeSbplCaseInsensitiveRegex(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    if (/[a-zA-Z]/.test(ch)) {
+      out += `[${ch.toLowerCase()}${ch.toUpperCase()}]`;
+    } else {
+      out += escapeSbplRegex(ch);
+    }
+  }
+  return out;
 }
 
 function sbplRegex(pattern: string): string {
@@ -407,6 +420,31 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     .map((root) => `(require-all (subpath ${sbplString(root)}) (regex ${sbplRegex(SAFE_DOTENV_TEMPLATE_REGEX)}))`)
     .join(' ');
 
+  const normalizedExcludedRels = unique(
+    (options.excludedSubdirs ?? [])
+      .map((rel) =>
+        rel
+          .trim()
+          .replace(/\\/g, '/')
+          .replace(/^\/+|\/+$/g, ''),
+      )
+      .filter((rel) => rel.length > 0 && !rel.split('/').includes('..')),
+  );
+  const deniedExcludedPaths = unique(
+    protectedRootVariants.flatMap((root) => normalizedExcludedRels.map((rel) => join(root, rel))),
+  );
+  const deniedExcludedRegexExprs = unique(
+    protectedRootVariants.flatMap((root) =>
+      normalizedExcludedRels.map(
+        (rel) => `(regex ${sbplRegex(`^${escapeSbplRegex(root)}/${escapeSbplCaseInsensitiveRegex(rel)}($|/)`)})`,
+      ),
+    ),
+  );
+  const deniedExcludedExprs = [
+    ...deniedExcludedPaths.map((p) => `(literal ${sbplString(p)}) (subpath ${sbplString(p)})`),
+    ...deniedExcludedRegexExprs,
+  ].join(' ');
+
   const lines = [
     '(version 1)',
     '(allow default)',
@@ -430,6 +468,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     NESTED_DOTENV_READ_DENY_RULE,
     NESTED_NPMRC_READ_DENY_RULE,
     ...(safeDotenvTemplateAllowExprs ? [`(allow file-read* ${safeDotenvTemplateAllowExprs})`] : []),
+    ...(deniedExcludedExprs ? [`(deny file-read* file-write* ${deniedExcludedExprs})`] : []),
     ...(options.allowNetwork === true ? [] : ['(deny network*)']),
     '',
   ];

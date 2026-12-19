@@ -131,11 +131,23 @@ export function applyPreviewSaveDeviceAcl(
       displayName: params.savePrincipal.displayName,
       preset: params.savePrincipal.preset,
       bots: { defaultMode: 'none', grants: params.savePrincipal.bots.grants, canCreateDedicatedBot: false },
+      ...(params.savePrincipal.groups
+        ? { groups: { defaultMode: 'none' as const, grants: params.savePrincipal.groups.grants } }
+        : {}),
       flows: {
         defaultMode: 'none',
         grants: params.savePrincipal.flows.grants,
         canToggleSchedules: params.savePrincipal.flows.canToggleSchedules,
       },
+      ...(params.savePrincipal.projects
+        ? {
+            projects: {
+              defaultMode: 'none' as const,
+              grants: params.savePrincipal.projects.grants,
+              ...(params.savePrincipal.projects.scopes ? { scopes: params.savePrincipal.projects.scopes } : {}),
+            },
+          }
+        : {}),
       capabilities: params.savePrincipal.capabilities,
       notifications: params.savePrincipal.notifications,
       ...(params.savePrincipal.quota ? { quota: params.savePrincipal.quota } : {}),

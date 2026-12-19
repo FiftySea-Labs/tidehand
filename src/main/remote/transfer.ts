@@ -19,10 +19,12 @@ export const DEFAULT_REMOTE_CHUNK_SIZE = 256 * 1024;
 export const MAX_CONCURRENT_TRANSFERS_PER_DEVICE = 3;
 export const TRANSFER_STAGING_TTL_MS = 5 * 60 * 1000;
 
+export type TransferOwnerRef = ObjectRef | { kind: 'project'; id: string };
+
 interface ActiveTransfer {
   transferId: string;
   deviceId: string;
-  owner: ObjectRef;
+  owner: TransferOwnerRef;
   name: string;
   mimeType: string;
   bytes: number;
@@ -38,9 +40,11 @@ interface ActiveTransfer {
 interface ActiveDownload {
   transferId: string;
   deviceId: string;
-  kind: 'artifact' | 'attachment';
+  kind: 'artifact' | 'attachment' | 'project_file';
   runId?: string;
   owner?: ObjectRef;
+  projectId?: string;
+  relPath?: string;
   name: string;
   mimeType: string;
   bytes: number;
@@ -85,6 +89,21 @@ function parseOwner(raw: unknown): ObjectRef {
   }
   const obj = raw as Record<string, unknown>;
   if ((obj.kind !== 'bot' && obj.kind !== 'flow') || typeof obj.id !== 'string' || !obj.id.trim()) {
+    throw new HostError('INVALID_INPUT', { field: 'owner' });
+  }
+  return { kind: obj.kind, id: obj.id.trim() };
+}
+
+function parseUploadOwner(raw: unknown): TransferOwnerRef {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HostError('INVALID_INPUT', { field: 'owner' });
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    (obj.kind !== 'bot' && obj.kind !== 'flow' && obj.kind !== 'project') ||
+    typeof obj.id !== 'string' ||
+    !obj.id.trim()
+  ) {
     throw new HostError('INVALID_INPUT', { field: 'owner' });
   }
   return { kind: obj.kind, id: obj.id.trim() };
@@ -238,10 +257,12 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
       };
     }
 
-    const owner = parseOwner(input.owner);
-    const table = owner.kind === 'bot' ? 'bots' : 'flows';
+    const owner = parseUploadOwner(input.owner);
+    const table = owner.kind === 'bot' ? 'bots' : owner.kind === 'flow' ? 'flows' : 'projects';
     if (!options.store.get(table, owner.id)) {
-      throw new HostError(owner.kind === 'bot' ? 'BOT_NOT_FOUND' : 'FLOW_NOT_FOUND');
+      throw new HostError(
+        owner.kind === 'bot' ? 'BOT_NOT_FOUND' : owner.kind === 'flow' ? 'FLOW_NOT_FOUND' : 'PROJECT_NOT_FOUND',
+      );
     }
 
     const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 200) : '';
@@ -262,29 +283,33 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
 
     // Instant deduplication only within the same uploading principal and unbound staged blobs
     // so non-owners can neither probe nor steal another principal's attachments by SHA-256.
-    const callerPrincipalId =
-      typeof context?.principalId === 'string' && context.principalId.trim()
-        ? context.principalId.trim()
-        : OWNER_PRINCIPAL_ID;
-    const existingAttachment = options.store
-      .list<AttachmentMeta>('attachments')
-      .find(
-        (meta) =>
-          meta.sha256 === sha256 &&
-          meta.bytes === bytes &&
-          !meta.sessionId &&
-          resolveAttachmentUploaderPrincipalId(meta) === callerPrincipalId &&
-          ((meta.owner && meta.owner.kind === owner.kind && meta.owner.id === owner.id) ||
-            (owner.kind === 'bot' && meta.botId === owner.id)),
-      );
-    if (existingAttachment) {
-      return {
-        transferId: randomUUID(),
-        chunkSize: DEFAULT_REMOTE_CHUNK_SIZE,
-        totalChunks: 0,
-        resumeFromIndex: 0,
-        instantAttachment: existingAttachment,
-      };
+    // Skip deduplication for `kind: 'project'` direct-drop uploads so every dropped file writes
+    // cleanly into the target project folder.
+    if (owner.kind !== 'project') {
+      const callerPrincipalId =
+        typeof context?.principalId === 'string' && context.principalId.trim()
+          ? context.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const existingAttachment = options.store
+        .list<AttachmentMeta>('attachments')
+        .find(
+          (meta) =>
+            meta.sha256 === sha256 &&
+            meta.bytes === bytes &&
+            !meta.sessionId &&
+            resolveAttachmentUploaderPrincipalId(meta) === callerPrincipalId &&
+            ((meta.owner && meta.owner.kind === owner.kind && meta.owner.id === owner.id) ||
+              (owner.kind === 'bot' && meta.botId === owner.id)),
+        );
+      if (existingAttachment) {
+        return {
+          transferId: randomUUID(),
+          chunkSize: DEFAULT_REMOTE_CHUNK_SIZE,
+          totalChunks: 0,
+          resumeFromIndex: 0,
+          instantAttachment: existingAttachment,
+        };
+      }
     }
 
     if (countForDevice(deviceId) >= MAX_CONCURRENT_TRANSFERS_PER_DEVICE) {
@@ -398,6 +423,15 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
     if (!transfer || transfer.deviceId !== deviceId) {
       return { ok: false, error: { code: 'TRANSFER_NOT_FOUND' } };
     }
+    if (transfer.owner.kind === 'project') {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_INPUT',
+          details: { reason: 'Project transfers must commit via projects.files.commitUpload.' },
+        },
+      };
+    }
 
     if (transfer.receivedChunks.size !== transfer.totalChunks) {
       return {
@@ -431,9 +465,10 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
       }
 
       let staged: HostResponse;
+      const attachmentOwner = transfer.owner as ObjectRef;
       if (options.stageBuffer) {
         const meta = await options.stageBuffer({
-          owner: transfer.owner,
+          owner: attachmentOwner,
           name: transfer.name,
           mimeType: transfer.mimeType,
           bytes: combined,
@@ -441,7 +476,7 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
         staged = { ok: true, value: meta };
       } else {
         staged = await options.invokeHostAction('attachments.stageFromData', {
-          owner: transfer.owner,
+          owner: attachmentOwner,
           name: transfer.name,
           mimeType: transfer.mimeType,
           base64: combined.toString('base64'),
@@ -508,9 +543,10 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
   function cancelUnauthorizedTransfers(
     deviceId: string,
     predicates: {
-      allowUploadOwner: (owner: ObjectRef) => boolean;
+      allowUploadOwner: (owner: TransferOwnerRef) => boolean;
       allowDownloadRun: (runId: string) => boolean;
       allowDownloadAttachment?: (owner: ObjectRef) => boolean;
+      allowDownloadProject?: (projectId: string) => boolean;
     },
   ): number {
     let cancelled = 0;
@@ -524,6 +560,11 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
       if (dl.deviceId !== deviceId) continue;
       if (dl.kind === 'attachment') {
         if (dl.owner && predicates.allowDownloadAttachment && !predicates.allowDownloadAttachment(dl.owner)) {
+          activeDownloads.delete(dl.transferId);
+          cancelled++;
+        }
+      } else if (dl.kind === 'project_file') {
+        if (dl.projectId && predicates.allowDownloadProject && !predicates.allowDownloadProject(dl.projectId)) {
           activeDownloads.delete(dl.transferId);
           cancelled++;
         }
@@ -552,11 +593,21 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
   function consumeRawTransferBytes(
     deviceId: string,
     transferIdRaw: string,
-  ): { ok: true; name: string; mimeType: string; bytes: Buffer } | { ok: false; code: string; details?: Data } {
+    consumeOptions?: { expectedOwner?: TransferOwnerRef },
+  ):
+    | { ok: true; owner: TransferOwnerRef; name: string; mimeType: string; sha256: string; bytes: Buffer }
+    | { ok: false; code: string; details?: Data } {
     pruneExpired();
     const transferId = transferIdRaw.trim();
     const transfer = active.get(transferId);
     if (!transfer || transfer.deviceId !== deviceId) {
+      return { ok: false, code: 'TRANSFER_NOT_FOUND' };
+    }
+    if (
+      consumeOptions?.expectedOwner &&
+      (transfer.owner.kind !== consumeOptions.expectedOwner.kind ||
+        transfer.owner.id !== consumeOptions.expectedOwner.id)
+    ) {
       return { ok: false, code: 'TRANSFER_NOT_FOUND' };
     }
     if (transfer.receivedChunks.size !== transfer.totalChunks) {
@@ -585,10 +636,12 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
         cleanupTransfer(transfer);
         return { ok: false, code: 'CHECKSUM_MISMATCH' };
       }
+      const owner = transfer.owner;
       const name = transfer.name;
       const mimeType = transfer.mimeType;
+      const sha256 = transfer.sha256;
       cleanupTransfer(transfer);
-      return { ok: true, name, mimeType, bytes: combined };
+      return { ok: true, owner, name, mimeType, sha256, bytes: combined };
     } catch {
       cleanupTransfer(transfer);
       return { ok: false, code: 'APPLICATION_ERROR' };
@@ -714,9 +767,65 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
     });
   }
 
+  function initProjectFileDownload(
+    deviceId: string,
+    params: {
+      projectId: string;
+      relPath: string;
+      name: string;
+      mimeType: string;
+      bytes: Buffer;
+      maxBytes?: number;
+      chunkSize?: number;
+    },
+  ): Record<string, unknown> {
+    pruneExpired();
+    const maxBytes = params.maxBytes ?? 30 * 1024 * 1024;
+    if (params.bytes.byteLength <= 0) throw new HostError('ATTACHMENT_EMPTY');
+    if (params.bytes.byteLength > maxBytes) {
+      throw new HostError('FILE_TOO_LARGE', { maxBytes });
+    }
+    const chunkSize =
+      typeof params.chunkSize === 'number' && Number.isInteger(params.chunkSize)
+        ? Math.min(Math.max(params.chunkSize, 16 * 1024), DEFAULT_REMOTE_CHUNK_SIZE)
+        : DEFAULT_REMOTE_CHUNK_SIZE;
+    const totalChunks = Math.max(1, Math.ceil(params.bytes.byteLength / chunkSize));
+    const sha256 = createHash('sha256').update(params.bytes).digest('hex');
+    const transferId = randomUUID();
+    activeDownloads.set(transferId, {
+      transferId,
+      deviceId,
+      kind: 'project_file',
+      projectId: params.projectId,
+      relPath: params.relPath,
+      name: params.name,
+      mimeType: params.mimeType || 'application/octet-stream',
+      bytes: params.bytes.byteLength,
+      sha256,
+      chunkSize,
+      totalChunks,
+      data: params.bytes,
+      updatedAt: now(),
+    });
+    return {
+      transferId,
+      direction: 'download',
+      kind: 'project_file',
+      projectId: params.projectId,
+      relPath: params.relPath,
+      name: params.name,
+      mimeType: params.mimeType || 'application/octet-stream',
+      bytes: params.bytes.byteLength,
+      sha256,
+      chunkSize,
+      totalChunks,
+    };
+  }
+
   return {
     initTransfer,
     initTransferAsync,
+    initProjectFileDownload,
     ingestChunk,
     commitTransfer,
     consumeRawTransferBytes,

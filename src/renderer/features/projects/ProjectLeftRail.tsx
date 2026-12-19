@@ -6,12 +6,12 @@ import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
-import { createKeyedEffect } from '../../ui/reactivity';
 import { toast } from '../../ui/toast';
 import { COMPOSER_FILE_DRAG_MIME, encodeComposerFileDrag } from '../bots/files/file-format';
 import type { Bot } from '../bots/live-types';
 import type { GroupChat } from '../groups/live-types';
 import { ProjectChangeDiffModal } from './ProjectChangeDiffModal';
+import { ProjectSearchPanel } from './ProjectSearchPanel';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import type {
   ProjectActiveSelection,
@@ -98,35 +98,11 @@ export function ProjectLeftRail(props: {
   >();
   const [trashTarget, setTrashTarget] = createSignal<ProjectFileEntry>();
   const [changesOpen, setChangesOpen] = createSignal(false);
-  const [activeChangeDiff, setActiveChangeDiff] = createSignal<TurnChangeSetSummary>();
+  const [inspectChangeSet, setInspectChangeSet] = createSignal<TurnChangeSetSummary>();
   const [convSearch, setConvSearch] = createSignal('');
   const [convEntityFilter, setConvEntityFilter] = createSignal<string>('all');
+  const [fileSearch, setFileSearch] = createSignal('');
   const [dropTargetDir, setDropTargetDir] = createSignal<string | null>(null);
-
-  // Start live disk watcher for the active local project directory so external Obsidian/Finder edits auto-refresh.
-  createKeyedEffect(
-    () => props.project.id,
-    (projectId) => {
-      if (remote.isRemote()) return;
-      let activeWatchId: string | undefined;
-      let disposed = false;
-      void invoke<{ watchId: string; active: boolean }>('projects.watchStart', { projectId })
-        .then((res) => {
-          if (disposed) {
-            if (res.watchId) void invoke('projects.watchStop', { projectId, watchId: res.watchId }).catch(() => {});
-            return;
-          }
-          activeWatchId = res.watchId;
-        })
-        .catch(() => {});
-      return () => {
-        disposed = true;
-        if (activeWatchId) {
-          void invoke('projects.watchStop', { projectId, watchId: activeWatchId }).catch(() => {});
-        }
-      };
-    },
-  );
 
   createEffect(
     () => Boolean(openMenuRelPath() || createMenuOpen()),
@@ -695,118 +671,155 @@ export function ProjectLeftRail(props: {
           <span>{t('desktop.projects.backToChat')}</span>
         </button>
 
-        {/* Full-project search trigger button (Cmd+P / Cmd+Shift+F) */}
-        <button type="button" class="project-rail-search-btn" onClick={() => props.onOpenSearch()}>
+        <div class="project-file-search-bar">
           <Icon name="search" size="xs" />
-          <span>{t('desktop.projects.searchProjectTrigger')}</span>
-          <span class="project-rail-kbd">⌘P</span>
-        </button>
-
-        <div class="project-rail-toolbar">
-          <div class="project-filter-pills">
-            {(
-              [
-                ['all', 'desktop.projects.filterAll'],
-                ['md', 'desktop.projects.filterMd'],
-                ['pdf', 'desktop.projects.filterPdf'],
-                ['media', 'desktop.projects.filterMedia'],
-                ['sheet', 'desktop.projects.filterSheet'],
-              ] as const
-            ).map(([val, labelKey]) => (
-              <button
-                type="button"
-                class={['project-filter-pill', { 'is-active': filter() === val }]}
-                onClick={() => setFilter(val)}
-              >
-                {t(labelKey)}
-              </button>
-            ))}
-          </div>
-          <div class="project-rail-actions">
-            <button
-              type="button"
-              class="icon-button"
-              title={t(sort() === 'name' ? 'desktop.projects.sortRecent' : 'desktop.projects.sortName')}
-              onClick={() => setSort((s) => (s === 'name' ? 'recent' : 'name'))}
-            >
-              <Icon name="sort" size="xs" />
-            </button>
-            <Show when={props.canWrite}>
-              <button
-                type="button"
-                class="icon-button"
-                title={t('desktop.projects.newFile')}
-                onClick={() => setCreateMenuOpen((v) => !v)}
-              >
-                <Icon name="plus" size="xs" />
-              </button>
-              <Show when={createMenuOpen()}>
-                <div class="project-anchored-popover is-right">
-                  <button type="button" class="project-popover-item" onClick={() => openCreateDialog('md')}>
-                    <Icon name="file" size="sm" />
-                    <span>{t('desktop.projects.newMarkdown')}</span>
-                  </button>
-                  <button type="button" class="project-popover-item" onClick={() => openCreateDialog('thesis')}>
-                    <Icon name="sparkles" size="sm" />
-                    <span>{t('desktop.projects.newThesis')}</span>
-                  </button>
-                  <button type="button" class="project-popover-item" onClick={() => openCreateDialog('csv')}>
-                    <Icon name="fileSheet" size="sm" />
-                    <span>{t('desktop.projects.newCsv')}</span>
-                  </button>
-                  <button type="button" class="project-popover-item" onClick={() => openCreateDialog('folder')}>
-                    <Icon name="folder" size="sm" />
-                    <span>{t('desktop.projects.newFolder')}</span>
-                  </button>
-                </div>
-              </Show>
-            </Show>
-          </div>
-        </div>
-
-        <div
-          class={['project-rail-scroll', { 'is-drop-target': dropTargetDir() === '' }]}
-          onDragOver={(e) => {
-            if (!props.canWrite) return;
-            e.preventDefault();
-            setDropTargetDir('');
-          }}
-          onDragLeave={() => {
-            if (dropTargetDir() === '') setDropTargetDir(null);
-          }}
-          onDrop={(e) => void handleDropOnDir(e, '')}
-        >
-          <Show when={(rootDir.data()?.pinnedEntries?.length ?? 0) > 0}>
-            <div class="project-rail-section-label">{t('desktop.projects.pinnedFiles')}</div>
-            <For each={rootDir.data()?.pinnedEntries ?? []}>
-              {(entry) => {
-                const parentHint = entry.relPath.includes('/')
-                  ? entry.relPath.slice(0, entry.relPath.lastIndexOf('/')).split('/').pop()
-                  : undefined;
-                return (
-                  <div
-                    class={['project-tree-row', { 'is-selected': props.selection?.relPath === entry.relPath }]}
-                    title={entry.relPath}
-                    onClick={() => props.onSelectEntry({ kind: 'file', relPath: entry.relPath })}
-                  >
-                    <Icon name="pin" size="xs" />
-                    <span class="project-tree-name">{entry.name}</span>
-                    <Show when={parentHint}>
-                      <span class="project-tree-tag">{parentHint}</span>
-                    </Show>
-                  </div>
-                );
-              }}
-            </For>
-          </Show>
-
+          <input
+            type="search"
+            value={fileSearch()}
+            placeholder={t('desktop.projects.searchFilesPlaceholder')}
+            onInput={(e) => setFileSearch(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setFileSearch('');
+            }}
+          />
           <Show
-            when={(rootDir.data()?.entries?.length ?? 0) > 0}
-            fallback={<p class="sidebar-empty">{t('desktop.projects.emptyFolder')}</p>}
+            when={fileSearch().trim().length > 0}
+            fallback={
+              <button
+                type="button"
+                class="project-search-clear-btn"
+                title={t('desktop.projects.searchProjectTitle')}
+                onClick={() => props.onOpenSearch()}
+              >
+                <span class="project-rail-kbd">⌘P</span>
+              </button>
+            }
           >
-            {renderTreeRows(rootDir.data()?.entries ?? [], 0)}
+            <button type="button" class="project-search-clear-btn" onClick={() => setFileSearch('')}>
+              <Icon name="close" size="xs" />
+            </button>
           </Show>
         </div>
+
+        <Show
+          when={fileSearch().trim().length > 0}
+          fallback={
+            <>
+              <div class="project-rail-toolbar">
+                <div class="project-filter-pills">
+                  {(
+                    [
+                      ['all', 'desktop.projects.filterAll'],
+                      ['md', 'desktop.projects.filterMd'],
+                      ['pdf', 'desktop.projects.filterPdf'],
+                      ['media', 'desktop.projects.filterMedia'],
+                      ['sheet', 'desktop.projects.filterSheet'],
+                    ] as const
+                  ).map(([val, labelKey]) => (
+                    <button
+                      type="button"
+                      class={['project-filter-pill', { 'is-active': filter() === val }]}
+                      onClick={() => setFilter(val)}
+                    >
+                      {t(labelKey)}
+                    </button>
+                  ))}
+                </div>
+                <div class="project-rail-actions">
+                  <button
+                    type="button"
+                    class="icon-button"
+                    title={t(sort() === 'name' ? 'desktop.projects.sortRecent' : 'desktop.projects.sortName')}
+                    onClick={() => setSort((s) => (s === 'name' ? 'recent' : 'name'))}
+                  >
+                    <Icon name="sort" size="xs" />
+                  </button>
+                  <Show when={props.canWrite}>
+                    <button
+                      type="button"
+                      class="icon-button"
+                      title={t('desktop.projects.newFile')}
+                      onClick={() => setCreateMenuOpen((v) => !v)}
+                    >
+                      <Icon name="plus" size="xs" />
+                    </button>
+                    <Show when={createMenuOpen()}>
+                      <div class="project-anchored-popover is-right">
+                        <button type="button" class="project-popover-item" onClick={() => openCreateDialog('md')}>
+                          <Icon name="file" size="sm" />
+                          <span>{t('desktop.projects.newMarkdown')}</span>
+                        </button>
+                        <button type="button" class="project-popover-item" onClick={() => openCreateDialog('thesis')}>
+                          <Icon name="sparkles" size="sm" />
+                          <span>{t('desktop.projects.newThesis')}</span>
+                        </button>
+                        <button type="button" class="project-popover-item" onClick={() => openCreateDialog('csv')}>
+                          <Icon name="fileSheet" size="sm" />
+                          <span>{t('desktop.projects.newCsv')}</span>
+                        </button>
+                        <button type="button" class="project-popover-item" onClick={() => openCreateDialog('folder')}>
+                          <Icon name="folder" size="sm" />
+                          <span>{t('desktop.projects.newFolder')}</span>
+                        </button>
+                      </div>
+                    </Show>
+                  </Show>
+                </div>
+              </div>
+
+              <div
+                class={['project-rail-scroll', { 'is-drop-target': dropTargetDir() === '' }]}
+                onDragOver={(e) => {
+                  if (!props.canWrite) return;
+                  e.preventDefault();
+                  setDropTargetDir('');
+                }}
+                onDragLeave={() => {
+                  if (dropTargetDir() === '') setDropTargetDir(null);
+                }}
+                onDrop={(e) => void handleDropOnDir(e, '')}
+              >
+                <Show when={(rootDir.data()?.pinnedEntries?.length ?? 0) > 0}>
+                  <div class="project-rail-section-label">{t('desktop.projects.pinnedFiles')}</div>
+                  <For each={rootDir.data()?.pinnedEntries ?? []}>
+                    {(entry) => {
+                      const parentHint = entry.relPath.includes('/')
+                        ? entry.relPath.slice(0, entry.relPath.lastIndexOf('/')).split('/').pop()
+                        : undefined;
+                      return (
+                        <div
+                          class={['project-tree-row', { 'is-selected': props.selection?.relPath === entry.relPath }]}
+                          title={entry.relPath}
+                          onClick={() => props.onSelectEntry({ kind: 'file', relPath: entry.relPath })}
+                        >
+                          <Icon name="pin" size="xs" />
+                          <span class="project-tree-name">{entry.name}</span>
+                          <Show when={parentHint}>
+                            <span class="project-tree-tag">{parentHint}</span>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </Show>
+
+                <Show
+                  when={(rootDir.data()?.entries?.length ?? 0) > 0}
+                  fallback={<p class="sidebar-empty">{t('desktop.projects.emptyFolder')}</p>}
+                >
+                  {renderTreeRows(rootDir.data()?.entries ?? [], 0)}
+                </Show>
+              </div>
+            </>
+          }
+        >
+          <ProjectSearchPanel
+            projectId={props.project.id}
+            query={fileSearch()}
+            selectedRelPath={props.selection?.relPath}
+            onSelectFile={(relPath) => props.onSelectEntry({ kind: 'file', relPath })}
+          />
+        </Show>
 
         <div class="project-rail-footer">
           <button type="button" class="project-changes-toggle" onClick={() => setChangesOpen((v) => !v)}>
@@ -823,11 +836,24 @@ export function ProjectLeftRail(props: {
                   {(cs) => (
                     <button
                       type="button"
-                      class="project-change-item project-change-item-btn"
-                      onClick={() => setActiveChangeDiff(cs)}
+                      class={['project-change-item is-clickable', { 'is-undone': cs.workspaceState === 'undone' }]}
+                      onClick={() => setInspectChangeSet(cs)}
                     >
-                      <span>{cs.files?.[0]?.path ?? cs.id}</span>
-                      <span>{cs.files?.length ?? 0}</span>
+                      <span class="project-change-path">{cs.files?.[0]?.path ?? cs.id}</span>
+                      <span class="project-change-meta">
+                        <Show when={cs.workspaceState === 'undone'}>
+                          <span class="project-tree-tag">{t('desktop.projects.diffUndoneBadge')}</span>
+                        </Show>
+                        <span class="project-change-stats">
+                          <Show when={cs.additions > 0}>
+                            <span class="diff-stat-add">+{cs.additions}</span>
+                          </Show>
+                          <Show when={cs.deletions > 0}>
+                            <span class="diff-stat-del">-{cs.deletions}</span>
+                          </Show>
+                        </span>
+                        <span class="project-change-count">{cs.files?.length ?? 0}</span>
+                      </span>
                     </button>
                   )}
                 </For>
@@ -885,11 +911,12 @@ export function ProjectLeftRail(props: {
           </Modal>
         )}
       </Show>
-
-      <Show when={activeChangeDiff()}>
+      <Show when={inspectChangeSet()}>
         {(cs) => (
           <ProjectChangeDiffModal
+            projectId={props.project.id}
             changeSet={cs()}
+            canWrite={props.canWrite}
             onJumpToSession={(botId, sessionId) =>
               props.onSelectConversation({
                 sessionId,
@@ -904,12 +931,12 @@ export function ProjectLeftRail(props: {
                 hasHandoffSummary: false,
               })
             }
-            onUndone={() => {
-              props.onFilesMutated();
-              rootDir.refresh();
+            onMutated={() => {
               changes.refresh();
+              rootDir.refresh();
+              props.onFilesMutated();
             }}
-            onClose={() => setActiveChangeDiff(undefined)}
+            onClose={() => setInspectChangeSet(undefined)}
           />
         )}
       </Show>

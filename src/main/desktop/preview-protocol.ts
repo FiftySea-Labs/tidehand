@@ -24,6 +24,17 @@ export const INLINE_PLAYABLE_VIDEO_MIMES: ReadonlySet<string> = new Set([
   'video/x-matroska',
 ]);
 
+export const INLINE_PLAYABLE_AUDIO_MIMES: ReadonlySet<string> = new Set([
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/wav',
+  'audio/ogg',
+  'audio/flac',
+  'audio/aac',
+  'audio/webm',
+]);
+
 const ALLOWED_PREVIEW_MIMES = new Set([
   'application/pdf',
   'image/png',
@@ -33,6 +44,7 @@ const ALLOWED_PREVIEW_MIMES = new Set([
   'image/avif',
   'image/svg+xml',
   ...INLINE_PLAYABLE_VIDEO_MIMES,
+  ...INLINE_PLAYABLE_AUDIO_MIMES,
 ]);
 
 type PreviewEntry =
@@ -110,7 +122,8 @@ export function registerPreviewFile(params: { filePath: string; name: string; mi
   url: string;
 } {
   const mimeType = normalizePreviewMime(params.mimeType);
-  const maxBytes = Math.min(params.maxBytes ?? MAX_PREVIEW_PROTOCOL_BYTES, MAX_PREVIEW_PROTOCOL_BYTES);
+  const ceiling = INLINE_PLAYABLE_AUDIO_MIMES.has(mimeType) ? 200 * 1024 * 1024 : MAX_PREVIEW_PROTOCOL_BYTES;
+  const maxBytes = Math.min(params.maxBytes ?? ceiling, ceiling);
   let info;
   try {
     info = statSync(params.filePath);

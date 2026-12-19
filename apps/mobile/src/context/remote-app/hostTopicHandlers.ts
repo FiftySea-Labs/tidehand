@@ -57,6 +57,8 @@ import {
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { captureActiveBotRunIds, catchUpAndReconcileRun } from './activeRunSyncHelpers';
 import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
+import { PROJECTS_CAPABILITY, type MobileProjectSummary } from '../../features/projects/projectClient';
+import type { ProjectOfflineCache } from '../../features/projects/projectOfflineCache';
 import type { HydrateBotActiveRunsOptions } from './hydrateBotActiveRuns';
 import type { HostSummarySnapshot, RunTarget } from './types';
 
@@ -73,6 +75,7 @@ export interface HostTopicEventContext {
   pageEtagBySessionRef: { current: Map<string, string> };
   nextBeforeSeqRef: { current: Record<string, number | undefined> };
   workspaceCache: WorkspaceFrameCache;
+  projectOfflineCache?: ProjectOfflineCache;
   hostAccessRevisions?: HostAccessRevisionTracker;
   modelCatalogCache?: HostAccessRevisionCache<MobileModelCatalog>;
   hydrateBotActiveRuns?: (
@@ -96,6 +99,7 @@ export interface HostTopicEventContext {
   setFlowGroups: (v: MobileFlowGroup[]) => void;
   setSidebarPrefs: (v: MobileSidebarPrefs | null) => void;
   setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
+  setProjects?: React.Dispatch<React.SetStateAction<MobileProjectSummary[]>>;
   setProjectedGroupSessions: (groupChatId: string, incoming: MobileGroupSession[]) => void;
   setProjectedGroupMessages: (sessionId: string, incoming: readonly MobileGroupMessage[]) => void;
   setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
@@ -138,6 +142,7 @@ export function handleHostStatusTopicEvent(
   if (ev.topic === 'host:status' && ev.type === 'acl.updated') {
     ctx.hostAccessRevisions?.bumpHost(ctx.hostId);
     ctx.modelCatalogCache?.invalidateHost(ctx.hostId);
+    void ctx.projectOfflineCache?.wipeHost(ctx.hostId).catch(() => {});
     const nextAcl = (ev.payload as { effectiveAcl?: EffectiveAclView }).effectiveAcl;
     if (nextAcl && typeof nextAcl === 'object') {
       ctx.setEffectiveAcl(nextAcl);
@@ -157,7 +162,10 @@ export function handleHostStatusTopicEvent(
       ctx.flowCtrl.listOverview().catch(() => null),
       ctx.attCtrl ? ctx.attCtrl.sync().catch(() => null) : Promise.resolve(null),
       ctx.rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null),
-    ]).then(([nextBots, nextOverview, nextAtt, nextSummary]) => {
+      ctx.rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)
+        ? ctx.rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([nextBots, nextOverview, nextAtt, nextSummary, nextProjects]) => {
       if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
       if (nextBots !== null) ctx.setBots(sharedModelSwitchWriteFence.reconcileBotList(nextBots, ctx.hostId));
       if (nextOverview !== null) {
@@ -169,6 +177,7 @@ export function handleHostStatusTopicEvent(
         ctx.poolRef.current?.updateHostAttentions(ctx.hostId, nextAtt);
       }
       if (nextSummary) ctx.setHostSummary(nextSummary);
+      if (Array.isArray(nextProjects?.projects)) ctx.setProjects?.(nextProjects.projects);
     });
     return true;
   }
@@ -183,7 +192,10 @@ export function handleHostStatusTopicEvent(
         ? ctx.rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null)
         : Promise.resolve(null),
       ctx.flowCtrl.listOverview().catch(() => null),
-    ]).then(([nextGroups, nextPrefs, nextBots, nextGroupChats, nextFlowGroups, nextOverview]) => {
+      ctx.rpc.hasNegotiatedCapability(PROJECTS_CAPABILITY)
+        ? ctx.rpc.invoke<{ projects?: MobileProjectSummary[] }>('projects.list', {}).catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([nextGroups, nextPrefs, nextBots, nextGroupChats, nextFlowGroups, nextOverview, nextProjects]) => {
       if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
       if (Array.isArray(nextGroups)) ctx.setBotGroups(nextGroups);
       if (nextPrefs) ctx.setSidebarPrefs(nextPrefs);
@@ -194,6 +206,7 @@ export function handleHostStatusTopicEvent(
         ctx.setFlows(nextOverview.flows);
         ctx.setSchedules(nextOverview.schedules);
       }
+      if (Array.isArray(nextProjects?.projects)) ctx.setProjects?.(nextProjects.projects);
     });
     return true;
   }

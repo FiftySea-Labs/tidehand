@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -8,6 +9,8 @@ import {
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError } from '../../../shared/host';
@@ -25,8 +28,10 @@ import {
 import {
   classifyProjectFileCapability,
   companionNotesRelPathFor,
+  doesPathContainExcludedSubdir,
   doesPathContainImmutableDir,
   isCompanionNotesPath,
+  isPathInExcludedSubdir,
   isPathInImmutableDir,
   normalizeProjectRelPath,
   readProjectImmutableDirsSync,
@@ -36,8 +41,16 @@ import {
   isSensitiveWorkspacePath,
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
-import { readProjectManifest, sha256Utf8, writeFileAtomicChecked, writeProjectManifest } from './manifest';
-import { applyFrontmatterPatch, parseMarkdownFrontmatterYaml, resolveDirectoryPropertySchema } from './frontmatter';
+import { applyFrontmatterPatch, parseMarkdownFrontmatter, resolveDirectoryPropertySchema } from './frontmatter';
+import {
+  readProjectManifest,
+  sha256Utf8,
+  validateInboxDirInput,
+  writeFileAtomicChecked,
+  writeProjectManifest,
+} from './manifest';
+
+export { parseMarkdownFrontmatter } from './frontmatter';
 
 const IGNORED_DIR_ENTRIES = new Set([
   PROJECT_METADATA_DIR,
@@ -53,6 +66,7 @@ const IGNORED_DIR_ENTRIES = new Set([
 
 const MAX_DIR_ENTRIES = 500;
 const MAX_LOCAL_READ_BYTES = 2 * 1024 * 1024;
+export const MAX_PROJECT_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_BYTES = 6 * 1024 * 1024;
 const MAX_FRONTMATTER_SNIFF_BYTES = 16 * 1024;
 const MAX_CSV_PREVIEW_ROWS = 400;
@@ -190,16 +204,6 @@ export function resolveSafeProjectPath(
   return { realRoot, relPath: realRelPath || relPath, absPath: checkPath };
 }
 
-/**
- * Full YAML frontmatter parser for Markdown documents powered by `yaml` (Eemeli Aro).
- * Supports multiline arrays, scalars, dates, booleans, numbers, and inline arrays.
- */
-export function parseMarkdownFrontmatter(
-  content: string,
-): Record<string, string | string[] | number | boolean> | undefined {
-  return parseMarkdownFrontmatterYaml(content);
-}
-
 function extractMarkdownTitle(content: string, fallbackName: string): string {
   const fm = parseMarkdownFrontmatter(content);
   if (typeof fm?.title === 'string' && fm.title.trim()) return fm.title.trim();
@@ -286,9 +290,18 @@ function matchesFilter(ext: string, filter: ProjectFileFilterKind): boolean {
   return true;
 }
 
-function countVisibleChildren(dirPath: string): number {
+function countVisibleChildren(realRoot: string, dirPath: string, excludedSubdirs?: readonly string[]): number {
   try {
-    return readdirSync(dirPath).filter((name) => !IGNORED_DIR_ENTRIES.has(name) && !name.startsWith('.')).length;
+    let count = 0;
+    for (const name of readdirSync(dirPath)) {
+      if (IGNORED_DIR_ENTRIES.has(name) || name.startsWith('.')) continue;
+      if (excludedSubdirs && excludedSubdirs.length > 0) {
+        const childAbs = join(dirPath, name);
+        if (isPathInExcludedSubdir(realRoot, childAbs, excludedSubdirs)) continue;
+      }
+      count += 1;
+    }
+    return count;
   } catch {
     return 0;
   }
@@ -303,6 +316,7 @@ export function listProjectDir(
     isRemote?: boolean;
     canWrite?: boolean;
     includeFrontmatter?: boolean;
+    excludedSubdirs?: readonly string[];
   } = {},
 ): {
   relDir: string;
@@ -311,6 +325,15 @@ export function listProjectDir(
   aiReadOnlyDir: boolean;
   truncated: boolean;
 } {
+  const excludedSubdirs = options.excludedSubdirs;
+  if (
+    options.relDir &&
+    excludedSubdirs &&
+    excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, options.relDir, excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(options.relDir) });
+  }
   const {
     realRoot,
     relPath: relDir,
@@ -319,6 +342,9 @@ export function listProjectDir(
     allowEmpty: true,
     mustExist: true,
   });
+  if (relDir && isPathInExcludedSubdir(realRoot, absPath, excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: relDir });
+  }
   const dirStat = statSync(absPath);
   if (!dirStat.isDirectory()) {
     throw new HostError('INVALID_DIRECTORY', { relDir });
@@ -355,11 +381,13 @@ export function listProjectDir(
     if (foldedCompanionNames.has(name)) continue;
 
     const childAbs = join(absPath, name);
+    if (isPathInExcludedSubdir(realRoot, childAbs, excludedSubdirs)) continue;
     let realChild: string;
     let st: ReturnType<typeof statSync>;
     try {
       realChild = realpathSync(childAbs);
       if (!isWithinRoot(realRoot, realChild)) continue;
+      if (isPathInExcludedSubdir(realRoot, realChild, excludedSubdirs)) continue;
       const realChildRel = relative(realRoot, realChild).split(sep).join('/');
       if (hasBlockedInternalSegment(realChildRel) || isSensitiveWorkspacePath(realChildRel)) continue;
       if (isSensitiveCredentialPath(realChild) || isZeroFloorProtectedPath(realChild)) continue;
@@ -381,7 +409,7 @@ export function listProjectDir(
         tier: 'view_only',
         editable: false,
         aiReadOnly: imm.blocked,
-        childCount: countVisibleChildren(childAbs),
+        childCount: countVisibleChildren(realRoot, childAbs, excludedSubdirs),
       });
     } else if (st.isFile()) {
       const ext = extname(name).toLowerCase();
@@ -397,13 +425,20 @@ export function listProjectDir(
       });
 
       const companionRel = companionNotesRelPathFor(childRel);
-      const hasCompanionNotes = !isCompanionNotesPath(name) && existsSync(join(realRoot, companionRel));
+      const companionAbs = join(realRoot, companionRel);
+      const hasCompanionNotes =
+        !isCompanionNotesPath(name) &&
+        existsSync(companionAbs) &&
+        !isPathInExcludedSubdir(realRoot, companionAbs, excludedSubdirs);
 
       let frontmatter: Record<string, string | string[] | number | boolean> | undefined;
       let title: string | undefined;
+      let sha256: string | undefined;
       if (options.includeFrontmatter && (ext === '.md' || ext === '.markdown') && st.size <= 512 * 1024) {
         try {
-          const head = readFileSync(childAbs, 'utf8').slice(0, MAX_FRONTMATTER_SNIFF_BYTES);
+          const fullText = readFileSync(childAbs, 'utf8');
+          sha256 = sha256Utf8(fullText);
+          const head = fullText.slice(0, MAX_FRONTMATTER_SNIFF_BYTES);
           frontmatter = parseMarkdownFrontmatter(head);
           title = extractMarkdownTitle(head, name);
         } catch {
@@ -423,6 +458,7 @@ export function listProjectDir(
         aiReadOnly: cap.aiReadOnly,
         pinned: pinnedSet.has(childRel),
         ...(hasCompanionNotes ? { hasCompanionNotes: true, companionNotesRelPath: companionRel } : {}),
+        ...(sha256 ? { sha256 } : {}),
         ...(frontmatter ? { frontmatter } : {}),
         ...(title ? { title } : {}),
       });
@@ -447,7 +483,9 @@ export function listProjectDir(
   if (!relDir && pinnedSet.size > 0) {
     for (const pinnedRel of pinnedSet) {
       try {
+        if (isPathInExcludedSubdir(realRoot, pinnedRel, excludedSubdirs)) continue;
         const resolved = resolveSafeProjectPath(project.rootPath, pinnedRel, { mustExist: true });
+        if (isPathInExcludedSubdir(realRoot, resolved.absPath, excludedSubdirs)) continue;
         const st = statSync(resolved.absPath);
         if (!st.isFile()) continue;
         const name = basename(resolved.relPath);
@@ -461,7 +499,11 @@ export function listProjectDir(
           canWrite: options.canWrite,
         });
         const companionRel = companionNotesRelPathFor(resolved.relPath);
-        const hasCompanionNotes = !isCompanionNotesPath(name) && existsSync(join(realRoot, companionRel));
+        const companionAbs = join(realRoot, companionRel);
+        const hasCompanionNotes =
+          !isCompanionNotesPath(name) &&
+          existsSync(companionAbs) &&
+          !isPathInExcludedSubdir(realRoot, companionAbs, excludedSubdirs);
         pinnedEntries.push({
           name,
           relPath: resolved.relPath,
@@ -488,9 +530,19 @@ export function listProjectDir(
 export function readProjectFile(
   project: ProjectRecord,
   rawRelPath: string,
-  options: { isRemote?: boolean; canWrite?: boolean } = {},
+  options: { isRemote?: boolean; canWrite?: boolean; excludedSubdirs?: readonly string[] } = {},
 ): ProjectFileReadResult {
+  if (
+    options.excludedSubdirs &&
+    options.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, rawRelPath, options.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(rawRelPath) });
+  }
   const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, rawRelPath, { mustExist: true });
+  if (isPathInExcludedSubdir(realRoot, absPath, options.excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
   const st = statSync(absPath);
   if (!st.isFile()) {
     throw new HostError('INVALID_FIELD', { field: 'relPath', reason: 'Path is not a file.' });
@@ -568,9 +620,20 @@ export function writeProjectFile(
     autoTouchFrontmatter?: boolean;
     isRemote?: boolean;
     isOwner?: boolean;
+    excludedSubdirs?: readonly string[];
   },
 ): { relPath: string; sha256: string; bytes: number; mtimeMs: number; content: string } {
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.relPath) });
+  }
   const { realRoot, relPath, absPath } = resolveSafeProjectPath(project.rootPath, params.relPath);
+  if (isPathInExcludedSubdir(realRoot, absPath, params.excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
   if (params.isRemote) {
     const isNewCompanionNotes = params.expectedSha256 === '' && isCompanionNotesPath(relPath) && !existsSync(absPath);
     if (!isNewCompanionNotes && (!params.expectedSha256 || !params.expectedSha256.trim())) {
@@ -644,6 +707,7 @@ export function createProjectEntry(
     initialContent?: string;
     isRemote?: boolean;
     isOwner?: boolean;
+    excludedSubdirs?: readonly string[];
   },
 ): { relPath: string; kind: 'file' | 'dir'; sha256?: string } {
   const rawName = params.name.trim();
@@ -663,7 +727,18 @@ export function createProjectEntry(
 
   const parentClean = normalizeProjectRelPath(params.parentRelDir ?? '');
   const relPath = parentClean ? `${parentClean}/${fileName}` : fileName;
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    ((parentClean && isPathInExcludedSubdir(project.rootPath, parentClean, params.excludedSubdirs)) ||
+      isPathInExcludedSubdir(project.rootPath, relPath, params.excludedSubdirs))
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
   const { realRoot, relPath: canonicalRelPath, absPath } = resolveSafeProjectPath(project.rootPath, relPath);
+  if (isPathInExcludedSubdir(realRoot, absPath, params.excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: canonicalRelPath });
+  }
 
   if (existsSync(absPath)) {
     throw new HostError('FILE_ALREADY_EXISTS', { relPath: canonicalRelPath });
@@ -733,7 +808,7 @@ export function createProjectEntry(
 
 export function renameProjectEntry(
   project: ProjectRecord,
-  params: { relPath: string; newName: string; isOwner?: boolean },
+  params: { relPath: string; newName: string; isOwner?: boolean; excludedSubdirs?: readonly string[] },
 ): { oldRelPath: string; newRelPath: string } {
   const rawNewName = params.newName.trim();
   if (
@@ -747,10 +822,29 @@ export function renameProjectEntry(
     throw new HostError('INVALID_FIELD', { field: 'newName' });
   }
 
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    (isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs) ||
+      doesPathContainExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs))
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.relPath) });
+  }
   const src = resolveSafeProjectPath(project.rootPath, params.relPath, { mustExist: true });
   const parentRel = normalizeProjectRelPath(dirname(src.relPath) === '.' ? '' : dirname(src.relPath));
   const newRelPath = parentRel ? `${parentRel}/${rawNewName}` : rawNewName;
   const dst = resolveSafeProjectPath(project.rootPath, newRelPath);
+
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    (isPathInExcludedSubdir(src.realRoot, src.absPath, params.excludedSubdirs) ||
+      isPathInExcludedSubdir(src.realRoot, dst.absPath, params.excludedSubdirs) ||
+      doesPathContainExcludedSubdir(src.realRoot, src.absPath, params.excludedSubdirs) ||
+      doesPathContainExcludedSubdir(src.realRoot, dst.absPath, params.excludedSubdirs))
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: src.relPath });
+  }
 
   if (existsSync(dst.absPath)) {
     throw new HostError('FILE_ALREADY_EXISTS', { relPath: dst.relPath });
@@ -773,10 +867,26 @@ export function renameProjectEntry(
 
 export async function trashProjectEntry(
   project: ProjectRecord,
-  params: { relPath: string; isOwner?: boolean },
+  params: { relPath: string; isOwner?: boolean; excludedSubdirs?: readonly string[] },
   trashItem?: (targetPath: string) => Promise<void>,
 ): Promise<{ relPath: string; trashed: true }> {
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    (isPathInExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs) ||
+      doesPathContainExcludedSubdir(project.rootPath, params.relPath, params.excludedSubdirs))
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: normalizeProjectRelPath(params.relPath) });
+  }
   const target = resolveSafeProjectPath(project.rootPath, params.relPath, { mustExist: true });
+  if (
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    (isPathInExcludedSubdir(target.realRoot, target.absPath, params.excludedSubdirs) ||
+      doesPathContainExcludedSubdir(target.realRoot, target.absPath, params.excludedSubdirs))
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: target.relPath });
+  }
   const immutableDirs = readProjectImmutableDirsSync(target.realRoot);
   if (
     !params.isOwner &&
@@ -828,4 +938,175 @@ export function togglePinnedProjectFile(
   );
 
   return { relPath: resolved.relPath, pinned, pinnedFiles: nextPinned };
+}
+
+function sanitizeUploadedFileName(rawName: string): string {
+  const leaf = rawName.split(/[\\/]/).pop()?.trim() ?? '';
+  // Strip NUL/control characters and leading dots so hidden dotfiles or `.tidehand`/`.git` can never be written.
+  // eslint-disable-next-line no-control-regex
+  const cleaned = leaf
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/^\.+/, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('..')) {
+    throw new HostError('INVALID_FIELD', { field: 'fileName', reason: 'Invalid upload file name.' });
+  }
+  const lower = cleaned.toLowerCase();
+  if (lower === PROJECT_METADATA_DIR || lower === '.git') {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', { relPath: cleaned });
+  }
+  if (cleaned.length <= 160) return cleaned;
+  const ext = extname(cleaned);
+  const stemMax = Math.max(1, 160 - ext.length);
+  return `${cleaned.slice(0, stemMax)}${ext}`;
+}
+
+function writeBinaryAtomic(filePath: string, bytes: Buffer): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    writeFileSync(tmpPath, bytes);
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Best-effort cleanup of temp file after failed rename.
+    }
+    throw err;
+  }
+}
+
+/**
+ * Persists a validated binary upload into the project folder (Mobile Direct Drop / in-project capture).
+ *
+ * Security & correctness invariants:
+ * - Enforces 50 MiB ceiling and non-empty payload;
+ * - Resolves destination directory as explicit `targetRelDir` ?? `manifest.inboxDir` ?? `""` (project root);
+ * - Enforces `resolveSafeProjectPath`, `excludedSubdirs` (non-owner -> `FILE_NOT_FOUND`),
+ *   `immutableDirs` (non-owner -> `IMMUTABLE_SOURCE_DIR`), and `.tidehand/`/`.git/` protection;
+ * - Allocates collision-safe names (`name (1).ext`, `name (2).ext`) so existing user files are NEVER overwritten;
+ * - Writes atomically via temp file + rename.
+ */
+export function saveProjectUploadedFile(
+  project: ProjectRecord,
+  params: {
+    bytes: Buffer;
+    fileName: string;
+    targetRelDir?: string;
+    isOwner?: boolean;
+    excludedSubdirs?: readonly string[];
+  },
+): { relPath: string; size: number; sha256: string } {
+  if (!Buffer.isBuffer(params.bytes) || params.bytes.byteLength === 0) {
+    throw new HostError('ATTACHMENT_EMPTY');
+  }
+  if (params.bytes.byteLength > MAX_PROJECT_UPLOAD_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', {
+      bytes: params.bytes.byteLength,
+      maxBytes: MAX_PROJECT_UPLOAD_BYTES,
+    });
+  }
+
+  let targetRelDir: string;
+  if (params.targetRelDir !== undefined) {
+    try {
+      targetRelDir = validateInboxDirInput(params.targetRelDir) ?? '';
+    } catch {
+      throw new HostError('INVALID_FIELD', { field: 'targetRelDir' });
+    }
+  } else {
+    const manifest = readProjectManifest(project.rootPath);
+    targetRelDir = manifest.data?.inboxDir ?? '';
+  }
+
+  const safeFileName = sanitizeUploadedFileName(params.fileName);
+
+  // Check excludedSubdirs before touching the filesystem to avoid existence/path side channels.
+  if (
+    !params.isOwner &&
+    params.excludedSubdirs &&
+    params.excludedSubdirs.length > 0 &&
+    targetRelDir &&
+    isPathInExcludedSubdir(project.rootPath, targetRelDir, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: targetRelDir });
+  }
+
+  const resolvedDir = resolveSafeProjectPath(project.rootPath, targetRelDir, { allowEmpty: true });
+  if (
+    !params.isOwner &&
+    targetRelDir &&
+    isPathInExcludedSubdir(resolvedDir.realRoot, resolvedDir.absPath, params.excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: resolvedDir.relPath });
+  }
+
+  const immutableDirs = readProjectImmutableDirsSync(resolvedDir.realRoot);
+  if (
+    !params.isOwner &&
+    targetRelDir &&
+    isPathInImmutableDir(resolvedDir.realRoot, resolvedDir.absPath, immutableDirs).blocked
+  ) {
+    throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: resolvedDir.relPath });
+  }
+
+  if (targetRelDir) {
+    if (existsSync(resolvedDir.absPath)) {
+      if (!statSync(resolvedDir.absPath).isDirectory()) {
+        throw new HostError('INVALID_DIRECTORY', { relDir: resolvedDir.relPath });
+      }
+    } else {
+      mkdirSync(resolvedDir.absPath, { recursive: true });
+    }
+  }
+
+  const ext = extname(safeFileName);
+  const stem = ext ? safeFileName.slice(0, -ext.length) : safeFileName;
+  const dirPrefix = resolvedDir.relPath ? `${resolvedDir.relPath}/` : '';
+
+  let chosen: { realRoot: string; relPath: string; absPath: string } | undefined;
+  for (let attempt = 0; attempt <= 999; attempt++) {
+    const candidateName = attempt === 0 ? safeFileName : `${stem} (${attempt})${ext}`;
+    const candidateRel = `${dirPrefix}${candidateName}`;
+    if (
+      !params.isOwner &&
+      params.excludedSubdirs &&
+      params.excludedSubdirs.length > 0 &&
+      isPathInExcludedSubdir(project.rootPath, candidateRel, params.excludedSubdirs)
+    ) {
+      throw new HostError('FILE_NOT_FOUND', { relPath: candidateRel });
+    }
+    const resolved = resolveSafeProjectPath(project.rootPath, candidateRel);
+    if (!params.isOwner && isPathInExcludedSubdir(resolved.realRoot, resolved.absPath, params.excludedSubdirs)) {
+      throw new HostError('FILE_NOT_FOUND', { relPath: resolved.relPath });
+    }
+    if (!params.isOwner && isPathInImmutableDir(resolved.realRoot, resolved.absPath, immutableDirs).blocked) {
+      throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: resolved.relPath });
+    }
+    if (!existsSync(resolved.absPath)) {
+      chosen = resolved;
+      break;
+    }
+  }
+
+  if (!chosen) {
+    const fallbackName = `${stem}-${Date.now()}${ext}`;
+    const resolved = resolveSafeProjectPath(project.rootPath, `${dirPrefix}${fallbackName}`);
+    if (!params.isOwner && isPathInExcludedSubdir(resolved.realRoot, resolved.absPath, params.excludedSubdirs)) {
+      throw new HostError('FILE_NOT_FOUND', { relPath: resolved.relPath });
+    }
+    if (!params.isOwner && isPathInImmutableDir(resolved.realRoot, resolved.absPath, immutableDirs).blocked) {
+      throw new HostError('IMMUTABLE_SOURCE_DIR', { relPath: resolved.relPath });
+    }
+    chosen = resolved;
+  }
+
+  writeBinaryAtomic(chosen.absPath, params.bytes);
+  const sha256 = createHash('sha256').update(params.bytes).digest('hex');
+  return {
+    relPath: chosen.relPath,
+    size: params.bytes.byteLength,
+    sha256,
+  };
 }

@@ -42,6 +42,8 @@ export const enControlActions = defineMessages('controlActions', {
   'controlActions.item.memorySaved': 'Saved memory "{name}"',
   'controlActions.item.memoryUpdated': 'Updated memory "{name}"',
   'controlActions.item.memoryForgotten': 'Removed memory "{name}"',
+  'controlActions.item.projectMemoryUpdated': 'Updated project memory {name}',
+  'controlActions.item.projectMemoryProposed': 'Proposed project memory update ({name})',
 
   'controlActions.item.flowCreated': 'Created Flow "{name}"',
   'controlActions.item.flowUpdated': 'Updated Flow "{name}"',

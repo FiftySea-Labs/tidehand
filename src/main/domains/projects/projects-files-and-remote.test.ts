@@ -4,13 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveRemoteActionContract } from '@tidehand/remote-protocol';
-import type { Data, HostResponse, PreparedRun, Run } from '../../../shared/host';
+import type { Data, Execution, HostResponse, PreparedRun, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createSystemSegments } from '../../context/segments';
+import { doesPathContainExcludedSubdir, isPathInExcludedSubdir } from '../../policy/project-scope';
 import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
 import {
+  canAccessGroupSession,
+  canAccessSession,
+  canWriteSession,
   createRemoteAclEnforcer,
   createRemoteAclStore,
+  getProjectConversationMode,
+  getProjectExcludedSubdirs,
   OWNER_PRINCIPAL_ID,
   principalSecurityDigest,
   projectEffectiveAcl,
@@ -18,7 +24,16 @@ import {
 import { createRemoteGateway, type RemoteDeviceContext } from '../../remote/gateway';
 import { projectRemoteResult } from '../../remote/projector';
 import { openWorkspace } from '../../storage/sqlite';
+import { resolveAuthorizedFileForExport } from '../attach-file-tool';
+import { createComposerMentions } from '../composer-mentions';
+import { createGlobalSearch } from '../global-search';
+import { resolveSafeOfficeWriteTarget } from '../office-docs-path';
+import { executeOfficeDocsTool } from '../office-docs-tools';
 import { buildMacosSeatbeltProfile } from '../process-sandbox';
+import { createWorkspaceFiles } from '../workspace-files';
+import { executeReadFile } from '../workspace/read-ops';
+import { executeListFiles, executeSearchFiles } from '../workspace/search-ops';
+import { executeWorkspaceWrite } from '../workspace/write-ops';
 import { parseDelimitedPreview } from './files';
 import { createProjectsDomain, writeProjectAutomations, writeProjectMemoryFile } from './index';
 
@@ -966,6 +981,767 @@ test('CR Round-2 P0-1/P0-3/P0-4/P1-1: Seatbelt denies .tidehand & immutableDirs,
     assert.ok(row);
     assert.equal(row.lastSummary, undefined);
     assert.equal(row.lastRunId, undefined);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(folderDir, { recursive: true, force: true });
+  }
+});
+
+test('V1-PR2: excludedSubdirs validation, EffectiveAclView anti-oracle, and 5-surface defense (files, AI tools, Seatbelt, decorate, workspace/mentions, result filters)', async () => {
+  const dataDir = createTempDir('tidehand-prj-v1pr2-excl-data-');
+  const folderDir = createTempDir('tidehand-prj-v1pr2-excl-folder-');
+  const prevDisableRg = process.env.TIDEHAND_DISABLE_RG;
+  try {
+    mkdirSync(join(folderDir, '01-Public'), { recursive: true });
+    mkdirSync(join(folderDir, '05-Journal'), { recursive: true });
+    mkdirSync(join(folderDir, 'Container', 'PrivateSub'), { recursive: true });
+
+    writeFileSync(join(folderDir, '01-Public', 'overview.md'), '# Public Overview\nTOKEN_VISIBLE_OK\n', 'utf8');
+    writeFileSync(
+      join(folderDir, '05-Journal', 'trades.csv'),
+      'Date,Secret\n2026-12-19,TOP_SECRET_TRADE_VALUE\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(folderDir, '05-Journal', 'trades.notes.md'),
+      '# Companion Notes\nSECRET_NOTES_NO_EXEMPTION\n',
+      'utf8',
+    );
+    writeFileSync(join(folderDir, 'Container', 'PrivateSub', 'tax.md'), '# Tax\nSECRET_TAX_2026\n', 'utf8');
+    // Symlink inside visible folder pointing into excluded folder + dangling symlink pointing into excluded folder.
+    symlinkSync(join(folderDir, '05-Journal', 'trades.csv'), join(folderDir, '01-Public', 'alias-trades.csv'));
+    symlinkSync(join(folderDir, '05-Journal', 'nonexistent.md'), join(folderDir, '01-Public', 'dangling-secret.md'));
+
+    const store = openWorkspace(dataDir);
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-lead',
+      name: 'Research Lead',
+      workspacePath: folderDir,
+      permissionPolicy: 'workspace_auto',
+      archived: false,
+    });
+    const aclStore = createRemoteAclStore(store);
+    const projects = createProjectsDomain(store, { dataRoot: dataDir, aclStore });
+    const created = (await projects.handlers['projects.create']({
+      name: 'Family Wealth',
+      rootPath: folderDir,
+      leadBotId: 'bot-lead',
+    })) as { project: { id: string; rootPath: string } };
+    const projectId = created.project.id;
+
+    // Pin both a visible file and an excluded file so we verify pinnedEntries filtering.
+    await projects.handlers['projects.files.togglePin']({ projectId, relPath: '01-Public/overview.md' });
+    await projects.handlers['projects.files.togglePin']({ projectId, relPath: '05-Journal/trades.csv' });
+
+    // 0. ACL savePrincipal validation: rejects traversal / absolute / empty, dedups, caps at 64, prunes non-granted.
+    assert.throws(
+      () =>
+        aclStore.savePrincipal({
+          displayName: 'Bad1',
+          preset: 'family',
+          projects: {
+            grants: { [projectId]: 'collaborate' },
+            scopes: { [projectId]: { excludedSubdirs: ['../etc'] } },
+          },
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'INVALID_INPUT',
+    );
+    assert.throws(
+      () =>
+        aclStore.savePrincipal({
+          displayName: 'Bad2',
+          preset: 'family',
+          projects: {
+            grants: { [projectId]: 'collaborate' },
+            scopes: { [projectId]: { excludedSubdirs: ['/etc/passwd'] } },
+          },
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'INVALID_INPUT',
+    );
+    assert.throws(
+      () =>
+        aclStore.savePrincipal({
+          displayName: 'Bad3',
+          preset: 'family',
+          projects: { grants: { [projectId]: 'collaborate' }, scopes: { [projectId]: { excludedSubdirs: ['   '] } } },
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'INVALID_INPUT',
+    );
+
+    const manyPaths = Array.from({ length: 80 }, (_, idx) => `dir-${idx}`);
+    const capped = aclStore.savePrincipal({
+      displayName: 'Capped Member',
+      preset: 'family',
+      projects: {
+        grants: { [projectId]: 'view_only' },
+        scopes: {
+          [projectId]: { excludedSubdirs: ['05-Journal/', '05-Journal', ...manyPaths] },
+          'prj-not-granted': { excludedSubdirs: ['should-be-pruned'] },
+        },
+      },
+    });
+    assert.equal(getProjectExcludedSubdirs(capped, projectId).length, 64);
+    assert.equal(capped.projects?.scopes?.['prj-not-granted'], undefined);
+
+    // Real collaborator principal with 2 excluded paths.
+    const member = aclStore.savePrincipal({
+      displayName: 'Collaborator',
+      preset: 'family',
+      bots: { grants: { 'bot-lead': 'chat_isolated' } },
+      projects: {
+        grants: { [projectId]: 'collaborate' },
+        scopes: {
+          [projectId]: {
+            excludedSubdirs: ['05-Journal', 'Container/PrivateSub'],
+            conversationMode: 'isolated',
+          },
+        },
+      },
+      capabilities: { workspaceBrowseAndDiff: true, artifactDownload: true },
+    });
+
+    // Anti-oracle on EffectiveAclView & projects.get: exposes conversationMode, NEVER excludedSubdirs.
+    const effAcl = projectEffectiveAcl(member, store);
+    assert.equal(effAcl.projectModes?.[projectId], 'collaborate');
+    assert.equal(effAcl.projectConversationModes?.[projectId], 'isolated');
+    assert.equal(JSON.stringify(effAcl).includes('05-Journal'), false);
+    assert.equal(JSON.stringify(effAcl).includes('PrivateSub'), false);
+
+    // Pure policy helper checks (case-folding, symlink, dangling symlink, no *.notes.md exemption, ancestor check).
+    assert.equal(
+      isPathInExcludedSubdir(folderDir, '05-journal/trades.csv', ['05-Journal'], { caseInsensitive: true }),
+      true,
+    );
+    assert.equal(isPathInExcludedSubdir(folderDir, '05-Journal/trades.notes.md', ['05-Journal']), true);
+    assert.equal(isPathInExcludedSubdir(folderDir, '01-Public/alias-trades.csv', ['05-Journal']), true);
+    assert.equal(isPathInExcludedSubdir(folderDir, '01-Public/dangling-secret.md', ['05-Journal']), true);
+    assert.equal(doesPathContainExcludedSubdir(folderDir, 'Container', ['Container/PrivateSub']), true);
+    assert.equal(doesPathContainExcludedSubdir(folderDir, '01-Public', ['Container/PrivateSub']), false);
+
+    // Surface 1: Project file RPCs
+    const memberOrigin = { principalId: member.id, source: 'remote', deviceId: 'dev-member' };
+    const rootList = (await projects.handlers['projects.files.listDir']({
+      projectId,
+      relDir: '',
+      origin: memberOrigin,
+    })) as {
+      entries: Array<{ name: string; childCount?: number }>;
+      pinnedEntries: Array<{ relPath: string }>;
+    };
+    assert.equal(
+      rootList.entries.some((e) => e.name === '05-Journal'),
+      false,
+    );
+    // Container contains ONLY PrivateSub -> childCount MUST be 0 (no existence leak)!
+    const containerRow = rootList.entries.find((e) => e.name === 'Container');
+    assert.ok(containerRow);
+    assert.equal(containerRow.childCount, 0);
+    // Pinned entries MUST filter out excluded 05-Journal/trades.csv.
+    assert.deepEqual(
+      rootList.pinnedEntries.map((p) => p.relPath),
+      ['01-Public/overview.md'],
+    );
+    // Visible folder listing hides symlink pointing into excluded folder.
+    const pubList = (await projects.handlers['projects.files.listDir']({
+      projectId,
+      relDir: '01-Public',
+      origin: memberOrigin,
+    })) as { entries: Array<{ name: string }> };
+    assert.deepEqual(
+      pubList.entries.map((e) => e.name),
+      ['overview.md'],
+    );
+
+    // Direct listDir / read / *.notes.md / symlink / case-folded / write / create / rename / trash / ancestor rename & trash -> FILE_NOT_FOUND
+    const expectNotFound = async (fn: () => unknown) => {
+      await assert.rejects(
+        async () => await fn(),
+        (err: unknown) => (err as { code?: string })?.code === 'FILE_NOT_FOUND',
+      );
+    };
+    await expectNotFound(() =>
+      projects.handlers['projects.files.listDir']({ projectId, relDir: '05-Journal', origin: memberOrigin }),
+    );
+    await expectNotFound(() =>
+      projects.handlers['projects.files.read']({ projectId, relPath: '05-Journal/trades.csv', origin: memberOrigin }),
+    );
+    await expectNotFound(() =>
+      projects.handlers['projects.files.read']({
+        projectId,
+        relPath: '05-Journal/trades.notes.md',
+        origin: memberOrigin,
+      }),
+    );
+    await expectNotFound(() =>
+      projects.handlers['projects.files.read']({
+        projectId,
+        relPath: '01-Public/alias-trades.csv',
+        origin: memberOrigin,
+      }),
+    );
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      await expectNotFound(() =>
+        projects.handlers['projects.files.read']({ projectId, relPath: '05-journal/trades.csv', origin: memberOrigin }),
+      );
+    }
+    await expectNotFound(() =>
+      projects.handlers['projects.files.write']({
+        projectId,
+        relPath: '05-Journal/trades.csv',
+        content: 'overwrite',
+        expectedSha256: 'anything',
+        origin: memberOrigin,
+      }),
+    );
+    await expectNotFound(() =>
+      projects.handlers['projects.files.createEntry']({
+        projectId,
+        parentRelDir: '05-Journal',
+        name: 'probe',
+        kind: 'md',
+        origin: memberOrigin,
+      }),
+    );
+    await expectNotFound(() =>
+      projects.handlers['projects.files.rename']({
+        projectId,
+        relPath: 'Container',
+        newName: 'ContainerRenamed',
+        origin: memberOrigin,
+      }),
+    );
+    await expectNotFound(() =>
+      projects.handlers['projects.files.trash']({
+        projectId,
+        relPath: 'Container',
+        origin: memberOrigin,
+      }),
+    );
+
+    // Owner still sees everything normally.
+    const ownerList = (await projects.handlers['projects.files.listDir']({
+      projectId,
+      relDir: '',
+      origin: { principalId: OWNER_PRINCIPAL_ID },
+    })) as { entries: Array<{ name: string; childCount?: number }> };
+    assert.equal(
+      ownerList.entries.some((e) => e.name === '05-Journal'),
+      true,
+    );
+    assert.equal(ownerList.entries.find((e) => e.name === 'Container')?.childCount, 1);
+
+    // Surface 2: AI workspace & doc tools + Seatbelt
+    const memberRun = {
+      id: 'run-member-excl',
+      status: 'running',
+      request: {
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-lead' },
+        target: { sessionId: 'sess-member' },
+        origin: { source: 'remote', principalId: member.id },
+      },
+    } as unknown as Run;
+    const wsMember = resolveExecutorWorkspace(store, memberRun, member, dataDir);
+    assert.deepEqual(wsMember.excludedSubdirs, ['05-Journal', 'Container/PrivateSub']);
+
+    const fakeExecution = {
+      run: memberRun,
+      prepared: { metadata: {} },
+      signal: new AbortController().signal,
+    } as unknown as Execution;
+
+    await expectNotFound(() =>
+      executeReadFile(store, fakeExecution, [], { path: '05-Journal/trades.csv' }, member, dataDir),
+    );
+    await expectNotFound(() =>
+      executeReadFile(store, fakeExecution, [], { path: '01-Public/alias-trades.csv' }, member, dataDir),
+    );
+    const okRead = (await executeReadFile(
+      store,
+      fakeExecution,
+      [],
+      { path: '01-Public/overview.md' },
+      member,
+      dataDir,
+    )) as { text: string };
+    assert.match(okRead.text, /TOKEN_VISIBLE_OK/);
+
+    const listedAi = (await executeListFiles(store, fakeExecution, [], {}, member, dataDir)) as {
+      entries: Array<{ path: string }>;
+    };
+    assert.equal(
+      listedAi.entries.some((e) => e.path.includes('05-Journal') || e.path.includes('PrivateSub')),
+      false,
+    );
+
+    // Search via ripgrep (if available) AND Node fallback (`TIDEHAND_DISABLE_RG=1`).
+    for (const disableRg of ['0', '1']) {
+      process.env.TIDEHAND_DISABLE_RG = disableRg;
+      const secretSearch = (await executeSearchFiles(
+        store,
+        fakeExecution,
+        [],
+        { query: 'TOP_SECRET_TRADE_VALUE' },
+        dataDir,
+        member,
+      )) as { matches: Array<{ path: string }> };
+      assert.equal(
+        secretSearch.matches.length,
+        0,
+        `search_files (disableRg=${disableRg}) must not return excluded hits`,
+      );
+      const publicSearch = (await executeSearchFiles(
+        store,
+        fakeExecution,
+        [],
+        { query: 'TOKEN_VISIBLE_OK' },
+        dataDir,
+        member,
+      )) as { matches: Array<{ path: string }> };
+      assert.equal(publicSearch.matches.length, 1);
+    }
+    if (prevDisableRg === undefined) delete process.env.TIDEHAND_DISABLE_RG;
+    else process.env.TIDEHAND_DISABLE_RG = prevDisableRg;
+
+    // write_file / office-docs / attach_file / Seatbelt
+    await expectNotFound(() =>
+      executeWorkspaceWrite(
+        store,
+        fakeExecution,
+        'write_file',
+        { path: '05-Journal/hack.md', content: 'no' },
+        () => {},
+        async () => {},
+        undefined,
+        member,
+        dataDir,
+      ),
+    );
+    assert.throws(
+      () =>
+        resolveSafeOfficeWriteTarget({
+          workspacePath: folderDir,
+          rawPath: '05-Journal/report.xlsx',
+          expectedExt: '.xlsx',
+          overwrite: true,
+          excludedSubdirs: ['05-Journal'],
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'FILE_NOT_FOUND',
+    );
+    await expectNotFound(() =>
+      executeOfficeDocsTool({
+        store,
+        execution: fakeExecution,
+        activeGrants: [],
+        name: 'docs_read_sheet',
+        input: { path: '05-Journal/trades.csv' },
+        intent: () => {},
+        approveWrite: async () => {},
+        principalPolicy: member,
+        dataRoot: dataDir,
+      }),
+    );
+    await expectNotFound(() =>
+      resolveAuthorizedFileForExport(store, fakeExecution, [], '05-Journal/trades.csv', member, dataDir),
+    );
+    const sbpl = buildMacosSeatbeltProfile({
+      workspacePath: folderDir,
+      excludedSubdirs: ['05-Journal'],
+      dataRoot: dataDir,
+    });
+    assert.match(sbpl, /\(deny file-read\* file-write\* .*05-Journal/);
+
+    // Surface 3: Project context decoration strips excluded contextRefs & never leaks subdir names into prompt
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-member',
+      botId: 'bot-lead',
+      projectId,
+      title: 'Member Session',
+      ownerPrincipalId: member.id,
+      visibility: 'private',
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+    const prepared: PreparedRun = {
+      sessionMode: 'new_ephemeral',
+      systemSegments: createSystemSegments({}),
+      messages: [{ role: 'system', content: 'Base' }],
+      metadata: { nonOwner: true },
+    };
+    projects.decorate(memberRun, prepared, {
+      principalPolicy: member,
+      contextRefs: [
+        { kind: 'file', id: '05-Journal/trades.csv', label: 'trades.csv' },
+        { kind: 'file', id: '01-Public/overview.md', label: 'overview.md' },
+      ],
+    });
+    const updatedSess = store.get<Data & { id: string; referencedRelPaths?: string[] }>(
+      STORE_TABLES.bot_sessions,
+      'sess-member',
+    );
+    assert.deepEqual(updatedSess?.referencedRelPaths, ['01-Public/overview.md']);
+    const renderedSystem = JSON.stringify(prepared.messages[0]?.content ?? '');
+    assert.equal(renderedSystem.includes('05-Journal'), false);
+
+    // Surface 4: workspace-files + composer.mentionCatalog + resolveContextMentions
+    const wsFiles = createWorkspaceFiles(
+      store,
+      (botId) => store.get<Data & { id: string; workspacePath?: string }>(STORE_TABLES.bots, botId)!,
+      { dataRoot: dataDir, aclStore },
+    );
+    const wsListed = (await wsFiles.handlers['workspace.listFiles']!({
+      botId: 'bot-lead',
+      origin: memberOrigin,
+    })) as { items: Array<{ displayPath: string }> };
+    assert.equal(
+      wsListed.items.some((i) => i.displayPath.includes('05-Journal') || i.displayPath.includes('PrivateSub')),
+      false,
+    );
+    await expectNotFound(() =>
+      wsFiles.handlers['workspace.readFile']!({
+        botId: 'bot-lead',
+        path: '05-Journal/trades.csv',
+        origin: memberOrigin,
+      }),
+    );
+    await expectNotFound(() =>
+      wsFiles.handlers['workspace.previewFile']!({
+        botId: 'bot-lead',
+        path: '05-Journal/trades.csv',
+        origin: memberOrigin,
+      }),
+    );
+    await expectNotFound(() =>
+      wsFiles.handlers['workspace.renameEntry']!({
+        botId: 'bot-lead',
+        path: 'Container',
+        newName: 'Container2',
+        origin: memberOrigin,
+      }),
+    );
+    const mentions = createComposerMentions(store, {
+      workspaceFiles: wsFiles,
+      skills: { readActiveSkillContent: () => undefined },
+      aclStore,
+    });
+    const catalog = (await mentions.handlers['composer.mentionCatalog']!({
+      botId: 'bot-lead',
+      origin: memberOrigin,
+    })) as { items: Array<{ relPath?: string }> };
+    assert.equal(
+      catalog.items.some((i) => i.relPath?.includes('05-Journal') || i.relPath?.includes('PrivateSub')),
+      false,
+    );
+    const refBlock = await mentions.resolveContextMentions({
+      botId: 'bot-lead',
+      rawText: 'check @[trades.csv](file:05-Journal/trades.csv) and @[overview.md](file:01-Public/overview.md)',
+      contextRefs: [
+        { kind: 'file', id: '05-Journal/trades.csv', label: 'trades.csv' },
+        { kind: 'file', id: '01-Public/overview.md', label: 'overview.md' },
+      ],
+      principalId: member.id,
+      nonOwnerRun: true,
+    });
+    assert.equal(refBlock.includes('TOP_SECRET_TRADE_VALUE'), false);
+    assert.equal(refBlock.includes('TOKEN_VISIBLE_OK'), true);
+
+    // Surface 5: project-result-filters (forFile, conversations.list, changes.list)
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-member-mixed',
+      botId: 'bot-lead',
+      projectId,
+      title: 'Mixed Refs',
+      ownerPrincipalId: member.id,
+      visibility: 'private',
+      referencedRelPaths: ['05-Journal/trades.csv', '01-Public/overview.md'],
+      createdAt: 2000,
+      updatedAt: 2000,
+    });
+    const rawConvs = await projects.handlers['projects.conversations.list']({ projectId });
+    const filteredConvs = enforcer.filterRpcResult(member, 'projects.conversations.list', { projectId }, rawConvs) as {
+      conversations: Array<{ sessionId: string; referencedRelPaths: string[] }>;
+    };
+    const mixedRow = filteredConvs.conversations.find((c) => c.sessionId === 'sess-member-mixed');
+    assert.ok(mixedRow);
+    assert.deepEqual(mixedRow.referencedRelPaths, ['01-Public/overview.md']);
+
+    const rawForExcluded = await projects.handlers['projects.conversations.forFile']({
+      projectId,
+      relPath: '05-Journal/trades.csv',
+    });
+    const filteredForExcluded = enforcer.filterRpcResult(
+      member,
+      'projects.conversations.forFile',
+      { projectId, relPath: '05-Journal/trades.csv' },
+      rawForExcluded,
+    ) as { conversations: unknown[] };
+    assert.equal(filteredForExcluded.conversations.length, 0);
+
+    // Changes list: omit all-excluded change set, redact mixed change set.
+    store.put(STORE_TABLES.turn_change_sets, {
+      id: 'cs-excluded-only',
+      botId: 'bot-lead',
+      sessionId: 'sess-member-mixed',
+      runId: 'run-1',
+      anchorMessageId: 'm1',
+      cwd: folderDir,
+      projectId,
+      source: 'controlled-cow',
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      files: [{ path: '05-Journal/trades.csv', status: 'modified', additions: 3, deletions: 1 }],
+      fileCount: 1,
+      additions: 3,
+      deletions: 1,
+      createdAt: 1000,
+      completedAt: 1001,
+    });
+    store.put(STORE_TABLES.turn_change_sets, {
+      id: 'cs-mixed',
+      botId: 'bot-lead',
+      sessionId: 'sess-member-mixed',
+      runId: 'run-2',
+      anchorMessageId: 'm2',
+      cwd: folderDir,
+      projectId,
+      source: 'controlled-cow',
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      files: [
+        { path: '05-Journal/trades.csv', status: 'modified', additions: 5, deletions: 2 },
+        { path: '01-Public/overview.md', status: 'modified', additions: 2, deletions: 0 },
+      ],
+      fileCount: 2,
+      additions: 7,
+      deletions: 2,
+      createdAt: 2000,
+      completedAt: 2001,
+    });
+    const rawChanges = await projects.handlers['projects.changes.list']({ projectId });
+    const filteredChanges = enforcer.filterRpcResult(member, 'projects.changes.list', { projectId }, rawChanges) as {
+      changes: Array<{ id: string; fileCount: number; additions: number; files: Array<{ path: string }> }>;
+    };
+    assert.equal(filteredChanges.changes.length, 1);
+    assert.equal(filteredChanges.changes[0]?.id, 'cs-mixed');
+    assert.equal(filteredChanges.changes[0]?.fileCount, 1);
+    assert.equal(filteredChanges.changes[0]?.additions, 2);
+    assert.deepEqual(
+      filteredChanges.changes[0]?.files.map((f) => f.path),
+      ['01-Public/overview.md'],
+    );
+  } finally {
+    if (prevDisableRg === undefined) delete process.env.TIDEHAND_DISABLE_RG;
+    else process.env.TIDEHAND_DISABLE_RG = prevDisableRg;
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(folderDir, { recursive: true, force: true });
+  }
+});
+
+test('V1-PR2: conversationMode isolated acts as strict ceiling while shared enables project shared sessions', async () => {
+  const dataDir = createTempDir('tidehand-prj-v1pr2-convmode-data-');
+  const folderDir = createTempDir('tidehand-prj-v1pr2-convmode-folder-');
+  try {
+    const store = openWorkspace(dataDir);
+    store.put(STORE_TABLES.bots, { id: 'bot-prj', name: 'Project BOT', archived: false });
+    store.put(STORE_TABLES.group_chats, {
+      id: 'grp-prj',
+      name: 'Project Group',
+      leadBotId: 'bot-prj',
+      memberBotIds: ['bot-prj'],
+      archived: false,
+    });
+    const aclStore = createRemoteAclStore(store);
+    const projects = createProjectsDomain(store, { dataRoot: dataDir, aclStore });
+    const created = (await projects.handlers['projects.create']({
+      name: 'Shared Research',
+      rootPath: folderDir,
+      leadBotId: 'bot-prj',
+      groupChatIds: ['grp-prj'],
+    })) as { project: { id: string } };
+    const projectId = created.project.id;
+
+    // Seed Owner shared session + Member own session on both BOT and Group Chat.
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-owner-shared',
+      botId: 'bot-prj',
+      projectId,
+      title: 'Owner Shared Thesis Discussion',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gsess-owner-shared',
+      groupChatId: 'grp-prj',
+      projectId,
+      title: 'Owner Shared Group Discussion',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+
+    // Member A: has chat_shared on BOT & Group, BUT project conversationMode is default 'isolated' (strict ceiling!).
+    const memberIsolated = aclStore.savePrincipal({
+      displayName: 'Isolated Ceiling Member',
+      preset: 'family',
+      bots: { grants: { 'bot-prj': 'chat_shared' } },
+      groups: { grants: { 'grp-prj': 'chat_shared' } },
+      projects: {
+        grants: { [projectId]: 'collaborate' },
+        scopes: { [projectId]: { conversationMode: 'isolated' } },
+      },
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-memberA-own',
+      botId: 'bot-prj',
+      projectId,
+      title: 'Member A Own Session',
+      ownerPrincipalId: memberIsolated.id,
+      visibility: 'private',
+      createdAt: 2000,
+      updatedAt: 2000,
+    });
+
+    assert.equal(getProjectConversationMode(memberIsolated, projectId), 'isolated');
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+
+    // Strict ceiling: CANNOT see or write Owner's shared session, CANNOT create/send with visibility: 'shared'.
+    const ownerBotSess = store.get<{
+      id: string;
+      botId?: string;
+      projectId?: string;
+      ownerPrincipalId?: string;
+      visibility?: 'private' | 'shared';
+    }>(STORE_TABLES.bot_sessions, 'sess-owner-shared')!;
+    const ownerGroupSess = store.get<{
+      id: string;
+      groupChatId?: string;
+      projectId?: string;
+      ownerPrincipalId?: string;
+      visibility?: 'private' | 'shared';
+    }>(STORE_TABLES.group_sessions, 'gsess-owner-shared')!;
+    assert.equal(canAccessSession(memberIsolated, 'chat_shared', ownerBotSess, { store, botId: 'bot-prj' }), false);
+    assert.equal(
+      canAccessGroupSession(memberIsolated, 'chat_shared', ownerGroupSess, { store, groupChatId: 'grp-prj' }),
+      false,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberIsolated, 'conversations.create', { botId: 'bot-prj', visibility: 'shared' }).allowed,
+      false,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberIsolated, 'conversations.send', {
+        botId: 'bot-prj',
+        text: 'hi',
+        visibility: 'shared',
+      }).allowed,
+      false,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberIsolated, 'groupChats.sessions.create', {
+        groupChatId: 'grp-prj',
+        visibility: 'shared',
+      }).allowed,
+      false,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberIsolated, 'groupChats.send', {
+        groupChatId: 'grp-prj',
+        text: 'hi',
+        visibility: 'shared',
+      }).allowed,
+      false,
+    );
+
+    // Project conversations list and global search hide Owner's shared session from isolated member.
+    const rawConvs = await projects.handlers['projects.conversations.list']({ projectId });
+    const filteredIso = enforcer.filterRpcResult(
+      memberIsolated,
+      'projects.conversations.list',
+      { projectId },
+      rawConvs,
+    ) as {
+      conversations: Array<{ sessionId: string }>;
+    };
+    assert.deepEqual(
+      filteredIso.conversations.map((c) => c.sessionId),
+      ['sess-memberA-own'],
+    );
+    const search = createGlobalSearch(store, aclStore);
+    const isoSearch = (await search.handlers['search.global']!({
+      query: 'Owner Shared Thesis',
+      principalId: memberIsolated.id,
+    })) as { items: Array<{ sessionId?: string }> };
+    assert.equal(
+      isoSearch.items.some((i) => i.sessionId === 'sess-owner-shared'),
+      false,
+    );
+
+    // Member B: project conversationMode === 'shared' with chat_isolated on BOT & Group -> CAN access/participate in shared project sessions!
+    const memberShared = aclStore.savePrincipal({
+      displayName: 'Shared Collaborator',
+      preset: 'family',
+      bots: { grants: { 'bot-prj': 'chat_isolated' } },
+      groups: { grants: { 'grp-prj': 'chat_isolated' } },
+      projects: {
+        grants: { [projectId]: 'collaborate' },
+        scopes: { [projectId]: { conversationMode: 'shared' } },
+      },
+    });
+    assert.equal(getProjectConversationMode(memberShared, projectId), 'shared');
+    assert.equal(canAccessSession(memberShared, 'chat_isolated', ownerBotSess, { store, botId: 'bot-prj' }), true);
+    assert.equal(canWriteSession(memberShared, 'chat_isolated', ownerBotSess, { store, botId: 'bot-prj' }), true);
+    assert.equal(
+      canAccessGroupSession(memberShared, 'chat_isolated', ownerGroupSess, { store, groupChatId: 'grp-prj' }),
+      true,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberShared, 'conversations.create', { botId: 'bot-prj', visibility: 'shared' }).allowed,
+      true,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberShared, 'groupChats.sessions.create', {
+        groupChatId: 'grp-prj',
+        visibility: 'shared',
+      }).allowed,
+      true,
+    );
+    const filteredShared = enforcer.filterRpcResult(
+      memberShared,
+      'projects.conversations.list',
+      { projectId },
+      rawConvs,
+    ) as {
+      conversations: Array<{ sessionId: string }>;
+    };
+    assert.equal(
+      filteredShared.conversations.some((c) => c.sessionId === 'sess-owner-shared'),
+      true,
+    );
+    assert.equal(
+      filteredShared.conversations.some((c) => c.sessionId === 'gsess-owner-shared'),
+      true,
+    );
+
+    // Read-only BOT grant + shared project mode: CAN read shared session, CANNOT write.
+    const viewerShared = aclStore.savePrincipal({
+      displayName: 'Shared Viewer',
+      preset: 'viewer',
+      bots: { grants: { 'bot-prj': 'read_only' } },
+      projects: {
+        grants: { [projectId]: 'view_only' },
+        scopes: { [projectId]: { conversationMode: 'shared' } },
+      },
+    });
+    assert.equal(canAccessSession(viewerShared, 'read_only', ownerBotSess, { store, botId: 'bot-prj' }), true);
+    assert.equal(canWriteSession(viewerShared, 'read_only', ownerBotSess, { store, botId: 'bot-prj' }), false);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(folderDir, { recursive: true, force: true });

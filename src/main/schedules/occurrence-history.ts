@@ -125,7 +125,7 @@ export function isScheduleRuleVisibleToPrincipal(
     if (!isBotReadable(botMode)) return false;
     if (typeof rule.sessionId === 'string' && rule.sessionId.trim()) {
       const sess = store.get<BotSessionVisibilityRow>(STORE_TABLES.bot_sessions, rule.sessionId.trim());
-      if (!sess || sess.botId !== targetId || !canAccessSession(policy, botMode, sess)) {
+      if (!sess || sess.botId !== targetId || !canAccessSession(policy, botMode, sess, { store, botId: targetId })) {
         return false;
       }
     }

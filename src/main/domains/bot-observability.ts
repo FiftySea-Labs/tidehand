@@ -107,7 +107,7 @@ export function isRunVisibleToPrincipal(store: Store, run: Run, principalPolicy?
     sessionId,
   );
   if (!session) return false;
-  return canAccessSession(principalPolicy, botMode, session);
+  return canAccessSession(principalPolicy, botMode, session, { store, botId: run.request.executor.id });
 }
 
 /**

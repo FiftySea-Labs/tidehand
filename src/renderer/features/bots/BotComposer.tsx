@@ -1,10 +1,6 @@
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import { applyExternalMentionToDraft } from './files/file-format';
-import {
-  formatCardActionSingleLineSummary,
-  resolveUserMessageCardActionView,
-  type A2uiSurfaceLookupBlock,
-} from '@tidehand/remote-protocol';
+import { formatCardActionSingleLineSummary, resolveUserMessageCardActionView } from '@tidehand/remote-protocol';
 import {
   detectComposerTrigger,
   filterSlashCommands,
@@ -32,8 +28,7 @@ import {
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import type { DictationStateSnapshot } from '../../../shared/dictation';
-import type { ModelSelection, Run } from '../../../shared/host';
-import type { ImageAnnotationItem } from '../../../shared/image-annotation';
+import type { ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
@@ -41,7 +36,6 @@ import { ErrorNotice } from '../../ui/live';
 import { useToastBottomAnchor } from '../../ui/toast';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { ExecutorSkillsPayload } from '../settings/capability-types';
-import type { ModelDirectory } from '../settings/model-types';
 import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { ContextGauge } from './ContextGauge';
 import { BackgroundCommandsCollar } from './composer/BackgroundCommandsCollar';
@@ -68,63 +62,20 @@ import {
   createComposerTriggerController,
 } from './composer/ComposerShortcutTriggers';
 import { fileToBase64 } from './file-helpers';
-import type { AttachmentMeta, Bot, Conversation, ConversationMessage, SteerMode } from './live-types';
+import type { AttachmentMeta, Bot, SteerMode } from './live-types';
+import type { BotComposerProps, ComposerSubmitResult } from './composer/types';
 import type { BotComposerSendControl } from './page/createBotOptimisticSend';
 import { resolveBotComposerPrimaryMode } from './page/session-attention-state';
 
 const LONG_PASTE_CHARS = 4_000;
 const LONG_PASTE_LINES = 24;
-type ComposerSubmitResult = void | boolean | Promise<boolean | void>;
 
 /**
  * Floating minimalist pill composer for single-BOT conversations.
  * Supports staged attachments, screenshot paste, collapsed long-paste chips,
  * queued messages while a run is active, inline model/effort selection, and context gauge.
  */
-export function BotComposer(props: {
-  bot: Bot;
-  session?: Conversation;
-  models?: ModelDirectory;
-  activeRun?: Run;
-  pendingAskUser?: boolean;
-  queuedRuns: Run[];
-  userHistory: string[];
-  draft: string;
-  setDraft: (value: string) => void;
-  stagedAttachments: AttachmentMeta[];
-  setStagedAttachments: (updater: (items: AttachmentMeta[]) => AttachmentMeta[]) => void;
-  stagedAnnotations?: Record<string, ImageAnnotationItem[]>;
-  onAnnotateAttachment?: (attachment: AttachmentMeta) => void;
-  onRemoveAttachment?: (attachmentId: string) => void;
-  replyTo?: ConversationMessage;
-  surfaceBlocks?: readonly A2uiSurfaceLookupBlock[];
-  onClearReply: () => void;
-  onSend: (
-    text: string,
-    attachmentIds: string[],
-    contextRefs?: StructuredContextRef[],
-    sessionModelOverride?: ModelSelection,
-    composerControl?: BotComposerSendControl,
-  ) => ComposerSubmitResult;
-  onSteer?: (text: string, attachmentIds: string[]) => ComposerSubmitResult;
-  onStop: () => void;
-  onNewConversation: () => void;
-  onCompact?: (focus?: string) => void;
-  onTogglePlanMode?: () => void;
-  compacting?: boolean;
-  planMode?: boolean;
-  onExport?: () => void;
-  onSideQuestion?: (question?: string) => void;
-  onPreviewAttachment: (attachment: AttachmentMeta) => void;
-  onNotice?: (text: string) => void;
-  inputRef: (el: HTMLElement) => void;
-  composerHandleRef?: (handle: {
-    insertMention: (ref: { kind: 'file' | 'dir'; id: string; label: string }) => void;
-  }) => void;
-  showSpeechCollar?: boolean;
-  pending: boolean;
-  error?: unknown;
-}) {
+export function BotComposer(props: BotComposerProps) {
   const { t, language } = usePreferences();
   const [historyIndex, setHistoryIndex] = createSignal(-1);
   const [savedDraftBeforeHistory, setSavedDraftBeforeHistory] = createSignal('');
@@ -1052,12 +1003,25 @@ export function BotComposer(props: {
     return registerInlineSpeechHost();
   });
   const hasDockedCollar = () =>
-    speechActive() || bgCmdCount() > 0 || props.queuedRuns.length > 0 || Boolean(props.replyTo);
+    speechActive() ||
+    bgCmdCount() > 0 ||
+    props.queuedRuns.length > 0 ||
+    Boolean(props.replyTo) ||
+    Boolean(props.composerCollarSlot);
+
+  const toastAnchorRef = useToastBottomAnchor(
+    untrack(() => props.toastAnchorId || 'bot-composer'),
+    () => props.toastAnchorId !== '',
+  );
 
   return (
-    <div ref={useToastBottomAnchor('bot-composer')} class="composer-wrap">
+    <div ref={toastAnchorRef} class={['composer-wrap', { 'is-compact': Boolean(props.compactMode) }]}>
+      <Show when={props.quickActionsSlot}>
+        <div class="composer-quick-actions-slot">{props.quickActionsSlot}</div>
+      </Show>
       <div ref={composerAnchorRef} class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
         <div class="composer-collar-stack" style={hasDockedCollar() ? undefined : { display: 'none' }}>
+          <Show when={props.composerCollarSlot}>{props.composerCollarSlot}</Show>
           <Show when={speechCollarEnabled()}>
             <SpeechTtsBar variant="collar" />
           </Show>

@@ -544,6 +544,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onContentTopLayout={navController?.onContentTopLayout}
             onHeadingLayout={navController?.onHeadingLayout}
             onFoldChange={navController?.onMessageFoldChange}
+            onOpenPdfCitation={props.onOpenPdfCitation}
             sessionA2uiBlocks={sessionA2uiBlocks}
           />
         </View>
@@ -563,6 +564,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.artifactsByRun,
       props.botId,
       props.botName,
+      props.onOpenPdfCitation,
       props.canChat,
       props.canCreateSession,
       props.changesByMessageId,

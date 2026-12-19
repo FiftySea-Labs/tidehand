@@ -4,6 +4,7 @@ import {
   HostError,
   type Data,
   type Domains,
+  type Models,
   type ObjectRef,
   type PreparedRun,
   type Run,
@@ -72,6 +73,8 @@ import { resolveOriginPrincipalId } from '../remote/acl/grants';
 import { formatNonBlockingAskUserAnswer } from './ask-user-tool';
 import type { TccGuardHooks } from './tools/tcc-guard';
 import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
+import type { ProjectFsDeltaEvent } from '../../shared/projects';
+import { findProjectForExecutor } from '../policy/project-scope';
 
 export interface CreateDomainsOptions {
   root?: string;
@@ -93,6 +96,8 @@ export interface CreateDomainsOptions {
   onSessionChanged?: (botId: string, sessionId: string) => void;
   onSkillsHotReload?: (skillId: string) => void;
   onWorkspaceFilesChanged?: () => void;
+  onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  registerProjectProposalRejectUndo?: (proposalId: string, principalId: string) => string;
   trashItem?: (targetPath: string) => Promise<void>;
   now?: () => number;
 }
@@ -108,6 +113,7 @@ export interface DomainRuntimePorts {
   settingsBridge?: SettingsBridge;
   channelBridge?: ChannelBridge;
   engineeringCapabilities?: EngineeringCapabilities;
+  models?: Models;
   compactionSummarizer?: CompactionSummarizer | undefined;
   skillLearningSynthesizer?: SkillLearningSynthesizer | undefined;
   getGlobalQuietHours?: () => QuietHoursConfig;
@@ -211,6 +217,7 @@ export function createDomains(
     codexSearchDelegate?: CodexSearchDelegate;
     settings?: SettingsBridge;
     channel?: ChannelBridge;
+    models?: Models;
     compactionSummarizer?: CompactionSummarizer;
     skillLearningSynthesizer?: SkillLearningSynthesizer;
     engineeringCapabilities: EngineeringCapabilities;
@@ -301,6 +308,8 @@ export function createDomains(
         toolsRef?.disposeTerminalsForSession(sessionId);
       },
       getCapabilityProbes,
+      getProjectRecentExternalEditsSince: (projectId, sinceMs) =>
+        projectsRef?.getRecentExternalEditsSince(projectId, sinceMs) ?? [],
       ...(options.now ? { now: options.now } : {}),
     },
   );
@@ -313,10 +322,15 @@ export function createDomains(
   const projects = createProjectsDomain(store, {
     dataRoot: root,
     aclStore,
+    turnChanges,
     trashItem: options.trashItem,
     onChanged: options.onBotGroupsChanged,
     onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
     onWatcherChanged: (watcherId) => watchersRef?.syncWatcher(watcherId),
+    onProjectFsChanged: options.onProjectFsChanged,
+    registerProjectProposalRejectUndo: options.registerProjectProposalRejectUndo,
+    getModels: () => bridges.models,
+    getSecrets: () => secrets as import('../models/types').Secrets | undefined,
     ...(options.now ? { now: options.now } : {}),
   });
   projectsRef = projects;
@@ -500,6 +514,8 @@ export function createDomains(
     dataRoot: root,
     approvalRules,
     controlActions,
+    markProjectInternalWrite: (projectId, relPath) => projects.markInternalWrite(projectId, relPath),
+    projectIndexer: projects.indexer,
     skills,
     vault,
     secrets,
@@ -610,6 +626,7 @@ export function createDomains(
   );
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId), {
     dataRoot: root,
+    aclStore,
     trashItem: options.trashItem,
     notifyWorkspaceChanged: options.onWorkspaceFilesChanged,
   });
@@ -783,6 +800,7 @@ export function createDomains(
           android: ports.engineeringCapabilities.android === true,
         };
       }
+      if (ports.models) bridges.models = ports.models;
       if ('compactionSummarizer' in ports) bridges.compactionSummarizer = ports.compactionSummarizer;
       if ('skillLearningSynthesizer' in ports) bridges.skillLearningSynthesizer = ports.skillLearningSynthesizer;
       if (ports.getGlobalQuietHours) bridges.getGlobalQuietHours = ports.getGlobalQuietHours;
@@ -924,11 +942,21 @@ export function createDomains(
         });
       }
       if (
+        run.request.executor.kind === 'flow' &&
+        typeof prepared.metadata?.projectId === 'string' &&
+        prepared.metadata.projectId
+      ) {
+        turnChanges.setPendingProjectId(run.id, prepared.metadata.projectId);
+      }
+      if (
         run.request.executor.kind === 'bot' &&
         (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message') &&
         run.request.target.sessionId
       ) {
         const bot = bots.get(run.request.executor.id);
+        const resolvedProjectId =
+          (typeof prepared.metadata?.projectId === 'string' && prepared.metadata.projectId.trim()) ||
+          findProjectForExecutor(store, 'bot', bot.id)?.id;
         turnChanges.beginTurn({
           botId: bot.id,
           sessionId: run.request.target.sessionId,
@@ -942,6 +970,7 @@ export function createDomains(
           workspacePath:
             (typeof prepared.metadata?.workspacePath === 'string' && prepared.metadata.workspacePath.trim()) ||
             bot.workspacePath,
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
         });
       }
       return prepared;

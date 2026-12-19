@@ -102,7 +102,7 @@ export interface GroupMessage {
   attachments?: AttachmentMeta[];
   cardAction?: MessageCardActionMeta;
   uiBlocks?: UiBlock[];
-  systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped';
+  systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped' | 'handoff';
   hiddenNoReply?: boolean;
   createdAt: number;
 }

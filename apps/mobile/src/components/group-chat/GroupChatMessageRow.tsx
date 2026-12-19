@@ -70,6 +70,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   onContentTopLayout?: (messageId: string, y: number) => void;
   onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
   onFoldChange?: (messageId: string, folded: boolean) => void;
+  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
 }) {
   const { theme } = useMobileTheme();
@@ -177,11 +178,12 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
 
   const isShareSelecting = Boolean(props.shareSelection?.active);
   if (msg.sender.kind === 'system') {
+    const label = msg.systemEvent === 'handoff' ? tMobile(language, 'mobile.projects.rolloverShort') : msg.text;
     return (
       <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={false}>
         <View style={styles.systemRow}>
           <Text style={[styles.systemPill, { backgroundColor: theme.colors.quiet, color: theme.colors.muted }]}>
-            {msg.text}
+            {label}
           </Text>
         </View>
       </ShareSelectableRow>
@@ -474,6 +476,7 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 concurrentStreams={concurrentGroupStreams}
                 selectable={!effectiveLiveVisual && !isShareSelecting}
                 onSubmitA2ui={handleSubmitRichA2ui}
+                onOpenPdfCitation={props.onOpenPdfCitation}
                 onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
                 onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
               />

@@ -24,8 +24,12 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryInboxTriageRecords } from '../storage/indexed-queries';
-import { removeBotReaddGuardsBySource } from './memory-curation-helpers';
+import { dispatchInboxMemoryBatchItem, restoreRejectedMemoryInboxUndo } from './inbox-memory-actions';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
+import {
+  collectResolvedProjectMemoryProposals,
+  createProjectMemoryProposalInboxSource,
+} from './projects/memory-proposals';
 import { triageDocId } from '../../shared/inbox-triage-state';
 import {
   formatInboxRunFailureText,
@@ -68,6 +72,7 @@ type UndoEntry =
       principalId: string;
       createdAt: number;
       candidateIds: string[];
+      projectProposalIds?: string[];
     };
 
 function resolvePrincipalId(input: Data | undefined): string {
@@ -94,7 +99,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
   const adapters = options.adapters ?? {};
   const now = options.now ?? Date.now;
 
-  const sources = new Set<InboxSourceProvider>(BUILTIN_INBOX_SOURCES);
+  const sources = new Set<InboxSourceProvider>([...BUILTIN_INBOX_SOURCES, createProjectMemoryProposalInboxSource()]);
   const listeners = new Set<UnifiedInboxListener>();
   const undoEntries = new Map<string, UndoEntry>();
 
@@ -269,7 +274,17 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
 
     const unreadConversations = collectUnreadConversations(ctx);
     const counts = computeUnifiedInboxCounts(sorted, unreadConversations);
-    const resolved = opts?.includeResolved === false ? [] : collectResolvedHistory(ctx, activeDismissals, 100);
+    const resolved =
+      opts?.includeResolved === false
+        ? []
+        : [
+            ...collectResolvedHistory(ctx, activeDismissals, 100),
+            ...collectResolvedProjectMemoryProposals(ctx).filter(
+              (entry) => entry.resolvedAt >= nowMs - 7 * 24 * 60 * 60_000,
+            ),
+          ]
+            .sort((a, b) => b.resolvedAt - a.resolvedAt || a.id.localeCompare(b.id))
+            .slice(0, 100);
 
     return {
       schemaVersion: UNIFIED_INBOX_SCHEMA_VERSION,
@@ -661,6 +676,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     const flowRetroUndoTokens: string[] = [];
     const dismissedSkillSuggestionIds: string[] = [];
     const rejectedCandidateIds: string[] = [];
+    const rejectedProjectProposalIds: string[] = [];
     const readTargets: Array<{ entityKind: 'bot' | 'group'; sessionId: string }> = [];
     const retryRunIds: string[] = [];
 
@@ -769,28 +785,16 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           dismissedRecordIds.push(docId);
           results.push({ itemId, ok: true, status: 'applied' });
           appliedCount += 1;
-        } else if (action === 'apply_memory') {
-          if (!adapters.invokeAction) throw new HostError('ACTION_UNSUPPORTED');
-          await adapters.invokeAction('memory.applyCandidate', {
-            botId: live.payload.botId,
-            candidateId: live.payload.candidateId,
-            expectedVersion: target.expectedVersion ?? live.payload.version,
-            ...(target.extra?.tier ? { tier: target.extra.tier } : {}),
-            ...(origin ? { origin } : {}),
+        } else if (action === 'apply_memory' || action === 'reject_memory') {
+          await dispatchInboxMemoryBatchItem({
+            action,
+            live,
+            target,
+            origin,
+            invokeAction: adapters.invokeAction,
+            rejectedCandidateIds,
+            rejectedProjectProposalIds,
           });
-          results.push({ itemId, ok: true, status: 'applied' });
-          appliedCount += 1;
-        } else if (action === 'reject_memory') {
-          if (!adapters.invokeAction) throw new HostError('ACTION_UNSUPPORTED');
-          await adapters.invokeAction('memory.rejectCandidate', {
-            botId: live.payload.botId,
-            candidateId: live.payload.candidateId,
-            expectedVersion: target.expectedVersion ?? live.payload.version,
-            ...(origin ? { origin } : {}),
-          });
-          if (typeof live.payload.candidateId === 'string') {
-            rejectedCandidateIds.push(live.payload.candidateId);
-          }
           results.push({ itemId, ok: true, status: 'applied' });
           appliedCount += 1;
         } else if (action === 'retry_run') {
@@ -885,12 +889,13 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
         ...(flowRetroUndoTokens.length > 0 ? { flowRetroUndoTokens } : {}),
         ...(dismissedSkillSuggestionIds.length > 0 ? { skillLearningSuggestionIds: dismissedSkillSuggestionIds } : {}),
       });
-    } else if (rejectedCandidateIds.length > 0) {
+    } else if (rejectedCandidateIds.length > 0 || rejectedProjectProposalIds.length > 0) {
       undoToken = recordUndo({
         kind: 'reject_memory',
         principalId,
         createdAt: nowMs,
         candidateIds: rejectedCandidateIds,
+        ...(rejectedProjectProposalIds.length > 0 ? { projectProposalIds: rejectedProjectProposalIds } : {}),
       });
     }
 
@@ -1145,27 +1150,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
 
       if (entry.kind === 'reject_memory') {
-        const restoredCount = store.transaction(() => {
-          let restored = 0;
-          for (const candId of entry.candidateIds) {
-            const cand = store.get<Item & { botId?: string; status?: string; version?: number }>(
-              STORE_TABLES.memory_candidates,
-              candId,
-            );
-            if (cand && cand.status === 'rejected') {
-              store.put(STORE_TABLES.memory_candidates, {
-                ...cand,
-                status: 'pending',
-                version: (cand.version ?? 0) + 1,
-              });
-              if (typeof cand.botId === 'string') {
-                removeBotReaddGuardsBySource(store, cand.botId, candId, 'candidate_reject');
-              }
-              restored += 1;
-            }
-          }
-          return restored;
-        });
+        const restoredCount = restoreRejectedMemoryInboxUndo(store, entry.candidateIds, entry.projectProposalIds);
         if (restoredCount > 0) revision += 1;
         return { restoredCount, kind: 'reject_memory' };
       }
@@ -1191,5 +1176,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     collectSnapshot,
     getCounts,
     notifyChanged,
+    registerProjectProposalRejectUndo(proposalId: string, principalId: string = OWNER_PRINCIPAL_ID): string {
+      return recordUndo({
+        kind: 'reject_memory',
+        principalId,
+        createdAt: now(),
+        candidateIds: [],
+        projectProposalIds: [proposalId],
+      });
+    },
   };
 }

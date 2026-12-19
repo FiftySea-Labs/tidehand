@@ -1,5 +1,7 @@
 import type { Data, Item, Run } from '../../../shared/host';
+import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { isPathInExcludedSubdir } from '../../policy/project-scope';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -7,6 +9,8 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectConversationMode,
+  getProjectExcludedSubdirs,
   getProjectGrantMode,
   isBotReadable,
   isGroupReadable,
@@ -51,37 +55,148 @@ function scopeProjectEntitiesForPolicy(
   };
 }
 
-function filterProjectConversations(ctx: RpcResultFilterContext, policy: PrincipalAclPolicy, value: unknown): unknown {
+function resolveProjectExclusionContext(
+  ctx: RpcResultFilterContext,
+  policy: PrincipalAclPolicy,
+  input: Data,
+): { projectId: string; rootPath?: string; excludedSubdirs: string[] } {
+  const projectId =
+    typeof input.projectId === 'string' && input.projectId.trim()
+      ? input.projectId.trim()
+      : typeof input.id === 'string' && input.id.trim()
+        ? input.id.trim()
+        : '';
+  if (!projectId) return { projectId: '', excludedSubdirs: [] };
+  const excludedSubdirs = getProjectExcludedSubdirs(policy, projectId);
+  if (excludedSubdirs.length === 0) return { projectId, excludedSubdirs: [] };
+  const project = ctx.store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+  return { projectId, rootPath: project?.rootPath, excludedSubdirs };
+}
+
+function filterProjectConversations(
+  ctx: RpcResultFilterContext,
+  policy: PrincipalAclPolicy,
+  input: Data,
+  value: unknown,
+): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const obj = value as { conversations?: unknown[] };
   if (!Array.isArray(obj.conversations)) return value;
-  const filtered = obj.conversations.filter((entry) => {
-    if (!entry || typeof entry !== 'object') return false;
-    const row = entry as { kind?: unknown; entityId?: unknown; sessionId?: unknown };
+
+  const { projectId, rootPath, excludedSubdirs } = resolveProjectExclusionContext(ctx, policy, input);
+  const requestedRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+  if (
+    requestedRelPath &&
+    rootPath &&
+    excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(rootPath, requestedRelPath, excludedSubdirs)
+  ) {
+    return { ...obj, conversations: [] };
+  }
+
+  const filtered: unknown[] = [];
+  for (const entry of obj.conversations) {
+    if (!entry || typeof entry !== 'object') continue;
+    const row = entry as {
+      kind?: unknown;
+      entityId?: unknown;
+      sessionId?: unknown;
+      referencedRelPaths?: unknown;
+      [key: string]: unknown;
+    };
     const entityId = typeof row.entityId === 'string' ? row.entityId.trim() : '';
     const sessionId = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
-    if (!entityId || !sessionId) return false;
+    if (!entityId || !sessionId) continue;
     if (row.kind === 'bot') {
       const mode = getBotGrantMode(policy, entityId);
-      if (!isBotReadable(mode)) return false;
+      if (!isBotReadable(mode)) continue;
       const sess = ctx.store.get<
-        Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
       >(STORE_TABLES.bot_sessions, sessionId);
-      return Boolean(sess && sess.botId === entityId && canAccessSession(policy, mode, sess));
-    }
-    if (row.kind === 'group') {
+      if (
+        !sess ||
+        sess.botId !== entityId ||
+        !canAccessSession(policy, mode, sess, {
+          store: ctx.store,
+          botId: entityId,
+          ...(projectId ? { projectId } : {}),
+        })
+      ) {
+        continue;
+      }
+    } else if (row.kind === 'group') {
       const mode = getGroupGrantMode(policy, entityId);
-      if (!isGroupReadable(mode)) return false;
+      if (!isGroupReadable(mode)) continue;
       const gc = ctx.store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, entityId);
-      if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
+      if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) continue;
       const sess = ctx.store.get<
-        Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        Item & {
+          groupChatId?: string;
+          projectId?: string;
+          ownerPrincipalId?: string;
+          visibility?: 'private' | 'shared';
+        }
       >(STORE_TABLES.group_sessions, sessionId);
-      return Boolean(sess && sess.groupChatId === entityId && canAccessGroupSession(policy, mode, sess));
+      if (
+        !sess ||
+        sess.groupChatId !== entityId ||
+        !canAccessGroupSession(policy, mode, sess, {
+          store: ctx.store,
+          groupChatId: entityId,
+          ...(projectId ? { projectId } : {}),
+        })
+      ) {
+        continue;
+      }
+    } else {
+      continue;
     }
-    return false;
-  });
+
+    if (rootPath && excludedSubdirs.length > 0 && Array.isArray(row.referencedRelPaths)) {
+      const scrubbed = row.referencedRelPaths.filter(
+        (rel): rel is string => typeof rel === 'string' && !isPathInExcludedSubdir(rootPath, rel, excludedSubdirs),
+      );
+      filtered.push({ ...row, referencedRelPaths: scrubbed });
+    } else {
+      filtered.push(row);
+    }
+  }
   return { ...obj, conversations: filtered };
+}
+
+function redactChangeSetForExcludedSubdirs(
+  row: Record<string, unknown>,
+  rootPath: string,
+  excludedSubdirs: readonly string[],
+): Record<string, unknown> | null {
+  if (!Array.isArray(row.files)) return row;
+  const visibleFiles: Array<Record<string, unknown>> = [];
+  let redactedCount = 0;
+  for (const fileEntry of row.files) {
+    if (!fileEntry || typeof fileEntry !== 'object') continue;
+    const f = fileEntry as Record<string, unknown>;
+    const relPath = typeof f.path === 'string' ? f.path : typeof f.relPath === 'string' ? f.relPath : '';
+    if (relPath && isPathInExcludedSubdir(rootPath, relPath, excludedSubdirs)) {
+      redactedCount += 1;
+      continue;
+    }
+    visibleFiles.push(f);
+  }
+  if (redactedCount === 0) return row;
+  if (visibleFiles.length === 0) return null;
+  let additions = 0;
+  let deletions = 0;
+  for (const f of visibleFiles) {
+    if (typeof f.additions === 'number') additions += f.additions;
+    if (typeof f.deletions === 'number') deletions += f.deletions;
+  }
+  return {
+    ...row,
+    files: visibleFiles,
+    fileCount: visibleFiles.length,
+    ...(typeof row.additions === 'number' ? { additions } : {}),
+    ...(typeof row.deletions === 'number' ? { deletions } : {}),
+  };
 }
 
 export function createProjectRpcResultFilters(
@@ -109,6 +224,7 @@ export function createProjectRpcResultFilters(
               ...scopeProjectEntitiesForPolicy(ctx, policy, item),
               pendingConsentCount: 0,
               remoteGrantMode: getProjectGrantMode(policy, String(item.id)),
+              conversationMode: getProjectConversationMode(policy, String(item.id)),
             })),
         };
       },
@@ -128,32 +244,105 @@ export function createProjectRpcResultFilters(
           ...(scopedProject ? { project: scopedProject } : {}),
           automations: [],
           remoteGrantMode: pid ? getProjectGrantMode(policy, pid) : 'none',
+          ...(pid ? { conversationMode: getProjectConversationMode(policy, pid) } : {}),
         };
       },
     },
 
     'projects.conversations.list': {
-      filter: (ctx, policy, _input, value) => filterProjectConversations(ctx, policy, value),
+      filter: (ctx, policy, input, value) => filterProjectConversations(ctx, policy, input, value),
     },
 
     'projects.conversations.forFile': {
-      filter: (ctx, policy, _input, value) => filterProjectConversations(ctx, policy, value),
+      filter: (ctx, policy, input, value) => filterProjectConversations(ctx, policy, input, value),
     },
 
     'projects.changes.list': {
-      filter: (ctx, policy, _input, value) => {
+      filter: (ctx, policy, input, value) => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
         const obj = value as { changes?: unknown[] };
         if (!policy.capabilities.workspaceBrowseAndDiff || !Array.isArray(obj.changes)) {
           return { ...obj, changes: [] };
         }
+        const { rootPath, excludedSubdirs } = resolveProjectExclusionContext(ctx, policy, input);
+        const visibleChanges: unknown[] = [];
+        for (const row of obj.changes) {
+          if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+          if (!isTurnChangeSetReadable(ctx, policy, row as { botId?: unknown; sessionId?: unknown; runId?: unknown })) {
+            continue;
+          }
+          if (rootPath && excludedSubdirs.length > 0) {
+            const redacted = redactChangeSetForExcludedSubdirs(
+              row as Record<string, unknown>,
+              rootPath,
+              excludedSubdirs,
+            );
+            if (!redacted) continue;
+            visibleChanges.push(redacted);
+          } else {
+            visibleChanges.push(row);
+          }
+        }
         return {
           ...obj,
-          changes: obj.changes.filter(
-            (row) =>
-              Boolean(row && typeof row === 'object') &&
-              isTurnChangeSetReadable(ctx, policy, row as { botId?: unknown; sessionId?: unknown; runId?: unknown }),
-          ),
+          changes: visibleChanges,
+        };
+      },
+    },
+
+    'projects.changes.get': {
+      filter: (ctx, policy, input, value) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+        const row = value as Record<string, unknown>;
+        if (
+          !policy.capabilities.workspaceBrowseAndDiff ||
+          !isTurnChangeSetReadable(ctx, policy, row as { botId?: unknown; sessionId?: unknown; runId?: unknown })
+        ) {
+          return {
+            ...row,
+            files: [],
+            diffs: [],
+            fileCount: 0,
+            additions: 0,
+            deletions: 0,
+            unifiedDiff: '',
+            redacted: true,
+          };
+        }
+        const { rootPath, excludedSubdirs } = resolveProjectExclusionContext(ctx, policy, input);
+        if (!rootPath || excludedSubdirs.length === 0) return row;
+        const visibleFiles = Array.isArray(row.files)
+          ? row.files.filter((entry) => {
+              if (!entry || typeof entry !== 'object') return false;
+              const f = entry as Record<string, unknown>;
+              const rel = typeof f.path === 'string' ? f.path : '';
+              return !rel || !isPathInExcludedSubdir(rootPath, rel, excludedSubdirs);
+            })
+          : [];
+        const visibleDiffs = Array.isArray(row.diffs)
+          ? row.diffs.filter((entry) => {
+              if (!entry || typeof entry !== 'object') return false;
+              const d = entry as Record<string, unknown>;
+              const rel = typeof d.path === 'string' ? d.path : '';
+              return !rel || !isPathInExcludedSubdir(rootPath, rel, excludedSubdirs);
+            })
+          : [];
+        let additions = 0;
+        let deletions = 0;
+        const unifiedParts: string[] = [];
+        for (const d of visibleDiffs as Array<Record<string, unknown>>) {
+          if (typeof d.additions === 'number') additions += d.additions;
+          if (typeof d.deletions === 'number') deletions += d.deletions;
+          if (typeof d.unifiedDiff === 'string' && d.unifiedDiff) unifiedParts.push(d.unifiedDiff);
+        }
+        return {
+          ...row,
+          files: visibleFiles,
+          diffs: visibleDiffs,
+          fileCount: visibleFiles.length,
+          additions,
+          deletions,
+          unifiedDiff: unifiedParts.join('\n'),
         };
       },
     },
@@ -249,12 +438,38 @@ export function createProjectRpcResultFilters(
       },
     },
 
+    'projects.memory.proposals.list': {
+      filter: () => ({ proposals: [] }),
+    },
+
     'projects.automations.status': {
       filter: () => ({ items: [] }),
     },
 
     'projects.search': {
-      filter: (ctx, policy, _input, value) => filterProjectConversations(ctx, policy, value),
+      filter: (ctx, policy, input, value) => {
+        const convFiltered = filterProjectConversations(ctx, policy, input, value);
+        if (!convFiltered || typeof convFiltered !== 'object' || Array.isArray(convFiltered)) return convFiltered;
+        const { rootPath, excludedSubdirs } = resolveProjectExclusionContext(ctx, policy, input);
+        if (!rootPath || excludedSubdirs.length === 0) return convFiltered;
+        const obj = convFiltered as Record<string, unknown>;
+        const filterByRelPath = (arr: unknown) =>
+          Array.isArray(arr)
+            ? arr.filter((entry) => {
+                if (!entry || typeof entry !== 'object') return false;
+                const rel =
+                  typeof (entry as { relPath?: unknown }).relPath === 'string'
+                    ? (entry as { relPath: string }).relPath
+                    : '';
+                return !rel || !isPathInExcludedSubdir(rootPath, rel, excludedSubdirs);
+              })
+            : arr;
+        return {
+          ...obj,
+          ...(Array.isArray(obj.files) ? { files: filterByRelPath(obj.files) } : {}),
+          ...(Array.isArray(obj.hits) ? { hits: filterByRelPath(obj.hits) } : {}),
+        };
+      },
     },
   };
 }

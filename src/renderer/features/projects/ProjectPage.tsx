@@ -1,11 +1,13 @@
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
-import { createHostQuery } from '../../app/host';
+import type { ProjectFsDeltaEvent, ProjectMemoryProposalRecord } from '../../../shared/projects';
+import { createHostQuery, desktopBridge, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { createKeyedEffect } from '../../ui/reactivity';
+import { toast } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
 import type { GroupChat } from '../groups/live-types';
@@ -16,6 +18,7 @@ import type {
   ProjectConversationSummary,
   ProjectDetailResponse,
   ProjectLeftRailTab,
+  ProjectListDirResponse,
   ProjectListItem,
   ProjectTopTab,
 } from './live-types';
@@ -75,12 +78,106 @@ export function ProjectPage(props: {
   const [fileStageDirty, setFileStageDirty] = createSignal(false);
   const [pendingSwitchAction, setPendingSwitchAction] = createSignal<() => void>();
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
+  const [lastFsDelta, setLastFsDelta] = createSignal<{ seq: number; event: ProjectFsDeltaEvent }>();
+  const [pdfJump, setPdfJump] = createSignal<{ page: number; seq: number }>();
+  const [pendingPdfPrompt, setPendingPdfPrompt] = createSignal<{
+    seq: number;
+    prompt: string;
+    sendImmediately?: boolean;
+  }>();
+  let fsDeltaSeq = 0;
+  let pdfJumpSeq = 0;
+  let pdfPromptSeq = 0;
   let switcherBtnRef: HTMLButtonElement | undefined;
   let stopResizeListeners: (() => void) | undefined;
 
   onCleanup(() => stopResizeListeners?.());
 
   const detail = createHostQuery<ProjectDetailResponse>('projects.get', () => ({ projectId: props.project.id }), true);
+  const pendingProposals = createHostQuery<{ proposals: ProjectMemoryProposalRecord[] }>(
+    'projects.memory.proposals.list',
+    () => (props.canManage ? { projectId: props.project.id, status: 'pending', limit: 30 } : undefined),
+    true,
+  );
+
+  // Start ref-counted project filesystem watcher when opening a project and stop cleanly on switch/unmount.
+  createKeyedEffect(
+    () => props.project.id,
+    (projectId) => {
+      if (!projectId) return;
+      let disposed = false;
+      let activeWatchId: string | undefined;
+      void invoke<{ watchId?: string; active?: boolean }>('projects.watchStart', { projectId })
+        .then((res) => {
+          if (disposed) {
+            if (res?.watchId) {
+              void invoke('projects.watchStop', { projectId, watchId: res.watchId }).catch(() => {});
+            }
+            return;
+          }
+          activeWatchId = res?.watchId || undefined;
+        })
+        .catch(() => {
+          // Best-effort live watcher start (gracefully degrades on older remote hosts).
+        });
+
+      const unsub = desktopBridge()?.subscribe((payload) => {
+        const rt = payload?.runtime as
+          | {
+              kind?: string;
+              type?: string;
+              projectId?: string;
+              payload?: Partial<ProjectFsDeltaEvent>;
+              relPaths?: string[];
+              fullRefresh?: boolean;
+              manifestChanged?: boolean;
+              automationsChanged?: boolean;
+              memoryChanged?: boolean;
+            }
+          | undefined;
+        if (!rt) return;
+        let delta: ProjectFsDeltaEvent | undefined;
+        if (rt.kind === 'project_fs_changed' && rt.projectId === projectId) {
+          delta = {
+            projectId,
+            relPaths: Array.isArray(rt.relPaths) ? rt.relPaths : [],
+            fullRefresh: rt.fullRefresh === true,
+            manifestChanged: rt.manifestChanged === true,
+            automationsChanged: rt.automationsChanged === true,
+            memoryChanged: rt.memoryChanged === true,
+          };
+        } else if (
+          rt.kind === 'remote_run_event' &&
+          rt.type === 'project.fs_changed' &&
+          rt.payload?.projectId === projectId
+        ) {
+          delta = {
+            projectId,
+            relPaths: Array.isArray(rt.payload.relPaths) ? rt.payload.relPaths : [],
+            fullRefresh: rt.payload.fullRefresh === true,
+            manifestChanged: rt.payload.manifestChanged === true,
+            automationsChanged: rt.payload.automationsChanged === true,
+            memoryChanged: rt.payload.memoryChanged === true,
+          };
+        }
+        if (!delta) return;
+        fsDeltaSeq += 1;
+        setFileRefreshTick((v) => v + 1);
+        setLastFsDelta({ seq: fsDeltaSeq, event: delta });
+        if (delta.manifestChanged || delta.automationsChanged) {
+          detail.refresh();
+        }
+      });
+
+      return () => {
+        disposed = true;
+        unsub?.();
+        if (activeWatchId) {
+          void invoke('projects.watchStop', { projectId, watchId: activeWatchId }).catch(() => {});
+        }
+      };
+    },
+  );
 
   // Reset active state cleanly only when switching to a different project ID.
   createKeyedEffect(
@@ -217,9 +314,93 @@ export function ProjectPage(props: {
     }
   }
 
+  async function resolveProjectPdfByName(fileName: string): Promise<string | undefined> {
+    const cleanTarget = fileName.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    const targetLower = cleanTarget.toLowerCase();
+    const targetBase = cleanTarget.split('/').pop()?.toLowerCase() ?? targetLower;
+
+    // 1. Check currently selected file first.
+    const curSel = selection();
+    if (curSel?.kind === 'file' && curSel.relPath.toLowerCase().endsWith('.pdf')) {
+      const curBase = curSel.relPath.split('/').pop()?.toLowerCase();
+      if (curSel.relPath.toLowerCase() === targetLower || curBase === targetBase) {
+        return curSel.relPath;
+      }
+    }
+
+    // 2. Breadth-first scan up to depth 3 using `projects.files.listDir` (respects ACL `excludedSubdirs`).
+    const queue: Array<{ relDir: string; depth: number }> = [{ relDir: '', depth: 0 }];
+    const visited = new Set<string>();
+    while (queue.length > 0) {
+      const next = queue.shift()!;
+      if (visited.has(next.relDir)) continue;
+      visited.add(next.relDir);
+      try {
+        const res = await invoke<ProjectListDirResponse>('projects.files.listDir', {
+          projectId: props.project.id,
+          relDir: next.relDir,
+        });
+        for (const entry of res.entries ?? []) {
+          if (entry.kind === 'file' && entry.ext.toLowerCase() === '.pdf') {
+            if (entry.relPath.toLowerCase() === targetLower || entry.name.toLowerCase() === targetBase) {
+              return entry.relPath;
+            }
+          } else if (entry.kind === 'dir' && next.depth < 3) {
+            queue.push({ relDir: entry.relPath, depth: next.depth + 1 });
+          }
+        }
+      } catch {
+        // Ignore unreadable or restricted subdirectories.
+      }
+    }
+    return undefined;
+  }
+
+  async function handleOpenPdfCitation(cite: { fileName?: string; page: number; endPage?: number }) {
+    const curSel = selection();
+    let targetRelPath: string | undefined;
+
+    if (!cite.fileName) {
+      if (curSel?.kind === 'file' && curSel.relPath.toLowerCase().endsWith('.pdf')) {
+        targetRelPath = curSel.relPath;
+      } else if (curSel?.kind === 'file' && curSel.relPath.toLowerCase().endsWith('.notes.md')) {
+        targetRelPath = `${curSel.relPath.slice(0, -'.notes.md'.length)}.pdf`;
+      }
+    } else {
+      targetRelPath = await resolveProjectPdfByName(cite.fileName);
+    }
+
+    if (!targetRelPath) {
+      if (cite.fileName) {
+        toast.info(t('desktop.projects.pdfCitationNotFound', { file: cite.fileName }));
+      }
+      return;
+    }
+
+    setTopTab('home');
+    props.onCollapseGlobalSidebar?.();
+    setSelection({ kind: 'file', relPath: targetRelPath });
+    if (chatMode() === 'full') setChatMode('split');
+    pdfJumpSeq += 1;
+    setPdfJump({ page: cite.page, seq: pdfJumpSeq });
+  }
+
+  function handleAskPdfPrompt(params: { prompt: string; sendImmediately?: boolean }) {
+    const leadId = (detail.data()?.project ?? props.project).leadBotId;
+    if (activeEntity().kind !== 'bot' || activeEntity().id !== leadId) {
+      setActiveEntity({ kind: 'bot', id: leadId });
+    }
+    if (chatMode() === 'minimized') {
+      setChatMode('split');
+    }
+    pdfPromptSeq += 1;
+    setPendingPdfPrompt({ seq: pdfPromptSeq, prompt: params.prompt, sendImmediately: params.sendImmediately });
+  }
+
   const pendingConsents = () =>
     (detail.data()?.automations ?? []).filter((a) => a.status === 'pending_consent').length ||
     (props.project.pendingConsentCount ?? 0);
+  const pendingProposalCount = () => pendingProposals.data()?.proposals?.length ?? 0;
 
   const currentProject = () => detail.data()?.project ?? props.project;
   const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
@@ -342,11 +523,14 @@ export function ProjectPage(props: {
           </Show>
           <button
             type="button"
-            class="icon-button"
+            class="icon-button project-settings-btn"
             title={t('desktop.projects.settingsTitle')}
             onClick={() => setSettingsOpen(true)}
           >
             <Icon name="sliders" size="md" />
+            <Show when={props.canManage && pendingProposalCount() > 0}>
+              <span class="project-tab-dot" aria-hidden="true" />
+            </Show>
           </button>
         </div>
       </header>
@@ -410,6 +594,9 @@ export function ProjectPage(props: {
                     isFullWidth={chatMode() !== 'split'}
                     canWrite={canWrite()}
                     canManage={props.canManage}
+                    lastFsDelta={lastFsDelta()}
+                    pdfTargetPage={pdfJump()?.page}
+                    pdfTargetPageSeq={pdfJump()?.seq}
                     onSelectEntry={handleSelectEntry}
                     onOpenConversation={handleSelectConversation}
                     onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}
@@ -423,6 +610,8 @@ export function ProjectPage(props: {
                     onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
                     onDirtyChange={setFileStageDirty}
                     onFileMutated={() => setFileRefreshTick((v) => v + 1)}
+                    onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+                    onAskPdfPrompt={handleAskPdfPrompt}
                   />
                 )}
               </Show>
@@ -453,11 +642,13 @@ export function ProjectPage(props: {
                 onChangeSession={setActiveSessionId}
                 selection={selection()}
                 actions={detail.data()?.manifest?.actions ?? []}
-                inboxDir={detail.data()?.manifest?.inboxDir ?? '00-Inbox'}
+                inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
                 externalInsert={externalInsert()}
                 onOpenTab={setTopTab}
                 onSelectEntry={handleSelectEntry}
                 onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
+                onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+                pendingPrompt={pendingPdfPrompt()}
                 chatMode={selection() ? chatMode() : 'full'}
                 onChangeChatMode={setChatMode}
                 splitWidth={splitChatWidth()}

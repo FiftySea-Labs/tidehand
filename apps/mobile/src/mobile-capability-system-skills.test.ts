@@ -87,7 +87,12 @@ test('Mobile settings, BOT inspector, and AppliedActionList wire Built-in System
   assert.ok(settingsTabSrc.includes('onListSystemSkills={listSystemSkills}'));
   assert.ok(settingsTabSrc.includes('onInspectSkill={inspectSkill}'));
 
-  const botScreenSrc = readFileSync(join(mobileRoot, 'app', 'bots', '[botId]', 'index.tsx'), 'utf8');
+  const botScreenSrc = [
+    join(mobileRoot, 'app', 'bots', '[botId]', 'index.tsx'),
+    join(mobileRoot, 'src', 'features', 'bots', 'EmbeddedBotChatView.tsx'),
+  ]
+    .map((p) => readFileSync(p, 'utf8'))
+    .join('\n');
   assert.ok(botScreenSrc.includes('onListSystemSkills={listSystemSkills}'));
   assert.ok(botScreenSrc.includes('onInspectSkill={inspectSkill}'));
   assert.ok(botScreenSrc.includes('onOpenExecutorInspector={handleOpenExecutorInspector}'));
@@ -111,7 +116,7 @@ test('CR regressions: opted-out system skill inspect, race guards, ACL gate, she
   assert.ok(capsSrc.includes('lastExecutorKeyRef'));
   assert.ok(capsSrc.includes('hostKey={props.hostKey}'));
 
-  const botScreenSrc = readFileSync(join(mobileRoot, 'app', 'bots', '[botId]', 'index.tsx'), 'utf8');
+  const botScreenSrc = readFileSync(join(mobileRoot, 'src', 'features', 'bots', 'EmbeddedBotChatView.tsx'), 'utf8');
   // 4. Shell section keeps desktop-only notice; capabilities section enforces ACL gate; param cleared on consume.
   assert.ok(botScreenSrc.includes("if (section === 'shell')"));
   assert.ok(botScreenSrc.includes("tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings')"));

@@ -29,6 +29,7 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.kind.remote_privilege_elevated': '远程权限变更',
   'inbox.kind.schedule_or_watcher_paused': '自动化暂停',
   'inbox.kind.memory_candidate': '记忆建议',
+  'inbox.kind.project_memory_proposal': '项目记忆建议',
   'inbox.kind.flow_optimization': '流程优化建议',
   'inbox.kind.skill_learning_suggestion': 'Skill 沉淀建议',
   'inbox.kind.proactive_feedback': '主动提醒',

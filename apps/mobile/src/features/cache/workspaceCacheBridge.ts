@@ -13,6 +13,7 @@ import type { MobileLanguage } from '../../i18n';
 import type { MobileBotSummary, MobileConversationItem } from '../bots/botChatStore';
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../flows/flowStore';
 import type { MobileBotGroup, MobileGroupChat, MobileGroupMessage, MobileSidebarPrefs } from '../groups/groupChatStore';
+import type { MobileProjectSummary } from '../projects/projectClient';
 
 export interface PersistedSyncCursor {
   revision: number;
@@ -28,6 +29,7 @@ export interface LiveWorkspaceMetaSource {
   groupChats: readonly MobileGroupChat[];
   flows: readonly MobileFlowSummary[];
   schedules: readonly MobileScheduleSummary[];
+  projects?: readonly MobileProjectSummary[];
   effectiveAcl: EffectiveAclView | null;
   hostCapabilities: ReadonlySet<string>;
   hostSummary: {
@@ -50,6 +52,7 @@ export interface HydratedMobileMetaState {
   groupChats: MobileGroupChat[];
   flows: MobileFlowSummary[];
   schedules: MobileScheduleSummary[];
+  projects: MobileProjectSummary[];
   effectiveAcl: EffectiveAclView | null;
   hostCapabilities: ReadonlySet<string>;
   hostSummary: {
@@ -200,6 +203,25 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
       humanLabel: formatRemoteScheduleHuman(s, source.language),
       ...(s.lastOutcome ? { lastOutcome: s.lastOutcome } : {}),
     })),
+    ...(source.projects !== undefined
+      ? {
+          projects: source.projects.map((p) => ({
+            id: p.id,
+            version: p.version,
+            name: p.name,
+            folderLabel: p.folderLabel,
+            leadBotId: p.leadBotId,
+            memberBotIds: [...p.memberBotIds],
+            groupChatIds: [...p.groupChatIds],
+            flowIds: [...p.flowIds],
+            archived: Boolean(p.archived),
+            lastActivityAt: p.lastActivityAt,
+            ...(typeof p.pendingConsentCount === 'number' ? { pendingConsentCount: p.pendingConsentCount } : {}),
+            ...(p.remoteGrantMode ? { remoteGrantMode: p.remoteGrantMode } : {}),
+            ...(p.inboxDir ? { inboxDir: p.inboxDir } : {}),
+          })),
+        }
+      : {}),
     hostMeta: {
       ...(source.effectiveAcl ? { effectiveAcl: source.effectiveAcl } : {}),
       hostCapabilities: [...source.hostCapabilities],
@@ -323,6 +345,22 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     lastOutcome: s.lastOutcome,
   }));
 
+  const projects: MobileProjectSummary[] = (meta.projects ?? []).map((p) => ({
+    id: p.id,
+    version: p.version,
+    name: p.name,
+    folderLabel: p.folderLabel,
+    leadBotId: p.leadBotId,
+    memberBotIds: [...p.memberBotIds],
+    groupChatIds: [...p.groupChatIds],
+    flowIds: [...p.flowIds],
+    archived: Boolean(p.archived),
+    lastActivityAt: p.lastActivityAt,
+    ...(typeof p.pendingConsentCount === 'number' ? { pendingConsentCount: p.pendingConsentCount } : {}),
+    ...(p.remoteGrantMode ? { remoteGrantMode: p.remoteGrantMode } : {}),
+    ...(p.inboxDir ? { inboxDir: p.inboxDir } : {}),
+  }));
+
   const effectiveAcl = meta.hostMeta?.effectiveAcl ?? null;
   const hostCapabilities = new Set<string>(meta.hostMeta?.hostCapabilities ?? []);
   const hostSummary = meta.hostMeta
@@ -359,6 +397,7 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     groupChats,
     flows,
     schedules,
+    projects,
     effectiveAcl,
     hostCapabilities,
     hostSummary,

@@ -125,6 +125,7 @@ export const INBOX_WATCHED_SCOPES: ReadonlySet<string> = new Set([
   'attention_responses',
   'runs',
   'memory_candidates',
+  'project_memory_proposals',
   'flow_optimization_suggestions',
   'skills',
   'skill_learning_suggestions',
@@ -257,4 +258,5 @@ export interface UnifiedInboxDomain {
   collectSnapshot(options?: { principalId?: string; includeResolved?: boolean; limit?: number }): UnifiedInboxSnapshot;
   getCounts(principalId?: string): UnifiedInboxCounts;
   notifyChanged(): UnifiedInboxCounts;
+  registerProjectProposalRejectUndo?(proposalId: string, principalId?: string): string;
 }

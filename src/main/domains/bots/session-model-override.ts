@@ -309,11 +309,16 @@ export function applySessionMarkUnread(
               !s.archived &&
               s.purpose === 'chat' &&
               Boolean(s.lastAssistantMessageAt) &&
-              (!nonOwnerPolicy || (botMode !== null && canAccessSession(nonOwnerPolicy, botMode, s))),
+              (!nonOwnerPolicy ||
+                (botMode !== null && canAccessSession(nonOwnerPolicy, botMode, s, { store: deps.store, botId }))),
           )
           .sort((a, b) => (b.lastAssistantMessageAt ?? 0) - (a.lastAssistantMessageAt ?? 0))[0];
     if (!session) return undefined;
-    if (nonOwnerPolicy && botMode !== null && !canAccessSession(nonOwnerPolicy, botMode, session)) {
+    if (
+      nonOwnerPolicy &&
+      botMode !== null &&
+      !canAccessSession(nonOwnerPolicy, botMode, session, { store: deps.store, botId })
+    ) {
       return undefined;
     }
     const updated = deps.store.put<Session>(

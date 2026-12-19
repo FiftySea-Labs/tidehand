@@ -885,6 +885,8 @@ async function startDesktopApp() {
           },
           onLocalRunEvent: (event) =>
             !remoteClients?.activeHostId && broadcastToWindows({ runtime: { kind: 'local_run_event', ...event } }),
+          onProjectFsChanged: (event) =>
+            !remoteClients?.activeHostId && broadcastToWindows({ runtime: { kind: 'project_fs_changed', ...event } }),
           diagnostics: {
             logDir: logsDir,
             crashDumpsDir: app.getPath('crashDumps'),
