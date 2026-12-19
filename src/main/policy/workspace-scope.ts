@@ -18,6 +18,10 @@ export interface WorkspacePrincipalPolicy {
     readonly defaultMode?: string;
     readonly grants?: Readonly<Record<string, string>>;
   };
+  readonly projects?: {
+    readonly defaultMode?: string;
+    readonly grants?: Readonly<Record<string, string>>;
+  };
   readonly capabilities?: {
     readonly workspaceApplyUndo?: boolean;
   };
@@ -108,16 +112,26 @@ export function resolveExecutorWorkspace(
       rawEntityWorkspace &&
       isDefaultBotWorkspace(dataRoot, run.request.executor.id, rawEntityWorkspace),
   );
+  const isNonOwner = isNonOwnerRun(run, principalPolicy);
+  // Confused-deputy defense: non-owner callers talking to a shared BOT/Group/Flow that happens to
+  // be bound to a Project must NEVER inherit the Project's root folder unless they also hold an
+  // explicit non-'none' grant on that Project.
+  const projectGrantMode =
+    linkedProject && isNonOwner
+      ? (principalPolicy?.projects?.grants?.[linkedProject.id] ?? principalPolicy?.projects?.defaultMode ?? 'none')
+      : 'manage';
+  const canInheritProjectRoot = Boolean(linkedProject) && (!isNonOwner || projectGrantMode !== 'none');
   const workspacePath =
-    linkedProject && (!rawEntityWorkspace || entityUsesDefaultDir || originGroupChatId)
+    linkedProject && canInheritProjectRoot && (!rawEntityWorkspace || entityUsesDefaultDir || originGroupChatId)
       ? linkedProject.rootPath
-      : rawEntityWorkspace;
+      : linkedProject && !canInheritProjectRoot && rawEntityWorkspace === linkedProject.rootPath
+        ? undefined
+        : rawEntityWorkspace;
   const immutableDirs = workspacePath ? readProjectImmutableDirsSync(workspacePath) : [];
   const projectMeta = {
-    ...(linkedProject ? { projectId: linkedProject.id } : {}),
+    ...(linkedProject && canInheritProjectRoot ? { projectId: linkedProject.id } : {}),
     ...(immutableDirs.length > 0 ? { immutableDirs } : {}),
   };
-  const isNonOwner = isNonOwnerRun(run, principalPolicy);
 
   // Fail-closed: non-owner external IM turns (DM guests and group members) never inherit
   // the bound host workspace for zero-approval reads or writes.

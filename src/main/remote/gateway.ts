@@ -157,6 +157,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     'bot-groups-v1',
     'flow-groups-v1',
     'group-chat-v1',
+    'projects-v1',
     'mobile-manage-v1',
     'attachment-download-v1',
     ATTACHMENT_PREVIEW_CAPABILITY,

@@ -110,6 +110,11 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'inbox.undismiss',
   'inbox.markAllRead',
   'inbox.undo',
+  'projects.files.write',
+  'projects.files.createEntry',
+  'projects.files.rename',
+  'projects.files.trash',
+  'projects.files.togglePin',
 ]);
 
 /**
@@ -119,6 +124,8 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
 const RESULT_FILTERED_READ_ACTIONS = new Set<string>([
   'bots.list',
   'bots.get',
+  'projects.list',
+  'projects.get',
   'botGroups.list',
   'flowGroups.list',
   'groupChats.list',
@@ -198,6 +205,16 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'remote.workspaceReadFile',
   'remote.workspaceReadImage',
   'remote.attachmentPreview',
+  'projects.automations.status',
+  'projects.memory.list',
+  'projects.memory.get',
+  'projects.conversations.list',
+  'projects.conversations.forFile',
+  'projects.changes.list',
+  'projects.schedules.list',
+  'projects.files.classify',
+  'projects.files.listDir',
+  'projects.files.read',
 ]);
 
 /**
@@ -211,6 +228,8 @@ const SAFE_PUBLIC_METADATA_READ_ACTIONS = new Set<string>([
   'models.readinessSummary',
   'onboarding.probe',
   'onboarding.templates',
+  'projects.conversations.evaluateRollover',
+  'projects.conversations.evaluateNudge',
 ]);
 
 function createRatchetEnv() {

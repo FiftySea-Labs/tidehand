@@ -207,3 +207,77 @@ export interface ProjectConfigBundle {
   automations?: ProjectAutomationsManifestV1;
   memoryFiles: Array<{ fileName: string; content: string }>;
 }
+
+export type ProjectFileFilterKind = 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+export type ProjectFileSortMode = 'name' | 'recent';
+
+export interface ProjectFileEntry {
+  name: string;
+  relPath: string;
+  kind: 'file' | 'dir';
+  ext: string;
+  size: number;
+  mtimeMs: number;
+  tier: ProjectFileCapabilityTier;
+  editable: boolean;
+  aiReadOnly: boolean;
+  pinned?: boolean;
+  companionNotesRelPath?: string;
+  hasCompanionNotes?: boolean;
+  childCount?: number;
+  frontmatter?: Record<string, string | string[] | number | boolean>;
+  title?: string;
+}
+
+export interface ProjectCsvPreview {
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+}
+
+export interface ProjectFileReadResult {
+  relPath: string;
+  name: string;
+  ext: string;
+  size: number;
+  mtimeMs: number;
+  sha256?: string;
+  content?: string;
+  binary?: boolean;
+  mimeType?: string;
+  dataUrl?: string;
+  truncated?: boolean;
+  frontmatter?: Record<string, string | string[] | number | boolean>;
+  csvPreview?: ProjectCsvPreview;
+  capability: ProjectFileCapabilityInfo;
+}
+
+export type ProjectScheduleHealthDot = 'ok' | 'quiet' | 'fail' | 'running' | 'empty';
+
+export interface ProjectScheduleItem {
+  id: string;
+  kind: 'schedule' | 'watcher';
+  name: string;
+  enabled: boolean;
+  targetKind: 'bot' | 'flow';
+  targetId: string;
+  targetName: string;
+  rhythmLabel: string;
+  nextAt?: number;
+  recentDots: ProjectScheduleHealthDot[];
+  lastStatus: 'ok' | 'quiet' | 'fail' | 'running' | 'idle';
+  lastSummary?: string;
+  lastRunId?: string;
+  lastRanAt?: number;
+  hasFailure: boolean;
+}
+
+export interface ProjectSchedulesSummary {
+  enabledCount: number;
+  executedTodayCount: number;
+  failedCount: number;
+  nextAt?: number;
+  items: ProjectScheduleItem[];
+  pendingConsents: ProjectAutomationStatusItem[];
+}

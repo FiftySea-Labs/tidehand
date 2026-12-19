@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
-import type { BotGrantMode, EffectiveAclView, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
+import type {
+  BotGrantMode,
+  EffectiveAclView,
+  FlowGrantMode,
+  GroupGrantMode,
+  ProjectGrantMode,
+} from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -15,6 +22,7 @@ import {
   VALID_BOT_MODES,
   VALID_FLOW_MODES,
   VALID_GROUP_MODES,
+  VALID_PROJECT_MODES,
 } from './types';
 
 export function isOwnerPolicy(policy: PrincipalAclPolicy): boolean {
@@ -52,6 +60,8 @@ export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined):
   if (!policy) return undefined;
   const effectiveGroupDefaultMode: GroupGrantMode =
     policy.groups?.defaultMode ?? (isOwnerPolicy(policy) ? 'chat_shared' : 'none');
+  const effectiveProjectDefaultMode: ProjectGrantMode =
+    policy.projects?.defaultMode ?? (isOwnerPolicy(policy) ? 'manage' : 'none');
   const canonical = {
     id: policy.id,
     preset: policy.preset,
@@ -69,6 +79,10 @@ export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined):
       defaultMode: policy.flows.defaultMode,
       grants: sortedEffectiveGrants(policy.flows.grants, policy.flows.defaultMode, VALID_FLOW_MODES),
       canToggleSchedules: policy.flows.canToggleSchedules === true,
+    },
+    projects: {
+      defaultMode: effectiveProjectDefaultMode,
+      grants: sortedEffectiveGrants(policy.projects?.grants, effectiveProjectDefaultMode, VALID_PROJECT_MODES),
     },
     capabilities: {
       approvalAuthority: policy.capabilities.approvalAuthority,
@@ -159,6 +173,26 @@ export function getFlowGrantMode(policy: PrincipalAclPolicy, flowId: string): Fl
   const explicit = policy.flows.grants[flowId];
   if (explicit && VALID_FLOW_MODES.has(explicit)) return explicit;
   return policy.flows.defaultMode;
+}
+
+export function getProjectGrantMode(policy: PrincipalAclPolicy, projectId: string): ProjectGrantMode {
+  if (isOwnerPolicy(policy)) return 'manage';
+  const explicit = policy.projects?.grants?.[projectId];
+  if (explicit && VALID_PROJECT_MODES.has(explicit) && explicit !== 'manage') return explicit;
+  const fallback = policy.projects?.defaultMode ?? 'none';
+  return fallback === 'manage' ? 'none' : fallback;
+}
+
+export function isProjectReadable(mode: ProjectGrantMode): boolean {
+  return mode !== 'none';
+}
+
+export function isProjectCollaborator(mode: ProjectGrantMode): boolean {
+  return mode === 'collaborate' || mode === 'manage';
+}
+
+export function isProjectManager(mode: ProjectGrantMode): boolean {
+  return mode === 'manage';
 }
 
 export function canAccessSession(
@@ -435,6 +469,7 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
   const botModes: Record<string, Exclude<BotGrantMode, 'none'>> = {};
   const groupModes: Record<string, Exclude<GroupGrantMode, 'none'>> = {};
   const flowModes: Record<string, Exclude<FlowGrantMode, 'none'>> = {};
+  const projectModes: Record<string, Exclude<ProjectGrantMode, 'none'>> = {};
 
   const bots = store.list<Item & { archived?: boolean }>('bots').filter((b) => !b.archived);
   for (const bot of bots) {
@@ -458,6 +493,12 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
   for (const flow of flows) {
     const mode = getFlowGrantMode(policy, flow.id);
     if (mode !== 'none') flowModes[flow.id] = mode;
+  }
+
+  const projects = store.list<Item & { archived?: boolean }>(STORE_TABLES.projects).filter((p) => !p.archived);
+  for (const project of projects) {
+    const mode = getProjectGrantMode(policy, project.id);
+    if (mode !== 'none') projectModes[project.id] = mode;
   }
 
   const canApproveTools: EffectiveAclView['capabilities']['canApproveTools'] =
@@ -486,6 +527,7 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
     botModes,
     groupModes,
     flowModes,
+    projectModes,
     capabilities: {
       canApproveTools,
       workspaceBrowseAndDiff: policy.capabilities.workspaceBrowseAndDiff,
@@ -505,6 +547,7 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
       canManageBots: owner,
       canManageFlows: owner,
       canManageGroups: owner,
+      canManageProjects: owner,
       canManageSchedules: owner,
       memoryAccess: policy.capabilities.memoryAccess,
     },

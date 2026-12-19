@@ -7,6 +7,8 @@ import {
   type ProjectAutomationConsentRecord,
   type ProjectConfigBundle,
   type ProjectEntityKind,
+  type ProjectFileFilterKind,
+  type ProjectFileSortMode,
   type ProjectManifestV1,
   type ProjectRecord,
 } from '../../../shared/projects';
@@ -22,11 +24,21 @@ import { optionalText, text, version } from '../common';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import { decorateProjectRun, resolveProjectPromptContext } from './decorate';
 import {
+  createProjectEntry,
+  listProjectDir,
+  readProjectFile,
+  renameProjectEntry,
+  togglePinnedProjectFile,
+  trashProjectEntry,
+  writeProjectFile,
+} from './files';
+import {
   evaluateProjectConversationRollover,
   evaluateProjectCrossTopicNudge,
   listProjectConversations,
   recordSessionFileReference,
 } from './lifecycle';
+import { listProjectSchedules } from './schedules';
 import {
   buildProjectConfigBundle,
   consentRecordId,
@@ -676,6 +688,119 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         isRemote: input.isRemote === true,
         canWrite: input.canWrite !== false,
       });
+    },
+    'projects.files.listDir': (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      const origin = input.origin as Data | undefined;
+      const isRemote = Boolean(origin?.deviceId || origin?.source === 'remote' || input.isRemote === true);
+      const filterRaw = optionalText(input.filter, 'filter', 24) as ProjectFileFilterKind | undefined;
+      const sortRaw = optionalText(input.sort, 'sort', 24) as ProjectFileSortMode | undefined;
+      return listProjectDir(project, {
+        relDir: optionalText(input.relDir, 'relDir', 600),
+        filter:
+          filterRaw === 'md' || filterRaw === 'pdf' || filterRaw === 'media' || filterRaw === 'sheet'
+            ? filterRaw
+            : 'all',
+        sort: sortRaw === 'recent' ? 'recent' : 'name',
+        isRemote,
+        canWrite: input.canWrite !== false,
+        includeFrontmatter: input.includeFrontmatter === true,
+      });
+    },
+    'projects.files.read': (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const origin = input.origin as Data | undefined;
+      const isRemote = Boolean(origin?.deviceId || origin?.source === 'remote' || input.isRemote === true);
+      return readProjectFile(project, relPath, {
+        isRemote,
+        canWrite: input.canWrite !== false,
+      });
+    },
+    'projects.files.write': (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const content = typeof input.content === 'string' ? input.content : '';
+      const expectedSha256 = optionalText(input.expectedSha256, 'expectedSha256', 128);
+      const origin = input.origin as Data | undefined;
+      const isRemote = Boolean(origin?.deviceId || origin?.source === 'remote' || input.isRemote === true);
+      const principalId =
+        origin && typeof origin.principalId === 'string' && origin.principalId.trim()
+          ? origin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const res = writeProjectFile(project, {
+        relPath,
+        content,
+        expectedSha256,
+        isRemote,
+        isOwner: principalId === OWNER_PRINCIPAL_ID,
+      });
+      notify();
+      return res;
+    },
+    'projects.files.createEntry': (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      const kindRaw = text(input.kind, 'kind', 24);
+      if (kindRaw !== 'md' && kindRaw !== 'thesis' && kindRaw !== 'csv' && kindRaw !== 'folder') {
+        throw new HostError('INVALID_FIELD', { field: 'kind' });
+      }
+      const origin = input.origin as Data | undefined;
+      const principalId =
+        origin && typeof origin.principalId === 'string' && origin.principalId.trim()
+          ? origin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const res = createProjectEntry(project, {
+        parentRelDir: optionalText(input.parentRelDir, 'parentRelDir', 600),
+        name: text(input.name, 'name', 160),
+        kind: kindRaw,
+        initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
+        isOwner: principalId === OWNER_PRINCIPAL_ID,
+      });
+      notify();
+      return res;
+    },
+    'projects.files.rename': (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      const origin = input.origin as Data | undefined;
+      const principalId =
+        origin && typeof origin.principalId === 'string' && origin.principalId.trim()
+          ? origin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const res = renameProjectEntry(project, {
+        relPath: text(input.relPath, 'relPath', 600),
+        newName: text(input.newName, 'newName', 160),
+        isOwner: principalId === OWNER_PRINCIPAL_ID,
+      });
+      notify();
+      return res;
+    },
+    'projects.files.trash': async (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      const origin = input.origin as Data | undefined;
+      const principalId =
+        origin && typeof origin.principalId === 'string' && origin.principalId.trim()
+          ? origin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const res = await trashProjectEntry(
+        project,
+        {
+          relPath: text(input.relPath, 'relPath', 600),
+          isOwner: principalId === OWNER_PRINCIPAL_ID,
+        },
+        options.trashItem,
+      );
+      notify();
+      return res;
+    },
+    'projects.files.togglePin': (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      const res = togglePinnedProjectFile(project, text(input.relPath, 'relPath', 600));
+      notify();
+      return res;
+    },
+    'projects.schedules.list': (input) => {
+      const project = get(text(input.projectId, 'projectId', 200));
+      return listProjectSchedules(store, project, { nowMs: nowFn() });
     },
     'projects.config.exportBundle': (input) => {
       assertOwnerDirectOrigin(input);

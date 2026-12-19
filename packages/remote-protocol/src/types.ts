@@ -113,6 +113,7 @@ export type PrincipalRolePreset = 'owner' | 'family' | 'viewer' | 'custom';
 export type BotGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared' | 'dedicated';
 export type GroupGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared';
 export type FlowGrantMode = 'none' | 'view_results' | 'run';
+export type ProjectGrantMode = 'none' | 'view_only' | 'collaborate' | 'manage';
 export type ApprovalAuthority = 'owner_full' | 'delegate_to_owner' | 'low_risk_self_only' | 'none';
 
 /** Canonical non-terminal run lifecycle statuses shared across Host, Desktop, and Mobile. */
@@ -181,6 +182,8 @@ export interface EffectiveAclView {
   groupModes?: Record<string, Exclude<GroupGrantMode, 'none'>>;
   /** Authorized Flow modes visible to this principal. */
   flowModes: Record<string, Exclude<FlowGrantMode, 'none'>>;
+  /** Authorized Project modes visible to this principal (never leaks unauthorized projectIds). */
+  projectModes?: Record<string, Exclude<ProjectGrantMode, 'none'>>;
   capabilities: {
     canApproveTools: 'full' | 'low_risk_only' | 'delegate_to_owner' | 'none';
     workspaceBrowseAndDiff: boolean;
@@ -194,6 +197,7 @@ export interface EffectiveAclView {
     canManageBots?: boolean;
     canManageFlows?: boolean;
     canManageGroups?: boolean;
+    canManageProjects?: boolean;
     canManageSchedules?: boolean;
     memoryAccess?: 'full' | 'dedicated_only' | 'none';
   };

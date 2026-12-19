@@ -17,9 +17,11 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectGrantMode,
   isBotReadable,
   isGroupReadable,
   isOwnerPolicy,
+  isProjectReadable,
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
 } from './grants';
@@ -318,6 +320,33 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         ...bot,
         remoteGrantMode: typeof bot.id === 'string' ? getBotGrantMode(policy, bot.id) : 'none',
       };
+    },
+  },
+
+  'projects.list': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const obj = value as { projects?: unknown[] };
+      if (!Array.isArray(obj.projects)) return value;
+      return {
+        ...obj,
+        projects: obj.projects
+          .filter((item): item is Record<string, unknown> => {
+            if (!item || typeof item !== 'object') return false;
+            const id = (item as { id?: unknown }).id;
+            return typeof id === 'string' && isProjectReadable(getProjectGrantMode(policy, id));
+          })
+          .map((item) => ({ ...item, remoteGrantMode: getProjectGrantMode(policy, String(item.id)) })),
+      };
+    },
+  },
+
+  'projects.get': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const obj = value as { project?: { id?: string } };
+      const pid = typeof obj.project?.id === 'string' ? obj.project.id : '';
+      return { ...obj, remoteGrantMode: pid ? getProjectGrantMode(policy, pid) : 'none' };
     },
   },
 

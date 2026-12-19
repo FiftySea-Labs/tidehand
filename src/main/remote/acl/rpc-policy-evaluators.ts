@@ -618,3 +618,39 @@ export const evalSteerActivePolicy: RpcAclEvaluator = (ctx, policy, input) => {
   if (!attachCheck.allowed) return attachCheck;
   return ctx.checkQuota(policy);
 };
+
+export const PROJECT_OWNER_ONLY_ACTIONS = [
+  'projects.create',
+  'projects.update',
+  'projects.archive',
+  'projects.delete',
+  'projects.linkEntity',
+  'projects.unlinkEntity',
+  'projects.automations.approve',
+  'projects.memory.put',
+  'projects.memory.delete',
+  'projects.config.exportBundle',
+  'projects.config.importBundle',
+] as const;
+
+export const PROJECT_READ_ACTIONS = [
+  'projects.get',
+  'projects.automations.status',
+  'projects.memory.list',
+  'projects.memory.get',
+  'projects.conversations.list',
+  'projects.conversations.forFile',
+  'projects.changes.list',
+  'projects.schedules.list',
+  'projects.files.classify',
+  'projects.files.listDir',
+  'projects.files.read',
+] as const;
+
+export const PROJECT_COLLABORATE_ACTIONS = [
+  'projects.files.write',
+  'projects.files.createEntry',
+  'projects.files.rename',
+  'projects.files.trash',
+  'projects.files.togglePin',
+] as const;

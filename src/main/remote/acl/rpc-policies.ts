@@ -8,11 +8,14 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
+  getProjectGrantMode,
   isBotReadable,
   isBotWritable,
   isGroupReadable,
   isGroupWritable,
   isOwnerPolicy,
+  isProjectCollaborator,
+  isProjectReadable,
   resolveRunAccess,
   resolveRunPrincipalId,
 } from './grants';
@@ -37,6 +40,9 @@ import {
   evalTransferInitPolicy,
   evalTurnChangesApplyPolicy,
   evalTurnChangesReadPolicy,
+  PROJECT_COLLABORATE_ACTIONS,
+  PROJECT_OWNER_ONLY_ACTIONS,
+  PROJECT_READ_ACTIONS,
 } from './rpc-policy-evaluators';
 import { OWNER_PRINCIPAL_ID, type AclDecision, type PrincipalAclPolicy } from './types';
 
@@ -108,6 +114,8 @@ export type RpcAclRule =
   | { kind: 'memory_read' }
   | { kind: 'memory_write'; checkQuota?: boolean }
   | { kind: 'workspace_bot_read' }
+  | { kind: 'project_read' }
+  | { kind: 'project_collaborate' }
   | { kind: 'custom'; preOwner?: RpcAclEvaluator; evaluate: RpcAclEvaluator };
 
 function readGroupSessionId(input: Data): string {
@@ -507,6 +515,9 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'botGroups.list',
       'flowGroups.list',
       'groupChats.list',
+      'projects.list',
+      'projects.conversations.evaluateRollover',
+      'projects.conversations.evaluateNudge',
       'sidebarPrefs.get',
       'sidebarPrefs.togglePin',
       'sidebarPrefs.setSortMode',
@@ -565,6 +576,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'groupChats.deletePreview',
       'groupChats.delete',
       'groupChats.createFromBot',
+      ...PROJECT_OWNER_ONLY_ACTIONS,
       'remote.botDeletePreview',
       'remote.botDelete',
       'remote.getPushPreferences',
@@ -1149,6 +1161,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       },
     },
   },
+  ruleEntries(PROJECT_READ_ACTIONS, { kind: 'project_read' }),
+  ruleEntries(PROJECT_COLLABORATE_ACTIONS, { kind: 'project_collaborate' }),
 );
 
 export function evaluateRpcAclPolicy(
@@ -1312,6 +1326,22 @@ export function evaluateRpcAclPolicy(
       const botId = ctx.readBotId(input);
       if (!botId || !isBotReadable(getBotGrantMode(policy, botId))) {
         return { allowed: false, code: 'BOT_NOT_FOUND' };
+      }
+      return { allowed: true };
+    }
+
+    case 'project_read':
+    case 'project_collaborate': {
+      const projectId =
+        typeof input.projectId === 'string'
+          ? input.projectId.trim()
+          : typeof input.id === 'string'
+            ? input.id.trim()
+            : '';
+      const mode = projectId ? getProjectGrantMode(policy, projectId) : 'none';
+      if (!projectId || !isProjectReadable(mode)) return { allowed: false, code: 'PROJECT_NOT_FOUND' };
+      if (rule.kind === 'project_collaborate' && !isProjectCollaborator(mode)) {
+        return { allowed: false, code: 'ACL_FORBIDDEN' };
       }
       return { allowed: true };
     }
