@@ -1030,6 +1030,44 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
     return projectWorkspaceTree(value);
   }
   if (
+    (action === 'projects.hostDirs.list' || action === 'projects.hostDirs.create') &&
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    // Owner-only host directory browsing: preserve validated home-confined directory paths verbatim.
+    const raw = value as Record<string, unknown>;
+    const projectHostDirEntry = (entry: unknown) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
+      const e = entry as Record<string, unknown>;
+      return {
+        name: typeof e.name === 'string' ? e.name : '',
+        path: typeof e.path === 'string' ? e.path : '',
+        hasGit: e.hasGit === true,
+        isObsidian: e.isObsidian === true,
+        ...(typeof e.alreadyBoundProjectId === 'string' ? { alreadyBoundProjectId: e.alreadyBoundProjectId } : {}),
+        canBind: e.canBind === true,
+      };
+    };
+    if (action === 'projects.hostDirs.create') {
+      return { entry: projectHostDirEntry(raw.entry) };
+    }
+    return {
+      currentPath: typeof raw.currentPath === 'string' ? raw.currentPath : '',
+      parentPath: typeof raw.parentPath === 'string' ? raw.parentPath : null,
+      canBindCurrent: raw.canBindCurrent === true,
+      roots: Array.isArray(raw.roots)
+        ? raw.roots
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+            .map((r) => ({
+              name: typeof r.name === 'string' ? r.name : '',
+              path: typeof r.path === 'string' ? r.path : '',
+            }))
+        : [],
+      entries: Array.isArray(raw.entries) ? raw.entries.map(projectHostDirEntry).filter(Boolean) : [],
+    };
+  }
+  if (
     (action === 'library.preview' ||
       action === 'projects.files.read' ||
       action === 'projects.files.thumb' ||

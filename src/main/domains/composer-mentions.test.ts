@@ -799,3 +799,151 @@ test('B-47b & B-27 SEC-03: @bot never falls back to private bot.role and non-own
     await h.cleanup();
   }
 });
+
+test('composer.mentionCatalog and resolveContextMentions scope files to projectId root and enforce excludedSubdirs & ACL', async () => {
+  const h = makeHarness();
+  try {
+    const projectDir = join(h.dir, 'project-vault');
+    mkdirSync(join(projectDir, '01-Public'), { recursive: true });
+    mkdirSync(join(projectDir, '99-Secret'), { recursive: true });
+    mkdirSync(join(projectDir, '.tidehand'), { recursive: true });
+    writeFileSync(join(projectDir, '01-Public/thesis.md'), 'PUBLIC_THESIS_CONTENT', 'utf8');
+    writeFileSync(join(projectDir, '99-Secret/private.md'), 'TOP_SECRET_ALPHA', 'utf8');
+    writeFileSync(join(projectDir, '.tidehand/project.json'), '{"name":"Vault"}', 'utf8');
+
+    // Create a BOT with NO workspacePath of its own, bound to the project.
+    const projBot = (await h.domains.handlers['bots.save']({
+      name: 'Project Analyst',
+      role: 'Analyze project docs',
+      provider: 'openai',
+      model: 'gpt-5',
+    })) as { id: string };
+    const unboundBot = (await h.domains.handlers['bots.save']({
+      name: 'Unbound Helper',
+      role: 'Other bot',
+      provider: 'openai',
+      model: 'gpt-5',
+    })) as { id: string };
+
+    const project = (
+      (await h.domains.handlers['projects.create']({
+        name: 'Research Vault',
+        rootPath: projectDir,
+        leadBotId: projBot.id,
+      })) as { project: { id: string } }
+    ).project;
+
+    // 1. Owner requesting mentionCatalog with explicit projectId lists project files (excluding .tidehand).
+    const ownerCatalog = (await h.domains.handlers['composer.mentionCatalog']({
+      botId: projBot.id,
+      projectId: project.id,
+      fileLimit: 200,
+    })) as { hasWorkspace: boolean; items: Array<{ kind: string; relPath?: string }> };
+    assert.equal(ownerCatalog.hasWorkspace, true);
+    const ownerPaths = ownerCatalog.items.filter((i) => i.kind === 'file').map((i) => i.relPath);
+    assert.ok(ownerPaths.includes('01-Public/thesis.md'));
+    assert.ok(ownerPaths.includes('99-Secret/private.md'));
+    assert.equal(
+      ownerPaths.some((p) => p?.includes('.tidehand')),
+      false,
+      '.tidehand metadata must never appear in mention catalog',
+    );
+
+    // 2. Unbound BOT passing projectId fails closed for workspace files.
+    const unboundCatalog = (await h.domains.handlers['composer.mentionCatalog']({
+      botId: unboundBot.id,
+      projectId: project.id,
+      fileLimit: 200,
+    })) as { hasWorkspace: boolean; items: Array<{ kind: string; relPath?: string }> };
+    assert.equal(unboundCatalog.hasWorkspace, false);
+    assert.equal(unboundCatalog.items.filter((i) => i.kind === 'file').length, 0);
+
+    // 3. Remote collaborator with workspaceBrowseAndDiff=false (default for shared guests!) and excludedSubdirs=['99-Secret']
+    //    STILL sees 01-Public inside the authorized project but never sees 99-Secret (P1-2).
+    const collab = h.aclStore.savePrincipal({
+      displayName: 'Collab Guest',
+      preset: 'family',
+      bots: { grants: { [projBot.id]: 'chat_isolated' } },
+      groups: { grants: {} },
+      flows: { grants: {}, canToggleSchedules: false },
+      projects: {
+        grants: { [project.id]: 'collaborate' },
+        scopes: { [project.id]: { conversationMode: 'isolated', excludedSubdirs: ['99-Secret'] } },
+      },
+      capabilities: {
+        workspaceBrowseAndDiff: false,
+        workspaceApplyUndo: false,
+        attachmentUpload: true,
+        memoryAccess: 'none',
+      },
+    });
+    const collabDevice = {
+      deviceId: 'dev-proj-collab',
+      deviceName: 'Collab Phone',
+      platform: 'ios',
+      principalId: collab.id,
+      capabilities: new Set(['composer-ux-v1', 'projects-v1', 'projects-v2']),
+    };
+    const collabRes = await h.gateway.dispatchInvoke(collabDevice, 'composer.mentionCatalog', {
+      botId: projBot.id,
+      projectId: project.id,
+      fileLimit: 200,
+    });
+    assert.equal(collabRes.ok, true);
+    const collabItems = (collabRes as { ok: true; value: { items: Array<{ kind: string; relPath?: string }> } }).value
+      .items;
+    const collabPaths = collabItems.filter((i) => i.kind === 'file').map((i) => i.relPath);
+    assert.ok(collabPaths.includes('01-Public/thesis.md'));
+    assert.equal(collabPaths.includes('99-Secret/private.md'), false);
+
+    // 4. Remote principal with project grant 'none' is denied at gateway ACL layer (anti-oracle).
+    const outsider = h.aclStore.savePrincipal({
+      displayName: 'Outsider',
+      preset: 'viewer',
+      bots: { grants: { [projBot.id]: 'read_only' } },
+      groups: { grants: {} },
+      flows: { grants: {}, canToggleSchedules: false },
+      projects: { grants: {} },
+      capabilities: {
+        workspaceBrowseAndDiff: true,
+        workspaceApplyUndo: false,
+        attachmentUpload: false,
+        memoryAccess: 'none',
+      },
+    });
+    const outsiderDevice = {
+      deviceId: 'dev-proj-outsider',
+      deviceName: 'Outsider Phone',
+      platform: 'ios',
+      principalId: outsider.id,
+      capabilities: new Set(['composer-ux-v1', 'projects-v1', 'projects-v2']),
+    };
+    const outsiderRes = await h.gateway.dispatchInvoke(outsiderDevice, 'composer.mentionCatalog', {
+      botId: projBot.id,
+      projectId: project.id,
+      fileLimit: 200,
+    });
+    assert.equal(outsiderRes.ok, false);
+    assert.equal((outsiderRes as { ok: false; error: { code: string } }).error.code, 'PROJECT_NOT_FOUND');
+
+    // 5. Project session send resolves @file directly from project.rootPath and blocks excludedSubdirs.
+    const projSess = (await h.domains.handlers['conversations.create']({
+      botId: projBot.id,
+      projectId: project.id,
+      origin: { kind: 'remote', principalId: collab.id },
+    })) as { id: string };
+    const sendRes = (await h.domains.handlers['conversations.send']({
+      botId: projBot.id,
+      sessionId: projSess.id,
+      requestId: 'req-proj-mention-1',
+      text: `Read ${formatMentionToken('file', '01-Public/thesis.md', 'thesis.md')} and ${formatMentionToken('file', '99-Secret/private.md', 'private.md')}`,
+      origin: { kind: 'remote', principalId: collab.id },
+    })) as { runId: string };
+    const prepared = await h.domains.prepare(h.store.get<Run>('runs', sendRes.runId)!);
+    const userPrompt = [...prepared.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    assert.ok(userPrompt.includes('PUBLIC_THESIS_CONTENT'));
+    assert.equal(userPrompt.includes('TOP_SECRET_ALPHA'), false);
+  } finally {
+    await h.cleanup();
+  }
+});

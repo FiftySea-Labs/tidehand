@@ -8,6 +8,7 @@ import { tMobile, type MobileLanguage } from '../../../i18n';
 import { selectPhotoFromCamera, selectPhotosFromLibrary } from '../../media/pickerClient';
 import type { MobileProjectDetail, MobileProjectFileReadResult } from '../projectClient';
 import { getSharedProjectOfflineCache, type ProjectCacheSecurityFence } from '../projectOfflineCache';
+import { joinProjectFrontmatter, splitProjectFrontmatter } from '../projectMarkdownHelpers';
 import { deleteMobileProjectDraft } from './mobileDraftStore';
 import type { MobilePropertyFieldSchema } from './MobileFrontmatterEditor';
 
@@ -323,9 +324,13 @@ export function useMobileProjectFileEditing(params: {
   const handleToggleReadCheckbox = useCallback(
     (taskIndex: number) => {
       if (!openedFile?.content) return;
-      const next = toggleMarkdownTaskCheckboxAt(openedFile.content, taskIndex);
-      if (!next) return;
-      void handleSaveFile(next);
+      const isMd = openedFile.ext === '.md' || openedFile.ext === '.markdown';
+      const { frontmatterBlock, body } = isMd
+        ? splitProjectFrontmatter(openedFile.content)
+        : { frontmatterBlock: '', body: openedFile.content };
+      const nextBody = toggleMarkdownTaskCheckboxAt(body, taskIndex);
+      if (!nextBody) return;
+      void handleSaveFile(isMd ? joinProjectFrontmatter(frontmatterBlock, nextBody) : nextBody);
     },
     [handleSaveFile, openedFile],
   );

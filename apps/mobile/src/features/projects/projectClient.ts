@@ -4,6 +4,7 @@ import {
   type ProjectGrantMode,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
+export type { RemoteRpcClient };
 import {
   downloadProjectFileChunked,
   uploadProjectFileChunked,
@@ -23,7 +24,12 @@ export interface MobileProjectQuickAction {
   icon?: string;
   kind: 'capture_modal' | 'a2ui_form' | 'run_flow' | 'dispatch_group' | 'prompt_bot' | 'run_automation';
   targetDir?: string;
+  flowKey?: string;
+  groupKey?: string;
+  formId?: string;
+  automationKey?: string;
   promptTemplate?: string;
+  promptForFiles?: boolean;
 }
 
 export interface MobileProjectSummary {
@@ -55,6 +61,7 @@ export interface MobileProjectDetail {
     immutableDirs?: string[];
     pinnedFiles?: string[];
     actions?: MobileProjectQuickAction[];
+    autoRolloverEnabled?: boolean;
     propertySchemas?: Record<
       string,
       {
@@ -262,7 +269,7 @@ export function canEditProjectRemotely(
   return grantMode === 'collaborate' || grantMode === 'manage';
 }
 
-function assertProjectsSupported(
+export function assertProjectsSupported(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
 ): RemoteRpcClient {
@@ -273,7 +280,7 @@ function assertProjectsSupported(
   return rpc;
 }
 
-function assertProjectsV2Supported(
+export function assertProjectsV2Supported(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
 ): RemoteRpcClient {
@@ -501,15 +508,16 @@ export async function readRemoteProjectMemory(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
   projectId: string,
+  fileName?: string,
 ): Promise<{ content: string; sha256: string; bytes: number }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
-  return active.invoke('projects.memory.get', { projectId });
+  return active.invoke('projects.memory.get', { projectId, ...(fileName ? { fileName } : {}) });
 }
 
 export async function writeRemoteProjectMemory(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
-  params: { projectId: string; content: string; expectedSha256?: string },
+  params: { projectId: string; content: string; expectedSha256?: string; fileName?: string },
 ): Promise<{ sha256: string; bytes: number }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.memory.put', params);

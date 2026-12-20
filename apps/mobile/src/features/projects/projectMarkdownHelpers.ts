@@ -17,12 +17,13 @@ function isValidFrontmatterInner(inner: string): boolean {
   let inBlock = false;
   for (const line of lines) {
     if (!line.trim() || /^\s*#/.test(line)) continue;
-    if (/^[A-Za-z0-9_.-]+\s*:/.test(line)) {
+    // Support ASCII, Unicode (e.g. CJK), and quoted YAML keys, plus zero-indent sequence items (`- item`).
+    if (/^(?:"[^"\n]+"|'[^'\n]+'|[^\s:#-][^:\n]*)\s*:/.test(line)) {
       hasKey = true;
       inBlock = true;
       continue;
     }
-    if (inBlock && /^[ \t]+/.test(line)) continue;
+    if (inBlock && (/^[ \t]+/.test(line) || /^-\s+/.test(line))) continue;
     return false;
   }
   return hasKey;
@@ -85,9 +86,103 @@ export function stripProjectFrontmatter(content: string): string {
   return splitProjectFrontmatter(content).body;
 }
 
+export const MOBILE_PROJECT_WIKI_LINK_SCHEME = 'tidehand-wiki://';
+
 /**
- * Formats Obsidian-style `[[target]]` / `[[target|label]]` wiki-links for read-only
- * Markdown preview while strictly preserving fenced code blocks and inline code spans.
+ * Decodes a `tidehand-wiki://` URL emitted by `formatProjectWikiLinksForPreview`.
+ */
+export function parseProjectWikiLinkUrl(url: string): string | null {
+  if (!url.startsWith(MOBILE_PROJECT_WIKI_LINK_SCHEME)) return null;
+  const encoded = url.slice(MOBILE_PROJECT_WIKI_LINK_SCHEME.length);
+  if (!encoded) return null;
+  try {
+    return decodeURIComponent(encoded).trim() || null;
+  } catch {
+    return encoded.trim() || null;
+  }
+}
+
+/**
+ * Strips any `#heading` anchor and normalizes a raw wiki-link target into a
+ * candidate relative file path stem for project lookup.
+ */
+export function normalizeProjectWikiTarget(rawTarget: string): { pathTarget: string; anchor?: string } {
+  const trimmed = rawTarget.trim();
+  const hashIdx = trimmed.indexOf('#');
+  const rawPath = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).trim();
+  const anchor = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim() || undefined : undefined;
+  const pathTarget = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return { pathTarget, ...(anchor ? { anchor } : {}) };
+}
+
+/**
+ * Matches a normalized wiki-link path target against candidate project file paths,
+ * preferring exact path match, `.md`-appended path match, basename/stem match, or
+ * path suffix match (case-insensitive).
+ */
+export function matchProjectWikiCandidate(pathTarget: string, candidateRelPaths: readonly string[]): string | null {
+  const target = pathTarget.trim().replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  if (!target) return null;
+  const withMd = target.endsWith('.md') || target.endsWith('.markdown') ? target : `${target}.md`;
+  let stemHit: string | null = null;
+  let suffixHit: string | null = null;
+  for (const rel of candidateRelPaths) {
+    const norm = rel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    if (norm === target || norm === withMd) return rel;
+    const base = norm.includes('/') ? norm.slice(norm.lastIndexOf('/') + 1) : norm;
+    const stem = base.replace(/\.(md|markdown)$/i, '');
+    if (!stemHit && (base === target || base === withMd || stem === target)) {
+      stemHit = rel;
+    }
+    if (!suffixHit && (norm.endsWith(`/${target}`) || norm.endsWith(`/${withMd}`))) {
+      suffixHit = rel;
+    }
+  }
+  return suffixHit ?? stemHit;
+}
+
+export function detectOpenWikiQuery(text: string, cursor: number): { start: number; query: string } | null {
+  const before = text.slice(0, Math.max(0, Math.min(cursor, text.length)));
+  const lastOpen = before.lastIndexOf('[[');
+  if (lastOpen < 0) return null;
+  const fragment = before.slice(lastOpen + 2);
+  if (/[\]\n|]/.test(fragment) || fragment.length > 60) return null;
+  return { start: lastOpen, query: fragment };
+}
+
+export interface MobileDocFindMatch {
+  lineNumber: number;
+  offset: number;
+  length: number;
+  preview: string;
+}
+
+export function findMatchesInMarkdown(content: string, rawQuery: string, limit = 40): MobileDocFindMatch[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+  const lines = content.split('\n');
+  const out: MobileDocFindMatch[] = [];
+  let offset = 0;
+  for (let i = 0; i < lines.length && out.length < limit; i++) {
+    const line = lines[i] ?? '';
+    const idx = line.toLowerCase().indexOf(q);
+    if (idx >= 0) {
+      out.push({
+        lineNumber: i + 1,
+        offset: offset + idx,
+        length: q.length,
+        preview: line.trim().slice(0, 120),
+      });
+    }
+    offset += line.length + 1;
+  }
+  return out;
+}
+
+/**
+ * Formats Obsidian-style `[[target]]` / `[[target|label]]` wiki-links into clickable
+ * `tidehand-wiki://` Markdown links for preview while strictly preserving fenced code
+ * blocks and inline code spans.
  */
 export function formatProjectWikiLinksForPreview(content: string): string {
   const lines = content.split('\n');
@@ -96,8 +191,10 @@ export function formatProjectWikiLinksForPreview(content: string): string {
 
   const replaceSegment = (segment: string) =>
     segment.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
-      const label = (rawLabel ?? rawTarget).trim();
-      return label ? `\`${label.replace(/`/g, '')}\`` : '';
+      const target = rawTarget.trim();
+      const label = (rawLabel ?? target).trim().replace(/[[\]]/g, '');
+      if (!target || !label) return '';
+      return `[${label}](${MOBILE_PROJECT_WIKI_LINK_SCHEME}${encodeURIComponent(target)})`;
     });
 
   return lines

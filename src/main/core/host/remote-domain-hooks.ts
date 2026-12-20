@@ -47,6 +47,7 @@ export interface RemoteDomainHooks {
   sessionChanged?: (botId: string, sessionId: string) => void;
   skillsHotReload?: (skillId: string) => void;
   projectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  aclChanged?: (principalId: string) => void;
 }
 
 /**
@@ -62,6 +63,7 @@ export function bindRemoteDomainHooks(
       'emitSidebarChanged' | 'emitGroupSessionsChanged' | 'emitBotSessionsChanged' | 'emitProjectFsChanged'
     >;
     onSkillsChanged: (skillId: string) => void;
+    onAclChanged?: (principalId: string) => void;
   },
 ): void {
   hooks.botGroupsChanged = () => {
@@ -87,6 +89,32 @@ export function bindRemoteDomainHooks(
   };
   hooks.projectFsChanged = (event) => {
     deps.eventBus.emitProjectFsChanged(event);
+  };
+  hooks.aclChanged = (principalId) => {
+    deps.onAclChanged?.(principalId);
+  };
+}
+
+export function createProjectHostDomainCallbacks(deps: {
+  remoteHooks: RemoteDomainHooks;
+  onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  onChange: (hint?: { scopes?: string[] }) => void;
+}) {
+  return {
+    onProjectFsChanged: (event: ProjectFsDeltaEvent) => {
+      deps.onProjectFsChanged?.(event);
+      deps.remoteHooks.projectFsChanged?.(event);
+      deps.onChange({
+        scopes:
+          event.manifestChanged || event.automationsChanged || event.memoryChanged
+            ? ['projects', 'schedules', 'project_files']
+            : ['project_files'],
+      });
+    },
+    onAclChanged: (principalId: string) => {
+      deps.remoteHooks.aclChanged?.(principalId);
+      deps.onChange({ scopes: ['remote'] });
+    },
   };
 }
 

@@ -174,7 +174,16 @@ export interface MobileSideQuestionResult {
   model?: string;
 }
 
-export type MobileGlobalSearchKind = 'bot' | 'group_chat' | 'flow' | 'session' | 'message' | 'schedule' | 'memory';
+export type MobileGlobalSearchKind =
+  | 'bot'
+  | 'group_chat'
+  | 'flow'
+  | 'session'
+  | 'message'
+  | 'schedule'
+  | 'memory'
+  | 'project'
+  | 'project_file';
 
 export interface MobileGlobalSearchHit {
   kind: MobileGlobalSearchKind;
@@ -184,6 +193,8 @@ export interface MobileGlobalSearchHit {
   path: string;
   botId?: string;
   groupChatId?: string;
+  projectId?: string;
+  relPath?: string;
   sessionId?: string;
   messageId?: string;
   updatedAt?: number;

@@ -197,13 +197,13 @@ export function BotComposer(props: BotComposerProps) {
       const active = trigger();
       if (active?.mode !== 'mention') return '';
       const truncatedQuery = catalogTruncated() ? active.query.trim() : '';
-      return `${props.bot.id}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
+      return `${props.bot.id}\u0000${props.projectId ?? ''}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
     },
     (fetchKey) => {
       if (!fetchKey) return;
-      const [botId, , query] = fetchKey.split('\u0000');
+      const [botId, projectId, , query] = fetchKey.split('\u0000');
       if (!botId) return;
-      const cacheKey = `bot:${botId}`;
+      const cacheKey = projectId ? `bot:${botId}:project:${projectId}` : `bot:${botId}`;
       const cached = getCachedMentionCatalog(cacheKey);
       if (cached) {
         setCatalogTruncated(Boolean(cached.truncatedFiles));
@@ -219,6 +219,7 @@ export function BotComposer(props: BotComposerProps) {
         setCatalogLoading(true);
         void invoke<MentionCatalogResponse>('composer.mentionCatalog', {
           botId,
+          ...(projectId ? { projectId } : {}),
           ...(query ? { query } : {}),
           fileLimit: 600,
         })

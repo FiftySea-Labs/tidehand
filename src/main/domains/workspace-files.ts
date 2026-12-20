@@ -4,7 +4,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { doesPathContainExcludedSubdir, findProjectForExecutor, isPathInExcludedSubdir } from '../policy/project-scope';
+import {
+  doesPathContainExcludedSubdir,
+  findProjectForExecutor,
+  isPathInExcludedSubdir,
+  isProjectMetadataRelPath,
+} from '../policy/project-scope';
 import {
   getProjectExcludedSubdirs,
   getProjectGrantMode,
@@ -926,6 +931,7 @@ export function createWorkspaceFiles(
     rawQuery = '',
     maxEntries = 600,
     principalId: string = OWNER_PRINCIPAL_ID,
+    overrideProjectRoot?: { projectId: string; rootPath: string },
   ): Promise<{
     hasWorkspace: boolean;
     truncated: boolean;
@@ -938,8 +944,18 @@ export function createWorkspaceFiles(
       return { hasWorkspace: false, truncated: false, items: [] };
     }
     const isExcluded = buildExclusionPredicate(principalId);
-    const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
-    const roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
+    let roots: Array<{ root: string; label: string; writable: boolean }>;
+    if (overrideProjectRoot?.rootPath) {
+      try {
+        const realProjectRoot = await realpath(overrideProjectRoot.rootPath);
+        roots = [{ root: realProjectRoot, label: basename(realProjectRoot) || 'project', writable: true }];
+      } catch {
+        return { hasWorkspace: false, truncated: false, items: [] };
+      }
+    } else {
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+      roots = await resolveApprovedRootsAsync(store, botId, effectiveWsPath);
+    }
     if (!roots.length) return { hasWorkspace: false, truncated: false, items: [] };
 
     const q = normalizeSearchText(rawQuery.trim());
@@ -989,6 +1005,9 @@ export function createWorkspaceFiles(
           truncated = true;
           break;
         }
+        if (overrideProjectRoot && isProjectMetadataRelPath(entry.rel)) {
+          continue;
+        }
         scanned++;
         const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
         const basenameHit = !q || (!isPathQuery && normalizeSearchText(entry.name).includes(q));
@@ -1029,6 +1048,7 @@ export function createWorkspaceFiles(
     requestedRelPath: string,
     maxInlineBytes = 10_000,
     principalId: string = OWNER_PRINCIPAL_ID,
+    overrideProjectRoot?: { projectId: string; rootPath: string },
   ): Promise<
     | { kind: 'file'; displayPath: string; bytes: number; excerpt?: string; truncated?: boolean; binary?: boolean }
     | { kind: 'dir'; displayPath: string; entries: string[]; truncated: boolean }
@@ -1041,8 +1061,19 @@ export function createWorkspaceFiles(
       return undefined;
     }
     const isExcluded = buildExclusionPredicate(principalId);
-    const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
-    const roots = resolveApprovedRoots(store, botId, effectiveWsPath);
+    let roots: Array<{ root: string; label: string; writable: boolean }>;
+    if (overrideProjectRoot?.rootPath) {
+      if (isProjectMetadataRelPath(requestedRelPath)) return undefined;
+      try {
+        const realProjectRoot = realpathSync(overrideProjectRoot.rootPath);
+        roots = [{ root: realProjectRoot, label: basename(realProjectRoot) || 'project', writable: true }];
+      } catch {
+        return undefined;
+      }
+    } else {
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath);
+      roots = resolveApprovedRoots(store, botId, effectiveWsPath);
+    }
     if (!roots.length) return undefined;
 
     // Resolve multi-root prefixed displayPath (`rootLabel/rel`) or primary root relative path.

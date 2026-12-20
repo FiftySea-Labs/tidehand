@@ -1,0 +1,288 @@
+import type { Href } from 'expo-router';
+import { Alert } from 'react-native';
+import { FlowRunInputSheet } from '../../components/FlowRunInputSheet';
+import { ScheduleEditorModal } from '../../components/ScheduleEditorModal';
+import { useRemoteActions } from '../../context/RemoteAppContext';
+import type { MobileBotSummary } from '../bots/botChatStore';
+import type { MobileFlowSummary } from '../flows/flowStore';
+import type { MobileGroupChat } from '../groups/groupChatStore';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import type { MobileTheme } from '../../theme/tokens';
+import { MobileConflictSheet } from './editor/MobileConflictSheet';
+import { MobileProjectConversationsSheet } from './MobileProjectConversationsSheet';
+import { MobileProjectSettingsSheet } from './MobileProjectSettingsSheet';
+import { MobileProjectSharingPanel } from './MobileProjectSharingSheet';
+import { MobileProjectModals, type MobileProjectEntryDialogState } from './MobileProjectSheets';
+import type {
+  MobileProjectConversationSummary,
+  MobileProjectDetail,
+  MobileProjectFileEntry,
+  MobileProjectFileReadResult,
+  MobileProjectSummary,
+} from './projectClient';
+
+export function MobileProjectStudioOverlays(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  projectId?: string;
+  detail: MobileProjectDetail | null;
+  isOwner: boolean;
+  isOnline: boolean;
+  supportsV2: boolean;
+  supportsV3: boolean;
+  canChatInProject: boolean;
+  savingFile: boolean;
+  bots: readonly MobileBotSummary[];
+  groupChats: readonly MobileGroupChat[];
+  flows: readonly MobileFlowSummary[];
+  projects: readonly MobileProjectSummary[];
+  boundMembers: Array<{ kind: 'bot' | 'group'; id: string; name: string }>;
+  activeEntity: { kind: 'bot' | 'group'; id: string } | null;
+  allConvs: readonly MobileProjectConversationSummary[];
+  effectiveSessionId?: string;
+  openedFile: MobileProjectFileReadResult | null;
+  switcherOpen: boolean;
+  projectSwitcherOpen: boolean;
+  settingsOpen: boolean;
+  historySheetOpen: boolean;
+  scheduleEditorOpen: boolean;
+  runInputFlow: MobileFlowSummary | null;
+  captureSheet: { title: string; targetDir: string; text: string } | null;
+  entryMenuTarget: MobileProjectFileEntry | null;
+  entryDialog: MobileProjectEntryDialogState;
+  conflictSheetProps: {
+    visible: boolean;
+    relPath: string;
+    diskContent: string;
+    localContent: string;
+    onReloadDisk: () => void;
+    onSaveCopy: () => void;
+    onOverwriteDisk: () => void;
+    onClose: () => void;
+  };
+  onCloseSwitcher: () => void;
+  onSelectMember: (member: { kind: 'bot' | 'group'; id: string }) => void;
+  onCloseProjectSwitcher: () => void;
+  onSelectProject: (nextId: string) => void;
+  onChangeCaptureText: (text: string) => void;
+  onCloseCapture: () => void;
+  onSubmitCapture: () => void;
+  onCloseEntryMenu: () => void;
+  onStartRename: (target: MobileProjectFileEntry) => void;
+  onStartMove: (target: MobileProjectFileEntry) => void;
+  onClearOpenedFile: () => void;
+  onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
+  onSubmitEntryDialog: () => void;
+  onCloseSettings: () => void;
+  onCloseRunInputFlow: () => void;
+  onCloseScheduleEditor: () => void;
+  onCloseHistorySheet: () => void;
+  onSelectHistoryConversation: (conv: MobileProjectConversationSummary) => void;
+  onCreateFreshSession: () => void;
+  onRefreshMetadata: () => Promise<void>;
+  onRefreshDir: () => Promise<void>;
+  onNavigateBack: () => void;
+  onPushRoute: (href: Href) => void;
+}) {
+  const { theme, language, projectId, detail } = props;
+  const {
+    updateProject,
+    archiveProject,
+    deleteProject,
+    linkProjectEntity,
+    unlinkProjectEntity,
+    listProjectMemoryFiles,
+    deleteProjectMemoryFile,
+    listProjectMemoryProposals,
+    applyProjectMemoryProposal,
+    rejectProjectMemoryProposal,
+    exportProjectConfigBundle,
+    importProjectConfigBundle,
+    rebuildProjectIndex,
+    listProjectSharing,
+    updateProjectSharing,
+    listProjectDir,
+    readProjectMemory,
+    writeProjectMemory,
+    trashProjectEntry,
+    togglePinProjectFile,
+    listBotConversations,
+    uploadAttachment,
+    previewSchedule,
+    saveSchedule,
+    startFlow,
+  } = useRemoteActions();
+
+  return (
+    <>
+      <MobileProjectModals
+        theme={theme}
+        language={language}
+        isOwner={props.isOwner && props.isOnline}
+        supportsV2={props.supportsV2}
+        switcherOpen={props.switcherOpen}
+        onCloseSwitcher={props.onCloseSwitcher}
+        boundMembers={props.boundMembers}
+        activeEntity={props.activeEntity}
+        onSelectMember={props.onSelectMember}
+        projectSwitcherOpen={props.projectSwitcherOpen}
+        onCloseProjectSwitcher={props.onCloseProjectSwitcher}
+        allProjects={props.projects}
+        currentProjectId={projectId}
+        onSelectProject={props.onSelectProject}
+        captureSheet={props.captureSheet}
+        onChangeCaptureText={props.onChangeCaptureText}
+        onCloseCapture={props.onCloseCapture}
+        onSubmitCapture={props.onSubmitCapture}
+        entryMenuTarget={props.entryMenuTarget}
+        onCloseEntryMenu={props.onCloseEntryMenu}
+        onPinToggle={(target) => {
+          if (projectId)
+            void togglePinProjectFile({ projectId, relPath: target.relPath }).then(() => props.onRefreshDir());
+        }}
+        onStartRename={props.onStartRename}
+        onStartMove={props.onStartMove}
+        onListDir={projectId ? (d) => listProjectDir({ projectId, relDir: d }) : undefined}
+        onDeleteEntry={(target) => {
+          if (!projectId) return;
+          Alert.alert(
+            tMobile(language, 'mobile.projects.deleteConfirmTitle'),
+            tMobile(language, 'mobile.projects.deleteConfirmDesc', { name: target.name }),
+            [
+              { text: tMobile(language, 'mobile.projects.cancel'), style: 'cancel' },
+              {
+                text: tMobile(language, 'mobile.projects.delete'),
+                style: 'destructive',
+                onPress: () => {
+                  void trashProjectEntry({ projectId, relPath: target.relPath }).then(() => {
+                    if (props.openedFile?.relPath === target.relPath) props.onClearOpenedFile();
+                    return props.onRefreshDir();
+                  });
+                },
+              },
+            ],
+          );
+        }}
+        entryDialog={props.entryDialog}
+        onChangeEntryDialog={props.onChangeEntryDialog}
+        onSubmitEntryDialog={props.onSubmitEntryDialog}
+      />
+
+      <MobileProjectSettingsSheet
+        visible={props.settingsOpen}
+        theme={theme}
+        language={language}
+        detail={detail}
+        supportsV2={props.supportsV2}
+        supportsV3={props.supportsV3}
+        allBots={props.bots}
+        allGroups={props.groupChats}
+        allFlows={props.flows}
+        sharingSlot={
+          projectId && props.supportsV3 && props.isOwner && props.isOnline ? (
+            <MobileProjectSharingPanel
+              theme={theme}
+              language={language}
+              projectId={projectId}
+              onListDir={(d) => listProjectDir({ projectId, relDir: d })}
+              onListSharing={() => listProjectSharing(projectId)}
+              onUpdateSharing={(params) => updateProjectSharing({ projectId, ...params })}
+            />
+          ) : undefined
+        }
+        onListDir={(d) => listProjectDir({ projectId: projectId!, relDir: d })}
+        onUpdateProject={async (patch) => {
+          if (!projectId || !detail) return;
+          await updateProject({ projectId, expectedVersion: detail.project.version, ...patch });
+          await props.onRefreshMetadata();
+        }}
+        onLinkEntity={async (kind, entityId) => {
+          if (!projectId) return;
+          await linkProjectEntity({ projectId, kind, entityId });
+          await props.onRefreshMetadata();
+        }}
+        onUnlinkEntity={async (kind, entityId) => {
+          if (!projectId) return;
+          await unlinkProjectEntity({ projectId, kind, entityId });
+          await props.onRefreshMetadata();
+        }}
+        onReadMemory={(fileName) => readProjectMemory(projectId!, fileName)}
+        onWriteMemory={async (content, expectedSha256, fileName) => {
+          await writeProjectMemory({ projectId: projectId!, content, expectedSha256, fileName });
+        }}
+        onListMemoryFiles={() => listProjectMemoryFiles(projectId!)}
+        onDeleteMemoryFile={async (fileName) => {
+          await deleteProjectMemoryFile(projectId!, fileName);
+        }}
+        onListProposals={() => listProjectMemoryProposals(projectId!, 'pending')}
+        onApplyProposal={async (proposalId, forceOverwrite) => {
+          await applyProjectMemoryProposal({ projectId: projectId!, proposalId, forceOverwrite });
+          await props.onRefreshMetadata();
+        }}
+        onRejectProposal={async (proposalId) => {
+          await rejectProjectMemoryProposal({ projectId: projectId!, proposalId });
+          await props.onRefreshMetadata();
+        }}
+        onRebuildIndex={props.supportsV2 ? () => rebuildProjectIndex(projectId!) : undefined}
+        onExportBundle={() => exportProjectConfigBundle(projectId!)}
+        onImportBundle={async (bundle) => {
+          await importProjectConfigBundle({ projectId: projectId!, bundle });
+          await props.onRefreshMetadata();
+        }}
+        onArchiveProject={async (archived) => {
+          await archiveProject({ projectId: projectId!, archived });
+          props.onNavigateBack();
+        }}
+        onDeleteProject={async (removeMetadataDir) => {
+          await deleteProject({ projectId: projectId!, removeMetadataDir });
+          props.onNavigateBack();
+        }}
+        onClose={props.onCloseSettings}
+      />
+
+      <FlowRunInputSheet
+        visible={Boolean(props.runInputFlow)}
+        language={language}
+        flow={props.runInputFlow}
+        onUploadAttachment={uploadAttachment}
+        onStartFlow={(flowId, payload, fields, opts) => startFlow(flowId, payload, fields, opts)}
+        onStarted={(runId) => {
+          props.onCloseRunInputFlow();
+          props.onPushRoute(`/runs/${encodeURIComponent(runId)}` as Href);
+        }}
+        onClose={props.onCloseRunInputFlow}
+      />
+
+      <ScheduleEditorModal
+        visible={props.scheduleEditorOpen}
+        language={language}
+        bots={props.bots}
+        flows={props.flows}
+        sessions={[]}
+        onLoadBotSessions={listBotConversations}
+        defaultTarget={detail?.project.leadBotId ? { mode: 'bot', targetId: detail.project.leadBotId } : undefined}
+        onPreview={previewSchedule}
+        onSave={async (input) => {
+          const saved = await saveSchedule({ ...input, ...(projectId ? { projectId } : {}) });
+          await props.onRefreshMetadata();
+          return saved;
+        }}
+        onClose={props.onCloseScheduleEditor}
+      />
+
+      <MobileProjectConversationsSheet
+        visible={props.historySheetOpen}
+        theme={theme}
+        language={language}
+        conversations={props.allConvs}
+        activeSessionId={props.effectiveSessionId}
+        canCreateNewChat={props.canChatInProject}
+        onSelectConversation={props.onSelectHistoryConversation}
+        onCreateNewChat={props.onCreateFreshSession}
+        onClose={props.onCloseHistorySheet}
+      />
+
+      <MobileConflictSheet theme={theme} language={language} busy={props.savingFile} {...props.conflictSheetProps} />
+    </>
+  );
+}

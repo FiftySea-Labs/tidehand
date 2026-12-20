@@ -23,6 +23,7 @@ export const BASE_REMOTE_GATEWAY_CAPABILITIES = [
   'group-chat-v1',
   'projects-v1',
   'projects-v2',
+  'projects-v3',
   'mobile-manage-v1',
   'attachment-download-v1',
   ATTACHMENT_PREVIEW_CAPABILITY,

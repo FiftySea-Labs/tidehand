@@ -193,7 +193,9 @@ export default function IncomingShareScreen() {
         });
         if (shouldTriggerLead && created?.relPath) {
           try {
-            const conv = await createBotConversation(selectedProject.leadBotId);
+            const conv = await createBotConversation(selectedProject.leadBotId, undefined, {
+              projectId: selectedProject.id,
+            });
             if (conv?.id) {
               const prompt = trimmedNote
                 ? `Saved \`${created.relPath}\` into this project.\n\nNote: ${trimmedNote}\n\nPlease review and summarize it.`

@@ -429,6 +429,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     async (params: {
       botId?: string;
       groupChatId?: string;
+      projectId?: string;
       query?: string;
       fileLimit?: number;
     }): Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }> => {
@@ -442,6 +443,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           }>('composer.mentionCatalog', {
             ...(params.botId ? { botId: params.botId } : {}),
             ...(params.groupChatId ? { groupChatId: params.groupChatId } : {}),
+            ...(params.projectId ? { projectId: params.projectId } : {}),
             ...(params.query ? { query: params.query } : {}),
             fileLimit: params.fileLimit ?? 600,
           });

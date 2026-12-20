@@ -21,6 +21,7 @@ import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowEditorModal } from '../../src/components/FlowEditorModal';
 import { FlowRunInputSheet } from '../../src/components/FlowRunInputSheet';
+import { resolveGlobalSearchProjectHref } from '../../src/features/projects/projectGovernanceClient';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { MobileGroupFilterBar } from '../../src/components/MobileGroupFilterBar';
 import { MobilePinnedDock } from '../../src/components/MobilePinnedDock';
@@ -940,7 +941,10 @@ export default function FlowsTab() {
         language={language}
         onSearch={searchGlobal}
         onSelectHit={(hit) => {
-          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+          const projectHref = resolveGlobalSearchProjectHref(hit);
+          if (projectHref) {
+            router.push(projectHref as never);
+          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
             router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}`);
           } else if (hit.kind === 'flow') {
             router.push(`/flows/${encodeURIComponent(hit.id)}`);

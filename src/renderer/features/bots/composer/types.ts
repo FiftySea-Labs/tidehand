@@ -12,6 +12,7 @@ export type ComposerSubmitResult = void | boolean | Promise<boolean | void>;
 export interface BotComposerProps {
   bot: Bot;
   session?: Conversation;
+  projectId?: string;
   models?: ModelDirectory;
   activeRun?: Run;
   pendingAskUser?: boolean;

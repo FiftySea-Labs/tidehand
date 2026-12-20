@@ -1,4 +1,5 @@
 import type { createAttention } from '../runtime/attention';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { TrackProcess } from '../runtime/process-registry';
 import {
   HostError,
@@ -97,6 +98,7 @@ export interface CreateDomainsOptions {
   onSkillsHotReload?: (skillId: string) => void;
   onWorkspaceFilesChanged?: () => void;
   onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  onAclChanged?: (principalId: string) => void;
   registerProjectProposalRejectUndo?: (proposalId: string, principalId: string) => string;
   trashItem?: (targetPath: string) => Promise<void>;
   now?: () => number;
@@ -328,6 +330,7 @@ export function createDomains(
     onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
     onWatcherChanged: (watcherId) => watchersRef?.syncWatcher(watcherId),
     onProjectFsChanged: options.onProjectFsChanged,
+    onAclChanged: options.onAclChanged,
     registerProjectProposalRejectUndo: options.registerProjectProposalRejectUndo,
     getModels: () => bridges.models,
     getSecrets: () => secrets as import('../models/types').Secrets | undefined,
@@ -724,9 +727,20 @@ export function createDomains(
     const principalPolicy = resolveEffectiveRunPolicy(aclStore, run);
     const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
     const nonOwnerChannelDm = isNonOwnerChannelDm(run);
+    const sessionProjectId = (() => {
+      const sid = run.request.target.sessionId;
+      if (!sid) return undefined;
+      if (run.request.trigger === 'group_message') {
+        const gs = store.get<{ id: string; projectId?: string }>(STORE_TABLES.group_sessions, sid);
+        return typeof gs?.projectId === 'string' && gs.projectId.trim() ? gs.projectId.trim() : undefined;
+      }
+      const bs = store.get<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions, sid);
+      return typeof bs?.projectId === 'string' && bs.projectId.trim() ? bs.projectId.trim() : undefined;
+    })();
     const block = await composerMentions.resolveContextMentions({
       botId: run.request.executor.id,
       groupChatId: run.request.target.groupChatId,
+      ...(sessionProjectId ? { projectId: sessionProjectId } : {}),
       isGroupChat: run.request.trigger === 'group_message',
       rawText,
       contextRefs,

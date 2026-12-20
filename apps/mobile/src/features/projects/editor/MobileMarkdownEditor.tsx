@@ -24,6 +24,13 @@ import {
 import { Reicon } from '../../../components/Reicon';
 import { translateForMobile, type MobileLanguage } from '../../../i18n';
 import type { MobileTheme } from '../../../theme/tokens';
+import { detectOpenWikiQuery } from '../projectMarkdownHelpers';
+
+export interface MobileEditorSelectionSnapshot {
+  start: number;
+  end: number;
+  text: string;
+}
 
 export function MobileMarkdownEditor(props: {
   theme: MobileTheme;
@@ -31,9 +38,14 @@ export function MobileMarkdownEditor(props: {
   value: string;
   isMarkdown: boolean;
   canInsertImage?: boolean;
+  canAiInlineEdit?: boolean;
   uploadingImage?: boolean;
+  jumpToOffset?: { offset: number; length?: number; seq: number } | null;
   onChange: (next: string) => void;
   onPickInsertImage?: (source: 'camera' | 'photos') => Promise<string | null>;
+  onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
+  onRequestAiInlineEdit?: (sel: MobileEditorSelectionSnapshot) => void;
+  onAskAiSelection?: (selectedText: string) => void;
 }) {
   const { theme, language } = props;
   const c = theme.colors;
@@ -48,6 +60,44 @@ export function MobileMarkdownEditor(props: {
     end: props.value.length,
   });
   const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [wikiQuery, setWikiQuery] = useState<{ start: number; query: string } | null>(null);
+  const [wikiHits, setWikiHits] = useState<Array<{ relPath: string; title: string }>>([]);
+
+  useEffect(() => {
+    if (!props.jumpToOffset) return;
+    const pos = Math.max(0, Math.min(props.jumpToOffset.offset, valueRef.current.length));
+    const end = Math.min(valueRef.current.length, pos + (props.jumpToOffset.length ?? 0));
+    selectionRef.current = { start: pos, end };
+    setHasSelection(end > pos);
+    setPendingSelection({ start: pos, end });
+    const timer = setTimeout(() => {
+      if (mountedRef.current) setPendingSelection(undefined);
+    }, 48);
+    return () => clearTimeout(timer);
+  }, [props.jumpToOffset?.seq]);
+
+  useEffect(() => {
+    if (!props.isMarkdown || !wikiQuery || !props.onSearchWikiTargets) {
+      setWikiHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void props
+        .onSearchWikiTargets?.(wikiQuery.query)
+        .then((hits) => {
+          if (!cancelled) setWikiHits(hits.slice(0, 8));
+        })
+        .catch(() => {
+          if (!cancelled) setWikiHits([]);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [props.isMarkdown, props.onSearchWikiTargets, wikiQuery?.query, wikiQuery?.start]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -123,7 +173,51 @@ export function MobileMarkdownEditor(props: {
   };
 
   const handleSelectionChange = (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
-    selectionRef.current = e.nativeEvent.selection;
+    const sel = e.nativeEvent.selection;
+    selectionRef.current = sel;
+    setHasSelection(Math.abs(sel.end - sel.start) > 0);
+    if (props.isMarkdown && props.onSearchWikiTargets) {
+      setWikiQuery(detectOpenWikiQuery(valueRef.current, sel.end));
+    }
+  };
+
+  const handleTextChange = (nextText: string) => {
+    props.onChange(nextText);
+    if (props.isMarkdown && props.onSearchWikiTargets) {
+      const approxCursor = Math.min(
+        selectionRef.current.end + (nextText.length - valueRef.current.length),
+        nextText.length,
+      );
+      setWikiQuery(detectOpenWikiQuery(nextText, Math.max(0, approxCursor)));
+    }
+  };
+
+  const completeWikiTarget = (relPath: string) => {
+    if (!wikiQuery) return;
+    const live = valueRef.current;
+    const cursor = Math.max(wikiQuery.start + 2, Math.min(selectionRef.current.end, live.length));
+    const stem = relPath.replace(/\.(md|markdown)$/i, '');
+    const insert = `[[${stem}]]`;
+    const nextText = `${live.slice(0, wikiQuery.start)}${insert}${live.slice(cursor)}`;
+    const nextPos = wikiQuery.start + insert.length;
+    setWikiQuery(null);
+    setWikiHits([]);
+    applyEdit({
+      text: nextText,
+      changeFrom: wikiQuery.start,
+      changeTo: cursor,
+      insertedText: insert,
+      selectionStart: nextPos,
+      selectionEnd: nextPos,
+    });
+  };
+
+  const currentSelectionSnapshot = (): MobileEditorSelectionSnapshot | null => {
+    const live = valueRef.current;
+    const from = Math.max(0, Math.min(selectionRef.current.start, selectionRef.current.end, live.length));
+    const to = Math.max(from, Math.min(Math.max(selectionRef.current.start, selectionRef.current.end), live.length));
+    if (to <= from) return null;
+    return { start: from, end: to, text: live.slice(from, to) };
   };
 
   const buttons: Array<{ label: string; onPress: () => void }> = [
@@ -211,6 +305,56 @@ export function MobileMarkdownEditor(props: {
 
   return (
     <View style={styles.root}>
+      {props.isMarkdown && hasSelection && (props.canAiInlineEdit || props.onAskAiSelection) ? (
+        <View style={styles.selectionAiBar}>
+          {props.canAiInlineEdit && props.onRequestAiInlineEdit ? (
+            <Pressable
+              onPress={() => {
+                const snap = currentSelectionSnapshot();
+                if (snap) props.onRequestAiInlineEdit?.(snap);
+              }}
+              style={[styles.aiChip, { backgroundColor: c.ctaNeutral }]}
+              testID="projectEditor.aiInlineEdit"
+            >
+              <Reicon name="sparkles" color={c.onCtaNeutral} size={12} boxSize={14} />
+              <Text style={[styles.aiChipText, { color: c.onCtaNeutral }]}>{t('mobile.projects.aiInlineTrigger')}</Text>
+            </Pressable>
+          ) : null}
+          {props.onAskAiSelection ? (
+            <Pressable
+              onPress={() => {
+                const snap = currentSelectionSnapshot();
+                if (snap) props.onAskAiSelection?.(snap.text);
+              }}
+              style={[styles.aiGhostChip, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
+            >
+              <Text style={[styles.aiGhostText, { color: c.text }]}>{t('mobile.projects.aiAskSelection')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {props.isMarkdown && wikiQuery && wikiHits.length > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="always"
+          contentContainerStyle={styles.toolbar}
+        >
+          {wikiHits.map((hit) => (
+            <Pressable
+              key={hit.relPath}
+              onPress={() => completeWikiTarget(hit.relPath)}
+              style={[styles.wikiChip, { backgroundColor: c.selected, borderColor: c.border }]}
+            >
+              <Text style={[styles.wikiChipText, { color: c.text }]} numberOfLines={1}>
+                [[{hit.title || hit.relPath}]]
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : null}
+
       {props.isMarkdown ? (
         <ScrollView
           horizontal
@@ -250,7 +394,7 @@ export function MobileMarkdownEditor(props: {
         multiline
         value={props.value}
         selection={pendingSelection}
-        onChangeText={props.onChange}
+        onChangeText={handleTextChange}
         onSelectionChange={handleSelectionChange}
         textAlignVertical="top"
         style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
@@ -306,5 +450,43 @@ const styles = StyleSheet.create({
   statsText: {
     fontSize: 11.5,
     fontVariant: ['tabular-nums'],
+  },
+  selectionAiBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  aiChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  aiChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  aiGhostChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  aiGhostText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  wikiChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 200,
+  },
+  wikiChipText: {
+    fontSize: 12,
+    fontWeight: '500',
   },
 });

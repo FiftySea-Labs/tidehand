@@ -25,8 +25,11 @@ import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
+import { MobileProjectCreateSheet } from '../../src/features/projects/MobileProjectCreateSheet';
+import { resolveGlobalSearchProjectHref } from '../../src/features/projects/projectGovernanceClient';
 import { MobileProjectIdentityBadge } from '../../src/features/projects/MobileProjectPrimitives';
 import { hostSupportsProjects, type MobileProjectSummary } from '../../src/features/projects/projectClient';
+import { hostSupportsProjectsV3 } from '../../src/features/projects/projectV3Client';
 import { isStaleProjectsLoad, resolveProjectsTabViewState } from '../../src/features/projects/projectsTabState';
 import { canGlobalSearchOnHost, canViewLibraryOnHost } from '../../src/features/security/aclPermissions';
 import { tMobile } from '../../src/i18n';
@@ -39,26 +42,32 @@ export default function ProjectsTab() {
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
-  const { listProjects, searchGlobal } = useRemoteActions();
-  const { language, hostCapabilities, connectionState, activeHost, demoMode, hydrationState } = useHostSessionStore(
-    useShallow((s) => ({
-      language: s.language,
-      hostCapabilities: s.hostCapabilities,
-      connectionState: s.connectionState,
-      activeHost: s.activeHost,
-      demoMode: s.demoMode,
-      hydrationState: s.hydrationState,
-    })),
-  );
+  const { listProjects, searchGlobal, listHostDirs, createHostDir, listProjectTemplates, createProject } =
+    useRemoteActions();
+  const { language, effectiveAcl, hostCapabilities, connectionState, activeHost, demoMode, hydrationState } =
+    useHostSessionStore(
+      useShallow((s) => ({
+        language: s.language,
+        effectiveAcl: s.effectiveAcl,
+        hostCapabilities: s.hostCapabilities,
+        connectionState: s.connectionState,
+        activeHost: s.activeHost,
+        demoMode: s.demoMode,
+        hydrationState: s.hydrationState,
+      })),
+    );
   const { cachedProjects, bots } = useRosterStore(useShallow((s) => ({ cachedProjects: s.projects, bots: s.bots })));
 
   const isOnline = connectionState.kind === 'online';
   const supported = hostSupportsProjects(hostCapabilities);
+  const canCreateRemoteProject = Boolean(isOnline && effectiveAcl?.isOwner && hostSupportsProjectsV3(hostCapabilities));
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const allowLibrary = canViewLibraryOnHost(hostCapabilities);
 
   const [items, setItems] = useState<MobileProjectSummary[]>(() => cachedProjects);
   const [query, setQuery] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const [loading, setLoading] = useState(() => cachedProjects.length === 0 && isOnline && supported);
   const [refreshing, setRefreshing] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
@@ -157,11 +166,15 @@ export default function ProjectsTab() {
     connectionKind: connectionState.kind,
   });
 
+  const activeItems = useMemo(() => items.filter((item) => !item.archived), [items]);
+  const archivedItems = useMemo(() => items.filter((item) => item.archived), [items]);
+
   const filteredItems = useMemo(() => {
+    const base = showArchived ? items : activeItems;
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((item) => item.name.toLowerCase().includes(q) || item.folderLabel.toLowerCase().includes(q));
-  }, [items, query]);
+    if (!q) return base;
+    return base.filter((item) => item.name.toLowerCase().includes(q) || item.folderLabel.toLowerCase().includes(q));
+  }, [activeItems, items, query, showArchived]);
 
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
@@ -181,6 +194,16 @@ export default function ProjectsTab() {
         onOpenWorkspaceTools={() => setShowWorkspaceTools(true)}
         showSearch={allowGlobalSearch}
         onOpenSearch={() => setShowGlobalSearch(true)}
+        primaryAction={
+          canCreateRemoteProject
+            ? {
+                icon: 'plus',
+                accessibilityLabel: tMobile(language, 'mobile.projects.createTitle'),
+                testID: 'projects.createBtn',
+                onPress: () => setCreateOpen(true),
+              }
+            : undefined
+        }
       />
 
       {!isOnline && viewState === 'ready' ? (
@@ -288,6 +311,19 @@ export default function ProjectsTab() {
               </View>
             )
           }
+          ListFooterComponent={
+            archivedItems.length > 0 ? (
+              <Pressable
+                onPress={() => setShowArchived((v) => !v)}
+                style={{ alignSelf: 'center', paddingVertical: 10, paddingHorizontal: 14 }}
+                testID="projects.toggleArchived"
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: '500', color: theme.colors.muted }}>
+                  {tMobile(language, 'mobile.projects.showArchived', { count: archivedItems.length })}
+                </Text>
+              </Pressable>
+            ) : null
+          }
           renderItem={({ item }) => {
             const leadBot = botsById.get(item.leadBotId);
             const memberBots = [...new Set([item.leadBotId, ...(item.memberBotIds ?? [])])]
@@ -361,7 +397,10 @@ export default function ProjectsTab() {
         language={language}
         onSearch={searchGlobal}
         onSelectHit={(hit) => {
-          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+          const projectHref = resolveGlobalSearchProjectHref(hit);
+          if (projectHref) {
+            router.push(projectHref as Href);
+          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
             router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
           } else if (hit.kind === 'flow') {
             router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
@@ -376,6 +415,22 @@ export default function ProjectsTab() {
           }
         }}
         onClose={() => setShowGlobalSearch(false)}
+      />
+
+      <MobileProjectCreateSheet
+        visible={createOpen}
+        theme={theme}
+        language={language}
+        bots={bots}
+        onListHostDirs={listHostDirs}
+        onCreateHostDir={createHostDir}
+        onListTemplates={listProjectTemplates}
+        onCreateProject={createProject}
+        onCreated={(newProjectId) => {
+          void load(false);
+          router.push(`/projects/${encodeURIComponent(newProjectId)}` as Href);
+        }}
+        onClose={() => setCreateOpen(false)}
       />
 
       {!shell.geometry.showRail ? (

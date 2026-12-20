@@ -72,6 +72,7 @@ import {
   removeProjectMemoryProposalsForProject,
   restoreRejectedProjectMemoryProposal,
 } from './memory-proposals';
+import { createProjectRemoteAdminHandlers } from './remote-admin-handlers';
 import { createProjectSearchAndMediaHandlers } from './search-media-handlers';
 import type { TranscribeProjectAudioOptions } from './audio-transcribe';
 import { createProjectWatcher } from './watcher';
@@ -176,6 +177,8 @@ export interface CreateProjectsDomainOptions {
   onScheduleChanged?: (scheduleId: string) => void;
   onWatcherChanged?: (watcherId: string) => void;
   onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  onAclChanged?: (principalId: string) => void;
+  homeDirOverride?: string;
   registerProjectProposalRejectUndo?: (proposalId: string, principalId: string) => string;
   watcherDebounceMs?: number;
   indexerDebounceMs?: number;
@@ -956,6 +959,19 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       return { bundle: exportConfigBundle(projectId) };
     },
     'projects.config.importBundle': (input) => importConfigBundle(input),
+    ...createProjectRemoteAdminHandlers({
+      store,
+      aclStore:
+        'listPrincipals' in aclStore && 'savePrincipal' in aclStore
+          ? (aclStore as RemoteAclStore)
+          : createRemoteAclStore(store),
+      dataRoot: options.dataRoot,
+      homeDirOverride: options.homeDirOverride,
+      getProject: get,
+      assertOwnerDirectOrigin,
+      onAclChanged: options.onAclChanged,
+      notify,
+    }),
   };
 
   return {

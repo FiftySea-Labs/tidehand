@@ -28,20 +28,7 @@ import type {
   WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
-import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
-import type {
-  MobileProjectBacklinkEntry,
-  MobileProjectChangeDetail,
-  MobileProjectChangeSummary,
-  MobileProjectConversationSummary,
-  MobileProjectDetail,
-  MobileProjectDirResponse,
-  MobileProjectFileReadResult,
-  MobileProjectFrontmatterValue,
-  MobileProjectSchedulesSummary,
-  MobileProjectSearchResult,
-  MobileProjectSummary,
-} from '../../features/projects/projectClient';
+import type { ProjectRemoteAppActions } from './projectActionTypes';
 import type {
   MobileActiveRunStream,
   MobileAsyncBotTask,
@@ -201,7 +188,7 @@ export interface MobileConnectionSecurityEvent {
   event: string;
 }
 
-export interface RemoteAppContextValue {
+export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   bootReady: boolean;
   demoMode: boolean;
   language: MobileLanguage;
@@ -285,6 +272,7 @@ export interface RemoteAppContextValue {
   getMentionCatalog: (params: {
     botId?: string;
     groupChatId?: string;
+    projectId?: string;
     query?: string;
     fileLimit?: number;
   }) => Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }>;
@@ -1027,121 +1015,6 @@ export interface RemoteAppContextValue {
   } | null>;
   clearLocalOfflineCache: () => Promise<void>;
   disconnectAndReset: () => Promise<void>;
-  listProjects: () => Promise<MobileProjectSummary[]>;
-  getProject: (projectId: string) => Promise<MobileProjectDetail>;
-  listProjectDir: (params: {
-    projectId: string;
-    relDir?: string;
-    filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
-    sort?: 'name' | 'recent';
-    includeFrontmatter?: boolean;
-  }) => Promise<MobileProjectDirResponse>;
-  readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
-  writeProjectFile: (params: {
-    projectId: string;
-    relPath: string;
-    content: string;
-    expectedSha256?: string;
-    autoTouchFrontmatter?: boolean;
-  }) => Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }>;
-  patchProjectFrontmatter: (params: {
-    projectId: string;
-    relPath: string;
-    patch: Record<string, string | string[] | number | boolean | null>;
-    expectedSha256?: string;
-  }) => Promise<{
-    relPath: string;
-    sha256: string;
-    bytes: number;
-    mtimeMs: number;
-    frontmatter?: Record<string, string | string[] | number | boolean>;
-  }>;
-  createProjectEntry: (params: {
-    projectId: string;
-    parentRelDir?: string;
-    name: string;
-    kind: 'md' | 'thesis' | 'csv' | 'folder';
-    initialContent?: string;
-  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
-  uploadProjectFile: (params: MobileProjectFileUploadParams) => Promise<MobileProjectFileUploadResult>;
-  downloadProjectFile: (params: {
-    projectId: string;
-    relPath: string;
-    signal?: AbortSignal;
-    onProgress?: (percent: number) => void;
-  }) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }>;
-  listProjectConversations: (params: {
-    projectId: string;
-    relPath?: string;
-    entityId?: string;
-    query?: string;
-    limit?: number;
-  }) => Promise<MobileProjectConversationSummary[]>;
-  listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
-  listProjectChanges: (projectId: string, limit?: number) => Promise<MobileProjectChangeSummary[]>;
-  getProjectChange: (projectId: string, changeSetId: string) => Promise<MobileProjectChangeDetail>;
-  undoProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
-  reapplyProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
-  approveProjectAutomation: (params: { projectId: string; key: string; sha256: string }) => Promise<unknown>;
-  evaluateProjectCrossTopicNudge: (params: {
-    sessionReferencedRelPaths: readonly string[];
-    turnCount: number;
-    openedFileRelPath: string;
-  }) => Promise<{
-    shouldNudge: boolean;
-    currentFocusDir?: string;
-    newTargetDir?: string;
-    newFileRelPath?: string;
-  }>;
-  startProjectWatch: (
-    projectId: string,
-  ) => Promise<{ watchId?: string; active: boolean; stop: () => Promise<void> } | null>;
-  stopProjectWatch: (projectId: string, watchId?: string) => Promise<void>;
-  updateProject: (params: {
-    projectId: string;
-    expectedVersion?: number;
-    name?: string;
-  }) => Promise<{ project: MobileProjectSummary }>;
-  updateProjectFrontmatter: (params: {
-    projectId: string;
-    relPath: string;
-    patch: Record<string, MobileProjectFrontmatterValue | null>;
-    expectedSha256?: string;
-  }) => Promise<{
-    relPath: string;
-    sha256: string;
-    content: string;
-    frontmatter?: Record<string, MobileProjectFrontmatterValue>;
-  }>;
-  renameProjectEntry: (params: {
-    projectId: string;
-    relPath: string;
-    newName: string;
-  }) => Promise<{ oldRelPath: string; newRelPath: string }>;
-  moveProjectEntry: (params: {
-    projectId: string;
-    relPath: string;
-    targetParentRelDir?: string;
-  }) => Promise<{ oldRelPath: string; newRelPath: string }>;
-  trashProjectEntry: (params: { projectId: string; relPath: string }) => Promise<{ relPath: string; trashed: true }>;
-  togglePinProjectFile: (params: {
-    projectId: string;
-    relPath: string;
-  }) => Promise<{ relPath: string; pinned: boolean; pinnedFiles: string[] }>;
-  saveProjectAsset: (params: {
-    projectId: string;
-    currentRelPath?: string;
-    fileName?: string;
-    dataBase64: string;
-  }) => Promise<{ relPath: string; markdownRelPath: string; bytes: number }>;
-  searchProject: (params: { projectId: string; query: string; limit?: number }) => Promise<MobileProjectSearchResult>;
-  listProjectBacklinks: (projectId: string, relPath: string) => Promise<MobileProjectBacklinkEntry[]>;
-  readProjectMemory: (projectId: string) => Promise<{ content: string; sha256: string; bytes: number }>;
-  writeProjectMemory: (params: {
-    projectId: string;
-    content: string;
-    expectedSha256?: string;
-  }) => Promise<{ sha256: string; bytes: number }>;
 }
 
 export type RemoteAppActionsValue = Omit<

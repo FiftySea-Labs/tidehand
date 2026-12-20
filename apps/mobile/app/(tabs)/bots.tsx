@@ -30,6 +30,7 @@ import {
   PhoneGroupRosterRow,
 } from '../../src/components/MobileRosterRows';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
+import { resolveGlobalSearchProjectHref } from '../../src/features/projects/projectGovernanceClient';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { GroupCreateModal } from '../../src/components/GroupChatModals';
 import { formatMobileHostDisplayName, MobileRootTabHeader } from '../../src/components/MobileRootTabHeader';
@@ -913,7 +914,10 @@ export default function BotsTab() {
         language={language}
         onSearch={searchGlobal}
         onSelectHit={(hit) => {
-          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+          const projectHref = resolveGlobalSearchProjectHref(hit);
+          if (projectHref) {
+            router.push(projectHref as Href);
+          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
             router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
           } else if (hit.kind === 'flow') {
             router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);

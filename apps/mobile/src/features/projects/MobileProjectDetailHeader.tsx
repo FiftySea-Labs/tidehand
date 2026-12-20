@@ -17,6 +17,7 @@ export function MobileProjectDetailHeader(props: {
   pendingConsentCount: number;
   useWideSplit: boolean;
   showNewChat: boolean;
+  showHistory?: boolean;
   showSettings: boolean;
   hasMembers: boolean;
   activeBot?: MobileBotSummary;
@@ -24,7 +25,9 @@ export function MobileProjectDetailHeader(props: {
   activeGroupMembers: readonly MobileBotSummary[];
   activeName: string;
   onBack: () => void;
+  onSwitchProject?: () => void;
   onCreateFreshSession: () => void;
+  onOpenHistory?: () => void;
   onOpenSwitcher: () => void;
   onOpenSettings: () => void;
 }) {
@@ -56,16 +59,33 @@ export function MobileProjectDetailHeader(props: {
         />
       ) : null}
 
-      <View style={styles.headerTitleBox}>
-        <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
-          {detail?.project.name ?? tMobile(language, 'mobile.projects.title')}
-        </Text>
+      <Pressable disabled={!props.onSwitchProject} onPress={props.onSwitchProject} style={styles.headerTitleBox}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
+            {detail?.project.name ?? tMobile(language, 'mobile.projects.title')}
+          </Text>
+          {props.onSwitchProject ? (
+            <Reicon name="chevronDown" color={theme.colors.muted} size={11} boxSize={14} />
+          ) : null}
+        </View>
         {showSubFolder ? (
           <Text style={[styles.subTitle, { color: theme.colors.muted }]} numberOfLines={1}>
             {detail?.folderLabel}
           </Text>
         ) : null}
-      </View>
+      </Pressable>
+
+      {props.showHistory && props.onOpenHistory ? (
+        <Pressable
+          onPress={props.onOpenHistory}
+          hitSlop={8}
+          accessibilityLabel={tMobile(language, 'mobile.projects.historyTitle')}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          testID="projectHeader.history"
+        >
+          <Reicon name="clock" color={theme.colors.text} size={15} boxSize={20} />
+        </Pressable>
+      ) : null}
 
       {props.showNewChat ? (
         <Pressable
