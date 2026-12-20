@@ -19,6 +19,7 @@ import type { GroupChat, GroupSession } from './live-types';
 export function GroupSessionPopover(props: {
   groupChat: GroupChat;
   sessions: GroupSession[];
+  projectNamesById?: ReadonlyMap<string, string>;
   selected?: string;
   readOnly?: boolean;
   triggerVariant?: 'icon' | 'titlePill';
@@ -417,6 +418,14 @@ export function GroupSessionPopover(props: {
                               <span class="session-current-dot" aria-hidden="true" />
                             </Show>
                             <strong>{sess.title}</strong>
+                            <Show when={sess.projectId ? props.projectNamesById?.get(sess.projectId) : undefined}>
+                              {(projectName) => (
+                                <span class="session-project-badge" title={projectName()}>
+                                  <Icon name="folder" />
+                                  <span class="session-project-badge-name">{projectName()}</span>
+                                </span>
+                              )}
+                            </Show>
                             <Show when={sess.pinned}>
                               <span class="session-fork-badge">{t('common.session.groupPinned')}</span>
                             </Show>

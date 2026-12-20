@@ -825,6 +825,47 @@ describe('Projects Core Domain (PR 1)', () => {
       createdAt: now - 4_000,
       updatedAt: now - 1_500,
     });
+    // Non-project (unscoped) and other-project conversations must never appear in this project's list.
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-unscoped-bot',
+      botId: 'bot-lead',
+      title: 'General BOT Chat Outside Project',
+      purpose: 'chat',
+      archived: false,
+      version: 1,
+      createdAt: now - 1_000,
+      updatedAt: now - 200,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-other-project-bot',
+      botId: 'bot-lead',
+      projectId: 'prj-other',
+      title: 'Other Project Chat',
+      purpose: 'chat',
+      archived: false,
+      version: 1,
+      createdAt: now - 1_000,
+      updatedAt: now - 200,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gsess-unscoped-group',
+      groupChatId: 'grp-1',
+      title: 'General Group Chat Outside Project',
+      archived: false,
+      version: 1,
+      createdAt: now - 1_000,
+      updatedAt: now - 200,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gsess-other-project-group',
+      groupChatId: 'grp-1',
+      projectId: 'prj-other',
+      title: 'Other Project Group Chat',
+      archived: false,
+      version: 1,
+      createdAt: now - 1_000,
+      updatedAt: now - 200,
+    });
 
     store.put(STORE_TABLES.messages, {
       id: 'msg-1',

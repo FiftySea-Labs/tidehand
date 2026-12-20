@@ -31,6 +31,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { SessionProjectBadge } from './SessionProjectBadge';
 import {
   buildGroupedModelPickerRows,
   ModelPickerSearchBar,
@@ -47,6 +48,7 @@ export function SessionSwitcherModal(props: {
   language: MobileLanguage;
   conversations: readonly MobileConversationItem[];
   archivedConversations?: readonly MobileConversationItem[];
+  projectNamesById?: ReadonlyMap<string, string>;
   activeSessionId?: string;
   draftSessionId?: string;
   allowCreate?: boolean;
@@ -272,18 +274,23 @@ export function SessionSwitcherModal(props: {
                   ]}
                 >
                   {dotColor ? <View style={[styles.stateDot, { backgroundColor: dotColor }]} /> : null}
-                  <Text
-                    style={{
-                      flex: 1,
-                      color: theme.colors.text,
-                      fontSize: 14.5,
-                      fontWeight: active ? '600' : '400',
-                    }}
-                    numberOfLines={1}
-                  >
-                    {sourceTag ? `[${sourceTag}] ` : ''}
-                    {conv.title || conv.id}
-                  </Text>
+                  <View style={styles.sessionTitleCluster}>
+                    <Text
+                      style={{
+                        flexShrink: 1,
+                        color: theme.colors.text,
+                        fontSize: 14.5,
+                        fontWeight: active ? '600' : '400',
+                      }}
+                      numberOfLines={1}
+                    >
+                      {sourceTag ? `[${sourceTag}] ` : ''}
+                      {conv.title || conv.id}
+                    </Text>
+                    <SessionProjectBadge
+                      name={conv.projectId ? props.projectNamesById?.get(conv.projectId) : undefined}
+                    />
+                  </View>
                   {conv.pinned && !conv.archived ? (
                     <View style={[styles.metaPill, { backgroundColor: theme.colors.quiet }]}>
                       <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '600' }}>
@@ -1140,6 +1147,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 999,
+  },
+  sessionTitleCluster: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   moreRowBtn: {
     width: 36,

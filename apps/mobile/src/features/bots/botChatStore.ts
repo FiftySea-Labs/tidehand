@@ -59,6 +59,7 @@ export interface MobileBotSummary {
 export interface MobileConversationItem {
   id: string;
   botId: string;
+  projectId?: string;
   title: string;
   visibility?: 'private' | 'shared';
   purpose?: 'chat' | 'schedule' | 'call' | 'channel';

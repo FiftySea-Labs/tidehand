@@ -1,7 +1,7 @@
 /* Elevated Command Dock Composer — Editorial Canvas aesthetic */
 .composer-wrap {
   position: relative;
-  padding: 10px var(--workspace-inset) 18px;
+  padding: 10px var(--workspace-inset, 28px) 18px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;

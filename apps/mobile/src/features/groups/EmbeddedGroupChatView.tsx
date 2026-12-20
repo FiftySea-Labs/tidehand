@@ -139,13 +139,15 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       activeHostId: s.activeHost?.hostId,
     })),
   );
-  const { bots, botGroups, groupChats } = useRosterStore(
+  const { bots, botGroups, groupChats, projects } = useRosterStore(
     useShallow((s) => ({
       bots: s.bots,
       botGroups: s.botGroups,
       groupChats: s.groupChats,
+      projects: s.projects,
     })),
   );
+  const projectNamesById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const {
     loadGroupConversation,
     sendGroupMessage,
@@ -1106,6 +1108,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         allBots={bots}
         botGroups={botGroups}
         sessions={sessions}
+        projectNamesById={isProjectScoped ? undefined : projectNamesById}
         activeSessionId={activeSessionId}
         canManage={ownerAccess}
         canCreateSession={writable}

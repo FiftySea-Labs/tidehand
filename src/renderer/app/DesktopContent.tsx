@@ -164,7 +164,12 @@ export function DesktopContent(props: {
       </Match>
       <Match when={bot()?.id} keyed>
         {(id) => (
-          <BotPage bot={props.bots.find((value) => value.id === id)!} sessionId={props.parts[2]} panel={props.panel} />
+          <BotPage
+            bot={props.bots.find((value) => value.id === id)!}
+            sessionId={props.parts[2]}
+            projects={props.projects}
+            panel={props.panel}
+          />
         )}
       </Match>
       <Match when={groupChat()?.id} keyed>
@@ -174,6 +179,7 @@ export function DesktopContent(props: {
             sessionId={props.parts[2]}
             allBots={props.bots}
             botGroups={props.botGroups}
+            projects={props.projects}
             canManage={props.canManage !== false}
             panel={props.panel}
           />

@@ -4,6 +4,7 @@ import type { ProjectQuickAction } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
@@ -119,27 +120,7 @@ export function ProjectChatPane(props: {
     },
   );
 
-  createEffect(
-    () => switcherOpen(),
-    (isOpen) => {
-      if (!isOpen) return;
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') setSwitcherOpen(false);
-      };
-      const onPointerDown = (e: MouseEvent) => {
-        const target = e.target as HTMLElement | null;
-        if (target?.closest('.project-anchored-popover') || target?.closest('.project-entity-switcher-btn')) return;
-        setSwitcherOpen(false);
-      };
-      window.addEventListener('keydown', onKey);
-      window.addEventListener('pointerdown', onPointerDown);
-      return () => {
-        window.removeEventListener('keydown', onKey);
-        window.removeEventListener('pointerdown', onPointerDown);
-      };
-    },
-  );
-
+  let switcherBtnRef: HTMLButtonElement | undefined;
   const botsById = createMemo(() => new Map(props.bots.map((b) => [b.id, b])));
   const leadBot = createMemo(() => props.bots.find((b) => b.id === props.project.leadBotId));
   const boundBots = createMemo(() => {
@@ -609,8 +590,11 @@ export function ProjectChatPane(props: {
             </button>
 
             <button
+              ref={switcherBtnRef}
               type="button"
               class="project-entity-switcher-btn"
+              aria-expanded={switcherOpen() ? 'true' : 'false'}
+              aria-haspopup="dialog"
               title={t('desktop.projects.switchEntity')}
               onClick={() => setSwitcherOpen((v) => !v)}
             >
@@ -618,56 +602,62 @@ export function ProjectChatPane(props: {
               <Icon name="down" size="xs" />
             </button>
 
-            <Show when={switcherOpen()}>
-              <div class="project-anchored-popover">
-                <div class="project-conv-search" style={{ padding: '4px 4px 6px' }}>
-                  <input
-                    type="search"
-                    value={switcherQuery()}
-                    placeholder={t('desktop.projects.switchEntity')}
-                    onInput={(e) => setSwitcherQuery(e.currentTarget.value)}
-                  />
-                </div>
-                <For each={filteredBots()}>
-                  {(bot) => (
-                    <button
-                      type="button"
-                      class={[
-                        'project-popover-item',
-                        { 'is-selected': props.activeEntity.kind === 'bot' && props.activeEntity.id === bot.id },
-                      ]}
-                      onClick={() => {
-                        setSwitcherOpen(false);
-                        props.onChangeEntity({ kind: 'bot', id: bot.id });
-                        props.onChangeSession(undefined);
-                      }}
-                    >
-                      <Avatar bot={bot} size="sm" />
-                      <span class="project-tree-name">{bot.name}</span>
-                    </button>
-                  )}
-                </For>
-                <For each={filteredGroups()}>
-                  {(gc) => (
-                    <button
-                      type="button"
-                      class={[
-                        'project-popover-item',
-                        { 'is-selected': props.activeEntity.kind === 'group' && props.activeEntity.id === gc.id },
-                      ]}
-                      onClick={() => {
-                        setSwitcherOpen(false);
-                        props.onChangeEntity({ kind: 'group', id: gc.id });
-                        props.onChangeSession(undefined);
-                      }}
-                    >
-                      <GroupAvatar members={resolveGroupMembers(gc)} size="small" />
-                      <span class="project-tree-name">{gc.name}</span>
-                    </button>
-                  )}
-                </For>
+            <AnchoredMenuPortal
+              open={switcherOpen()}
+              anchorEl={switcherBtnRef}
+              align="start"
+              minWidth={248}
+              role="dialog"
+              class="project-portal-menu"
+              onClose={() => setSwitcherOpen(false)}
+            >
+              <div class="project-conv-search" style={{ padding: '4px 4px 6px' }}>
+                <input
+                  type="search"
+                  value={switcherQuery()}
+                  placeholder={t('desktop.projects.switchEntity')}
+                  onInput={(e) => setSwitcherQuery(e.currentTarget.value)}
+                />
               </div>
-            </Show>
+              <For each={filteredBots()}>
+                {(bot) => (
+                  <button
+                    type="button"
+                    class={[
+                      'project-popover-item',
+                      { 'is-selected': props.activeEntity.kind === 'bot' && props.activeEntity.id === bot.id },
+                    ]}
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      props.onChangeEntity({ kind: 'bot', id: bot.id });
+                      props.onChangeSession(undefined);
+                    }}
+                  >
+                    <Avatar bot={bot} size="sm" />
+                    <span class="project-tree-name">{bot.name}</span>
+                  </button>
+                )}
+              </For>
+              <For each={filteredGroups()}>
+                {(gc) => (
+                  <button
+                    type="button"
+                    class={[
+                      'project-popover-item',
+                      { 'is-selected': props.activeEntity.kind === 'group' && props.activeEntity.id === gc.id },
+                    ]}
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      props.onChangeEntity({ kind: 'group', id: gc.id });
+                      props.onChangeSession(undefined);
+                    }}
+                  >
+                    <GroupAvatar members={resolveGroupMembers(gc)} size="small" />
+                    <span class="project-tree-name">{gc.name}</span>
+                  </button>
+                )}
+              </For>
+            </AnchoredMenuPortal>
           </div>
 
           <div class="project-file-actions">
