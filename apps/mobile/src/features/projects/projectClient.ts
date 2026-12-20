@@ -4,6 +4,7 @@ import {
   type ProjectGrantMode,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
+export type { RemoteRpcClient };
 import {
   downloadProjectFileChunked,
   uploadProjectFileChunked,
@@ -267,7 +268,7 @@ export function canEditProjectRemotely(
   return grantMode === 'collaborate' || grantMode === 'manage';
 }
 
-function assertProjectsSupported(
+export function assertProjectsSupported(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
 ): RemoteRpcClient {
@@ -278,7 +279,7 @@ function assertProjectsSupported(
   return rpc;
 }
 
-function assertProjectsV2Supported(
+export function assertProjectsV2Supported(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
 ): RemoteRpcClient {

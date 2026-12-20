@@ -140,6 +140,44 @@ export function matchProjectWikiCandidate(pathTarget: string, candidateRelPaths:
   return suffixHit ?? stemHit;
 }
 
+export function detectOpenWikiQuery(text: string, cursor: number): { start: number; query: string } | null {
+  const before = text.slice(0, Math.max(0, Math.min(cursor, text.length)));
+  const lastOpen = before.lastIndexOf('[[');
+  if (lastOpen < 0) return null;
+  const fragment = before.slice(lastOpen + 2);
+  if (/[\]\n|]/.test(fragment) || fragment.length > 60) return null;
+  return { start: lastOpen, query: fragment };
+}
+
+export interface MobileDocFindMatch {
+  lineNumber: number;
+  offset: number;
+  length: number;
+  preview: string;
+}
+
+export function findMatchesInMarkdown(content: string, rawQuery: string, limit = 40): MobileDocFindMatch[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+  const lines = content.split('\n');
+  const out: MobileDocFindMatch[] = [];
+  let offset = 0;
+  for (let i = 0; i < lines.length && out.length < limit; i++) {
+    const line = lines[i] ?? '';
+    const idx = line.toLowerCase().indexOf(q);
+    if (idx >= 0) {
+      out.push({
+        lineNumber: i + 1,
+        offset: offset + idx,
+        length: q.length,
+        preview: line.trim().slice(0, 120),
+      });
+    }
+    offset += line.length + 1;
+  }
+  return out;
+}
+
 /**
  * Formats Obsidian-style `[[target]]` / `[[target|label]]` wiki-links into clickable
  * `tidehand-wiki://` Markdown links for preview while strictly preserving fenced code

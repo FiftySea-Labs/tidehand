@@ -1,8 +1,7 @@
+import * as FileSystem from 'expo-file-system';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,9 +13,10 @@ import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
 import { Reicon, type ReiconName } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
-import { SafeModal } from '../../components/SafeModal';
+import { mobileToast } from '../../components/toast';
+import { shareFileSafely } from '../media/safeSharing';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
-import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import type { MobileTheme } from '../../theme/tokens';
 import {
   deleteMobileProjectDraft,
   loadMobileProjectDraft,
@@ -25,10 +25,25 @@ import {
   saveMobileProjectDraft,
   showMobileUnsavedAlert,
 } from './editor/mobileDraftStore';
+import { MobileDocOutlineSheet } from './editor/MobileDocOutlineSheet';
 import { MobileFrontmatterEditor, type MobilePropertyFieldSchema } from './editor/MobileFrontmatterEditor';
-import { MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
+import { MobileMarkdownEditor, type MobileEditorSelectionSnapshot } from './editor/MobileMarkdownEditor';
+import { MobileProjectAiInlineEditSheet } from './editor/MobileProjectAiInlineEditSheet';
+import { MobileProjectAudioView } from './MobileProjectAudioView';
+import { MobileProjectDiffModal } from './MobileProjectDiffModal';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
+import { MobileProjectGalleryView } from './MobileProjectGalleryView';
+import { MobileProjectImageView } from './MobileProjectImageView';
 import { MobileProjectPdfView } from './MobileProjectPdfView';
+import { MobileProjectCodeView, MobileProjectCsvView, MobileProjectRichPreview } from './MobileProjectRichPreview';
+import {
+  buildStandaloneProjectExportHtml,
+  isProjectAudioExt,
+  isProjectCodeExt,
+  isProjectImageExt,
+  type MobileProjectPdfInfoResult,
+  type MobileProjectRichPreviewResult,
+} from './projectMediaClient';
 import {
   formatProjectWikiLinksForPreview,
   joinProjectFrontmatter,
@@ -118,6 +133,8 @@ function QuietPill(p: { theme: MobileTheme; label: string }) {
 export function MobileProjectFileBrowser(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  projectId?: string;
+  fenceKey?: string;
   relDir: string;
   dirData: MobileProjectDirResponse | null;
   selectedRelPath?: string;
@@ -136,6 +153,7 @@ export function MobileProjectFileBrowser(props: {
   onSearchChange?: (q: string) => void;
   onOpenCreate?: () => void;
   onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  onLoadThumb?: (relPath: string) => Promise<{ dataUrl: string }>;
   onPatchFrontmatter?: (
     entry: MobileProjectFileEntry,
     key: string,
@@ -150,7 +168,7 @@ export function MobileProjectFileBrowser(props: {
   const { theme, language, dirData } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
-  const [viewMode, setViewMode] = useState<'list' | 'table'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'table' | 'gallery'>('list');
   const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
   const searchQuery = props.searchQuery ?? '';
   const isSearching = searchQuery.trim().length > 0;
@@ -166,7 +184,15 @@ export function MobileProjectFileBrowser(props: {
     return [...keys].slice(0, 6);
   })();
   const hasFrontmatterTable = fmColumns.length > 0;
-  const activeMode = hasFrontmatterTable ? viewMode : 'list';
+  const hasGalleryImages =
+    Boolean(props.onLoadThumb && props.projectId) &&
+    (dirData?.entries ?? []).some((e) => e.kind === 'file' && isProjectImageExt(e.ext));
+  const activeMode =
+    viewMode === 'table' && hasFrontmatterTable
+      ? 'table'
+      : viewMode === 'gallery' && hasGalleryImages
+        ? 'gallery'
+        : 'list';
   const rowStyle = (relPath: string) => [
     styles.fileRow,
     { backgroundColor: props.selectedRelPath === relPath ? c.selected : c.surfaceL2, borderColor: c.border },
@@ -377,27 +403,30 @@ export function MobileProjectFileBrowser(props: {
             </View>
           ) : null}
 
-          {hasFrontmatterTable ? (
+          {hasFrontmatterTable || hasGalleryImages ? (
             <View style={styles.tableModeRow}>
               {(
                 [
-                  ['list', 'mobile.projects.viewList'],
-                  ['table', 'mobile.projects.viewTable'],
+                  ['list', 'mobile.projects.viewList', true],
+                  ['table', 'mobile.projects.viewTable', hasFrontmatterTable],
+                  ['gallery', 'mobile.projects.viewGallery', hasGalleryImages],
                 ] as const
-              ).map(([mode, labelKey]) => (
-                <Pressable
-                  key={mode}
-                  onPress={() => setViewMode(mode)}
-                  style={[
-                    styles.tableModePill,
-                    { borderColor: c.border, backgroundColor: activeMode === mode ? c.selected : c.surfaceL2 },
-                  ]}
-                >
-                  <Text style={[styles.pillText, { color: activeMode === mode ? c.text : c.muted }]}>
-                    {t(labelKey)}
-                  </Text>
-                </Pressable>
-              ))}
+              )
+                .filter(([, , enabled]) => enabled)
+                .map(([mode, labelKey]) => (
+                  <Pressable
+                    key={mode}
+                    onPress={() => setViewMode(mode)}
+                    style={[
+                      styles.tableModePill,
+                      { borderColor: c.border, backgroundColor: activeMode === mode ? c.selected : c.surfaceL2 },
+                    ]}
+                  >
+                    <Text style={[styles.pillText, { color: activeMode === mode ? c.text : c.muted }]}>
+                      {t(labelKey)}
+                    </Text>
+                  </Pressable>
+                ))}
             </View>
           ) : null}
 
@@ -414,6 +443,16 @@ export function MobileProjectFileBrowser(props: {
               onNavigateDir={props.onNavigateDir}
               onSelectFile={props.onSelectFile}
               onPatchFrontmatter={props.onPatchFrontmatter}
+            />
+          ) : activeMode === 'gallery' && props.projectId && props.onLoadThumb ? (
+            <MobileProjectGalleryView
+              theme={theme}
+              language={language}
+              projectId={props.projectId}
+              fenceKey={props.fenceKey ?? 'default'}
+              entries={dirData?.entries ?? []}
+              onLoadThumb={props.onLoadThumb}
+              onSelectFile={props.onSelectFile}
             />
           ) : (
             dirData?.entries.map((entry) => {
@@ -476,6 +515,8 @@ export function MobileProjectFileViewer(props: {
   relatedConversations: MobileProjectConversationSummary[];
   canEdit: boolean;
   canInsertImage?: boolean;
+  supportsV2?: boolean;
+  isOnline?: boolean;
   uploadingImage?: boolean;
   isOwner?: boolean;
   isWide?: boolean;
@@ -495,6 +536,23 @@ export function MobileProjectFileViewer(props: {
   onToggleTaskCheckbox?: (taskIndex: number) => void;
   onOpenCompanionNotes?: (relPath: string, exists: boolean) => void;
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onDownloadProjectMedia?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
+  onExtractPdfTableWithAi?: (relPath: string, page: number) => void;
+  onAnalyzeImage?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
+  onTranscribeAudio?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
+  onLoadRichPreview?: (relPath: string, sheet?: string) => Promise<MobileProjectRichPreviewResult>;
+  onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
+  onRunAiInlineEdit?: (params: {
+    relPath: string;
+    selectionText: string;
+    instruction: string;
+    prefixContext?: string;
+    suffixContext?: string;
+    requestId: string;
+  }) => Promise<{ replacement: string }>;
+  onCancelAiInlineEdit?: (requestId: string) => Promise<void>;
+  onAskAiSelection?: (selectedText: string) => void;
   onReadCompanionNotes?: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
   onSaveCompanionNotes?: (relPath: string, content: string, expectedSha256?: string) => Promise<boolean>;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
@@ -509,6 +567,9 @@ export function MobileProjectFileViewer(props: {
   const [previewDraft, setPreviewDraft] = useState(false);
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [jumpToOffset, setJumpToOffset] = useState<{ offset: number; length?: number; seq: number } | null>(null);
+  const [aiSelection, setAiSelection] = useState<MobileEditorSelectionSnapshot | null>(null);
   const prevRelPathRef = useRef(file.relPath);
   const prevResetSeqRef = useRef(props.resetEditSeq ?? 0);
   const prevFileContentRef = useRef(file.content ?? '');
@@ -543,7 +604,37 @@ export function MobileProjectFileViewer(props: {
 
   const isMarkdown = file.ext === '.md' || file.ext === '.markdown';
   const isPdf = file.ext.toLowerCase() === '.pdf';
+  const isAudio = isProjectAudioExt(file.ext);
+  const isImage = Boolean(file.dataUrl) || isProjectImageExt(file.ext);
+  const isCode = !isMarkdown && !file.csvPreview && isProjectCodeExt(file.ext);
+  const isOnline = props.isOnline ?? !props.offlineCached;
   const csvTruncated = Boolean(file.csvPreview?.truncated);
+
+  const handleExportMarkdownDoc = () => {
+    if (!isMarkdown || !FileSystem.cacheDirectory) return;
+    const rawContent = editing ? draft : (file.content ?? '');
+    const stem = file.name.replace(/\.(md|markdown)$/i, '') || 'document';
+    const shareFormat = async (format: 'md' | 'html') => {
+      try {
+        const ext = format === 'html' ? 'html' : 'md';
+        const mime = format === 'html' ? 'text/html' : 'text/markdown';
+        const body =
+          format === 'html'
+            ? buildStandaloneProjectExportHtml(stem, rawContent, { text: c.text, background: c.background })
+            : rawContent;
+        const uri = `${FileSystem.cacheDirectory}${stem.replace(/[^a-zA-Z0-9._-]/g, '_')}-${Date.now()}.${ext}`;
+        await FileSystem.writeAsStringAsync(uri, body, { encoding: FileSystem.EncodingType.UTF8 });
+        await shareFileSafely(uri, { mimeType: mime, dialogTitle: `${stem}.${ext}` });
+      } catch (err) {
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      }
+    };
+    Alert.alert(t('mobile.projects.exportShare'), file.name, [
+      { text: t('mobile.projects.exportMarkdown'), onPress: () => void shareFormat('md') },
+      { text: t('mobile.projects.exportHtml'), onPress: () => void shareFormat('html') },
+      { text: t('mobile.projects.cancel'), style: 'cancel' },
+    ]);
+  };
   const editable =
     !props.offlineCached &&
     props.canEdit &&
@@ -660,7 +751,21 @@ export function MobileProjectFileViewer(props: {
           </Text>
         </Pressable>
         <View style={styles.inlineActions}>
-          {!editing && !isPdf && file.capability.companionNotesRelPath && props.onOpenCompanionNotes ? (
+          {isMarkdown ? (
+            <GhostBtn
+              theme={theme}
+              label={t('mobile.projects.pdfOutline')}
+              onPress={() => setOutlineOpen(true)}
+            />
+          ) : null}
+          {!editing && isMarkdown ? (
+            <GhostBtn
+              theme={theme}
+              label={t('mobile.projects.exportShare')}
+              onPress={handleExportMarkdownDoc}
+            />
+          ) : null}
+          {!editing && !isPdf && !isImage && !isAudio && file.capability.companionNotesRelPath && props.onOpenCompanionNotes ? (
             <GhostBtn
               theme={theme}
               label={t('mobile.projects.companionNotes')}
@@ -780,48 +885,24 @@ export function MobileProjectFileViewer(props: {
                     value={split.body}
                     isMarkdown={isMarkdown}
                     canInsertImage={Boolean(props.canInsertImage && isMarkdown)}
+                    canAiInlineEdit={Boolean(props.supportsV2 && isOnline && props.onRunAiInlineEdit && isMarkdown)}
                     uploadingImage={props.uploadingImage}
+                    jumpToOffset={jumpToOffset}
                     onChange={(nextBody) =>
                       handleDraftChange(
                         isMarkdown ? joinProjectFrontmatter(split.frontmatterBlock, nextBody) : nextBody,
                       )
                     }
                     onPickInsertImage={props.onPickInsertImage}
+                    onSearchWikiTargets={props.onSearchWikiTargets}
+                    onRequestAiInlineEdit={setAiSelection}
+                    onAskAiSelection={props.onAskAiSelection}
                   />
                 );
               })()
             )
           ) : file.csvPreview ? (
-            <View style={{ width: '100%' }}>
-              {csvTruncated ? (
-                <Text style={[styles.metaText, { color: c.muted, marginBottom: 8 }]}>
-                  {t('mobile.projects.csvTruncatedHint')}
-                </Text>
-              ) : null}
-              <ScrollView horizontal showsHorizontalScrollIndicator>
-                <View style={[styles.csvTable, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                  <View style={[styles.csvRow, { backgroundColor: c.quiet, borderBottomColor: c.border }]}>
-                    {(file.csvPreview.headers ?? []).map((header, hIdx) => (
-                      <Text
-                        key={`h-${hIdx}`}
-                        style={[styles.csvCell, styles.csvHeaderText, { color: c.textSecondary }]}
-                      >
-                        {header}
-                      </Text>
-                    ))}
-                  </View>
-                  {(file.csvPreview.rows ?? []).map((row, rIdx) => (
-                    <View key={`r-${rIdx}`} style={[styles.csvRow, { borderBottomColor: c.border }]}>
-                      {(row ?? []).map((cell, cIdx) => (
-                        <Text key={`c-${cIdx}`} style={[styles.csvCell, { color: c.text }]}>
-                          {cell}
-                        </Text>
-                      ))}
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            </View>
+            <MobileProjectCsvView theme={theme} language={language} file={file} />
           ) : isMarkdown ? (
             <RichMessageContent
               text={displayProse}
@@ -832,15 +913,39 @@ export function MobileProjectFileViewer(props: {
               onOpenWikiLink={props.onOpenWikiLink}
               onToggleTaskCheckbox={editable ? props.onToggleTaskCheckbox : undefined}
             />
+          ) : isCode ? (
+            <MobileProjectCodeView theme={theme} file={file} />
           ) : (
             <Text selectable style={[styles.proseText, { color: c.text }]}>
               {displayProse}
             </Text>
           )
-        ) : file.dataUrl ? (
-          <View style={[...cardL2, { alignItems: 'center' }]}>
-            <Image source={{ uri: file.dataUrl }} style={styles.previewImage} resizeMode="contain" />
-          </View>
+        ) : isImage && file.dataUrl ? (
+          <MobileProjectImageView
+            theme={theme}
+            language={language}
+            file={file}
+            canEdit={props.canEdit}
+            isOnline={isOnline}
+            isWide={props.isWide}
+            onAnalyzeImage={props.onAnalyzeImage}
+            onReadCompanionNotes={props.onReadCompanionNotes}
+            onOpenCompanionNotes={props.onOpenCompanionNotes}
+            onOpenWikiLink={props.onOpenWikiLink}
+          />
+        ) : isAudio ? (
+          <MobileProjectAudioView
+            theme={theme}
+            language={language}
+            file={file}
+            canEdit={props.canEdit}
+            isOnline={isOnline}
+            onDownloadMedia={props.onDownloadProjectMedia}
+            onTranscribeAudio={props.onTranscribeAudio}
+            onReadCompanionNotes={props.onReadCompanionNotes}
+            onOpenCompanionNotes={props.onOpenCompanionNotes}
+            onOpenWikiLink={props.onOpenWikiLink}
+          />
         ) : isPdf ? (
           <MobileProjectPdfView
             theme={theme}
@@ -851,15 +956,23 @@ export function MobileProjectFileViewer(props: {
             targetPage={props.targetPage}
             targetPageSeq={props.targetPageSeq}
             onDownloadProjectPdf={props.onDownloadProjectPdf}
+            onLoadPdfInfo={props.onLoadPdfInfo}
+            onExtractTableWithAi={props.onExtractPdfTableWithAi}
             onReadCompanionNotes={props.onReadCompanionNotes}
             onSaveCompanionNotes={props.onSaveCompanionNotes}
             onOpenPdfCitation={props.onOpenPdfCitation}
+            onOpenWikiLink={props.onOpenWikiLink}
           />
         ) : (
-          <View style={cardL2}>
-            <Text style={[styles.fileName, { color: c.text }]}>{file.name}</Text>
-            <Text style={[styles.metaText, { color: c.muted, marginTop: 6 }]}>{t('mobile.projects.readOnlyHint')}</Text>
-          </View>
+          <MobileProjectRichPreview
+            theme={theme}
+            language={language}
+            file={file}
+            supportsV2={Boolean(props.supportsV2)}
+            isOnline={isOnline}
+            onLoadPreview={props.onLoadRichPreview}
+            onDownloadMedia={props.onDownloadProjectMedia}
+          />
         )}
 
         {!editing && isMarkdown && (props.backlinks?.length ?? 0) > 0 ? (
@@ -882,6 +995,51 @@ export function MobileProjectFileViewer(props: {
           </View>
         ) : null}
       </ScrollView>
+
+      {isMarkdown ? (
+        <MobileDocOutlineSheet
+          visible={outlineOpen}
+          theme={theme}
+          language={language}
+          content={editing ? splitProjectFrontmatter(draft).body : rawDisplayProse}
+          onJumpToOffset={(offset, length) => {
+            if (!editing && editable) beginEdit();
+            setJumpToOffset({ offset, length, seq: Date.now() });
+          }}
+          onClose={() => setOutlineOpen(false)}
+        />
+      ) : null}
+
+      {isMarkdown && props.onRunAiInlineEdit ? (
+        <MobileProjectAiInlineEditSheet
+          visible={Boolean(aiSelection)}
+          theme={theme}
+          language={language}
+          selectionText={aiSelection?.text ?? ''}
+          onRunInlineEdit={(instruction, requestId) => {
+            const split = splitProjectFrontmatter(draft);
+            const start = aiSelection?.start ?? 0;
+            const end = aiSelection?.end ?? 0;
+            return props.onRunAiInlineEdit!({
+              relPath: file.relPath,
+              selectionText: aiSelection?.text ?? '',
+              instruction,
+              prefixContext: split.body.slice(Math.max(0, start - 600), start),
+              suffixContext: split.body.slice(end, Math.min(split.body.length, end + 600)),
+              requestId,
+            });
+          }}
+          onCancelInlineEdit={props.onCancelAiInlineEdit}
+          onAcceptReplacement={(replacement) => {
+            if (!aiSelection) return;
+            const split = splitProjectFrontmatter(draft);
+            const nextBody = `${split.body.slice(0, aiSelection.start)}${replacement}${split.body.slice(aiSelection.end)}`;
+            handleDraftChange(joinProjectFrontmatter(split.frontmatterBlock, nextBody));
+            setAiSelection(null);
+          }}
+          onClose={() => setAiSelection(null)}
+        />
+      ) : null}
     </View>
   );
 }
@@ -947,6 +1105,9 @@ export function MobileProjectTasksView(props: {
   onLoadChangeDetail?: (changeSetId: string) => Promise<MobileProjectChangeDetail>;
   onUndoChangeSet?: (changeSetId: string) => Promise<void>;
   onReapplyChangeSet?: (changeSetId: string) => Promise<void>;
+  onRevertChangeHunk?: (changeSetId: string, path: string, hunkIndex: number) => Promise<MobileProjectChangeDetail>;
+  onOpenChangedFile?: (relPath: string) => void;
+  onOpenChangeConversation?: (botId: string, sessionId: string) => void;
 }) {
   const { theme, language, summary } = props;
   const c = theme.colors;
@@ -956,14 +1117,11 @@ export function MobileProjectTasksView(props: {
   const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [diffDetail, setDiffDetail] = useState<MobileProjectChangeDetail | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
-  const [mutatingDiff, setMutatingDiff] = useState(false);
-  const [expandedHunks, setExpandedHunks] = useState<Record<string, boolean>>({});
 
   const openChangeDetail = async (cs: MobileProjectChangeSummary) => {
     if (!props.onLoadChangeDetail) return;
     setInspectingId(cs.id);
     setDiffDetail(null);
-    setExpandedHunks({});
     setLoadingDiff(true);
     try {
       setDiffDetail(await props.onLoadChangeDetail(cs.id));
@@ -975,23 +1133,8 @@ export function MobileProjectTasksView(props: {
     }
   };
 
-  const handleTurnAction = async (kind: 'undo' | 'reapply') => {
-    if (!diffDetail) return;
-    setMutatingDiff(true);
-    try {
-      if (kind === 'undo') await props.onUndoChangeSet?.(diffDetail.id);
-      else await props.onReapplyChangeSet?.(diffDetail.id);
-      if (props.onLoadChangeDetail) setDiffDetail(await props.onLoadChangeDetail(diffDetail.id));
-    } catch (err) {
-      Alert.alert(t('mobile.projects.changeDiffTitle'), err instanceof Error ? err.message : String(err));
-    } finally {
-      setMutatingDiff(false);
-    }
-  };
-
   const dotBg = (dot: string) =>
     dot === 'ok' ? c.success : dot === 'fail' ? c.danger : dot === 'running' ? c.accent : c.fieldBorder;
-  const diffColor = (type: string) => (type === 'add' ? c.success : type === 'del' ? c.danger : c.textSecondary);
   const metrics = [
     [t('mobile.projects.enabledCount'), summary?.enabledCount ?? 0, c.text],
     [t('mobile.projects.todayCount'), summary?.executedTodayCount ?? 0, c.text],
@@ -1124,93 +1267,21 @@ export function MobileProjectTasksView(props: {
         </View>
       ) : null}
 
-      <SafeModal
+      <MobileProjectDiffModal
         visible={Boolean(inspectingId)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setInspectingId(null)}
-      >
-        <View style={[styles.diffModalBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setInspectingId(null)} />
-          <View style={[styles.diffModalCard, { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder }]}>
-            <View style={[styles.diffModalHead, { borderBottomColor: c.border }]}>
-              <Text style={[styles.fileName, { color: c.text }]}>{t('mobile.projects.changeDiffTitle')}</Text>
-              <View style={styles.inlineActions}>
-                {diffDetail && (props.isOwner || props.canEdit) && diffDetail.isReversible ? (
-                  <NeutralCta
-                    theme={theme}
-                    disabled={mutatingDiff}
-                    label={t(
-                      diffDetail.workspaceState === 'applied'
-                        ? 'mobile.projects.undoChangeSet'
-                        : 'mobile.projects.reapplyChangeSet',
-                    )}
-                    onPress={() => void handleTurnAction(diffDetail.workspaceState === 'applied' ? 'undo' : 'reapply')}
-                  />
-                ) : null}
-                <GhostBtn theme={theme} label={t('mobile.projects.close')} onPress={() => setInspectingId(null)} />
-              </View>
-            </View>
-            {loadingDiff ? (
-              <View style={{ padding: 28, alignItems: 'center' }}>
-                <ActivityIndicator color={c.accent} />
-              </View>
-            ) : (
-              <ScrollView contentContainerStyle={styles.diffModalBody}>
-                {(diffDetail?.diffs ?? []).map((fileDiff) => (
-                  <View
-                    key={fileDiff.path}
-                    style={[styles.cardL2, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
-                  >
-                    <Text style={[styles.fileName, { color: c.text }]}>{fileDiff.path}</Text>
-                    <Text style={[styles.metaText, { color: c.muted }]}>
-                      +{fileDiff.additions} / -{fileDiff.deletions}
-                    </Text>
-                    {fileDiff.hunks.length > 0 ? (
-                      fileDiff.hunks.map((hunk, hi) => {
-                        const hunkKey = `${fileDiff.path}:${hi}`;
-                        const isExpanded = Boolean(expandedHunks[hunkKey]);
-                        const hasOverflow = hunk.lines.length > 60;
-                        const visibleLines = isExpanded ? hunk.lines : hunk.lines.slice(0, 60);
-                        return (
-                          <View key={`${fileDiff.path}-h-${hi}`} style={{ marginTop: 4 }}>
-                            <Text style={[styles.diffCodeLine, { color: c.muted }]}>{hunk.header}</Text>
-                            {visibleLines.map((line, li) => (
-                              <Text
-                                key={`${fileDiff.path}-h-${hi}-l-${li}`}
-                                style={[styles.diffCodeLine, { color: diffColor(line.type) }]}
-                              >
-                                {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
-                                {line.text}
-                              </Text>
-                            ))}
-                            {hasOverflow ? (
-                              <Pressable
-                                onPress={() =>
-                                  setExpandedHunks((prev) => ({ ...prev, [hunkKey]: !prev[hunkKey] }))
-                                }
-                                style={{ paddingVertical: 6 }}
-                              >
-                                <Text style={[styles.metaText, { color: c.accent, fontWeight: '500' }]}>
-                                  {isExpanded
-                                    ? t('mobile.projects.diffCollapseLines')
-                                    : t('mobile.projects.diffShowMoreLines', { count: hunk.lines.length - 60 })}
-                                </Text>
-                              </Pressable>
-                            ) : null}
-                          </View>
-                        );
-                      })
-                    ) : (
-                      <Text style={[styles.diffCodeLine, { color: c.textSecondary }]}>{fileDiff.unifiedDiff}</Text>
-                    )}
-                  </View>
-                ))}
-              </ScrollView>
-            )}
-          </View>
-        </View>
-      </SafeModal>
+        theme={theme}
+        language={language}
+        loading={loadingDiff}
+        detail={diffDetail}
+        canMutate={Boolean(props.isOwner || props.canEdit)}
+        onUndoTurn={props.onUndoChangeSet}
+        onReapplyTurn={props.onReapplyChangeSet}
+        onRevertHunk={props.onRevertChangeHunk}
+        onReloadDetail={props.onLoadChangeDetail}
+        onOpenFile={props.onOpenChangedFile}
+        onOpenConversation={props.onOpenChangeConversation}
+        onClose={() => setInspectingId(null)}
+      />
     </ScrollView>
   );
 }

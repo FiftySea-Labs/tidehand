@@ -30,6 +30,14 @@ import type {
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
 import type {
+  MobileProjectAiInlineEditResult,
+  MobileProjectAnalyzeImageResult,
+  MobileProjectPdfInfoResult,
+  MobileProjectRichPreviewResult,
+  MobileProjectThumbResult,
+  MobileProjectTranscribeAudioResult,
+} from '../../features/projects/projectMediaClient';
+import type {
   MobileProjectBacklinkEntry,
   MobileProjectChangeDetail,
   MobileProjectChangeSummary,
@@ -1083,6 +1091,41 @@ export interface RemoteAppContextValue {
   getProjectChange: (projectId: string, changeSetId: string) => Promise<MobileProjectChangeDetail>;
   undoProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
   reapplyProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
+  revertProjectChangeHunk: (params: {
+    projectId: string;
+    changeSetId: string;
+    path: string;
+    hunkIndex: number;
+  }) => Promise<MobileProjectChangeDetail>;
+  getProjectFileThumb: (projectId: string, relPath: string) => Promise<MobileProjectThumbResult>;
+  analyzeProjectImage: (params: {
+    projectId: string;
+    relPath: string;
+    language?: string;
+  }) => Promise<MobileProjectAnalyzeImageResult>;
+  transcribeProjectAudio: (params: {
+    projectId: string;
+    relPath: string;
+    mode?: 'auto' | 'local' | 'cloud';
+    language?: 'auto' | 'zh' | 'en';
+  }) => Promise<MobileProjectTranscribeAudioResult>;
+  previewProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+    sheet?: string;
+  }) => Promise<MobileProjectRichPreviewResult>;
+  getProjectPdfInfo: (projectId: string, relPath: string) => Promise<MobileProjectPdfInfoResult>;
+  runProjectAiInlineEdit: (params: {
+    projectId: string;
+    relPath: string;
+    selectionText: string;
+    instruction: string;
+    prefixContext?: string;
+    suffixContext?: string;
+    requestId?: string;
+    language?: string;
+  }) => Promise<MobileProjectAiInlineEditResult>;
+  cancelProjectAiInlineEdit: (params: { projectId: string; requestId: string }) => Promise<{ cancelled: boolean }>;
   approveProjectAutomation: (params: { projectId: string; key: string; sha256: string }) => Promise<unknown>;
   evaluateProjectCrossTopicNudge: (params: {
     sessionReferencedRelPaths: readonly string[];

@@ -42,6 +42,7 @@ import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
 import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
+import { clearProjectMediaDiskCache } from '../../features/projects/projectMediaClient';
 import { clearProjectPdfDiskCache } from '../../features/projects/useProjectPdfCitations';
 import { stopMobileSpeechTts } from '../../features/media/mobileSpeechTts';
 import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
@@ -514,7 +515,11 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       ]);
       const remaining = await hostManager.listHosts().catch(() => []);
       if (remaining.length === 0) {
-        await Promise.all([clearAllOfflineMediaDirs().catch(() => {}), clearProjectPdfDiskCache().catch(() => {})]);
+        await Promise.all([
+          clearAllOfflineMediaDirs().catch(() => {}),
+          clearProjectPdfDiskCache().catch(() => {}),
+          clearProjectMediaDiskCache().catch(() => {}),
+        ]);
         clearMobileAvatarMemoryCache();
         clearAttachmentThumbnailCache();
         clearPinnedProjectFileCache();
@@ -904,6 +909,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       draftStore.clearAll().catch(() => {}),
       clearAllOfflineMediaDirs().catch(() => {}),
       clearProjectPdfDiskCache().catch(() => {}),
+      clearProjectMediaDiskCache().catch(() => {}),
     ]);
     clearMobileAvatarMemoryCache();
     clearAttachmentThumbnailCache();

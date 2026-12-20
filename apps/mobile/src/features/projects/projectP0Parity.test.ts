@@ -196,8 +196,10 @@ test('P0 mobile regression wiring: incoming-share projectId, Phone history sheet
   assert.equal(folderTable.includes('>Name<'), false);
 
   const views = readMobileFile('src/features/projects/ProjectMobileViews.tsx');
-  assert.ok(views.includes('diffShowMoreLines'), 'Diff modal must allow expanding hunks >60 lines');
   assert.ok(views.includes('props.onOpenCompanionNotes'), 'File viewer must wire onOpenCompanionNotes');
+
+  const diffModal = readMobileFile('src/features/projects/MobileProjectDiffModal.tsx');
+  assert.ok(diffModal.includes('diffShowMoreLines'), 'Diff modal must allow expanding hunks >60 lines');
 
   const composerKit = readMobileFile('src/features/composer/useMobileComposerKit.ts');
   assert.ok(composerKit.includes('...(projectId ? { projectId } : {})'));

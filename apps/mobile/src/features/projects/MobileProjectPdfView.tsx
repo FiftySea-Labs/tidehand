@@ -1,11 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Reicon } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import { MobilePdfPreview } from '../../components/rich-content/MobilePdfPreview';
+import { SafeModal } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import type { MobileTheme } from '../../theme/tokens';
+import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import { MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
 import type { MobileProjectFileReadResult } from './projectClient';
+import type { MobileProjectPdfInfoResult, MobileProjectPdfOutlineItem } from './projectMediaClient';
 import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from './projectMarkdownHelpers';
+
+function flattenPdfOutline(
+  items: readonly MobileProjectPdfOutlineItem[],
+  depth = 0,
+): Array<{ title: string; page?: number; depth: number }> {
+  const out: Array<{ title: string; page?: number; depth: number }> = [];
+  for (const item of items) {
+    out.push({ title: item.title, page: item.page, depth });
+    if (item.children?.length) {
+      out.push(...flattenPdfOutline(item.children, depth + 1));
+    }
+  }
+  return out;
+}
 
 export function MobileProjectPdfView(props: {
   theme: MobileTheme;
@@ -16,11 +34,14 @@ export function MobileProjectPdfView(props: {
   targetPage?: number;
   targetPageSeq?: number;
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
+  onExtractTableWithAi?: (relPath: string, page: number) => void;
   onReadCompanionNotes?: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
   onSaveCompanionNotes?: (relPath: string, content: string, expectedSha256?: string) => Promise<boolean>;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenWikiLink?: (target: string) => void;
 }) {
-  const { theme, language, file, onDownloadProjectPdf, onReadCompanionNotes } = props;
+  const { theme, language, file, onDownloadProjectPdf, onLoadPdfInfo, onReadCompanionNotes } = props;
   const [pdfTab, setPdfTab] = useState<'source' | 'notes'>('source');
   const [pdfLocalUri, setPdfLocalUri] = useState<string | null>(null);
   const [pdfDownloadPct, setPdfDownloadPct] = useState(0);
@@ -28,6 +49,9 @@ export function MobileProjectPdfView(props: {
   const [pdfDownloadError, setPdfDownloadError] = useState<string | null>(null);
   const [activePdfPage, setActivePdfPage] = useState<number>(props.targetPage ?? 1);
   const [pdfJumpSeq, setPdfJumpSeq] = useState<number>(props.targetPageSeq ?? 0);
+  const [pdfInfo, setPdfInfo] = useState<MobileProjectPdfInfoResult | null>(null);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [companionNotes, setCompanionNotes] = useState<MobileProjectFileReadResult | null>(null);
   const [notesEditing, setNotesEditing] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
@@ -42,12 +66,30 @@ export function MobileProjectPdfView(props: {
   useEffect(() => {
     setNotesEditing(false);
     setPdfTab('source');
+    setPdfInfo(null);
+    setOutlineOpen(false);
+    setFullscreenOpen(false);
     if (prevRelPathRef.current !== file.relPath) {
       prevRelPathRef.current = file.relPath;
       setActivePdfPage(1);
       setPdfJumpSeq(0);
     }
   }, [file.relPath]);
+
+  useEffect(() => {
+    if (!onLoadPdfInfo) return;
+    let cancelled = false;
+    void onLoadPdfInfo(file.relPath)
+      .then((info) => {
+        if (!cancelled) setPdfInfo(info);
+      })
+      .catch(() => {
+        if (!cancelled) setPdfInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [file.relPath, onLoadPdfInfo]);
 
   useEffect(() => {
     if (!props.targetPage || !props.targetPageSeq) return;
@@ -142,31 +184,63 @@ export function MobileProjectPdfView(props: {
         if (w > 0 && Math.abs(w - containerWidth) > 8) setContainerWidth(w);
       }}
     >
-      {!effectiveWide ? (
-        <View style={[styles.pdfSegWrap, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
-          {(
-            [
-              ['source', 'mobile.projects.pdfSourceTab'],
-              ['notes', 'mobile.projects.pdfNotesTab'],
-            ] as const
-          ).map(([tab, labelKey]) => (
+      <View style={styles.pdfActionRow}>
+        {!effectiveWide ? (
+          <View
+            style={[styles.pdfSegWrap, { flex: 1, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+          >
+            {(
+              [
+                ['source', 'mobile.projects.pdfSourceTab'],
+                ['notes', 'mobile.projects.pdfNotesTab'],
+              ] as const
+            ).map(([tab, labelKey]) => (
+              <Pressable
+                key={tab}
+                onPress={() => setPdfTab(tab)}
+                style={[
+                  styles.pdfSegBtn,
+                  pdfTab === tab
+                    ? { backgroundColor: theme.scheme === 'dark' ? theme.colors.raised : theme.colors.surface }
+                    : undefined,
+                ]}
+              >
+                <Text
+                  style={[styles.ghostBtnText, { color: pdfTab === tab ? theme.colors.text : theme.colors.muted }]}
+                >
+                  {tMobile(language, labelKey)}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : (
+          <View />
+        )}
+        <View style={styles.inlineActions}>
+          {(pdfInfo?.outline?.length ?? 0) > 0 ? (
             <Pressable
-              key={tab}
-              onPress={() => setPdfTab(tab)}
-              style={[
-                styles.pdfSegBtn,
-                pdfTab === tab
-                  ? { backgroundColor: theme.scheme === 'dark' ? theme.colors.raised : theme.colors.surface }
-                  : undefined,
-              ]}
+              onPress={() => setOutlineOpen(true)}
+              style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
+              testID="projectPdf.outline"
             >
-              <Text style={[styles.ghostBtnText, { color: pdfTab === tab ? theme.colors.text : theme.colors.muted }]}>
-                {tMobile(language, labelKey)}
+              <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.projects.pdfOutline')}
               </Text>
             </Pressable>
-          ))}
+          ) : null}
+          {props.onExtractTableWithAi ? (
+            <Pressable
+              onPress={() => props.onExtractTableWithAi?.(file.relPath, activePdfPage)}
+              style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
+              testID="projectPdf.extractTable"
+            >
+              <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.projects.pdfExtractTable')}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
-      ) : null}
+      </View>
 
       <View style={effectiveWide ? styles.pdfWideRow : styles.pdfStack}>
         {effectiveWide || pdfTab === 'source' ? (
@@ -192,6 +266,7 @@ export function MobileProjectPdfView(props: {
                 targetPage={activePdfPage}
                 targetPageSeq={pdfJumpSeq}
                 onPageChange={(pg) => setActivePdfPage(pg)}
+                onExpandFullscreen={() => setFullscreenOpen(true)}
               />
             ) : (
               <View style={styles.pdfCenterState}>
@@ -261,27 +336,22 @@ export function MobileProjectPdfView(props: {
               ) : null}
             </View>
             {notesEditing ? (
-              <TextInput
-                multiline
-                value={notesDraft}
-                onChangeText={setNotesDraft}
-                textAlignVertical="top"
-                style={[
-                  styles.editorInput,
-                  {
-                    backgroundColor: theme.colors.surface,
-                    borderColor: theme.colors.fieldBorder,
-                    color: theme.colors.text,
-                    marginTop: 8,
-                  },
-                ]}
-              />
+              <View style={{ marginTop: 8 }}>
+                <MobileMarkdownEditor
+                  theme={theme}
+                  language={language}
+                  value={notesDraft}
+                  isMarkdown
+                  onChange={setNotesDraft}
+                />
+              </View>
             ) : companionNotes?.content ? (
               <View style={{ marginTop: 8 }}>
                 <RichMessageContent
                   text={formatProjectWikiLinksForPreview(stripProjectFrontmatter(companionNotes.content))}
                   language={language}
                   onOpenPdfCitation={handleCompanionNoteCitation}
+                  onOpenWikiLink={props.onOpenWikiLink}
                 />
               </View>
             ) : (
@@ -292,12 +362,122 @@ export function MobileProjectPdfView(props: {
           </View>
         ) : null}
       </View>
+
+      <SafeModal visible={outlineOpen} transparent animationType="fade" onRequestClose={() => setOutlineOpen(false)}>
+        <View style={[styles.modalBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOutlineOpen(false)} />
+          <View
+            style={[
+              styles.outlineSheet,
+              { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.fieldBorder },
+            ]}
+          >
+            <View style={[styles.pdfNotesHeader, { paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border }]}>
+              <Text style={[styles.fileName, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.projects.pdfOutline')}
+                {pdfInfo?.pageCount ? ` (${pdfInfo.pageCount})` : ''}
+              </Text>
+              <Pressable onPress={() => setOutlineOpen(false)} hitSlop={8}>
+                <Reicon name="x" color={theme.colors.muted} size={16} boxSize={20} />
+              </Pressable>
+            </View>
+            <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: 6, paddingTop: 10 }}>
+              {flattenPdfOutline(pdfInfo?.outline ?? []).map((item, idx) => (
+                <Pressable
+                  key={`${item.title}-${idx}`}
+                  onPress={() => {
+                    if (item.page) {
+                      setActivePdfPage(item.page);
+                      setPdfJumpSeq((v) => v + 1);
+                      setPdfTab('source');
+                    }
+                    setOutlineOpen(false);
+                  }}
+                  style={[
+                    styles.outlineRow,
+                    {
+                      backgroundColor: theme.colors.surfaceL2,
+                      borderColor: theme.colors.border,
+                      marginLeft: Math.min(3, item.depth) * 12,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.ghostBtnText, { color: theme.colors.text, flex: 1 }]} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  {item.page ? (
+                    <Text style={[styles.metaText, { color: theme.colors.muted }]}>p.{item.page}</Text>
+                  ) : null}
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      </SafeModal>
+
+      <SafeModal
+        visible={fullscreenOpen && Boolean(pdfLocalUri)}
+        transparent={false}
+        animationType="fade"
+        onRequestClose={() => setFullscreenOpen(false)}
+      >
+        <View style={[styles.fullscreenRoot, { backgroundColor: theme.colors.background }]}>
+          <View style={[styles.fullscreenBar, { borderBottomColor: theme.colors.border }]}>
+            <Text style={[styles.fileName, { color: theme.colors.text, flex: 1 }]} numberOfLines={1}>
+              {file.name}
+            </Text>
+            <Pressable onPress={() => setFullscreenOpen(false)} hitSlop={8}>
+              <Reicon name="x" color={theme.colors.text} size={18} boxSize={22} />
+            </Pressable>
+          </View>
+          {pdfLocalUri ? (
+            <View style={{ flex: 1 }}>
+              <MobilePdfPreview
+                localUri={pdfLocalUri}
+                name={file.name}
+                language={language}
+                targetPage={activePdfPage}
+                targetPageSeq={pdfJumpSeq}
+                onPageChange={(pg) => setActivePdfPage(pg)}
+              />
+            </View>
+          ) : null}
+        </View>
+      </SafeModal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   pdfWrap: { gap: 10 },
+  pdfActionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+  modalBackdrop: { flex: 1, justifyContent: 'flex-end' },
+  outlineSheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+    paddingBottom: 24,
+  },
+  outlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  fullscreenRoot: { flex: 1, paddingTop: 48 },
+  fullscreenBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   pdfSegWrap: {
     flexDirection: 'row',
     padding: 3,

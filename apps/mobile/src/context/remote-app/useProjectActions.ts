@@ -1,6 +1,16 @@
 import { useCallback, useMemo } from 'react';
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import {
+  analyzeRemoteProjectImage,
+  cancelRemoteProjectAiInlineEdit,
+  getRemoteProjectPdfInfo,
+  getRemoteProjectThumb,
+  previewRemoteProjectFile,
+  revertRemoteProjectChangeHunk,
+  runRemoteProjectAiInlineEdit,
+  transcribeRemoteProjectAudio,
+} from '../../features/projects/projectMediaClient';
+import {
   approveRemoteProjectAutomation,
   createRemoteProjectEntry,
   downloadRemoteProjectFile,
@@ -283,6 +293,76 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const revertProjectChangeHunk = useCallback(
+    async (params: { projectId: string; changeSetId: string; path: string; hunkIndex: number }) => {
+      return revertRemoteProjectChangeHunk(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const getProjectFileThumb = useCallback(
+    async (projectId: string, relPath: string) => {
+      return getRemoteProjectThumb(getActiveRpc(), caps(), projectId, relPath);
+    },
+    [getActiveRpc],
+  );
+
+  const analyzeProjectImage = useCallback(
+    async (params: { projectId: string; relPath: string; language?: string }) => {
+      return analyzeRemoteProjectImage(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const transcribeProjectAudio = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      mode?: 'auto' | 'local' | 'cloud';
+      language?: 'auto' | 'zh' | 'en';
+    }) => {
+      return transcribeRemoteProjectAudio(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const previewProjectFile = useCallback(
+    async (params: { projectId: string; relPath: string; sheet?: string }) => {
+      return previewRemoteProjectFile(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const getProjectPdfInfo = useCallback(
+    async (projectId: string, relPath: string) => {
+      return getRemoteProjectPdfInfo(getActiveRpc(), caps(), projectId, relPath);
+    },
+    [getActiveRpc],
+  );
+
+  const runProjectAiInlineEdit = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      selectionText: string;
+      instruction: string;
+      prefixContext?: string;
+      suffixContext?: string;
+      requestId?: string;
+      language?: string;
+    }) => {
+      return runRemoteProjectAiInlineEdit(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const cancelProjectAiInlineEdit = useCallback(
+    async (params: { projectId: string; requestId: string }) => {
+      return cancelRemoteProjectAiInlineEdit(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
   const approveProjectAutomation = useCallback(
     async (params: { projectId: string; key: string; sha256: string }) => {
       return approveRemoteProjectAutomation(getActiveRpc(), caps(), params);
@@ -371,6 +451,14 @@ export function useProjectActions(deps: ProjectActionDeps) {
       getProjectChange,
       undoProjectChange,
       reapplyProjectChange,
+      revertProjectChangeHunk,
+      getProjectFileThumb,
+      analyzeProjectImage,
+      transcribeProjectAudio,
+      previewProjectFile,
+      getProjectPdfInfo,
+      runProjectAiInlineEdit,
+      cancelProjectAiInlineEdit,
       approveProjectAutomation,
       evaluateProjectCrossTopicNudge,
       startProjectWatch,
@@ -403,6 +491,14 @@ export function useProjectActions(deps: ProjectActionDeps) {
       getProjectChange,
       undoProjectChange,
       reapplyProjectChange,
+      revertProjectChangeHunk,
+      getProjectFileThumb,
+      analyzeProjectImage,
+      transcribeProjectAudio,
+      previewProjectFile,
+      getProjectPdfInfo,
+      runProjectAiInlineEdit,
+      cancelProjectAiInlineEdit,
       approveProjectAutomation,
       evaluateProjectCrossTopicNudge,
       startProjectWatch,

@@ -1,0 +1,449 @@
+import * as Clipboard from 'expo-clipboard';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Reicon } from '../../components/Reicon';
+import { HighlightedCodeText } from '../../components/rich-content/HighlightedCodeText';
+import { MobileVideoPlayer } from '../../components/rich-content/MobileVideoPlayer';
+import { SandboxedWebView } from '../../components/rich-content/SandboxedWebView';
+import { mobileToast } from '../../components/toast';
+import { shareFileSafely } from '../media/safeSharing';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import type { MobileTheme } from '../../theme/tokens';
+import type { MobileProjectFileReadResult } from './projectClient';
+import {
+  codeLanguageFromExt,
+  formatProjectFileBytes,
+  isProjectOfficeOrHtmlExt,
+  isProjectVideoExt,
+  MAX_MOBILE_MEDIA_STREAM_BYTES,
+  type MobileProjectRichPreviewResult,
+} from './projectMediaClient';
+
+const ZERO_EGRESS_CSP =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;">`;
+
+function wrapZeroEgressHtml(rawHtml: string): string {
+  if (/<head[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${ZERO_EGRESS_CSP}`);
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${ZERO_EGRESS_CSP}</head><body>${rawHtml}</body></html>`;
+}
+
+export function MobileProjectCsvView(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  file: MobileProjectFileReadResult;
+}) {
+  const { theme, language, file } = props;
+  const c = theme.colors;
+  const headers = file.csvPreview?.headers ?? [];
+  const rawRows = file.csvPreview?.rows ?? [];
+  const [filter, setFilter] = useState('');
+  const [sortCol, setSortCol] = useState<number | null>(null);
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const filteredRows = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const list = q
+      ? rawRows.filter((row) => row.some((cell) => String(cell ?? '').toLowerCase().includes(q)))
+      : [...rawRows];
+    if (sortCol !== null) {
+      list.sort((a, b) => {
+        const av = String(a[sortCol] ?? '');
+        const bv = String(b[sortCol] ?? '');
+        const an = Number(av);
+        const bn = Number(bv);
+        const cmp = !Number.isNaN(an) && !Number.isNaN(bn) && av !== '' && bv !== '' ? an - bn : av.localeCompare(bv);
+        return sortAsc ? cmp : -cmp;
+      });
+    }
+    return list;
+  }, [filter, rawRows, sortAsc, sortCol]);
+
+  const toggleSort = (colIdx: number) => {
+    if (sortCol === colIdx) setSortAsc((v) => !v);
+    else {
+      setSortCol(colIdx);
+      setSortAsc(true);
+    }
+  };
+
+  const copyCsv = () => {
+    if (!file.content) return;
+    void Clipboard.setStringAsync(file.content).then(() => {
+      mobileToast.success(tMobile(language, 'mobile.projects.csvCopiedToast'));
+    });
+  };
+
+  return (
+    <View style={styles.root}>
+      {file.csvPreview?.truncated ? (
+        <Text style={[styles.meta, { color: c.muted }]}>{tMobile(language, 'mobile.projects.csvTruncatedHint')}</Text>
+      ) : null}
+      <View style={styles.csvBar}>
+        <View style={[styles.filterBox, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder }]}>
+          <Reicon name="search" color={c.muted} size={13} boxSize={16} />
+          <TextInput
+            value={filter}
+            onChangeText={setFilter}
+            placeholder={tMobile(language, 'mobile.projects.csvFilterPlaceholder')}
+            placeholderTextColor={c.muted}
+            style={[styles.filterInput, { color: c.text }]}
+          />
+        </View>
+        {file.content ? (
+          <Pressable onPress={copyCsv} style={[styles.ghostBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+            <Text style={[styles.ghostText, { color: c.textSecondary }]}>
+              {tMobile(language, 'mobile.projects.copyCsv')}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator>
+        <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+          <View style={[styles.tableRow, { backgroundColor: c.quiet, borderBottomColor: c.border }]}>
+            {headers.map((header, idx) => (
+              <Pressable key={`h-${idx}`} onPress={() => toggleSort(idx)} style={styles.csvCell}>
+                <Text style={[styles.csvHeaderText, { color: c.textSecondary }]} numberOfLines={1}>
+                  {header}
+                  {sortCol === idx ? (sortAsc ? ' ↑' : ' ↓') : ''}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {filteredRows.map((row, rIdx) => (
+            <View key={`r-${rIdx}`} style={[styles.tableRow, { borderBottomColor: c.border }]}>
+              {row.map((cell, cIdx) => (
+                <Text key={`c-${cIdx}`} style={[styles.csvCell, styles.csvCellText, { color: c.text }]}>
+                  {cell}
+                </Text>
+              ))}
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+export function MobileProjectCodeView(props: { theme: MobileTheme; file: MobileProjectFileReadResult }) {
+  const { theme, file } = props;
+  const c = theme.colors;
+  const lang = codeLanguageFromExt(file.ext);
+  return (
+    <View style={[styles.codeCard, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
+      <ScrollView horizontal showsHorizontalScrollIndicator>
+        <HighlightedCodeText code={file.content ?? ''} language={lang} selectable />
+      </ScrollView>
+    </View>
+  );
+}
+
+export function MobileProjectRichPreview(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  file: MobileProjectFileReadResult;
+  supportsV2: boolean;
+  isOnline: boolean;
+  onLoadPreview?: (relPath: string, sheet?: string) => Promise<MobileProjectRichPreviewResult>;
+  onDownloadMedia?: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
+}) {
+  const { theme, language, file, supportsV2, isOnline, onLoadPreview, onDownloadMedia } = props;
+  const c = theme.colors;
+  const isVideo = isProjectVideoExt(file.ext);
+  const isRich = isProjectOfficeOrHtmlExt(file.ext);
+  const oversized = file.size > MAX_MOBILE_MEDIA_STREAM_BYTES;
+
+  const [videoUri, setVideoUri] = useState<string | null>(null);
+  const [downloadPct, setDownloadPct] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<MobileProjectRichPreviewResult | null>(null);
+  const [activeSheet, setActiveSheet] = useState<string | undefined>(undefined);
+  const [sharing, setSharing] = useState(false);
+
+  useEffect(() => {
+    setVideoUri(null);
+    setPreview(null);
+    setActiveSheet(undefined);
+    setError(null);
+  }, [file.relPath]);
+
+  // Video chunked download
+  useEffect(() => {
+    if (!isVideo || oversized || !onDownloadMedia) return;
+    let cancelled = false;
+    setLoading(true);
+    setDownloadPct(0);
+    setError(null);
+    void onDownloadMedia(file.relPath, (pct) => {
+      if (!cancelled) setDownloadPct(pct);
+    })
+      .then((res) => {
+        if (!cancelled) setVideoUri(res.localUri);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [file.relPath, isVideo, onDownloadMedia, oversized]);
+
+  // Office / HTML preview via projects.files.preview (v2)
+  useEffect(() => {
+    if (!isRich || !supportsV2 || !isOnline || !onLoadPreview) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void onLoadPreview(file.relPath, activeSheet)
+      .then((res) => {
+        if (!cancelled) setPreview(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSheet, file.relPath, isOnline, isRich, onLoadPreview, supportsV2]);
+
+  const handleDownloadAndShare = async () => {
+    if (!onDownloadMedia || sharing || oversized) return;
+    setSharing(true);
+    try {
+      const res = await onDownloadMedia(file.relPath, (pct) => setDownloadPct(pct));
+      await shareFileSafely(res.localUri, { mimeType: file.mimeType, dialogTitle: file.name });
+    } catch (err) {
+      mobileToast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  if (isVideo) {
+    if (oversized) {
+      return (
+        <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
+          <Text style={[styles.title, { color: c.text }]}>{file.name}</Text>
+          <Text style={[styles.meta, { color: c.muted }]}>
+            {formatProjectFileBytes(file.size)} · {tMobile(language, 'mobile.projects.mediaTooLargeHint')}
+          </Text>
+        </View>
+      );
+    }
+    if (loading) {
+      return (
+        <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, alignItems: 'center' }]}>
+          <ActivityIndicator color={c.accent} />
+          <Text style={[styles.meta, { color: c.muted }]}>
+            {tMobile(language, 'mobile.projects.mediaDownloading', { percent: downloadPct })}
+          </Text>
+        </View>
+      );
+    }
+    if (videoUri) {
+      return (
+        <MobileVideoPlayer
+          uri={videoUri}
+          name={file.name}
+          mimeType={file.mimeType}
+          language={language}
+        />
+      );
+    }
+  }
+
+  if (isRich && loading) {
+    return (
+      <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, alignItems: 'center' }]}>
+        <ActivityIndicator color={c.accent} />
+      </View>
+    );
+  }
+
+  if (preview?.previewKind === 'html' && preview.text) {
+    return (
+      <View style={[styles.htmlShell, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+        <SandboxedWebView
+          source={{ html: wrapZeroEgressHtml(preview.text) }}
+          style={{ height: 480, width: '100%' }}
+          javaScriptEnabled={false}
+          originWhitelist={['about:blank']}
+        />
+      </View>
+    );
+  }
+
+  if (preview?.previewKind === 'sheet' && preview.sheet) {
+    const sh = preview.sheet;
+    return (
+      <View style={styles.root}>
+        {sh.sheetNames.length > 1 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sheetTabs}>
+            {sh.sheetNames.map((name) => {
+              const active = name === sh.activeSheet;
+              return (
+                <Pressable
+                  key={name}
+                  onPress={() => setActiveSheet(name)}
+                  style={[
+                    styles.sheetPill,
+                    { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
+                  ]}
+                >
+                  <Text style={[styles.sheetPillText, { color: active ? c.text : c.muted }]}>{name}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+        <ScrollView horizontal showsHorizontalScrollIndicator>
+          <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+            <View style={[styles.tableRow, { backgroundColor: c.quiet, borderBottomColor: c.border }]}>
+              {sh.headers.map((h, i) => (
+                <Text key={`sh-${i}`} style={[styles.csvCell, styles.csvHeaderText, { color: c.textSecondary }]}>
+                  {h}
+                </Text>
+              ))}
+            </View>
+            {sh.rows.map((r, ri) => (
+              <View key={`sr-${ri}`} style={[styles.tableRow, { borderBottomColor: c.border }]}>
+                {r.map((cell, ci) => (
+                  <Text key={`sc-${ci}`} style={[styles.csvCell, styles.csvCellText, { color: c.text }]}>
+                    {cell}
+                  </Text>
+                ))}
+              </View>
+            ))}
+          </View>
+        </ScrollView>
+      </View>
+    );
+  }
+
+  if (preview?.previewKind === 'docx' && preview.docx) {
+    return (
+      <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, gap: 10 }]}>
+        {preview.docx.paragraphs.map((p, idx) => (
+          <Text key={`dp-${idx}`} selectable style={[styles.prose, { color: c.text }]}>
+            {p}
+          </Text>
+        ))}
+      </View>
+    );
+  }
+
+  if (preview?.previewKind === 'pptx' && preview.pptx) {
+    return (
+      <View style={styles.root}>
+        {preview.pptx.slides.map((slide) => (
+          <View key={slide.index} style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
+            <Text style={[styles.meta, { color: c.muted }]}>
+              #{slide.index} {slide.title ? `· ${slide.title}` : ''}
+            </Text>
+            {slide.texts.map((line, i) => (
+              <Text key={`sl-${slide.index}-${i}`} selectable style={[styles.prose, { color: c.text }]}>
+                {line}
+              </Text>
+            ))}
+          </View>
+        ))}
+      </View>
+    );
+  }
+
+  // Fallback for unknown binaries or offline rich files
+  return (
+    <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
+      <Text style={[styles.title, { color: c.text }]}>{file.name}</Text>
+      <Text style={[styles.meta, { color: c.muted }]}>
+        {formatProjectFileBytes(file.size)} · {error || tMobile(language, 'mobile.projects.readOnlyHint')}
+      </Text>
+      {isOnline && onDownloadMedia && !oversized ? (
+        <Pressable
+          disabled={sharing}
+          onPress={() => void handleDownloadAndShare()}
+          style={[styles.ctaBtn, { backgroundColor: c.ctaNeutral, alignSelf: 'flex-start', opacity: sharing ? 0.6 : 1 }]}
+          testID="projectBinary.downloadShare"
+        >
+          <Reicon name="share" color={c.onCtaNeutral} size={13} boxSize={16} />
+          <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
+            {tMobile(language, sharing ? 'mobile.projects.downloading' : 'mobile.projects.downloadAndShare')}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { gap: 10 },
+  card: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 14,
+    gap: 8,
+  },
+  title: { fontSize: 14, fontWeight: '600' },
+  meta: { fontSize: 12, fontVariant: ['tabular-nums'] },
+  prose: { fontSize: 14, lineHeight: 21 },
+  codeCard: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  htmlShell: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  csvBar: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  filterBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    height: 34,
+  },
+  filterInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
+  ghostBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  ghostText: { fontSize: 12, fontWeight: '500' },
+  tableCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  tableRow: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
+  csvCell: { width: 128, paddingHorizontal: 10, paddingVertical: 8 },
+  csvHeaderText: { fontSize: 12, fontWeight: '600' },
+  csvCellText: { fontSize: 12, fontVariant: ['tabular-nums'] },
+  sheetTabs: { gap: 6 },
+  sheetPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  sheetPillText: { fontSize: 12, fontWeight: '500' },
+  ctaBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  ctaText: { fontSize: 12, fontWeight: '600' },
+});

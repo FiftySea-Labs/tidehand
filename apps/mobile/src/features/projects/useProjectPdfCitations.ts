@@ -7,6 +7,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileProjectDirResponse, MobileProjectFileReadResult } from './projectClient';
 import { bindMobileProjectDraftStorage, clearMobileProjectDrafts } from './editor/mobileDraftStore';
 import { clearProjectImageDiskCache } from './editor/useMobileProjectFileEditing';
+import { clearProjectMediaDiskCache } from './projectMediaClient';
 import {
   bindSharedProjectOfflineCache,
   createProjectOfflineCache,
@@ -23,6 +24,7 @@ export function createMobileProjectOfflineCache(storage: KeyValueStorage): Proje
         await Promise.all([
           clearProjectPdfDiskCache(hostId),
           clearProjectImageDiskCache(hostId),
+          clearProjectMediaDiskCache(hostId),
           clearMobileProjectDrafts(hostId),
         ]);
       },

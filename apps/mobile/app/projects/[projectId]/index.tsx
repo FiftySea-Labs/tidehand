@@ -61,6 +61,7 @@ import {
   resolveProjectCacheFence,
   resolveProjectFileReadError,
 } from '../../../src/features/projects/projectOfflineCache';
+import { persistFencedProjectMediaBytes } from '../../../src/features/projects/projectMediaClient';
 import {
   matchProjectWikiCandidate,
   normalizeProjectWikiTarget,
@@ -113,6 +114,14 @@ export default function ProjectDetailScreen() {
     getProjectChange,
     undoProjectChange,
     reapplyProjectChange,
+    revertProjectChangeHunk,
+    getProjectFileThumb,
+    analyzeProjectImage,
+    transcribeProjectAudio,
+    previewProjectFile,
+    getProjectPdfInfo,
+    runProjectAiInlineEdit,
+    cancelProjectAiInlineEdit,
     approveProjectAutomation,
     evaluateProjectCrossTopicNudge,
     startProjectWatch,
@@ -981,10 +990,38 @@ export default function ProjectDetailScreen() {
     );
   };
 
+  const handleDownloadProjectMedia = useCallback(
+    async (relPath: string, onProgress: (pct: number) => void): Promise<{ localUri: string }> => {
+      if (!projectId) throw new Error('Missing projectId');
+      const downloaded = await downloadProjectFile({ projectId, relPath, onProgress });
+      const localUri = await persistFencedProjectMediaBytes({
+        hostId: activeHostId,
+        principalId: cacheFence?.principalId,
+        aclVersion: cacheFence?.aclVersion,
+        sha256: downloaded.sha256,
+        fileName: downloaded.name,
+        bytes: downloaded.bytes,
+      });
+      return { localUri };
+    },
+    [activeHostId, cacheFence?.aclVersion, cacheFence?.principalId, downloadProjectFile, projectId],
+  );
+
+  const handleAskAiPrompt = useCallback(
+    (prompt: string) => {
+      if (useWideSplit) setPadShowSplitChat(true);
+      else setPhoneTab('chat');
+      setTimeout(() => draftSetterRef.current?.(prompt), 40);
+    },
+    [useWideSplit],
+  );
+
   const renderFileBrowser = (selectedPath?: string) => (
     <MobileProjectFileBrowser
       theme={theme}
       language={language}
+      projectId={projectId}
+      fenceKey={`${activeHostId}:${cacheFence?.principalId ?? 'owner'}:${cacheFence?.aclVersion ?? 0}`}
       relDir={relDir}
       dirData={dirData}
       selectedRelPath={selectedPath}
@@ -1003,6 +1040,11 @@ export default function ProjectDetailScreen() {
       onSearchChange={setSearchQuery}
       onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
       onAddFiles={(src) => void handleAddProjectFiles(src)}
+      onLoadThumb={
+        projectId && isOnline
+          ? (rel) => getProjectFileThumb(projectId, rel)
+          : undefined
+      }
       onPatchFrontmatter={handleTablePatchFrontmatter}
       onNavigateDir={setRelDir}
       onSelectFile={(entry) => fileEditing.confirmLeaveIfDirty(() => void handleSelectFile(entry))}
@@ -1032,6 +1074,8 @@ export default function ProjectDetailScreen() {
         relatedConversations={relatedConvs}
         canEdit={canEdit}
         canInsertImage={canEdit && supportsV2}
+        supportsV2={supportsV2}
+        isOnline={isOnline}
         uploadingImage={fileEditing.uploadingEditorImage}
         isOwner={Boolean(effectiveAcl?.isOwner)}
         isWide={wide}
@@ -1058,6 +1102,69 @@ export default function ProjectDetailScreen() {
           fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(rel, !exists))
         }
         onDownloadProjectPdf={handleDownloadProjectPdf}
+        onDownloadProjectMedia={handleDownloadProjectMedia}
+        onLoadPdfInfo={projectId && isOnline ? (rel) => getProjectPdfInfo(projectId, rel) : undefined}
+        onExtractPdfTableWithAi={
+          canChatInProject
+            ? (rel, page) => {
+                const name = rel.split('/').pop() ?? rel;
+                handleAskAiPrompt(
+                  `Extract all structured tables from [${name} p.${page}] (${rel}, renderPages: [${page}]) into clean Markdown tables.`,
+                );
+              }
+            : undefined
+        }
+        onAnalyzeImage={
+          projectId
+            ? async (rel) => {
+                const res = await analyzeProjectImage({ projectId, relPath: rel, language });
+                await refreshDir();
+                return res;
+              }
+            : undefined
+        }
+        onTranscribeAudio={
+          projectId
+            ? async (rel) => {
+                const res = await transcribeProjectAudio({ projectId, relPath: rel });
+                await refreshDir();
+                return res;
+              }
+            : undefined
+        }
+        onLoadRichPreview={
+          projectId && supportsV2 && isOnline
+            ? (rel, sheet) => previewProjectFile({ projectId, relPath: rel, sheet })
+            : undefined
+        }
+        onSearchWikiTargets={
+          projectId && supportsV2 && isOnline
+            ? async (q) => {
+                const res = await searchProject({ projectId, query: q || '.md', limit: 10 });
+                return (res.files ?? []).map((f) => ({ relPath: f.relPath, title: f.title }));
+              }
+            : undefined
+        }
+        onRunAiInlineEdit={
+          projectId && supportsV2 && isOnline
+            ? (p) => runProjectAiInlineEdit({ projectId, ...p, language })
+            : undefined
+        }
+        onCancelAiInlineEdit={
+          projectId && supportsV2
+            ? async (requestId) => {
+                await cancelProjectAiInlineEdit({ projectId, requestId });
+              }
+            : undefined
+        }
+        onAskAiSelection={
+          canChatInProject
+            ? (sel) => {
+                const quoted = sel.length > 800 ? `${sel.slice(0, 800)}…` : sel;
+                handleAskAiPrompt(`Regarding this excerpt from \`${openedFile.relPath}\`:\n> ${quoted.replace(/\n/g, '\n> ')}\n\n`);
+              }
+            : undefined
+        }
         onReadCompanionNotes={handleReadCompanionNotes}
         onSaveCompanionNotes={handleSaveCompanionNotes}
         onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
@@ -1094,6 +1201,25 @@ export default function ProjectDetailScreen() {
         mobileToast.success(tMobile(language, 'mobile.projects.changeReappliedToast'));
         await refreshMetadata();
         await refreshDir();
+      }}
+      onRevertChangeHunk={async (changeSetId, path, hunkIndex) => {
+        const updated = await revertProjectChangeHunk({ projectId: projectId!, changeSetId, path, hunkIndex });
+        mobileToast.success(tMobile(language, 'mobile.projects.hunkRevertedToast'));
+        await refreshMetadata();
+        await refreshDir();
+        return updated;
+      }}
+      onOpenChangedFile={(relPath) => {
+        fileEditing.confirmLeaveIfDirty(() => {
+          void openFileRelPath(relPath, false);
+          if (!useWideSplit) setPhoneTab('files');
+        });
+      }}
+      onOpenChangeConversation={(botId, sessionId) => {
+        setActiveEntity({ kind: 'bot', id: botId });
+        setActiveSessionId(sessionId);
+        if (useWideSplit) setPadShowSplitChat(true);
+        else setPhoneTab('chat');
       }}
     />
   );
