@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ProjectFsDeltaEvent } from '../../src/shared/projects';
 import type {
   ProjectActiveSelection,
@@ -34,6 +34,24 @@ function makePdfFile(overrides?: Partial<ProjectFileReadResult>): ProjectFileRea
 
 describe('Desktop PDF reader & companion notes UX', () => {
   let view: RenderedView | undefined;
+
+  beforeAll(() => {
+    // jsdom omits Range layout rect APIs invoked asynchronously by CodeMirror 6's rAF measure pass.
+    if (typeof Range !== 'undefined') {
+      const proto = Range.prototype as unknown as {
+        getClientRects?: () => DOMRectList;
+        getBoundingClientRect?: () => DOMRect;
+      };
+      if (typeof proto.getClientRects !== 'function') {
+        proto.getClientRects = () =>
+          ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList;
+      }
+      if (typeof proto.getBoundingClientRect !== 'function') {
+        proto.getBoundingClientRect = () =>
+          ({ x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, toJSON: () => ({}) }) as DOMRect;
+      }
+    }
+  });
 
   afterEach(() => {
     toast.reset();
