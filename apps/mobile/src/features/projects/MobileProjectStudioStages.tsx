@@ -81,10 +81,27 @@ export function MobileProjectStudioViewerStage(props: {
     analyzeProjectImage,
     transcribeProjectAudio,
     previewProjectFile,
+    renderProjectHtml,
     searchProject,
     runProjectAiInlineEdit,
     cancelProjectAiInlineEdit,
   } = useRemoteActions();
+
+  const handleLoadRichPreview = useCallback(
+    (rel: string, sheet?: string) => {
+      if (!projectId) return Promise.reject(new Error('Missing projectId'));
+      return previewProjectFile({ projectId, relPath: rel, sheet });
+    },
+    [previewProjectFile, projectId],
+  );
+
+  const handleRenderHtml = useCallback(
+    (rel: string, draftHtml?: string) => {
+      if (!projectId) return Promise.reject(new Error('Missing projectId'));
+      return renderProjectHtml({ projectId, relPath: rel, draftHtml });
+    },
+    [projectId, renderProjectHtml],
+  );
 
   const handleDownloadProjectMedia = useCallback(
     async (relPath: string, onProgress: (pct: number) => void): Promise<{ localUri: string }> => {
@@ -176,11 +193,8 @@ export function MobileProjectStudioViewerStage(props: {
             }
           : undefined
       }
-      onLoadRichPreview={
-        projectId && supportsV2 && isOnline
-          ? (rel, sheet) => previewProjectFile({ projectId, relPath: rel, sheet })
-          : undefined
-      }
+      onLoadRichPreview={projectId && supportsV2 && isOnline ? handleLoadRichPreview : undefined}
+      onRenderHtml={projectId && supportsV2 && isOnline ? handleRenderHtml : undefined}
       onSearchWikiTargets={
         projectId && supportsV2 && isOnline
           ? async (q) => {

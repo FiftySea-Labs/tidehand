@@ -22,14 +22,9 @@ import {
   saveProjectDraft,
   writeProjectAutoSavePref,
 } from './editor/projectDraftStore';
-import {
-  copyProjectMarkdownAsRichText,
-  exportProjectMarkdownAsHtml,
-  exportProjectMarkdownAsPdf,
-} from './editor/projectExportActions';
+import { runProjectFileExportAction } from './editor/projectExportActions';
 import {
   analyzeProjectImageFile,
-  appendClippedPdfQuoteToNotes,
   attachUnsavedBeforeUnloadGuard,
   checkExternalFileConflict,
   createProjectConflictCopyFile,
@@ -62,8 +57,10 @@ import {
   type DocStageMode,
   type OutlineHeading,
 } from './project-file-utils';
+import { useProjectCompanionNotes } from './useProjectCompanionNotes';
+import { useProjectHtmlPreview } from './useProjectHtmlPreview';
 import { ProjectCsvEditor } from './ProjectCsvEditor';
-import { ProjectExternalConflictBanner, ProjectOutlineRail } from './ProjectFileStagePanels';
+import { ProjectExternalConflictBanner, ProjectHtmlStageView, ProjectOutlineRail } from './ProjectFileStagePanels';
 import { ProjectFileToolbar } from './ProjectFileToolbar';
 import { ProjectNonEditableStage } from './ProjectNonEditableStage';
 import type { ProjectRichPreviewPayload } from './ProjectRichPreview';
@@ -108,9 +105,6 @@ export function ProjectFileStage(props: {
   const [pdfTotalPages, setPdfTotalPages] = createSignal<number>(0);
   const [videoStreamUrl, setVideoStreamUrl] = createSignal<string>();
   const [selectedSheet, setSelectedSheet] = createSignal<string>();
-  const [notesDraft, setNotesDraft] = createSignal('');
-  const [notesEditing, setNotesEditing] = createSignal(false);
-  const [notesDirty, setNotesDirty] = createSignal(false);
   const [relatedOpen, setRelatedOpen] = createSignal(false);
   const [outlineOpen, setOutlineOpen] = createSignal(false);
   const [backlinksOpen, setBacklinksOpen] = createSignal(false);
@@ -162,6 +156,15 @@ export function ProjectFileStage(props: {
     return RICH_PREVIEW_EXTS.has(f.ext.toLowerCase());
   });
 
+  const htmlPreview = useProjectHtmlPreview({
+    projectId: () => props.project.id,
+    selection: () => props.selection,
+    file: () => fileQuery.data(),
+    docMode,
+    editDraft,
+    isRemote: () => remote.isRemote(),
+  });
+
   const richPreviewQuery = createHostQuery<ProjectRichPreviewPayload>(
     'projects.files.preview',
     () =>
@@ -190,24 +193,18 @@ export function ProjectFileStage(props: {
     false,
   );
 
-  const companionNotesRelPath = createMemo(() => {
-    const f = fileQuery.data();
-    if (!f) return undefined;
-    const ext = f.ext.toLowerCase();
-    if (ext !== '.pdf' && !IMAGE_EXTS.has(ext)) return undefined;
-    return f.capability.companionNotesRelPath ?? `${f.relPath.replace(/\.[^/.]+$/, '')}.notes.md`;
-  });
-
-  const companionNotesQuery = createHostQuery<ProjectFileReadResult>(
-    'projects.files.read',
-    () => {
-      const f = fileQuery.data();
-      const rel = companionNotesRelPath();
-      if (!f?.capability.companionNotesRelPath || !rel) return undefined;
-      return { projectId: props.project.id, relPath: rel };
+  const companionNotes = useProjectCompanionNotes({
+    projectId: () => props.project.id,
+    file: () => fileQuery.data(),
+    canWrite: () => props.canWrite,
+    pdfPageAnchor,
+    onEnsurePdfSplit: () => {
+      if (pdfView() === 'source') setPdfView('split');
     },
-    false,
-  );
+    onSavingChange: setSaving,
+    onFileMutated: props.onFileMutated,
+    onRefreshParentFile: () => fileQuery.refresh(),
+  });
 
   const relatedConvs = createHostQuery<{ conversations: ProjectConversationSummary[] }>(
     'projects.conversations.forFile',
@@ -217,14 +214,13 @@ export function ProjectFileStage(props: {
   );
 
   createKeyedEffect(
-    () => `${props.selection.kind}:${props.selection.relPath}`,
+    () => `${props.project.id}:${props.selection.kind}:${props.selection.relPath}`,
     () => {
       setDocMode('read');
       setDirty(false);
       setCsvDirty(false);
       setRawCsvMode(false);
-      setNotesEditing(false);
-      setNotesDirty(false);
+      companionNotes.resetForSelection();
       setRelatedOpen(false);
       setOutlineOpen(false);
       setBacklinksOpen(false);
@@ -237,6 +233,7 @@ export function ProjectFileStage(props: {
       setKeptDraftBaseSha256(undefined);
       setConflictState(undefined);
       setLightboxImage(undefined);
+      htmlPreview.resetForSelection();
       setScrollLine(props.selection.lineNumber);
       setScrollLineSeq((v) => v + 1);
     },
@@ -298,15 +295,21 @@ export function ProjectFileStage(props: {
         return;
       }
       const openRel = props.selection.relPath;
-      const notesRel = companionNotesRelPath();
+      const notesRel = companionNotes.relPath();
       const fileTouched = ev.fullRefresh || ev.relPaths.includes(openRel);
       const notesTouched = Boolean(notesRel && (ev.fullRefresh || ev.relPaths.includes(notesRel)));
-      if (notesTouched && !notesEditing()) {
-        companionNotesQuery.refresh();
+      if (notesTouched && !companionNotes.editing()) {
+        companionNotes.refresh();
       }
-      if (!fileTouched) return;
+      if (!fileTouched) {
+        if (!dirty() && htmlPreview.shouldRefreshForDelta(ev.relPaths)) {
+          htmlPreview.refresh();
+        }
+        return;
+      }
       if (!dirty() && !csvDirty()) {
         fileQuery.refresh();
+        htmlPreview.refresh();
         return;
       }
       let cancelled = false;
@@ -425,21 +428,31 @@ export function ProjectFileStage(props: {
   });
 
   createEffect(
-    () => dirty() || csvDirty() || notesDirty(),
+    () => dirty() || csvDirty() || companionNotes.dirty(),
     (isDirty) => {
       props.onDirtyChange?.(isDirty);
       return isDirty ? attachUnsavedBeforeUnloadGuard() : undefined;
     },
   );
 
-  // Debounce Split preview rendering (120ms) for smooth typing in large documents.
+  // Debounce Split preview rendering (120ms for Markdown, 250ms for HTML) for smooth typing.
   createEffect(
-    () => ({ mode: docMode(), draft: editDraft(), relPath: fileQuery.data()?.relPath ?? '' }),
-    ({ mode, draft, relPath }) => {
+    () => ({
+      mode: docMode(),
+      draft: editDraft(),
+      relPath: fileQuery.data()?.relPath ?? '',
+      html: htmlPreview.isHtmlFile(),
+    }),
+    ({ mode, draft, relPath, html }) => {
       if (mode !== 'split') return;
+      const delay = html ? 250 : 120;
       const timer = window.setTimeout(() => {
-        setSplitPreviewText(preprocessProjectReadingMarkdown(draft, relPath));
-      }, 120);
+        if (html) {
+          htmlPreview.setSplitHtmlDraft(draft);
+        } else {
+          setSplitPreviewText(preprocessProjectReadingMarkdown(draft, relPath));
+        }
+      }, delay);
       return () => window.clearTimeout(timer);
     },
   );
@@ -491,7 +504,7 @@ export function ProjectFileStage(props: {
   }
 
   function requestNavigation(next: ProjectActiveSelection | undefined) {
-    if (dirty() || csvDirty() || notesDirty()) {
+    if (dirty() || csvDirty() || companionNotes.dirty()) {
       setPendingNav(next ?? null);
       return;
     }
@@ -506,7 +519,11 @@ export function ProjectFileStage(props: {
       setEditDraft(initial);
       setKeptDraftBaseSha256(f.sha256 || undefined);
       if (targetMode === 'split') {
-        setSplitPreviewText(preprocessProjectReadingMarkdown(initial, f.relPath));
+        if (htmlPreview.isHtmlFile()) {
+          htmlPreview.setSplitHtmlDraft(initial);
+        } else {
+          setSplitPreviewText(preprocessProjectReadingMarkdown(initial, f.relPath));
+        }
       }
       const openRel = f.relPath;
       const openSha = f.sha256 ?? '';
@@ -529,9 +546,13 @@ export function ProjectFileStage(props: {
         }
       });
     } else if (targetMode === 'split') {
-      setSplitPreviewText(preprocessProjectReadingMarkdown(editDraft(), f.relPath));
+      if (htmlPreview.isHtmlFile()) {
+        htmlPreview.setSplitHtmlDraft(editDraft());
+      } else {
+        setSplitPreviewText(preprocessProjectReadingMarkdown(editDraft(), f.relPath));
+      }
     }
-    setDocMode(isMarkdownFile() ? targetMode : 'source');
+    setDocMode(isMarkdownFile() ? targetMode : htmlPreview.isHtmlFile() && targetMode === 'split' ? 'split' : 'source');
   }
 
   function handleDraftChange(next: string) {
@@ -602,6 +623,7 @@ export function ProjectFileStage(props: {
         });
       }
       fileQuery.refresh();
+      htmlPreview.refresh();
       backlinksQuery.refresh();
       propsSummaryQuery.refresh();
       props.onFileMutated();
@@ -721,55 +743,6 @@ export function ProjectFileStage(props: {
     }
   }
 
-  async function saveCompanionNotes() {
-    const rel = companionNotesRelPath();
-    if (!rel) return;
-    setSaving(true);
-    try {
-      await invoke('projects.files.write', {
-        projectId: props.project.id,
-        relPath: rel,
-        content: notesDraft(),
-        expectedSha256: companionNotesQuery.data()?.sha256 ?? '',
-        autoTouchFrontmatter: true,
-      });
-      setNotesEditing(false);
-      setNotesDirty(false);
-      fileQuery.refresh();
-      companionNotesQuery.refresh();
-      props.onFileMutated();
-      toast.success(t('desktop.projects.saved'));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function clipExcerptToCompanionNotes(params: { page: number; quote: string }) {
-    const f = fileQuery.data();
-    const rel = companionNotesRelPath();
-    if (!f || !rel || !props.canWrite) return;
-    try {
-      await appendClippedPdfQuoteToNotes({
-        projectId: props.project.id,
-        fileName: f.name,
-        notesRelPath: rel,
-        existingContent: companionNotesQuery.data()?.content,
-        existingSha256: companionNotesQuery.data()?.sha256,
-        page: params.page,
-        quote: params.quote,
-      });
-      if (pdfView() === 'source') setPdfView('split');
-      fileQuery.refresh();
-      companionNotesQuery.refresh();
-      props.onFileMutated();
-      toast.success(t('desktop.projects.pdfClippedToast'));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   function handleCompanionCitationClick(cite: { fileName?: string; page: number; endPage?: number }) {
     const f = fileQuery.data();
     if (!cite.fileName || (f && cite.fileName.toLowerCase() === f.name.toLowerCase())) {
@@ -793,7 +766,7 @@ export function ProjectFileStage(props: {
       });
       toast.success(t('desktop.projects.ocrDoneToast', { file }));
       fileQuery.refresh();
-      companionNotesQuery.refresh();
+      companionNotes.refresh();
       props.onFileMutated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -828,26 +801,21 @@ export function ProjectFileStage(props: {
 
   async function handleExportAction(kind: 'rich' | 'html' | 'pdf') {
     const f = fileQuery.data();
-    if (!f || !isMarkdownFile()) return;
-    if (kind === 'pdf' && remote.isRemote()) return;
-    const rawMd = docMode() === 'read' ? (f.content ?? '') : editDraft();
+    if (!f) return;
     try {
-      if (kind === 'rich') {
-        await copyProjectMarkdownAsRichText({ rawMarkdown: rawMd, relPath: f.relPath });
-        toast.success(t('desktop.projects.exportCopiedRichText'));
-        return;
-      }
-      const saved =
-        kind === 'html'
-          ? await exportProjectMarkdownAsHtml({
-              projectId: props.project.id,
-              relPath: f.relPath,
-              fileName: f.name,
-              rawMarkdown: rawMd,
-              isRemote: remote.isRemote(),
-            })
-          : await exportProjectMarkdownAsPdf({ projectId: props.project.id, relPath: f.relPath, rawMarkdown: rawMd });
-      if (saved) toast.success(t('desktop.projects.exportSuccess'));
+      const isReadHtml = docMode() === 'read' && htmlPreview.isHtmlFile();
+      const outcome = await runProjectFileExportAction({
+        kind,
+        projectId: props.project.id,
+        relPath: f.relPath,
+        fileName: f.name,
+        content: isReadHtml ? undefined : docMode() === 'read' ? (f.content ?? '') : editDraft(),
+        isMarkdown: isMarkdownFile(),
+        isHtml: htmlPreview.isHtmlFile(),
+        isRemote: remote.isRemote(),
+      });
+      if (outcome === 'copied') toast.success(t('desktop.projects.exportCopiedRichText'));
+      else if (outcome === 'exported') toast.success(t('desktop.projects.exportSuccess'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -902,7 +870,7 @@ export function ProjectFileStage(props: {
         projectId={props.project.id}
         selection={props.selection}
         file={fileQuery.data()}
-        dirty={dirty() || notesDirty()}
+        dirty={dirty() || companionNotes.dirty()}
         csvDirty={csvDirty()}
         saving={saving()}
         folderMode={folderMode()}
@@ -914,6 +882,13 @@ export function ProjectFileStage(props: {
         onCancelTextEdit={() => exitEditToRead({ clearDraft: true })}
         onSaveTextEdit={(exitToRead) => void saveTextEdit(undefined, exitToRead)}
         isMarkdownFile={isMarkdownFile()}
+        isHtmlFile={htmlPreview.isHtmlFile()}
+        onReloadHtml={htmlPreview.reload}
+        onExpandHtml={htmlPreview.expand}
+        onViewHtmlSourceReadOnly={() => {
+          setEditDraft(fileQuery.data()?.content ?? '');
+          setDocMode('source');
+        }}
         canEditCurrentFile={canEditCurrentFile()}
         outlineOpen={outlineOpen()}
         hasOutline={outlineHeadings().length > 0}
@@ -969,9 +944,10 @@ export function ProjectFileStage(props: {
           <Show when={fileQuery.data()}>
             {(f) => {
               const wideCsv = () => Boolean(f().csvPreview && !rawCsvMode());
+              const wideStage = () => wideCsv() || htmlPreview.isHtmlFile();
               return (
                 <div class="project-doc-layout">
-                  <div class={['project-doc-measure', { 'is-split': docMode() === 'split', 'is-wide': wideCsv() }]}>
+                  <div class={['project-doc-measure', { 'is-split': docMode() === 'split', 'is-wide': wideStage() }]}>
                     <Switch>
                       <Match when={wideCsv()}>
                         <ProjectCsvEditor
@@ -997,6 +973,26 @@ export function ProjectFileStage(props: {
                           projectId={props.project.id}
                           file={f()}
                           isMarkdownFile={isMarkdownFile()}
+                          isHtmlFile={htmlPreview.isHtmlFile()}
+                          htmlOversized={htmlPreview.isOversizedError()}
+                          renderedHtml={htmlPreview.renderedHtml()}
+                          htmlBlockedExternalCount={htmlPreview.externalInfo().count}
+                          htmlBlockedExternalOrigins={htmlPreview.externalInfo().origins}
+                          allowExternalAssets={htmlPreview.allowExternalAssets()}
+                          htmlReloadSeq={htmlPreview.reloadSeq()}
+                          htmlExpandSeq={htmlPreview.expandSeq()}
+                          onToggleAllowExternalAssets={(next) => htmlPreview.setAllowExternalAssets(next)}
+                          onOpenExternalHtml={
+                            !remote.isRemote() ? () => htmlPreview.openExternal(f().relPath) : undefined
+                          }
+                          onSwitchHtmlToSource={() => {
+                            if (canEditCurrentFile()) {
+                              startEdit('source');
+                            } else {
+                              setEditDraft(f().content ?? '');
+                              setDocMode('source');
+                            }
+                          }}
                           canEditCurrentFile={canEditCurrentFile()}
                           docMode={docMode()}
                           editDraft={editDraft()}
@@ -1066,6 +1062,32 @@ export function ProjectFileStage(props: {
                         />
                       </Match>
 
+                      <Match when={htmlPreview.isHtmlFile()}>
+                        <Show
+                          when={docMode() !== 'source'}
+                          fallback={<pre class="project-l2-card">{f().content ?? ''}</pre>}
+                        >
+                          <ProjectHtmlStageView
+                            title={f().name}
+                            html={htmlPreview.renderedHtml() ?? f().content ?? ''}
+                            oversized={htmlPreview.isOversizedError()}
+                            allowExternalAssets={htmlPreview.allowExternalAssets()}
+                            blockedExternalCount={htmlPreview.externalInfo().count}
+                            blockedExternalOrigins={htmlPreview.externalInfo().origins}
+                            reloadSeq={htmlPreview.reloadSeq()}
+                            expandSeq={htmlPreview.expandSeq()}
+                            onToggleAllowExternalAssets={(next) => htmlPreview.setAllowExternalAssets(next)}
+                            onOpenExternal={
+                              !remote.isRemote() ? () => htmlPreview.openExternal(f().relPath) : undefined
+                            }
+                            onSwitchToSource={() => {
+                              setEditDraft(f().content ?? '');
+                              setDocMode('source');
+                            }}
+                          />
+                        </Show>
+                      </Match>
+
                       <Match when={true}>
                         <ProjectNonEditableStage
                           projectId={props.project.id}
@@ -1088,27 +1110,15 @@ export function ProjectFileStage(props: {
                           onSelectSheet={setSelectedSheet}
                           analyzingImage={analyzingImage()}
                           onAnalyzeImage={() => void handleAnalyzeOpenImage()}
-                          companionNotesRelPath={companionNotesRelPath()}
-                          companionNotesContent={companionNotesQuery.data()?.content}
-                          notesEditing={notesEditing()}
-                          notesDraft={notesDraft()}
-                          onStartNotesEdit={() => {
-                            setNotesDraft(
-                              companionNotesQuery.data()?.content ??
-                                `# ${f().name} Notes\n\n- [p.${pdfPageAnchor()}] Key takeaway\n`,
-                            );
-                            setNotesEditing(true);
-                          }}
-                          onCancelNotesEdit={() => {
-                            setNotesEditing(false);
-                            setNotesDirty(false);
-                          }}
-                          onChangeNotesDraft={(val) => {
-                            setNotesDraft(val);
-                            setNotesDirty(val !== (companionNotesQuery.data()?.content ?? ''));
-                          }}
-                          onSaveCompanionNotes={() => void saveCompanionNotes()}
-                          onClipToNotes={(params) => void clipExcerptToCompanionNotes(params)}
+                          companionNotesRelPath={companionNotes.relPath()}
+                          companionNotesContent={companionNotes.content()}
+                          notesEditing={companionNotes.editing()}
+                          notesDraft={companionNotes.draft()}
+                          onStartNotesEdit={companionNotes.startEdit}
+                          onCancelNotesEdit={companionNotes.cancelEdit}
+                          onChangeNotesDraft={companionNotes.changeDraft}
+                          onSaveCompanionNotes={() => void companionNotes.save()}
+                          onClipToNotes={(params) => void companionNotes.clipPdfQuote(params)}
                           onAskPdfPrompt={props.onAskPdfPrompt}
                           onCompanionCitationClick={handleCompanionCitationClick}
                           onOpenLink={(target) => void openProjectLinkTarget(target)}
@@ -1158,15 +1168,15 @@ export function ProjectFileStage(props: {
           clearLocalDraft();
           setDirty(false);
           setCsvDirty(false);
-          setNotesDirty(false);
+          companionNotes.setDirty(false);
           props.onDirtyChange?.(false);
           props.onSelectEntry(target ?? undefined);
         }}
         onSaveAndLeave={() => {
           const target = pendingNav();
           setPendingNav(undefined);
-          const saveAction = notesDirty()
-            ? saveCompanionNotes().then(() => !notesDirty())
+          const saveAction = companionNotes.dirty()
+            ? companionNotes.save().then(() => !companionNotes.dirty())
             : csvDirty() && !rawCsvMode()
               ? saveCsvEdit()
               : saveTextEdit(undefined, true);

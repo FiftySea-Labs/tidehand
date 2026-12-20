@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import {
   ARTIFACT_EGRESS_GUARD_BODY,
+  ARTIFACT_EXTERNAL_ASSETS_CSP,
   ARTIFACT_SANDBOX_CSP,
   buildSandboxedArtifactDocument as buildSharedSandboxedArtifactDocument,
   stripResourceHints,
 } from '@tidehand/remote-protocol';
 import { HostError } from '../../shared/host';
 
-export { ARTIFACT_SANDBOX_CSP, stripResourceHints };
+export { ARTIFACT_EXTERNAL_ASSETS_CSP, ARTIFACT_SANDBOX_CSP, stripResourceHints };
 export const ARTIFACT_SCHEME = 'tidehand-artifact';
-export const MAX_ARTIFACT_BYTES = 512_000;
-const MAX_STORED_ARTIFACTS = 64;
+export const MAX_ARTIFACT_BYTES = 4 * 1024 * 1024;
+export const MAX_TOTAL_ARTIFACT_BYTES = 32 * 1024 * 1024;
+const MAX_STORED_ARTIFACTS = 32;
 
 /**
  * Neutralizes network egress, WebRTC, media device probing, and nested document
@@ -94,54 +96,82 @@ export const DEVICE_SURFACE_GUARD_SCRIPT = `(function(){
   document.addEventListener('DOMContentLoaded', scheduleMeasure);
 })();`;
 
-const views = new Map<string, string>();
+interface StoredArtifactView {
+  html: string;
+  csp: string;
+  bytes: number;
+}
+
+const views = new Map<string, StoredArtifactView>();
+let totalStoredBytes = 0;
 
 /**
- * Unconditionally prepends `<!doctype html>`, strict zero-egress CSP `<meta>`,
- * host theme CSS variables, and `DEVICE_SURFACE_GUARD` before any model HTML/SVG
- * via the shared `@tidehand/remote-protocol` sandbox builder.
+ * Unconditionally prepends `<!doctype html>`, strict zero-egress CSP `<meta>`
+ * (or ephemeral `ARTIFACT_EXTERNAL_ASSETS_CSP` when opted in), host theme CSS
+ * variables, and `DEVICE_SURFACE_GUARD` before any model HTML/SVG via the shared
+ * `@tidehand/remote-protocol` sandbox builder.
  */
-export function buildSandboxedArtifactDocument(rawHtml: string, themeCss?: string): string {
+export function buildSandboxedArtifactDocument(
+  rawHtml: string,
+  themeCss?: string,
+  options?: { allowExternalAssets?: boolean },
+): string {
   return buildSharedSandboxedArtifactDocument(rawHtml, {
     themeCss,
     guardScript: DEVICE_SURFACE_GUARD_SCRIPT,
     includeBaseStyle: true,
+    allowExternalAssets: options?.allowExternalAssets === true,
   });
+}
+
+function evictArtifactsIfNeeded(incomingBytes: number): void {
+  while (views.size >= MAX_STORED_ARTIFACTS || totalStoredBytes + incomingBytes > MAX_TOTAL_ARTIFACT_BYTES) {
+    const oldestKey = views.keys().next().value;
+    if (!oldestKey) break;
+    const removed = views.get(oldestKey);
+    views.delete(oldestKey);
+    if (removed) totalStoredBytes = Math.max(0, totalStoredBytes - removed.bytes);
+  }
 }
 
 /**
  * Registers bounded model HTML/SVG for an isolated sandbox origin (`tidehand-artifact://sandbox/<id>.html`),
  * physically separate from both the main window and `tidehand-mcp-app://`.
  */
-export function registerArtifactView(html: string, themeCss?: string): { id: string; url: string } {
+export function registerArtifactView(
+  html: string,
+  themeCss?: string,
+  options?: { allowExternalAssets?: boolean },
+): { id: string; url: string } {
   if (typeof html !== 'string' || !html.trim()) throw new HostError('ARTIFACT_UNAVAILABLE');
   if (Buffer.byteLength(html, 'utf8') > MAX_ARTIFACT_BYTES) throw new HostError('ARTIFACT_TOO_LARGE');
-  const documentHtml = buildSandboxedArtifactDocument(html, themeCss);
+  const allowExternalAssets = options?.allowExternalAssets === true;
+  const documentHtml = buildSandboxedArtifactDocument(html, themeCss, { allowExternalAssets });
+  const csp = allowExternalAssets ? ARTIFACT_EXTERNAL_ASSETS_CSP : ARTIFACT_SANDBOX_CSP;
+  const docBytes = Buffer.byteLength(documentHtml, 'utf8');
+  evictArtifactsIfNeeded(docBytes);
   const token = randomUUID();
-  if (views.size >= MAX_STORED_ARTIFACTS) {
-    const oldest = views.keys().next().value;
-    if (oldest) views.delete(oldest);
-  }
-  views.set(token, documentHtml);
+  views.set(token, { html: documentHtml, csp, bytes: docBytes });
+  totalStoredBytes += docBytes;
   return { id: token, url: `${ARTIFACT_SCHEME}://sandbox/${token}.html` };
 }
 
 /**
- * Serves registered HTML artifacts over Electron's isolated custom protocol with zero-egress CSP headers.
+ * Serves registered HTML artifacts over Electron's isolated custom protocol with authoritative CSP headers.
  */
 export function handleArtifactRequest(request: Request): Response {
   try {
     const parsed = new URL(request.url);
     const match = parsed.pathname.match(/^\/([a-f0-9-]+)\.html$/i);
-    const html = parsed.hostname === 'sandbox' && match ? views.get(match[1]!) : undefined;
-    if (!html) {
+    const entry = parsed.hostname === 'sandbox' && match ? views.get(match[1]!) : undefined;
+    if (!entry) {
       return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
-    return new Response(html, {
+    return new Response(entry.html, {
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
-        'Content-Security-Policy': ARTIFACT_SANDBOX_CSP,
+        'Content-Security-Policy': entry.csp,
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
         'Cache-Control': 'no-store',
@@ -157,4 +187,5 @@ export function handleArtifactRequest(request: Request): Response {
  */
 export function clearArtifactViews(): void {
   views.clear();
+  totalStoredBytes = 0;
 }

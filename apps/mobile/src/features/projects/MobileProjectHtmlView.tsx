@@ -1,0 +1,338 @@
+import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AdaptiveSheetModal } from '../../components/AdaptiveSheetFrame';
+import { Reicon } from '../../components/Reicon';
+import { SandboxedWebView } from '../../components/rich-content/SandboxedWebView';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import type { MobileTheme } from '../../theme/tokens';
+import {
+  buildMobileArtifactThemeCss,
+  buildSandboxedArtifactHtml,
+  isArtifactNavigationAllowed,
+} from '../attention/attentionStore';
+import type { MobileProjectFileReadResult } from './projectClient';
+import type { MobileProjectHtmlRenderResult } from './projectMediaClient';
+
+/**
+ * Renders a Project `.html` / `.htm` file in TideHand's zero-egress `SandboxedWebView`
+ * with host theme CSS variables, interactive JS, bounded same-project relative asset
+ * bundling (`projects.files.renderHtml` with offline/legacy fallback), fullscreen expand,
+ * and an ephemeral per-file toggle for HTTPS static external assets.
+ */
+export function MobileProjectHtmlView(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  file: MobileProjectFileReadResult;
+  rawHtml: string;
+  draftMode?: boolean;
+  isWide?: boolean;
+  supportsV2?: boolean;
+  isOnline?: boolean;
+  onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
+  onRenderedHtmlChange?: (bundledHtml: string | null) => void;
+  onShareHtml?: () => void;
+}) {
+  const {
+    theme,
+    language,
+    file,
+    rawHtml,
+    draftMode,
+    isWide,
+    supportsV2,
+    isOnline,
+    onRenderHtml,
+    onRenderedHtmlChange,
+    onShareHtml,
+  } = props;
+  const c = theme.colors;
+  const [rendered, setRendered] = useState<MobileProjectHtmlRenderResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [allowExternalAssets, setAllowExternalAssets] = useState(false);
+  const [height, setHeight] = useState(isWide ? 620 : 480);
+  const [hasMeasuredHeight, setHasMeasuredHeight] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  // Strictly reset ephemeral external-asset permission and bundle cache ONLY when switching files.
+  useEffect(() => {
+    setAllowExternalAssets(false);
+    setRendered(null);
+    setFullscreen(false);
+    setHasMeasuredHeight(false);
+    onRenderedHtmlChange?.(null);
+  }, [file.relPath, onRenderedHtmlChange]);
+
+  // Adjust default height on iPad orientation/split changes without clearing rendered bundle or external toggle.
+  useEffect(() => {
+    if (!hasMeasuredHeight) {
+      setHeight(isWide ? 620 : 480);
+    }
+  }, [hasMeasuredHeight, isWide]);
+
+  useEffect(() => {
+    if (!supportsV2 || !isOnline || !onRenderHtml) {
+      setRendered(null);
+      setLoading(false);
+      onRenderedHtmlChange?.(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    void onRenderHtml(file.relPath, draftMode ? rawHtml : undefined)
+      .then((res) => {
+        if (!cancelled) {
+          setRendered(res);
+          onRenderedHtmlChange?.(res.html);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRendered(null);
+          onRenderedHtmlChange?.(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftMode, file.relPath, file.sha256, isOnline, onRenderHtml, onRenderedHtmlChange, rawHtml, supportsV2]);
+
+  const effectiveHtml = rendered && rendered.relPath === file.relPath ? rendered.html : rawHtml;
+
+  const externalInfo = useMemo(() => {
+    if (rendered && rendered.relPath === file.relPath) {
+      return {
+        count: rendered.blockedExternalCount ?? 0,
+        origins: rendered.blockedExternalOrigins ?? [],
+      };
+    }
+    return detectExternalHtmlResources(effectiveHtml);
+  }, [effectiveHtml, file.relPath, rendered]);
+
+  const originsLabel = useMemo(() => {
+    if (externalInfo.origins.length === 0) return '';
+    const head = externalInfo.origins.slice(0, 3).join(', ');
+    return externalInfo.origins.length > 3 ? `${head} +${externalInfo.origins.length - 3}` : head;
+  }, [externalInfo.origins]);
+
+  const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
+
+  const sandboxedHtml = useMemo(
+    () =>
+      buildSandboxedArtifactHtml(effectiveHtml, {
+        themeCss,
+        enableResizeBridge: true,
+        allowExternalAssets,
+      }),
+    [allowExternalAssets, effectiveHtml, themeCss],
+  );
+
+  const showExternalRail = externalInfo.count > 0 || allowExternalAssets;
+
+  return (
+    <View style={styles.root}>
+      {showExternalRail ? (
+        <View style={[styles.externalRail, { borderLeftColor: allowExternalAssets ? c.warning : c.border }]}>
+          <View style={styles.externalCopyRow}>
+            <Reicon
+              name={allowExternalAssets ? 'globe' : 'shieldCheck'}
+              color={allowExternalAssets ? c.warning : c.muted}
+              size={13}
+              boxSize={16}
+            />
+            <Text style={[styles.externalText, { color: allowExternalAssets ? c.text : c.muted }]}>
+              {allowExternalAssets
+                ? tMobile(language, 'mobile.projects.htmlExternalAssetsEnabled')
+                : originsLabel
+                  ? tMobile(language, 'mobile.projects.htmlExternalAssetsBlockedWithOrigins', {
+                      count: externalInfo.count,
+                      origins: originsLabel,
+                    })
+                  : tMobile(language, 'mobile.projects.htmlExternalAssetsBlocked', {
+                      count: externalInfo.count,
+                    })}
+            </Text>
+          </View>
+          <View style={styles.externalActions}>
+            <Pressable
+              onPress={() => setAllowExternalAssets((v) => !v)}
+              style={[styles.railBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+            >
+              <Text style={[styles.railBtnText, { color: c.text }]}>
+                {allowExternalAssets
+                  ? tMobile(language, 'mobile.projects.htmlRevertOfflineSandbox')
+                  : tMobile(language, 'mobile.projects.htmlAllowExternalAssets')}
+              </Text>
+            </Pressable>
+            {onShareHtml ? (
+              <Pressable
+                onPress={onShareHtml}
+                style={[styles.railBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+              >
+                <Text style={[styles.railBtnText, { color: c.textSecondary }]}>
+                  {tMobile(language, 'mobile.projects.exportShare')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      <View style={[styles.stageShell, { borderColor: c.border, backgroundColor: c.surface }]}>
+        <View style={[styles.stageSubBar, { borderBottomColor: c.border, backgroundColor: c.surfaceL2 }]}>
+          <Text style={[styles.stageMeta, { color: c.muted }]}>
+            {allowExternalAssets
+              ? tMobile(language, 'mobile.projects.htmlBadgeExternal')
+              : tMobile(language, 'mobile.projects.htmlBadgeOffline')}
+          </Text>
+          <Pressable onPress={() => setFullscreen(true)} hitSlop={8} style={styles.expandBtn}>
+            <Reicon name="arrowUpRight" color={c.textSecondary} size={13} boxSize={16} />
+            <Text style={[styles.expandText, { color: c.textSecondary }]}>
+              {tMobile(language, 'mobile.inbox.expand')}
+            </Text>
+          </Pressable>
+        </View>
+
+        {loading && !effectiveHtml.trim() ? (
+          <View style={[styles.loadingBox, { height: 280 }]}>
+            <ActivityIndicator color={c.accent} />
+          </View>
+        ) : (
+          <View style={{ height, backgroundColor: c.surface }}>
+            <SandboxedWebView
+              key={`${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}`}
+              language={language}
+              originWhitelist={['about:blank', 'data:*']}
+              source={{ html: sandboxedHtml }}
+              javaScriptEnabled
+              domStorageEnabled={false}
+              allowFileAccess={false}
+              mixedContentMode="never"
+              onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+              onMessage={(ev) => {
+                try {
+                  const msg = JSON.parse(ev.nativeEvent.data) as { type?: string; height?: number };
+                  if (msg.type === 'artifact/resize' && typeof msg.height === 'number' && Number.isFinite(msg.height)) {
+                    setHasMeasuredHeight(true);
+                    setHeight(Math.max(360, Math.min(1200, Math.round(msg.height))));
+                  }
+                } catch {
+                  // Ignore malformed guest messages.
+                }
+              }}
+              style={{ flex: 1, backgroundColor: c.surface }}
+            />
+          </View>
+        )}
+      </View>
+
+      <AdaptiveSheetModal visible={fullscreen} onClose={() => setFullscreen(false)} maxWidth={920}>
+        <View style={[styles.modalBar, { borderBottomColor: c.border }]}>
+          <Text style={[styles.modalTitle, { color: c.text }]} numberOfLines={1}>
+            {file.name}
+          </Text>
+          <Pressable onPress={() => setFullscreen(false)} hitSlop={8} style={styles.expandBtn}>
+            <Reicon name="x" color={c.textSecondary} size={16} boxSize={20} />
+          </Pressable>
+        </View>
+        <View style={{ flex: 1, minHeight: 460, backgroundColor: c.surface }}>
+          <SandboxedWebView
+            key={`full:${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}`}
+            slotPriority="modal"
+            language={language}
+            originWhitelist={['about:blank', 'data:*']}
+            source={{ html: sandboxedHtml }}
+            javaScriptEnabled
+            domStorageEnabled={false}
+            allowFileAccess={false}
+            mixedContentMode="never"
+            onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+            style={{ flex: 1, backgroundColor: c.surface }}
+          />
+        </View>
+      </AdaptiveSheetModal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { gap: 10 },
+  externalRail: {
+    borderLeftWidth: 2,
+    paddingLeft: 10,
+    paddingVertical: 4,
+    gap: 8,
+  },
+  externalCopyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  externalText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  externalActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  railBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  railBtnText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  stageShell: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  stageSubBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  stageMeta: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  expandBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  expandText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  loadingBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modalTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    marginRight: 12,
+  },
+});

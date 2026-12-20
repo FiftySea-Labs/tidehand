@@ -631,11 +631,12 @@ export function buildMobileArtifactThemeCss(theme: MobileArtifactThemeInput): st
  */
 export function buildSandboxedArtifactHtml(
   rawHtml: string,
-  options?: { themeCss?: string; enableResizeBridge?: boolean },
+  options?: { themeCss?: string; enableResizeBridge?: boolean; allowExternalAssets?: boolean },
 ): string {
   return buildSandboxedArtifactDocument(rawHtml, {
     themeCss: options?.themeCss,
     ...(options?.enableResizeBridge ? { guardScript: MOBILE_ARTIFACT_RESIZE_GUARD_SCRIPT } : {}),
+    allowExternalAssets: options?.allowExternalAssets === true,
   });
 }
 

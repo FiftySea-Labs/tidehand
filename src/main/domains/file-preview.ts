@@ -1,4 +1,5 @@
 import { extname } from 'node:path';
+import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import {
   classifyLibraryCategory,
@@ -26,6 +27,9 @@ export function isInlinePlayableVideo(name?: string, mimeType?: string): boolean
 }
 
 export const MAX_INLINE_TEXT_PREVIEW_BYTES = 256 * 1024;
+export const MAX_HTML_PREVIEW_BYTES = 2 * 1024 * 1024;
+/** Kept safely below gateway.ts 700 KiB plaintext frame ceiling after JSON escaping & metadata overhead. */
+export const MAX_REMOTE_HTML_PREVIEW_BYTES = 580 * 1024;
 export const MAX_THUMBNAIL_TEXT_PREVIEW_BYTES = 2 * 1024;
 export const MAX_THUMBNAIL_PDF_PREVIEW_BYTES = 4 * 1024 * 1024;
 export const MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES = 180 * 1024;
@@ -86,6 +90,8 @@ export interface UnifiedFilePreviewBody {
   sheet?: LibraryPreviewSheetData;
   docx?: LibraryPreviewDocxData;
   pptx?: LibraryPreviewPptxData;
+  blockedExternalCount?: number;
+  blockedExternalOrigins?: string[];
   reason?: string;
 }
 
@@ -242,11 +248,19 @@ export function buildUnifiedFilePreview(
   }
 
   if (ext === '.html' || ext === '.htm') {
-    const truncated = bytes.byteLength > maxTextBytes;
+    const htmlCap = thumbnail
+      ? MAX_THUMBNAIL_TEXT_PREVIEW_BYTES
+      : isRemote
+        ? MAX_REMOTE_HTML_PREVIEW_BYTES
+        : MAX_HTML_PREVIEW_BYTES;
+    const truncated = bytes.byteLength > htmlCap;
+    const htmlText = bytes.subarray(0, htmlCap).toString('utf8');
+    const external = thumbnail ? { count: 0, origins: [] } : detectExternalHtmlResources(htmlText);
     return {
       previewKind: 'html',
-      text: bytes.subarray(0, maxTextBytes).toString('utf8'),
+      text: htmlText,
       truncated,
+      ...(external.count > 0 ? { blockedExternalCount: external.count, blockedExternalOrigins: external.origins } : {}),
     };
   }
 

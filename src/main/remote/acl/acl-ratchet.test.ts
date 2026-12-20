@@ -233,6 +233,7 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'projects.files.downloadInit',
   'projects.files.thumb',
   'projects.files.preview',
+  'projects.files.renderHtml',
   'projects.files.backlinks',
   'projects.files.propertiesSummary',
   'projects.watchStart',

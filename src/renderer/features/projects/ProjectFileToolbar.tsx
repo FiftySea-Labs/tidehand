@@ -30,6 +30,10 @@ export function ProjectFileToolbar(props: {
   onCancelTextEdit: () => void;
   onSaveTextEdit: (exitToRead: boolean) => void;
   isMarkdownFile: boolean;
+  isHtmlFile?: boolean;
+  onReloadHtml?: () => void;
+  onExpandHtml?: () => void;
+  onViewHtmlSourceReadOnly?: () => void;
   canEditCurrentFile: boolean;
   outlineOpen?: boolean;
   hasOutline?: boolean;
@@ -114,6 +118,40 @@ export function ProjectFileToolbar(props: {
               onClick={() => props.onToggleOutline?.()}
             >
               <Icon name="list" size="xs" />
+            </button>
+          </Show>
+
+          <Show when={props.isHtmlFile && props.docMode !== 'source'}>
+            <Show when={props.onReloadHtml}>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.htmlReloadPreview')}
+                onClick={() => props.onReloadHtml?.()}
+              >
+                <Icon name="refresh" size="xs" />
+              </button>
+            </Show>
+            <Show when={props.onExpandHtml}>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.execution.expandPreview')}
+                onClick={() => props.onExpandHtml?.()}
+              >
+                <Icon name="expand" size="xs" />
+              </button>
+            </Show>
+          </Show>
+
+          <Show when={props.isHtmlFile && !remote.isRemote() && props.onExportPdf}>
+            <button
+              type="button"
+              class="icon-button"
+              title={t('desktop.projects.exportPdf')}
+              onClick={() => props.onExportPdf?.()}
+            >
+              <Icon name="filePdf" size="xs" />
             </button>
           </Show>
 
@@ -266,9 +304,28 @@ export function ProjectFileToolbar(props: {
             </Show>
           </AnchoredMenuPortal>
 
+          <Show when={props.isHtmlFile && !props.canEditCurrentFile}>
+            <div class="project-tabs">
+              <button
+                type="button"
+                class={['project-tab-btn', { 'is-active': props.docMode === 'read' }]}
+                onClick={props.onSetDocModeRead}
+              >
+                {t('common.action.preview')}
+              </button>
+              <button
+                type="button"
+                class={['project-tab-btn', { 'is-active': props.docMode === 'source' }]}
+                onClick={() => props.onViewHtmlSourceReadOnly?.()}
+              >
+                {t('desktop.projects.modeSource')}
+              </button>
+            </div>
+          </Show>
+
           <Show when={props.canEditCurrentFile && (!props.file?.csvPreview || props.rawCsvMode)}>
             <Show
-              when={props.isMarkdownFile}
+              when={props.isMarkdownFile || props.isHtmlFile}
               fallback={
                 <Show
                   when={props.docMode !== 'read'}
@@ -299,15 +356,17 @@ export function ProjectFileToolbar(props: {
                   class={['project-tab-btn', { 'is-active': props.docMode === 'read' }]}
                   onClick={props.onSetDocModeRead}
                 >
-                  {t('desktop.projects.modeRead')}
+                  {props.isHtmlFile ? t('common.action.preview') : t('desktop.projects.modeRead')}
                 </button>
-                <button
-                  type="button"
-                  class={['project-tab-btn', { 'is-active': props.docMode === 'live_preview' }]}
-                  onClick={() => props.onStartEdit('live_preview')}
-                >
-                  {t('desktop.projects.modeLivePreview')}
-                </button>
+                <Show when={props.isMarkdownFile}>
+                  <button
+                    type="button"
+                    class={['project-tab-btn', { 'is-active': props.docMode === 'live_preview' }]}
+                    onClick={() => props.onStartEdit('live_preview')}
+                  >
+                    {t('desktop.projects.modeLivePreview')}
+                  </button>
+                </Show>
                 <Show when={props.canSplitView !== false}>
                   <button
                     type="button"

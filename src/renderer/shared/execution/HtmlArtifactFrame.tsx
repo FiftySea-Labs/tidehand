@@ -66,15 +66,24 @@ export function HtmlArtifactFrame(props: {
   title: string;
   html: string;
   lang?: 'html' | 'svg';
+  variant?: 'card' | 'stage';
   initialHeight?: number;
   defaultView?: 'preview' | 'code';
   streaming?: boolean;
+  allowExternalAssets?: boolean;
+  blockedExternalCount?: number;
+  blockedExternalOrigins?: readonly string[];
+  reloadSeq?: number;
+  expandSeq?: number;
+  onToggleAllowExternalAssets?: (next: boolean) => void;
+  onOpenExternal?: () => void;
   onSendMessage?: (text: string) => void;
   onInsertDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
 }) {
   const { t } = usePreferences();
   const { resolved: appearanceResolved, scheme, themeSignature } = useResolvedTheme();
+  const isStage = () => props.variant === 'stage';
   const [viewMode, setViewMode] = createSignal<'preview' | 'code'>(props.defaultView ?? 'preview');
   const [userToggledView, setUserToggledView] = createSignal(false);
   const [height, setHeight] = createSignal(
@@ -94,6 +103,19 @@ export function HtmlArtifactFrame(props: {
   let inlineIframeRef: HTMLIFrameElement | undefined;
   let modalIframeRef: HTMLIFrameElement | undefined;
   let lastMessagePromptAt = 0;
+  let lastExpandSeq = untrack(() => props.expandSeq ?? 0);
+
+  createEffect(
+    () => props.expandSeq,
+    (seq) => {
+      if (typeof seq === 'number' && seq > lastExpandSeq) {
+        lastExpandSeq = seq;
+        if (untrack(sandboxUrl) || untrack(staticSvgDataUrl)) {
+          setExpanded(true);
+        }
+      }
+    },
+  );
 
   createEffect(
     () => cardEl(),
@@ -143,41 +165,49 @@ export function HtmlArtifactFrame(props: {
   );
 
   // Register a fresh sandbox view whenever preview mode becomes active (near viewport or expanded)
-  // or when `props.html` changes, and drop the cached URL when unmounting off-screen so re-entry
-  // never hits a 404 from the main process's bounded FIFO store.
-  let registeredHtml: string | undefined;
+  // or when `props.html`, `props.allowExternalAssets`, or `props.reloadSeq` changes, and drop the
+  // cached URL when unmounting off-screen so re-entry never hits a 404 from the main process's FIFO store.
+  let registeredKey: string | undefined;
   createEffect(
     () => ({
       html: props.html,
-      active: viewMode() === 'preview' && !props.streaming && !useStaticSvgImg() && (nearViewport() || expanded()),
+      allowExternalAssets: props.allowExternalAssets === true,
+      reloadSeq: props.reloadSeq ?? 0,
+      active:
+        (isStage() || viewMode() === 'preview') &&
+        !props.streaming &&
+        !useStaticSvgImg() &&
+        (isStage() || nearViewport() || expanded()),
     }),
-    ({ html, active }) => {
+    ({ html, allowExternalAssets, reloadSeq, active }) => {
       if (!active || !html.trim()) {
-        registeredHtml = undefined;
+        registeredKey = undefined;
         setSandboxUrl(undefined);
         return;
       }
-      if (registeredHtml === html && untrack(sandboxUrl)) {
+      const nextKey = `${allowExternalAssets ? '1' : '0'}:${reloadSeq}:${html}`;
+      if (registeredKey === nextKey && untrack(sandboxUrl)) {
         return;
       }
       let cancelled = false;
-      registeredHtml = undefined;
+      registeredKey = undefined;
       setSandboxUrl(undefined);
       setLoadError(undefined);
       const initialCss = buildHtmlArtifactThemeCss(untrack(appearanceResolved));
       void invoke<{ id: string; url: string }>('artifactSandbox.registerView', {
         html,
         themeCss: initialCss,
+        ...(allowExternalAssets ? { allowExternalAssets: true } : {}),
       })
         .then((res) => {
           if (!cancelled) {
-            registeredHtml = html;
+            registeredKey = nextKey;
             setSandboxUrl(res.url);
           }
         })
         .catch((err) => {
           if (!cancelled) {
-            registeredHtml = undefined;
+            registeredKey = undefined;
             setSandboxUrl(undefined);
             setLoadError(err instanceof Error ? err.message : 'ARTIFACT_UNAVAILABLE');
           }
@@ -297,51 +327,17 @@ export function HtmlArtifactFrame(props: {
     }
   }
 
-  return (
-    <section ref={setCardEl} class="artifact-card" aria-label={props.title}>
-      <div class="artifact-head">
-        <span class="artifact-title">
-          <Icon name="sparkles" />
-          <strong>{props.title}</strong>
-          <span class="artifact-badge">{props.lang === 'svg' ? 'SVG' : t('desktop.execution.htmlSandbox')}</span>
-        </span>
-        <div class="artifact-actions">
-          <div class="artifact-mode-group" role="group" aria-label={t('desktop.execution.viewMode')}>
-            <button
-              type="button"
-              class="md-code-copy"
-              aria-pressed={viewMode() === 'preview' ? 'true' : 'false'}
-              disabled={props.streaming}
-              onClick={() => {
-                setUserToggledView(true);
-                setViewMode('preview');
-              }}
-            >
-              <span>{t('common.action.preview')}</span>
-            </button>
-            <button
-              type="button"
-              class="md-code-copy"
-              aria-pressed={viewMode() === 'code' ? 'true' : 'false'}
-              onClick={() => {
-                setUserToggledView(true);
-                setViewMode('code');
-              }}
-            >
-              <span>{t('desktop.execution.code')}</span>
-            </button>
-          </div>
-          <Show when={viewMode() === 'preview' && (sandboxUrl() || staticSvgDataUrl())}>
-            <IconButton icon="eye" label={t('desktop.execution.expandPreview')} onClick={() => setExpanded(true)} />
-          </Show>
-          <IconButton icon="upload" label={t('desktop.execution.exportFile')} onClick={() => void exportHtml()} />
-          <button type="button" class="md-code-copy" onClick={() => void copySource()}>
-            <Icon name={copied() ? 'check' : 'copy'} />
-            <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
-          </button>
-        </div>
-      </div>
+  const externalCount = () => props.blockedExternalCount ?? 0;
+  const externalOriginsLabel = createMemo(() => {
+    const list = props.blockedExternalOrigins ?? [];
+    if (list.length === 0) return '';
+    const head = list.slice(0, 3).join(', ');
+    return list.length > 3 ? `${head} +${list.length - 3}` : head;
+  });
+  const showExternalRail = () => externalCount() > 0 || props.allowExternalAssets === true;
 
+  const renderConfirmBars = () => (
+    <>
       <Show when={pendingLink()}>
         {(url) => (
           <div class="artifact-confirm-bar" role="region" aria-label={t('desktop.execution.confirmExternalLink')}>
@@ -378,9 +374,97 @@ export function HtmlArtifactFrame(props: {
           </div>
         )}
       </Show>
+    </>
+  );
+
+  return (
+    <section ref={setCardEl} class={['artifact-card', { 'is-stage': isStage() }]} aria-label={props.title}>
+      <Show when={!isStage()}>
+        <div class="artifact-head">
+          <span class="artifact-title">
+            <Icon name="sparkles" />
+            <strong>{props.title}</strong>
+            <span class="artifact-badge">{props.lang === 'svg' ? 'SVG' : t('desktop.execution.htmlSandbox')}</span>
+          </span>
+          <div class="artifact-actions">
+            <div class="artifact-mode-group" role="group" aria-label={t('desktop.execution.viewMode')}>
+              <button
+                type="button"
+                class="md-code-copy"
+                aria-pressed={viewMode() === 'preview' ? 'true' : 'false'}
+                disabled={props.streaming}
+                onClick={() => {
+                  setUserToggledView(true);
+                  setViewMode('preview');
+                }}
+              >
+                <span>{t('common.action.preview')}</span>
+              </button>
+              <button
+                type="button"
+                class="md-code-copy"
+                aria-pressed={viewMode() === 'code' ? 'true' : 'false'}
+                onClick={() => {
+                  setUserToggledView(true);
+                  setViewMode('code');
+                }}
+              >
+                <span>{t('desktop.execution.code')}</span>
+              </button>
+            </div>
+            <Show when={viewMode() === 'preview' && (sandboxUrl() || staticSvgDataUrl())}>
+              <IconButton icon="eye" label={t('desktop.execution.expandPreview')} onClick={() => setExpanded(true)} />
+            </Show>
+            <IconButton icon="upload" label={t('desktop.execution.exportFile')} onClick={() => void exportHtml()} />
+            <button type="button" class="md-code-copy" onClick={() => void copySource()}>
+              <Icon name={copied() ? 'check' : 'copy'} />
+              <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
+            </button>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={showExternalRail()}>
+        <div class={['artifact-external-rail', { 'is-active': props.allowExternalAssets === true }]} role="status">
+          <span class="artifact-external-copy">
+            <Icon name={props.allowExternalAssets ? 'globe' : 'shield'} size="xs" />
+            <span>
+              {props.allowExternalAssets
+                ? t('desktop.projects.htmlExternalAssetsEnabled')
+                : externalOriginsLabel()
+                  ? t('desktop.projects.htmlExternalAssetsBlockedWithOrigins', {
+                      count: externalCount(),
+                      origins: externalOriginsLabel(),
+                    })
+                  : t('desktop.projects.htmlExternalAssetsBlocked', { count: externalCount() })}
+            </span>
+          </span>
+          <div class="artifact-external-actions">
+            <Show when={props.onToggleAllowExternalAssets}>
+              <button
+                type="button"
+                class="artifact-external-btn"
+                onClick={() => props.onToggleAllowExternalAssets?.(!(props.allowExternalAssets === true))}
+              >
+                {props.allowExternalAssets
+                  ? t('desktop.projects.htmlRevertOfflineSandbox')
+                  : t('desktop.projects.htmlAllowExternalAssets')}
+              </button>
+            </Show>
+            <Show when={props.onOpenExternal}>
+              <button type="button" class="artifact-external-btn" onClick={() => props.onOpenExternal?.()}>
+                <Icon name="arrowUpRight" size="xs" />
+                <span>{t('desktop.projects.htmlOpenInBrowser')}</span>
+              </button>
+            </Show>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={!expanded()}>{renderConfirmBars()}</Show>
 
       <Show
-        when={viewMode() === 'preview' && !props.streaming}
+        when={(isStage() || viewMode() === 'preview') && !props.streaming}
         fallback={
           <pre class="md-code-pre">
             <code>{props.html}</code>
@@ -418,21 +502,25 @@ export function HtmlArtifactFrame(props: {
             }
           >
             <Show
-              when={!expanded() && nearViewport() && sandboxUrl()}
+              when={!expanded() && (isStage() || nearViewport()) && sandboxUrl()}
               fallback={
                 <Show when={!expanded()}>
-                  <div class="artifact-iframe-placeholder" style={{ height: `${height()}px` }} aria-hidden="true" />
+                  <div
+                    class={['artifact-iframe-placeholder', { 'is-stage': isStage() }]}
+                    style={isStage() ? undefined : { height: `${height()}px` }}
+                    aria-hidden="true"
+                  />
                 </Show>
               }
             >
               {(url) => (
                 <iframe
                   ref={inlineIframeRef}
-                  class="artifact-iframe"
+                  class={['artifact-iframe', { 'is-stage': isStage() }]}
                   title={props.title}
                   sandbox="allow-scripts allow-forms"
                   referrerpolicy="no-referrer"
-                  style={{ height: `${height()}px` }}
+                  style={isStage() ? undefined : { height: `${height()}px` }}
                   src={url()}
                   onLoad={() => pushThemeToFrame(inlineIframeRef?.contentWindow)}
                 />
@@ -444,6 +532,7 @@ export function HtmlArtifactFrame(props: {
 
       <Show when={expanded() && (staticSvgDataUrl() || sandboxUrl())}>
         <Modal title={props.title} class="modal-wide" onClose={() => setExpanded(false)}>
+          {renderConfirmBars()}
           <Show
             when={!useStaticSvgImg()}
             fallback={

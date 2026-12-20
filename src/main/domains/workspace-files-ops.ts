@@ -22,14 +22,17 @@ import { optionalText, text } from './common';
 import {
   buildUnifiedFilePreview,
   isInlinePlayableVideo,
+  MAX_HTML_PREVIEW_BYTES,
   MAX_INLINE_BINARY_PREVIEW_BYTES,
   MAX_INLINE_TEXT_PREVIEW_BYTES,
   MAX_LOCAL_PDF_PREVIEW_BYTES,
   MAX_OFFICE_PREVIEW_BYTES,
+  MAX_REMOTE_HTML_PREVIEW_BYTES,
   MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES,
   MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES,
   type UnifiedFilePreviewBody,
 } from './file-preview';
+import { bundleWorkspaceHtmlPreview } from './projects/html-preview-bundle';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
 
@@ -65,6 +68,7 @@ export type WorkspaceFilePreviewPayload = UnifiedFilePreviewBody & {
   mtimeMs: number;
   writable: boolean;
   editable: boolean;
+  renderedHtml?: string;
 };
 
 /**
@@ -165,6 +169,9 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const isVideo = isInlinePlayableVideo(name, classified.mimeType);
       const isOffice = ext === '.xlsx' || ext === '.csv' || ext === '.tsv' || ext === '.docx' || ext === '.pptx';
 
+      const isHtml = ext === '.html' || ext === '.htm';
+      let renderedHtml: string | undefined;
+
       let body: UnifiedFilePreviewBody;
       if (isVideo) {
         if (!isRemote && info.size <= MAX_ATTACHMENT_BYTES) {
@@ -202,6 +209,36 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
                 isRemote,
               })
             : { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+      } else if (isHtml) {
+        const htmlCap = isRemote ? MAX_REMOTE_HTML_PREVIEW_BYTES : MAX_HTML_PREVIEW_BYTES;
+        const probeBytes = readBoundedFileBytes(realPath, Math.min(info.size, htmlCap + 1));
+        body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, probeBytes, {
+          requestedSheet,
+          isRemote,
+        });
+        if (info.size > htmlCap) {
+          body = { ...body, truncated: true };
+        }
+        if (body.previewKind === 'html' && typeof body.text === 'string' && !body.truncated) {
+          const bundled = bundleWorkspaceHtmlPreview({
+            rootPath: matchedRoot.root,
+            relPath,
+            name,
+            rawHtml: body.text,
+            isRemote,
+            isExcluded: isExcludedForInput ? (abs) => Boolean(isExcludedForInput(botId, abs, input)) : undefined,
+          });
+          renderedHtml = bundled.html;
+          body = {
+            ...body,
+            ...(bundled.blockedExternalCount > 0
+              ? {
+                  blockedExternalCount: bundled.blockedExternalCount,
+                  blockedExternalOrigins: bundled.blockedExternalOrigins,
+                }
+              : {}),
+          };
+        }
       } else {
         const textCap = isRemote ? MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES : MAX_INLINE_TEXT_PREVIEW_BYTES;
         const probeBytes = readBoundedFileBytes(realPath, Math.min(info.size, textCap + 1));
@@ -237,6 +274,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         mtimeMs,
         writable: matchedRoot.writable && !isRemote,
         editable,
+        ...(renderedHtml !== undefined ? { renderedHtml } : {}),
       };
     },
 
