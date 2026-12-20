@@ -8,7 +8,7 @@ import { Reicon, type ReiconName } from '../../components/Reicon';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMotionConfig } from '../../theme/motion';
 import type { MobileTheme } from '../../theme/tokens';
-import type { MobileProjectDetail, MobileProjectQuickAction, MobileProjectSummary } from './projectClient';
+import type { MobileProjectDetail, MobileProjectQuickAction } from './projectClient';
 
 const TONE_IDS: readonly AvatarToneId[] = ['coral', 'cobalt', 'sage', 'amber', 'violet', 'teal', 'rose', 'ink'];
 
@@ -212,74 +212,27 @@ export function MobileSlidingSegmentedControl<T extends string>(props: {
 export function MobileProjectStudioLanding(props: {
   theme: MobileTheme;
   language: MobileLanguage;
-  project: MobileProjectSummary;
   detail: MobileProjectDetail | null;
-  leadBot?: { id: string; name?: string; avatarColor?: string; avatar?: EntityAvatarConfig };
   actions: readonly MobileProjectQuickAction[];
   onTriggerAction: (qa: MobileProjectQuickAction) => void;
   onOpenPinnedFile?: (relPath: string) => void;
 }) {
-  const { theme, language, project } = props;
-  const memberCount =
-    new Set([project.leadBotId, ...(project.memberBotIds ?? [])]).size + (project.groupChatIds?.length ?? 0);
+  const { theme, language } = props;
   const pinnedFiles = props.detail?.manifest?.pinnedFiles ?? [];
   const hasStudioShortcuts = props.actions.length > 0 || (pinnedFiles.length > 0 && Boolean(props.onOpenPinnedFile));
-  const folderLabel = (project.folderLabel ?? '').trim();
-  const showFolderLabel = folderLabel.length > 0 && folderLabel.toLowerCase() !== project.name.trim().toLowerCase();
-  const memberText = tMobile(
-    language,
-    memberCount === 1 ? 'mobile.projects.studioMemberSingular' : 'mobile.projects.studioMembersCount',
-    { count: memberCount },
-  );
-  const metaLine = showFolderLabel ? `${folderLabel} · ${memberText}` : memberText;
+
+  if (!hasStudioShortcuts) {
+    return (
+      <View style={styles.studioEmptyWrap}>
+        <Text style={[styles.studioEmptyText, { color: theme.colors.muted }]}>
+          {tMobile(language, 'mobile.projects.studioEmptyPrompt')}
+        </Text>
+      </View>
+    );
+  }
 
   return (
-    <View style={[styles.studioWrap, !hasStudioShortcuts ? styles.studioWrapCentered : undefined]}>
-      <View style={[styles.studioHeader, !hasStudioShortcuts ? styles.studioHeaderCentered : undefined]}>
-        <MobileProjectIdentityBadge
-          theme={theme}
-          projectId={project.id}
-          icon={project.icon}
-          color={project.color}
-          templateId={project.templateId}
-          leadBot={props.leadBot}
-          size="lg"
-        />
-        <View style={[styles.studioTitleBlock, !hasStudioShortcuts ? styles.studioTitleBlockCentered : undefined]}>
-          <Text
-            style={[
-              styles.studioTitle,
-              !hasStudioShortcuts ? styles.studioTextCentered : undefined,
-              { color: theme.colors.text },
-            ]}
-            numberOfLines={2}
-          >
-            {project.name}
-          </Text>
-          <Text
-            style={[
-              styles.studioMeta,
-              !hasStudioShortcuts ? styles.studioTextCentered : undefined,
-              { color: theme.colors.muted },
-            ]}
-            numberOfLines={1}
-          >
-            {metaLine}
-          </Text>
-        </View>
-      </View>
-
-      {!hasStudioShortcuts ? (
-        <View style={styles.studioEmptyCue}>
-          <View style={[styles.studioEmptyIconWrap, { backgroundColor: theme.colors.accentWash }]}>
-            <Reicon name="messageSquare" color={theme.colors.accent} size={18} boxSize={22} />
-          </View>
-          <Text style={[styles.studioMeta, { color: theme.colors.muted }]}>
-            {tMobile(language, 'mobile.projects.studioEmptyPrompt')}
-          </Text>
-        </View>
-      ) : null}
-
+    <View style={styles.studioWrap}>
       {props.actions.length > 0 ? (
         <View style={styles.studioSection}>
           <Text style={[styles.studioSectionLabel, { color: theme.colors.muted }]}>
@@ -409,52 +362,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     gap: 18,
   },
-  studioWrapCentered: {
+  studioEmptyWrap: {
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 32,
-    gap: 22,
   },
-  studioHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  studioHeaderCentered: {
-    flexDirection: 'column',
-    alignItems: 'center',
-    gap: 12,
-  },
-  studioTitleBlock: {
-    flex: 1,
-    gap: 3,
-  },
-  studioTitleBlockCentered: {
-    flex: 0,
-    alignItems: 'center',
-    gap: 4,
-  },
-  studioTextCentered: {
+  studioEmptyText: {
+    fontSize: 13.5,
     textAlign: 'center',
-  },
-  studioEmptyCue: {
-    alignItems: 'center',
-    gap: 8,
-  },
-  studioEmptyIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  studioTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  studioMeta: {
-    fontSize: 12.5,
   },
   studioSection: {
     gap: 8,

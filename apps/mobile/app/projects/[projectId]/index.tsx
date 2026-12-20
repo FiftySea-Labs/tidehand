@@ -824,14 +824,11 @@ export default function ProjectDetailScreen() {
 
   const studioLandingSlot = useMemo(() => {
     if (!detail) return null;
-    const leadBot = botsById.get(detail.project.leadBotId);
     return (
       <MobileProjectStudioLanding
         theme={theme}
         language={language}
-        project={detail.project}
         detail={detail}
-        leadBot={leadBot}
         actions={actions}
         onTriggerAction={handleQuickAction}
         onOpenPinnedFile={(relPath) => {
@@ -840,7 +837,7 @@ export default function ProjectDetailScreen() {
         }}
       />
     );
-  }, [actions, botsById, detail, handleQuickAction, language, openFileRelPath, theme, useWideSplit]);
+  }, [actions, detail, handleQuickAction, language, openFileRelPath, theme, useWideSplit]);
 
   const renderChatPane = () => {
     if (!activeEntity)
