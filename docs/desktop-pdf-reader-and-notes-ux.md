@@ -77,14 +77,15 @@ Users reading PDFs and taking companion Markdown notes (`*.notes.md`) in Desktop
 ## Mobile (Phone & iPad) Parity Redesign
 
 ### Problems Identified
+
 1. **iPad 50/50 split & missing mode switcher**: `MobileProjectPdfView` hid the segmented control whenever `effectiveWide` was true, forcing a permanent `1:1` split even when no companion notes existed and preventing iPad users from reading PDF full-width or focusing on Notes-only.
 2. **Wasted margins, hardcoded height & scroll conflicts**: `MobileProjectFileViewer` wrapped `MobileProjectPdfView` in an outer `<ScrollView>` with `padding: 16` and a hardcoded `height: 520` canvas box, causing scroll gesture conflicts with the PDF WebView and losing 50+ pt horizontally on phones.
 3. **Missing WebView reflow & TextLayer selection**: `pdfWebViewHtml.ts` rendered `<canvas>` only without `ResizeObserver` reflow or `pdfjsLib.TextLayer` + transparent `::selection` CSS, so switching iPad split↔source or rotating left pages stale, and long-press text selection/clipping was unavailable.
 4. **Bare Notes-only view**: Companion notes lacked a frameless full-height Notes-only canvas, cited-pages quick-jump rail, interactive task checkboxes, `+ p.N` anchor insertion, in-place Save vs Done, Copy Markdown, Open Standalone Note, AI summarize/refine actions, and an actionable empty state.
 
 ### Design
+
 - **Full-height compact stage (`MobileProjectFileViewer` + `MobileProjectPdfView`)**: PDFs render directly in a `flex: 1` container (no outer `ScrollView`, no `height: 520`), with compact `8pt` (Phone) / `10pt` (iPad) horizontal padding and tightened WebView `#pages` padding (`6px`).
 - **iPad 3-way switch & PDF-first split**: At `>= 720pt` (`isWide`), exposes `PDF 原文 | 分栏对照 | 伴生笔记`, defaults to `split` when notes exist and `source` otherwise, and gives PDF `flex: 1` (~66–70%) while bounding Notes to `[276, min(360, floor(width * 0.36))]`. On Phone (`< 720pt`), exposes `PDF 原文 | 伴生笔记` with frameless Notes-only reading.
 - **WebView TextLayer, selection bridge & resize reflow (`pdfWebViewHtml.ts` + `MobilePdfPreview.tsx`)**: Renders PDF.js 6.x `TextLayer` with `--total-scale-factor`, `--text-scale-factor`, `font-size`/`transform`, `.endOfContent`, and `::selection { color: transparent; }` over each page canvas; debounces `ResizeObserver` / `window.resize` reflow; bridges `{ type: 'selection', text, page }` into a docked L3 action bar (`Copy` / `Clip to notes` / `Ask AI`) and exposes fullscreen expansion in the bottom toolbar.
 - **Full Companion Notes ergonomics**: Frameless Notes-only canvas, cited `[p.N]` quick-jump rail, `selectable` reading with interactive task checkboxes, `+ p.N` anchor insertion, in-place Save vs Done, clip-while-editing draft preservation, Copy Markdown, Open Standalone Note, and actionable empty state (`Start writing` + `Summarize PDF with AI`).
-
