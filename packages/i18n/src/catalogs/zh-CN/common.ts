@@ -550,6 +550,7 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.session.actionDelete': '删除…',
   'common.session.planModeOn': '已开启计划模式',
   'common.session.planModeOff': '已关闭计划模式',
+  'common.session.alreadyEmptyHint': '当前已是空对话，可直接开始输入',
   // Automated assistant turn attribution (Desktop & Mobile)
   'common.trigger.schedule': '定时任务',
   'common.trigger.scheduleTrial': '试运行',

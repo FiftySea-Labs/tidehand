@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import type { ProjectFsDeltaEvent, ProjectMemoryProposalRecord } from '../../../shared/projects';
-import { createHostQuery, desktopBridge, invoke } from '../../app/host';
+import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
@@ -31,6 +31,7 @@ import { ProjectSchedulesView } from './ProjectSchedulesView';
 import { ProjectSearchModal } from './ProjectSearchModal';
 import { ProjectSettingsDrawer } from './ProjectSettingsDrawer';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
+import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
 import './projects.css';
 import './projects-motion.css';
 import './projects-studio.css';
@@ -88,6 +89,7 @@ export function ProjectPage(props: {
   let fsDeltaSeq = 0;
   let pdfJumpSeq = 0;
   let pdfPromptSeq = 0;
+  let creatingConversation = false;
   let switcherBtnRef: HTMLButtonElement | undefined;
   let stopResizeListeners: (() => void) | undefined;
 
@@ -319,6 +321,99 @@ export function ProjectPage(props: {
     if (selection() && chatMode() === 'minimized') {
       setChatMode('floating');
     }
+  }
+
+  async function handleNewConversation(targetEntity?: ProjectActiveEntity) {
+    if (creatingConversation) return;
+    const entity = targetEntity ?? activeEntity();
+    const switchingEntity = entity.kind !== activeEntity().kind || entity.id !== activeEntity().id;
+
+    creatingConversation = true;
+    try {
+      const res = await invoke<{ conversations?: ProjectConversationSummary[] }>('projects.conversations.list', {
+        projectId: props.project.id,
+        entityId: entity.id,
+        includeArchived: true,
+        limit: 200,
+      });
+      const list = res?.conversations ?? [];
+      if (switchingEntity) {
+        const targetSid = resolveDefaultProjectSessionId(list, entity);
+        const targetConv = targetSid ? list.find((c) => c.sessionId === targetSid) : undefined;
+        setActiveEntity(entity);
+        if (!targetSid) {
+          // Target member has zero active chats yet: clear stale sessionId from previous member
+          // so the chat pane opens cleanly in fresh empty state for the new member.
+          setActiveSessionId(undefined);
+          if (selection() && chatMode() === 'minimized') setChatMode('floating');
+          return;
+        }
+        if (targetConv && isProjectSessionEmptyForCreation(targetConv)) {
+          setActiveSessionId(targetSid);
+          if (selection() && chatMode() === 'minimized') setChatMode('floating');
+          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+          return;
+        }
+      } else {
+        const currentSid = activeSessionId() ?? resolveDefaultProjectSessionId(list, entity);
+        if (!currentSid) {
+          if (selection() && chatMode() === 'minimized') setChatMode('floating');
+          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+          return;
+        }
+        const currentConv = list.find((c) => c.sessionId === currentSid);
+        // Only block creation when we positively know the active conversation is empty.
+        // If `currentSid` falls outside the fetched window, allow creating a fresh chat.
+        if (currentConv && isProjectSessionEmptyForCreation(currentConv)) {
+          if (selection() && chatMode() === 'minimized') setChatMode('floating');
+          toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+          return;
+        }
+      }
+
+      const created =
+        entity.kind === 'bot'
+          ? await invoke<{ id?: string; session?: { id: string } }>('conversations.create', {
+              botId: entity.id,
+              projectId: props.project.id,
+            })
+          : await invoke<{ id?: string; session?: { id: string } }>('groupChats.sessions.create', {
+              groupChatId: entity.id,
+              projectId: props.project.id,
+            });
+      const newId = created.session?.id ?? created.id;
+      if (newId) {
+        setActiveSessionId(newId);
+      }
+      if (selection() && chatMode() === 'minimized') {
+        setChatMode('floating');
+      }
+      refreshHostViews();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      creatingConversation = false;
+    }
+  }
+
+  function handleConversationRemoved(removedSessionId: string, fallbackSessionId: string | undefined) {
+    if (activeSessionId() === removedSessionId) {
+      setActiveSessionId(fallbackSessionId);
+    }
+  }
+
+  function handlePromoteConversationToFlow(conv: ProjectConversationSummary) {
+    setActiveEntity({ kind: conv.kind, id: conv.entityId });
+    setActiveSessionId(conv.sessionId);
+    if (chatMode() === 'minimized') {
+      setChatMode(selection() ? 'split' : 'full');
+    }
+    pdfPromptSeq += 1;
+    setPendingPdfPrompt({
+      seq: pdfPromptSeq,
+      prompt: t('desktop.bots.pleaseDistillTheWorkflowWe'),
+      sendImmediately: false,
+    });
   }
 
   async function resolveProjectPdfByName(fileName: string): Promise<string | undefined> {
@@ -568,13 +663,13 @@ export function ProjectPage(props: {
                 onRailTabChange={setRailTab}
                 selection={selection()}
                 onSelectEntry={handleSelectEntry}
+                activeEntity={activeEntity()}
                 activeSessionId={activeSessionId()}
+                inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
                 onSelectConversation={handleSelectConversation}
-                onNewConversation={() => {
-                  setActiveSessionId(undefined);
-                  setSelection(undefined);
-                  setChatMode('full');
-                }}
+                onNewConversation={(targetEntity) => void handleNewConversation(targetEntity)}
+                onConversationRemoved={handleConversationRemoved}
+                onPromoteToFlow={handlePromoteConversationToFlow}
                 onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
                 onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
                 canWrite={canWrite()}
@@ -655,6 +750,7 @@ export function ProjectPage(props: {
                 onChangeEntity={setActiveEntity}
                 activeSessionId={activeSessionId()}
                 onChangeSession={setActiveSessionId}
+                onCreateFreshSession={() => void handleNewConversation()}
                 selection={selection()}
                 actions={detail.data()?.manifest?.actions ?? []}
                 inboxDir={detail.data()?.manifest?.inboxDir ?? ''}

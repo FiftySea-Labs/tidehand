@@ -26,6 +26,7 @@ import type {
   ProjectTopTab,
 } from './live-types';
 import { ProjectStudioLanding } from './ProjectStudioLanding';
+import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
 
 interface ActiveRunLike {
   id: string;
@@ -44,6 +45,7 @@ export function ProjectChatPane(props: {
   onChangeEntity: (entity: ProjectActiveEntity) => void;
   activeSessionId?: string;
   onChangeSession: (sessionId: string | undefined) => void;
+  onCreateFreshSession?: () => void;
   selection: ProjectActiveSelection | undefined;
   actions?: readonly ProjectQuickAction[];
   inboxDir?: string;
@@ -157,12 +159,14 @@ export function ProjectChatPane(props: {
 
   const projectConversations = createHostQuery<{ conversations: ProjectConversationSummary[] }>(
     'projects.conversations.list',
-    () => ({ projectId: props.project.id, entityId: props.activeEntity.id, limit: 30 }),
+    () => ({ projectId: props.project.id, entityId: props.activeEntity.id, includeArchived: true, limit: 60 }),
     true,
   );
 
   const effectiveSessionId = createMemo(
-    () => props.activeSessionId ?? projectConversations.data()?.conversations?.[0]?.sessionId,
+    () =>
+      props.activeSessionId ??
+      resolveDefaultProjectSessionId(projectConversations.data()?.conversations ?? [], props.activeEntity),
   );
 
   const currentConvMeta = createMemo(() =>
@@ -254,10 +258,37 @@ export function ProjectChatPane(props: {
     return [...map.values()];
   };
 
+  let creatingSession = false;
+
   async function createFreshSession(): Promise<string | undefined> {
-    if (props.activeEntity.kind === 'bot') {
-      const res = await invoke<{ id?: string; session?: { id: string } }>('conversations.create', {
-        botId: props.activeEntity.id,
+    if (props.onCreateFreshSession) {
+      props.onCreateFreshSession();
+      return undefined;
+    }
+    if (creatingSession) return undefined;
+    const currentId = effectiveSessionId();
+    const meta = currentConvMeta();
+    const isEmpty = !currentId || (meta !== undefined && isProjectSessionEmptyForCreation(meta));
+    if (isEmpty) {
+      toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+      return currentId;
+    }
+    creatingSession = true;
+    try {
+      if (props.activeEntity.kind === 'bot') {
+        const res = await invoke<{ id?: string; session?: { id: string } }>('conversations.create', {
+          botId: props.activeEntity.id,
+          projectId: props.project.id,
+        });
+        const id = res.session?.id ?? res.id;
+        if (id) {
+          props.onChangeSession(id);
+          projectConversations.refresh();
+        }
+        return id;
+      }
+      const res = await invoke<{ id?: string; session?: { id: string } }>('groupChats.sessions.create', {
+        groupChatId: props.activeEntity.id,
         projectId: props.project.id,
       });
       const id = res.session?.id ?? res.id;
@@ -266,17 +297,9 @@ export function ProjectChatPane(props: {
         projectConversations.refresh();
       }
       return id;
+    } finally {
+      creatingSession = false;
     }
-    const res = await invoke<{ id?: string; session?: { id: string } }>('groupChats.sessions.create', {
-      groupChatId: props.activeEntity.id,
-      projectId: props.project.id,
-    });
-    const id = res.session?.id ?? res.id;
-    if (id) {
-      props.onChangeSession(id);
-      projectConversations.refresh();
-    }
-    return id;
   }
 
   function handleSessionResolved(

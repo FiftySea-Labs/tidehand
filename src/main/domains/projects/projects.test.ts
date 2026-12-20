@@ -26,6 +26,7 @@ import { executeWorkspaceWrite } from '../workspace/write-ops';
 import {
   collapseGitWorktreeRoot,
   createProjectsDomain,
+  listProjectConversations,
   mergeLayeredInstructions,
   readProjectManifest,
   writeProjectAutomations,
@@ -763,5 +764,232 @@ describe('Projects Core Domain (PR 1)', () => {
     assert.equal(afterTamper.pendingConsents.length, 1);
     const pausedSched = afterTamper.items.find((i) => i.kind === 'schedule');
     assert.equal(pausedSched?.enabled, false);
+  });
+
+  it('projects.conversations.list supports includeArchived, version, fork metadata, runtimeSummary, and sanitized message search', () => {
+    const root = mkdtempSync(join(tmpdir(), 'tidehand-proj-conv-search-'));
+    const dataRoot = mkdtempSync(join(tmpdir(), 'tidehand-proj-conv-data-'));
+    const store = createMemoryStore();
+    store.put(STORE_TABLES.bots, { id: 'bot-lead', name: 'Lead Analyst', version: 1 });
+    store.put(STORE_TABLES.group_chats, { id: 'grp-1', name: 'Research Desk', memberBotIds: ['bot-lead'], version: 1 });
+
+    const projects = createProjectsDomain(store, { dataRoot });
+    const project = projects.createProject({ name: 'Invest', rootPath: root, leadBotId: 'bot-lead' });
+    projects.handlers['projects.linkEntity']({ projectId: project.id, kind: 'group', entityId: 'grp-1' });
+
+    const now = Date.now();
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-active',
+      botId: 'bot-lead',
+      projectId: project.id,
+      title: 'ETF Valuation',
+      purpose: 'chat',
+      pinned: true,
+      archived: false,
+      forkedFromSessionId: 'sess-origin',
+      version: 4,
+      createdAt: now - 5_000,
+      updatedAt: now - 1_000,
+      lastAssistantMessageAt: now - 500,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-archived',
+      botId: 'bot-lead',
+      projectId: project.id,
+      title: 'Old Memo',
+      purpose: 'chat',
+      archived: true,
+      version: 2,
+      createdAt: now - 10_000,
+      updatedAt: now - 8_000,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-delegation',
+      botId: 'bot-lead',
+      projectId: project.id,
+      title: 'Delegation · Dr. Eggbot',
+      purpose: 'call',
+      archived: false,
+      version: 1,
+      createdAt: now - 3_000,
+      updatedAt: now - 2_000,
+    });
+    store.put(STORE_TABLES.group_sessions, {
+      id: 'gsess-1',
+      groupChatId: 'grp-1',
+      projectId: project.id,
+      title: 'Weekly Sync',
+      archived: false,
+      pinned: false,
+      version: 3,
+      createdAt: now - 4_000,
+      updatedAt: now - 1_500,
+    });
+
+    store.put(STORE_TABLES.messages, {
+      id: 'msg-1',
+      botId: 'bot-lead',
+      sessionId: 'sess-active',
+      role: 'assistant',
+      text: 'Biotech pipeline catalyst and token sk-1234567890abcdefghijklmnop review.',
+      createdAt: now - 900,
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'msg-a2ui',
+      botId: 'bot-lead',
+      sessionId: 'sess-active',
+      role: 'user',
+      text: '[A2UI Action] {"surfaceId":"surf-1","sourceComponentId":"btn-1","actionName":"approve","context":{"secretKey":"hiddenField"}}',
+      cardAction: {
+        version: 1,
+        kind: 'a2ui',
+        surfaceId: 'surf-1',
+        sourceComponentId: 'btn-1',
+        actionName: 'approve',
+        actionLabel: 'Approve plan',
+      },
+      createdAt: now - 800,
+    });
+    store.put(STORE_TABLES.group_messages, {
+      id: 'gmsg-1',
+      groupChatId: 'grp-1',
+      groupSessionId: 'gsess-1',
+      sender: { kind: 'bot', botId: 'bot-lead', displayName: 'Lead Analyst' },
+      text: 'Consensus reached on quarterly dividend guidance.',
+      createdAt: now - 1_200,
+    });
+    store.put(STORE_TABLES.group_messages, {
+      id: 'gmsg-a2ui',
+      groupChatId: 'grp-1',
+      groupSessionId: 'gsess-1',
+      sender: { kind: 'user', displayName: 'You' },
+      text: '[A2UI Action] {"surfaceId":"grp-surf-leak","sourceComponentId":"btn-1","actionName":"approve","context":{"pin":"9999"}}',
+      cardAction: {
+        version: 1,
+        kind: 'a2ui',
+        surfaceId: 'grp-surf-leak',
+        sourceComponentId: 'btn-1',
+        actionName: 'approve',
+        actionLabel: 'Approve group action',
+      },
+      createdAt: now - 1_100,
+    });
+    store.put(STORE_TABLES.group_messages, {
+      id: 'gmsg-hidden',
+      groupChatId: 'grp-1',
+      groupSessionId: 'gsess-1',
+      sender: { kind: 'bot', botId: 'bot-lead', displayName: 'Lead Analyst' },
+      text: 'NO_REPLY internal-only-marker',
+      hiddenNoReply: true,
+      createdAt: now - 1_050,
+    });
+
+    // Default omits archived sessions
+    const defaultRes = projects.handlers['projects.conversations.list']({ projectId: project.id }) as {
+      conversations: Array<{
+        sessionId: string;
+        version?: number;
+        forkedFromSessionId?: string;
+        purpose?: string;
+        pinned?: boolean;
+        archived?: boolean;
+        messageCount?: number;
+        runtimeSummary?: { state: string };
+      }>;
+    };
+    assert.equal(defaultRes.conversations.length, 3);
+    assert.equal(
+      defaultRes.conversations.some((c) => c.sessionId === 'sess-archived'),
+      false,
+    );
+    const active = defaultRes.conversations.find((c) => c.sessionId === 'sess-active');
+    assert.equal(active?.version, 4);
+    assert.equal(active?.forkedFromSessionId, 'sess-origin');
+    assert.equal(active?.pinned, true);
+    assert.equal(active?.purpose, 'chat');
+    assert.equal(active?.runtimeSummary?.state, 'unread_done');
+
+    const groupRow = defaultRes.conversations.find((c) => c.sessionId === 'gsess-1');
+    // hiddenNoReply message must be excluded from group messageCount (2 visible: gmsg-1 + gmsg-a2ui)
+    assert.equal(groupRow?.messageCount, 2);
+
+    const delegation = defaultRes.conversations.find((c) => c.sessionId === 'sess-delegation');
+    assert.equal(delegation?.purpose, 'call');
+
+    // includeArchived: true returns archived sessions too
+    const withArchived = projects.handlers['projects.conversations.list']({
+      projectId: project.id,
+      includeArchived: true,
+    }) as { conversations: Array<{ sessionId: string; archived?: boolean; version?: number }> };
+    assert.equal(withArchived.conversations.length, 4);
+    const archivedRow = withArchived.conversations.find((c) => c.sessionId === 'sess-archived');
+    assert.equal(archivedRow?.archived, true);
+    assert.equal(archivedRow?.version, 2);
+
+    // Message-body search matches assistant message and redacts secret token
+    const bodyMatch = projects.handlers['projects.conversations.list']({
+      projectId: project.id,
+      query: 'catalyst',
+    }) as { conversations: Array<{ sessionId: string; matchedSnippet?: string }> };
+    assert.equal(bodyMatch.conversations.length, 1);
+    assert.equal(bodyMatch.conversations[0]?.sessionId, 'sess-active');
+    assert.ok(bodyMatch.conversations[0]?.matchedSnippet?.includes('catalyst'));
+    assert.equal(bodyMatch.conversations[0]?.matchedSnippet?.includes('sk-1234567890'), false);
+
+    // Legacy [A2UI Action] raw JSON key must not match search (both BOT and Group)
+    const a2uiRawMatch = projects.handlers['projects.conversations.list']({
+      projectId: project.id,
+      query: 'surfaceId',
+    }) as { conversations: Array<{ sessionId: string }> };
+    assert.equal(a2uiRawMatch.conversations.length, 0);
+
+    const groupA2uiLeak = projects.handlers['projects.conversations.list']({
+      projectId: project.id,
+      query: 'grp-surf-leak',
+    }) as { conversations: Array<{ sessionId: string }> };
+    assert.equal(groupA2uiLeak.conversations.length, 0);
+
+    // hiddenNoReply group message must not match search
+    const hiddenNoReplyMatch = projects.handlers['projects.conversations.list']({
+      projectId: project.id,
+      query: 'internal-only-marker',
+    }) as { conversations: Array<{ sessionId: string }> };
+    assert.equal(hiddenNoReplyMatch.conversations.length, 0);
+
+    // Group message body search matches visible group message
+    const groupMatch = projects.handlers['projects.conversations.list']({
+      projectId: project.id,
+      query: 'dividend',
+    }) as { conversations: Array<{ sessionId: string; kind: string; matchedSnippet?: string }> };
+    assert.equal(groupMatch.conversations.length, 1);
+    assert.equal(groupMatch.conversations[0]?.sessionId, 'gsess-1');
+    assert.equal(groupMatch.conversations[0]?.kind, 'group');
+    assert.ok(groupMatch.conversations[0]?.matchedSnippet?.includes('dividend'));
+
+    // Excluded subdirectories must not act as a query oracle
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-active',
+      botId: 'bot-lead',
+      projectId: project.id,
+      title: 'ETF Valuation',
+      purpose: 'chat',
+      pinned: true,
+      archived: false,
+      referencedRelPaths: ['private/salary-band.md', 'public/memo.md'],
+      version: 4,
+      createdAt: now - 5_000,
+      updatedAt: now - 1_000,
+    });
+    const excludedProbe = listProjectConversations(store, project, {
+      query: 'salary-band',
+      excludedSubdirs: ['private'],
+    });
+    assert.equal(excludedProbe.length, 0);
+    const visibleProbe = listProjectConversations(store, project, {
+      query: 'memo',
+      excludedSubdirs: ['private'],
+    });
+    assert.equal(visibleProbe.length, 1);
+    assert.deepEqual(visibleProbe[0]?.referencedRelPaths, ['public/memo.md']);
   });
 });

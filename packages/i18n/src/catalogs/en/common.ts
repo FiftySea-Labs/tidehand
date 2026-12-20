@@ -549,6 +549,7 @@ export const enCommon = defineMessages('common', {
   'common.session.actionDelete': 'Delete…',
   'common.session.planModeOn': 'Plan Mode enabled',
   'common.session.planModeOff': 'Plan Mode disabled',
+  'common.session.alreadyEmptyHint': 'Already in an empty conversation — start typing directly',
   // Automated assistant turn attribution (Desktop & Mobile)
   'common.trigger.schedule': 'Scheduled',
   'common.trigger.scheduleTrial': 'Test run',

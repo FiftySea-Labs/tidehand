@@ -35,11 +35,17 @@ export type StoredSessionRecord = Item & {
   botId?: string;
   projectId?: string;
   title?: string;
+  purpose?: 'chat' | 'schedule' | 'call' | 'channel';
   archived?: boolean;
+  pinned?: boolean;
   historyEpoch?: number;
   planMode?: boolean;
+  lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
+  lastAssistantMessageAt?: number;
   referencedRelPaths?: string[];
   rolloverFromSessionId?: string;
+  forkedFromSessionId?: string;
   handoffSummary?: string;
   createdAt?: number;
   updatedAt?: number;
@@ -49,7 +55,9 @@ export type StoredMessageRecord = Item & {
   botId?: string;
   sessionId?: string;
   role?: string;
+  kind?: string;
   text?: string;
+  cardAction?: unknown;
   createdAt?: number;
 };
 

@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
+import { go, href } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
@@ -303,92 +304,127 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           fallback={<p class="sidebar-empty">{t('desktop.projects.schedulesEmpty')}</p>}
         >
           <For each={filteredItems()}>
-            {(item) => (
-              <div class={['project-schedule-row', { 'has-failure': item.hasFailure }]}>
+            {(item) => {
+              const isSchedule = () => item.kind === 'schedule';
+              const canOpenScheduleDetail = () => isSchedule() && props.canManage;
+              const openItem = () => {
+                if (canOpenScheduleDetail()) go(`schedules/${item.id}`);
+                else setInspectItem(item);
+              };
+              return (
                 <div
-                  style={{
-                    'min-width': 0,
-                    display: 'flex',
-                    'flex-direction': 'column',
-                    gap: '4px',
-                    cursor: 'pointer',
-                    flex: 1,
+                  class={['project-schedule-row is-clickable', { 'has-failure': item.hasFailure }]}
+                  onClick={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest('button, a, .project-health-dots')) return;
+                    openItem();
                   }}
-                  onClick={() => setInspectItem(item)}
                 >
-                  <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-                    <strong style={{ 'font-size': '14px' }}>{item.name}</strong>
-                    <span class="project-conv-meta">
-                      {item.targetName} · {item.rhythmLabel}
-                    </span>
-                  </div>
-                  <Show when={item.lastSummary}>
-                    <div class="project-conv-meta">{item.lastSummary}</div>
-                  </Show>
-                </div>
-
-                <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-shrink': 0 }}>
-                  <div class="project-health-dots" aria-label="Recent 7 runs">
-                    <For each={item.recentDots}>
-                      {(dot, idx) => {
-                        const key = () => `${item.id}:${idx()}`;
-                        return (
-                          <span
-                            class="project-health-dot-wrap"
-                            tabindex={0}
-                            onMouseEnter={() => setHoveredDotKey(key())}
-                            onMouseLeave={() => setHoveredDotKey((cur) => (cur === key() ? undefined : cur))}
-                            onFocus={() => setHoveredDotKey(key())}
-                            onBlur={() => setHoveredDotKey((cur) => (cur === key() ? undefined : cur))}
-                          >
-                            <span class={['project-health-dot', `is-${dot}`]} />
-                            <Show when={hoveredDotKey() === key()}>
-                              <span
-                                class={['project-dot-tooltip', { 'is-end': idx() >= item.recentDots.length - 2 }]}
-                                role="tooltip"
-                              >
-                                <div style={{ 'font-weight': 600 }}>{dotLabel(dot)}</div>
-                                <Show when={idx() === item.recentDots.length - 1 && item.lastSummary}>
-                                  <div
-                                    class="project-conv-meta"
-                                    style={{ 'white-space': 'normal', 'margin-top': '2px' }}
-                                  >
-                                    {item.lastSummary}
-                                  </div>
-                                </Show>
-                              </span>
-                            </Show>
+                  <Show
+                    when={canOpenScheduleDetail()}
+                    fallback={
+                      <button type="button" class="project-schedule-main" onClick={() => setInspectItem(item)}>
+                        <div class="project-schedule-main-top">
+                          <strong class="project-schedule-name">{item.name}</strong>
+                          <span class="project-conv-meta">
+                            {item.targetName} · {item.rhythmLabel}
                           </span>
-                        );
+                        </div>
+                        <Show when={item.lastSummary}>
+                          <div class="project-conv-meta">{item.lastSummary}</div>
+                        </Show>
+                      </button>
+                    }
+                  >
+                    <a class="project-schedule-main" href={href(`schedules/${item.id}`)}>
+                      <div class="project-schedule-main-top">
+                        <strong class="project-schedule-name">{item.name}</strong>
+                        <span class="project-conv-meta">
+                          {item.targetName} · {item.rhythmLabel}
+                        </span>
+                      </div>
+                      <Show when={item.lastSummary}>
+                        <div class="project-conv-meta">{item.lastSummary}</div>
+                      </Show>
+                    </a>
+                  </Show>
+
+                  <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-shrink': 0 }}>
+                    <div
+                      class="project-health-dots"
+                      aria-label="Recent 7 runs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInspectItem(item);
                       }}
-                    </For>
+                    >
+                      <For each={item.recentDots}>
+                        {(dot, idx) => {
+                          const key = () => `${item.id}:${idx()}`;
+                          return (
+                            <span
+                              class="project-health-dot-wrap"
+                              tabindex={0}
+                              onMouseEnter={() => setHoveredDotKey(key())}
+                              onMouseLeave={() => setHoveredDotKey((cur) => (cur === key() ? undefined : cur))}
+                              onFocus={() => setHoveredDotKey(key())}
+                              onBlur={() => setHoveredDotKey((cur) => (cur === key() ? undefined : cur))}
+                            >
+                              <span class={['project-health-dot', `is-${dot}`]} />
+                              <Show when={hoveredDotKey() === key()}>
+                                <span
+                                  class={['project-dot-tooltip', { 'is-end': idx() >= item.recentDots.length - 2 }]}
+                                  role="tooltip"
+                                >
+                                  <div style={{ 'font-weight': 600 }}>{dotLabel(dot)}</div>
+                                  <Show when={idx() === item.recentDots.length - 1 && item.lastSummary}>
+                                    <div
+                                      class="project-conv-meta"
+                                      style={{ 'white-space': 'normal', 'margin-top': '2px' }}
+                                    >
+                                      {item.lastSummary}
+                                    </div>
+                                  </Show>
+                                </span>
+                              </Show>
+                            </span>
+                          );
+                        }}
+                      </For>
+                    </div>
+                    <Show when={isSchedule()}>
+                      <button
+                        type="button"
+                        class="project-ghost-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleRunNow(item.id, item.version);
+                        }}
+                      >
+                        <Icon name="play" size="xs" />
+                        <span>{t('desktop.projects.runNow')}</span>
+                      </button>
+                    </Show>
+                    <Show when={props.canManage}>
+                      <button
+                        type="button"
+                        class="project-ghost-btn"
+                        title={t(item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule')}
+                        aria-label={t(
+                          item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule',
+                        )}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggle(item);
+                        }}
+                      >
+                        <Icon name={item.enabled ? 'pause' : 'play'} size="xs" />
+                      </button>
+                    </Show>
                   </div>
-                  <Show when={item.kind === 'schedule'}>
-                    <button
-                      type="button"
-                      class="project-ghost-btn"
-                      onClick={() => void handleRunNow(item.id, item.version)}
-                    >
-                      <Icon name="play" size="xs" />
-                      <span>{t('desktop.projects.runNow')}</span>
-                    </button>
-                  </Show>
-                  <Show when={props.canManage}>
-                    <button
-                      type="button"
-                      class="project-ghost-btn"
-                      title={t(item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule')}
-                      aria-label={t(
-                        item.enabled ? 'desktop.projects.pauseSchedule' : 'desktop.projects.resumeSchedule',
-                      )}
-                      onClick={() => void handleToggle(item)}
-                    >
-                      <Icon name={item.enabled ? 'pause' : 'play'} size="xs" />
-                    </button>
-                  </Show>
                 </div>
-              </div>
-            )}
+              );
+            }}
           </For>
         </Show>
       </div>
@@ -479,7 +515,21 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
                 </div>
               </Show>
               <div class="project-modal-actions">
-                <Action onClick={() => setInspectItem(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
+                <Action onClick={() => setInspectItem(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Show when={item().kind === 'schedule' && props.canManage}>
+                  <button
+                    type="button"
+                    class="project-neutral-cta"
+                    onClick={() => {
+                      const targetId = item().id;
+                      setInspectItem(undefined);
+                      go(`schedules/${targetId}`);
+                    }}
+                  >
+                    <Icon name="arrowUpRight" size="xs" />
+                    <span>{t('common.action.open')}</span>
+                  </button>
+                </Show>
               </div>
             </div>
           </Modal>
