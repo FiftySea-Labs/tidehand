@@ -26,6 +26,7 @@ import {
 } from './project-identity';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectSharingSection } from './ProjectSharingSection';
+import { ProjectMarkdownEditor } from './editor/ProjectMarkdownEditor';
 
 export function ProjectSettingsDrawer(props: {
   project: ProjectRecord;
@@ -896,16 +897,24 @@ export function ProjectSettingsDrawer(props: {
               <p class="project-conv-meta" style={{ 'white-space': 'normal', 'margin-bottom': '8px' }}>
                 {t('desktop.projects.settingsMemoryHint')}
               </p>
-              <textarea
-                class="project-editor-textarea"
-                style={{ 'min-height': '140px' }}
-                value={memoryDraft()}
-                readonly={!props.canManage}
-                onInput={(e) => {
-                  setMemoryDirty(true);
-                  setMemoryDraft(e.currentTarget.value);
-                }}
-              />
+              <div class="project-memory-editor-box">
+                <ProjectMarkdownEditor
+                  projectId={props.project.id}
+                  relPath=".tidehand/memory.md"
+                  value={memoryDraft()}
+                  mode="live_preview"
+                  isMarkdown={true}
+                  readOnly={!props.canManage}
+                  compact={true}
+                  onChange={(next) => {
+                    setMemoryDirty(true);
+                    setMemoryDraft(next);
+                  }}
+                  onSave={() => {
+                    if (props.canManage && memoryDirty()) void saveMemory();
+                  }}
+                />
+              </div>
               <Show when={props.canManage}>
                 <div style={{ display: 'flex', 'justify-content': 'space-between', 'margin-top': '10px', gap: '8px' }}>
                   <div style={{ display: 'flex', gap: '6px' }}>

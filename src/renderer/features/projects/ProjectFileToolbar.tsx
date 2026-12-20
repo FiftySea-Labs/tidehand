@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -23,12 +23,19 @@ export function ProjectFileToolbar(props: {
   folderMode: ProjectFolderViewMode;
   onChangeFolderMode: (mode: ProjectFolderViewMode) => void;
   docMode: DocStageMode;
+  canSplitView?: boolean;
   onSetDocModeRead: () => void;
-  onStartEdit: (mode: ProjectEditorMode) => void;
+  onStartEdit: (mode: ProjectEditorMode | 'split') => void;
   onCancelTextEdit: () => void;
   onSaveTextEdit: (exitToRead: boolean) => void;
   isMarkdownFile: boolean;
   canEditCurrentFile: boolean;
+  outlineOpen?: boolean;
+  hasOutline?: boolean;
+  onToggleOutline?: () => void;
+  onCopyRichText?: () => void;
+  onExportHtml?: () => void;
+  onExportPdf?: () => void;
   rawCsvMode: boolean;
   onAddCsvRow: () => void;
   onSaveCsvEdit: () => void;
@@ -42,6 +49,28 @@ export function ProjectFileToolbar(props: {
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
+  const [exportOpen, setExportOpen] = createSignal(false);
+
+  createEffect(
+    () => exportOpen(),
+    (isOpen) => {
+      if (!isOpen) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setExportOpen(false);
+      };
+      const onPointerDown = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('.project-export-popover') || target?.closest('.project-export-trigger')) return;
+        setExportOpen(false);
+      };
+      window.addEventListener('keydown', onKey);
+      window.addEventListener('pointerdown', onPointerDown);
+      return () => {
+        window.removeEventListener('keydown', onKey);
+        window.removeEventListener('pointerdown', onPointerDown);
+      };
+    },
+  );
 
   return (
     <div class="project-file-toolbar">
@@ -95,6 +124,73 @@ export function ProjectFileToolbar(props: {
         </Show>
 
         <Show when={props.selection.kind === 'file'}>
+          <Show when={props.isMarkdownFile && props.hasOutline && props.onToggleOutline}>
+            <button
+              type="button"
+              class={['icon-button', { 'is-active': Boolean(props.outlineOpen) }]}
+              title={t('desktop.projects.outlineToc')}
+              onClick={() => props.onToggleOutline?.()}
+            >
+              <Icon name="list" size="xs" />
+            </button>
+          </Show>
+
+          <Show when={props.isMarkdownFile && (props.onCopyRichText || props.onExportHtml || props.onExportPdf)}>
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                class="icon-button project-export-trigger"
+                title={t('desktop.projects.exportDoc')}
+                onClick={() => setExportOpen((v) => !v)}
+              >
+                <Icon name="upload" size="xs" />
+              </button>
+              <Show when={exportOpen()}>
+                <div class="project-anchored-popover is-right project-export-popover">
+                  <Show when={props.onCopyRichText}>
+                    <button
+                      type="button"
+                      class="project-popover-item"
+                      onClick={() => {
+                        setExportOpen(false);
+                        props.onCopyRichText?.();
+                      }}
+                    >
+                      <Icon name="copy" size="sm" />
+                      <span>{t('desktop.projects.exportCopyRichText')}</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onExportHtml}>
+                    <button
+                      type="button"
+                      class="project-popover-item"
+                      onClick={() => {
+                        setExportOpen(false);
+                        props.onExportHtml?.();
+                      }}
+                    >
+                      <Icon name="file" size="sm" />
+                      <span>{t('desktop.projects.exportHtml')}</span>
+                    </button>
+                  </Show>
+                  <Show when={!remote.isRemote() && props.onExportPdf}>
+                    <button
+                      type="button"
+                      class="project-popover-item"
+                      onClick={() => {
+                        setExportOpen(false);
+                        props.onExportPdf?.();
+                      }}
+                    >
+                      <Icon name="filePdf" size="sm" />
+                      <span>{t('desktop.projects.exportPdf')}</span>
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
+
           <Show when={props.onQuoteFileToChat}>
             <button
               type="button"
@@ -208,6 +304,15 @@ export function ProjectFileToolbar(props: {
                 >
                   {t('desktop.projects.modeLivePreview')}
                 </button>
+                <Show when={props.canSplitView !== false}>
+                  <button
+                    type="button"
+                    class={['project-tab-btn', { 'is-active': props.docMode === 'split' }]}
+                    onClick={() => props.onStartEdit('split')}
+                  >
+                    {t('desktop.projects.modeSplit')}
+                  </button>
+                </Show>
                 <button
                   type="button"
                   class={['project-tab-btn', { 'is-active': props.docMode === 'source' }]}

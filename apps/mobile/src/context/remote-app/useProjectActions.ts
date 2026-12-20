@@ -100,7 +100,13 @@ export function useProjectActions(deps: ProjectActionDeps) {
   );
 
   const writeProjectFile = useCallback(
-    async (params: { projectId: string; relPath: string; content: string; expectedSha256?: string }) => {
+    async (params: {
+      projectId: string;
+      relPath: string;
+      content: string;
+      expectedSha256?: string;
+      autoTouchFrontmatter?: boolean;
+    }) => {
       return writeRemoteProjectFile(getActiveRpc(), caps(), params);
     },
     [getActiveRpc],

@@ -1,0 +1,248 @@
+/**
+ * Persistent local draft storage for Project Markdown/text files (IndexedDB primary with
+ * `localStorage` fallback), strictly scoped by `hostId` to keep local & remote drafts isolated.
+ */
+
+export interface StoredProjectDraft {
+  key: string;
+  hostId: string;
+  projectId: string;
+  relPath: string;
+  draft: string;
+  baseSha256: string;
+  updatedAt: number;
+}
+
+const DB_NAME = 'tidehand-project-drafts';
+const DB_VERSION = 1;
+const STORE_NAME = 'drafts';
+const FALLBACK_PREFIX = 'tidehand:proj-draft:v2:';
+const AUTO_SAVE_PREF_KEY = 'tidehand:project-editor-autosave';
+const MAX_DRAFT_BYTES = 2 * 1024 * 1024;
+const MAX_DRAFTS = 20;
+const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+
+function makeDraftKey(hostId: string, projectId: string, relPath: string): string {
+  return `${hostId || 'local'}::${projectId}::${relPath}`;
+}
+
+function openDraftDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return dbPromise;
+}
+
+function readFallback(key: string): StoredProjectDraft | null {
+  try {
+    const raw = localStorage.getItem(`${FALLBACK_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredProjectDraft;
+    if (!parsed || typeof parsed.draft !== 'string') return null;
+    if (Date.now() - parsed.updatedAt > DRAFT_TTL_MS) {
+      localStorage.removeItem(`${FALLBACK_PREFIX}${key}`);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeFallback(entry: StoredProjectDraft): void {
+  try {
+    localStorage.setItem(`${FALLBACK_PREFIX}${entry.key}`, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function removeFallback(key: string): void {
+  try {
+    localStorage.removeItem(`${FALLBACK_PREFIX}${key}`);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+async function pruneOldDrafts(db: IDBDatabase): Promise<void> {
+  try {
+    const all = await new Promise<StoredProjectDraft[]>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as StoredProjectDraft[]) : []);
+      req.onerror = () => resolve([]);
+    });
+    const now = Date.now();
+    const expired = all.filter((d) => now - d.updatedAt > DRAFT_TTL_MS);
+    const alive = all.filter((d) => now - d.updatedAt <= DRAFT_TTL_MS).sort((a, b) => b.updatedAt - a.updatedAt);
+    const overflow = alive.slice(MAX_DRAFTS);
+    const toDelete = [...expired, ...overflow];
+    if (toDelete.length === 0) return;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      for (const item of toDelete) store.delete(item.key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore prune failures.
+  }
+}
+
+export async function loadProjectDraft(
+  hostId: string,
+  projectId: string,
+  relPath: string,
+): Promise<StoredProjectDraft | null> {
+  const key = makeDraftKey(hostId, projectId, relPath);
+  const db = await openDraftDb();
+  if (!db) return readFallback(key);
+
+  const entry = await new Promise<StoredProjectDraft | null>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve((req.result as StoredProjectDraft | undefined) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  if (!entry) return readFallback(key);
+  if (Date.now() - entry.updatedAt > DRAFT_TTL_MS) {
+    void deleteProjectDraft(hostId, projectId, relPath);
+    return null;
+  }
+  return entry;
+}
+
+export async function saveProjectDraft(params: {
+  hostId: string;
+  projectId: string;
+  relPath: string;
+  draft: string;
+  baseSha256: string;
+}): Promise<void> {
+  if (new TextEncoder().encode(params.draft).byteLength > MAX_DRAFT_BYTES) return;
+  const key = makeDraftKey(params.hostId, params.projectId, params.relPath);
+  const entry: StoredProjectDraft = {
+    key,
+    hostId: params.hostId || 'local',
+    projectId: params.projectId,
+    relPath: params.relPath,
+    draft: params.draft,
+    baseSha256: params.baseSha256,
+    updatedAt: Date.now(),
+  };
+
+  const db = await openDraftDb();
+  if (!db) {
+    writeFallback(entry);
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(entry);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => {
+        writeFallback(entry);
+        resolve();
+      };
+    } catch {
+      writeFallback(entry);
+      resolve();
+    }
+  });
+  void pruneOldDrafts(db);
+}
+
+export async function deleteProjectDraft(hostId: string, projectId: string, relPath: string): Promise<void> {
+  const key = makeDraftKey(hostId, projectId, relPath);
+  removeFallback(key);
+  const db = await openDraftDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearProjectDraftsForHost(hostId: string): Promise<void> {
+  const scope = hostId || 'local';
+  try {
+    const prefix = `${FALLBACK_PREFIX}${scope}::`;
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(prefix)) localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  const db = await openDraftDb();
+  if (!db) return;
+  const all = await new Promise<StoredProjectDraft[]>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as StoredProjectDraft[]) : []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+  const matching = all.filter((d) => d.hostId === scope);
+  if (matching.length === 0) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      for (const item of matching) store.delete(item.key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export function readProjectAutoSavePref(): boolean {
+  try {
+    return localStorage.getItem(AUTO_SAVE_PREF_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeProjectAutoSavePref(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_SAVE_PREF_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors.
+  }
+}

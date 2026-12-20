@@ -1038,6 +1038,7 @@ export interface RemoteAppContextValue {
     relPath: string;
     content: string;
     expectedSha256?: string;
+    autoTouchFrontmatter?: boolean;
   }) => Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }>;
   patchProjectFrontmatter: (params: {
     projectId: string;

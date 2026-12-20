@@ -10,6 +10,7 @@ import {
   parseMentionTokens,
   parsePdfPageCitations,
   scanMarkdownFences,
+  slugifyMarkdownHeading,
   type MentionKind,
 } from '@tidehand/composer-kit';
 import { Marked, type Token, type Tokens } from 'marked';
@@ -253,6 +254,13 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
       html(token: Tokens.HTML | Tokens.Tag) {
         return escapeHtml(token.text);
       },
+      heading(token: Tokens.Heading) {
+        const inner = this.parser.parseInline(token.tokens);
+        const plain = extractPlainLinkLabel(token.tokens, token.text ?? '');
+        const slug = slugifyMarkdownHeading(plain);
+        const slugAttr = slug ? ` data-heading-slug="${escapeHtml(slug)}"` : '';
+        return `<h${token.depth}${slugAttr}>${inner}</h${token.depth}>\n`;
+      },
       image(token: Tokens.Image) {
         const rawHref = token.href ?? '';
         const altText = token.text ?? '';
@@ -278,6 +286,14 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
       },
       link(token: Tokens.Link) {
         const richLabel = this.parser.parseInline(token.tokens);
+        const rawHref = (token.href ?? '').trim();
+        if (
+          rawHref.startsWith('#project-link:') ||
+          (rawHref.startsWith('#') && rawHref.length > 1 && !rawHref.startsWith('#/'))
+        ) {
+          const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+          return `<a href="${escapeHtml(rawHref)}" class="md-link md-link-prose"${titleAttr}><span class="md-link-prose-label">${richLabel}</span></a>`;
+        }
         if (tokensContainImage(token.tokens)) {
           const safe = safeHref(token.href);
           if (!safe) return `<span>${richLabel}</span>`;
@@ -286,7 +302,14 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
         }
         const plainLabel = extractPlainLinkLabel(token.tokens, token.text ?? '');
         const classified = classifyInlineLink(token.href, plainLabel);
-        if (!classified) return `<span>${richLabel}</span>`;
+        if (!classified) {
+          // Preserve relative document links carrying `#heading` fragments (e.g. `docs/spec.md#overview`).
+          if (rawHref && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref) && !rawHref.startsWith('//')) {
+            const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+            return `<a href="${escapeHtml(rawHref)}" class="md-link md-link-prose"${titleAttr}><span class="md-link-prose-label">${richLabel}</span></a>`;
+          }
+          return `<span>${richLabel}</span>`;
+        }
 
         const iconSvg = inlineLinkVisualSvg(classified);
         const tooltip = token.title || classified.copyPath || classified.href || classified.internalRoute || '';

@@ -135,6 +135,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   onCopyPath?: (key: string, path: string) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onToggleTaskCheckbox?: (taskIndex: number) => void;
 }) {
   const { theme } = useMobileTheme();
   const spans = useMemo(() => props.spans ?? parseInlineSpansCached(props.text), [props.spans, props.text]);
@@ -529,6 +530,8 @@ interface RichBlockItemProps {
   onHeadingLayout?: (blockIndex: number, y: number) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  taskBaseIndex?: number;
+  onToggleTaskCheckbox?: (taskIndex: number) => void;
 }
 
 const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProps) {
@@ -819,24 +822,38 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
               ordered: block.ordered,
               index: block.ordered ? idx + 1 : undefined,
             }));
+      let localTaskOffset = 0;
       return (
         <View style={styles.list}>
           {listItems.map((item, idx) => {
             const isLastItem = idx === listItems.length - 1;
+            const currentTaskIndex = item.checked !== undefined ? (props.taskBaseIndex ?? 0) + localTaskOffset++ : -1;
+            const taskBoxStyle = [
+              styles.taskBox,
+              {
+                borderColor: item.checked ? theme.colors.accent : theme.colors.fieldBorder,
+                backgroundColor: item.checked ? theme.colors.accent : 'transparent',
+              },
+            ];
+            const checkIcon = item.checked ? (
+              <Reicon name="check" color={theme.colors.onAction} size={10} boxSize={12} />
+            ) : null;
             return (
               <View key={idx} style={[styles.listRow, item.depth > 0 ? { paddingLeft: item.depth * 16 } : undefined]}>
                 {item.checked !== undefined ? (
-                  <View
-                    style={[
-                      styles.taskBox,
-                      {
-                        borderColor: item.checked ? theme.colors.accent : theme.colors.fieldBorder,
-                        backgroundColor: item.checked ? theme.colors.accent : 'transparent',
-                      },
-                    ]}
-                  >
-                    {item.checked ? <Reicon name="check" color={theme.colors.onAction} size={10} boxSize={12} /> : null}
-                  </View>
+                  props.onToggleTaskCheckbox ? (
+                    <Pressable
+                      hitSlop={8}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: item.checked }}
+                      onPress={() => props.onToggleTaskCheckbox?.(currentTaskIndex)}
+                      style={taskBoxStyle}
+                    >
+                      {checkIcon}
+                    </Pressable>
+                  ) : (
+                    <View style={taskBoxStyle}>{checkIcon}</View>
+                  )
                 ) : (
                   <Text
                     style={{
@@ -990,6 +1007,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
   onHeadingLayout?: (blockIndex: number, y: number) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onToggleTaskCheckbox?: (taskIndex: number) => void;
 }) {
   const { theme } = useMobileTheme();
   const selectable = props.selectable ?? true;
@@ -1055,6 +1073,20 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
     }, 1_500);
   }, []);
 
+  const taskBaseByBlock = useMemo(() => {
+    const offsets: number[] = [];
+    let running = 0;
+    for (const b of blocks) {
+      offsets.push(running);
+      if (b.kind === 'list' && b.richItems) {
+        for (const item of b.richItems) {
+          if (item.checked !== undefined) running += 1;
+        }
+      }
+    }
+    return offsets;
+  }, [blocks]);
+
   return (
     <StreamRevealProvider>
       <View style={styles.root} onLayout={onRootLayout ? handleRootLayout : undefined}>
@@ -1082,6 +1114,8 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               onHeadingLayout={onHeadingLayout}
               onOpenInternalRoute={props.onOpenInternalRoute}
               onOpenPdfCitation={props.onOpenPdfCitation}
+              taskBaseIndex={taskBaseByBlock[bIdx] ?? 0}
+              onToggleTaskCheckbox={props.onToggleTaskCheckbox}
             />
           );
         })}

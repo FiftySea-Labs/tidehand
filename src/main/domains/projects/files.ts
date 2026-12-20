@@ -719,8 +719,21 @@ export function createProjectEntry(
   }
 
   let fileName = rawName;
-  if ((params.kind === 'md' || params.kind === 'thesis') && !/\.(md|markdown)$/i.test(fileName)) {
-    fileName = `${fileName}.md`;
+  if (params.kind === 'md' || params.kind === 'thesis') {
+    const extLower = extname(fileName).toLowerCase();
+    const preserveEditableTextExt =
+      params.kind === 'md' &&
+      params.initialContent !== undefined &&
+      Boolean(extLower) &&
+      classifyProjectFileCapability({
+        rootPath: project.rootPath,
+        relPath: fileName,
+        sizeBytes: 0,
+        canWrite: true,
+      }).tier === 'editable';
+    if (!/\.(md|markdown)$/i.test(fileName) && !preserveEditableTextExt) {
+      fileName = `${fileName}.md`;
+    }
   } else if (params.kind === 'csv' && !/\.csv$/i.test(fileName)) {
     fileName = `${fileName}.csv`;
   }

@@ -12,6 +12,8 @@ import { mobileToast } from '../../../src/components/toast';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { EmbeddedBotChatView } from '../../../src/features/bots/EmbeddedBotChatView';
 import { EmbeddedGroupChatView } from '../../../src/features/groups/EmbeddedGroupChatView';
+import { MobileConflictSheet } from '../../../src/features/projects/editor/MobileConflictSheet';
+import { useMobileProjectFileEditing } from '../../../src/features/projects/editor/useMobileProjectFileEditing';
 import { applyMobileFrontmatterPatch } from '../../../src/features/projects/MobileProjectFolderTable';
 import {
   MobileProjectIdentityBadge,
@@ -80,6 +82,7 @@ export default function ProjectDetailScreen() {
     moveProjectEntry,
     trashProjectEntry,
     togglePinProjectFile,
+    saveProjectAsset,
     searchProject,
     listProjectBacklinks,
     readProjectMemory,
@@ -500,41 +503,24 @@ export default function ProjectDetailScreen() {
     refreshDir,
   });
 
-  const handleSaveFile = useCallback(
-    async (nextContent: string): Promise<boolean> => {
-      if (!projectId || !openedFile) return false;
-      setSavingFile(true);
-      try {
-        await writeProjectFile({
-          projectId,
-          relPath: openedFile.relPath,
-          content: nextContent,
-          expectedSha256: openedFile.sha256,
-        });
-        const reloaded = await readProjectFile(projectId, openedFile.relPath);
-        setOpenedFile(reloaded);
-        const cache = getSharedProjectOfflineCache();
-        if (cache && cacheFence) {
-          void cache.saveFile(cacheFence, projectId, reloaded).catch(() => {});
-        }
-        return true;
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        Alert.alert(
-          tMobile(language, 'mobile.projects.title'),
-          code === 'FILE_CONFLICT'
-            ? tMobile(language, 'mobile.projects.fileConflict')
-            : err instanceof Error
-              ? err.message
-              : String(err),
-        );
-        return false;
-      } finally {
-        setSavingFile(false);
-      }
-    },
-    [cacheFence, language, openedFile, projectId, readProjectFile, writeProjectFile],
-  );
+  const fileEditing = useMobileProjectFileEditing({
+    hostId: activeHostId,
+    projectId,
+    detail,
+    openedFile,
+    setOpenedFile,
+    setSavingFile,
+    supportsV2,
+    language,
+    cacheFence,
+    writeProjectFile,
+    readProjectFile,
+    downloadProjectFile,
+    createProjectEntry,
+    saveProjectAsset,
+    refreshDir,
+    openFileRelPath,
+  });
 
   const boundMembers = useMemo(() => {
     if (!detail) return [] as Array<{ kind: 'bot' | 'group'; id: string; name: string }>;
@@ -865,8 +851,8 @@ export default function ProjectDetailScreen() {
       onAddFiles={(src) => void handleAddProjectFiles(src)}
       onPatchFrontmatter={handleTablePatchFrontmatter}
       onNavigateDir={setRelDir}
-      onSelectFile={handleSelectFile}
-      onOpenSearchHit={(rel) => void openFileRelPath(rel, false)}
+      onSelectFile={(entry) => fileEditing.confirmLeaveIfDirty(() => void handleSelectFile(entry))}
+      onOpenSearchHit={(rel) => fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(rel, false))}
       onEntryMenu={setEntryMenuTarget}
     />
   );
@@ -877,14 +863,20 @@ export default function ProjectDetailScreen() {
         key={openedFile.relPath}
         theme={theme}
         language={language}
+        hostId={activeHostId}
+        projectId={projectId}
         file={openedFile}
+        schemaFields={fileEditing.activeFileSchemaFields}
         backlinks={backlinks}
         offlineCached={openedOffline}
         relatedConversations={relatedConvs}
         canEdit={canEdit}
+        canInsertImage={canEdit && supportsV2}
+        uploadingImage={fileEditing.uploadingEditorImage}
         isOwner={Boolean(effectiveAcl?.isOwner)}
         isWide={wide}
         saving={savingFile}
+        resetEditSeq={fileEditing.resetEditSeq}
         targetPage={pdfJump?.page}
         targetPageSeq={pdfJump?.seq}
         splitToggleLabel={
@@ -894,10 +886,17 @@ export default function ProjectDetailScreen() {
         }
         onToggleSplit={wide ? () => setPadShowSplitChat((v) => !v) : undefined}
         onBack={() => setOpenedFile(null)}
-        onSaveContent={handleSaveFile}
+        onSaveContent={(content) => fileEditing.handleSaveFile(content)}
         onPatchFrontmatter={handleViewerPatchFrontmatter}
-        onOpenLinkedFile={(rel) => void openFileRelPath(rel, false)}
-        onOpenCompanionNotes={(rel, exists) => void openFileRelPath(rel, !exists)}
+        onPickInsertImage={fileEditing.handlePickInsertMarkdownImage}
+        onResolveLocalImage={fileEditing.handleResolveLocalImage}
+        onOpenDraftConflict={fileEditing.handleOpenDraftConflict}
+        onDirtyChange={fileEditing.setEditorDirty}
+        onToggleTaskCheckbox={fileEditing.handleToggleReadCheckbox}
+        onOpenLinkedFile={(rel) => fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(rel, false))}
+        onOpenCompanionNotes={(rel, exists) =>
+          fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(rel, !exists))
+        }
         onDownloadProjectPdf={handleDownloadProjectPdf}
         onReadCompanionNotes={handleReadCompanionNotes}
         onSaveCompanionNotes={handleSaveCompanionNotes}
@@ -946,7 +945,7 @@ export default function ProjectDetailScreen() {
     <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
         <Pressable
-          onPress={() => router.back()}
+          onPress={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
           hitSlop={8}
           style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
         >
@@ -1103,7 +1102,7 @@ export default function ProjectDetailScreen() {
               theme={theme}
               options={phoneTabOptions}
               value={phoneTab}
-              onChange={setPhoneTab}
+              onChange={(nextTab) => fileEditing.confirmLeaveIfDirty(() => setPhoneTab(nextTab))}
             />
           </View>
 
@@ -1191,6 +1190,8 @@ export default function ProjectDetailScreen() {
           })();
         }}
       />
+
+      <MobileConflictSheet theme={theme} language={language} busy={savingFile} {...fileEditing.conflictSheetProps} />
     </SafeAreaView>
   );
 }
