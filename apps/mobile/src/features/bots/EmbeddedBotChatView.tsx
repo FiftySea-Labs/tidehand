@@ -126,6 +126,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     openFilesParam,
     inspectorParam,
     embedded = false,
+    projectId,
     extraContextRefs,
     composerCollarSlot,
     quickActionsSlot,
@@ -256,18 +257,16 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const [retainedSideQuestionAnchor, clearRetainedSideQuestionAnchor] = useRetainedModalValue(sideQuestionAnchor);
 
   useEffect(() => {
-    if (!__DEV__ || !devMode) return;
-    if (devMode === 'dark' || devMode === 'light' || devMode === 'auto') {
-      setMode(devMode);
-    }
+    if (__DEV__ && (devMode === 'dark' || devMode === 'light' || devMode === 'auto')) setMode(devMode);
   }, [devMode, setMode]);
 
-  useEffect(() => {
-    return () => {
+  useEffect(
+    () => () => {
       sessionGuardRef.current?.invalidate();
       modalTransitionRef.current.cancel();
-    };
-  }, []);
+    },
+    [],
+  );
 
   const bot = bots.find((b) => b.id === botId);
   const handleUpgradeBotTrusted = useBotTrustUpgradeHandler(bot);
@@ -291,7 +290,10 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
       conversations[0]?.id,
     [conversations],
   );
-  const resolvedSessionId = sessionId ?? initialSessionParam ?? defaultChatSessionId;
+  const isProjectScoped = Boolean(embedded && projectId);
+  const resolvedSessionId = isProjectScoped
+    ? (sessionId ?? initialSessionParam)
+    : (sessionId ?? initialSessionParam ?? defaultChatSessionId);
   const draftKey = useMemo(() => (botId ? makeBotDraftKey(botId, resolvedSessionId) : ''), [botId, resolvedSessionId]);
   const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
   const activeConversation = useMemo(
@@ -382,6 +384,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     stopVoiceDictation,
   } = useBotAttachmentMedia({
     botId,
+    projectId,
     activeHostId,
     language,
     canChat,
@@ -391,6 +394,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     inputRef,
     setDraft,
     setSessionId,
+    onSessionResolved,
     setShowAttachSheet,
     flashNotice,
   });
@@ -483,21 +487,15 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
 
   // Clear composer focus cleanly when a modal takes over so the active-composer bar hides on dismiss.
   useEffect(() => {
-    if (anyModalOpen && composerFocused) {
-      setComposerFocused(false);
-    }
+    if (anyModalOpen && composerFocused) setComposerFocused(false);
   }, [anyModalOpen, composerFocused]);
 
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
-
-  // Sequence modal-to-modal handoffs deterministically via native `onDismiss` instead of blind timers.
-  const queueModalAfterDismiss = useCallback((openNext: () => void) => {
-    modalTransitionRef.current.scheduleAfterDismiss(openNext);
-  }, []);
-
-  const handleModalDismissed = useCallback(() => {
-    modalTransitionRef.current.notifyDismissed();
-  }, []);
+  const queueModalAfterDismiss = useCallback(
+    (openNext: () => void) => modalTransitionRef.current.scheduleAfterDismiss(openNext),
+    [],
+  );
+  const handleModalDismissed = useCallback(() => modalTransitionRef.current.notifyDismissed(), []);
 
   // Load and refresh session context snapshot for the active composer strip and inspector,
   // including live throttled (~1200ms) refreshes whenever `run.usage` arrives for this session.
@@ -618,12 +616,15 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
 
   const topChromeHeight = embedded ? 0 : insets.top + 56;
   const showComposerStatusStrip = canChat && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
+  const showQuickActionsInComposer = Boolean(
+    quickActionsSlot && !(emptyStateSlot && messages.length === 0 && !isStreaming),
+  );
   const composerExtraHeight =
     (attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? 44 : 0) +
     (quotedMessage || editingMessageId ? 40 : 0) +
     (showComposerStatusStrip ? 38 : 0) +
     (composerCollarSlot ? 40 : 0) +
-    (quickActionsSlot ? 36 : 0);
+    (showQuickActionsInComposer ? 36 : 0);
   const bottomComposerClearance = resolveBottomComposerClearance({
     keyboardHeight: chatKeyboardHeight,
     bottomInset: insets.bottom,
@@ -654,6 +655,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     sessionId,
     resolvedSessionId,
     embedded,
+    projectId,
     isFocused,
     composerFocused,
     connectionKind: connectionState.kind,
@@ -684,6 +686,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     listBotTasks,
     searchBotConversations,
     setActiveDelegations,
+    onSessionResolved,
   });
 
   const handlePickStarterPrompt = useCallback(
@@ -728,6 +731,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     handleDismissFailedRun,
   } = useBotChatSlashAndSend({
     botId: botId ?? '',
+    projectId,
     bot,
     draft,
     resolvedSessionId,
@@ -749,19 +753,23 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     inputRef,
     stopVoiceDictation,
     ensureActiveSessionId: async () => {
-      if (resolvedSessionId) return resolvedSessionId;
-      if (!botId) return undefined;
+      if (resolvedSessionId || !botId) return resolvedSessionId;
       const guard = sessionGuardRef.current!;
       const seq = guard.beginManualSwitch();
-      const created = await createBotConversation(
-        botId,
-        undefined,
-        draftModelOverride ? { modelOverride: draftModelOverride } : undefined,
-      );
+      const opts =
+        draftModelOverride || projectId
+          ? {
+              ...(draftModelOverride ? { modelOverride: draftModelOverride } : {}),
+              ...(projectId ? { projectId } : {}),
+            }
+          : undefined;
+      const created = await createBotConversation(botId, undefined, opts);
       setDraftModelOverride(undefined);
-      const nextSid = created?.id;
-      if (nextSid && guard.isCurrent(seq)) setSessionId(nextSid);
-      return nextSid;
+      if (created?.id && guard.isCurrent(seq)) {
+        setSessionId(created.id);
+        onSessionResolved?.(created.id);
+      }
+      return created?.id;
     },
     handleOpenModelPicker,
     handleInspectRun,
@@ -980,7 +988,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
           resolvedModelLabel={resolvedModelSelection.label}
           resolvedModelEffort={resolvedModelSelection.effort}
           onDockHeightChange={setComposerDockHeight}
-          quickActionsSlot={quickActionsSlot}
+          quickActionsSlot={showQuickActionsInComposer ? quickActionsSlot : null}
           composerCollarSlot={composerCollarSlot}
           language={language}
           canChat={canChat}

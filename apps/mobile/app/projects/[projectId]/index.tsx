@@ -194,20 +194,45 @@ export default function ProjectDetailScreen() {
   const [savingFile, setSavingFile] = useState(false);
   const [loading, setLoading] = useState(() => !rosterSummary);
   const draftSetterRef = useRef<((value: string) => void) | null>(null);
+  const prevProjectIdRef = useRef(projectId);
+  const metaSeqRef = useRef(0);
+  const dirSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
+    metaSeqRef.current += 1;
+    dirSeqRef.current += 1;
+    setDetail(null);
+    setAllConvs([]);
+    setDirData(null);
+    setSchedules(null);
+    setChanges([]);
+    setRelatedConvs([]);
+    setBacklinks([]);
+    setActiveSessionId(undefined);
+    setOpenedFile(null);
+    setRelDir('');
+    setRolledOverHint(null);
+    setNudge(null);
+    setFocusDismissedFor(undefined);
+    setNudgeDismissedFor(undefined);
+    setActiveEntity(rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null);
+  }, [projectId, rosterSummary]);
 
   const prevWideTierRef = useRef(padGeo.shouldDefaultSplitChat);
   useEffect(() => {
-    if (prevWideTierRef.current && !padGeo.shouldDefaultSplitChat && openedFile) {
-      setPadShowSplitChat(false);
-    }
+    if (prevWideTierRef.current && !padGeo.shouldDefaultSplitChat && openedFile) setPadShowSplitChat(false);
     prevWideTierRef.current = padGeo.shouldDefaultSplitChat;
   }, [openedFile, padGeo.shouldDefaultSplitChat]);
 
   const refreshMetadata = useCallback(async () => {
     if (!projectId) return;
+    const seq = ++metaSeqRef.current;
     const cache = getSharedProjectOfflineCache();
     if (cache && cacheFence) {
       const cachedDetail = await cache.readDetail(cacheFence, projectId).catch(() => null);
+      if (seq !== metaSeqRef.current) return;
       if (cachedDetail) {
         setDetail((prev) => prev ?? cachedDetail);
         setActiveEntity((prev) => prev ?? { kind: 'bot', id: cachedDetail.project.leadBotId });
@@ -215,7 +240,7 @@ export default function ProjectDetailScreen() {
       }
     }
     if (!isOnline) {
-      setLoading(false);
+      if (seq === metaSeqRef.current) setLoading(false);
       return;
     }
     try {
@@ -225,27 +250,28 @@ export default function ProjectDetailScreen() {
         listProjectSchedules(projectId),
         listProjectChanges(projectId, 20).catch(() => [] as MobileProjectChangeSummary[]),
       ]);
+      if (seq !== metaSeqRef.current) return;
       setDetail(det);
       setAllConvs(convs);
       setSchedules(sched);
       setChanges(chgs);
       setActiveEntity((prev) => prev ?? { kind: 'bot', id: det.project.leadBotId });
-      if (cache && cacheFence) {
-        void cache.saveDetail(cacheFence, projectId, det).catch(() => {});
-      }
+      if (cache && cacheFence) void cache.saveDetail(cacheFence, projectId, det).catch(() => {});
     } catch {
       // Keep cached/existing state on transient offline error.
     } finally {
-      setLoading(false);
+      if (seq === metaSeqRef.current) setLoading(false);
     }
   }, [cacheFence, getProject, isOnline, listProjectChanges, listProjectConversations, listProjectSchedules, projectId]);
 
   const refreshDir = useCallback(async () => {
     if (!projectId) return;
+    const seq = ++dirSeqRef.current;
     const isDefaultQuery = fileFilter === 'all' && fileSort === 'name';
     const cache = getSharedProjectOfflineCache();
     if (isDefaultQuery && cache && cacheFence) {
       const cachedDir = await cache.readDir(cacheFence, projectId, relDir).catch(() => null);
+      if (seq !== dirSeqRef.current) return;
       if (cachedDir) setDirData(cachedDir);
     }
     if (!isOnline) return;
@@ -257,10 +283,9 @@ export default function ProjectDetailScreen() {
         sort: fileSort,
         includeFrontmatter: true,
       });
+      if (seq !== dirSeqRef.current) return;
       setDirData(dir);
-      if (isDefaultQuery && cache && cacheFence) {
-        void cache.saveDir(cacheFence, projectId, relDir, dir).catch(() => {});
-      }
+      if (isDefaultQuery && cache && cacheFence) void cache.saveDir(cacheFence, projectId, relDir, dir).catch(() => {});
     } catch {
       // Keep cached/existing directory listing on transient error.
     }
@@ -274,12 +299,8 @@ export default function ProjectDetailScreen() {
     let cancelled = false;
     const timer = setTimeout(() => {
       void searchProject({ projectId, query: searchQuery.trim(), limit: 25 })
-        .then((res) => {
-          if (!cancelled) setSearchHits(res.files ?? []);
-        })
-        .catch(() => {
-          if (!cancelled) setSearchHits([]);
-        });
+        .then((res) => !cancelled && setSearchHits(res.files ?? []))
+        .catch(() => !cancelled && setSearchHits([]));
     }, 150);
     return () => {
       cancelled = true;
@@ -287,21 +308,14 @@ export default function ProjectDetailScreen() {
     };
   }, [isOnline, projectId, searchProject, searchQuery, supportsV2]);
 
-  useEffect(() => {
-    void refreshMetadata();
-  }, [refreshMetadata]);
-
-  useEffect(() => {
-    void refreshDir();
-  }, [refreshDir]);
+  useEffect(() => void refreshMetadata(), [refreshMetadata]);
+  useEffect(() => void refreshDir(), [refreshDir]);
 
   const handleReloadOpenedFile = useCallback(
     (relPath: string) => {
       if (!projectId) return;
       void readProjectFile(projectId, relPath)
-        .then((fresh) => {
-          setOpenedFile((cur) => (cur?.relPath === fresh.relPath ? fresh : cur));
-        })
+        .then((fresh) => setOpenedFile((cur) => (cur?.relPath === fresh.relPath ? fresh : cur)))
         .catch(() => {});
     },
     [projectId, readProjectFile],
@@ -627,18 +641,16 @@ export default function ProjectDetailScreen() {
   const handleCreateFreshSession = useCallback(async () => {
     if (!activeEntity) return;
     try {
-      if (activeEntity.kind === 'bot') {
-        const created = await createBotConversation(activeEntity.id);
-        if (created?.id) setActiveSessionId(created.id);
-      } else {
-        const created = await createGroupSession(activeEntity.id);
-        if (created?.id) setActiveSessionId(created.id);
-      }
+      const created =
+        activeEntity.kind === 'bot'
+          ? await createBotConversation(activeEntity.id, undefined, projectId ? { projectId } : undefined)
+          : await createGroupSession(activeEntity.id, undefined, projectId ? { projectId } : undefined);
+      if (created?.id) setActiveSessionId(created.id);
       void refreshMetadata();
     } catch (err) {
       Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
     }
-  }, [activeEntity, createBotConversation, createGroupSession, language, refreshMetadata]);
+  }, [activeEntity, createBotConversation, createGroupSession, language, projectId, refreshMetadata]);
 
   const handleSessionResolved = useCallback(
     (
@@ -831,52 +843,36 @@ export default function ProjectDetailScreen() {
   }, [actions, botsById, detail, handleQuickAction, language, openFileRelPath, theme, useWideSplit]);
 
   const renderChatPane = () => {
-    if (!activeEntity) {
+    if (!activeEntity)
       return (
         <View style={styles.centerWrap}>
           <ActivityIndicator color={theme.colors.accent} />
         </View>
       );
-    }
-    if (activeEntity.kind === 'group') {
-      return (
-        <EmbeddedGroupChatView
-          key={`group:${activeEntity.id}`}
-          groupId={activeEntity.id}
-          sessionId={effectiveSessionId}
-          embedded
-          projectId={projectId}
-          extraContextRefs={extraContextRefs}
-          composerCollarSlot={composerCollarSlot}
-          quickActionsSlot={quickActionsSlot}
-          rolloverNoticeSlot={rolloverNoticeSlot}
-          emptyStateSlot={studioLandingSlot}
-          onSessionResolved={handleSessionResolved}
-          onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
-          onRegisterDraftSetter={(setter) => {
-            draftSetterRef.current = setter;
-          }}
-        />
-      );
-    }
-    return (
-      <EmbeddedBotChatView
-        key={`bot:${activeEntity.id}`}
-        botId={activeEntity.id}
-        sessionId={effectiveSessionId}
-        embedded
-        projectId={projectId}
-        extraContextRefs={extraContextRefs}
-        composerCollarSlot={composerCollarSlot}
-        quickActionsSlot={quickActionsSlot}
-        rolloverNoticeSlot={rolloverNoticeSlot}
-        emptyStateSlot={studioLandingSlot}
-        onSessionResolved={handleSessionResolved}
-        onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
-        onRegisterDraftSetter={(setter) => {
-          draftSetterRef.current = setter;
-        }}
+    const shared = {
+      sessionId: effectiveSessionId,
+      embedded: true,
+      projectId,
+      extraContextRefs,
+      composerCollarSlot,
+      quickActionsSlot,
+      rolloverNoticeSlot,
+      emptyStateSlot: studioLandingSlot,
+      onSessionResolved: handleSessionResolved,
+      onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) =>
+        void handleOpenPdfCitation(cite),
+      onRegisterDraftSetter: (setter: (value: string) => void) => {
+        draftSetterRef.current = setter;
+      },
+    };
+    return activeEntity.kind === 'group' ? (
+      <EmbeddedGroupChatView
+        key={`${projectId ?? ''}:group:${activeEntity.id}`}
+        groupId={activeEntity.id}
+        {...shared}
       />
+    ) : (
+      <EmbeddedBotChatView key={`${projectId ?? ''}:bot:${activeEntity.id}`} botId={activeEntity.id} {...shared} />
     );
   };
 

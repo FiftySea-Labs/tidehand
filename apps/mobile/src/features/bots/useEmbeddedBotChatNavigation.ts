@@ -19,6 +19,8 @@ export function useEmbeddedBotChatNavigation(params: {
   sessionId: string | undefined;
   resolvedSessionId: string | undefined;
   embedded: boolean;
+  projectId?: string;
+  onSessionResolved?: (sessionId: string) => void;
   isFocused: boolean;
   composerFocused: boolean;
   connectionKind: string;
@@ -56,6 +58,8 @@ export function useEmbeddedBotChatNavigation(params: {
     sessionId,
     resolvedSessionId,
     embedded,
+    projectId,
+    onSessionResolved,
     isFocused,
     composerFocused,
     connectionKind,
@@ -103,12 +107,19 @@ export function useEmbeddedBotChatNavigation(params: {
   }, [botId, connectionKind, listModels, setModelCatalog]);
 
   // Initial route load & controlled session sync when embedded inside Projects.
+  // When embedded inside a Project with no resolved project session yet, never fall back to the
+  // BOT's global/other-project conversation — keep the Studio Landing visible until first send,
+  // and avoid clearing a newly created local session on transient connection state flickers.
   useEffect(() => {
     if (!botId) return;
     const guard = sessionGuardRef.current!;
-    const routeKey = `${botId}::${initialSessionParam ?? ''}`;
+    const routeKey = `${projectId ?? ''}::${botId}::${initialSessionParam ?? ''}`;
     const init = guard.beginRouteInit(routeKey);
     if (!init) return;
+    if (embedded && projectId && !initialSessionParam) {
+      if (init.routeChanged) setSessionId(undefined);
+      return;
+    }
     if (init.routeChanged) setSessionId(initialSessionParam);
     let cancelled = false;
     void loadBotConversation(botId, initialSessionParam)
@@ -123,7 +134,16 @@ export function useEmbeddedBotChatNavigation(params: {
     return () => {
       cancelled = true;
     };
-  }, [botId, connectionKind, embedded, initialSessionParam, loadBotConversation, sessionGuardRef, setSessionId]);
+  }, [
+    botId,
+    connectionKind,
+    embedded,
+    initialSessionParam,
+    loadBotConversation,
+    projectId,
+    sessionGuardRef,
+    setSessionId,
+  ]);
 
   // Sync controlled sessionId prop changes when embedded inside Projects.
   useEffect(() => {
@@ -370,11 +390,12 @@ export function useEmbeddedBotChatNavigation(params: {
     const guard = sessionGuardRef.current!;
     const seq = guard.beginManualSwitch();
     try {
-      const created = await createBotConversation(botId);
+      const created = await createBotConversation(botId, undefined, projectId ? { projectId } : undefined);
       setDraftModelOverride(undefined);
       if (!guard.isCurrent(seq)) return;
       if (created) {
         setSessionId(created.id);
+        onSessionResolved?.(created.id);
         nearBottomRef.current = true;
       }
     } catch (err) {
@@ -387,6 +408,8 @@ export function useEmbeddedBotChatNavigation(params: {
     flashNotice,
     language,
     nearBottomRef,
+    onSessionResolved,
+    projectId,
     sessionGuardRef,
     setDraftModelOverride,
     setSessionId,

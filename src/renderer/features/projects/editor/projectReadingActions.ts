@@ -175,6 +175,7 @@ export async function handleProjectReadingClick(params: {
     });
     params.onCheckboxSaved();
   } catch (err) {
+    inputTarget.checked = !inputTarget.checked;
     params.onError(err instanceof Error ? err.message : String(err));
   }
 }

@@ -437,7 +437,11 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   function createSession() {
     if (props.groupChat.archived) return;
     void action.execute(
-      () => invoke<GroupSession>('groupChats.sessions.create', { groupChatId: props.groupChat.id }),
+      () =>
+        invoke<GroupSession>('groupChats.sessions.create', {
+          groupChatId: props.groupChat.id,
+          ...(props.projectId ? { projectId: props.projectId } : {}),
+        }),
       (created) => {
         refreshHostViews();
         props.onSelectSession?.(created.id);

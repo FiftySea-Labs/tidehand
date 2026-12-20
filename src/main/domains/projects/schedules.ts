@@ -13,6 +13,7 @@ interface ScheduleRow extends Item {
   name?: string;
   mode?: 'bot' | 'flow';
   targetId?: string;
+  projectId?: string;
   enabled?: boolean;
   deleted?: boolean;
   frequency?: string;
@@ -40,6 +41,7 @@ interface OccurrenceRow extends Item {
 interface WatcherRow extends Item {
   version?: number;
   botId?: string;
+  projectId?: string;
   name?: string;
   kind?: 'file_added' | 'file_changed' | 'git_change';
   relativePath?: string;
@@ -156,6 +158,7 @@ export function listProjectSchedules(
 
   for (const rule of store.list<ScheduleRow>(STORE_TABLES.schedules)) {
     if (rule.deleted) continue;
+    if (typeof rule.projectId === 'string' && rule.projectId.trim() && rule.projectId.trim() !== project.id) continue;
     const mode = rule.mode;
     const targetId = typeof rule.targetId === 'string' ? rule.targetId : '';
     if (!targetId) continue;
@@ -210,6 +213,9 @@ export function listProjectSchedules(
   }
 
   for (const watcher of store.list<WatcherRow>(STORE_TABLES.workspace_watchers)) {
+    if (typeof watcher.projectId === 'string' && watcher.projectId.trim() && watcher.projectId.trim() !== project.id) {
+      continue;
+    }
     if (!watcher.botId || !botIds.has(watcher.botId)) continue;
     const lastRun = watcher.lastRunId ? store.get<Run>(STORE_TABLES.runs, watcher.lastRunId) : undefined;
     const lastStatus: ProjectScheduleItem['lastStatus'] =

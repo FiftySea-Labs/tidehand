@@ -30,6 +30,7 @@ import {
 
 export function useBotChatSlashAndSend(params: {
   botId: string;
+  projectId?: string;
   bot: MobileBotSummary | undefined;
   draft?: string;
   resolvedSessionId: string | undefined;
@@ -81,6 +82,7 @@ export function useBotChatSlashAndSend(params: {
 }) {
   const {
     botId,
+    projectId,
     bot,
     draft,
     resolvedSessionId,
@@ -171,8 +173,13 @@ export function useBotChatSlashAndSend(params: {
       stopVoiceDictation?.();
       setDraft('');
       composerKit.clearComposerState();
-      const created = await createBotConversation(botId).catch(() => undefined);
-      if (created?.id) setSessionId(created.id);
+      const created = await createBotConversation(botId, undefined, projectId ? { projectId } : undefined).catch(
+        () => undefined,
+      );
+      if (created?.id) {
+        setSessionId(created.id);
+        onSessionResolved?.(created.id);
+      }
       return;
     }
     if (cmdId === 'model') {

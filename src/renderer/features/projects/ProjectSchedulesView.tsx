@@ -120,6 +120,7 @@ export function ProjectSchedulesView(props: { project: ProjectRecord; canManage:
           name: newName().trim(),
           mode: 'bot',
           targetId: props.project.leadBotId,
+          projectId: props.project.id,
           owner: { kind: 'bot', id: props.project.leadBotId },
           frequency: 'cron',
           cronExpr: newCron().trim(),

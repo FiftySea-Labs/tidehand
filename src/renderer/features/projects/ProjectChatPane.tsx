@@ -258,6 +258,7 @@ export function ProjectChatPane(props: {
     if (props.activeEntity.kind === 'bot') {
       const res = await invoke<{ id?: string; session?: { id: string } }>('conversations.create', {
         botId: props.activeEntity.id,
+        projectId: props.project.id,
       });
       const id = res.session?.id ?? res.id;
       if (id) {
@@ -268,6 +269,7 @@ export function ProjectChatPane(props: {
     }
     const res = await invoke<{ id?: string; session?: { id: string } }>('groupChats.sessions.create', {
       groupChatId: props.activeEntity.id,
+      projectId: props.project.id,
     });
     const id = res.session?.id ?? res.id;
     if (id) {

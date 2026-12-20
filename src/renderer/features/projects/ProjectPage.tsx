@@ -177,6 +177,7 @@ export function ProjectPage(props: {
         }
       };
     },
+    { skipInitial: false },
   );
 
   // Reset active state cleanly only when switching to a different project ID.
@@ -190,8 +191,13 @@ export function ProjectPage(props: {
       setActiveSessionId(undefined);
       setSettingsOpen(false);
       setSearchState({ open: false });
+    },
+  );
 
-      // Support deep-link `?file=<relPath>` from global Cmd+K search.
+  // Support deep-link `?file=<relPath>` from global Cmd+K search on both initial mount and project switch.
+  createKeyedEffect(
+    () => props.project.id,
+    () => {
       try {
         const hash = window.location.hash;
         const qIdx = hash.indexOf('?');
@@ -208,6 +214,7 @@ export function ProjectPage(props: {
         // Ignore hash parsing failures.
       }
     },
+    { skipInitial: false },
   );
 
   // Global project shortcuts: Cmd+P / Cmd+Shift+F search, Cmd+B toggle rail, Cmd+. cycle chat mode.

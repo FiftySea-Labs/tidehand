@@ -444,13 +444,16 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
   const sessionA2uiBlocks = useMemo(() => collectA2uiBlocksFromMessages(displayMessages), [displayMessages]);
   const hasInlineAttentions = props.inlineAttentions.length > 0;
 
+  const isShowingEmptySlot = displayMessages.length === 0 && Boolean(props.emptyStateSlot) && !props.isStreaming;
+
   const contentContainerStyle = useMemo(
     () => ({
       paddingTop: props.topPadding,
       paddingBottom: props.bottomPadding,
       paddingHorizontal: adaptive.horizontalPadding,
+      ...(isShowingEmptySlot ? { flexGrow: 1, justifyContent: 'center' as const } : {}),
     }),
-    [adaptive.horizontalPadding, props.bottomPadding, props.topPadding],
+    [adaptive.horizontalPadding, isShowingEmptySlot, props.bottomPadding, props.topPadding],
   );
 
   const centeredColumnStyle = useMemo(

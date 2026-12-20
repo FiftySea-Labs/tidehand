@@ -557,8 +557,9 @@ export function renderProseHtml(
   allowRemoteImages: boolean,
   loadImageLabel: string,
   enablePdfCitations = false,
+  interactiveTaskCheckboxes = false,
 ): string {
-  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}\u0000${text}`;
+  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}:${interactiveTaskCheckboxes ? 'c1' : 'c0'}\u0000${text}`;
   const cached = lruGet(proseHtmlCache, cacheKey);
   if (cached !== undefined) {
     proseCacheHits += 1;
@@ -571,6 +572,10 @@ export function renderProseHtml(
     : { text: withMentions, tokens: new Map<string, string>() };
   const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
   let html = parser.parse(prepared, { async: false }) as string;
+  if (interactiveTaskCheckboxes && html.includes('type="checkbox"')) {
+    html = html.replace(/<input\b([^>]*?\btype="checkbox"[^>]*?)\s+disabled(?:="")?/gi, '<input$1');
+    html = html.replace(/<input\b([^>]*?)\s+disabled(?:="")?([^>]*?\btype="checkbox"[^>]*?)>/gi, '<input$1$2>');
+  }
   if (!allowRemoteImages && html.includes(REMOTE_IMAGE_LOAD_LABEL_TOKEN)) {
     html = html.replaceAll(REMOTE_IMAGE_LOAD_LABEL_TOKEN, escapeHtml(loadImageLabel));
   }

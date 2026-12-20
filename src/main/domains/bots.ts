@@ -38,7 +38,7 @@ import {
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
-import { maybeAutoRolloverBotSession, resolveLinkedProjectForCaller } from './projects/rollover';
+import * as projectRollover from './projects/rollover';
 import {
   appendBotDelegationResultMessage,
   appendBotHandoffSystemMessage,
@@ -384,7 +384,7 @@ export function createBots(
         return formatConversationSendResponse(previous);
       }
       const activeBot = active(botId);
-      const linkedProject = resolveLinkedProjectForCaller(store, 'bot', botId, callerPolicy);
+      const linkedProject = projectRollover.resolveLinkedProjectForCaller(store, 'bot', botId, callerPolicy);
       const nextSessionTitle =
         optionalText(input.sessionTitle, 'sessionTitle', 120) ??
         heading(messageLocation.resolveSessionHeadingSource(messageText, headingLocation), 'New conversation');
@@ -437,7 +437,7 @@ export function createBots(
       });
       if (directReplyResult) return directReplyResult;
 
-      const rollover = maybeAutoRolloverBotSession({
+      const rollover = projectRollover.maybeAutoRolloverBotSession({
         store,
         bot: activeBot,
         session,
@@ -1026,12 +1026,16 @@ export function createBots(
         input,
         extras?.aclStore,
       );
-      const canCreateShared =
-        !callerPolicy || isOwnerPolicy(callerPolicy) || getBotGrantMode(callerPolicy, botId) === 'chat_shared';
-      const visibility: 'private' | 'shared' = input.visibility === 'shared' && canCreateShared ? 'shared' : 'private';
+      const scope = projectRollover.resolveBotSessionCreateScope(
+        store,
+        botId,
+        optionalText(input.projectId, 'projectId', 200),
+        input.visibility,
+        callerPolicy,
+      );
       return createSession(botId, optionalText(input.title, 'title', 120) ?? 'New conversation', 'chat', undefined, {
         ownerPrincipalId,
-        visibility,
+        ...scope,
         ...(Object.hasOwn(input, 'modelOverride') ? { modelOverride: selection(input.modelOverride) } : {}),
       });
     },

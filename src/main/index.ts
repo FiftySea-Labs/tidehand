@@ -887,9 +887,11 @@ async function startDesktopApp() {
             broadcastToWindows({ language });
           },
           onLocalRunEvent: (event) =>
-            !remoteClients?.activeHostId && broadcastToWindows({ runtime: { kind: 'local_run_event', ...event } }),
+            (!remoteClients?.activeHostId || remoteClients.activeHostId === 'local') &&
+            broadcastToWindows({ runtime: { kind: 'local_run_event', ...event } }),
           onProjectFsChanged: (event) =>
-            !remoteClients?.activeHostId && broadcastToWindows({ runtime: { kind: 'project_fs_changed', ...event } }),
+            (!remoteClients?.activeHostId || remoteClients.activeHostId === 'local') &&
+            broadcastToWindows({ runtime: { kind: 'project_fs_changed', ...event } }),
           diagnostics: {
             logDir: logsDir,
             crashDumpsDir: app.getPath('crashDumps'),

@@ -4,6 +4,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.title': 'Projects',
   'mobile.projects.subtitle': 'Folder-backed workspaces with files, BOTs & schedules',
   'mobile.projects.emptyTitle': 'No projects yet',
+  'mobile.projects.noMatchingProjects': 'No matching projects',
+  'mobile.projects.studioEmptyPrompt': 'Start a conversation',
   'mobile.projects.emptyBody': 'Bind a local folder on TideHand Desktop to access its files, BOTs, and schedules here.',
   'mobile.projects.unsupportedHost': 'Update TideHand Desktop on your Mac to access Projects remotely.',
   'mobile.projects.tabChat': 'Chat',

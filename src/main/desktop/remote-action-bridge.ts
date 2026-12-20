@@ -559,9 +559,12 @@ export async function tryHandleDesktopRemoteBridgeAction(
           if (!targetBotId) {
             return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'targetId' } } };
           }
+          const targetProjectId =
+            typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : undefined;
           const created = await remoteClients.invokeHost<{ id?: string }>(activeHostId, 'conversations.create', {
             botId: targetBotId,
             title: resolveScheduleAutoSessionTitle(typeof input.name === 'string' ? input.name : undefined),
+            ...(targetProjectId ? { projectId: targetProjectId } : {}),
           });
           if (!created?.id) {
             return { ok: false, error: { code: 'SCHEDULE_SESSION_UNAVAILABLE' } };

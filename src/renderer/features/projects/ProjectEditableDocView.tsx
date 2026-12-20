@@ -75,6 +75,7 @@ export function ProjectEditableDocView(props: {
                 scopeKey={`${props.projectId}:${props.file.relPath}`}
                 onNotice={(msg) => toast.info(msg)}
                 onOpenPdfCitation={props.onOpenPdfCitation}
+                interactiveTaskCheckboxes={props.canEditCurrentFile}
                 resolveLocalImageUrl={props.resolveLocalImageUrl}
                 onOpenImageLightbox={props.onOpenImageLightbox}
               />
@@ -121,6 +122,7 @@ export function ProjectEditableDocView(props: {
                 scopeKey={`${props.projectId}:${props.file.relPath}:split`}
                 onNotice={(msg) => toast.info(msg)}
                 onOpenPdfCitation={props.onOpenPdfCitation}
+                interactiveTaskCheckboxes={props.canEditCurrentFile}
                 resolveLocalImageUrl={props.resolveLocalImageUrl}
                 onOpenImageLightbox={props.onOpenImageLightbox}
               />

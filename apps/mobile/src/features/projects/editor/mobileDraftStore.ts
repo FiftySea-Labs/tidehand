@@ -1,4 +1,5 @@
 import type { KeyValueStorage } from '@tidehand/remote-protocol';
+import { inspectProjectFrontmatter } from '../projectMarkdownHelpers';
 
 export interface MobileStoredProjectDraft {
   key: string;
@@ -205,24 +206,10 @@ export function patchMobileDraftFrontmatter(
   patch: Record<string, MobileDraftFrontmatterVal | null>,
 ): string {
   const eol = content.includes('\r\n') ? '\r\n' : '\n';
-  let fmLines: string[] = [];
-  let body = content;
-  if (content.startsWith('---\n') || content.startsWith('---\r\n')) {
-    const close = content.slice(3).match(/\r?\n---(?=\r?\n|$)/);
-    if (close && close.index !== undefined) {
-      const start = content.startsWith('---\r\n') ? 5 : 4;
-      const blockEnd = 3 + close.index;
-      const after = blockEnd + close[0].length;
-      const bodyStart =
-        content.slice(after, after + 2) === '\r\n'
-          ? after + 2
-          : content.slice(after, after + 1) === '\n'
-            ? after + 1
-            : after;
-      fmLines = content.slice(start, blockEnd).split(/\r?\n/);
-      body = content.slice(bodyStart);
-    }
-  }
+  const inspected = inspectProjectFrontmatter(content);
+  const bomPrefix = inspected.hasBom ? '\uFEFF' : '';
+  const fmLines = inspected.hasFrontmatter ? inspected.inner.split(/\r?\n/) : [];
+  const body = inspected.hasFrontmatter ? inspected.body : inspected.hasBom ? content.slice(1) : content;
 
   for (const [key, value] of Object.entries(patch)) {
     if (!/^[a-zA-Z0-9_.-]+$/.test(key)) continue;
@@ -243,16 +230,14 @@ export function patchMobileDraftFrontmatter(
   }
 
   const nonEmpty = fmLines.filter((l) => l.trim().length > 0);
-  if (nonEmpty.length === 0) return body;
-  return `---${eol}${fmLines.join(eol)}${eol}---${eol}${body}`;
+  if (nonEmpty.length === 0) return `${bomPrefix}${body}`;
+  return `${bomPrefix}---${eol}${fmLines.join(eol)}${eol}---${eol}${inspected.trailingSeparator}${body}`;
 }
 
 export function parseMobileDraftFrontmatter(content: string): Record<string, MobileDraftFrontmatterVal> | undefined {
-  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return undefined;
-  const close = content.slice(3).match(/\r?\n---(?=\r?\n|$)/);
-  if (!close || close.index === undefined) return undefined;
-  const start = content.startsWith('---\r\n') ? 5 : 4;
-  const lines = content.slice(start, 3 + close.index).split(/\r?\n/);
+  const inspected = inspectProjectFrontmatter(content);
+  if (!inspected.hasFrontmatter) return undefined;
+  const lines = inspected.inner.split(/\r?\n/);
   const out: Record<string, MobileDraftFrontmatterVal> = {};
   let currentListKey: string | null = null;
   for (const line of lines) {

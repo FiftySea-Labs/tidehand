@@ -9,7 +9,9 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../../remote/acl';
 import { createRemoteEventBus } from '../../remote/event-bus';
 import { createRemoteGateway, type RemoteDeviceContext } from '../../remote/gateway';
+import { projectRemoteResult } from '../../remote/projector';
 import { readSafeWorkspaceFile, readSafeWorkspaceImage } from '../../remote/workspace-read';
+import { createScheduler } from '../../schedules';
 import { openWorkspace } from '../../storage/sqlite';
 import { createTurnChanges } from '../turn-changes';
 import { createProjectsDomain } from './index';
@@ -594,4 +596,276 @@ test('[P1-4] projects.search and projects.files.propertiesSummary return visible
     collabProps.tags.some((t) => t.tag === 'secret'),
     false,
   );
+});
+
+test('[E2E Regression] projectRemoteResult preserves and sanitizes csvPreview.headers while stripping HTTP headers and isolating cross-project schedules', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'th-proj-e2e-reg-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  const dirA = join(root, 'proj-a');
+  const dirB = join(root, 'proj-b');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  writeFileSync(join(dirA, 'metrics.csv'), 'Ticker,Rev\nNVDA,32000\n', 'utf8');
+
+  const store = openWorkspace(join(dataDir, 'db.sqlite'));
+  t.after(() => store.close());
+  seedBot(store, 'bot-shared', dirA);
+
+  const projects = createProjectsDomain(store, { dataRoot: dataDir });
+  const projA = projects.createProject({ name: 'Project A', rootPath: dirA, leadBotId: 'bot-shared' });
+  const projB = projects.createProject({ name: 'Project B', rootPath: dirB, leadBotId: 'bot-shared' });
+
+  // 1. Remote projector MUST preserve csvPreview.headers, sanitize secrets/host paths inside them,
+  // and still strip sibling STRIPPED_KEYS (apiKey, filePath, HTTP headers object).
+  const rawCsv = projects.handlers['projects.files.read']!({ projectId: projA.id, relPath: 'metrics.csv' }) as Record<
+    string,
+    unknown
+  >;
+  const projectedCsv = projectRemoteResult('projects.files.read', {
+    ...rawCsv,
+    apiKey: 'sk-should-be-stripped',
+    filePath: '/Users/alice/private/metrics.csv',
+    headers: { Authorization: 'Bearer secret-token' },
+    csvPreview: {
+      headers: ['Ticker', 'sk-proj-1234567890abcdefghijklmnop', '/Users/alice/secret.csv'],
+      rows: [['NVDA', '32000', 'ok']],
+    },
+  }) as Record<string, unknown> & {
+    csvPreview?: { headers?: string[]; rows?: string[][] };
+  };
+  assert.equal('apiKey' in projectedCsv, false);
+  assert.equal('filePath' in projectedCsv, false);
+  assert.equal('headers' in projectedCsv, false);
+  assert.equal(projectedCsv.csvPreview?.headers?.[0], 'Ticker');
+  assert.equal(projectedCsv.csvPreview?.headers?.[1]?.includes('sk-proj-1234567890'), false);
+  assert.equal(projectedCsv.csvPreview?.headers?.[2]?.includes('/Users/alice/'), false);
+  assert.deepEqual(projectedCsv.csvPreview?.rows, [['NVDA', '32000', 'ok']]);
+
+  // 2. Schedule & watcher scoped to Project A must NOT leak into Project B even when sharing Lead BOT
+  store.put(STORE_TABLES.schedules, {
+    id: 'sched-a',
+    version: 1,
+    name: 'Project A Morning Check',
+    mode: 'bot',
+    targetId: 'bot-shared',
+    projectId: projA.id,
+    enabled: true,
+    frequency: 'daily',
+    hour: 9,
+    minute: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  store.put(STORE_TABLES.workspace_watchers, {
+    id: 'watch-a',
+    version: 1,
+    name: 'Project A PDF Watcher',
+    botId: 'bot-shared',
+    projectId: projA.id,
+    kind: 'file_added',
+    enabled: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  const schedA = projects.handlers['projects.schedules.list']!({ projectId: projA.id }) as {
+    items: Array<{ id: string }>;
+  };
+  const schedB = projects.handlers['projects.schedules.list']!({ projectId: projB.id }) as {
+    items: Array<{ id: string }>;
+  };
+  assert.deepEqual(schedA.items.map((i) => i.id).sort(), ['sched-a', 'watch-a']);
+  assert.deepEqual(schedB.items, []);
+});
+
+test('[CR P0 & P1-3] conversations.create, groupChats.sessions.create, and schedules.save enforce explicit projectId ACL & binding', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'th-proj-acl-create-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  const dirA = join(root, 'proj-a');
+  const dirB = join(root, 'proj-b');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+
+  const store = openWorkspace(join(dataDir, 'db.sqlite'));
+  t.after(() => store.close());
+  seedBot(store, 'bot-shared', dirA);
+  seedBot(store, 'bot-other', dirB);
+  store.put(STORE_TABLES.group_chats, {
+    id: 'grp-shared',
+    name: 'Shared Group',
+    memberBotIds: ['bot-shared'],
+    version: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  store.put(STORE_TABLES.group_chats, {
+    id: 'grp-other',
+    name: 'Other Group',
+    memberBotIds: ['bot-other'],
+    version: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  const aclStore = createRemoteAclStore(store);
+  const projects = createProjectsDomain(store, { dataRoot: dataDir, aclStore });
+  const projA = projects.createProject({
+    name: 'Project A',
+    rootPath: dirA,
+    leadBotId: 'bot-shared',
+    groupChatIds: ['grp-shared'],
+  });
+  const projB = projects.createProject({
+    name: 'Project B',
+    rootPath: dirB,
+    leadBotId: 'bot-shared',
+    groupChatIds: ['grp-shared'],
+  });
+
+  // Principal has chat_shared on bot-shared & grp-shared, isolated grant on Project A, NO grant on Project B.
+  const isolatedCollab = aclStore.savePrincipal({
+    displayName: 'Isolated Collab',
+    preset: 'custom',
+    bots: { defaultMode: 'none', grants: { 'bot-shared': 'chat_shared' } },
+    groups: { defaultMode: 'none', grants: { 'grp-shared': 'chat_shared' } },
+    projects: {
+      defaultMode: 'none',
+      grants: { [projA.id]: 'collaborate' },
+      scopes: { [projA.id]: { conversationMode: 'isolated' } },
+    },
+  });
+  // Principal with shared project conversationMode on Project A.
+  const sharedCollab = aclStore.savePrincipal({
+    displayName: 'Shared Collab',
+    preset: 'custom',
+    bots: { defaultMode: 'none', grants: { 'bot-shared': 'chat_shared' } },
+    groups: { defaultMode: 'none', grants: { 'grp-shared': 'chat_shared' } },
+    projects: {
+      defaultMode: 'none',
+      grants: { [projA.id]: 'collaborate' },
+      scopes: { [projA.id]: { conversationMode: 'shared' } },
+    },
+  });
+
+  const enforcer = createRemoteAclEnforcer({ store, aclStore });
+
+  // 1. Forging unauthorized Project B on private BOT or Group session MUST be denied (PROJECT_NOT_FOUND).
+  const forgedBot = enforcer.authorizeRpc(isolatedCollab, 'conversations.create', {
+    botId: 'bot-shared',
+    visibility: 'private',
+    projectId: projB.id,
+  });
+  assert.equal(forgedBot.allowed, false);
+  assert.equal(forgedBot.code, 'PROJECT_NOT_FOUND');
+
+  const forgedGroup = enforcer.authorizeRpc(isolatedCollab, 'groupChats.sessions.create', {
+    groupChatId: 'grp-shared',
+    visibility: 'private',
+    projectId: projB.id,
+  });
+  assert.equal(forgedGroup.allowed, false);
+  assert.equal(forgedGroup.code, 'PROJECT_NOT_FOUND');
+
+  // 2. Requesting visibility:'shared' inside an isolated project MUST be denied even with chat_shared bot/group grant.
+  const isolatedSharedBot = enforcer.authorizeRpc(isolatedCollab, 'conversations.create', {
+    botId: 'bot-shared',
+    visibility: 'shared',
+    projectId: projA.id,
+  });
+  assert.equal(isolatedSharedBot.allowed, false);
+  assert.equal(isolatedSharedBot.code, 'ACL_FORBIDDEN');
+
+  const isolatedSharedGroup = enforcer.authorizeRpc(isolatedCollab, 'groupChats.sessions.create', {
+    groupChatId: 'grp-shared',
+    visibility: 'shared',
+    projectId: projA.id,
+  });
+  assert.equal(isolatedSharedGroup.allowed, false);
+  assert.equal(isolatedSharedGroup.code, 'ACL_FORBIDDEN');
+
+  // 3. Valid private session on isolated project & shared session on shared project are allowed.
+  assert.equal(
+    enforcer.authorizeRpc(isolatedCollab, 'conversations.create', {
+      botId: 'bot-shared',
+      visibility: 'private',
+      projectId: projA.id,
+    }).allowed,
+    true,
+  );
+  assert.equal(
+    enforcer.authorizeRpc(sharedCollab, 'conversations.create', {
+      botId: 'bot-shared',
+      visibility: 'shared',
+      projectId: projA.id,
+    }).allowed,
+    true,
+  );
+  assert.equal(
+    enforcer.authorizeRpc(sharedCollab, 'groupChats.sessions.create', {
+      groupChatId: 'grp-shared',
+      visibility: 'shared',
+      projectId: projA.id,
+    }).allowed,
+    true,
+  );
+
+  // 4. Unbound bot/group for Project A is rejected.
+  const unboundBot = enforcer.authorizeRpc(sharedCollab, 'conversations.create', {
+    botId: 'bot-other',
+    visibility: 'private',
+    projectId: projA.id,
+  });
+  assert.equal(unboundBot.allowed, false);
+
+  // 5. schedules.save validates projectId existence and target binding.
+  const scheduler = createScheduler(
+    store,
+    {} as Parameters<typeof createScheduler>[1],
+    { handlers: {} } as unknown as Parameters<typeof createScheduler>[2],
+    Date.now,
+    { aclStore },
+  );
+  assert.throws(
+    () =>
+      scheduler.handlers['schedules.save']!({
+        name: 'Missing Project',
+        mode: 'bot',
+        targetId: 'bot-shared',
+        projectId: 'proj-does-not-exist',
+        instruction: 'Check metrics',
+        frequency: 'daily',
+        time: '09:00',
+        timeZone: 'UTC',
+      }),
+    (err: { code?: string }) => err?.code === 'PROJECT_NOT_FOUND',
+  );
+  assert.throws(
+    () =>
+      scheduler.handlers['schedules.save']!({
+        name: 'Unbound Target',
+        mode: 'bot',
+        targetId: 'bot-other',
+        projectId: projA.id,
+        instruction: 'Check metrics',
+        frequency: 'daily',
+        time: '09:00',
+        timeZone: 'UTC',
+      }),
+    (err: { code?: string }) => err?.code === 'FORBIDDEN',
+  );
+  const savedRule = scheduler.handlers['schedules.save']!({
+    name: 'Valid Scoped Rule',
+    mode: 'bot',
+    targetId: 'bot-shared',
+    projectId: projA.id,
+    instruction: 'Check metrics',
+    frequency: 'daily',
+    time: '09:00',
+    timeZone: 'UTC',
+  }) as { id: string; projectId?: string };
+  assert.equal(savedRule.projectId, projA.id);
 });

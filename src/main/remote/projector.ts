@@ -1039,7 +1039,7 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
     !Array.isArray(value)
   ) {
     const raw = value as Record<string, unknown>;
-    const { dataUrl, ...rest } = raw;
+    const { dataUrl, csvPreview, ...rest } = raw;
     const projected = sanitizeGenericValue(rest) as Record<string, unknown>;
     // Preserve valid binary data URLs verbatim so text/path redaction never corrupts base64 payloads.
     if (
@@ -1047,6 +1047,15 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
       /^data:(?:image\/[a-z0-9.+-]+|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl)
     ) {
       projected.dataUrl = dataUrl;
+    }
+    // Preserve tabular `headers` arrays on CSV/TSV previews (STRIPPED_KEYS strips HTTP `headers`).
+    if (csvPreview && typeof csvPreview === 'object' && !Array.isArray(csvPreview)) {
+      const rawCsv = csvPreview as Record<string, unknown>;
+      const sanitizedCsv = sanitizeGenericValue(rawCsv) as Record<string, unknown>;
+      if (Array.isArray(rawCsv.headers)) {
+        sanitizedCsv.headers = rawCsv.headers.map((cell) => sanitizeGenericValue(cell));
+      }
+      projected.csvPreview = sanitizedCsv;
     }
     return projected;
   }

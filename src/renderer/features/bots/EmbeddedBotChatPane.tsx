@@ -852,7 +852,11 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
           }}
           onNewConversation={() => {
             void action.execute(
-              () => invoke<Conversation>('conversations.create', { botId: props.bot.id }),
+              () =>
+                invoke<Conversation>('conversations.create', {
+                  botId: props.bot.id,
+                  ...(props.projectId ? { projectId: props.projectId } : {}),
+                }),
               (created) => {
                 refreshHostViews();
                 props.onSelectSession?.(created.id);

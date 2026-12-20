@@ -113,6 +113,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     groupId,
     sessionId: initialSessionParam,
     embedded = false,
+    projectId,
     extraContextRefs,
     composerCollarSlot,
     quickActionsSlot,
@@ -224,9 +225,14 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   const writable = canChatInGroup(effectiveAcl, decodedId) && !groupChat?.archived;
   const allowDownloadAttach = canDownloadAttachmentsOnHost(effectiveAcl, hostCapabilities);
 
+  const isProjectScoped = Boolean(embedded && projectId);
   const isConnectionOnline = connectionState.kind === 'online';
   useEffect(() => {
     if (!decodedId) return;
+    if (isProjectScoped && !initialSessionId) {
+      setSessionId(undefined);
+      return;
+    }
     const guard = sessionGuardRef.current!;
     const init = guard.beginRouteInit(decodedId);
     if (!init) return;
@@ -248,10 +254,12 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     return () => {
       active = false;
     };
-  }, [decodedId, initialSessionId, isConnectionOnline, loadGroupConversation]);
+  }, [decodedId, initialSessionId, isConnectionOnline, isProjectScoped, loadGroupConversation, projectId]);
 
   const sessions = useGroupSessions(decodedId);
-  const activeSessionId = sessionId ?? sessions.find((s) => !s.archived)?.id ?? sessions[0]?.id;
+  const activeSessionId = isProjectScoped
+    ? (sessionId ?? initialSessionId)
+    : (sessionId ?? sessions.find((s) => !s.archived)?.id ?? sessions[0]?.id);
   useEffect(
     () => (decodedId ? registerActiveGroupViewSession(decodedId, activeSessionId) : undefined),
     [decodedId, activeSessionId],
@@ -341,9 +349,12 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       setDraft('');
       composerKit.clearComposerState();
       if (decodedId) {
-        void createGroupSession(decodedId)
+        void createGroupSession(decodedId, undefined, projectId ? { projectId } : undefined)
           .then((created) => {
-            if (created) setSessionId(created.id);
+            if (created) {
+              setSessionId(created.id);
+              onSessionResolved?.(created.id);
+            }
           })
           .catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'));
       }
@@ -845,15 +856,18 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     ],
   );
 
-  // Keep LegendList contentContainer full-width so touch/trackpad scrolling anywhere
-  // across the wide side gutters stays responsive on iPad and Android Tablet.
+  const isShowingEmptySlot = Boolean(
+    emptyStateSlot && displayMessages.length === 0 && !liveGroupRunSignature && !activeRoundId,
+  );
+  const showQuickActionsInComposer = Boolean(quickActionsSlot && !isShowingEmptySlot);
   const listContentContainerStyle = useMemo(
     () => ({
       paddingTop: topChromeHeight + 12,
       paddingBottom: bottomComposerClearance,
       paddingHorizontal: adaptive.horizontalPadding,
+      ...(isShowingEmptySlot ? { flexGrow: 1, justifyContent: 'center' as const } : {}),
     }),
-    [adaptive.horizontalPadding, bottomComposerClearance, topChromeHeight],
+    [adaptive.horizontalPadding, bottomComposerClearance, isShowingEmptySlot, topChromeHeight],
   );
 
   const listFooter = useMemo(
@@ -901,12 +915,11 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       if (!isFocused || anyModalOpen || !writable || !decodedId) return false;
       const guard = sessionGuardRef.current!;
       const seq = guard.beginManualSwitch();
-      void createGroupSession(decodedId)
+      void createGroupSession(decodedId, undefined, projectId ? { projectId } : undefined)
         .then((created) => {
-          if (!guard.isCurrent(seq)) return;
-          if (created) {
-            setSessionId(created.id);
-          }
+          if (!guard.isCurrent(seq) || !created) return;
+          setSessionId(created.id);
+          onSessionResolved?.(created.id);
         })
         .catch((err) => {
           if (!guard.isCurrent(seq)) return;
@@ -1057,7 +1070,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
           >
             <GroupChatFloatingComposer
               maxWidth={embedded ? undefined : adaptive.isWide ? adaptive.readingMaxWidth : undefined}
-              quickActionsSlot={quickActionsSlot}
+              quickActionsSlot={showQuickActionsInComposer ? quickActionsSlot : null}
               composerCollarSlot={composerCollarSlot}
               language={language}
               writable={writable}
@@ -1135,34 +1148,22 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
           const guard = sessionGuardRef.current!;
           const seq = guard.beginManualSwitch();
           try {
-            const created = await createGroupSession(decodedId);
-            if (!guard.isCurrent(seq)) return;
-            if (created) {
-              setSessionId(created.id);
-              setShowInspector(false);
-            }
+            const created = await createGroupSession(decodedId, undefined, projectId ? { projectId } : undefined);
+            if (!guard.isCurrent(seq) || !created) return;
+            setSessionId(created.id);
+            onSessionResolved?.(created.id);
+            setShowInspector(false);
           } catch (err) {
-            if (!guard.isCurrent(seq)) return;
-            flashNotice(formatRemoteErrorMessage(err, language), 'error');
+            if (guard.isCurrent(seq)) flashNotice(formatRemoteErrorMessage(err, language), 'error');
           }
         }}
-        onRenameSession={async (sid, title) => {
-          await renameGroupSession(decodedId, sid, title);
-        }}
-        onTogglePinSession={async (sid, nextPinned) => {
-          await setGroupSessionPinned(decodedId, sid, nextPinned);
-        }}
-        onArchiveSession={async (sid) => {
-          await archiveGroupSession(decodedId, sid);
-        }}
-        onRestoreSession={async (sid) => {
-          await restoreGroupSession(decodedId, sid);
-        }}
+        onRenameSession={(sid, title) => renameGroupSession(decodedId, sid, title)}
+        onTogglePinSession={(sid, nextPinned) => setGroupSessionPinned(decodedId, sid, nextPinned)}
+        onArchiveSession={(sid) => archiveGroupSession(decodedId, sid)}
+        onRestoreSession={(sid) => restoreGroupSession(decodedId, sid)}
         onDeleteSession={async (sid) => {
           await deleteGroupSession(decodedId, sid);
-          if (sid === activeSessionId) {
-            setSessionId(selectNextGroupSessionAfterDelete(sessions, sid));
-          }
+          if (sid === activeSessionId) setSessionId(selectNextGroupSessionAfterDelete(sessions, sid));
         }}
         onClose={() => setShowInspector(false)}
       />
@@ -1172,18 +1173,17 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         language={language}
         onClose={() => setShowShortcutSheet(false)}
         onDismiss={() => modalTransitionRef.current.notifyDismissed()}
-        onTriggerMention={() => {
+        onTriggerMention={() =>
           modalTransitionRef.current.scheduleAfterDismiss(() => {
-            const res = composerKit.openMentionTrigger();
-            if (res.opened) inputRef.current?.focus();
-          });
-        }}
-        onTriggerSlash={() => {
+            if (composerKit.openMentionTrigger().opened) inputRef.current?.focus();
+          })
+        }
+        onTriggerSlash={() =>
           modalTransitionRef.current.scheduleAfterDismiss(() => {
             const res = composerKit.openSlashTrigger();
             if (res.opened && !res.synthetic) inputRef.current?.focus();
-          });
-        }}
+          })
+        }
       />
 
       <ChatNavigationSheet controller={chatNav} language={language} />

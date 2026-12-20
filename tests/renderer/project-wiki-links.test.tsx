@@ -55,4 +55,15 @@ describe('Projects wiki-links, frontmatter stripping, and markdown-parser XSS gu
     const jsSchemeHtml = renderProseHtml('[click](javascript:alert(1))', false, 'Load image');
     expect(jsSchemeHtml).not.toContain('javascript:');
   });
+
+  it('enables GFM task checkboxes only when interactiveTaskCheckboxes is true', () => {
+    const md = '- [x] Done\n- [ ] Todo\n';
+    const readonlyHtml = renderProseHtml(md, false, 'Load image', false, false);
+    expect(readonlyHtml).toContain('type="checkbox"');
+    expect(readonlyHtml).toContain('disabled');
+
+    const interactiveHtml = renderProseHtml(md, false, 'Load image', false, true);
+    expect(interactiveHtml).toContain('type="checkbox"');
+    expect(interactiveHtml).not.toContain('disabled');
+  });
 });

@@ -55,6 +55,7 @@ import type { ComposerAttachmentItem } from './botChatScreenStyles';
 
 export interface UseBotAttachmentMediaOptions {
   botId: string | undefined;
+  projectId?: string;
   activeHostId: string | undefined;
   language: MobileLanguage;
   canChat: boolean;
@@ -64,6 +65,7 @@ export interface UseBotAttachmentMediaOptions {
   inputRef: React.RefObject<TextInput | null>;
   setDraft: React.Dispatch<React.SetStateAction<string>>;
   setSessionId: React.Dispatch<React.SetStateAction<string | undefined>>;
+  onSessionResolved?: (sessionId: string) => void;
   setShowAttachSheet: React.Dispatch<React.SetStateAction<boolean>>;
   flashNotice: (text: string, tone?: MobileToastTone) => void;
 }
@@ -71,6 +73,7 @@ export interface UseBotAttachmentMediaOptions {
 export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
   const {
     botId,
+    projectId,
     activeHostId,
     language,
     canChat,
@@ -80,6 +83,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     inputRef,
     setDraft,
     setSessionId,
+    onSessionResolved,
     setShowAttachSheet,
     flashNotice,
   } = options;
@@ -501,21 +505,25 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
   );
 
   const latestRef = useRef({
+    projectId,
     effectiveAcl,
     language,
     flashNotice,
     setDraft,
     setSessionId,
+    onSessionResolved,
     createBotConversation,
     loadBotConversation,
     enqueuePickedAssets,
   });
   latestRef.current = {
+    projectId,
     effectiveAcl,
     language,
     flashNotice,
     setDraft,
     setSessionId,
+    onSessionResolved,
     createBotConversation,
     loadBotConversation,
     enqueuePickedAssets,
@@ -555,11 +563,12 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       const latest = latestRef.current;
       if (handoff.sessionMode === 'new' && canCreateBotSession(latest.effectiveAcl, botId)) {
         void latest
-          .createBotConversation(botId)
+          .createBotConversation(botId, undefined, latest.projectId ? { projectId: latest.projectId } : undefined)
           .then((created) => {
             if (!mountedRef.current || activeBotIdRef.current !== botId) return;
             if (created?.id) {
               latestRef.current.setSessionId(created.id);
+              latestRef.current.onSessionResolved?.(created.id);
               void latestRef.current.loadBotConversation(botId, created.id);
             }
           })
