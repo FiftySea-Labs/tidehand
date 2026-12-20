@@ -98,7 +98,7 @@ export function bindRemoteDomainHooks(
 export function createProjectHostDomainCallbacks(deps: {
   remoteHooks: RemoteDomainHooks;
   onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
-  onChange: (hint?: { scopes?: readonly string[] }) => void;
+  onChange: (hint?: { scopes?: string[] }) => void;
 }) {
   return {
     onProjectFsChanged: (event: ProjectFsDeltaEvent) => {
