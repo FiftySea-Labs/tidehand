@@ -88,14 +88,7 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 const groupMessageKeyExtractor = (item: MobileGroupMessage) => item.id;
 const groupMessageItemType = (item: MobileGroupMessage) => item.sender.kind;
 
-/**
- * Multi-BOT Group Chat screen upgraded in Phase 0 (BUG-2 fix):
- * - Virtualized LegendList with pull-to-refresh;
- * - Live per-member streaming (`activeRunsByGroupSession`) with reasoning/tool steps & skip;
- * - Rich Markdown + A2UI block rendering for BOT replies;
- * - Inline group approval cards (`AttentionCard`), voice input, bottom message action bar & dual-mode share;
- * - Group Inspector modal (overview, members, archive/restore, session switcher/creator).
- */
+/** Multi-BOT Group Chat view (virtualized LegendList, live per-member streaming, A2UI, share, and inspector). */
 export interface EmbeddedGroupChatViewProps {
   groupId: string;
   sessionId?: string;
@@ -106,6 +99,7 @@ export interface EmbeddedGroupChatViewProps {
   composerCollarSlot?: React.ReactNode;
   quickActionsSlot?: React.ReactNode;
   rolloverNoticeSlot?: React.ReactNode;
+  emptyStateSlot?: React.ReactNode;
   onSessionResolved?: (
     sessionId: string,
     meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
@@ -123,6 +117,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     composerCollarSlot,
     quickActionsSlot,
     rolloverNoticeSlot,
+    emptyStateSlot,
     onSessionResolved,
     onRegisterDraftSetter,
   } = props;
@@ -984,6 +979,19 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             }
             style={{ flex: 1 }}
             contentContainerStyle={listContentContainerStyle}
+            ListEmptyComponent={
+              emptyStateSlot && !liveGroupRunSignature && !activeRoundId ? (
+                <View
+                  style={
+                    adaptive.isWide
+                      ? { width: '100%', maxWidth: adaptive.readingMaxWidth, alignSelf: 'center' }
+                      : undefined
+                  }
+                >
+                  {emptyStateSlot}
+                </View>
+              ) : undefined
+            }
             ListFooterComponent={listFooter}
           />
         </View>

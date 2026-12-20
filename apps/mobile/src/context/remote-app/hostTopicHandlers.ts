@@ -139,6 +139,22 @@ export function handleHostStatusTopicEvent(
   ctx: HostTopicEventContext,
   ev: { topic: string; type: string; payload: Record<string, unknown> },
 ): boolean {
+  if (ev.topic.startsWith('project:') && ev.type === 'project.fs_changed') {
+    const pid =
+      (typeof ev.payload?.projectId === 'string' && ev.payload.projectId) ||
+      ev.topic.slice('project:'.length).replace(/:fs$/, '');
+    if (pid) {
+      const relPaths = Array.isArray(ev.payload?.relPaths)
+        ? ev.payload.relPaths.filter((p): p is string => typeof p === 'string')
+        : [];
+      useRosterStore.getState().recordProjectFsEvent(ctx.hostId, pid, {
+        manifestChanged: ev.payload?.manifestChanged === true,
+        automationsChanged: ev.payload?.automationsChanged === true,
+        relPaths,
+      });
+    }
+    return true;
+  }
   if (ev.topic === 'host:status' && ev.type === 'acl.updated') {
     ctx.hostAccessRevisions?.bumpHost(ctx.hostId);
     ctx.modelCatalogCache?.invalidateHost(ctx.hostId);

@@ -384,6 +384,21 @@ test('B4: renderer permission gate enforces default-deny and CSP locks down main
   ok(!prodCsp.includes('img-src http:'));
   ok(prodCsp.includes('frame-src tidehand-mcp-app: tidehand-artifact: tidehand-preview:'));
   ok(!prodCsp.includes('frame-src data:'));
+
+  // Verify packaged index.html <meta http-equiv="Content-Security-Policy"> stays aligned with prod CSP
+  const indexHtml = readFileSync(join(process.cwd(), 'index.html'), 'utf8');
+  const metaMatch = indexHtml.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);
+  ok(metaMatch?.[1], 'index.html must declare a Content-Security-Policy meta tag');
+  const metaCsp = metaMatch[1];
+  for (const requiredDirective of [
+    "worker-src 'self' blob:",
+    "media-src 'self' blob: tidehand-preview:",
+    "connect-src 'self' blob: tidehand-preview:",
+    "img-src 'self' data: blob: https: tidehand-preview:",
+    'frame-src tidehand-mcp-app: tidehand-artifact: tidehand-preview:',
+  ]) {
+    ok(metaCsp.includes(requiredDirective), `index.html CSP must include "${requiredDirective}"`);
+  }
 });
 
 // ── B5: Exit watchdog, start-attempts crash loop, and backup restore ──

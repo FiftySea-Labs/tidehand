@@ -109,4 +109,5 @@ export interface BotChatMessageListProps {
   onOpenTriggerDetail?: (info: { trigger: MessageTriggerMeta; runId?: string }) => void;
   onNotice: (text: string) => void;
   navController?: MobileChatNavController;
+  emptyStateSlot?: React.ReactNode;
 }

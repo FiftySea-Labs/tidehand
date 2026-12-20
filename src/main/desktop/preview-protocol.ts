@@ -213,10 +213,43 @@ export function registerPreviewFromDataUrl(params: { dataUrl: string; name: stri
   return registerPreviewBuffer({ bytes, name: params.name, mimeType, maxBytes });
 }
 
-function buildResponseHeaders(mimeType: string, extra?: Record<string, string>): Record<string, string> {
+function isTrustedPreviewOrigin(origin: string | null): boolean {
+  if (!origin || origin === 'null') return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === `${PREVIEW_SCHEME}:`) return true;
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function buildCorsHeaders(origin: string | null): Record<string, string> {
+  if (!isTrustedPreviewOrigin(origin)) return {};
+  return {
+    'Access-Control-Allow-Origin': origin && origin !== 'null' ? origin : '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range',
+    'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+    Vary: 'Origin',
+  };
+}
+
+function buildResponseHeaders(
+  mimeType: string,
+  extra?: Record<string, string>,
+  origin: string | null = null,
+): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': mimeType,
     'Accept-Ranges': 'bytes',
+    ...buildCorsHeaders(origin),
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': mimeType === 'application/pdf' ? 'no-store' : 'private, max-age=300',
@@ -295,36 +328,54 @@ async function readFileRange(filePath: string, start: number, end: number): Prom
 export async function handlePreviewRequest(request: Request): Promise<Response> {
   try {
     const method = request.method.toUpperCase();
+    const origin = request.headers.get('origin');
+    const plainErrorHeaders = (extra?: Record<string, string>) => ({
+      'Content-Type': 'text/plain; charset=utf-8',
+      ...buildCorsHeaders(origin),
+      ...extra,
+    });
+    if (method === 'OPTIONS') {
+      if (!isTrustedPreviewOrigin(origin)) {
+        return new Response('Forbidden', {
+          status: 403,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      }
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...buildCorsHeaders(origin),
+          'Access-Control-Max-Age': '600',
+        },
+      });
+    }
     if (method !== 'GET' && method !== 'HEAD') {
       return new Response('Method Not Allowed', {
         status: 405,
-        headers: {
-          Allow: 'GET, HEAD',
-          'Content-Type': 'text/plain; charset=utf-8',
-        },
+        headers: plainErrorHeaders({ Allow: 'GET, HEAD, OPTIONS' }),
       });
     }
 
     const parsed = new URL(request.url);
     if (parsed.hostname !== 'asset') {
-      return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response('Not Found', { status: 404, headers: plainErrorHeaders() });
     }
     const match = /^\/([a-f0-9-]+)(?:\/[^/]*)?$/i.exec(parsed.pathname);
     const id = match?.[1];
     if (!id) {
-      return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response('Not Found', { status: 404, headers: plainErrorHeaders() });
     }
     const entry = entries.get(id);
     if (!entry || entry.expiresAt <= Date.now()) {
       if (entry) entries.delete(id);
-      return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response('Not Found', { status: 404, headers: plainErrorHeaders() });
     }
 
     const totalSize = entry.kind === 'buffer' ? entry.bytes.byteLength : (await stat(entry.filePath)).size;
     if (entry.kind === 'file' && totalSize > entry.maxBytes) {
       return new Response('Payload Too Large', {
         status: 413,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        headers: plainErrorHeaders(),
       });
     }
 
@@ -335,19 +386,21 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
         if (!parsedRange.ok) {
           return new Response(null, {
             status: 416,
-            headers: buildResponseHeaders(entry.mimeType, {
-              'Content-Range': `bytes */${totalSize}`,
-            }),
+            headers: buildResponseHeaders(entry.mimeType, { 'Content-Range': `bytes */${totalSize}` }, origin),
           });
         }
         const { start, end } = parsedRange;
         if (method === 'HEAD') {
           return new Response(null, {
             status: 206,
-            headers: buildResponseHeaders(entry.mimeType, {
-              'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-              'Content-Length': String(end - start + 1),
-            }),
+            headers: buildResponseHeaders(
+              entry.mimeType,
+              {
+                'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+                'Content-Length': String(end - start + 1),
+              },
+              origin,
+            ),
           });
         }
         const slice: Uint8Array<ArrayBuffer> =
@@ -358,9 +411,7 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
           const currentTotal = entry.kind === 'buffer' ? totalSize : (await stat(entry.filePath)).size;
           return new Response(null, {
             status: 416,
-            headers: buildResponseHeaders(entry.mimeType, {
-              'Content-Range': `bytes */${currentTotal}`,
-            }),
+            headers: buildResponseHeaders(entry.mimeType, { 'Content-Range': `bytes */${currentTotal}` }, origin),
           });
         }
         const actualEnd = start + slice.byteLength - 1;
@@ -370,10 +421,14 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
             : Math.max(actualEnd + 1, entry.kind === 'buffer' ? totalSize : (await stat(entry.filePath)).size);
         return new Response(slice, {
           status: 206,
-          headers: buildResponseHeaders(entry.mimeType, {
-            'Content-Range': `bytes ${start}-${actualEnd}/${reportedTotal}`,
-            'Content-Length': String(slice.byteLength),
-          }),
+          headers: buildResponseHeaders(
+            entry.mimeType,
+            {
+              'Content-Range': `bytes ${start}-${actualEnd}/${reportedTotal}`,
+              'Content-Length': String(slice.byteLength),
+            },
+            origin,
+          ),
         });
       }
     }
@@ -381,7 +436,7 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
     if (method === 'HEAD') {
       return new Response(null, {
         status: 200,
-        headers: buildResponseHeaders(entry.mimeType, { 'Content-Length': String(totalSize) }),
+        headers: buildResponseHeaders(entry.mimeType, { 'Content-Length': String(totalSize) }, origin),
       });
     }
 
@@ -389,13 +444,13 @@ export async function handlePreviewRequest(request: Request): Promise<Response> 
     if (entry.kind === 'file' && bytes.length > entry.maxBytes) {
       return new Response('Payload Too Large', {
         status: 413,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        headers: plainErrorHeaders(),
       });
     }
 
     return new Response(new Uint8Array(bytes), {
       status: 200,
-      headers: buildResponseHeaders(entry.mimeType, { 'Content-Length': String(bytes.byteLength) }),
+      headers: buildResponseHeaders(entry.mimeType, { 'Content-Length': String(bytes.byteLength) }, origin),
     });
   } catch {
     return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

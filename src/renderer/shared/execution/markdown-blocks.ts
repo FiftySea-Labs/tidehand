@@ -60,7 +60,7 @@ export function reconcileProseBlocks(prev: ProseBlock[] | undefined, next: Prose
 }
 
 const SKIP_SUBTREE_TAGS = new Set(['pre', 'svg', 'math', 'script', 'style', 'button']);
-const SKIP_CLASS_RE = /\b(?:katex|mention-chip|md-link-chip|remote-img-inline-gate|local-img-slot)\b/;
+const SKIP_CLASS_RE = /\b(?:katex|mention-chip|md-link-chip|project-wiki-link|remote-img-inline-gate|local-img-slot)\b/;
 const TAG_TOKEN_RE = /<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
 const VOID_HTML_TAGS = new Set(['br', 'hr', 'img', 'input', 'wbr', 'col', 'source', 'area', 'base', 'meta', 'link']);
 const INLINE_CLOSING_TAGS = new Set([

@@ -1,0 +1,204 @@
+import * as Haptics from 'expo-haptics';
+import { Pressable, Text, View } from 'react-native';
+import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
+import { Reicon } from '../../components/Reicon';
+import type { MobileBotSummary } from '../bots/botChatStore';
+import type { MobileGroupChat } from '../groups/groupChatStore';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import type { MobileTheme } from '../../theme/tokens';
+import type { MobileProjectDetail } from './projectClient';
+import { projectDetailStyles as styles } from './projectDetailStyles';
+import { MobileProjectIdentityBadge } from './MobileProjectPrimitives';
+
+export function MobileProjectDetailHeader(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  detail: MobileProjectDetail | null;
+  pendingConsentCount: number;
+  useWideSplit: boolean;
+  showNewChat: boolean;
+  showSettings: boolean;
+  hasMembers: boolean;
+  activeBot?: MobileBotSummary;
+  activeGroup?: MobileGroupChat;
+  activeGroupMembers: readonly MobileBotSummary[];
+  activeName: string;
+  onBack: () => void;
+  onCreateFreshSession: () => void;
+  onOpenSwitcher: () => void;
+  onOpenSettings: () => void;
+}) {
+  const { theme, language, detail, useWideSplit } = props;
+  const showSubFolder =
+    Boolean(detail?.folderLabel) &&
+    detail!.folderLabel.toLowerCase().replace(/[-_\s]+/g, '') !==
+      detail!.project.name.toLowerCase().replace(/[-_\s]+/g, '');
+
+  return (
+    <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+      <Pressable
+        onPress={props.onBack}
+        hitSlop={8}
+        style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+      >
+        <Reicon name="back" color={theme.colors.text} size={16} boxSize={20} />
+      </Pressable>
+
+      {detail ? (
+        <MobileProjectIdentityBadge
+          theme={theme}
+          projectId={detail.project.id}
+          icon={detail.project.icon}
+          color={detail.project.color}
+          templateId={detail.project.templateId}
+          pending={props.pendingConsentCount > 0}
+          size="sm"
+        />
+      ) : null}
+
+      <View style={styles.headerTitleBox}>
+        <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
+          {detail?.project.name ?? tMobile(language, 'mobile.projects.title')}
+        </Text>
+        {showSubFolder ? (
+          <Text style={[styles.subTitle, { color: theme.colors.muted }]} numberOfLines={1}>
+            {detail?.folderLabel}
+          </Text>
+        ) : null}
+      </View>
+
+      {props.showNewChat ? (
+        <Pressable
+          onPress={props.onCreateFreshSession}
+          hitSlop={8}
+          accessibilityLabel={tMobile(language, 'mobile.projects.newChat')}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        >
+          <Reicon name="plus" color={theme.colors.text} size={16} boxSize={20} />
+        </Pressable>
+      ) : null}
+
+      {props.hasMembers ? (
+        <Pressable
+          onPress={() => {
+            void Haptics.selectionAsync().catch(() => {});
+            props.onOpenSwitcher();
+          }}
+          accessibilityLabel={props.activeName || 'BOT'}
+          style={[
+            styles.memberPill,
+            !useWideSplit ? { paddingHorizontal: 8, maxWidth: 52 } : undefined,
+            { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+          ]}
+        >
+          {props.activeBot ? (
+            <MobileBotAvatar bot={props.activeBot} size={18} />
+          ) : props.activeGroup && props.activeGroupMembers.length > 0 ? (
+            <MobileGroupAvatar
+              members={props.activeGroupMembers}
+              fallbackId={props.activeGroup.id}
+              fallbackName={props.activeGroup.name}
+              size={18}
+            />
+          ) : null}
+          {useWideSplit ? (
+            <Text style={[styles.memberPillText, { color: theme.colors.text }]} numberOfLines={1}>
+              {props.activeName || 'BOT'}
+            </Text>
+          ) : null}
+          <Reicon name="chevronDown" color={theme.colors.muted} size={12} boxSize={14} />
+        </Pressable>
+      ) : null}
+
+      {props.showSettings ? (
+        <Pressable
+          onPress={props.onOpenSettings}
+          hitSlop={8}
+          accessibilityLabel={tMobile(language, 'mobile.projects.settingsTitle')}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        >
+          <Reicon name="moreHorizontal" color={theme.colors.text} size={16} boxSize={20} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+export function MobileProjectComposerCollar(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  activeFocusRelPath?: string;
+  nudge?: { currentFocusDir?: string; newTargetDir?: string; newFileRelPath?: string } | null;
+  onDismissFocus: (relPath: string) => void;
+  onAcceptNudge: (newFileRelPath?: string) => void;
+  onDismissNudge: (newFileRelPath?: string) => void;
+}) {
+  const { theme, language, activeFocusRelPath, nudge } = props;
+  if (!activeFocusRelPath && !nudge) return null;
+  return (
+    <View
+      style={[styles.collarCard, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.fieldBorder }]}
+    >
+      {activeFocusRelPath ? (
+        <View style={styles.collarRow}>
+          <Reicon name="fileText" color={theme.colors.muted} size={13} boxSize={16} />
+          <Text style={[styles.focusLabel, { color: theme.colors.muted }]} numberOfLines={1}>
+            {tMobile(language, 'mobile.projects.readingFocus')}: {activeFocusRelPath}
+          </Text>
+          <Pressable hitSlop={8} onPress={() => props.onDismissFocus(activeFocusRelPath)}>
+            <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
+          </Pressable>
+        </View>
+      ) : null}
+      {nudge ? (
+        <View style={styles.nudgeRow}>
+          <Text style={[styles.focusLabel, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+            {tMobile(language, 'mobile.projects.nudgePrefix', { dir: nudge.currentFocusDir ?? '' })}
+          </Text>
+          <View style={styles.nudgeActions}>
+            <Pressable
+              onPress={() => props.onAcceptNudge(nudge.newFileRelPath)}
+              style={[styles.nudgeBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+            >
+              <Text style={[styles.nudgeBtnText, { color: theme.colors.text }]} numberOfLines={1}>
+                {tMobile(language, 'mobile.projects.nudgeNewChat', { dir: nudge.newTargetDir ?? '' })}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => props.onDismissNudge(nudge.newFileRelPath)}
+              style={[styles.nudgeBtn, { borderColor: theme.colors.border }]}
+            >
+              <Text style={[styles.nudgeBtnText, { color: theme.colors.muted }]}>
+                {tMobile(language, 'mobile.projects.nudgeStay')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function MobileProjectRolloverNotice(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  rolloverFromSessionId?: string;
+  onViewPrevious: (sessionId: string) => void;
+}) {
+  const { theme, language, rolloverFromSessionId } = props;
+  return (
+    <View style={[styles.rolloverRail, { borderLeftColor: theme.colors.fieldBorder }]}>
+      <Text style={[styles.rolloverText, { color: theme.colors.muted }]}>
+        {tMobile(language, 'mobile.projects.rolloverShort')}
+      </Text>
+      {rolloverFromSessionId ? (
+        <Pressable hitSlop={6} onPress={() => props.onViewPrevious(rolloverFromSessionId)} style={styles.rolloverLink}>
+          <Text style={[styles.rolloverLinkText, { color: theme.colors.textSecondary }]}>
+            · {tMobile(language, 'mobile.projects.rolloverViewPrev')}
+          </Text>
+          <Reicon name="chevronRight" color={theme.colors.textSecondary} size={12} boxSize={14} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}

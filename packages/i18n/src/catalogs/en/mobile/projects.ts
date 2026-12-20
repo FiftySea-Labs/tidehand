@@ -121,6 +121,7 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.uploadPhoto': 'Upload photo',
   'mobile.projects.searchProjectsPlaceholder': 'Search projects…',
   'mobile.projects.studioQuickActions': 'Studio actions',
+  'mobile.projects.studioMemberSingular': '{count} member',
   'mobile.projects.studioMembersCount': '{count} members',
   'mobile.projects.thinking': 'Working…',
   'mobile.projects.insertImage': 'Insert image',

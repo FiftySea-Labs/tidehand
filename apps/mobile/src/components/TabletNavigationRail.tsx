@@ -167,6 +167,8 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
         </View>
         <Text
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.78}
           style={[
             styles.label,
             {
@@ -240,9 +242,9 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
   },
   railItem: {
-    width: 54,
+    width: 60,
     paddingVertical: 8,
-    paddingHorizontal: 4,
+    paddingHorizontal: 2,
     borderRadius: 14,
     borderCurve: 'continuous',
     alignItems: 'center',

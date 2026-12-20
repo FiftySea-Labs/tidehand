@@ -933,7 +933,7 @@ export function ProjectSettingsDrawer(props: {
                     disabled={savingMem()}
                     onClick={() => void saveMemory()}
                   >
-                    {savingMem() ? t('desktop.projects.saving') : t('desktop.projects.saveFile')}
+                    {savingMem() ? t('desktop.projects.saving') : t('desktop.projects.saveMemory')}
                   </button>
                 </div>
               </Show>

@@ -629,6 +629,9 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
   ]);
 
   const listEmpty = useMemo(() => {
+    if (props.emptyStateSlot) {
+      return props.isStreaming ? null : <View style={centeredColumnStyle}>{props.emptyStateSlot}</View>;
+    }
     if (!props.starterPrompts?.length) return null;
     return (
       <View style={[styles.starterWrap, centeredColumnStyle]}>
@@ -645,6 +648,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     );
   }, [
     centeredColumnStyle,
+    props.emptyStateSlot,
+    props.isStreaming,
     props.onPickStarterPrompt,
     props.starterPrompts,
     theme.colors.border,

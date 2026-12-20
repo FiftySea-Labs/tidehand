@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
 import { Reicon, type ReiconName } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
@@ -28,6 +29,7 @@ import { MobileFrontmatterEditor, type MobilePropertyFieldSchema } from './edito
 import { MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
 import { MobileProjectPdfView } from './MobileProjectPdfView';
+import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from './projectMarkdownHelpers';
 import type {
   MobileProjectBacklinkEntry,
   MobileProjectChangeDetail,
@@ -48,13 +50,6 @@ function iconForFile(entry: { kind?: 'file' | 'dir'; ext: string }): ReiconName 
   if (entry.ext === '.png' || entry.ext === '.jpg' || entry.ext === '.jpeg' || entry.ext === '.webp') return 'image';
   if (entry.ext === '.ts' || entry.ext === '.js' || entry.ext === '.py' || entry.ext === '.json') return 'fileCode';
   return 'fileText';
-}
-
-function stripFrontmatterBlock(content: string): string {
-  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return content;
-  const endMatch = content.slice(3).match(/\r?\n---(?:\r?\n|$)/);
-  if (!endMatch || endMatch.index === undefined) return content;
-  return content.slice(3 + endMatch.index + endMatch[0].length).replace(/^\r?\n+/, '');
 }
 
 const FILE_FILTERS = [
@@ -269,6 +264,7 @@ export function MobileProjectFileBrowser(props: {
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  style={styles.filterScroll}
                   contentContainerStyle={styles.filterPills}
                 >
                   {FILE_FILTERS.map(([val, labelKey]) => {
@@ -325,7 +321,7 @@ export function MobileProjectFileBrowser(props: {
                   style={rowStyle(entry.relPath)}
                 >
                   <Reicon name="pin" color={c.accent} size={13} boxSize={18} />
-                  <Text style={[styles.rowFileName, { color: c.text }]} numberOfLines={1}>
+                  <Text style={[styles.rowFileName, { color: c.text, flex: 1, flexShrink: 1 }]} numberOfLines={1}>
                     {entry.name}
                   </Text>
                 </Pressable>
@@ -372,32 +368,47 @@ export function MobileProjectFileBrowser(props: {
               onPatchFrontmatter={props.onPatchFrontmatter}
             />
           ) : (
-            dirData?.entries.map((entry) => (
-              <Pressable
-                key={entry.relPath}
-                onPress={() => (entry.kind === 'dir' ? props.onNavigateDir(entry.relPath) : props.onSelectFile(entry))}
-                style={rowStyle(entry.relPath)}
-              >
-                <Reicon name={iconForFile(entry)} color={c.textSecondary} size={15} boxSize={20} />
-                <Text style={[styles.rowFileName, { color: c.text }]} numberOfLines={1}>
-                  {entry.name}
-                </Text>
-                {entry.aiReadOnly ? <QuietPill theme={theme} label={t('mobile.projects.aiProtected')} /> : null}
-                {entry.hasCompanionNotes ? <QuietPill theme={theme} label={t('mobile.projects.hasNotes')} /> : null}
-                {canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
-                  <Pressable
-                    hitSlop={8}
-                    onPress={(e) => {
-                      e.stopPropagation?.();
-                      props.onEntryMenu?.(entry);
-                    }}
-                  >
-                    <Reicon name="moreHorizontal" color={c.muted} size={14} boxSize={18} />
-                  </Pressable>
-                ) : null}
-                {entry.kind === 'dir' ? <Reicon name="chevronRight" color={c.muted} size={13} boxSize={16} /> : null}
-              </Pressable>
-            ))
+            dirData?.entries.map((entry) => {
+              const rowBadges = [
+                entry.aiReadOnly ? t('mobile.projects.aiProtected') : null,
+                entry.hasCompanionNotes ? t('mobile.projects.hasNotes') : null,
+              ].filter((v): v is string => Boolean(v));
+              return (
+                <Pressable
+                  key={entry.relPath}
+                  onPress={() =>
+                    entry.kind === 'dir' ? props.onNavigateDir(entry.relPath) : props.onSelectFile(entry)
+                  }
+                  style={rowStyle(entry.relPath)}
+                >
+                  <Reicon name={iconForFile(entry)} color={c.textSecondary} size={15} boxSize={20} />
+                  <View style={styles.flexGap2}>
+                    <Text style={[styles.rowFileName, { color: c.text }]} numberOfLines={1}>
+                      {entry.name}
+                    </Text>
+                    {rowBadges.length > 0 ? (
+                      <View style={styles.rowBadgeLine}>
+                        {rowBadges.map((label) => (
+                          <QuietPill key={label} theme={theme} label={label} />
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                  {canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
+                    <Pressable
+                      hitSlop={8}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        props.onEntryMenu?.(entry);
+                      }}
+                    >
+                      <Reicon name="moreHorizontal" color={c.muted} size={14} boxSize={18} />
+                    </Pressable>
+                  ) : null}
+                  {entry.kind === 'dir' ? <Reicon name="chevronRight" color={c.muted} size={13} boxSize={16} /> : null}
+                </Pressable>
+              );
+            })
           )}
         </>
       )}
@@ -497,7 +508,9 @@ export function MobileProjectFileViewer(props: {
   }, [dirty, props.onDirtyChange]);
 
   const effectiveFrontmatter = editing && isMarkdown && dirty ? parseMobileDraftFrontmatter(draft) : file.frontmatter;
-  const displayProse = file.frontmatter ? stripFrontmatterBlock(file.content ?? '') : (file.content ?? '');
+  const rawDisplayProse =
+    isMarkdown && file.frontmatter ? stripProjectFrontmatter(file.content ?? '') : (file.content ?? '');
+  const displayProse = isMarkdown ? formatProjectWikiLinksForPreview(rawDisplayProse) : rawDisplayProse;
   const cardL2 = [styles.cardL2, { backgroundColor: c.surfaceL2, borderColor: c.border }];
   const hostScope = props.hostId ?? 'default';
 
@@ -694,7 +707,7 @@ export function MobileProjectFileViewer(props: {
           editing ? (
             previewDraft && isMarkdown ? (
               <RichMessageContent
-                text={stripFrontmatterBlock(draft)}
+                text={formatProjectWikiLinksForPreview(stripProjectFrontmatter(draft))}
                 language={language}
                 selectable={true}
                 onResolveLocalImage={props.onResolveLocalImage}
@@ -1108,91 +1121,3 @@ export function MobileProjectTasksView(props: {
     </ScrollView>
   );
 }
-
-const HL = StyleSheet.hairlineWidth;
-const ROW = { flexDirection: 'row', alignItems: 'center' } as const;
-
-const styles = StyleSheet.create({
-  viewerRoot: { flex: 1 },
-  flexGap2: { flex: 1, gap: 2 },
-  listPad: { padding: 14, gap: 10 },
-  viewerPad: { padding: 16, gap: 14 },
-  searchRow: { ...ROW, gap: 8, paddingHorizontal: 10, height: 36, borderRadius: 10, borderWidth: HL },
-  searchInput: { flex: 1, fontSize: 13.5, paddingVertical: 0 },
-  filterBarRow: { ...ROW, gap: 6 },
-  filterPills: { gap: 5, paddingRight: 4 },
-  filterChip: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, borderWidth: HL },
-  crumbRow: { ...ROW, gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: HL },
-  crumbText: { fontSize: 13, fontWeight: '500', flex: 1 },
-  sectionBlock: { gap: 6 },
-  sectionLabel: { fontSize: 11.5, fontWeight: '600', paddingHorizontal: 4 },
-  fileRow: { ...ROW, gap: 9, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, borderWidth: HL },
-  rowFileName: { fontSize: 14, fontWeight: '600', flex: 1 },
-  fileName: { fontSize: 14, fontWeight: '600', flexShrink: 1 },
-  pill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-  pillText: { fontSize: 11, fontWeight: '500' },
-  emptyText: { fontSize: 13.5, textAlign: 'center', paddingVertical: 28 },
-  viewerBar: {
-    ...ROW,
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderBottomWidth: HL,
-  },
-  inlineBtn: { ...ROW, gap: 6, flex: 1 },
-  inlineActions: { ...ROW, gap: 6 },
-  ghostBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: HL },
-  ghostBtnText: { fontSize: 12.5, fontWeight: '500' },
-  neutralCta: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
-  neutralCtaText: { fontSize: 12.5, fontWeight: '600' },
-  cardL2: { padding: 14, borderRadius: 14, borderWidth: HL, gap: 6 },
-  relatedRow: { paddingVertical: 6, gap: 2 },
-  frontmatterRail: { borderLeftWidth: 1.5, paddingLeft: 10, gap: 6 },
-  metaText: { fontSize: 12.5, lineHeight: 18 },
-  proseText: { fontSize: 14.5, lineHeight: 22 },
-  csvTable: { borderRadius: 12, borderWidth: HL, overflow: 'hidden' },
-  csvRow: { flexDirection: 'row', borderBottomWidth: HL },
-  csvCell: { minWidth: 92, maxWidth: 180, paddingHorizontal: 10, paddingVertical: 8, fontSize: 12.5 },
-  csvHeaderText: { fontWeight: '600' },
-  previewImage: { width: '100%', height: 320, borderRadius: 10 },
-  metricsRow: { flexDirection: 'row', justifyContent: 'space-between', padding: 14, borderRadius: 14, borderWidth: HL },
-  metricCell: { flex: 1, gap: 4 },
-  metricNum: { fontSize: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  consentCardShell: { flexDirection: 'row', borderRadius: 18, borderWidth: HL, overflow: 'hidden' },
-  consentCardBody: { flex: 1, padding: 14, gap: 8 },
-  accentRail: { width: 3 },
-  consentRow: { ...ROW, gap: 10, marginTop: 4 },
-  scheduleCardShell: { flexDirection: 'row', borderRadius: 14, borderWidth: HL, overflow: 'hidden' },
-  scheduleCardBody: { ...ROW, flex: 1, gap: 12, padding: 13 },
-  dotRow: { ...ROW, gap: 4, marginTop: 4 },
-  healthDot: { width: 7, height: 7, borderRadius: 4 },
-  diffModalBackdrop: { flex: 1, justifyContent: 'center', padding: 16 },
-  diffModalCard: { maxHeight: '82%', borderRadius: 20, borderWidth: HL, overflow: 'hidden' },
-  diffModalHead: {
-    ...ROW,
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderBottomWidth: HL,
-    gap: 8,
-  },
-  diffModalBody: { padding: 12, gap: 10 },
-  diffCodeLine: { fontSize: 11.5, lineHeight: 16, fontFamily: 'Courier' },
-  captureRow: { flexDirection: 'row', gap: 8, marginBottom: 4 },
-  captureTile: {
-    ...ROW,
-    flex: 1,
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 9,
-    paddingHorizontal: 8,
-    borderRadius: 12,
-    borderWidth: HL,
-  },
-  captureTileText: { fontSize: 12.5, fontWeight: '500' },
-  uploadRail: { borderLeftWidth: 1.5, paddingLeft: 10, gap: 6, marginBottom: 4 },
-  uploadBar: { height: 3, borderRadius: 999 },
-  tableModeRow: { flexDirection: 'row', gap: 6, marginBottom: 4 },
-  tableModePill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: HL },
-});

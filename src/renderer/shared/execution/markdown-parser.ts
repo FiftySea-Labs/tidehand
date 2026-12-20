@@ -287,10 +287,11 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
       link(token: Tokens.Link) {
         const richLabel = this.parser.parseInline(token.tokens);
         const rawHref = (token.href ?? '').trim();
-        if (
-          rawHref.startsWith('#project-link:') ||
-          (rawHref.startsWith('#') && rawHref.length > 1 && !rawHref.startsWith('#/'))
-        ) {
+        if (rawHref.startsWith('#project-link:')) {
+          const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+          return `<a href="${escapeHtml(rawHref)}" class="project-wiki-link"${titleAttr}>${richLabel}</a>`;
+        }
+        if (rawHref.startsWith('#') && rawHref.length > 1 && !rawHref.startsWith('#/')) {
           const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
           return `<a href="${escapeHtml(rawHref)}" class="md-link md-link-prose"${titleAttr}><span class="md-link-prose-label">${richLabel}</span></a>`;
         }

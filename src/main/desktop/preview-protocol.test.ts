@@ -106,10 +106,10 @@ test('preview-protocol streams video files and buffers with HTTP HEAD and Range 
     assert.equal(openRange.headers.get('content-range'), 'bytes 10-15/16');
     assert.equal(await openRange.text(), 'ABCDEF');
 
-    // Non-GET/HEAD HTTP methods return 405 Method Not Allowed.
+    // Non-GET/HEAD/OPTIONS HTTP methods return 405 Method Not Allowed.
     const postRes = await handlePreviewRequest(new Request(fileReg.url, { method: 'POST' }));
     assert.equal(postRes.status, 405);
-    assert.equal(postRes.headers.get('allow'), 'GET, HEAD');
+    assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
 
     // RFC 9110 strict decimal Range validation rejects scientific/hex/signed syntax.
     for (const badRange of ['bytes=1e1-15', 'bytes=0x0-5', 'bytes=+0-5', 'bytes=-1e1']) {
@@ -144,6 +144,63 @@ test('preview-protocol enforces aggregate in-memory buffer byte cap via FIFO evi
     assert.equal(evictedRes.status, 404);
     const newestRes = await handlePreviewRequest(new Request(regs[3]!.url, { method: 'HEAD' }));
     assert.equal(newestRes.status, 200);
+  } finally {
+    clearPreviewEntries();
+  }
+});
+
+test('preview-protocol enforces trusted-origin CORS for OPTIONS, 200/206, and 404/413 responses', async () => {
+  clearPreviewEntries();
+  try {
+    const reg = registerPreviewBuffer({
+      bytes: Buffer.from('%PDF-1.4\nhello world\n%%EOF'),
+      name: 'sample.pdf',
+      mimeType: 'application/pdf',
+    });
+
+    // Packaged file:// renderer sends Origin: null
+    const optNull = await handlePreviewRequest(
+      new Request(reg.url, { method: 'OPTIONS', headers: { Origin: 'null' } }),
+    );
+    assert.equal(optNull.status, 204);
+    assert.equal(optNull.headers.get('access-control-allow-origin'), '*');
+    assert.equal(optNull.headers.get('access-control-allow-headers'), 'Range');
+
+    // Local dev server origin is reflected cleanly
+    const optLocal = await handlePreviewRequest(
+      new Request(reg.url, { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173' } }),
+    );
+    assert.equal(optLocal.status, 204);
+    assert.equal(optLocal.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+
+    // Untrusted external origin is rejected on preflight and receives no ACAO header on GET
+    const optEvil = await handlePreviewRequest(
+      new Request(reg.url, { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } }),
+    );
+    assert.equal(optEvil.status, 403);
+    assert.equal(optEvil.headers.get('access-control-allow-origin'), null);
+
+    const getEvil = await handlePreviewRequest(new Request(reg.url, { headers: { Origin: 'https://evil.example' } }));
+    assert.equal(getEvil.status, 200);
+    assert.equal(getEvil.headers.get('access-control-allow-origin'), null);
+
+    // Trusted GET and Range 206 expose Content-Range & Accept-Ranges for pdfjs-dist
+    const rangeOk = await handlePreviewRequest(
+      new Request(reg.url, { headers: { Origin: 'null', Range: 'bytes=0-7' } }),
+    );
+    assert.equal(rangeOk.status, 206);
+    assert.equal(rangeOk.headers.get('access-control-allow-origin'), '*');
+    assert.ok(rangeOk.headers.get('access-control-expose-headers')?.includes('Content-Range'));
+    assert.ok(rangeOk.headers.get('access-control-expose-headers')?.includes('Accept-Ranges'));
+
+    // Expired/missing 404 still includes trusted-origin CORS headers so renderer sees 404 rather than status 0
+    const missing = await handlePreviewRequest(
+      new Request('tidehand-preview://asset/00000000-0000-0000-0000-000000000000/missing.pdf', {
+        headers: { Origin: 'null' },
+      }),
+    );
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get('access-control-allow-origin'), '*');
   } finally {
     clearPreviewEntries();
   }
