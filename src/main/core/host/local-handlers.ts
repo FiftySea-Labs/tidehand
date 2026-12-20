@@ -15,6 +15,7 @@ import { buildUnifiedFilePreview } from '../../domains/file-preview';
 import { createElectronOffscreenRenderer } from '../../domains/html-offscreen-renderer';
 import { validateImageBuffer } from '../../domains/image-validation';
 import { PROJECT_AUDIO_EXT_MIMES } from '../../domains/projects/audio-transcribe';
+import { buildProjectExportHtmlFromDisk } from '../../domains/projects/export';
 import { getOrCreateProjectThumb, PROJECT_IMAGE_EXT_MIMES } from '../../domains/projects/media';
 import { within } from '../../domains/skills';
 import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
@@ -399,6 +400,57 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         mimeType,
         maxBytes,
       });
+    },
+
+    'projects.files.exportHtml': async (input) => {
+      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+      const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+      const rawRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+      if (!projectId || !rawRelPath) throw new HostError('INVALID_INPUT');
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      if (!project) throw new HostError('PROJECT_NOT_FOUND', { projectId });
+      const overrideContent = typeof input.content === 'string' ? input.content : undefined;
+      if (overrideContent !== undefined && Buffer.byteLength(overrideContent, 'utf8') > 10 * 1024 * 1024) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: 10 * 1024 * 1024 });
+      }
+      const built = buildProjectExportHtmlFromDisk({
+        project,
+        relPath: rawRelPath,
+        overrideContent,
+      });
+      const filePath = await platform.showSaveDialog({ defaultPath: `${built.suggestedBaseName}.html` });
+      if (!filePath) return { saved: false };
+      await writeFile(filePath, built.html, { encoding: 'utf8', mode: 0o600 });
+      return { saved: true, path: filePath };
+    },
+
+    'projects.files.exportPdf': async (input) => {
+      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+      const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+      const rawRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+      if (!projectId || !rawRelPath) throw new HostError('INVALID_INPUT');
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      if (!project) throw new HostError('PROJECT_NOT_FOUND', { projectId });
+      const overrideContent = typeof input.content === 'string' ? input.content : undefined;
+      if (overrideContent !== undefined && Buffer.byteLength(overrideContent, 'utf8') > 10 * 1024 * 1024) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: 10 * 1024 * 1024 });
+      }
+      const built = buildProjectExportHtmlFromDisk({
+        project,
+        relPath: rawRelPath,
+        overrideContent,
+      });
+      const filePath = await platform.showSaveDialog({ defaultPath: `${built.suggestedBaseName}.pdf` });
+      if (!filePath) return { saved: false };
+      const renderer = createElectronOffscreenRenderer();
+      const pdfBytes = await renderer.renderHtmlToPdf({
+        html: built.html,
+        title: built.title,
+        pageSize: 'A4',
+        printBackground: true,
+      });
+      await writeFile(filePath, pdfBytes, { mode: 0o600 });
+      return { saved: true, path: filePath, bytes: pdfBytes.byteLength };
     },
 
     'previewProtocol.registerProjectThumb': async (input) => {

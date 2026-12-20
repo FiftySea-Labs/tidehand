@@ -55,6 +55,17 @@ export interface MobileProjectDetail {
     immutableDirs?: string[];
     pinnedFiles?: string[];
     actions?: MobileProjectQuickAction[];
+    propertySchemas?: Record<
+      string,
+      {
+        fields?: Array<{
+          key: string;
+          type: 'text' | 'tags' | 'date' | 'number' | 'boolean' | 'select';
+          label?: string;
+          options?: string[];
+        }>;
+      }
+    >;
   };
   automations: Array<{
     key: string;
@@ -328,7 +339,13 @@ export async function readRemoteProjectFile(
 export async function writeRemoteProjectFile(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
-  params: { projectId: string; relPath: string; content: string; expectedSha256?: string },
+  params: {
+    projectId: string;
+    relPath: string;
+    content: string;
+    expectedSha256?: string;
+    autoTouchFrontmatter?: boolean;
+  },
 ): Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.write', params);

@@ -10,6 +10,8 @@ import { isPending } from '../features/operations/DesktopAttention';
 import type { AttentionItem } from '../features/operations/live-types';
 import type { Flow, FlowGroup } from '../features/flows/live-types';
 import type { ProjectListResponse } from '../features/projects/live-types';
+import { clearProjectAssetUrlCache } from '../features/projects/editor/projectAssetUrlCache';
+import { clearProjectDraftsForHost } from '../features/projects/editor/projectDraftStore';
 import { statusLabel } from '../ui/live';
 import { SpeechTtsBar } from '../features/bots/SpeechTtsBar';
 import { stopSpeechTts } from '../features/bots/useSpeechTts';
@@ -165,6 +167,8 @@ export function App() {
       for (const prevId of knownRemoteHostIds) {
         if (!nextSet.has(prevId)) {
           clearQueryCacheForHost(prevId);
+          clearProjectAssetUrlCache(prevId);
+          void clearProjectDraftsForHost(prevId);
           hydratedOfflineHosts.delete(prevId);
           aclSignatureByHost.delete(prevId);
         }
@@ -173,12 +177,16 @@ export function App() {
         const prevSig = aclSignatureByHost.get(id);
         if (prevSig !== undefined && prevSig !== aclSig) {
           clearQueryCacheForHost(id);
+          clearProjectAssetUrlCache(id);
+          void clearProjectDraftsForHost(id);
           hydratedOfflineHosts.delete(id);
         }
         aclSignatureByHost.set(id, aclSig);
       }
       if (revokedHostId && !nextSet.has(revokedHostId)) {
         clearQueryCacheForHost(revokedHostId);
+        clearProjectAssetUrlCache(revokedHostId);
+        void clearProjectDraftsForHost(revokedHostId);
         hydratedOfflineHosts.delete(revokedHostId);
         aclSignatureByHost.delete(revokedHostId);
       }

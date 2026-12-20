@@ -762,6 +762,8 @@ export function MarkdownContent(props: {
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  resolveLocalImageUrl?: (imgPath: string) => Promise<{ url: string; name: string } | null>;
+  onOpenImageLightbox?: (url: string, alt: string) => void;
 }) {
   const { remoteChatContentEnabled, t } = usePreferences();
   const remote = useRemoteContext();
@@ -817,16 +819,18 @@ export function MarkdownContent(props: {
   );
   const initialSegmentCount = untrack(() => (props.streaming && reveal.text().length <= 240 ? 0 : segments().length));
 
-  // Hydrate workspace-relative Markdown image slots (`![alt](local.png)`) via `tidehand-preview://`.
+  // Hydrate workspace/project-relative Markdown image slots (`![alt](local.png)`) via `tidehand-preview://`.
   createEffect(
     () => ({
       owner: props.workspaceOwner,
+      customResolver: props.resolveLocalImageUrl,
       text: visibleText(),
       streaming: props.streaming,
       isRemote: remote.isRemote(),
     }),
-    ({ owner, streaming, isRemote }) => {
-      if (streaming || !owner || owner.kind !== 'bot' || !rootRef) return;
+    ({ owner, customResolver, streaming, isRemote }) => {
+      if (streaming || !rootRef) return;
+      if (!customResolver && (!owner || owner.kind !== 'bot')) return;
       const slots = Array.from(rootRef.querySelectorAll<HTMLElement>('.local-img-slot[data-local-img-path]'));
       if (slots.length === 0) return;
       let cancelled = false;
@@ -835,7 +839,11 @@ export function MarkdownContent(props: {
         const imgPath = slot.dataset.localImgPath;
         if (!imgPath) continue;
         slot.dataset.localImgHydrated = '1';
-        const resolveUrl = async (): Promise<{ url: string; name: string }> => {
+        const resolveUrl = async (): Promise<{ url: string; name: string } | null> => {
+          if (customResolver) {
+            return customResolver(imgPath);
+          }
+          if (!owner) return null;
           if (isRemote) {
             const fetched = await invoke<{ name: string; mimeType: string; base64: string }>(
               'remote.workspaceReadImage',
@@ -855,12 +863,24 @@ export function MarkdownContent(props: {
         void resolveUrl()
           .then((res) => {
             if (cancelled || !slot.isConnected) return;
+            if (!res?.url) {
+              slot.classList.add('is-missing');
+              return;
+            }
             const img = document.createElement('img');
             img.src = res.url;
             img.alt = slot.dataset.localImgAlt ?? res.name;
             img.loading = 'lazy';
             img.decoding = 'async';
             img.className = 'md-local-img';
+            if (props.onOpenImageLightbox) {
+              img.style.cursor = 'zoom-in';
+              img.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                props.onOpenImageLightbox?.(res.url, img.alt);
+              });
+            }
             img.onerror = () => {
               const fallback = document.createElement('span');
               fallback.className = 'local-img-slot is-missing';

@@ -83,7 +83,10 @@ export function ProjectBacklinksSection(props: {
   );
 }
 
-export function ProjectOutlineRail(props: { headings: readonly OutlineHeading[]; onJumpLine: (line: number) => void }) {
+export function ProjectOutlineRail(props: {
+  headings: readonly OutlineHeading[];
+  onJumpHeading: (heading: OutlineHeading) => void;
+}) {
   const { t } = usePreferences();
 
   return (
@@ -94,8 +97,8 @@ export function ProjectOutlineRail(props: { headings: readonly OutlineHeading[];
           <button
             type="button"
             class="project-outline-item"
-            style={{ 'padding-left': `${(h.level - 1) * 10 + 8}px` }}
-            onClick={() => props.onJumpLine(h.line)}
+            style={{ 'padding-left': `${Math.min(h.level - 1, 5) * 10 + 8}px` }}
+            onClick={() => props.onJumpHeading(h)}
           >
             {h.text}
           </button>

@@ -1,22 +1,43 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState } from '@codemirror/state';
-import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
+import { EditorView, keymap, lineNumbers, placeholder as cmPlaceholder } from '@codemirror/view';
 import { GFM } from '@lezer/markdown';
-import { createEffect, createSignal, Show } from 'solid-js';
+import {
+  computeMarkdownDocumentStats,
+  convertHtmlToMarkdown,
+  extractDocumentOutline,
+  hasMeaningfulRichHtml,
+  insertCodeBlock,
+  insertMarkdownLink,
+  insertMathBlock,
+  pasteUrlOverSelection,
+  toggleHeading,
+  toggleInlineFormat,
+  toggleLineListPrefix,
+  type InlineFormatMarker,
+  type LinePrefixKind,
+  type MarkdownTextEdit,
+} from '@tidehand/composer-kit';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import { invoke } from '../../../app/host';
+import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
 import { toast } from '../../../ui/toast';
+import { createInlineAiDiffExtension, setInlineAiDiffEffect, type InlineAiDiffPayload } from './inlineAiDiffExtension';
 import {
   computeFrontmatterEndPos,
   createMarkdownLivePreviewExtension,
   createTideHandCmTheme,
-  createWikiLinkCompletionExtension,
+  createWikiLinkCompletionSource,
 } from './livePreviewExtension';
+import { resolveProjectMarkdownImageUrl } from './projectAssetUrlCache';
+import { createSlashCommandCompletionSource } from './slashCommandExtension';
 
 export type ProjectEditorMode = 'live_preview' | 'source';
 
@@ -25,6 +46,8 @@ export interface ProjectEditorSelectionAction {
   promptPrefix: string;
 }
 
+const MAX_INLINE_AI_SELECTION = 12_000;
+
 export function ProjectMarkdownEditor(props: {
   projectId: string;
   relPath: string;
@@ -32,7 +55,12 @@ export function ProjectMarkdownEditor(props: {
   mode: ProjectEditorMode;
   isMarkdown: boolean;
   readOnly?: boolean;
+  compact?: boolean;
   scrollToLine?: number;
+  scrollToLineSeq?: number;
+  autoSaveEnabled?: boolean;
+  autoSaveStatus?: 'idle' | 'saving' | 'saved' | 'paused';
+  onToggleAutoSave?: (enabled: boolean) => void;
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onOpenLink?: (target: string) => void;
@@ -40,16 +68,43 @@ export function ProjectMarkdownEditor(props: {
   outlineOpen?: boolean;
   onAskAiSelection?: (action: ProjectEditorSelectionAction) => void;
   onAssetSaved?: () => void;
+  onOpenImageLightbox?: (url: string, alt: string) => void;
+  onComposingChange?: (composing: boolean) => void;
+  onScrollRatio?: (ratio: number) => void;
+  syncScrollRatio?: number;
 }) {
-  const { t } = usePreferences();
+  const { t, language, remoteChatContentEnabled } = usePreferences();
+  const remote = useRemoteContext();
   let hostEl: HTMLDivElement | undefined;
+  let imageInputEl: HTMLInputElement | undefined;
   let view: EditorView | undefined;
   const modeCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
-  const [selectedSnippet, setSelectedSnippet] = createSignal('');
+  const languageCompartment = new Compartment();
+
+  const [selectionState, setSelectionState] = createSignal<{ from: number; to: number; text: string }>({
+    from: 0,
+    to: 0,
+    text: '',
+  });
+  const [cursorPos, setCursorPos] = createSignal<{ line: number; col: number }>({ line: 1, col: 1 });
+  const [customRewriteOpen, setCustomRewriteOpen] = createSignal(false);
+  const [customInstruction, setCustomInstruction] = createSignal('');
+  const [activeAiRequestId, setActiveAiRequestId] = createSignal<string>();
+  const [lastAiRewriteParams, setLastAiRewriteParams] = createSignal<{
+    from: number;
+    to: number;
+    originalText: string;
+    instruction: string;
+  }>();
+
   let lastEmittedValue: string | undefined;
-  let mountedRelPath: string | undefined;
+  let mountedDocKey: string | undefined;
   let syncingExternal = false;
+  let ignoreNextScrollSync = false;
+  const currentDocKey = () => `${props.projectId}\u0000${props.relPath}`;
+
+  const docStats = createMemo(() => (props.isMarkdown ? computeMarkdownDocumentStats(props.value) : null));
 
   const queryProjectFiles = async (q: string) => {
     try {
@@ -64,70 +119,100 @@ export function ProjectMarkdownEditor(props: {
     }
   };
 
+  const queryFileHeadings = async (fileTarget: string) => {
+    try {
+      let content = '';
+      if (!fileTarget) {
+        content = view?.state.doc.toString() ?? props.value;
+      } else {
+        const res = await invoke<{ content?: string }>('projects.files.read', {
+          projectId: props.projectId,
+          relPath: fileTarget.endsWith('.md') || fileTarget.endsWith('.markdown') ? fileTarget : `${fileTarget}.md`,
+        });
+        content = res.content ?? '';
+      }
+      return extractDocumentOutline(content).map((h) => ({ text: h.text, slug: h.slug }));
+    } catch {
+      return [];
+    }
+  };
+
+  const imageResolver = {
+    resolveProjectImage: (rawHref: string) =>
+      resolveProjectMarkdownImageUrl({
+        hostScope: remote.activeHost()?.hostId ?? 'local',
+        projectId: props.projectId,
+        currentRelPath: props.relPath,
+        rawHref,
+      }),
+    allowRemoteImages: () => remoteChatContentEnabled(),
+    onOpenImageLightbox: (url: string, alt: string) => props.onOpenImageLightbox?.(url, alt),
+  };
+
   function buildModeExtension(mode: ProjectEditorMode, isMd: boolean) {
     if (isMd && mode === 'live_preview') {
       return [
         createMarkdownLivePreviewExtension({
           onOpenLink: (target) => props.onOpenLink?.(target),
+          imageResolver,
+          labels: {
+            loadRemoteImage: t('desktop.projects.widgetLoadRemoteImage'),
+            addRow: t('desktop.projects.widgetAddRow'),
+            addCol: t('desktop.projects.widgetAddCol'),
+            removeRow: t('desktop.projects.widgetRemoveRow'),
+            removeCol: t('desktop.projects.widgetRemoveCol'),
+            editSource: t('desktop.projects.widgetEditSource'),
+            renderingDiagram: t('desktop.projects.widgetRenderingDiagram'),
+          },
         }),
       ];
     }
     return [];
   }
 
-  async function handleImageFileUpload(file: File) {
+  function applyPureEdit(edit: MarkdownTextEdit) {
     if (!view || props.readOnly) return;
-    if (!file.type.startsWith('image/') && !file.name.toLowerCase().endsWith('.pdf')) return;
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ''));
-        reader.onerror = () => reject(new Error('Failed to read pasted image'));
-        reader.readAsDataURL(file);
-      });
-      const res = await invoke<{ relPath: string; markdownRelPath: string }>('projects.files.saveAsset', {
-        projectId: props.projectId,
-        currentRelPath: props.relPath,
-        fileName: file.name || `paste-${Date.now()}.png`,
-        dataBase64: dataUrl,
-      });
-      const alt = file.name ? file.name.replace(/\.[^.]+$/, '') : 'image';
-      const snippet = file.name.toLowerCase().endsWith('.pdf')
-        ? `[${file.name}](${res.markdownRelPath})`
-        : `![${alt}](${res.markdownRelPath})`;
-      const pos = view.state.selection.main.head;
-      view.dispatch({
-        changes: { from: pos, to: pos, insert: snippet },
-        selection: { anchor: pos + snippet.length },
-      });
-      props.onAssetSaved?.();
-      toast.success(t('desktop.projects.assetSaved'));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
+    view.dispatch({
+      changes: { from: edit.changeFrom, to: edit.changeTo, insert: edit.insertedText },
+      selection: { anchor: edit.selectionStart, head: edit.selectionEnd },
+    });
+    view.focus();
   }
 
-  function wrapSelection(before: string, after = before, placeholderText = 'text') {
+  function runToggleInline(marker: InlineFormatMarker, placeholder = 'text') {
     if (!view || props.readOnly) return;
     const { from, to } = view.state.selection.main;
-    const selected = view.state.doc.sliceString(from, to) || placeholderText;
-    const inserted = `${before}${selected}${after}`;
-    view.dispatch({
-      changes: { from, to, insert: inserted },
-      selection: { anchor: from + before.length, head: from + before.length + selected.length },
-    });
-    view.focus();
+    applyPureEdit(toggleInlineFormat(view.state.doc.toString(), from, to, marker, placeholder));
   }
 
-  function insertLinePrefix(prefix: string) {
+  function runToggleHeading(level: 1 | 2 | 3 | 4 | 5 | 6) {
     if (!view || props.readOnly) return;
-    const { from } = view.state.selection.main;
-    const line = view.state.doc.lineAt(from);
-    view.dispatch({
-      changes: { from: line.from, to: line.from, insert: prefix },
-      selection: { anchor: line.from + prefix.length },
-    });
-    view.focus();
+    const { from, to } = view.state.selection.main;
+    applyPureEdit(toggleHeading(view.state.doc.toString(), from, to, level));
+  }
+
+  function runToggleList(kind: LinePrefixKind) {
+    if (!view || props.readOnly) return;
+    const { from, to } = view.state.selection.main;
+    applyPureEdit(toggleLineListPrefix(view.state.doc.toString(), from, to, kind));
+  }
+
+  function runInsertLink() {
+    if (!view || props.readOnly) return;
+    const { from, to } = view.state.selection.main;
+    applyPureEdit(insertMarkdownLink(view.state.doc.toString(), from, to));
+  }
+
+  function runInsertCodeBlock() {
+    if (!view || props.readOnly) return;
+    const { from, to } = view.state.selection.main;
+    applyPureEdit(insertCodeBlock(view.state.doc.toString(), from, to));
+  }
+
+  function runInsertMathBlock() {
+    if (!view || props.readOnly) return;
+    const { from, to } = view.state.selection.main;
+    applyPureEdit(insertMathBlock(view.state.doc.toString(), from, to));
   }
 
   function insertSnippet(snippet: string) {
@@ -138,6 +223,191 @@ export function ProjectMarkdownEditor(props: {
       selection: { anchor: from + snippet.length },
     });
     view.focus();
+  }
+
+  async function handleAssetFilesUpload(files: readonly File[]) {
+    if (!view || props.readOnly) return;
+    const supported = files.filter((f) => f.type.startsWith('image/') || f.name.toLowerCase().endsWith('.pdf'));
+    if (supported.length === 0) return;
+    const startDocKey = currentDocKey();
+    const targetProjectId = props.projectId;
+    const targetRelPath = props.relPath;
+
+    const snippets: string[] = [];
+    for (const file of supported) {
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(new Error('Failed to read asset file'));
+          reader.readAsDataURL(file);
+        });
+        const res = await invoke<{ relPath: string; markdownRelPath: string }>('projects.files.saveAsset', {
+          projectId: targetProjectId,
+          currentRelPath: targetRelPath,
+          fileName: file.name || `paste-${Date.now()}.png`,
+          dataBase64: dataUrl,
+        });
+        const alt = file.name ? file.name.replace(/\.[^.]+$/, '') : 'image';
+        const snippet = file.name.toLowerCase().endsWith('.pdf')
+          ? `[${file.name}](${res.markdownRelPath})`
+          : `![${alt}](${res.markdownRelPath})`;
+        snippets.push(snippet);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    if (snippets.length > 0 && view && mountedDocKey === startDocKey) {
+      const joined = snippets.join('\n');
+      const pos = view.state.selection.main.head;
+      view.dispatch({
+        changes: { from: pos, to: pos, insert: joined },
+        selection: { anchor: pos + joined.length },
+      });
+      props.onAssetSaved?.();
+      toast.success(t('desktop.projects.assetSaved'));
+    }
+  }
+
+  function discardInlineAiDiff() {
+    const reqId = activeAiRequestId();
+    if (reqId) {
+      setActiveAiRequestId(undefined);
+      void invoke('projects.files.aiInlineEditCancel', {
+        projectId: props.projectId,
+        requestId: reqId,
+      }).catch(() => {});
+    }
+    if (view) {
+      view.dispatch({ effects: setInlineAiDiffEffect.of(null) });
+    }
+  }
+
+  function acceptInlineAiDiff(payload: InlineAiDiffPayload) {
+    if (!view || props.readOnly) return;
+    const from = Math.max(0, Math.min(payload.from, view.state.doc.length));
+    const to = Math.max(from, Math.min(payload.to, view.state.doc.length));
+    view.dispatch({
+      changes: { from, to, insert: payload.proposedText },
+      selection: { anchor: from + payload.proposedText.length },
+      effects: setInlineAiDiffEffect.of(null),
+    });
+    setActiveAiRequestId(undefined);
+    view.focus();
+  }
+
+  async function triggerInlineAiRewrite(
+    instruction: string,
+    overrideRange?: { from: number; to: number; originalText: string },
+  ) {
+    if (!view || props.readOnly) return;
+    const sel = overrideRange ?? {
+      from: selectionState().from,
+      to: selectionState().to,
+      originalText: selectionState().text,
+    };
+    const cleanInstruction = instruction.trim();
+    if (!sel.originalText || !cleanInstruction) return;
+    if (sel.originalText.length > MAX_INLINE_AI_SELECTION) {
+      toast.info(t('desktop.projects.aiInlineTooLong'));
+      return;
+    }
+
+    discardInlineAiDiff();
+    const requestId = `ie-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setActiveAiRequestId(requestId);
+    setLastAiRewriteParams({ ...sel, instruction: cleanInstruction });
+    setCustomRewriteOpen(false);
+    setCustomInstruction('');
+
+    const docStr = view.state.doc.toString();
+    const prefixContext = docStr.slice(Math.max(0, sel.from - 1600), sel.from);
+    const suffixContext = docStr.slice(sel.to, Math.min(docStr.length, sel.to + 1600));
+
+    view.dispatch({
+      effects: setInlineAiDiffEffect.of({
+        from: sel.from,
+        to: sel.to,
+        originalText: sel.originalText,
+        proposedText: '',
+        loading: true,
+      }),
+    });
+
+    try {
+      const res = await invoke<{ rewrittenText: string }>('projects.files.aiInlineEdit', {
+        projectId: props.projectId,
+        relPath: props.relPath,
+        selectionText: sel.originalText,
+        instruction: cleanInstruction,
+        prefixContext,
+        suffixContext,
+        requestId,
+        language: language(),
+      });
+      if (activeAiRequestId() !== requestId || !view) return;
+      setActiveAiRequestId(undefined);
+      // Verify the target selection has not shifted or been edited while the request was in flight.
+      if (sel.to > view.state.doc.length || view.state.doc.sliceString(sel.from, sel.to) !== sel.originalText) {
+        view.dispatch({ effects: setInlineAiDiffEffect.of(null) });
+        return;
+      }
+      view.dispatch({
+        effects: setInlineAiDiffEffect.of({
+          from: sel.from,
+          to: sel.to,
+          originalText: sel.originalText,
+          proposedText: res.rewrittenText,
+          loading: false,
+        }),
+      });
+    } catch (err) {
+      if (activeAiRequestId() !== requestId || !view) return;
+      setActiveAiRequestId(undefined);
+      view.dispatch({
+        effects: setInlineAiDiffEffect.of({
+          from: sel.from,
+          to: sel.to,
+          originalText: sel.originalText,
+          proposedText: '',
+          loading: false,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      });
+    }
+  }
+
+  const aiDiffExt = createInlineAiDiffExtension({
+    onAccept: (payload) => acceptInlineAiDiff(payload),
+    onReject: () => discardInlineAiDiff(),
+    onRetry: () => {
+      const last = lastAiRewriteParams();
+      if (last) void triggerInlineAiRewrite(last.instruction, last);
+    },
+    labels: {
+      rewriting: t('desktop.projects.aiInlineRewriting'),
+      accept: t('desktop.projects.aiInlineAccept'),
+      retry: t('desktop.projects.aiInlineRetry'),
+      discard: t('desktop.projects.aiInlineDiscard'),
+    },
+  });
+
+  function loadCodeLanguageAsync(docKey: string, relPath: string, isMd: boolean) {
+    if (isMd || !view) return;
+    const desc = LanguageDescription.matchFilename(languages, relPath);
+    if (!desc) return;
+    void desc
+      .load()
+      .then((support) => {
+        if (!view || mountedDocKey !== docKey) return;
+        view.dispatch({
+          effects: languageCompartment.reconfigure(support),
+        });
+      })
+      .catch(() => {
+        // Fallback to plain text cleanly.
+      });
   }
 
   function createEditorStateForDoc(docText: string, mode: ProjectEditorMode, isMd: boolean, readOnly: boolean) {
@@ -154,6 +424,7 @@ export function ProjectMarkdownEditor(props: {
         initialAnchor = Math.min(docText.length, afterBreak);
       }
     }
+
     return EditorState.create({
       doc: docText,
       selection: initialAnchor > 0 ? { anchor: initialAnchor } : undefined,
@@ -161,17 +432,50 @@ export function ProjectMarkdownEditor(props: {
         history(),
         EditorView.lineWrapping,
         search({ top: true }),
-        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        closeBrackets(),
+        ...(!isMd ? [lineNumbers()] : []),
+        languageCompartment.of(
+          isMd ? [markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [GFM] })] : [],
+        ),
         ...(isMd
           ? [
-              markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [GFM] }),
-              createWikiLinkCompletionExtension(queryProjectFiles),
+              autocompletion({
+                override: [
+                  createWikiLinkCompletionSource(queryProjectFiles, queryFileHeadings),
+                  createSlashCommandCompletionSource({
+                    onPickImage: () => imageInputEl?.click(),
+                    getDetail: (id, fallback) => {
+                      const map: Record<string, string> = {
+                        h1: t('desktop.projects.slashH1'),
+                        h2: t('desktop.projects.slashH2'),
+                        h3: t('desktop.projects.slashH3'),
+                        todo: t('desktop.projects.slashTodo'),
+                        list: t('desktop.projects.slashList'),
+                        num: t('desktop.projects.slashNum'),
+                        quote: t('desktop.projects.slashQuote'),
+                        callout: t('desktop.projects.slashCallout'),
+                        code: t('desktop.projects.slashCode'),
+                        mermaid: t('desktop.projects.slashMermaid'),
+                        table: t('desktop.projects.slashTable'),
+                        math: t('desktop.projects.slashMath'),
+                        hr: t('desktop.projects.slashHr'),
+                        date: t('desktop.projects.slashDate'),
+                        image: t('desktop.projects.slashImage'),
+                      };
+                      return map[id] ?? fallback;
+                    },
+                  }),
+                ],
+                activateOnTyping: true,
+                maxRenderedOptions: 16,
+              }),
             ]
           : []),
         createTideHandCmTheme(),
         cmPlaceholder(t('desktop.projects.editorPlaceholder')),
         modeCompartment.of(buildModeExtension(mode, isMd)),
         readOnlyCompartment.of(EditorState.readOnly.of(readOnly)),
+        aiDiffExt.extension,
         keymap.of([
           {
             key: 'Mod-s',
@@ -185,7 +489,7 @@ export function ProjectMarkdownEditor(props: {
             key: 'Mod-b',
             preventDefault: true,
             run: () => {
-              if (props.isMarkdown && !props.readOnly) wrapSelection('**');
+              if (props.isMarkdown && !props.readOnly) runToggleInline('**');
               return true;
             },
           },
@@ -193,10 +497,57 @@ export function ProjectMarkdownEditor(props: {
             key: 'Mod-i',
             preventDefault: true,
             run: () => {
-              if (props.isMarkdown && !props.readOnly) wrapSelection('*');
+              if (props.isMarkdown && !props.readOnly) runToggleInline('*');
               return true;
             },
           },
+          {
+            key: 'Mod-e',
+            preventDefault: true,
+            run: () => {
+              if (props.isMarkdown && !props.readOnly) runToggleInline('`', 'code');
+              return true;
+            },
+          },
+          {
+            key: 'Mod-Shift-x',
+            preventDefault: true,
+            run: () => {
+              if (props.isMarkdown && !props.readOnly) runToggleInline('~~');
+              return true;
+            },
+          },
+          {
+            key: 'Mod-k',
+            preventDefault: true,
+            run: () => {
+              if (props.isMarkdown && !props.readOnly) runInsertLink();
+              return true;
+            },
+          },
+          {
+            key: 'Mod-Enter',
+            run: (v) => {
+              const pending = v.state.field(aiDiffExt.stateField, false);
+              if (pending && !pending.loading && !pending.error && pending.proposedText) {
+                acceptInlineAiDiff(pending);
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: 'Escape',
+            run: (v) => {
+              const pending = v.state.field(aiDiffExt.stateField, false);
+              if (pending) {
+                discardInlineAiDiff();
+                return true;
+              }
+              return false;
+            },
+          },
+          ...closeBracketsKeymap,
           ...searchKeymap,
           ...defaultKeymap,
           ...historyKeymap,
@@ -204,34 +555,105 @@ export function ProjectMarkdownEditor(props: {
         ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !syncingExternal) {
+            if (activeAiRequestId()) {
+              discardInlineAiDiff();
+            }
             const nextDoc = update.state.doc.toString();
             lastEmittedValue = nextDoc;
             props.onChange(nextDoc);
           }
-          if (update.selectionSet) {
-            const { from, to } = update.state.selection.main;
-            const text = to > from ? update.state.doc.sliceString(from, to).trim() : '';
-            setSelectedSnippet(text.length >= 4 && text.length <= 1200 ? text : '');
+          if (update.selectionSet || update.docChanged) {
+            const main = update.state.selection.main;
+            const lineInfo = update.state.doc.lineAt(main.head);
+            setCursorPos({ line: lineInfo.number, col: main.head - lineInfo.from + 1 });
+            const text = main.to > main.from ? update.state.doc.sliceString(main.from, main.to).trim() : '';
+            setSelectionState(
+              text.length >= 2 && text.length <= MAX_INLINE_AI_SELECTION
+                ? { from: main.from, to: main.to, text }
+                : { from: main.from, to: main.to, text: '' },
+            );
           }
         }),
         EditorView.domEventHandlers({
-          paste: (event) => {
-            const files = event.clipboardData?.files;
-            if (!files || files.length === 0) return false;
-            const img = Array.from(files).find((f) => f.type.startsWith('image/'));
-            if (!img) return false;
-            event.preventDefault();
-            void handleImageFileUpload(img);
-            return true;
+          paste: (event, v) => {
+            if (props.readOnly) return false;
+            const dt = event.clipboardData;
+            if (!dt) return false;
+
+            const files = dt.files;
+            if (files && files.length > 0) {
+              const assets = Array.from(files).filter(
+                (f) => f.type.startsWith('image/') || f.name.toLowerCase().endsWith('.pdf'),
+              );
+              if (assets.length > 0) {
+                event.preventDefault();
+                void handleAssetFilesUpload(assets);
+                return true;
+              }
+            }
+
+            if (!props.isMarkdown) return false;
+
+            // Smart paste URL over non-empty selection -> [selected](url)
+            const plain = dt.getData('text/plain') ?? '';
+            const main = v.state.selection.main;
+            if (main.to > main.from && plain) {
+              const urlEdit = pasteUrlOverSelection(v.state.doc.toString(), main.from, main.to, plain);
+              if (urlEdit) {
+                event.preventDefault();
+                applyPureEdit(urlEdit);
+                return true;
+              }
+            }
+
+            // Convert rich clipboard HTML into clean GFM Markdown.
+            const html = dt.getData('text/html') ?? '';
+            if (html && hasMeaningfulRichHtml(html)) {
+              const converted = convertHtmlToMarkdown(html);
+              if (converted && converted !== plain.trim()) {
+                event.preventDefault();
+                v.dispatch({
+                  changes: { from: main.from, to: main.to, insert: converted },
+                  selection: { anchor: main.from + converted.length },
+                });
+                return true;
+              }
+            }
+
+            return false;
           },
           drop: (event) => {
+            if (props.readOnly) return false;
             const files = event.dataTransfer?.files;
             if (!files || files.length === 0) return false;
-            const asset = Array.from(files).find((f) => f.type.startsWith('image/'));
-            if (!asset) return false;
+            const assets = Array.from(files).filter(
+              (f) => f.type.startsWith('image/') || f.name.toLowerCase().endsWith('.pdf'),
+            );
+            if (assets.length === 0) return false;
             event.preventDefault();
-            void handleImageFileUpload(asset);
+            void handleAssetFilesUpload(assets);
             return true;
+          },
+          compositionstart: () => {
+            props.onComposingChange?.(true);
+            return false;
+          },
+          compositionend: () => {
+            props.onComposingChange?.(false);
+            return false;
+          },
+          scroll: (_event, v) => {
+            if (!props.onScrollRatio) return false;
+            if (ignoreNextScrollSync) {
+              ignoreNextScrollSync = false;
+              return false;
+            }
+            const scroller = v.scrollDOM;
+            const max = scroller.scrollHeight - scroller.clientHeight;
+            if (max > 0) {
+              props.onScrollRatio(Math.max(0, Math.min(1, scroller.scrollTop / max)));
+            }
+            return false;
           },
         }),
       ],
@@ -242,10 +664,11 @@ export function ProjectMarkdownEditor(props: {
     () => true,
     () => {
       if (!hostEl) return;
-      mountedRelPath = props.relPath;
+      mountedDocKey = currentDocKey();
       lastEmittedValue = props.value;
       const state = createEditorStateForDoc(props.value, props.mode, props.isMarkdown, Boolean(props.readOnly));
       view = new EditorView({ state, parent: hostEl });
+      loadCodeLanguageAsync(mountedDocKey, props.relPath, props.isMarkdown);
 
       if (props.scrollToLine && props.scrollToLine > 1) {
         const targetLine = Math.min(props.scrollToLine, view.state.doc.lines);
@@ -256,22 +679,33 @@ export function ProjectMarkdownEditor(props: {
         });
       }
       return () => {
+        props.onComposingChange?.(false);
+        const reqId = activeAiRequestId();
+        if (reqId) {
+          void invoke('projects.files.aiInlineEditCancel', {
+            projectId: props.projectId,
+            requestId: reqId,
+          }).catch(() => {});
+        }
         view?.destroy();
         view = undefined;
       };
     },
   );
 
-  // Recreate EditorState cleanly when switching files so undo history never leaks across files
-  // and Markdown/plain-text language extensions always match the newly opened document.
+  // Recreate EditorState cleanly when switching projects or files so undo history & AI state never leak.
   createEffect(
-    () => ({ relPath: props.relPath, isMd: props.isMarkdown }),
-    ({ relPath, isMd }) => {
-      if (!view || mountedRelPath === relPath) return;
-      mountedRelPath = relPath;
+    () => ({ docKey: currentDocKey(), relPath: props.relPath, isMd: props.isMarkdown }),
+    ({ docKey, relPath, isMd }) => {
+      if (!view || mountedDocKey === docKey) return;
+      mountedDocKey = docKey;
       lastEmittedValue = props.value;
-      setSelectedSnippet('');
+      setSelectionState({ from: 0, to: 0, text: '' });
+      setCustomRewriteOpen(false);
+      props.onComposingChange?.(false);
+      discardInlineAiDiff();
       view.setState(createEditorStateForDoc(props.value, props.mode, isMd, Boolean(props.readOnly)));
+      loadCodeLanguageAsync(docKey, relPath, isMd);
     },
   );
 
@@ -297,7 +731,7 @@ export function ProjectMarkdownEditor(props: {
     },
   );
 
-  // Sync external document reloads (e.g., after conflict reload or autoTouchFrontmatter) without interrupting IME.
+  // Sync external document reloads without interrupting active CJK IME composition.
   createEffect(
     () => props.value,
     (nextVal) => {
@@ -316,10 +750,10 @@ export function ProjectMarkdownEditor(props: {
     },
   );
 
-  // Scroll to target line when jumping from search results or TOC outline.
+  // Scroll to target line when jumping from search results, TOC outline, or #heading anchor.
   createEffect(
-    () => props.scrollToLine,
-    (lineNum) => {
+    () => ({ lineNum: props.scrollToLine, seq: props.scrollToLineSeq }),
+    ({ lineNum }) => {
       if (!view || !lineNum || lineNum < 1) return;
       const clamped = Math.min(lineNum, view.state.doc.lines);
       const lineInfo = view.state.doc.line(clamped);
@@ -330,56 +764,126 @@ export function ProjectMarkdownEditor(props: {
     },
   );
 
+  // Sync scroll position from Split preview pane.
+  createEffect(
+    () => props.syncScrollRatio,
+    (ratio) => {
+      if (!view || ratio === undefined) return;
+      const scroller = view.scrollDOM;
+      const max = scroller.scrollHeight - scroller.clientHeight;
+      if (max <= 0) return;
+      ignoreNextScrollSync = true;
+      scroller.scrollTop = Math.round(ratio * max);
+    },
+  );
+
   return (
-    <div class="project-cm-shell">
+    <div class={['project-cm-shell', { 'is-compact': Boolean(props.compact) }]}>
+      <input
+        ref={imageInputEl}
+        type="file"
+        accept="image/*,.pdf"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const picked = e.currentTarget.files;
+          if (picked && picked.length > 0) {
+            void handleAssetFilesUpload(Array.from(picked));
+          }
+          e.currentTarget.value = '';
+        }}
+      />
+
       <Show when={props.isMarkdown && !props.readOnly}>
         <div class="project-md-toolbar" role="toolbar" aria-label={t('desktop.projects.editorToolbar')}>
-          <button type="button" class="project-md-tool-btn" title="H1" onClick={() => insertLinePrefix('# ')}>
+          <button type="button" class="project-md-tool-btn" title="H1" onClick={() => runToggleHeading(1)}>
             H1
           </button>
-          <button type="button" class="project-md-tool-btn" title="H2" onClick={() => insertLinePrefix('## ')}>
+          <button type="button" class="project-md-tool-btn" title="H2" onClick={() => runToggleHeading(2)}>
             H2
           </button>
-          <button type="button" class="project-md-tool-btn" title="H3" onClick={() => insertLinePrefix('### ')}>
+          <button type="button" class="project-md-tool-btn" title="H3" onClick={() => runToggleHeading(3)}>
             H3
           </button>
           <span class="project-md-tool-sep" />
-          <button type="button" class="project-md-tool-btn" title="Bold (⌘B)" onClick={() => wrapSelection('**')}>
+          <button type="button" class="project-md-tool-btn" title="Bold (⌘B)" onClick={() => runToggleInline('**')}>
             <strong>B</strong>
           </button>
-          <button type="button" class="project-md-tool-btn" title="Italic (⌘I)" onClick={() => wrapSelection('*')}>
+          <button type="button" class="project-md-tool-btn" title="Italic (⌘I)" onClick={() => runToggleInline('*')}>
             <em>I</em>
           </button>
-          <button type="button" class="project-md-tool-btn" title="Inline code" onClick={() => wrapSelection('`')}>
+          <button
+            type="button"
+            class="project-md-tool-btn"
+            title="Strikethrough (⌘⇧X)"
+            onClick={() => runToggleInline('~~')}
+          >
+            <s>S</s>
+          </button>
+          <button
+            type="button"
+            class="project-md-tool-btn"
+            title="Inline code (⌘E)"
+            onClick={() => runToggleInline('`', 'code')}
+          >
             {'</>'}
           </button>
+          <button type="button" class="project-md-tool-btn" title="Link (⌘K)" onClick={runInsertLink}>
+            <Icon name="link" size="xs" />
+          </button>
           <span class="project-md-tool-sep" />
-          <button type="button" class="project-md-tool-btn" title="Bullet list" onClick={() => insertLinePrefix('- ')}>
+          <button type="button" class="project-md-tool-btn" title="Bullet list" onClick={() => runToggleList('bullet')}>
             •
           </button>
           <button
             type="button"
             class="project-md-tool-btn"
-            title="Checklist"
-            onClick={() => insertLinePrefix('- [ ] ')}
+            title="Numbered list"
+            onClick={() => runToggleList('ordered')}
           >
+            1.
+          </button>
+          <button type="button" class="project-md-tool-btn" title="Checklist" onClick={() => runToggleList('task')}>
             ☑
           </button>
-          <button type="button" class="project-md-tool-btn" title="Quote" onClick={() => insertLinePrefix('> ')}>
+          <button type="button" class="project-md-tool-btn" title="Quote" onClick={() => runToggleList('quote')}>
             ”
           </button>
-          <button
-            type="button"
-            class="project-md-tool-btn"
-            title="Table"
-            onClick={() => insertSnippet('\n| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |\n')}
-          >
-            <Icon name="fileSheet" size="xs" />
-          </button>
-          <button type="button" class="project-md-tool-btn" title="Wiki-link" onClick={() => insertSnippet('[[')}>
-            {'[[]]'}
-          </button>
+          <Show when={!props.compact}>
+            <span class="project-md-tool-sep" />
+            <button type="button" class="project-md-tool-btn" title="Code block" onClick={runInsertCodeBlock}>
+              {'{}'}
+            </button>
+            <button type="button" class="project-md-tool-btn" title="Math block ($$)" onClick={runInsertMathBlock}>
+              ∑
+            </button>
+            <button
+              type="button"
+              class="project-md-tool-btn"
+              title="Table"
+              onClick={() => insertSnippet('\n| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |\n')}
+            >
+              <Icon name="fileSheet" size="xs" />
+            </button>
+            <button
+              type="button"
+              class="project-md-tool-btn"
+              title={t('desktop.projects.insertImage')}
+              onClick={() => imageInputEl?.click()}
+            >
+              <Icon name="image" size="xs" />
+            </button>
+            <button type="button" class="project-md-tool-btn" title="Wiki-link" onClick={() => insertSnippet('[[')}>
+              {'[[]]'}
+            </button>
+          </Show>
           <span class="project-md-tool-sep" />
+          <button type="button" class="project-md-tool-btn" title="Undo (⌘Z)" onClick={() => view && undo(view)}>
+            ↶
+          </button>
+          <button type="button" class="project-md-tool-btn" title="Redo (⌘⇧Z)" onClick={() => view && redo(view)}>
+            ↷
+          </button>
           <button
             type="button"
             class="project-md-tool-btn"
@@ -401,50 +905,127 @@ export function ProjectMarkdownEditor(props: {
         </div>
       </Show>
 
-      <Show when={selectedSnippet() && props.onAskAiSelection}>
+      <Show when={selectionState().text && !props.compact}>
         <div class="project-ai-selection-bar">
           <span class="project-conv-meta">{t('desktop.projects.aiSelectionHint')}</span>
-          <button
-            type="button"
-            class="project-ghost-btn"
-            onClick={() =>
-              props.onAskAiSelection?.({
-                selectedText: selectedSnippet(),
-                promptPrefix: t('desktop.projects.aiAskSelectionPrompt'),
-              })
-            }
-          >
-            <Icon name="sparkles" size="xs" />
-            <span>{t('desktop.projects.aiAskSelection')}</span>
-          </button>
-          <button
-            type="button"
-            class="project-ghost-btn"
-            onClick={() =>
-              props.onAskAiSelection?.({
-                selectedText: selectedSnippet(),
-                promptPrefix: t('desktop.projects.aiPolishSelectionPrompt'),
-              })
-            }
-          >
-            <span>{t('desktop.projects.aiPolishSelection')}</span>
-          </button>
-          <button
-            type="button"
-            class="project-ghost-btn"
-            onClick={() =>
-              props.onAskAiSelection?.({
-                selectedText: selectedSnippet(),
-                promptPrefix: t('desktop.projects.aiFactCheckSelectionPrompt'),
-              })
-            }
-          >
-            <span>{t('desktop.projects.aiFactCheckSelection')}</span>
-          </button>
+          <Show when={!props.readOnly}>
+            <button
+              type="button"
+              class="project-ghost-btn"
+              onClick={() => void triggerInlineAiRewrite(t('desktop.projects.aiInlinePolishInstruction'))}
+            >
+              <Icon name="sparkles" size="xs" />
+              <span>{t('desktop.projects.aiInlinePolish')}</span>
+            </button>
+            <button
+              type="button"
+              class="project-ghost-btn"
+              onClick={() => void triggerInlineAiRewrite(t('desktop.projects.aiInlineConciseInstruction'))}
+            >
+              <span>{t('desktop.projects.aiInlineConcise')}</span>
+            </button>
+            <button type="button" class="project-ghost-btn" onClick={() => setCustomRewriteOpen((v) => !v)}>
+              <span>{t('desktop.projects.aiInlineCustom')}</span>
+            </button>
+          </Show>
+          <Show when={props.onAskAiSelection}>
+            <button
+              type="button"
+              class="project-ghost-btn"
+              onClick={() =>
+                props.onAskAiSelection?.({
+                  selectedText: selectionState().text,
+                  promptPrefix: t('desktop.projects.aiAskSelectionPrompt'),
+                })
+              }
+            >
+              <span>{t('desktop.projects.aiAskSelection')}</span>
+            </button>
+            <button
+              type="button"
+              class="project-ghost-btn"
+              onClick={() =>
+                props.onAskAiSelection?.({
+                  selectedText: selectionState().text,
+                  promptPrefix: t('desktop.projects.aiFactCheckSelectionPrompt'),
+                })
+              }
+            >
+              <span>{t('desktop.projects.aiFactCheckSelection')}</span>
+            </button>
+          </Show>
+          <Show when={customRewriteOpen() && !props.readOnly}>
+            <form
+              class="project-ai-custom-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void triggerInlineAiRewrite(customInstruction());
+              }}
+            >
+              <input
+                type="text"
+                class="project-property-input"
+                placeholder={t('desktop.projects.aiInlineCustomPlaceholder')}
+                value={customInstruction()}
+                onInput={(e) => setCustomInstruction(e.currentTarget.value)}
+                autofocus
+              />
+              <button
+                type="submit"
+                class="project-neutral-cta"
+                style={{ height: '24px', padding: '0 10px', 'font-size': '11.5px' }}
+                disabled={!customInstruction().trim()}
+              >
+                {t('desktop.projects.aiInlineApply')}
+              </button>
+            </form>
+          </Show>
         </div>
       </Show>
 
       <div ref={hostEl} class="project-cm-host" />
+
+      <Show when={!props.compact && (docStats() || props.onToggleAutoSave)}>
+        <div class="project-editor-statusbar">
+          <div class="project-editor-status-left">
+            <Show when={docStats()}>
+              {(stats) => (
+                <>
+                  <span>{t('desktop.projects.statsWords', { count: stats().words })}</span>
+                  <span>·</span>
+                  <span>{t('desktop.projects.statsChars', { count: stats().chars })}</span>
+                  <Show when={stats().readingMinutes > 0}>
+                    <span>·</span>
+                    <span>{t('desktop.projects.statsReadMin', { count: stats().readingMinutes })}</span>
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={props.mode === 'source' || !props.isMarkdown}>
+              <span>·</span>
+              <span>
+                Ln {cursorPos().line}, Col {cursorPos().col}
+              </span>
+            </Show>
+          </div>
+          <Show when={props.onToggleAutoSave && !props.readOnly}>
+            <label class="project-autosave-toggle">
+              <input
+                type="checkbox"
+                checked={Boolean(props.autoSaveEnabled)}
+                onChange={(e) => props.onToggleAutoSave?.(e.currentTarget.checked)}
+              />
+              <span>
+                {props.autoSaveStatus === 'saving'
+                  ? t('desktop.projects.autoSaveSaving')
+                  : props.autoSaveStatus === 'paused'
+                    ? t('desktop.projects.autoSavePaused')
+                    : t('desktop.projects.autoSaveLabel')}
+              </span>
+            </label>
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }

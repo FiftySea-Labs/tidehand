@@ -1,3 +1,8 @@
+import {
+  extractDocumentOutline,
+  resolveProjectRelativeHref,
+  type DocumentOutlineHeading,
+} from '@tidehand/composer-kit';
 import type { ProjectDirectoryPropertySchema, ProjectManifestV1 } from '../../../shared/projects';
 import type { ProjectFileReadResult } from './live-types';
 
@@ -6,13 +11,9 @@ export const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.a
 export const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.m4v', '.mkv']);
 export const RICH_PREVIEW_EXTS = new Set(['.docx', '.xlsx', '.xls', '.pptx', '.html', '.htm', ...VIDEO_EXTS]);
 
-export type DocStageMode = 'read' | 'live_preview' | 'source';
+export type DocStageMode = 'read' | 'live_preview' | 'split' | 'source';
 
-export interface OutlineHeading {
-  level: number;
-  text: string;
-  line: number;
-}
+export type OutlineHeading = DocumentOutlineHeading;
 
 export function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -33,41 +34,42 @@ export function stripMarkdownFrontmatter(content: string): string {
   return content.slice(3 + endMatch.index + endMatch[0].length);
 }
 
-export function preprocessProjectReadingMarkdown(content: string): string {
+/**
+ * Prepares project Markdown for `MarkdownContent` reading/split preview:
+ * - strips YAML frontmatter (shown in the Properties panel),
+ * - normalizes project-relative image paths (`../assets/a.png` -> `assets/a.png`) so
+ *   `classifyLocalImageHref` accepts nested-subfolder assets safely without allowing escapes,
+ * - converts `[[wiki-links]]` into `#project-link:` interactive links.
+ */
+export function preprocessProjectReadingMarkdown(content: string, currentRelPath = ''): string {
   const body = stripMarkdownFrontmatter(content);
-  return body.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
-    const target = rawTarget.trim();
-    const label = (rawLabel ?? target).trim();
-    return `[${label}](#project-link:${encodeURIComponent(target)})`;
-  });
+  const withNormalizedImages = currentRelPath
+    ? body.replace(
+        /!\[([^\]]*)\]\(\s*(<[^>]+>|[^\s)]+)((?:\s+(?:"[^"]*"|'[^']*'))?)\s*\)/g,
+        (full, alt: string, rawHref: string, titlePart: string) => {
+          const unwrapped =
+            rawHref.startsWith('<') && rawHref.endsWith('>') && rawHref.length > 2 ? rawHref.slice(1, -1) : rawHref;
+          if (/^(?:https?:|data:|blob:|mailto:)/i.test(unwrapped)) return full;
+          const normalized = resolveProjectRelativeHref(currentRelPath, unwrapped);
+          if (!normalized) return full;
+          const encodedHref = normalized.includes(' ') ? `<${normalized}>` : normalized;
+          return `![${alt}](${encodedHref}${titlePart ?? ''})`;
+        },
+      )
+    : body;
+
+  return withNormalizedImages.replace(
+    /\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g,
+    (_m, rawTarget: string, rawLabel?: string) => {
+      const target = rawTarget.trim();
+      const label = (rawLabel ?? target).trim();
+      return `[${label}](#project-link:${encodeURIComponent(target)})`;
+    },
+  );
 }
 
 export function extractOutlineHeadings(content: string): OutlineHeading[] {
-  const lines = content.split(/\r?\n/);
-  const out: OutlineHeading[] = [];
-  let inFence = false;
-  let inFrontmatter = false;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? '';
-    if (i === 0 && line.trim() === '---') {
-      inFrontmatter = true;
-      continue;
-    }
-    if (inFrontmatter) {
-      if (line.trim() === '---') inFrontmatter = false;
-      continue;
-    }
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    const m = line.match(/^(#{1,4})\s+(.+?)\s*#*\s*$/);
-    if (m?.[1] && m[2]) {
-      out.push({ level: m[1].length, text: m[2].trim(), line: i + 1 });
-    }
-  }
-  return out;
+  return extractDocumentOutline(content);
 }
 
 export function resolveSchemaForRelPath(

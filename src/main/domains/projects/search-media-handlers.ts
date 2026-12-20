@@ -11,6 +11,7 @@ import {
   readProjectImmutableDirsSync,
 } from '../../policy/project-scope';
 import { optionalText, text } from '../common';
+import { cancelProjectAiInlineEdit, runProjectAiInlineEdit } from './ai-inline-edit';
 import { transcribeProjectAudio, type TranscribeProjectAudioOptions } from './audio-transcribe';
 import { resolveSafeProjectPath } from './files';
 import { parseMarkdownFrontmatter, patchMarkdownFrontmatter, type DisplayFrontmatterMap } from './frontmatter';
@@ -216,6 +217,58 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
       await deps.indexer.indexFileNow(project, result.companionNotesRelPath);
       deps.notify();
       return result;
+    },
+
+    'projects.files.aiInlineEdit': async (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = deps.resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', { reason: 'Project write permission is required for inline AI edits.' });
+      }
+      const models = deps.getModels?.();
+      if (!models) {
+        throw new HostError('MODEL_UNAVAILABLE', {
+          reason: 'Configure an AI model provider in Model settings first.',
+        });
+      }
+      const selectionText = typeof input.selectionText === 'string' ? input.selectionText : '';
+      const instruction = text(input.instruction, 'instruction', 1000);
+      const prefixContext = typeof input.prefixContext === 'string' ? input.prefixContext : undefined;
+      const suffixContext = typeof input.suffixContext === 'string' ? input.suffixContext : undefined;
+      const requestId = optionalText(input.requestId, 'requestId', 120);
+      const language = optionalText(input.language, 'language', 16);
+      return runProjectAiInlineEdit({
+        store: deps.store,
+        models,
+        project,
+        relPath,
+        selectionText,
+        instruction,
+        prefixContext,
+        suffixContext,
+        requestId,
+        language,
+        principalId: access.principalId,
+        isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
+        now: deps.nowFn,
+      });
+    },
+
+    'projects.files.aiInlineEditCancel': (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const access = deps.resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', { reason: 'Project write permission is required.' });
+      }
+      const requestId = text(input.requestId, 'requestId', 120);
+      return cancelProjectAiInlineEdit({
+        requestId,
+        projectId: project.id,
+        principalId: access.principalId,
+        isOwner: access.isOwner,
+      });
     },
   };
 }

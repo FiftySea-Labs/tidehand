@@ -804,12 +804,15 @@ export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.commitUpload',
   'projects.files.updateFrontmatter',
   'projects.files.saveAsset',
+  'projects.files.aiInlineEdit',
+  'projects.files.aiInlineEditCancel',
 ] as const;
 
 const PROJECT_CUSTOM_EVAL_ACTIONS = new Set<string>([
   'projects.files.commitUpload',
   'projects.files.analyzeImage',
   'projects.files.transcribeAudio',
+  'projects.files.aiInlineEdit',
 ]);
 
 export const PROJECT_RPC_ACL_RULES: Readonly<Record<string, RpcAclRule>> = {
@@ -823,4 +826,5 @@ export const PROJECT_RPC_ACL_RULES: Readonly<Record<string, RpcAclRule>> = {
   'projects.files.commitUpload': { kind: 'custom', evaluate: evalProjectCommitUploadPolicy },
   'projects.files.analyzeImage': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
   'projects.files.transcribeAudio': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
+  'projects.files.aiInlineEdit': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
 };

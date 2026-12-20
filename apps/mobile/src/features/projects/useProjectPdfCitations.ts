@@ -5,6 +5,8 @@ import type { KeyValueStorage } from '@tidehand/remote-protocol';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileProjectDirResponse, MobileProjectFileReadResult } from './projectClient';
+import { bindMobileProjectDraftStorage, clearMobileProjectDrafts } from './editor/mobileDraftStore';
+import { clearProjectImageDiskCache } from './editor/useMobileProjectFileEditing';
 import {
   bindSharedProjectOfflineCache,
   createProjectOfflineCache,
@@ -13,10 +15,17 @@ import {
 } from './projectOfflineCache';
 
 export function createMobileProjectOfflineCache(storage: KeyValueStorage): ProjectOfflineCache {
+  bindMobileProjectDraftStorage(storage);
   return bindSharedProjectOfflineCache(
     createProjectOfflineCache({
       storage,
-      onWipeHost: (hostId) => clearProjectPdfDiskCache(hostId),
+      onWipeHost: async (hostId) => {
+        await Promise.all([
+          clearProjectPdfDiskCache(hostId),
+          clearProjectImageDiskCache(hostId),
+          clearMobileProjectDrafts(hostId),
+        ]);
+      },
     }),
   );
 }

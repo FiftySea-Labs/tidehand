@@ -1,0 +1,335 @@
+import {
+  findOutlineHeadingByAnchor,
+  splitLinkTargetAndAnchor,
+  toggleMarkdownTaskCheckboxAt,
+} from '@tidehand/composer-kit';
+import { invoke } from '../../../app/host';
+import type { ProjectActiveSelection, ProjectFileReadResult } from '../live-types';
+import type { DocStageMode, OutlineHeading } from '../project-file-utils';
+
+/**
+ * Scrolls to a heading in Read mode (via `[data-heading-slug]`) or Editor mode (via line jump).
+ */
+export function jumpToProjectHeading(params: {
+  heading: OutlineHeading;
+  docMode: DocStageMode;
+  readingContainer?: HTMLDivElement;
+  onJumpEditorLine: (line: number) => void;
+}): void {
+  if (params.docMode === 'read' && params.readingContainer) {
+    const match =
+      params.readingContainer.querySelector<HTMLElement>(`[data-heading-slug="${CSS.escape(params.heading.slug)}"]`) ??
+      Array.from(params.readingContainer.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')).find(
+        (el) => (el.textContent ?? '').trim().toLowerCase() === params.heading.text.toLowerCase(),
+      );
+    if (match) {
+      match.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+  }
+  params.onJumpEditorLine(params.heading.line);
+}
+
+/**
+ * Resolves and opens a wiki-link, relative Markdown link, `#heading` anchor, or `[p.N]` PDF page link.
+ */
+export async function resolveAndOpenProjectLink(params: {
+  rawTarget: string;
+  projectId: string;
+  currentFile?: ProjectFileReadResult;
+  outlineHeadings: readonly OutlineHeading[];
+  onJumpPdfPage: (page: number) => void;
+  onJumpHeading: (heading: OutlineHeading) => void;
+  onSetPendingAnchor: (anchor: string) => void;
+  onNavigate: (sel: ProjectActiveSelection) => void;
+  onNotFound: (target: string) => void;
+}): Promise<void> {
+  const clean = params.rawTarget.trim();
+  if (!clean) return;
+  if (/^https?:\/\//i.test(clean)) {
+    window.open(clean, '_blank', 'noopener');
+    return;
+  }
+  const pageMatch = clean.match(/^p\.?(\d+)$/i);
+  if (pageMatch?.[1] && params.currentFile?.ext.toLowerCase() === '.pdf') {
+    params.onJumpPdfPage(Number(pageMatch[1]));
+    return;
+  }
+  const { path: targetPath, anchor } = splitLinkTargetAndAnchor(clean);
+  if (!targetPath && anchor) {
+    const hit = findOutlineHeadingByAnchor(params.outlineHeadings, anchor);
+    if (hit) params.onJumpHeading(hit);
+    else params.onNotFound(`#${anchor}`);
+    return;
+  }
+  if (!targetPath) return;
+  try {
+    const res = await invoke<{ files: Array<{ relPath: string; name: string }> }>('projects.search', {
+      projectId: params.projectId,
+      query: targetPath.replace(/^\.\//, ''),
+      limit: 8,
+    });
+    const exact =
+      res.files.find((f) => f.relPath.toLowerCase() === targetPath.toLowerCase()) ??
+      res.files.find((f) => f.relPath.toLowerCase() === `${targetPath.toLowerCase()}.md`) ??
+      res.files[0];
+    if (exact) {
+      if (anchor) {
+        if (exact.relPath === params.currentFile?.relPath) {
+          const hit = findOutlineHeadingByAnchor(params.outlineHeadings, anchor);
+          if (hit) params.onJumpHeading(hit);
+          return;
+        }
+        params.onSetPendingAnchor(anchor);
+      }
+      params.onNavigate({ kind: 'file', relPath: exact.relPath });
+      return;
+    }
+    params.onNotFound(targetPath);
+  } catch {
+    params.onNotFound(targetPath);
+  }
+}
+
+/**
+ * Handles clicks inside Read-mode and Split-preview Markdown containers (wiki-links, `#heading`
+ * anchors, relative project links, and interactive GFM task checkboxes).
+ */
+export async function handleProjectReadingClick(params: {
+  event: MouseEvent;
+  projectId: string;
+  currentFile?: ProjectFileReadResult;
+  canEdit: boolean;
+  isMarkdown: boolean;
+  onOpenTarget: (target: string) => Promise<void>;
+  onToggleInMemoryDraftCheckbox?: (index: number) => void;
+  onCheckboxSaved: () => void;
+  onError: (msg: string) => void;
+}): Promise<void> {
+  const targetEl = params.event.target as HTMLElement | null;
+  const linkEl = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
+  if (linkEl) {
+    const href = linkEl.getAttribute('href') ?? '';
+    if (href.startsWith('#project-link:')) {
+      params.event.preventDefault();
+      params.event.stopPropagation();
+      const raw = href.slice('#project-link:'.length);
+      let decoded = raw;
+      try {
+        decoded = decodeURIComponent(raw);
+      } catch {
+        // Keep raw target if percent-encoding is malformed.
+      }
+      await params.onOpenTarget(decoded);
+      return;
+    }
+    if (href.startsWith('#') && href.length > 1) {
+      params.event.preventDefault();
+      params.event.stopPropagation();
+      await params.onOpenTarget(href);
+      return;
+    }
+    if (href && !/^(?:https?:|mailto:|tel:|#)/i.test(href)) {
+      params.event.preventDefault();
+      params.event.stopPropagation();
+      await params.onOpenTarget(href);
+      return;
+    }
+  }
+
+  // Intercept relative file micro-chips (`data-copy-path`) inside project documents to navigate directly.
+  const copyPathEl = targetEl?.closest<HTMLElement>('[data-copy-path]');
+  const copyPath = copyPathEl?.dataset.copyPath?.trim();
+  if (copyPath && !copyPath.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(copyPath)) {
+    params.event.preventDefault();
+    params.event.stopPropagation();
+    await params.onOpenTarget(copyPath);
+    return;
+  }
+
+  if (!params.canEdit) return;
+  const inputTarget = params.event.target as HTMLInputElement | null;
+  if (inputTarget?.tagName !== 'INPUT' || inputTarget.type !== 'checkbox') return;
+  const container = params.event.currentTarget as HTMLElement;
+  const boxes = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+  const idx = boxes.indexOf(inputTarget);
+  if (idx < 0) return;
+
+  // In Split mode, mutate the in-memory editDraft instead of writing stale disk bytes out-of-band.
+  if (params.onToggleInMemoryDraftCheckbox) {
+    params.onToggleInMemoryDraftCheckbox(idx);
+    return;
+  }
+
+  const f = params.currentFile;
+  if (!f?.content) return;
+  const nextContent = toggleMarkdownTaskCheckboxAt(f.content, idx);
+  if (!nextContent) return;
+  try {
+    await invoke('projects.files.write', {
+      projectId: params.projectId,
+      relPath: f.relPath,
+      content: nextContent,
+      expectedSha256: f.sha256,
+      autoTouchFrontmatter: params.isMarkdown,
+    });
+    params.onCheckboxSaved();
+  } catch (err) {
+    params.onError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/**
+ * Appends a clipped PDF quote with `[p.N]` page anchor into the companion `*.notes.md` file.
+ */
+export async function appendClippedPdfQuoteToNotes(params: {
+  projectId: string;
+  fileName: string;
+  notesRelPath: string;
+  existingContent?: string;
+  existingSha256?: string;
+  page: number;
+  quote: string;
+}): Promise<void> {
+  const base = params.existingContent?.trimEnd()
+    ? `${params.existingContent.trimEnd()}\n\n`
+    : `# ${params.fileName} Notes\n\n`;
+  const quoteLines = params.quote
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join('\n');
+  const nextContent = `${base}${quoteLines}\n> — [p.${params.page}]\n`;
+  await invoke('projects.files.write', {
+    projectId: params.projectId,
+    relPath: params.notesRelPath,
+    content: nextContent,
+    expectedSha256: params.existingSha256 ?? '',
+  });
+}
+
+/**
+ * Creates a timestamped conflict-copy sibling file (`name.conflict-YYYY-MM-DDTHH-MM.md`).
+ */
+export async function createProjectConflictCopyFile(params: {
+  projectId: string;
+  relPath: string;
+  fileName: string;
+  ext: string;
+  localContent: string;
+}): Promise<string> {
+  const parent = params.relPath.includes('/') ? params.relPath.slice(0, params.relPath.lastIndexOf('/')) : '';
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
+  const stem = params.fileName.replace(/\.[^.]+$/, '');
+  const copyName = `${stem}.conflict-${stamp}${params.ext || '.md'}`;
+  const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
+    projectId: params.projectId,
+    parentRelDir: parent,
+    name: copyName,
+    kind: params.ext === '.csv' ? 'csv' : 'md',
+    initialContent: params.localContent,
+  });
+  return res.relPath;
+}
+
+/**
+ * Triggers Vision OCR extraction on an open project image into companion `.notes.md`.
+ */
+export async function analyzeProjectImageFile(params: {
+  projectId: string;
+  relPath: string;
+  language: string;
+}): Promise<string> {
+  const res = await invoke<{ companionNotesRelPath: string }>('projects.files.analyzeImage', params);
+  return res.companionNotesRelPath.split('/').pop() ?? res.companionNotesRelPath;
+}
+
+/**
+ * Queries the host for the freshest disk revision of an open dirty file when an FS delta arrives.
+ */
+export async function checkExternalFileConflict(params: {
+  projectId: string;
+  relPath: string;
+  knownSha256: string;
+}): Promise<{ diskContent: string; diskSha256: string } | null> {
+  const fresh = await invoke<ProjectFileReadResult>('projects.files.read', {
+    projectId: params.projectId,
+    relPath: params.relPath,
+  });
+  if (fresh.sha256 && fresh.sha256 !== params.knownSha256) {
+    return { diskContent: fresh.content ?? '', diskSha256: fresh.sha256 };
+  }
+  return null;
+}
+
+/**
+ * Resolves a smart default folder view mode (`gallery` / `table` / `list`) based on entry metadata.
+ */
+export function pickSmartFolderViewMode(
+  entries: readonly { kind: string; ext: string; frontmatter?: Record<string, unknown> }[],
+  imageExts: ReadonlySet<string>,
+): 'list' | 'table' | 'gallery' {
+  const files = entries.filter((e) => e.kind === 'file');
+  if (files.length === 0) return 'list';
+  const mediaCount = files.filter((e) => imageExts.has(e.ext.toLowerCase())).length;
+  const fmCount = files.filter((e) => e.frontmatter && Object.keys(e.frontmatter).length > 0).length;
+  if (mediaCount / files.length >= 0.6) return 'gallery';
+  if (fmCount >= 2) return 'table';
+  return 'list';
+}
+
+/**
+ * Registers a local video preview stream URL via `previewProtocol.registerProjectFile`.
+ */
+export async function registerLocalProjectVideoStream(params: {
+  projectId: string;
+  relPath: string;
+}): Promise<string | undefined> {
+  try {
+    const res = await invoke<{ url: string }>('previewProtocol.registerProjectFile', params);
+    return res.url;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Persists edited CSV rows or companion `.notes.md` content atomically via `projects.files.write`.
+ */
+export async function writeProjectSimpleTextFile(params: {
+  projectId: string;
+  relPath: string;
+  content: string;
+  expectedSha256?: string;
+  autoTouchFrontmatter?: boolean;
+}): Promise<void> {
+  await invoke('projects.files.write', params);
+}
+
+/**
+ * Attaches Escape + outside-pointerdown listeners to close an anchored popover cleanly.
+ */
+export function attachPopoverDismissListeners(allowedSelectors: readonly string[], onDismiss: () => void): () => void {
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') onDismiss();
+  };
+  const onPointerDown = (e: MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (allowedSelectors.some((sel) => target?.closest(sel))) return;
+    onDismiss();
+  };
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('pointerdown', onPointerDown);
+  return () => {
+    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('pointerdown', onPointerDown);
+  };
+}
+
+export function attachUnsavedBeforeUnloadGuard(): () => void {
+  const onBeforeUnload = (e: BeforeUnloadEvent) => {
+    e.preventDefault();
+    e.returnValue = '';
+  };
+  window.addEventListener('beforeunload', onBeforeUnload);
+  return () => window.removeEventListener('beforeunload', onBeforeUnload);
+}

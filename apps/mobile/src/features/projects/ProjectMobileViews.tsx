@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,9 +12,20 @@ import {
 } from 'react-native';
 import { Reicon, type ReiconName } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
+import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { SafeModal } from '../../components/SafeModal';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import {
+  deleteMobileProjectDraft,
+  loadMobileProjectDraft,
+  parseMobileDraftFrontmatter,
+  patchMobileDraftFrontmatter,
+  saveMobileProjectDraft,
+  showMobileUnsavedAlert,
+} from './editor/mobileDraftStore';
+import { MobileFrontmatterEditor, type MobilePropertyFieldSchema } from './editor/MobileFrontmatterEditor';
+import { MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
 import { MobileProjectPdfView } from './MobileProjectPdfView';
 import type {
@@ -58,16 +69,6 @@ const CAPTURE_SOURCES = [
   ['camera', 'camera', 'mobile.projects.addFromCamera'],
   ['photos', 'image', 'mobile.projects.addFromPhotos'],
   ['files', 'fileText', 'mobile.projects.addFromFiles'],
-] as const;
-
-const MD_TOKENS = [
-  ['H1', '# '],
-  ['H2', '## '],
-  ['B', '**bold**'],
-  ['I', '*italic*'],
-  ['☐', '- [ ] '],
-  ['</>', '`code`'],
-  ['[[]]', '[['],
 ] as const;
 
 function GhostBtn(p: {
@@ -407,14 +408,20 @@ export function MobileProjectFileBrowser(props: {
 export function MobileProjectFileViewer(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  hostId?: string;
+  projectId?: string;
   file: MobileProjectFileReadResult;
+  schemaFields?: readonly MobilePropertyFieldSchema[];
   backlinks?: MobileProjectBacklinkEntry[];
   offlineCached?: boolean;
   relatedConversations: MobileProjectConversationSummary[];
   canEdit: boolean;
+  canInsertImage?: boolean;
+  uploadingImage?: boolean;
   isOwner?: boolean;
   isWide?: boolean;
   saving: boolean;
+  resetEditSeq?: number;
   targetPage?: number;
   targetPageSeq?: number;
   splitToggleLabel?: string;
@@ -422,6 +429,11 @@ export function MobileProjectFileViewer(props: {
   onBack: () => void;
   onSaveContent: (content: string) => Promise<boolean>;
   onPatchFrontmatter?: (patch: Record<string, MobileProjectFrontmatterValue | null>) => Promise<void>;
+  onPickInsertImage?: (source: 'camera' | 'photos') => Promise<string | null>;
+  onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
+  onOpenDraftConflict?: (localDraft: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onToggleTaskCheckbox?: (taskIndex: number) => void;
   onOpenCompanionNotes?: (relPath: string, exists: boolean) => void;
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   onReadCompanionNotes?: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
@@ -437,20 +449,37 @@ export function MobileProjectFileViewer(props: {
   const [previewDraft, setPreviewDraft] = useState(false);
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
-  const [editingPropKey, setEditingPropKey] = useState<string | null>(null);
-  const [propDraftVal, setPropDraftVal] = useState('');
-  const [addingProp, setAddingProp] = useState(false);
-  const [newPropKey, setNewPropKey] = useState('');
-  const [newPropVal, setNewPropVal] = useState('');
+  const prevRelPathRef = useRef(file.relPath);
+  const prevResetSeqRef = useRef(props.resetEditSeq ?? 0);
+  const prevFileContentRef = useRef(file.content ?? '');
+  const userTypedSinceBeginEditRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    setEditing(false);
-    setPreviewDraft(false);
-    setDraft(file.content ?? '');
-    setShowRelated(false);
-    setEditingPropKey(null);
-    setAddingProp(false);
-  }, [file.relPath, file.sha256, file.content]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      props.onDirtyChange?.(false);
+    };
+  }, []);
+
+  // Reset edit state when switching files or after explicit conflict resolution (Reload / Overwrite).
+  useEffect(() => {
+    const fileChanged = prevRelPathRef.current !== file.relPath;
+    const resetTriggered = prevResetSeqRef.current !== (props.resetEditSeq ?? 0);
+    const prevContent = prevFileContentRef.current;
+    prevRelPathRef.current = file.relPath;
+    prevResetSeqRef.current = props.resetEditSeq ?? 0;
+    prevFileContentRef.current = file.content ?? '';
+    if (fileChanged || resetTriggered) {
+      setEditing(false);
+      setPreviewDraft(false);
+      setDraft(file.content ?? '');
+      setShowRelated(false);
+    } else if (!editing || draft === prevContent) {
+      setDraft(file.content ?? '');
+    }
+  }, [file.relPath, file.sha256, file.content, props.resetEditSeq, editing]);
 
   const isMarkdown = file.ext === '.md' || file.ext === '.markdown';
   const isPdf = file.ext.toLowerCase() === '.pdf';
@@ -462,37 +491,107 @@ export function MobileProjectFileViewer(props: {
     file.capability.tier === 'editable' &&
     !csvTruncated &&
     (props.isOwner === true || !file.capability.aiReadOnly);
+  const dirty = editing && draft !== (file.content ?? '');
+  useEffect(() => {
+    props.onDirtyChange?.(dirty);
+  }, [dirty, props.onDirtyChange]);
+
+  const effectiveFrontmatter = editing && isMarkdown && dirty ? parseMobileDraftFrontmatter(draft) : file.frontmatter;
   const displayProse = file.frontmatter ? stripFrontmatterBlock(file.content ?? '') : (file.content ?? '');
   const cardL2 = [styles.cardL2, { backgroundColor: c.surfaceL2, borderColor: c.border }];
-  const insertMdToken = (token: string) => setDraft((cur) => `${cur}${cur.endsWith('\n') || !cur ? '' : ' '}${token}`);
+  const hostScope = props.hostId ?? 'default';
 
-  const commitPropEdit = (k: string, current: MobileProjectFrontmatterValue) => {
-    const raw = propDraftVal.trim();
-    const nextVal: MobileProjectFrontmatterValue | null = !raw
-      ? null
-      : Array.isArray(current)
-        ? raw
-            .split(/[,，]/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : raw;
-    setEditingPropKey(null);
-    void props.onPatchFrontmatter?.({ [k]: nextVal });
+  const handleDraftChange = (next: string) => {
+    userTypedSinceBeginEditRef.current = true;
+    setDraft(next);
+    if (props.projectId) {
+      if (next !== (file.content ?? '')) {
+        void saveMobileProjectDraft({
+          hostId: hostScope,
+          projectId: props.projectId,
+          relPath: file.relPath,
+          draft: next,
+          baseSha256: file.sha256 ?? '',
+        });
+      } else {
+        void deleteMobileProjectDraft(hostScope, props.projectId, file.relPath);
+      }
+    }
   };
 
-  const commitNewProp = () => {
-    const k = newPropKey.trim();
-    const v = newPropVal.trim();
-    setAddingProp(false);
-    setNewPropKey('');
-    setNewPropVal('');
-    if (k && v) void props.onPatchFrontmatter?.({ [k]: v });
+  const handleFrontmatterPatch = async (patch: Record<string, MobileProjectFrontmatterValue | null>) => {
+    if (editing && isMarkdown) {
+      handleDraftChange(patchMobileDraftFrontmatter(draft, patch));
+      return;
+    }
+    await props.onPatchFrontmatter?.(patch);
+  };
+
+  const clearDraftStorage = () => {
+    if (props.projectId) void deleteMobileProjectDraft(hostScope, props.projectId, file.relPath);
+  };
+
+  const beginEdit = () => {
+    const initial = file.content ?? '';
+    const openRelPath = file.relPath;
+    const openSha = file.sha256 ?? '';
+    userTypedSinceBeginEditRef.current = false;
+    setDraft(initial);
+    setEditing(true);
+    setPreviewDraft(false);
+    if (!props.projectId) return;
+    void loadMobileProjectDraft(hostScope, props.projectId, openRelPath).then((stored) => {
+      if (!mountedRef.current || prevRelPathRef.current !== openRelPath || userTypedSinceBeginEditRef.current) return;
+      if (!stored || stored.draft === initial) return;
+      setDraft(stored.draft);
+      if (stored.baseSha256 !== openSha) props.onOpenDraftConflict?.(stored.draft);
+    });
+  };
+
+  const confirmLeaveOrAction = (onProceedDiscard: () => void, onSaveAndProceed?: () => void) => {
+    if (!dirty) return onProceedDiscard();
+    showMobileUnsavedAlert({
+      Alert,
+      title: t('mobile.projects.unsavedTitle'),
+      message: t('mobile.projects.unsavedDesc'),
+      stayLabel: t('mobile.projects.unsavedStay'),
+      discardLabel: t('mobile.projects.unsavedDiscard'),
+      saveAndLeaveLabel: t('mobile.projects.unsavedSaveAndLeave'),
+      onDiscard: () => {
+        clearDraftStorage();
+        onProceedDiscard();
+      },
+      onSaveAndLeave: onSaveAndProceed
+        ? () =>
+            void props.onSaveContent(draft).then((ok) => {
+              if (ok) {
+                clearDraftStorage();
+                onSaveAndProceed();
+              }
+            })
+        : undefined,
+    });
   };
 
   return (
     <View style={styles.viewerRoot}>
       <View style={[styles.viewerBar, { borderBottomColor: c.border, backgroundColor: c.background }]}>
-        <Pressable onPress={props.onBack} hitSlop={8} style={styles.inlineBtn}>
+        <Pressable
+          onPress={() =>
+            confirmLeaveOrAction(
+              () => {
+                setEditing(false);
+                props.onBack();
+              },
+              () => {
+                setEditing(false);
+                props.onBack();
+              },
+            )
+          }
+          hitSlop={8}
+          style={styles.inlineBtn}
+        >
           <Reicon name="back" color={c.text} size={15} boxSize={18} />
           <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
             {file.name}
@@ -522,11 +621,13 @@ export function MobileProjectFileViewer(props: {
                 <GhostBtn
                   theme={theme}
                   label={t('mobile.projects.cancel')}
-                  onPress={() => {
-                    setDraft(file.content ?? '');
-                    setEditing(false);
-                    setPreviewDraft(false);
-                  }}
+                  onPress={() =>
+                    confirmLeaveOrAction(() => {
+                      setDraft(file.content ?? '');
+                      setEditing(false);
+                      setPreviewDraft(false);
+                    })
+                  }
                 />
                 <NeutralCta
                   theme={theme}
@@ -535,6 +636,7 @@ export function MobileProjectFileViewer(props: {
                   onPress={() =>
                     void props.onSaveContent(draft).then((ok) => {
                       if (ok) {
+                        clearDraftStorage();
                         setEditing(false);
                         setPreviewDraft(false);
                       }
@@ -543,16 +645,7 @@ export function MobileProjectFileViewer(props: {
                 />
               </>
             ) : (
-              <GhostBtn
-                theme={theme}
-                primary
-                label={t('mobile.projects.edit')}
-                onPress={() => {
-                  setDraft(file.content ?? '');
-                  setEditing(true);
-                  setPreviewDraft(false);
-                }}
-              />
+              <GhostBtn theme={theme} primary label={t('mobile.projects.edit')} onPress={beginEdit} />
             )
           ) : null}
         </View>
@@ -586,73 +679,15 @@ export function MobileProjectFileViewer(props: {
           </View>
         ) : null}
 
-        {!editing && isMarkdown && (file.frontmatter || (editable && props.onPatchFrontmatter)) ? (
-          <View style={[styles.frontmatterRail, { borderLeftColor: c.fieldBorder }]}>
-            <View style={styles.propHeaderRow}>
-              <Text style={[styles.sectionLabel, { color: c.muted }]}>
-                {t('mobile.projects.propertiesTitle', { count: Object.keys(file.frontmatter ?? {}).length })}
-              </Text>
-              {editable && props.onPatchFrontmatter ? (
-                <Pressable onPress={() => setAddingProp((v) => !v)}>
-                  <Text style={[styles.metaText, { color: c.accent }]}>+ {t('mobile.projects.addProperty')}</Text>
-                </Pressable>
-              ) : null}
-            </View>
-            {Object.entries(file.frontmatter ?? {}).map(([k, v]) => (
-              <View key={k} style={styles.propRow}>
-                <Text style={[styles.metaText, { color: c.muted, minWidth: 74 }]}>{k}:</Text>
-                {editingPropKey === k ? (
-                  <View style={styles.propEditInline}>
-                    <TextInput
-                      value={propDraftVal}
-                      onChangeText={setPropDraftVal}
-                      style={[
-                        styles.propInput,
-                        { color: c.text, borderColor: c.fieldBorder, backgroundColor: c.surfaceL2 },
-                      ]}
-                    />
-                    <Pressable onPress={() => commitPropEdit(k, v)}>
-                      <Text style={[styles.metaText, { color: c.accent }]}>✓</Text>
-                    </Pressable>
-                  </View>
-                ) : (
-                  <Pressable
-                    style={{ flex: 1 }}
-                    onPress={() => {
-                      if (!editable || !props.onPatchFrontmatter) return;
-                      setEditingPropKey(k);
-                      setPropDraftVal(Array.isArray(v) ? v.join(', ') : String(v));
-                    }}
-                  >
-                    <Text style={[styles.metaText, { color: c.text }]}>
-                      {Array.isArray(v) ? v.map((tag) => `#${tag}`).join(' ') : String(v)}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-            ))}
-            {addingProp ? (
-              <View style={styles.propEditInline}>
-                <TextInput
-                  value={newPropKey}
-                  onChangeText={setNewPropKey}
-                  placeholder="key"
-                  placeholderTextColor={c.muted}
-                  style={[styles.propInput, { color: c.text, borderColor: c.fieldBorder }]}
-                />
-                <TextInput
-                  value={newPropVal}
-                  onChangeText={setNewPropVal}
-                  placeholder="value"
-                  placeholderTextColor={c.muted}
-                  style={[styles.propInput, { color: c.text, borderColor: c.fieldBorder }]}
-                />
-                <Pressable onPress={commitNewProp}>
-                  <Text style={[styles.metaText, { color: c.accent }]}>✓</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
+        {isMarkdown && (effectiveFrontmatter || (editable && props.onPatchFrontmatter)) && props.onPatchFrontmatter ? (
+          <MobileFrontmatterEditor
+            theme={theme}
+            language={language}
+            frontmatter={effectiveFrontmatter}
+            schemaFields={props.schemaFields}
+            editable={editable}
+            onPatchFrontmatter={handleFrontmatterPatch}
+          />
         ) : null}
 
         {file.capability.tier === 'editable' ? (
@@ -662,39 +697,20 @@ export function MobileProjectFileViewer(props: {
                 text={stripFrontmatterBlock(draft)}
                 language={language}
                 selectable={true}
+                onResolveLocalImage={props.onResolveLocalImage}
                 onOpenPdfCitation={props.onOpenPdfCitation}
               />
             ) : (
-              <View style={{ gap: 8 }}>
-                {isMarkdown ? (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.mdFormatBar}
-                  >
-                    {MD_TOKENS.map(([label, token]) => (
-                      <GhostBtn
-                        key={label}
-                        theme={theme}
-                        primary
-                        filled
-                        label={label}
-                        onPress={() => insertMdToken(token)}
-                      />
-                    ))}
-                  </ScrollView>
-                ) : null}
-                <TextInput
-                  multiline
-                  value={draft}
-                  onChangeText={setDraft}
-                  textAlignVertical="top"
-                  style={[
-                    styles.editorInput,
-                    { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
-                  ]}
-                />
-              </View>
+              <MobileMarkdownEditor
+                theme={theme}
+                language={language}
+                value={draft}
+                isMarkdown={isMarkdown}
+                canInsertImage={Boolean(props.canInsertImage && isMarkdown)}
+                uploadingImage={props.uploadingImage}
+                onChange={handleDraftChange}
+                onPickInsertImage={props.onPickInsertImage}
+              />
             )
           ) : file.csvPreview ? (
             <View style={{ width: '100%' }}>
@@ -732,7 +748,9 @@ export function MobileProjectFileViewer(props: {
               text={displayProse}
               language={language}
               selectable={true}
+              onResolveLocalImage={props.onResolveLocalImage}
               onOpenPdfCitation={props.onOpenPdfCitation}
+              onToggleTaskCheckbox={editable ? props.onToggleTaskCheckbox : undefined}
             />
           ) : (
             <Text selectable style={[styles.proseText, { color: c.text }]}>
@@ -1131,14 +1149,8 @@ const styles = StyleSheet.create({
   cardL2: { padding: 14, borderRadius: 14, borderWidth: HL, gap: 6 },
   relatedRow: { paddingVertical: 6, gap: 2 },
   frontmatterRail: { borderLeftWidth: 1.5, paddingLeft: 10, gap: 6 },
-  propHeaderRow: { ...ROW, justifyContent: 'space-between' },
-  propRow: { ...ROW, gap: 6 },
-  propEditInline: { ...ROW, flex: 1, gap: 6 },
-  propInput: { flex: 1, height: 28, paddingHorizontal: 8, borderRadius: 6, borderWidth: HL, fontSize: 12.5 },
-  mdFormatBar: { gap: 6, paddingVertical: 2 },
   metaText: { fontSize: 12.5, lineHeight: 18 },
   proseText: { fontSize: 14.5, lineHeight: 22 },
-  editorInput: { minHeight: 300, padding: 12, borderRadius: 14, borderWidth: HL, fontSize: 13.5, lineHeight: 20 },
   csvTable: { borderRadius: 12, borderWidth: HL, overflow: 'hidden' },
   csvRow: { flexDirection: 'row', borderBottomWidth: HL },
   csvCell: { minWidth: 92, maxWidth: 180, paddingHorizontal: 10, paddingVertical: 8, fontSize: 12.5 },

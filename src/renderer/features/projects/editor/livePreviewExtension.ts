@@ -6,126 +6,39 @@ import {
 } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
 import { type EditorState, type Extension, RangeSetBuilder, StateField } from '@codemirror/state';
-import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
-import katex from 'katex';
+import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import { blockChatMath, inlineChatMath } from '@tidehand/composer-kit';
+import { createTideHandCmTheme } from './cmTheme';
+import {
+  CheckboxWidget,
+  HorizontalRuleWidget,
+  ImagePreviewWidget,
+  LinkWidget,
+  MathWidget,
+  MermaidCodeWidget,
+  TablePreviewWidget,
+  type LivePreviewImageResolver,
+  type LivePreviewWidgetLabels,
+} from './widgets';
+
+export { createTideHandCmTheme };
 
 export interface LivePreviewCallbacks {
   onOpenLink?: (target: string) => void;
   onToggleCheckbox?: (from: number, to: number, checked: boolean) => void;
+  imageResolver?: LivePreviewImageResolver;
+  labels?: LivePreviewWidgetLabels;
 }
 
-class CheckboxWidget extends WidgetType {
-  constructor(
-    readonly checked: boolean,
-    readonly from: number,
-    readonly to: number,
-  ) {
-    super();
-  }
-
-  override eq(other: CheckboxWidget): boolean {
-    return this.checked === other.checked && this.from === other.from && this.to === other.to;
-  }
-
-  override toDOM(view: EditorView): HTMLElement {
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.checked = this.checked;
-    box.className = 'cm-lp-checkbox';
-    box.setAttribute('aria-label', 'Toggle task');
-    box.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      const nextText = this.checked ? '[ ]' : '[x]';
-      view.dispatch({
-        changes: { from: this.from, to: this.to, insert: nextText },
-      });
-    });
-    return box;
-  }
-
-  override ignoreEvent(): boolean {
-    return false;
-  }
-}
-
-class HorizontalRuleWidget extends WidgetType {
-  override eq(): boolean {
-    return true;
-  }
-
-  override toDOM(): HTMLElement {
-    const hr = document.createElement('hr');
-    hr.className = 'cm-lp-hr';
-    return hr;
-  }
-}
-
-class WikiLinkWidget extends WidgetType {
-  constructor(
-    readonly target: string,
-    readonly label: string,
-    readonly onOpen?: (target: string) => void,
-  ) {
-    super();
-  }
-
-  override eq(other: WikiLinkWidget): boolean {
-    return this.target === other.target && this.label === other.label;
-  }
-
-  override toDOM(): HTMLElement {
-    const span = document.createElement('span');
-    span.className = 'cm-lp-wikilink';
-    span.textContent = this.label;
-    span.title = `${this.target} (⌘/Ctrl + Click)`;
-    span.addEventListener('mousedown', (e) => {
-      if (e.metaKey || e.ctrlKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.onOpen?.(this.target);
-      }
-    });
-    return span;
-  }
-
-  override ignoreEvent(): boolean {
-    return false;
-  }
-}
-
-class MathWidget extends WidgetType {
-  constructor(
-    readonly latex: string,
-    readonly displayMode: boolean,
-  ) {
-    super();
-  }
-
-  override eq(other: MathWidget): boolean {
-    return this.latex === other.latex && this.displayMode === other.displayMode;
-  }
-
-  override toDOM(): HTMLElement {
-    const el = document.createElement(this.displayMode ? 'div' : 'span');
-    el.className = this.displayMode ? 'cm-lp-math-block' : 'cm-lp-math-inline';
-    try {
-      katex.render(this.latex, el, {
-        displayMode: this.displayMode,
-        throwOnError: false,
-        strict: 'ignore',
-      });
-    } catch {
-      el.textContent = this.displayMode ? `$$${this.latex}$$` : `$${this.latex}$`;
-    }
-    return el;
-  }
-}
-
-function selectionOverlaps(view: EditorView, from: number, to: number): boolean {
-  for (const range of view.state.selection.ranges) {
+function stateSelectionOverlaps(state: EditorState, from: number, to: number): boolean {
+  for (const range of state.selection.ranges) {
     if (range.from <= to && range.to >= from) return true;
   }
   return false;
+}
+
+function selectionOverlaps(view: EditorView, from: number, to: number): boolean {
+  return stateSelectionOverlaps(view.state, from, to);
 }
 
 function selectionOnLine(view: EditorView, pos: number): boolean {
@@ -144,7 +57,6 @@ function buildFrontmatterFieldDecorations(state: EditorState): DecorationSet {
   const head = state.doc.sliceString(0, Math.min(state.doc.length, 16_384));
   const endPos = computeFrontmatterEndPos(head);
   if (endPos <= 0) return Decoration.none;
-  // Consume the trailing line break right after `---` when hiding, while allowing cursor on the body line after it.
   const hideTo =
     state.doc.sliceString(endPos, endPos + 2) === '\r\n'
       ? endPos + 2
@@ -171,14 +83,201 @@ const frontmatterCollapseField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+function parseMarkdownImageSyntax(raw: string): { alt: string; href: string; title: string } | null {
+  // Supports ![alt](href) and ![alt](href "title") and ![alt](<href with spaces>)
+  const match = raw.match(/^!\[([^\]]*)\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+(?:"([^"]*)"|'([^']*)'))?\s*\)$/);
+  if (!match) return null;
+  const alt = match[1] ?? '';
+  let href = match[2] ?? '';
+  if (href.startsWith('<') && href.endsWith('>') && href.length > 2) {
+    href = href.slice(1, -1);
+  }
+  const title = match[3] ?? match[4] ?? '';
+  return href ? { alt, href, title } : null;
+}
+
+function parseMarkdownLinkSyntax(raw: string): { label: string; href: string } | null {
+  // Supports [label](href), [label](href "title"), and balanced one-level parentheses inside URLs.
+  const match = raw.match(/^\[([^\]]+)\]\(\s*(<[^>]+>|(?:[^\s()]|\([^()\s]*\))+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$/);
+  if (!match?.[1] || !match[2]) return null;
+  let href = match[2];
+  if (href.startsWith('<') && href.endsWith('>') && href.length > 2) {
+    href = href.slice(1, -1);
+  }
+  return { label: match[1], href };
+}
+
+/**
+ * Builds multi-line block-level Live Preview decorations via a CodeMirror `StateField`
+ * (CM6 prohibits `ViewPlugin` from producing multi-line `block: true` replace decorations):
+ * - GFM Tables (`TablePreviewWidget`)
+ * - Standalone block Images (`ImagePreviewWidget`)
+ * - Mermaid fenced code blocks (`MermaidCodeWidget`)
+ * - Multi-line `$$...$$` and `\[...\]` display math blocks (`MathWidget`)
+ */
+function buildBlockPreviewDecorations(state: EditorState, callbacks: LivePreviewCallbacks): DecorationSet {
+  const docText = state.doc.toString();
+  const frontmatterEndPos = computeFrontmatterEndPos(docText.slice(0, 16_384));
+  const isReadOnly = state.readOnly;
+  const items: Array<{ from: number; to: number; deco: Decoration }> = [];
+  const codeRanges: Array<{ from: number; to: number }> = [];
+
+  syntaxTree(state).iterate({
+    enter: (node) => {
+      if (frontmatterEndPos > 0 && node.to <= frontmatterEndPos) return;
+      const name = node.name;
+
+      if (name === 'FencedCode') {
+        codeRanges.push({ from: node.from, to: node.to });
+        if (!stateSelectionOverlaps(state, node.from, node.to)) {
+          const raw = state.doc.sliceString(node.from, node.to);
+          const firstNl = raw.indexOf('\n');
+          if (firstNl > 0) {
+            const fenceLine = raw.slice(0, firstNl).trim();
+            const langMatch = fenceLine.match(/^(?:`{3,}|~{3,})\s*([a-zA-Z0-9_-]+)/);
+            const lang = (langMatch?.[1] ?? '').toLowerCase();
+            if (lang === 'mermaid') {
+              const lastNl = raw.lastIndexOf('\n');
+              const body = lastNl > firstNl ? raw.slice(firstNl + 1, lastNl).trim() : '';
+              if (body) {
+                items.push({
+                  from: node.from,
+                  to: node.to,
+                  deco: Decoration.replace({
+                    block: true,
+                    widget: new MermaidCodeWidget(body, callbacks.labels),
+                  }),
+                });
+              }
+            }
+          }
+        }
+        return false;
+      }
+
+      if (name === 'CodeBlock' || name === 'InlineCode') {
+        codeRanges.push({ from: node.from, to: node.to });
+        return false;
+      }
+
+      if (name === 'Table') {
+        if (!stateSelectionOverlaps(state, node.from, node.to)) {
+          const raw = state.doc.sliceString(node.from, node.to);
+          items.push({
+            from: node.from,
+            to: node.to,
+            deco: Decoration.replace({
+              block: true,
+              widget: new TablePreviewWidget(raw, isReadOnly, callbacks.labels),
+            }),
+          });
+        }
+        return false;
+      }
+
+      if (name === 'Image') {
+        const line = state.doc.lineAt(node.from);
+        const isStandaloneLine =
+          node.to <= line.to && line.text.trim() === state.doc.sliceString(node.from, node.to).trim();
+        if (isStandaloneLine && !stateSelectionOverlaps(state, line.from, line.to)) {
+          const parsed = parseMarkdownImageSyntax(state.doc.sliceString(node.from, node.to));
+          if (parsed) {
+            items.push({
+              from: line.from,
+              to: line.to,
+              deco: Decoration.replace({
+                block: true,
+                widget: new ImagePreviewWidget(
+                  parsed.href,
+                  parsed.alt,
+                  parsed.title,
+                  true,
+                  callbacks.imageResolver,
+                  callbacks.labels,
+                ),
+              }),
+            });
+          }
+        }
+        return false;
+      }
+    },
+  });
+
+  // Scan document for multi-line display math blocks (`$$...$$` / `\[...\]`) outside code ranges.
+  const isInsideCode = (a: number, b: number) => codeRanges.some((r) => a < r.to && b > r.from);
+  let pos = Math.max(0, frontmatterEndPos);
+  while (pos < docText.length) {
+    const ch = docText[pos];
+    if ((ch === '$' && docText[pos + 1] === '$') || (ch === '\\' && docText[pos + 1] === '[')) {
+      const matched = blockChatMath(docText.slice(pos));
+      if (matched) {
+        const mFrom = pos;
+        const mTo = pos + matched.raw.length;
+        const spansMultipleLines = matched.raw.includes('\n');
+        const line = state.doc.lineAt(mFrom);
+        const endLine = state.doc.lineAt(Math.max(mFrom, mTo - 1));
+        const coversWholeLines =
+          docText.slice(line.from, mFrom).trim() === '' && docText.slice(mTo, endLine.to).trim() === '';
+        if (
+          (spansMultipleLines || coversWholeLines) &&
+          !isInsideCode(mFrom, mTo) &&
+          !stateSelectionOverlaps(state, line.from, endLine.to)
+        ) {
+          items.push({
+            from: line.from,
+            to: endLine.to,
+            deco: Decoration.replace({
+              block: true,
+              widget: new MathWidget(matched.tex, true),
+            }),
+          });
+          pos = endLine.to;
+          continue;
+        }
+        pos = mTo;
+        continue;
+      }
+    }
+    pos += 1;
+  }
+
+  items.sort((a, b) => a.from - b.from || a.to - b.to);
+  const builder = new RangeSetBuilder<Decoration>();
+  let lastEnd = -1;
+  for (const item of items) {
+    if (item.from < lastEnd) continue;
+    lastEnd = item.to;
+    try {
+      builder.add(item.from, item.to, item.deco);
+    } catch {
+      // Skip overlapping range safely.
+    }
+  }
+  return builder.finish();
+}
+
 /**
  * Obsidian-inspired CodeMirror 6 Live Preview extension.
  * Keeps raw Markdown as the lossless plain-text source of truth while dynamically hiding syntax
- * markers and rendering headings, checkboxes, wiki-links, horizontal rules, and KaTeX math
- * whenever the cursor is outside the corresponding syntax node.
+ * markers and rendering headings (H1-H6 + Setext), checkboxes, wiki-links, images, GFM tables,
+ * horizontal rules, Mermaid diagrams, and KaTeX math whenever the cursor is outside the node.
  */
 export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbacks = {}): Extension {
   const hiddenMark = Decoration.replace({});
+
+  const blockPreviewField = StateField.define<DecorationSet>({
+    create(state) {
+      return buildBlockPreviewDecorations(state, callbacks);
+    },
+    update(decos, tr) {
+      if (tr.docChanged || tr.selection || tr.reconfigured) {
+        return buildBlockPreviewDecorations(tr.state, callbacks);
+      }
+      return decos;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
 
   const inlinePlugin = ViewPlugin.fromClass(
     class {
@@ -227,7 +326,9 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
                 name === 'ATXHeading1' ||
                 name === 'ATXHeading2' ||
                 name === 'ATXHeading3' ||
-                name === 'ATXHeading4'
+                name === 'ATXHeading4' ||
+                name === 'ATXHeading5' ||
+                name === 'ATXHeading6'
               ) {
                 const level = name.slice(-1);
                 const line = view.state.doc.lineAt(node.from);
@@ -243,6 +344,17 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
                     items.push({ from: mark.from, to: hideTo, deco: hiddenMark });
                   }
                 }
+                return;
+              }
+
+              if (name === 'SetextHeading1' || name === 'SetextHeading2') {
+                const level = name.slice(-1);
+                const line = view.state.doc.lineAt(node.from);
+                items.push({
+                  from: line.from,
+                  to: line.from,
+                  deco: Decoration.line({ class: `cm-lp-h${level}` }),
+                });
                 return;
               }
 
@@ -283,10 +395,9 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
               if (name === 'StrongEmphasis') {
                 items.push({ from: node.from, to: node.to, deco: Decoration.mark({ class: 'cm-lp-strong' }) });
                 if (!selectionOverlaps(view, node.from, node.to)) {
-                  const raw = view.state.doc.sliceString(node.from, node.to);
-                  if (raw.length >= 4) {
-                    items.push({ from: node.from, to: node.from + 2, deco: hiddenMark });
-                    items.push({ from: node.to - 2, to: node.to, deco: hiddenMark });
+                  const marks = node.node.getChildren('EmphasisMark');
+                  for (const m of marks) {
+                    items.push({ from: m.from, to: m.to, deco: hiddenMark });
                   }
                 }
                 return;
@@ -295,10 +406,9 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
               if (name === 'Emphasis') {
                 items.push({ from: node.from, to: node.to, deco: Decoration.mark({ class: 'cm-lp-em' }) });
                 if (!selectionOverlaps(view, node.from, node.to)) {
-                  const raw = view.state.doc.sliceString(node.from, node.to);
-                  if (raw.length >= 2) {
-                    items.push({ from: node.from, to: node.from + 1, deco: hiddenMark });
-                    items.push({ from: node.to - 1, to: node.to, deco: hiddenMark });
+                  const marks = node.node.getChildren('EmphasisMark');
+                  for (const m of marks) {
+                    items.push({ from: m.from, to: m.to, deco: hiddenMark });
                   }
                 }
                 return;
@@ -307,16 +417,40 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
               if (name === 'Strikethrough') {
                 items.push({ from: node.from, to: node.to, deco: Decoration.mark({ class: 'cm-lp-strike' }) });
                 if (!selectionOverlaps(view, node.from, node.to)) {
-                  const raw = view.state.doc.sliceString(node.from, node.to);
-                  if (raw.length >= 4) {
-                    items.push({ from: node.from, to: node.from + 2, deco: hiddenMark });
-                    items.push({ from: node.to - 2, to: node.to, deco: hiddenMark });
+                  const marks = node.node.getChildren('StrikethroughMark');
+                  for (const m of marks) {
+                    items.push({ from: m.from, to: m.to, deco: hiddenMark });
                   }
                 }
                 return;
               }
 
-              if (name === 'FencedCode' || name === 'CodeBlock') {
+              if (name === 'FencedCode') {
+                codeRanges.push({ from: node.from, to: node.to });
+                const firstLine = view.state.doc.lineAt(node.from);
+                const lastLine = view.state.doc.lineAt(Math.max(node.from, node.to - 1));
+                let pos = firstLine.from;
+                while (pos <= lastLine.from && pos <= view.state.doc.length) {
+                  const ln = view.state.doc.lineAt(pos);
+                  const isEdge = ln.number === firstLine.number || ln.number === lastLine.number;
+                  items.push({
+                    from: ln.from,
+                    to: ln.from,
+                    deco: Decoration.line({
+                      class: isEdge
+                        ? ln.number === firstLine.number
+                          ? 'cm-lp-codeblock-line is-first is-fence'
+                          : 'cm-lp-codeblock-line is-last is-fence'
+                        : 'cm-lp-codeblock-line',
+                    }),
+                  });
+                  if (ln.to >= view.state.doc.length) break;
+                  pos = ln.to + 1;
+                }
+                return;
+              }
+
+              if (name === 'CodeBlock') {
                 codeRanges.push({ from: node.from, to: node.to });
                 return;
               }
@@ -325,10 +459,9 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
                 codeRanges.push({ from: node.from, to: node.to });
                 items.push({ from: node.from, to: node.to, deco: Decoration.mark({ class: 'cm-lp-code' }) });
                 if (!selectionOverlaps(view, node.from, node.to)) {
-                  const raw = view.state.doc.sliceString(node.from, node.to);
-                  if (raw.startsWith('`') && raw.endsWith('`') && raw.length >= 2) {
-                    items.push({ from: node.from, to: node.from + 1, deco: hiddenMark });
-                    items.push({ from: node.to - 1, to: node.to, deco: hiddenMark });
+                  const marks = node.node.getChildren('CodeMark');
+                  for (const m of marks) {
+                    items.push({ from: m.from, to: m.to, deco: hiddenMark });
                   }
                 }
                 return;
@@ -341,8 +474,37 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
                   items.push({
                     from: node.from,
                     to: node.to,
-                    deco: Decoration.replace({ widget: new CheckboxWidget(checked, node.from, node.to) }),
+                    deco: Decoration.replace({
+                      widget: new CheckboxWidget(checked, callbacks.onToggleCheckbox),
+                    }),
                   });
+                }
+                return;
+              }
+
+              if (name === 'Image') {
+                const line = view.state.doc.lineAt(node.from);
+                const raw = view.state.doc.sliceString(node.from, node.to);
+                const isStandaloneLine = node.to <= line.to && line.text.trim() === raw.trim();
+                // Standalone images are rendered as block widgets in `blockPreviewField`.
+                if (!isStandaloneLine && !selectionOverlaps(view, node.from, node.to)) {
+                  const parsed = parseMarkdownImageSyntax(raw);
+                  if (parsed) {
+                    items.push({
+                      from: node.from,
+                      to: node.to,
+                      deco: Decoration.replace({
+                        widget: new ImagePreviewWidget(
+                          parsed.href,
+                          parsed.alt,
+                          parsed.title,
+                          false,
+                          callbacks.imageResolver,
+                          callbacks.labels,
+                        ),
+                      }),
+                    });
+                  }
                 }
                 return;
               }
@@ -350,13 +512,13 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
               if (name === 'Link') {
                 if (!selectionOverlaps(view, node.from, node.to)) {
                   const raw = view.state.doc.sliceString(node.from, node.to);
-                  const match = raw.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-                  if (match?.[1] && match[2]) {
+                  const parsed = parseMarkdownLinkSyntax(raw);
+                  if (parsed) {
                     items.push({
                       from: node.from,
                       to: node.to,
                       deco: Decoration.replace({
-                        widget: new WikiLinkWidget(match[2], match[1], callbacks.onOpenLink),
+                        widget: new LinkWidget(parsed.href, parsed.label, false, callbacks.onOpenLink),
                       }),
                     });
                   }
@@ -365,7 +527,7 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
             },
           });
 
-          // Scan visible range for [[wiki-links]] and inline/block KaTeX math outside code blocks/spans.
+          // Scan visible range for [[wiki-links]], ==highlights==, and inline math outside code ranges.
           const isInsideCode = (a: number, b: number) => codeRanges.some((r) => a < r.to && b > r.from);
           const sliceStart = Math.max(from, frontmatterEndPos);
           if (sliceStart < to) {
@@ -384,29 +546,48 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
                 from: mFrom,
                 to: mTo,
                 deco: Decoration.replace({
-                  widget: new WikiLinkWidget(target, label, callbacks.onOpenLink),
+                  widget: new LinkWidget(target, label, true, callbacks.onOpenLink),
                 }),
               });
             }
 
-            // Guarded inline math ($...$ where not currency like $12.50)
-            const mathRe =
-              /(?<!\\)\$\$([^$\n]+?)\$\$|(?<!\\)\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s|$|[,.)]))([^$\n]+?)(?<!\s)\$/g;
-            let mm: RegExpExecArray | null;
-            while ((mm = mathRe.exec(slice)) !== null) {
-              const mFrom = sliceStart + mm.index;
-              const mTo = mFrom + mm[0].length;
-              if (isInsideCode(mFrom, mTo) || selectionOverlaps(view, mFrom, mTo)) continue;
-              const isBlock = Boolean(mm[1]);
-              const expr = (mm[1] ?? mm[2] ?? '').trim();
-              if (!expr) continue;
-              items.push({
-                from: mFrom,
-                to: mTo,
-                deco: Decoration.replace({
-                  widget: new MathWidget(expr, isBlock),
-                }),
-              });
+            const highlightRe = /(?<!\\)==([^=\n]+?)==/g;
+            let hm: RegExpExecArray | null;
+            while ((hm = highlightRe.exec(slice)) !== null) {
+              const mFrom = sliceStart + hm.index;
+              const mTo = mFrom + hm[0].length;
+              if (isInsideCode(mFrom, mTo)) continue;
+              items.push({ from: mFrom, to: mTo, deco: Decoration.mark({ class: 'cm-lp-highlight' }) });
+              if (!selectionOverlaps(view, mFrom, mTo)) {
+                items.push({ from: mFrom, to: mFrom + 2, deco: hiddenMark });
+                items.push({ from: mTo - 2, to: mTo, deco: hiddenMark });
+              }
+            }
+
+            // Inline math via shared `@tidehand/composer-kit` scanner (strict currency & CJK prose guards).
+            let cursor = 0;
+            while (cursor < slice.length) {
+              const ch = slice[cursor];
+              if (ch === '$' || (ch === '\\' && (slice[cursor + 1] === '(' || slice[cursor + 1] === '['))) {
+                const prevChar = cursor > 0 ? slice[cursor - 1] : undefined;
+                const matched = inlineChatMath(slice.slice(cursor), prevChar);
+                if (matched) {
+                  const mFrom = sliceStart + cursor;
+                  const mTo = mFrom + matched.raw.length;
+                  if (!isInsideCode(mFrom, mTo) && !selectionOverlaps(view, mFrom, mTo)) {
+                    items.push({
+                      from: mFrom,
+                      to: mTo,
+                      deco: Decoration.replace({
+                        widget: new MathWidget(matched.tex, matched.display),
+                      }),
+                    });
+                  }
+                  cursor += matched.raw.length;
+                  continue;
+                }
+              }
+              cursor += 1;
             }
           }
         }
@@ -433,19 +614,52 @@ export function createMarkdownLivePreviewExtension(callbacks: LivePreviewCallbac
     { decorations: (v) => v.decorations },
   );
 
-  return [frontmatterCollapseField, inlinePlugin];
+  return [frontmatterCollapseField, blockPreviewField, inlinePlugin];
 }
 
 /**
- * CodeMirror 6 `[[` wiki-link autocompletion querying project files.
+ * CodeMirror 6 `[[` wiki-link autocompletion querying project files and optional `#heading` anchors.
  */
-export function createWikiLinkCompletionExtension(
+export function createWikiLinkCompletionSource(
   queryFiles: (query: string) => Promise<Array<{ relPath: string; title: string; name: string }>>,
-): Extension {
-  const source = async (context: CompletionContext): Promise<CompletionResult | null> => {
+  queryHeadings?: (fileTarget: string) => Promise<Array<{ text: string; slug: string }>>,
+) {
+  return async (context: CompletionContext): Promise<CompletionResult | null> => {
     const match = context.matchBefore(/\[\[[^\]\n]*$/);
     if (!match) return null;
-    const rawQuery = match.text.slice(2).trim();
+    const rawInside = match.text.slice(2);
+    const hashIdx = rawInside.indexOf('#');
+
+    // Second-level heading completion: `[[file.md#...` or `[[#...`
+    if (hashIdx >= 0 && queryHeadings) {
+      const filePart = rawInside.slice(0, hashIdx).trim();
+      const headingQuery = rawInside
+        .slice(hashIdx + 1)
+        .trim()
+        .toLowerCase();
+      const headings = await queryHeadings(filePart);
+      const filtered = headingQuery
+        ? headings.filter(
+            (h) => h.text.toLowerCase().includes(headingQuery) || h.slug.toLowerCase().includes(headingQuery),
+          )
+        : headings;
+      const options: Completion[] = filtered.slice(0, 20).map((h) => {
+        const prefix = filePart ? `${filePart}#` : '#';
+        return {
+          label: h.text,
+          detail: `${prefix}${h.text}`,
+          type: 'keyword',
+          apply: `[[${prefix}${h.text}]]`,
+        };
+      });
+      return {
+        from: match.from,
+        options,
+        validFor: /^\[\[[^\]\n]*#[^\]\n]*$/,
+      };
+    }
+
+    const rawQuery = rawInside.trim();
     const files = await queryFiles(rawQuery);
     const options: Completion[] = files.slice(0, 20).map((f) => {
       const stem = f.name.replace(/\.(md|markdown)$/i, '');
@@ -460,85 +674,18 @@ export function createWikiLinkCompletionExtension(
     return {
       from: match.from,
       options,
-      validFor: /^\[\[[^\]\n]*$/,
+      validFor: /^\[\[[^\]#\n]*$/,
     };
   };
-
-  return autocompletion({
-    override: [source],
-    activateOnTyping: true,
-    maxRenderedOptions: 15,
-  });
 }
 
-/**
- * TideHand Editorial Theme for CodeMirror 6 using exclusively semantic CSS custom properties
- * (zero raw color literals) so Light, Dark, and High Contrast modes adapt seamlessly.
- */
-export function createTideHandCmTheme(): Extension {
-  return EditorView.theme({
-    '&': {
-      backgroundColor: 'transparent',
-      color: 'var(--text)',
-      fontSize: '14.5px',
-      lineHeight: '1.7',
-      fontFamily: 'var(--font-sans, inherit)',
-      minHeight: '360px',
-    },
-    '.cm-scroller': {
-      fontFamily: 'inherit',
-      overflow: 'auto',
-    },
-    '.cm-content': {
-      padding: '12px 4px 48px',
-      caretColor: 'var(--accent)',
-    },
-    '.cm-focused': {
-      outline: 'none',
-    },
-    '.cm-activeLine': {
-      backgroundColor: 'var(--surface-l2)',
-      borderRadius: '4px',
-    },
-    '.cm-selectionBackground, ::selection': {
-      backgroundColor: 'var(--accent-soft)',
-    },
-    '.cm-gutters': {
-      backgroundColor: 'transparent',
-      borderRight: 'none',
-      color: 'var(--muted)',
-    },
-    '.cm-panels': {
-      backgroundColor: 'var(--surface-l2)',
-      borderBottom: '1px solid var(--line)',
-      color: 'var(--text)',
-      borderRadius: '10px',
-      marginBottom: '8px',
-    },
-    '.cm-search input, .cm-search button': {
-      backgroundColor: 'var(--surface)',
-      color: 'var(--text)',
-      border: '1px solid var(--field-line)',
-      borderRadius: '6px',
-      padding: '3px 8px',
-      fontSize: '12px',
-    },
-    '.cm-tooltip.cm-tooltip-autocomplete': {
-      backgroundColor: 'var(--surface-l3)',
-      border: '1px solid var(--field-line)',
-      borderRadius: '12px',
-      boxShadow: 'var(--shadow-l3)',
-      padding: '4px',
-      overflow: 'hidden',
-    },
-    '.cm-tooltip-autocomplete ul li': {
-      padding: '6px 10px',
-      borderRadius: '8px',
-      color: 'var(--text)',
-    },
-    '.cm-tooltip-autocomplete ul li[aria-selected]': {
-      backgroundColor: 'var(--accent-soft)',
-      color: 'var(--text)',
-    },
+export function createWikiLinkCompletionExtension(
+  queryFiles: (query: string) => Promise<Array<{ relPath: string; title: string; name: string }>>,
+  queryHeadings?: (fileTarget: string) => Promise<Array<{ text: string; slug: string }>>,
+): Extension {
+  return autocompletion({
+    override: [createWikiLinkCompletionSource(queryFiles, queryHeadings)],
+    activateOnTyping: true,
+    maxRenderedOptions: 15,
   });
 }
