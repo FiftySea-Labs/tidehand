@@ -322,13 +322,14 @@ export function ProjectFrontmatterPanel(props: {
               <form class="project-property-add-form" onSubmit={(e) => void handleAddProperty(e)}>
                 <input
                   type="text"
-                  class="project-property-input"
+                  class="project-property-input is-draft"
                   placeholder={t('desktop.projects.propertyKeyPlaceholder')}
                   value={newKey()}
                   onInput={(e) => setNewKey(e.currentTarget.value)}
                   required
                 />
                 <SelectMenu
+                  class="project-property-type-select"
                   value={newType()}
                   options={[
                     { value: 'text', label: 'Text' },
@@ -343,12 +344,12 @@ export function ProjectFrontmatterPanel(props: {
                 />
                 <input
                   type="text"
-                  class="project-property-input"
+                  class="project-property-input is-draft"
                   placeholder={t('desktop.projects.propertyValuePlaceholder')}
                   value={newVal()}
                   onInput={(e) => setNewVal(e.currentTarget.value)}
                 />
-                <button type="submit" class="project-neutral-cta" style={{ height: '26px', padding: '0 10px' }}>
+                <button type="submit" class="project-neutral-cta project-property-save-btn">
                   {t('desktop.projects.saveFile')}
                 </button>
               </form>

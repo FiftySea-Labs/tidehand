@@ -41,6 +41,7 @@ import {
   pauseUnapprovedMaterializedAutomations as pauseUnapprovedMaterializedAutomationsHelper,
 } from './automations';
 import { optionalText, text, version } from '../common';
+import { resolveCallerPrincipalId } from '../entity-list-enrichment';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import { decorateProjectRun, resolveProjectPromptContext } from './decorate';
 import { createProjectFileHandlers } from './file-handlers';
@@ -862,16 +863,10 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         query: optionalText(input.query, 'query', 200),
         relPath,
         limit: typeof input.limit === 'number' ? input.limit : undefined,
-      }).map((conv) =>
-        access.excludedSubdirs.length > 0
-          ? {
-              ...conv,
-              referencedRelPaths: conv.referencedRelPaths.filter(
-                (rel) => !isPathInExcludedSubdir(project.rootPath, rel, access.excludedSubdirs),
-              ),
-            }
-          : conv,
-      );
+        includeArchived: input.includeArchived === true,
+        callerPrincipalId: resolveCallerPrincipalId(input),
+        excludedSubdirs: access.excludedSubdirs,
+      });
       return { conversations };
     },
     'projects.conversations.forFile': (input) => {
@@ -884,16 +879,11 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       ) {
         return { conversations: [] };
       }
-      const conversations = listProjectConversations(store, project, { relPath }).map((conv) =>
-        access.excludedSubdirs.length > 0
-          ? {
-              ...conv,
-              referencedRelPaths: conv.referencedRelPaths.filter(
-                (rel) => !isPathInExcludedSubdir(project.rootPath, rel, access.excludedSubdirs),
-              ),
-            }
-          : conv,
-      );
+      const conversations = listProjectConversations(store, project, {
+        relPath,
+        callerPrincipalId: resolveCallerPrincipalId(input),
+        excludedSubdirs: access.excludedSubdirs,
+      });
       return { conversations };
     },
     'projects.conversations.evaluateRollover': (input) =>

@@ -1,7 +1,8 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import type { ProjectEditorMode } from './editor/ProjectMarkdownEditor';
@@ -50,27 +51,8 @@ export function ProjectFileToolbar(props: {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [exportOpen, setExportOpen] = createSignal(false);
-
-  createEffect(
-    () => exportOpen(),
-    (isOpen) => {
-      if (!isOpen) return;
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') setExportOpen(false);
-      };
-      const onPointerDown = (e: MouseEvent) => {
-        const target = e.target as HTMLElement | null;
-        if (target?.closest('.project-export-popover') || target?.closest('.project-export-trigger')) return;
-        setExportOpen(false);
-      };
-      window.addEventListener('keydown', onKey);
-      window.addEventListener('pointerdown', onPointerDown);
-      return () => {
-        window.removeEventListener('keydown', onKey);
-        window.removeEventListener('pointerdown', onPointerDown);
-      };
-    },
-  );
+  let exportBtnRef: HTMLButtonElement | undefined;
+  let relatedBtnRef: HTMLButtonElement | undefined;
 
   return (
     <div class="project-file-toolbar">
@@ -136,59 +118,68 @@ export function ProjectFileToolbar(props: {
           </Show>
 
           <Show when={props.isMarkdownFile && (props.onCopyRichText || props.onExportHtml || props.onExportPdf)}>
-            <div style={{ position: 'relative' }}>
-              <button
-                type="button"
-                class="icon-button project-export-trigger"
-                title={t('desktop.projects.exportDoc')}
-                onClick={() => setExportOpen((v) => !v)}
-              >
-                <Icon name="upload" size="xs" />
-              </button>
-              <Show when={exportOpen()}>
-                <div class="project-anchored-popover is-right project-export-popover">
-                  <Show when={props.onCopyRichText}>
-                    <button
-                      type="button"
-                      class="project-popover-item"
-                      onClick={() => {
-                        setExportOpen(false);
-                        props.onCopyRichText?.();
-                      }}
-                    >
-                      <Icon name="copy" size="sm" />
-                      <span>{t('desktop.projects.exportCopyRichText')}</span>
-                    </button>
-                  </Show>
-                  <Show when={props.onExportHtml}>
-                    <button
-                      type="button"
-                      class="project-popover-item"
-                      onClick={() => {
-                        setExportOpen(false);
-                        props.onExportHtml?.();
-                      }}
-                    >
-                      <Icon name="file" size="sm" />
-                      <span>{t('desktop.projects.exportHtml')}</span>
-                    </button>
-                  </Show>
-                  <Show when={!remote.isRemote() && props.onExportPdf}>
-                    <button
-                      type="button"
-                      class="project-popover-item"
-                      onClick={() => {
-                        setExportOpen(false);
-                        props.onExportPdf?.();
-                      }}
-                    >
-                      <Icon name="filePdf" size="sm" />
-                      <span>{t('desktop.projects.exportPdf')}</span>
-                    </button>
-                  </Show>
-                </div>
+            <button
+              ref={exportBtnRef}
+              type="button"
+              class={['icon-button project-export-trigger', { 'is-active': exportOpen() }]}
+              aria-expanded={exportOpen() ? 'true' : 'false'}
+              aria-haspopup="menu"
+              title={t('desktop.projects.exportDoc')}
+              onClick={() => setExportOpen((v) => !v)}
+            >
+              <Icon name="upload" size="xs" />
+            </button>
+            <AnchoredMenuPortal
+              open={exportOpen()}
+              anchorEl={exportBtnRef}
+              align="end"
+              minWidth={188}
+              class="project-portal-menu project-export-popover"
+              onClose={() => setExportOpen(false)}
+            >
+              <Show when={props.onCopyRichText}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="project-popover-item"
+                  onClick={() => {
+                    setExportOpen(false);
+                    props.onCopyRichText?.();
+                  }}
+                >
+                  <Icon name="copy" size="sm" />
+                  <span>{t('desktop.projects.exportCopyRichText')}</span>
+                </button>
               </Show>
-            </div>
+              <Show when={props.onExportHtml}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="project-popover-item"
+                  onClick={() => {
+                    setExportOpen(false);
+                    props.onExportHtml?.();
+                  }}
+                >
+                  <Icon name="file" size="sm" />
+                  <span>{t('desktop.projects.exportHtml')}</span>
+                </button>
+              </Show>
+              <Show when={!remote.isRemote() && props.onExportPdf}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="project-popover-item"
+                  onClick={() => {
+                    setExportOpen(false);
+                    props.onExportPdf?.();
+                  }}
+                >
+                  <Icon name="filePdf" size="sm" />
+                  <span>{t('desktop.projects.exportPdf')}</span>
+                </button>
+              </Show>
+            </AnchoredMenuPortal>
           </Show>
 
           <Show when={props.onQuoteFileToChat}>
@@ -230,37 +221,50 @@ export function ProjectFileToolbar(props: {
             </button>
           </Show>
 
-          <button type="button" class="project-ghost-btn" onClick={props.onToggleRelated}>
+          <button
+            ref={relatedBtnRef}
+            type="button"
+            class={['project-ghost-btn', { 'is-active': props.relatedOpen }]}
+            aria-expanded={props.relatedOpen ? 'true' : 'false'}
+            aria-haspopup="menu"
+            onClick={props.onToggleRelated}
+          >
             <Icon name="history" size="xs" />
             <span>{t('desktop.projects.relatedConversations', { count: props.relatedList.length })}</span>
             <Icon name="down" size="xs" />
           </button>
-          <Show when={props.relatedOpen}>
-            <div class="project-anchored-popover is-right">
-              <Show
-                when={props.relatedList.length > 0}
-                fallback={<p class="sidebar-empty">{t('desktop.projects.noRelatedConversations')}</p>}
-              >
-                <For each={props.relatedList}>
-                  {(conv) => (
-                    <button
-                      type="button"
-                      class="project-popover-item"
-                      onClick={() => {
-                        props.onCloseRelated();
-                        props.onOpenConversation(conv);
-                      }}
-                    >
-                      <Icon name="chat" size="sm" />
-                      <span>
-                        {conv.title} · {conv.entityName}
-                      </span>
-                    </button>
-                  )}
-                </For>
-              </Show>
-            </div>
-          </Show>
+          <AnchoredMenuPortal
+            open={props.relatedOpen}
+            anchorEl={relatedBtnRef}
+            align="end"
+            minWidth={240}
+            class="project-portal-menu"
+            onClose={props.onCloseRelated}
+          >
+            <Show
+              when={props.relatedList.length > 0}
+              fallback={<p class="sidebar-empty">{t('desktop.projects.noRelatedConversations')}</p>}
+            >
+              <For each={props.relatedList}>
+                {(conv) => (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="project-popover-item"
+                    onClick={() => {
+                      props.onCloseRelated();
+                      props.onOpenConversation(conv);
+                    }}
+                  >
+                    <Icon name="chat" size="sm" />
+                    <span>
+                      {conv.title} · {conv.entityName}
+                    </span>
+                  </button>
+                )}
+              </For>
+            </Show>
+          </AnchoredMenuPortal>
 
           <Show when={props.canEditCurrentFile && (!props.file?.csvPreview || props.rawCsvMode)}>
             <Show

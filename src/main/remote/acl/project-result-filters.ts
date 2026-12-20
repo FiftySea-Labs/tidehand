@@ -164,7 +164,11 @@ function filterProjectConversations(
       filtered.push(row);
     }
   }
-  return { ...obj, conversations: filtered };
+  const requestedLimit =
+    typeof input.limit === 'number' && Number.isFinite(input.limit)
+      ? Math.max(1, Math.min(200, Math.trunc(input.limit)))
+      : 100;
+  return { ...obj, conversations: filtered.slice(0, requestedLimit) };
 }
 
 export function resolveTurnChangeSetProject(

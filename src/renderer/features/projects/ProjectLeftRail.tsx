@@ -11,9 +11,11 @@ import { COMPOSER_FILE_DRAG_MIME, encodeComposerFileDrag } from '../bots/files/f
 import type { Bot } from '../bots/live-types';
 import type { GroupChat } from '../groups/live-types';
 import { ProjectChangeDiffModal } from './ProjectChangeDiffModal';
+import { ProjectConversationsPanel } from './ProjectConversationsPanel';
 import { ProjectSearchPanel } from './ProjectSearchPanel';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import type {
+  ProjectActiveEntity,
   ProjectActiveSelection,
   ProjectConversationSummary,
   ProjectFileEntry,
@@ -45,16 +47,6 @@ function iconForEntry(entry: ProjectFileEntry): IconName {
   return 'file';
 }
 
-function formatShortTime(ts: number): string {
-  if (!ts) return '';
-  const d = new Date(ts);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) {
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  }
-  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 function extractDroppedLocalPaths(files: FileList | null): string[] {
   if (!files) return [];
   const resolver = typeof window !== 'undefined' ? window.tidehand?.getPathForFile : undefined;
@@ -74,9 +66,13 @@ export function ProjectLeftRail(props: {
   onRailTabChange: (tab: ProjectLeftRailTab) => void;
   selection: ProjectActiveSelection | undefined;
   onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
+  activeEntity: ProjectActiveEntity;
   activeSessionId?: string;
+  inboxDir?: string;
   onSelectConversation: (conv: ProjectConversationSummary) => void;
-  onNewConversation: () => void;
+  onNewConversation: (targetEntity?: ProjectActiveEntity) => void;
+  onConversationRemoved: (removedSessionId: string, fallbackSessionId: string | undefined) => void;
+  onPromoteToFlow?: (conv: ProjectConversationSummary) => void;
   onOpenSearch: (initialQuery?: string) => void;
   onQuoteFileToChat?: (relPath: string) => void;
   canWrite: boolean;
@@ -99,8 +95,6 @@ export function ProjectLeftRail(props: {
   const [trashTarget, setTrashTarget] = createSignal<ProjectFileEntry>();
   const [changesOpen, setChangesOpen] = createSignal(false);
   const [inspectChangeSet, setInspectChangeSet] = createSignal<TurnChangeSetSummary>();
-  const [convSearch, setConvSearch] = createSignal('');
-  const [convEntityFilter, setConvEntityFilter] = createSignal<string>('all');
   const [fileSearch, setFileSearch] = createSignal('');
   const [dropTargetDir, setDropTargetDir] = createSignal<string | null>(null);
 
@@ -143,17 +137,6 @@ export function ProjectLeftRail(props: {
       filter: filter(),
       sort: sort(),
       _tick: props.fileRefreshTick,
-    }),
-    true,
-  );
-
-  const conversations = createHostQuery<{ conversations: ProjectConversationSummary[] }>(
-    'projects.conversations.list',
-    () => ({
-      projectId: props.project.id,
-      query: convSearch().trim() || undefined,
-      entityId: convEntityFilter() === 'all' ? undefined : convEntityFilter(),
-      limit: 60,
     }),
     true,
   );
@@ -369,18 +352,6 @@ export function ProjectLeftRail(props: {
     }
   }
 
-  const boundEntityChips = createMemo(() => {
-    const out: Array<{ id: string; name: string }> = [];
-    const botIds = new Set([props.project.leadBotId, ...(props.project.memberBotIds ?? [])]);
-    for (const bot of props.bots) {
-      if (botIds.has(bot.id)) out.push({ id: bot.id, name: bot.name });
-    }
-    for (const gc of props.groupChats) {
-      if (props.project.groupChatIds?.includes(gc.id)) out.push({ id: gc.id, name: gc.name });
-    }
-    return out;
-  });
-
   function renderTreeRows(entries: readonly ProjectFileEntry[], depth: number) {
     return (
       <For each={entries}>
@@ -595,71 +566,25 @@ export function ProjectLeftRail(props: {
       <Show
         when={props.railTab === 'files'}
         fallback={
-          <>
-            <div class="project-conv-search">
-              <input
-                type="search"
-                value={convSearch()}
-                placeholder={t('desktop.projects.searchConversations')}
-                onInput={(e) => setConvSearch(e.currentTarget.value)}
-              />
-              <button
-                type="button"
-                class="icon-button"
-                title={t('desktop.projects.newConversation')}
-                onClick={props.onNewConversation}
-              >
-                <Icon name="plus" size="sm" />
-              </button>
-            </div>
-            <div class="project-rail-toolbar">
-              <div class="project-filter-pills">
-                <button
-                  type="button"
-                  class={['project-filter-pill', { 'is-active': convEntityFilter() === 'all' }]}
-                  onClick={() => setConvEntityFilter('all')}
-                >
-                  {t('desktop.projects.allMembers')}
-                </button>
-                <For each={boundEntityChips()}>
-                  {(chip) => (
-                    <button
-                      type="button"
-                      class={['project-filter-pill', { 'is-active': convEntityFilter() === chip.id }]}
-                      onClick={() => setConvEntityFilter(chip.id)}
-                    >
-                      {chip.name}
-                    </button>
-                  )}
-                </For>
-              </div>
-            </div>
-            <div class="project-rail-scroll">
-              <Show
-                when={(conversations.data()?.conversations?.length ?? 0) > 0}
-                fallback={<p class="sidebar-empty">{t('desktop.projects.noConversations')}</p>}
-              >
-                <For each={conversations.data()?.conversations ?? []}>
-                  {(conv) => (
-                    <button
-                      type="button"
-                      class={['project-conv-row', { 'is-selected': props.activeSessionId === conv.sessionId }]}
-                      onClick={() => props.onSelectConversation(conv)}
-                    >
-                      <span class="project-conv-row-top">
-                        <span class="project-conv-title">{conv.title}</span>
-                        <span class="project-conv-time">{formatShortTime(conv.updatedAt)}</span>
-                      </span>
-                      <span class="project-conv-meta">
-                        {conv.entityName}
-                        {conv.referencedRelPaths.length > 0 ? ` · ${conv.referencedRelPaths[0]}` : ''}
-                      </span>
-                    </button>
-                  )}
-                </For>
-              </Show>
-            </div>
-          </>
+          <ProjectConversationsPanel
+            project={props.project}
+            bots={props.bots}
+            groupChats={props.groupChats}
+            activeEntity={props.activeEntity}
+            activeSessionId={props.activeSessionId}
+            openedFileRelPath={props.selection?.kind === 'file' ? props.selection.relPath : undefined}
+            inboxDir={props.inboxDir}
+            canWrite={props.canWrite}
+            onSelectConversation={props.onSelectConversation}
+            onNewConversation={props.onNewConversation}
+            onConversationRemoved={props.onConversationRemoved}
+            onOpenFile={(relPath) => props.onSelectEntry({ kind: 'file', relPath })}
+            onPromoteToFlow={props.onPromoteToFlow}
+            onFilesMutated={() => {
+              props.onFilesMutated();
+              rootDir.refresh();
+            }}
+          />
         }
       >
         <Show when={Boolean(props.selection)}>
@@ -778,27 +703,29 @@ export function ProjectLeftRail(props: {
                 onDrop={(e) => void handleDropOnDir(e, '')}
               >
                 <Show when={(rootDir.data()?.pinnedEntries?.length ?? 0) > 0}>
-                  <div class="project-rail-section-label">{t('desktop.projects.pinnedFiles')}</div>
-                  <For each={rootDir.data()?.pinnedEntries ?? []}>
-                    {(entry) => {
-                      const parentHint = entry.relPath.includes('/')
-                        ? entry.relPath.slice(0, entry.relPath.lastIndexOf('/')).split('/').pop()
-                        : undefined;
-                      return (
-                        <div
-                          class={['project-tree-row', { 'is-selected': props.selection?.relPath === entry.relPath }]}
-                          title={entry.relPath}
-                          onClick={() => props.onSelectEntry({ kind: 'file', relPath: entry.relPath })}
-                        >
-                          <Icon name="pin" size="xs" />
-                          <span class="project-tree-name">{entry.name}</span>
-                          <Show when={parentHint}>
-                            <span class="project-tree-tag">{parentHint}</span>
-                          </Show>
-                        </div>
-                      );
-                    }}
-                  </For>
+                  <div class="project-rail-pinned-group">
+                    <div class="project-rail-section-label">{t('desktop.projects.pinnedFiles')}</div>
+                    <For each={rootDir.data()?.pinnedEntries ?? []}>
+                      {(entry) => {
+                        const parentHint = entry.relPath.includes('/')
+                          ? entry.relPath.slice(0, entry.relPath.lastIndexOf('/')).split('/').pop()
+                          : undefined;
+                        return (
+                          <div
+                            class={['project-tree-row', { 'is-selected': props.selection?.relPath === entry.relPath }]}
+                            title={entry.relPath}
+                            onClick={() => props.onSelectEntry({ kind: 'file', relPath: entry.relPath })}
+                          >
+                            <Icon name="pin" size="xs" filled />
+                            <span class="project-tree-name">{entry.name}</span>
+                            <Show when={parentHint}>
+                              <span class="project-tree-tag">{parentHint}</span>
+                            </Show>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
                 </Show>
 
                 <Show

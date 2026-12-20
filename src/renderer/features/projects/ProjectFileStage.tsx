@@ -30,7 +30,6 @@ import {
 import {
   analyzeProjectImageFile,
   appendClippedPdfQuoteToNotes,
-  attachPopoverDismissListeners,
   attachUnsavedBeforeUnloadGuard,
   checkExternalFileConflict,
   createProjectConflictCopyFile,
@@ -140,16 +139,6 @@ export function ProjectFileStage(props: {
     localContent: string;
   }>();
   const [pendingNav, setPendingNav] = createSignal<ProjectActiveSelection | null | undefined>(undefined);
-
-  createEffect(
-    () => relatedOpen(),
-    (isOpen) =>
-      isOpen
-        ? attachPopoverDismissListeners(['.project-anchored-popover', '.project-ghost-btn'], () =>
-            setRelatedOpen(false),
-          )
-        : undefined,
-  );
 
   const dirQuery = createHostQuery<ProjectListDirResponse>(
     'projects.files.listDir',

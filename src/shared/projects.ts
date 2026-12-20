@@ -1,3 +1,4 @@
+import type { ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import type { Item } from './host';
 
 export const PROJECT_MANIFEST_SCHEMA_VERSION = 1;
@@ -301,6 +302,13 @@ export interface ProjectConversationSummary {
   referencedRelPaths: string[];
   rolloverFromSessionId?: string;
   hasHandoffSummary: boolean;
+  purpose?: 'chat' | 'schedule' | 'call' | 'channel';
+  archived?: boolean;
+  pinned?: boolean;
+  version?: number;
+  forkedFromSessionId?: string;
+  matchedSnippet?: string;
+  runtimeSummary?: ConversationRuntimeSummary;
 }
 
 export interface ProjectRolloverEvaluation {
