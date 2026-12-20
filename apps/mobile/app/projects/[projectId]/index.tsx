@@ -1,18 +1,22 @@
 import { resolveProjectRelativeHref, type StructuredContextRef } from '@tidehand/composer-kit';
 import { useIsFocused } from '@react-navigation/native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { FlowRunInputSheet } from '../../../src/components/FlowRunInputSheet';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
+import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { mobileToast } from '../../../src/components/toast';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { EmbeddedBotChatView } from '../../../src/features/bots/EmbeddedBotChatView';
+import type { MobileFlowSummary } from '../../../src/features/flows/flowStore';
 import { EmbeddedGroupChatView } from '../../../src/features/groups/EmbeddedGroupChatView';
 import { MobileConflictSheet } from '../../../src/features/projects/editor/MobileConflictSheet';
 import { useMobileProjectFileEditing } from '../../../src/features/projects/editor/useMobileProjectFileEditing';
 import { MobileProjectConversationsSheet } from '../../../src/features/projects/MobileProjectConversationsSheet';
+import { MobileProjectDirectoryPickerSheet } from '../../../src/features/projects/MobileProjectDirectoryPickerSheet';
 import {
   MobileProjectComposerCollar,
   MobileProjectDetailHeader,
@@ -23,6 +27,7 @@ import {
   MobileProjectStudioLanding,
   MobileSlidingSegmentedControl,
 } from '../../../src/features/projects/MobileProjectPrimitives';
+import { MobileProjectSettingsSheet } from '../../../src/features/projects/MobileProjectSettingsSheet';
 import {
   filterProjectQuickActionsByAcl,
   resolveMobileProjectPermissions,
@@ -83,7 +88,7 @@ type PhoneTab = 'chat' | 'files' | 'flows' | 'tasks';
 type PadRailTab = 'files' | 'history' | 'flows' | 'tasks';
 
 export default function ProjectDetailScreen() {
-  const { projectId } = useLocalSearchParams<{ projectId: string }>();
+  const { projectId, file: initialFileParam } = useLocalSearchParams<{ projectId: string; file?: string }>();
   const router = useRouter();
   const isFocused = useIsFocused();
   const { theme } = useMobileTheme();
@@ -91,6 +96,19 @@ export default function ProjectDetailScreen() {
   const {
     getProject,
     updateProject,
+    archiveProject,
+    deleteProject,
+    linkProjectEntity,
+    unlinkProjectEntity,
+    listProjectMemoryFiles,
+    deleteProjectMemoryFile,
+    listProjectMemoryProposals,
+    applyProjectMemoryProposal,
+    rejectProjectMemoryProposal,
+    exportProjectConfigBundle,
+    importProjectConfigBundle,
+    rebuildProjectIndex,
+    getProjectPropertiesSummary,
     listProjectDir,
     readProjectFile,
     writeProjectFile,
@@ -127,7 +145,12 @@ export default function ProjectDetailScreen() {
     startProjectWatch,
     createBotConversation,
     createGroupSession,
+    listBotConversations,
+    uploadAttachment,
     runScheduleNow,
+    toggleSchedule,
+    previewSchedule,
+    saveSchedule,
     startFlow,
   } = useRemoteActions();
 
@@ -152,7 +175,9 @@ export default function ProjectDetailScreen() {
       projectFsEvent: fsEventKey ? s.projectFsEventsByKey[fsEventKey] : undefined,
     })),
   );
-  const flows = useFlowStore((s) => s.flows);
+  const { flows, schedules: globalSchedules } = useFlowStore(
+    useShallow((s) => ({ flows: s.flows, schedules: s.schedules })),
+  );
   const isOnline = connectionState.kind === 'online';
   const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
   const cacheFence = useMemo(
@@ -183,7 +208,12 @@ export default function ProjectDetailScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<MobileProjectSearchFileHit[]>([]);
   const [searchConvs, setSearchConvs] = useState<MobileProjectConversationSummary[]>([]);
+  const [topTags, setTopTags] = useState<Array<{ tag: string; count: number }>>([]);
   const [historySheetOpen, setHistorySheetOpen] = useState(false);
+  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
+  const [movePickerOpen, setMovePickerOpen] = useState(false);
+  const [runInputFlow, setRunInputFlow] = useState<MobileFlowSummary | null>(null);
+  const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false);
   const [dirData, setDirData] = useState<MobileProjectDirResponse | null>(null);
   const [openedFile, setOpenedFile] = useState<MobileProjectFileReadResult | null>(null);
   const [openedOffline, setOpenedOffline] = useState(false);
@@ -198,9 +228,6 @@ export default function ProjectDetailScreen() {
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsName, setSettingsName] = useState('');
-  const [settingsMemory, setSettingsMemory] = useState('');
-  const [settingsMemSha, setSettingsMemSha] = useState('');
   const [entryMenuTarget, setEntryMenuTarget] = useState<MobileProjectFileEntry | null>(null);
   const [entryDialog, setEntryDialog] = useState<MobileProjectEntryDialogState>(null);
   const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
@@ -336,6 +363,24 @@ export default function ProjectDetailScreen() {
 
   useEffect(() => void refreshMetadata(), [refreshMetadata]);
   useEffect(() => void refreshDir(), [refreshDir]);
+
+  useEffect(() => {
+    if (!projectId || !supportsV2 || !isOnline) {
+      setTopTags([]);
+      return;
+    }
+    let cancelled = false;
+    void getProjectPropertiesSummary(projectId)
+      .then((res) => {
+        if (!cancelled) setTopTags(res.tags ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setTopTags([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [getProjectPropertiesSummary, isOnline, projectId, supportsV2]);
 
   const handleReloadOpenedFile = useCallback(
     (relPath: string) => {
@@ -482,6 +527,15 @@ export default function ProjectDetailScreen() {
     ],
   );
 
+  const openedInitialFileRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!projectId || !initialFileParam || openedInitialFileRef.current === `${projectId}:${initialFileParam}`) return;
+    openedInitialFileRef.current = `${projectId}:${initialFileParam}`;
+    void openFileRelPath(initialFileParam, false).then(() => {
+      if (!useWideSplit) setPhoneTab('files');
+    });
+  }, [initialFileParam, openFileRelPath, projectId, useWideSplit]);
+
   const handleViewerPatchFrontmatter = useCallback(
     async (patch: Record<string, MobileProjectFrontmatterValue | null>) => {
       if (!projectId || !openedFile) return;
@@ -537,20 +591,10 @@ export default function ProjectDetailScreen() {
     [language, patchProjectFrontmatter, projectId, refreshDir, supportsV2, updateProjectFrontmatter],
   );
 
-  const openSettingsSheet = useCallback(async () => {
+  const openSettingsSheet = useCallback(() => {
     if (!projectId || !detail) return;
-    setSettingsName(detail.project.name);
     setSettingsOpen(true);
-    if (!isOnline) return;
-    try {
-      const mem = await readProjectMemory(projectId);
-      setSettingsMemory(mem.content ?? '');
-      setSettingsMemSha(mem.sha256 ?? '');
-    } catch {
-      setSettingsMemory('');
-      setSettingsMemSha('');
-    }
-  }, [detail, isOnline, projectId, readProjectMemory]);
+  }, [detail, projectId]);
 
   const submitEntryDialog = useCallback(async () => {
     if (!projectId || !entryDialog) return;
@@ -1030,6 +1074,7 @@ export default function ProjectDetailScreen() {
       searchQuery={searchQuery}
       searchHits={searchHits}
       searchConversations={searchConvs}
+      topTags={topTags}
       supportsSearch={supportsV2}
       canEdit={canEdit}
       canAddFiles={canEdit}
@@ -1189,6 +1234,16 @@ export default function ProjectDetailScreen() {
       canRun={isOnline && canChatInProject}
       onApprove={handleApproveAutomation}
       onRunNow={handleRunScheduleNow}
+      onToggleScheduleEnabled={async (scheduleId) => {
+        const rule = globalSchedules.find((s) => s.id === scheduleId);
+        if (!rule) return;
+        await toggleSchedule(rule);
+        await refreshMetadata();
+      }}
+      onOpenScheduleDetail={(scheduleId) => {
+        router.push(`/schedules/${encodeURIComponent(scheduleId)}` as Href);
+      }}
+      onNewSchedule={() => setScheduleEditorOpen(true)}
       onLoadChangeDetail={(changeSetId) => getProjectChange(projectId!, changeSetId)}
       onUndoChangeSet={async (changeSetId) => {
         await undoProjectChange(projectId!, changeSetId);
@@ -1241,10 +1296,11 @@ export default function ProjectDetailScreen() {
         activeGroupMembers={activeGroupMembers}
         activeName={activeName}
         onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
+        onSwitchProject={projects.length > 1 ? () => setProjectSwitcherOpen(true) : undefined}
         onCreateFreshSession={() => void handleCreateFreshSession()}
         onOpenHistory={() => setHistorySheetOpen(true)}
         onOpenSwitcher={() => setSwitcherOpen(true)}
-        onOpenSettings={() => void openSettingsSheet()}
+        onOpenSettings={openSettingsSheet}
       />
 
       {!isOnline ? (
@@ -1314,7 +1370,15 @@ export default function ProjectDetailScreen() {
                 language={language}
                 flows={projectFlows}
                 canRun={isOnline && canChatInProject}
+                isOwner={Boolean(effectiveAcl?.isOwner) && isOnline}
+                onOpenFlow={(fid) => router.push(`/flows/${encodeURIComponent(fid)}` as Href)}
+                onManageFlows={openSettingsSheet}
                 onRunFlow={async (fid) => {
+                  const targetFlow = projectFlows.find((f) => f.id === fid);
+                  if (targetFlow && ((targetFlow.inputFields?.length ?? 0) > 0 || targetFlow.cachedHasInputs)) {
+                    setRunInputFlow(targetFlow);
+                    return;
+                  }
                   await startFlow(fid, {});
                 }}
               />
@@ -1355,7 +1419,15 @@ export default function ProjectDetailScreen() {
               language={language}
               flows={projectFlows}
               canRun={isOnline && canChatInProject}
+              isOwner={Boolean(effectiveAcl?.isOwner) && isOnline}
+              onOpenFlow={(fid) => router.push(`/flows/${encodeURIComponent(fid)}` as Href)}
+              onManageFlows={openSettingsSheet}
               onRunFlow={async (fid) => {
+                const targetFlow = projectFlows.find((f) => f.id === fid);
+                if (targetFlow && ((targetFlow.inputFields?.length ?? 0) > 0 || targetFlow.cachedHasInputs)) {
+                  setRunInputFlow(targetFlow);
+                  return;
+                }
                 await startFlow(fid, {});
               }}
             />
@@ -1378,6 +1450,13 @@ export default function ProjectDetailScreen() {
           setActiveSessionId(undefined);
           setSwitcherOpen(false);
         }}
+        projectSwitcherOpen={projectSwitcherOpen}
+        onCloseProjectSwitcher={() => setProjectSwitcherOpen(false)}
+        allProjects={projects}
+        currentProjectId={projectId}
+        onSelectProject={(nextId) =>
+          fileEditing.confirmLeaveIfDirty(() => router.replace(`/projects/${encodeURIComponent(nextId)}` as Href))
+        }
         captureSheet={captureSheet}
         onChangeCaptureText={(text) => setCaptureSheet((cur) => (cur ? { ...cur, text } : null))}
         onCloseCapture={() => setCaptureSheet(null)}
@@ -1392,6 +1471,7 @@ export default function ProjectDetailScreen() {
           const parent = target.relPath.includes('/') ? target.relPath.slice(0, target.relPath.lastIndexOf('/')) : '';
           setEntryDialog({ mode: 'move', entry: target, value: parent });
         }}
+        onBrowseMoveDir={() => setMovePickerOpen(true)}
         onDeleteEntry={(target) => {
           if (!projectId) return;
           Alert.alert(
@@ -1415,31 +1495,108 @@ export default function ProjectDetailScreen() {
         entryDialog={entryDialog}
         onChangeEntryDialog={setEntryDialog}
         onSubmitEntryDialog={() => void submitEntryDialog()}
-        settingsOpen={settingsOpen}
-        onCloseSettings={() => setSettingsOpen(false)}
-        settingsName={settingsName}
-        onChangeSettingsName={setSettingsName}
-        settingsMemory={settingsMemory}
-        onChangeSettingsMemory={setSettingsMemory}
-        onSaveSettings={() => {
+      />
+
+      <MobileProjectSettingsSheet
+        visible={settingsOpen}
+        theme={theme}
+        language={language}
+        detail={detail}
+        supportsV2={supportsV2}
+        allBots={bots}
+        allGroups={groupChats}
+        allFlows={flows}
+        onListDir={(d) => listProjectDir({ projectId: projectId!, relDir: d })}
+        onUpdateProject={async (patch) => {
           if (!projectId || !detail) return;
-          void (async () => {
-            try {
-              if (settingsName.trim() && settingsName.trim() !== detail.project.name) {
-                await updateProject({ projectId, expectedVersion: detail.project.version, name: settingsName.trim() });
-              }
-              await writeProjectMemory({
-                projectId,
-                content: settingsMemory,
-                expectedSha256: settingsMemSha || undefined,
-              });
-              setSettingsOpen(false);
-              await refreshMetadata();
-            } catch (err) {
-              Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-            }
-          })();
+          await updateProject({ projectId, expectedVersion: detail.project.version, ...patch });
+          await refreshMetadata();
         }}
+        onLinkEntity={async (kind, entityId) => {
+          if (!projectId) return;
+          await linkProjectEntity({ projectId, kind, entityId });
+          await refreshMetadata();
+        }}
+        onUnlinkEntity={async (kind, entityId) => {
+          if (!projectId) return;
+          await unlinkProjectEntity({ projectId, kind, entityId });
+          await refreshMetadata();
+        }}
+        onReadMemory={(fileName) => readProjectMemory(projectId!, fileName)}
+        onWriteMemory={async (content, expectedSha256, fileName) => {
+          await writeProjectMemory({ projectId: projectId!, content, expectedSha256, fileName });
+        }}
+        onListMemoryFiles={() => listProjectMemoryFiles(projectId!)}
+        onDeleteMemoryFile={async (fileName) => {
+          await deleteProjectMemoryFile(projectId!, fileName);
+        }}
+        onListProposals={() => listProjectMemoryProposals(projectId!, 'pending')}
+        onApplyProposal={async (proposalId, forceOverwrite) => {
+          await applyProjectMemoryProposal({ projectId: projectId!, proposalId, forceOverwrite });
+          await refreshMetadata();
+        }}
+        onRejectProposal={async (proposalId) => {
+          await rejectProjectMemoryProposal({ projectId: projectId!, proposalId });
+          await refreshMetadata();
+        }}
+        onRebuildIndex={supportsV2 ? () => rebuildProjectIndex(projectId!) : undefined}
+        onExportBundle={() => exportProjectConfigBundle(projectId!)}
+        onImportBundle={async (bundle) => {
+          await importProjectConfigBundle({ projectId: projectId!, bundle });
+          await refreshMetadata();
+        }}
+        onArchiveProject={async (archived) => {
+          await archiveProject({ projectId: projectId!, archived });
+          router.back();
+        }}
+        onDeleteProject={async (removeMetadataDir) => {
+          await deleteProject({ projectId: projectId!, removeMetadataDir });
+          router.back();
+        }}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <MobileProjectDirectoryPickerSheet
+        visible={movePickerOpen}
+        theme={theme}
+        language={language}
+        title={tMobile(language, 'mobile.projects.move')}
+        initialDir={entryDialog?.mode === 'move' ? entryDialog.value : ''}
+        onListDir={(d) => listProjectDir({ projectId: projectId!, relDir: d })}
+        onSelectSingle={(dir) => {
+          setEntryDialog((cur) => (cur?.mode === 'move' ? { ...cur, value: dir } : cur));
+        }}
+        onClose={() => setMovePickerOpen(false)}
+      />
+
+      <FlowRunInputSheet
+        visible={Boolean(runInputFlow)}
+        language={language}
+        flow={runInputFlow}
+        onUploadAttachment={uploadAttachment}
+        onStartFlow={(flowId, payload, fields, opts) => startFlow(flowId, payload, fields, opts)}
+        onStarted={(runId) => {
+          setRunInputFlow(null);
+          router.push(`/runs/${encodeURIComponent(runId)}` as Href);
+        }}
+        onClose={() => setRunInputFlow(null)}
+      />
+
+      <ScheduleEditorModal
+        visible={scheduleEditorOpen}
+        language={language}
+        bots={bots}
+        flows={flows}
+        sessions={[]}
+        onLoadBotSessions={listBotConversations}
+        defaultTarget={detail?.project.leadBotId ? { mode: 'bot', targetId: detail.project.leadBotId } : undefined}
+        onPreview={previewSchedule}
+        onSave={async (input) => {
+          const saved = await saveSchedule({ ...input, ...(projectId ? { projectId } : {}) });
+          await refreshMetadata();
+          return saved;
+        }}
+        onClose={() => setScheduleEditorOpen(false)}
       />
 
       <MobileProjectConversationsSheet

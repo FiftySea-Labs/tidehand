@@ -61,6 +61,7 @@ export interface MobileProjectDetail {
     immutableDirs?: string[];
     pinnedFiles?: string[];
     actions?: MobileProjectQuickAction[];
+    autoRolloverEnabled?: boolean;
     propertySchemas?: Record<
       string,
       {
@@ -507,15 +508,16 @@ export async function readRemoteProjectMemory(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
   projectId: string,
+  fileName?: string,
 ): Promise<{ content: string; sha256: string; bytes: number }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
-  return active.invoke('projects.memory.get', { projectId });
+  return active.invoke('projects.memory.get', { projectId, ...(fileName ? { fileName } : {}) });
 }
 
 export async function writeRemoteProjectMemory(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
-  params: { projectId: string; content: string; expectedSha256?: string },
+  params: { projectId: string; content: string; expectedSha256?: string; fileName?: string },
 ): Promise<{ sha256: string; bytes: number }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.memory.put', params);

@@ -3,10 +3,10 @@ import { Reicon } from '../../components/Reicon';
 import { SafeModal } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
-import type { MobileProjectFileEntry } from './projectClient';
+import type { MobileProjectFileEntry, MobileProjectSummary } from './projectClient';
 
 export type MobileProjectEntryDialogState =
-  | { mode: 'create'; kind: 'md' | 'folder'; value: string }
+  | { mode: 'create'; kind: 'md' | 'thesis' | 'csv' | 'folder'; value: string }
   | { mode: 'rename'; entry: MobileProjectFileEntry; value: string }
   | { mode: 'move'; entry: MobileProjectFileEntry; value: string }
   | null;
@@ -21,6 +21,11 @@ export function MobileProjectModals(props: {
   boundMembers: Array<{ kind: 'bot' | 'group'; id: string; name: string }>;
   activeEntity: { kind: 'bot' | 'group'; id: string } | null;
   onSelectMember: (member: { kind: 'bot' | 'group'; id: string }) => void;
+  projectSwitcherOpen?: boolean;
+  onCloseProjectSwitcher?: () => void;
+  allProjects?: readonly MobileProjectSummary[];
+  currentProjectId?: string;
+  onSelectProject?: (projectId: string) => void;
   captureSheet: { title: string; targetDir: string; text: string } | null;
   onChangeCaptureText: (text: string) => void;
   onCloseCapture: () => void;
@@ -30,17 +35,18 @@ export function MobileProjectModals(props: {
   onPinToggle: (entry: MobileProjectFileEntry) => void;
   onStartRename: (entry: MobileProjectFileEntry) => void;
   onStartMove: (entry: MobileProjectFileEntry) => void;
+  onBrowseMoveDir?: () => void;
   onDeleteEntry: (entry: MobileProjectFileEntry) => void;
   entryDialog: MobileProjectEntryDialogState;
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
   onSubmitEntryDialog: () => void;
-  settingsOpen: boolean;
-  onCloseSettings: () => void;
-  settingsName: string;
-  onChangeSettingsName: (v: string) => void;
-  settingsMemory: string;
-  onChangeSettingsMemory: (v: string) => void;
-  onSaveSettings: () => void;
+  settingsOpen?: boolean;
+  onCloseSettings?: () => void;
+  settingsName?: string;
+  onChangeSettingsName?: (v: string) => void;
+  settingsMemory?: string;
+  onChangeSettingsMemory?: (v: string) => void;
+  onSaveSettings?: () => void;
 }) {
   const { theme, language } = props;
 
@@ -273,15 +279,22 @@ export function MobileProjectModals(props: {
                   : tMobile(language, 'mobile.projects.rename')}
             </Text>
             {props.entryDialog?.mode === 'create' ? (
-              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
-                {(['md', 'folder'] as const).map((k) => (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {(
+                  [
+                    ['md', 'mobile.projects.newMarkdown', 'note.md'],
+                    ['thesis', 'mobile.projects.newThesis', 'thesis.md'],
+                    ['csv', 'mobile.projects.newCsv', 'table.csv'],
+                    ['folder', 'mobile.projects.newFolder', 'New-Folder'],
+                  ] as const
+                ).map(([k, labelKey, defaultName]) => (
                   <Pressable
                     key={k}
                     onPress={() =>
                       props.onChangeEntryDialog({
                         mode: 'create',
                         kind: k,
-                        value: k === 'folder' ? 'New-Folder' : 'note.md',
+                        value: defaultName,
                       })
                     }
                     style={[
@@ -295,35 +308,45 @@ export function MobileProjectModals(props: {
                       },
                     ]}
                   >
-                    <Text style={[styles.chipText, { color: theme.colors.text }]}>
-                      {tMobile(language, k === 'folder' ? 'mobile.projects.newFolder' : 'mobile.projects.newMarkdown')}
-                    </Text>
+                    <Text style={[styles.chipText, { color: theme.colors.text }]}>{tMobile(language, labelKey)}</Text>
                   </Pressable>
                 ))}
               </View>
             ) : null}
-            <TextInput
-              value={props.entryDialog?.value ?? ''}
-              onChangeText={(value) =>
-                props.onChangeEntryDialog(props.entryDialog ? { ...props.entryDialog, value } : null)
-              }
-              placeholder={tMobile(
-                language,
-                props.entryDialog?.mode === 'move'
-                  ? 'mobile.projects.targetDirPlaceholder'
-                  : 'mobile.projects.namePlaceholder',
-              )}
-              placeholderTextColor={theme.colors.muted}
-              style={[
-                styles.inputBox,
-                {
-                  backgroundColor: theme.colors.surfaceL2,
-                  borderColor: theme.colors.fieldBorder,
-                  color: theme.colors.text,
-                  marginBottom: 12,
-                },
-              ]}
-            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <TextInput
+                value={props.entryDialog?.value ?? ''}
+                onChangeText={(value) =>
+                  props.onChangeEntryDialog(props.entryDialog ? { ...props.entryDialog, value } : null)
+                }
+                placeholder={tMobile(
+                  language,
+                  props.entryDialog?.mode === 'move'
+                    ? 'mobile.projects.targetDirPlaceholder'
+                    : 'mobile.projects.namePlaceholder',
+                )}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.inputBox,
+                  {
+                    flex: 1,
+                    backgroundColor: theme.colors.surfaceL2,
+                    borderColor: theme.colors.fieldBorder,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+              {props.entryDialog?.mode === 'move' && props.onBrowseMoveDir ? (
+                <Pressable
+                  onPress={props.onBrowseMoveDir}
+                  style={[styles.chipBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
+                >
+                  <Text style={[styles.chipText, { color: theme.colors.text }]}>
+                    {tMobile(language, 'mobile.projects.chooseFolder')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
             <View style={styles.actionsRow}>
               <Pressable
                 onPress={() => props.onChangeEntryDialog(null)}
@@ -346,8 +369,63 @@ export function MobileProjectModals(props: {
         </KeyboardAvoidingView>
       </SafeModal>
 
-      {/* Project Settings & Shared Memory Modal */}
-      <SafeModal visible={props.settingsOpen} transparent animationType="fade" onRequestClose={props.onCloseSettings}>
+      {/* Project Switcher Sheet */}
+      {props.onCloseProjectSwitcher && props.allProjects ? (
+        <SafeModal
+          visible={Boolean(props.projectSwitcherOpen)}
+          transparent
+          animationType="fade"
+          onRequestClose={props.onCloseProjectSwitcher}
+        >
+          <View style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={props.onCloseProjectSwitcher} />
+            <View
+              style={[
+                styles.sheetCard,
+                {
+                  backgroundColor: theme.colors.surfaceL3,
+                  borderColor: theme.colors.fieldBorder,
+                  shadowColor: MOBILE_OVERLAY_COLORS.shadow,
+                },
+              ]}
+            >
+              <Text style={[styles.title, { color: theme.colors.text, marginBottom: 10 }]}>
+                {tMobile(language, 'mobile.projects.switchProject')}
+              </Text>
+              {props.allProjects
+                .filter((p) => !p.archived)
+                .map((p) => (
+                  <Pressable
+                    key={p.id}
+                    onPress={() => {
+                      props.onCloseProjectSwitcher?.();
+                      if (p.id !== props.currentProjectId) props.onSelectProject?.(p.id);
+                    }}
+                    style={[
+                      styles.sheetRow,
+                      {
+                        backgroundColor: p.id === props.currentProjectId ? theme.colors.selected : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Reicon name="folder" color={theme.colors.textSecondary} size={15} boxSize={18} />
+                    <Text style={[styles.rowTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                      {p.name}
+                    </Text>
+                  </Pressable>
+                ))}
+            </View>
+          </View>
+        </SafeModal>
+      ) : null}
+
+      {/* Project Settings & Shared Memory Modal (legacy fallback when props.settingsOpen is used) */}
+      <SafeModal
+        visible={Boolean(props.settingsOpen && props.onSaveSettings)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => props.onCloseSettings?.()}
+      >
         <KeyboardAvoidingView
           style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}

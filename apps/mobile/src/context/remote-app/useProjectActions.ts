@@ -1,6 +1,22 @@
 import { useCallback, useMemo } from 'react';
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import {
+  applyRemoteProjectMemoryProposal,
+  archiveRemoteProject,
+  deleteRemoteProject,
+  deleteRemoteProjectMemoryFile,
+  exportRemoteProjectConfigBundle,
+  getRemoteProjectPropertiesSummary,
+  importRemoteProjectConfigBundle,
+  linkRemoteProjectEntity,
+  listRemoteProjectMemoryFiles,
+  listRemoteProjectMemoryProposals,
+  rebuildRemoteProjectIndex,
+  rejectRemoteProjectMemoryProposal,
+  unlinkRemoteProjectEntity,
+  updateRemoteProjectSettings,
+} from '../../features/projects/projectGovernanceClient';
+import {
   analyzeRemoteProjectImage,
   cancelRemoteProjectAiInlineEdit,
   getRemoteProjectPdfInfo,
@@ -83,9 +99,112 @@ export function useProjectActions(deps: ProjectActionDeps) {
   );
 
   const updateProject = useCallback(
-    async (params: { projectId: string; expectedVersion?: number; name?: string }) => {
-      return updateRemoteProject(getActiveRpc(), caps(), params);
+    async (params: {
+      projectId: string;
+      expectedVersion?: number;
+      name?: string;
+      icon?: string;
+      color?: string;
+      leadBotId?: string;
+      inboxDir?: string;
+      immutableDirs?: string[];
+      autoRolloverEnabled?: boolean;
+    }) => {
+      const res = await updateRemoteProjectSettings(getActiveRpc(), caps(), params);
+      if (setProjects) {
+        const list = await listRemoteProjects(getActiveRpc(), caps()).catch(() => null);
+        if (list) setProjects(list);
+      }
+      return res;
     },
+    [getActiveRpc, setProjects],
+  );
+
+  const archiveProject = useCallback(
+    async (params: { projectId: string; archived: boolean }) => {
+      const res = await archiveRemoteProject(getActiveRpc(), caps(), params);
+      if (setProjects) {
+        const list = await listRemoteProjects(getActiveRpc(), caps()).catch(() => null);
+        if (list) setProjects(list);
+      }
+      return res;
+    },
+    [getActiveRpc, setProjects],
+  );
+
+  const deleteProject = useCallback(
+    async (params: { projectId: string; removeMetadataDir?: boolean }) => {
+      const res = await deleteRemoteProject(getActiveRpc(), caps(), params);
+      if (setProjects) {
+        const list = await listRemoteProjects(getActiveRpc(), caps()).catch(() => null);
+        if (list) setProjects(list);
+      }
+      return res;
+    },
+    [getActiveRpc, setProjects],
+  );
+
+  const linkProjectEntity = useCallback(
+    async (params: { projectId: string; kind: 'bot' | 'group' | 'flow'; entityId: string }) => {
+      return linkRemoteProjectEntity(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const unlinkProjectEntity = useCallback(
+    async (params: { projectId: string; kind: 'bot' | 'group' | 'flow'; entityId: string }) => {
+      return unlinkRemoteProjectEntity(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const listProjectMemoryFiles = useCallback(
+    async (projectId: string) => listRemoteProjectMemoryFiles(getActiveRpc(), caps(), projectId),
+    [getActiveRpc],
+  );
+
+  const deleteProjectMemoryFile = useCallback(
+    async (projectId: string, fileName: string) =>
+      deleteRemoteProjectMemoryFile(getActiveRpc(), caps(), projectId, fileName),
+    [getActiveRpc],
+  );
+
+  const listProjectMemoryProposals = useCallback(
+    async (projectId: string, status: 'pending' | 'applied' | 'rejected' | 'all' = 'pending') =>
+      listRemoteProjectMemoryProposals(getActiveRpc(), caps(), projectId, status),
+    [getActiveRpc],
+  );
+
+  const applyProjectMemoryProposal = useCallback(
+    async (params: { projectId: string; proposalId: string; editedContent?: string; forceOverwrite?: boolean }) =>
+      applyRemoteProjectMemoryProposal(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const rejectProjectMemoryProposal = useCallback(
+    async (params: { projectId: string; proposalId: string }) =>
+      rejectRemoteProjectMemoryProposal(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const exportProjectConfigBundle = useCallback(
+    async (projectId: string) => exportRemoteProjectConfigBundle(getActiveRpc(), caps(), projectId),
+    [getActiveRpc],
+  );
+
+  const importProjectConfigBundle = useCallback(
+    async (params: { projectId: string; bundle: Record<string, unknown> }) =>
+      importRemoteProjectConfigBundle(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const rebuildProjectIndex = useCallback(
+    async (projectId: string) => rebuildRemoteProjectIndex(getActiveRpc(), caps(), projectId),
+    [getActiveRpc],
+  );
+
+  const getProjectPropertiesSummary = useCallback(
+    async (projectId: string) => getRemoteProjectPropertiesSummary(getActiveRpc(), caps(), projectId),
     [getActiveRpc],
   );
 
@@ -232,14 +351,14 @@ export function useProjectActions(deps: ProjectActionDeps) {
   );
 
   const readProjectMemory = useCallback(
-    async (projectId: string) => {
-      return readRemoteProjectMemory(getActiveRpc(), caps(), projectId);
+    async (projectId: string, fileName?: string) => {
+      return readRemoteProjectMemory(getActiveRpc(), caps(), projectId, fileName);
     },
     [getActiveRpc],
   );
 
   const writeProjectMemory = useCallback(
-    async (params: { projectId: string; content: string; expectedSha256?: string }) => {
+    async (params: { projectId: string; content: string; expectedSha256?: string; fileName?: string }) => {
       return writeRemoteProjectMemory(getActiveRpc(), caps(), params);
     },
     [getActiveRpc],
@@ -428,6 +547,19 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjects,
       getProject,
       updateProject,
+      archiveProject,
+      deleteProject,
+      linkProjectEntity,
+      unlinkProjectEntity,
+      listProjectMemoryFiles,
+      deleteProjectMemoryFile,
+      listProjectMemoryProposals,
+      applyProjectMemoryProposal,
+      rejectProjectMemoryProposal,
+      exportProjectConfigBundle,
+      importProjectConfigBundle,
+      rebuildProjectIndex,
+      getProjectPropertiesSummary,
       listProjectDir,
       readProjectFile,
       writeProjectFile,
@@ -468,6 +600,19 @@ export function useProjectActions(deps: ProjectActionDeps) {
       listProjects,
       getProject,
       updateProject,
+      archiveProject,
+      deleteProject,
+      linkProjectEntity,
+      unlinkProjectEntity,
+      listProjectMemoryFiles,
+      deleteProjectMemoryFile,
+      listProjectMemoryProposals,
+      applyProjectMemoryProposal,
+      rejectProjectMemoryProposal,
+      exportProjectConfigBundle,
+      importProjectConfigBundle,
+      rebuildProjectIndex,
+      getProjectPropertiesSummary,
       listProjectDir,
       readProjectFile,
       writeProjectFile,

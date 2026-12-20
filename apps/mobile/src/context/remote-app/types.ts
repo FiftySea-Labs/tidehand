@@ -30,6 +30,11 @@ import type {
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
 import type {
+  MobileProjectMemoryFileSummary,
+  MobileProjectMemoryProposal,
+  MobileProjectPropertiesSummary,
+} from '../../features/projects/projectGovernanceClient';
+import type {
   MobileProjectAiInlineEditResult,
   MobileProjectAnalyzeImageResult,
   MobileProjectPdfInfoResult,
@@ -1145,7 +1150,48 @@ export interface RemoteAppContextValue {
     projectId: string;
     expectedVersion?: number;
     name?: string;
+    icon?: string;
+    color?: string;
+    leadBotId?: string;
+    inboxDir?: string;
+    immutableDirs?: string[];
+    autoRolloverEnabled?: boolean;
   }) => Promise<{ project: MobileProjectSummary }>;
+  archiveProject: (params: { projectId: string; archived: boolean }) => Promise<{ project: MobileProjectSummary }>;
+  deleteProject: (params: { projectId: string; removeMetadataDir?: boolean }) => Promise<{ deleted: boolean }>;
+  linkProjectEntity: (params: {
+    projectId: string;
+    kind: 'bot' | 'group' | 'flow';
+    entityId: string;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  unlinkProjectEntity: (params: {
+    projectId: string;
+    kind: 'bot' | 'group' | 'flow';
+    entityId: string;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  listProjectMemoryFiles: (projectId: string) => Promise<{ files: MobileProjectMemoryFileSummary[] }>;
+  deleteProjectMemoryFile: (projectId: string, fileName: string) => Promise<{ deleted: boolean }>;
+  listProjectMemoryProposals: (
+    projectId: string,
+    status?: 'pending' | 'applied' | 'rejected' | 'all',
+  ) => Promise<{ proposals: MobileProjectMemoryProposal[] }>;
+  applyProjectMemoryProposal: (params: {
+    projectId: string;
+    proposalId: string;
+    editedContent?: string;
+    forceOverwrite?: boolean;
+  }) => Promise<{ applied: boolean; proposal?: MobileProjectMemoryProposal }>;
+  rejectProjectMemoryProposal: (params: {
+    projectId: string;
+    proposalId: string;
+  }) => Promise<{ rejected: boolean; undoToken?: string }>;
+  exportProjectConfigBundle: (projectId: string) => Promise<{ bundle: Record<string, unknown> }>;
+  importProjectConfigBundle: (params: {
+    projectId: string;
+    bundle: Record<string, unknown>;
+  }) => Promise<{ imported: boolean }>;
+  rebuildProjectIndex: (projectId: string) => Promise<{ indexedFiles: number }>;
+  getProjectPropertiesSummary: (projectId: string) => Promise<MobileProjectPropertiesSummary>;
   updateProjectFrontmatter: (params: {
     projectId: string;
     relPath: string;
@@ -1180,11 +1226,15 @@ export interface RemoteAppContextValue {
   }) => Promise<{ relPath: string; markdownRelPath: string; bytes: number }>;
   searchProject: (params: { projectId: string; query: string; limit?: number }) => Promise<MobileProjectSearchResult>;
   listProjectBacklinks: (projectId: string, relPath: string) => Promise<MobileProjectBacklinkEntry[]>;
-  readProjectMemory: (projectId: string) => Promise<{ content: string; sha256: string; bytes: number }>;
+  readProjectMemory: (
+    projectId: string,
+    fileName?: string,
+  ) => Promise<{ content: string; sha256: string; bytes: number }>;
   writeProjectMemory: (params: {
     projectId: string;
     content: string;
     expectedSha256?: string;
+    fileName?: string;
   }) => Promise<{ sha256: string; bytes: number }>;
 }
 

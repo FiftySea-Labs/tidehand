@@ -143,6 +143,7 @@ export function MobileProjectFileBrowser(props: {
   searchQuery?: string;
   searchHits?: MobileProjectSearchFileHit[];
   searchConversations?: MobileProjectConversationSummary[];
+  topTags?: Array<{ tag: string; count: number }>;
   supportsSearch?: boolean;
   canEdit?: boolean;
   canAddFiles?: boolean;
@@ -216,6 +217,28 @@ export function MobileProjectFileBrowser(props: {
             </Pressable>
           ) : null}
         </View>
+      ) : null}
+
+      {Boolean(props.supportsSearch !== false && props.onSearchChange && (props.topTags?.length ?? 0) > 0) ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterPills}>
+          {(props.topTags ?? []).slice(0, 8).map((item) => (
+            <Pressable
+              key={item.tag}
+              onPress={() => props.onSearchChange?.(`tag:${item.tag}`)}
+              style={[
+                styles.filterChip,
+                {
+                  backgroundColor: searchQuery === `tag:${item.tag}` ? c.selected : c.surfaceL2,
+                  borderColor: c.border,
+                },
+              ]}
+            >
+              <Text style={[styles.pillText, { color: c.textSecondary }]}>
+                #{item.tag} ({item.count})
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
       ) : null}
 
       {isSearching ? (
@@ -1049,7 +1072,10 @@ export function MobileProjectFlowsView(props: {
   language: MobileLanguage;
   flows: Array<{ id: string; name: string; goal?: string }>;
   canRun?: boolean;
+  isOwner?: boolean;
   onRunFlow: (flowId: string) => Promise<void>;
+  onOpenFlow?: (flowId: string) => void;
+  onManageFlows?: () => void;
 }) {
   const { theme, language } = props;
   const c = theme.colors;
@@ -1058,6 +1084,11 @@ export function MobileProjectFlowsView(props: {
   const [busyId, setBusyId] = useState<string | null>(null);
   return (
     <ScrollView contentContainerStyle={styles.listPad}>
+      {props.isOwner && props.onManageFlows ? (
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+          <GhostBtn theme={theme} primary label={t('mobile.projects.manageFlows')} onPress={props.onManageFlows} />
+        </View>
+      ) : null}
       {props.flows.length === 0 ? (
         <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.noFlows')}</Text>
       ) : (
@@ -1067,14 +1098,18 @@ export function MobileProjectFlowsView(props: {
             style={[styles.scheduleCardShell, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
           >
             <View style={styles.scheduleCardBody}>
-              <View style={styles.flexGap2}>
+              <Pressable
+                disabled={!props.onOpenFlow}
+                onPress={() => props.onOpenFlow?.(flow.id)}
+                style={styles.flexGap2}
+              >
                 <Text style={[styles.fileName, { color: c.text }]}>{flow.name}</Text>
                 {flow.goal ? (
                   <Text style={[styles.metaText, { color: c.muted }]} numberOfLines={2}>
                     {flow.goal}
                   </Text>
                 ) : null}
-              </View>
+              </Pressable>
               <NeutralCta
                 theme={theme}
                 disabled={!canRun || busyId === flow.id}
@@ -1102,6 +1137,9 @@ export function MobileProjectTasksView(props: {
   canRun?: boolean;
   onApprove: (key: string, sha256: string) => Promise<void>;
   onRunNow: (scheduleId: string, expectedVersion?: number) => Promise<void>;
+  onToggleScheduleEnabled?: (scheduleId: string, enabled: boolean, expectedVersion?: number) => Promise<void>;
+  onOpenScheduleDetail?: (scheduleId: string) => void;
+  onNewSchedule?: () => void;
   onLoadChangeDetail?: (changeSetId: string) => Promise<MobileProjectChangeDetail>;
   onUndoChangeSet?: (changeSetId: string) => Promise<void>;
   onReapplyChangeSet?: (changeSetId: string) => Promise<void>;
@@ -1117,6 +1155,15 @@ export function MobileProjectTasksView(props: {
   const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [diffDetail, setDiffDetail] = useState<MobileProjectChangeDetail | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const [schedFilter, setSchedFilter] = useState<'all' | 'failed' | 'schedule' | 'watcher'>('all');
+  const [expandedRuleKeys, setExpandedRuleKeys] = useState<Record<string, boolean>>({});
+
+  const filteredScheduleItems = (summary?.items ?? []).filter((item) => {
+    if (schedFilter === 'failed') return item.hasFailure;
+    if (schedFilter === 'schedule') return item.kind === 'schedule';
+    if (schedFilter === 'watcher') return item.kind === 'watcher';
+    return true;
+  });
 
   const openChangeDetail = async (cs: MobileProjectChangeSummary) => {
     if (!props.onLoadChangeDetail) return;
@@ -1152,56 +1199,110 @@ export function MobileProjectTasksView(props: {
         ))}
       </View>
 
+      <View style={styles.filterBarRow}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.filterScroll}
+          contentContainerStyle={styles.filterPills}
+        >
+          {(
+            [
+              ['all', 'mobile.projects.schedulesAll'],
+              ['failed', 'mobile.projects.schedulesFailed'],
+              ['schedule', 'mobile.projects.schedulesOnly'],
+              ['watcher', 'mobile.projects.watchersOnly'],
+            ] as const
+          ).map(([val, labelKey]) => {
+            const active = schedFilter === val;
+            return (
+              <Pressable
+                key={val}
+                onPress={() => setSchedFilter(val)}
+                style={[
+                  styles.filterChip,
+                  { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
+                ]}
+              >
+                <Text style={[styles.pillText, { color: active ? c.text : c.muted }]}>{t(labelKey)}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        {props.isOwner && canRun && props.onNewSchedule ? (
+          <GhostBtn theme={theme} primary label={`+ ${t('mobile.projects.newSchedule')}`} onPress={props.onNewSchedule} />
+        ) : null}
+      </View>
+
       {(summary?.pendingConsents?.length ?? 0) > 0 ? (
         <View style={[styles.consentCardShell, { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder }]}>
           <View style={[styles.accentRail, { backgroundColor: c.warning }]} />
           <View style={styles.consentCardBody}>
             <Text style={[styles.fileName, { color: c.text }]}>{t('mobile.projects.pendingConsentTitle')}</Text>
             <Text style={[styles.metaText, { color: c.muted }]}>{t('mobile.projects.pendingConsentDesc')}</Text>
-            {summary?.pendingConsents.map((item, idx) => (
-              <View
-                key={item.key}
-                style={[
-                  styles.consentRow,
-                  idx > 0
-                    ? { borderTopColor: c.border, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10 }
-                    : undefined,
-                ]}
-              >
-                <View style={{ flex: 1, minWidth: 140 }}>
-                  <Text style={[styles.fileName, { color: c.text }]}>{item.name}</Text>
-                  <Text style={[styles.metaText, { color: c.muted }]}>
-                    {item.kind} · {item.sha256.slice(0, 10)}
-                  </Text>
+            {summary?.pendingConsents.map((item, idx) => {
+              const showSpec = Boolean(expandedRuleKeys[item.key]);
+              return (
+                <View
+                  key={item.key}
+                  style={[
+                    { gap: 6 },
+                    idx > 0
+                      ? { borderTopColor: c.border, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10 }
+                      : undefined,
+                  ]}
+                >
+                  <View style={styles.consentRow}>
+                    <View style={{ flex: 1, minWidth: 140 }}>
+                      <Text style={[styles.fileName, { color: c.text }]}>{item.name}</Text>
+                      <Text style={[styles.metaText, { color: c.muted }]}>
+                        {item.kind} · {item.sha256.slice(0, 10)}
+                      </Text>
+                    </View>
+                    <GhostBtn
+                      theme={theme}
+                      label={t(showSpec ? 'mobile.projects.hideRuleSpec' : 'mobile.projects.inspectRuleSpec')}
+                      onPress={() => setExpandedRuleKeys((prev) => ({ ...prev, [item.key]: !prev[item.key] }))}
+                    />
+                    {props.isOwner ? (
+                      <NeutralCta
+                        theme={theme}
+                        disabled={busyKey === item.key}
+                        label={t('mobile.projects.approve')}
+                        onPress={() => {
+                          setBusyKey(item.key);
+                          void props.onApprove(item.key, item.sha256).finally(() => setBusyKey(null));
+                        }}
+                      />
+                    ) : null}
+                  </View>
+                  {showSpec ? (
+                    <Text selectable style={[styles.diffCodeLine, { color: c.textSecondary }]}>
+                      {JSON.stringify(item, null, 2)}
+                    </Text>
+                  ) : null}
                 </View>
-                {props.isOwner ? (
-                  <NeutralCta
-                    theme={theme}
-                    disabled={busyKey === item.key}
-                    label={t('mobile.projects.approve')}
-                    onPress={() => {
-                      setBusyKey(item.key);
-                      void props.onApprove(item.key, item.sha256).finally(() => setBusyKey(null));
-                    }}
-                  />
-                ) : null}
-              </View>
-            ))}
+              );
+            })}
           </View>
         </View>
       ) : null}
 
-      {(summary?.items?.length ?? 0) === 0 ? (
+      {filteredScheduleItems.length === 0 ? (
         <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.noSchedules')}</Text>
       ) : (
-        summary?.items.map((item) => (
+        filteredScheduleItems.map((item) => (
           <View
             key={item.id}
             style={[styles.scheduleCardShell, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
           >
             {item.hasFailure ? <View style={[styles.accentRail, { backgroundColor: c.danger }]} /> : null}
             <View style={styles.scheduleCardBody}>
-              <View style={styles.flexGap2}>
+              <Pressable
+                disabled={item.kind !== 'schedule' || !props.onOpenScheduleDetail}
+                onPress={() => props.onOpenScheduleDetail?.(item.id)}
+                style={styles.flexGap2}
+              >
                 <Text style={[styles.fileName, { color: c.text }]}>{item.name}</Text>
                 <Text style={[styles.metaText, { color: c.muted }]}>
                   {item.targetName} · {item.rhythmLabel}
@@ -1216,18 +1317,33 @@ export function MobileProjectTasksView(props: {
                     <View key={`${item.id}-d-${idx}`} style={[styles.healthDot, { backgroundColor: dotBg(dot) }]} />
                   ))}
                 </View>
-              </View>
+              </Pressable>
               {item.kind === 'schedule' ? (
-                <GhostBtn
-                  theme={theme}
-                  primary
-                  disabled={!canRun || busyKey === item.id}
-                  label={t('mobile.projects.runNow')}
-                  onPress={() => {
-                    setBusyKey(item.id);
-                    void props.onRunNow(item.id, item.version).finally(() => setBusyKey(null));
-                  }}
-                />
+                <View style={styles.inlineActions}>
+                  {props.isOwner && props.onToggleScheduleEnabled ? (
+                    <GhostBtn
+                      theme={theme}
+                      disabled={!canRun || busyKey === `toggle:${item.id}`}
+                      label={item.enabled ? 'On' : 'Off'}
+                      onPress={() => {
+                        setBusyKey(`toggle:${item.id}`);
+                        void props
+                          .onToggleScheduleEnabled?.(item.id, !item.enabled, item.version)
+                          .finally(() => setBusyKey(null));
+                      }}
+                    />
+                  ) : null}
+                  <GhostBtn
+                    theme={theme}
+                    primary
+                    disabled={!canRun || busyKey === item.id}
+                    label={t('mobile.projects.runNow')}
+                    onPress={() => {
+                      setBusyKey(item.id);
+                      void props.onRunNow(item.id, item.version).finally(() => setBusyKey(null));
+                    }}
+                  />
+                </View>
               ) : null}
             </View>
           </View>

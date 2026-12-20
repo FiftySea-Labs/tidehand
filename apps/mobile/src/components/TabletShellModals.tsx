@@ -28,6 +28,7 @@ import {
   type MobileFlowImportResultState,
 } from './flow-detail/FlowImportResultModal';
 import { FlowRunInputSheet } from './FlowRunInputSheet';
+import { resolveGlobalSearchProjectHref } from '../features/projects/projectGovernanceClient';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { GroupCreateModal } from './GroupChatModals';
 import { HostSwitcherModal } from './HostSwitcherModal';
@@ -448,7 +449,10 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         onSearch={searchGlobal}
         onSelectHit={(hit) => {
           setState((prev) => ({ ...prev, showGlobalSearch: false }));
-          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+          const projectHref = resolveGlobalSearchProjectHref(hit);
+          if (projectHref) {
+            router.push(projectHref as Href);
+          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
             onSelectGroup(hit.groupChatId ?? hit.id);
           } else if (hit.kind === 'flow') {
             onSelectFlow(hit.id);

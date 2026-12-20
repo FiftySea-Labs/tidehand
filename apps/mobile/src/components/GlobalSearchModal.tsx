@@ -21,6 +21,8 @@ import { Reicon, type ReiconName } from './Reicon';
 
 const KIND_FILTERS: readonly ('all' | MobileGlobalSearchKind)[] = [
   'all',
+  'project',
+  'project_file',
   'bot',
   'group_chat',
   'flow',
@@ -30,6 +32,8 @@ const KIND_FILTERS: readonly ('all' | MobileGlobalSearchKind)[] = [
 
 function kindLabel(kind: 'all' | MobileGlobalSearchKind, lang: MobileLanguage): string {
   if (kind === 'all') return tMobile(lang, 'mobile.inbox.all');
+  if (kind === 'project') return tMobile(lang, 'mobile.projects.searchGlobalProject');
+  if (kind === 'project_file') return tMobile(lang, 'mobile.projects.searchGlobalProjectFile');
   if (kind === 'bot') return 'BOT';
   if (kind === 'group_chat') return tMobile(lang, 'mobile.workspace.groups');
   if (kind === 'flow') return tMobile(lang, 'domain.nav.flows');
@@ -40,6 +44,8 @@ function kindLabel(kind: 'all' | MobileGlobalSearchKind, lang: MobileLanguage): 
 }
 
 function kindIcon(kind: MobileGlobalSearchKind): ReiconName {
+  if (kind === 'project') return 'folder';
+  if (kind === 'project_file') return 'fileText';
   if (kind === 'bot' || kind === 'group_chat') return 'bots';
   if (kind === 'flow') return 'flows';
   if (kind === 'schedule') return 'clock';
