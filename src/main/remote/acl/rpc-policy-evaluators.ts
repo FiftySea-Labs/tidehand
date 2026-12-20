@@ -797,6 +797,10 @@ export const PROJECT_OWNER_ONLY_ACTIONS = [
   'projects.config.exportBundle',
   'projects.config.importBundle',
   'projects.index.rebuild',
+  'projects.hostDirs.list',
+  'projects.hostDirs.create',
+  'projects.sharing.list',
+  'projects.sharing.update',
 ] as const;
 
 export const PROJECT_READ_ACTIONS = [

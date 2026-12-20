@@ -30,6 +30,12 @@ import type {
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
 import type {
+  MobileHostDirEntry,
+  MobileHostDirListResult,
+  MobileProjectSharingMember,
+  MobileProjectTemplateItem,
+} from '../../features/projects/projectV3Client';
+import type {
   MobileProjectMemoryFileSummary,
   MobileProjectMemoryProposal,
   MobileProjectPropertiesSummary,
@@ -1192,6 +1198,27 @@ export interface RemoteAppContextValue {
   }) => Promise<{ imported: boolean }>;
   rebuildProjectIndex: (projectId: string) => Promise<{ indexedFiles: number }>;
   getProjectPropertiesSummary: (projectId: string) => Promise<MobileProjectPropertiesSummary>;
+  listHostDirs: (params?: { path?: string; showHidden?: boolean }) => Promise<MobileHostDirListResult>;
+  createHostDir: (params: { parentPath: string; name: string }) => Promise<{ entry: MobileHostDirEntry }>;
+  listProjectTemplates: () => Promise<MobileProjectTemplateItem[]>;
+  createProject: (params: {
+    name: string;
+    rootPath: string;
+    leadBotId: string;
+    templateId?: string;
+    icon?: string;
+    color?: string;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  listProjectSharing: (projectId: string) => Promise<{ projectId: string; members: MobileProjectSharingMember[] }>;
+  updateProjectSharing: (params: {
+    projectId: string;
+    principalId: string;
+    expectedVersion?: number;
+    mode: 'none' | 'view_only' | 'collaborate';
+    conversationMode?: 'isolated' | 'shared';
+    excludedSubdirs?: string[];
+    syncBaseExecutors?: boolean;
+  }) => Promise<{ member: MobileProjectSharingMember }>;
   updateProjectFrontmatter: (params: {
     projectId: string;
     relPath: string;

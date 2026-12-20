@@ -372,6 +372,10 @@ export function createCoreHost(
         onChange({ scopes: ['project_files'] });
       }
     },
+    onAclChanged: (principalId) => {
+      remoteHooks.aclChanged?.(principalId);
+      onChange({ scopes: ['remote'] });
+    },
     registerProjectProposalRejectUndo: (proposalId, principalId) =>
       unifiedInbox?.registerProjectProposalRejectUndo?.(proposalId, principalId) ?? '',
     trashItem: platform.trashItem,
@@ -637,6 +641,9 @@ export function createCoreHost(
     onSkillsChanged: (skillId) => {
       hostLog.info('Skill hot-reloaded from disk', { skillId });
       onChange({ scopes: ['skills', 'skill_optouts', 'capability_refs', 'skill_learning_suggestions'] });
+    },
+    onAclChanged: (principalId) => {
+      remoteGateway.notifyAclChanged(principalId);
     },
   });
 

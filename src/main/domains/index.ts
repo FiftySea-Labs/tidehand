@@ -97,6 +97,7 @@ export interface CreateDomainsOptions {
   onSkillsHotReload?: (skillId: string) => void;
   onWorkspaceFilesChanged?: () => void;
   onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  onAclChanged?: (principalId: string) => void;
   registerProjectProposalRejectUndo?: (proposalId: string, principalId: string) => string;
   trashItem?: (targetPath: string) => Promise<void>;
   now?: () => number;
@@ -328,6 +329,7 @@ export function createDomains(
     onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
     onWatcherChanged: (watcherId) => watchersRef?.syncWatcher(watcherId),
     onProjectFsChanged: options.onProjectFsChanged,
+    onAclChanged: options.onAclChanged,
     registerProjectProposalRejectUndo: options.registerProjectProposalRejectUndo,
     getModels: () => bridges.models,
     getSecrets: () => secrets as import('../models/types').Secrets | undefined,

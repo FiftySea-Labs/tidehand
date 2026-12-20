@@ -47,6 +47,7 @@ export interface RemoteDomainHooks {
   sessionChanged?: (botId: string, sessionId: string) => void;
   skillsHotReload?: (skillId: string) => void;
   projectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  aclChanged?: (principalId: string) => void;
 }
 
 /**
@@ -62,6 +63,7 @@ export function bindRemoteDomainHooks(
       'emitSidebarChanged' | 'emitGroupSessionsChanged' | 'emitBotSessionsChanged' | 'emitProjectFsChanged'
     >;
     onSkillsChanged: (skillId: string) => void;
+    onAclChanged?: (principalId: string) => void;
   },
 ): void {
   hooks.botGroupsChanged = () => {
@@ -87,6 +89,9 @@ export function bindRemoteDomainHooks(
   };
   hooks.projectFsChanged = (event) => {
     deps.eventBus.emitProjectFsChanged(event);
+  };
+  hooks.aclChanged = (principalId) => {
+    deps.onAclChanged?.(principalId);
   };
 }
 

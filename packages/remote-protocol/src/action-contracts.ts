@@ -282,6 +282,12 @@ const REMOTE_ACTION_SPECS = {
   'projects.files.backlinks': capRead('projects-v2'),
   'projects.files.propertiesSummary': capRead('projects-v2'),
 
+  // Projects Remote Owner Creation & Scoped Sharing (projects-v3)
+  'projects.hostDirs.list': capRead('projects-v3', { timeoutMs: 12_000 }),
+  'projects.hostDirs.create': capWrite('projects-v3'),
+  'projects.sharing.list': capRead('projects-v3'),
+  'projects.sharing.update': capWrite('projects-v3'),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),

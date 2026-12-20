@@ -1,6 +1,14 @@
 import { useCallback, useMemo } from 'react';
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import {
+  createRemoteHostDir,
+  createRemoteProject,
+  listRemoteHostDirs,
+  listRemoteProjectSharing,
+  listRemoteProjectTemplates,
+  updateRemoteProjectSharing,
+} from '../../features/projects/projectV3Client';
+import {
   applyRemoteProjectMemoryProposal,
   archiveRemoteProject,
   deleteRemoteProject,
@@ -205,6 +213,59 @@ export function useProjectActions(deps: ProjectActionDeps) {
 
   const getProjectPropertiesSummary = useCallback(
     async (projectId: string) => getRemoteProjectPropertiesSummary(getActiveRpc(), caps(), projectId),
+    [getActiveRpc],
+  );
+
+  const listHostDirs = useCallback(
+    async (params?: { path?: string; showHidden?: boolean }) =>
+      listRemoteHostDirs(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const createHostDir = useCallback(
+    async (params: { parentPath: string; name: string }) => createRemoteHostDir(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const listProjectTemplates = useCallback(
+    async () => listRemoteProjectTemplates(getActiveRpc(), caps()),
+    [getActiveRpc],
+  );
+
+  const createProject = useCallback(
+    async (params: {
+      name: string;
+      rootPath: string;
+      leadBotId: string;
+      templateId?: string;
+      icon?: string;
+      color?: string;
+    }) => {
+      const res = await createRemoteProject(getActiveRpc(), caps(), params);
+      if (setProjects) {
+        const list = await listRemoteProjects(getActiveRpc(), caps()).catch(() => null);
+        if (list) setProjects(list);
+      }
+      return res;
+    },
+    [getActiveRpc, setProjects],
+  );
+
+  const listProjectSharing = useCallback(
+    async (projectId: string) => listRemoteProjectSharing(getActiveRpc(), caps(), projectId),
+    [getActiveRpc],
+  );
+
+  const updateProjectSharing = useCallback(
+    async (params: {
+      projectId: string;
+      principalId: string;
+      expectedVersion?: number;
+      mode: 'none' | 'view_only' | 'collaborate';
+      conversationMode?: 'isolated' | 'shared';
+      excludedSubdirs?: string[];
+      syncBaseExecutors?: boolean;
+    }) => updateRemoteProjectSharing(getActiveRpc(), caps(), params),
     [getActiveRpc],
   );
 
@@ -560,6 +621,12 @@ export function useProjectActions(deps: ProjectActionDeps) {
       importProjectConfigBundle,
       rebuildProjectIndex,
       getProjectPropertiesSummary,
+      listHostDirs,
+      createHostDir,
+      listProjectTemplates,
+      createProject,
+      listProjectSharing,
+      updateProjectSharing,
       listProjectDir,
       readProjectFile,
       writeProjectFile,
@@ -613,6 +680,12 @@ export function useProjectActions(deps: ProjectActionDeps) {
       importProjectConfigBundle,
       rebuildProjectIndex,
       getProjectPropertiesSummary,
+      listHostDirs,
+      createHostDir,
+      listProjectTemplates,
+      createProject,
+      listProjectSharing,
+      updateProjectSharing,
       listProjectDir,
       readProjectFile,
       writeProjectFile,

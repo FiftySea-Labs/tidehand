@@ -27,6 +27,10 @@ import {
   MobileProjectStudioLanding,
   MobileSlidingSegmentedControl,
 } from '../../../src/features/projects/MobileProjectPrimitives';
+import { hasActiveModalKeyScope } from '../../../src/features/keyboard/keyCommands';
+import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
+import { MobileProjectSharingPanel } from '../../../src/features/projects/MobileProjectSharingSheet';
+import { hostSupportsProjectsV3 } from '../../../src/features/projects/projectV3Client';
 import { MobileProjectSettingsSheet } from '../../../src/features/projects/MobileProjectSettingsSheet';
 import {
   filterProjectQuickActionsByAcl,
@@ -109,6 +113,8 @@ export default function ProjectDetailScreen() {
     importProjectConfigBundle,
     rebuildProjectIndex,
     getProjectPropertiesSummary,
+    listProjectSharing,
+    updateProjectSharing,
     listProjectDir,
     readProjectFile,
     writeProjectFile,
@@ -180,6 +186,7 @@ export default function ProjectDetailScreen() {
   );
   const isOnline = connectionState.kind === 'online';
   const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
+  const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
   const cacheFence = useMemo(
     () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
     [activeHost?.hostId, effectiveAcl],
@@ -1279,6 +1286,50 @@ export default function ProjectDetailScreen() {
     />
   );
 
+  useKeyCommand(
+    'newSession',
+    () => {
+      if (hasActiveModalKeyScope() || !canChatInProject) return false;
+      void handleCreateFreshSession();
+      return true;
+    },
+    isFocused,
+  );
+
+  useKeyCommand(
+    'toggleSidebar',
+    () => {
+      if (hasActiveModalKeyScope() || !useWideSplit || !openedFile) return false;
+      setPadShowSplitChat((v) => !v);
+      return true;
+    },
+    isFocused && useWideSplit,
+  );
+
+  useKeyCommand(
+    'search',
+    () => {
+      if (hasActiveModalKeyScope()) return false;
+      if (useWideSplit) setPadRailTab('files');
+      else setPhoneTab('files');
+      return true;
+    },
+    isFocused,
+  );
+
+  useKeyCommand(
+    'escape',
+    () => {
+      if (hasActiveModalKeyScope()) return false;
+      if (openedFile) {
+        fileEditing.confirmLeaveIfDirty(() => setOpenedFile(null));
+        return true;
+      }
+      return false;
+    },
+    isFocused && Boolean(openedFile),
+  );
+
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
       <MobileProjectDetailHeader
@@ -1503,9 +1554,22 @@ export default function ProjectDetailScreen() {
         language={language}
         detail={detail}
         supportsV2={supportsV2}
+        supportsV3={supportsV3}
         allBots={bots}
         allGroups={groupChats}
         allFlows={flows}
+        sharingSlot={
+          projectId && supportsV3 && effectiveAcl?.isOwner && isOnline ? (
+            <MobileProjectSharingPanel
+              theme={theme}
+              language={language}
+              projectId={projectId}
+              onListDir={(d) => listProjectDir({ projectId, relDir: d })}
+              onListSharing={() => listProjectSharing(projectId)}
+              onUpdateSharing={(params) => updateProjectSharing({ projectId, ...params })}
+            />
+          ) : undefined
+        }
         onListDir={(d) => listProjectDir({ projectId: projectId!, relDir: d })}
         onUpdateProject={async (patch) => {
           if (!projectId || !detail) return;
