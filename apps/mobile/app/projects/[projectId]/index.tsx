@@ -13,11 +13,13 @@ import { EmbeddedGroupChatView } from '../../../src/features/groups/EmbeddedGrou
 import { hasActiveModalKeyScope } from '../../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { useMobileProjectFileEditing } from '../../../src/features/projects/editor/useMobileProjectFileEditing';
+import { MobileProjectConversationsList } from '../../../src/features/projects/MobileProjectConversationsSheet';
 import {
   MobileProjectComposerCollar,
   MobileProjectDetailHeader,
   MobileProjectRolloverNotice,
 } from '../../../src/features/projects/MobileProjectDetailHeader';
+import { useProjectConversationActions } from '../../../src/features/projects/useProjectConversationActions';
 import { applyMobileFrontmatterPatch } from '../../../src/features/projects/MobileProjectFolderTable';
 import {
   MobileProjectStudioLanding,
@@ -104,8 +106,6 @@ export default function ProjectDetailScreen() {
     approveProjectAutomation,
     evaluateProjectCrossTopicNudge,
     startProjectWatch,
-    createBotConversation,
-    createGroupSession,
     runScheduleNow,
     startFlow,
   } = useRemoteActions();
@@ -285,15 +285,34 @@ export default function ProjectDetailScreen() {
     onReloadOpenedFile: handleReloadOpenedFile,
   });
 
-  const effectiveSessionId = useMemo(
-    () => activeSessionId ?? allConvs.find((c) => c.entityId === activeEntity?.id)?.sessionId,
-    [activeEntity?.id, activeSessionId, allConvs],
-  );
+  const focusChatView = useCallback(() => {
+    if (useWideSplit) setPadShowSplitChat(true);
+    else setPhoneTab('chat');
+  }, [useWideSplit]);
 
-  const currentConvMeta = useMemo(
-    () => allConvs.find((c) => c.sessionId === effectiveSessionId),
-    [allConvs, effectiveSessionId],
-  );
+  const {
+    enrichedConvs,
+    effectiveSessionId,
+    currentConvMeta,
+    handleCreateFreshSession,
+    handleStopConversation: handleStopProjectConversation,
+    handleTogglePinConversation: handleTogglePinProjectConversation,
+    handleRenameConversation: handleRenameProjectConversation,
+    handleCompactConversation: handleCompactProjectConversation,
+    handleExportConversation: handleExportProjectConversation,
+    handleArchiveConversation: handleArchiveProjectConversation,
+    handleRestoreConversation: handleRestoreProjectConversation,
+    handleDeleteConversation: handleDeleteProjectConversation,
+  } = useProjectConversationActions({
+    projectId,
+    language,
+    allConvs,
+    activeEntity,
+    activeSessionId,
+    setActiveSessionId,
+    onFocusChatView: focusChatView,
+    refreshMetadata,
+  });
 
   // Evaluate cross-directory topic-shift nudge whenever opened file or conversation changes.
   useEffect(() => {
@@ -488,20 +507,6 @@ export default function ProjectDetailScreen() {
   }, [currentConvMeta?.rolloverFromSessionId, effectiveSessionId, rolledOverHint]);
 
   const showRolloverNotice = Boolean(rolloverFromSessionId || currentConvMeta?.hasHandoffSummary);
-
-  const handleCreateFreshSession = useCallback(async () => {
-    if (!activeEntity) return;
-    try {
-      const created =
-        activeEntity.kind === 'bot'
-          ? await createBotConversation(activeEntity.id, undefined, projectId ? { projectId } : undefined)
-          : await createGroupSession(activeEntity.id, undefined, projectId ? { projectId } : undefined);
-      if (created?.id) setActiveSessionId(created.id);
-      void refreshMetadata();
-    } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-    }
-  }, [activeEntity, createBotConversation, createGroupSession, language, projectId, refreshMetadata]);
 
   const handleSessionResolved = useCallback(
     (
@@ -975,7 +980,10 @@ export default function ProjectDetailScreen() {
         onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
         onSwitchProject={projects.length > 1 ? () => setProjectSwitcherOpen(true) : undefined}
         onCreateFreshSession={() => void handleCreateFreshSession()}
-        onOpenHistory={() => setHistorySheetOpen(true)}
+        onOpenHistory={() => {
+          setHistorySheetOpen(true);
+          void refreshMetadata();
+        }}
         onOpenSwitcher={() => setSwitcherOpen(true)}
         onOpenSettings={openSettingsSheet}
       />
@@ -1011,36 +1019,37 @@ export default function ProjectDetailScreen() {
                 theme={theme}
                 options={padRailOptions}
                 value={padRailTab}
-                onChange={setPadRailTab}
+                onChange={(nextTab) => {
+                  setPadRailTab(nextTab);
+                  if (nextTab === 'history') void refreshMetadata();
+                }}
               />
             </View>
             {padRailTab === 'files' ? (
               renderFileBrowser(openedFile?.relPath)
             ) : padRailTab === 'history' ? (
-              <ScrollView contentContainerStyle={styles.historyList}>
-                {allConvs.map((conv) => (
-                  <Pressable
-                    key={conv.sessionId}
-                    onPress={() => {
-                      setActiveEntity({ kind: conv.kind, id: conv.entityId });
-                      setActiveSessionId(conv.sessionId);
-                    }}
-                    style={[
-                      styles.historyRow,
-                      {
-                        backgroundColor:
-                          effectiveSessionId === conv.sessionId ? theme.colors.selected : theme.colors.surfaceL2,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.historyTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                      {conv.title}
-                    </Text>
-                    <Text style={[styles.subTitle, { color: theme.colors.muted }]}>{conv.entityName}</Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
+              <MobileProjectConversationsList
+                theme={theme}
+                language={language}
+                conversations={enrichedConvs}
+                boundMembers={boundMembers}
+                activeSessionId={effectiveSessionId}
+                canManageSessions={canChatInProject}
+                canExportSessions={isOnline}
+                onSelectConversation={(conv) => {
+                  setActiveEntity({ kind: conv.kind, id: conv.entityId });
+                  setActiveSessionId(conv.sessionId);
+                  setPadShowSplitChat(true);
+                }}
+                onStop={handleStopProjectConversation}
+                onTogglePin={handleTogglePinProjectConversation}
+                onRename={handleRenameProjectConversation}
+                onCompact={handleCompactProjectConversation}
+                onExport={handleExportProjectConversation}
+                onArchive={handleArchiveProjectConversation}
+                onRestore={handleRestoreProjectConversation}
+                onDelete={handleDeleteProjectConversation}
+              />
             ) : padRailTab === 'flows' ? (
               <MobileProjectFlowsView
                 theme={theme}
@@ -1116,7 +1125,7 @@ export default function ProjectDetailScreen() {
         projects={projects}
         boundMembers={boundMembers}
         activeEntity={activeEntity}
-        allConvs={allConvs}
+        allConvs={enrichedConvs}
         effectiveSessionId={effectiveSessionId}
         openedFile={openedFile}
         switcherOpen={switcherOpen}
@@ -1161,6 +1170,14 @@ export default function ProjectDetailScreen() {
           setPhoneTab('chat');
         }}
         onCreateFreshSession={() => void handleCreateFreshSession()}
+        onStopConversation={handleStopProjectConversation}
+        onTogglePinConversation={handleTogglePinProjectConversation}
+        onRenameConversation={handleRenameProjectConversation}
+        onCompactConversation={handleCompactProjectConversation}
+        onExportConversation={handleExportProjectConversation}
+        onArchiveConversation={handleArchiveProjectConversation}
+        onRestoreConversation={handleRestoreProjectConversation}
+        onDeleteConversation={handleDeleteProjectConversation}
         onRefreshMetadata={refreshMetadata}
         onRefreshDir={refreshDir}
         onNavigateBack={() => router.back()}

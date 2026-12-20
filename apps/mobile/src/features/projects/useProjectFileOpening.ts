@@ -103,6 +103,7 @@ export function useProjectStudioLoaders(params: {
   listProjectConversations: (input: {
     projectId: string;
     limit?: number;
+    includeArchived?: boolean;
   }) => Promise<MobileProjectConversationSummary[]>;
   listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
   listProjectChanges: (projectId: string, limit?: number) => Promise<MobileProjectChangeSummary[]>;
@@ -157,7 +158,7 @@ export function useProjectStudioLoaders(params: {
     try {
       const [det, convs, sched, chgs] = await Promise.all([
         getProject(projectId),
-        listProjectConversations({ projectId, limit: 40 }),
+        listProjectConversations({ projectId, limit: 100, includeArchived: true }),
         listProjectSchedules(projectId),
         listProjectChanges(projectId, 20).catch(() => [] as MobileProjectChangeSummary[]),
       ]);

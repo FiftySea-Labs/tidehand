@@ -79,6 +79,14 @@ export function MobileProjectStudioOverlays(props: {
   onCloseHistorySheet: () => void;
   onSelectHistoryConversation: (conv: MobileProjectConversationSummary) => void;
   onCreateFreshSession: () => void;
+  onStopConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onTogglePinConversation?: (conv: MobileProjectConversationSummary, nextPinned: boolean) => Promise<void> | void;
+  onRenameConversation?: (conv: MobileProjectConversationSummary, title: string) => Promise<void> | void;
+  onCompactConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onExportConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onArchiveConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onRestoreConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onDeleteConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
   onRefreshMetadata: () => Promise<void>;
   onRefreshDir: () => Promise<void>;
   onNavigateBack: () => void;
@@ -275,10 +283,20 @@ export function MobileProjectStudioOverlays(props: {
         theme={theme}
         language={language}
         conversations={props.allConvs}
+        boundMembers={props.boundMembers}
         activeSessionId={props.effectiveSessionId}
         canCreateNewChat={props.canChatInProject}
+        canExportSessions={props.isOnline}
         onSelectConversation={props.onSelectHistoryConversation}
         onCreateNewChat={props.onCreateFreshSession}
+        onStop={props.onStopConversation}
+        onTogglePin={props.onTogglePinConversation}
+        onRename={props.onRenameConversation}
+        onCompact={props.onCompactConversation}
+        onExport={props.onExportConversation}
+        onArchive={props.onArchiveConversation}
+        onRestore={props.onRestoreConversation}
+        onDelete={props.onDeleteConversation}
         onClose={props.onCloseHistorySheet}
       />
 

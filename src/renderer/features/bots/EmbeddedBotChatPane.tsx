@@ -96,6 +96,7 @@ export interface EmbeddedBotChatPaneProps extends EmbeddedChatSlots {
   onNotice?: (text: string) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onRegisterPromptSender?: (sender: (text: string) => void) => void;
+  onRegisterEmptyStateCheck?: (checker: () => boolean) => void;
 }
 
 /**
@@ -151,7 +152,12 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   const resolvedSessions = () => props.sessions ?? ownSessionsQuery.data() ?? [];
   const resolvedModels = () => props.models ?? ownModelsQuery.data();
   const activeSessions = createMemo(() => resolvedSessions().filter((s) => !s.archived));
-  const resolvedSessionId = createMemo(() => props.sessionId ?? activeSessions()[0]?.id);
+  const defaultChatSessionId = createMemo(
+    () => activeSessions().find((s) => !s.purpose || s.purpose === 'chat')?.id ?? activeSessions()[0]?.id,
+  );
+  const resolvedSessionId = createMemo(() =>
+    props.projectId ? props.sessionId : (props.sessionId ?? defaultChatSessionId()),
+  );
   const session = createMemo(() => resolvedSessions().find((s) => s.id === resolvedSessionId()));
 
   const messages = createHostQuery<ConversationPage>(
@@ -357,6 +363,25 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       return `${items.length}:${inProgress() ? '1' : '0'}:${tail?.id ?? ''}`;
     },
   });
+
+  function isCurrentSessionEmptyForCreation(): boolean {
+    const sid = resolvedSessionId();
+    const currentSess = session();
+    if (currentSess?.archived) return false;
+    if (currentSess?.purpose && currentSess.purpose !== 'chat') return false;
+    if (activeRun() || queuedRuns().length > 0) return false;
+    if (!sid) return true;
+    // Never falsely block while messages or session metadata are still loading.
+    if (!currentSess || messages.data() === undefined) return false;
+    return transcript().length === 0;
+  }
+
+  createEffect(
+    () => props.onRegisterEmptyStateCheck,
+    (register) => {
+      register?.(isCurrentSessionEmptyForCreation);
+    },
+  );
 
   // Expose draft setter to parent (e.g. ProjectChatPane quick-action prompt templates).
   createEffect(
@@ -852,6 +877,10 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
             }
           }}
           onNewConversation={() => {
+            if (isCurrentSessionEmptyForCreation()) {
+              toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+              return;
+            }
             void action.execute(
               () =>
                 invoke<Conversation>('conversations.create', {

@@ -64,6 +64,7 @@ export interface EmbeddedGroupChatPaneProps extends EmbeddedChatSlots {
   onSelectSession?: (sessionId: string) => void;
   onNotice?: (text: string) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
+  onRegisterEmptyStateCheck?: (checker: () => boolean) => void;
 }
 
 /**
@@ -80,8 +81,8 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     true,
   );
   const activeGroupSessions = createMemo(() => (sessions.data() ?? []).filter((s) => !s.archived));
-  const selectedSessionId = createMemo(
-    () => props.sessionId ?? activeGroupSessions()[0]?.id ?? sessions.data()?.[0]?.id,
+  const selectedSessionId = createMemo(() =>
+    props.projectId ? props.sessionId : (props.sessionId ?? activeGroupSessions()[0]?.id ?? sessions.data()?.[0]?.id),
   );
   const selectedSession = createMemo(() => (sessions.data() ?? []).find((s) => s.id === selectedSessionId()));
   const readOnly = createMemo(() => Boolean(props.groupChat.archived || selectedSession()?.archived));
@@ -434,8 +435,30 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     onNotice: emitNotice,
   });
 
+  function isCurrentSessionEmptyForCreation(): boolean {
+    const sid = selectedSessionId();
+    const currentSess = selectedSession();
+    if (currentSess?.archived) return false;
+    if (activeRuns().length > 0) return false;
+    if (!sid) return true;
+    // Never falsely block while messages or session metadata are still loading.
+    if (!currentSess || messages.data() === undefined) return false;
+    return transcript().length === 0;
+  }
+
+  createEffect(
+    () => props.onRegisterEmptyStateCheck,
+    (register) => {
+      register?.(isCurrentSessionEmptyForCreation);
+    },
+  );
+
   function createSession() {
     if (props.groupChat.archived) return;
+    if (isCurrentSessionEmptyForCreation()) {
+      toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+      return;
+    }
     void action.execute(
       () =>
         invoke<GroupSession>('groupChats.sessions.create', {

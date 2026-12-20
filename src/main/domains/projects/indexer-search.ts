@@ -334,18 +334,9 @@ export function searchProject(
   );
 
   const top = scored.slice(0, limit);
-  const rawConversations = parsed.text
-    ? listProjectConversations(store, project, { query: parsed.text, limit: 12 })
+  const conversations = parsed.text
+    ? listProjectConversations(store, project, { query: parsed.text, limit: 12, excludedSubdirs })
     : [];
-  const conversations =
-    excludedSubdirs.length > 0
-      ? rawConversations.map((conv) => ({
-          ...conv,
-          referencedRelPaths: conv.referencedRelPaths.filter(
-            (rel) => !isPathInExcludedSubdir(project.rootPath, rel, excludedSubdirs),
-          ),
-        }))
-      : rawConversations;
 
   return {
     query: rawQuery,
