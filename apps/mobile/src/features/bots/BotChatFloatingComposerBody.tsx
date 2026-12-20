@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useEffect, useRef } from 'react';
-import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import type { SlashCommandSpec } from '@tidehand/composer-kit';
@@ -18,6 +18,7 @@ import { LiquidGlassSurface } from '../../components/LiquidGlassSurface';
 import { MobileComposerMentionStrip } from '../../components/MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../../components/MobileMentionPalette';
 import { Reicon } from '../../components/Reicon';
+import { useReliableWindowDimensions } from '../../components/ResponsiveLayout';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { resolveComposerMentionSegmentColors } from '../composer/composerInputMetrics';
@@ -87,7 +88,7 @@ export interface BotChatFloatingComposerBodyProps {
 
 export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyProps) {
   const { theme } = useMobileTheme();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth } = useReliableWindowDimensions();
   const isCompactPhone = windowWidth < 410;
   const {
     maxWidth,

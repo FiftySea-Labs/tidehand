@@ -1,6 +1,6 @@
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { FadeIn, FadeOut, SlideInLeft, SlideOutLeft } from 'react-native-reanimated';
 import { type Href, useNavigation, useNavigationContainerRef, usePathname, useRouter } from 'expo-router';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -30,7 +30,7 @@ import { MOBILE_EASE_IN, MOBILE_EASE_OUT } from '../theme/motion';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
-import { PaneWidthProvider } from './ResponsiveLayout';
+import { PaneWidthProvider, useHasRootViewportProvider, useReliableWindowDimensions } from './ResponsiveLayout';
 import { TabletBotsMasterPane } from './TabletBotsMasterPane';
 import { TabletFlowsMasterPane } from './TabletFlowsMasterPane';
 import { TabletNavigationRail } from './TabletNavigationRail';
@@ -129,7 +129,22 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const navContainerRef = useNavigationContainerRef();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
+  const hasRootViewport = useHasRootViewportProvider();
+  const { width: reliableWindowWidth } = useReliableWindowDimensions();
+  const [measuredShellWidth, setMeasuredShellWidth] = useState<number | null>(null);
+  const handleShellLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (hasRootViewport) return;
+      const nextWidth = event.nativeEvent.layout.width;
+      if (!Number.isFinite(nextWidth) || nextWidth <= 0) return;
+      setMeasuredShellWidth((prev) => (prev !== null && Math.abs(prev - nextWidth) < 0.5 ? prev : nextWidth));
+    },
+    [hasRootViewport],
+  );
+  const windowWidth =
+    !hasRootViewport && measuredShellWidth !== null && Number.isFinite(measuredShellWidth) && measuredShellWidth > 0
+      ? measuredShellWidth
+      : reliableWindowWidth;
   const { theme } = useMobileTheme();
   const { language, hostCapabilities } = useHostSessionStore(
     useShallow((s) => ({
@@ -627,7 +642,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
   return (
     <TabletShellContext.Provider value={contextValue}>
-      <View style={[styles.shellRow, { backgroundColor: theme.colors.background }]}>
+      <View style={[styles.shellRow, { backgroundColor: theme.colors.background }]} onLayout={handleShellLayout}>
         <View
           key="rail-slot"
           pointerEvents={geometry.showRail ? 'auto' : 'none'}

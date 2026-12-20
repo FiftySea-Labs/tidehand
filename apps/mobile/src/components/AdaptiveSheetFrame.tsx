@@ -1,12 +1,14 @@
 import type React from 'react';
 import { useRef } from 'react';
-import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { currentMobileLanguage, tMobile } from '../i18n';
 import { CENTERED_MODAL_MIN_WIDTH } from '../theme/adaptiveLayout';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useKeyboardHeight } from './KeyboardAwareBottomSheet';
+import { useMeasuredViewport } from './useMeasuredViewport';
+import { useReliableWindowDimensions } from './ResponsiveLayout';
 import { SafeModal } from './SafeModal';
 
 /**
@@ -30,9 +32,10 @@ export function AdaptiveSheetModal(props: {
   children: React.ReactNode;
 }) {
   const { theme } = useMobileTheme();
-  const { width, height } = useWindowDimensions();
+  const { width: rootWidth } = useReliableWindowDimensions();
+  const { viewport, onLayout: handleTabletRootLayout } = useMeasuredViewport();
   const isIos = Platform.OS === 'ios';
-  const liveAndroidTabletCard = !isIos && width >= CENTERED_MODAL_MIN_WIDTH;
+  const liveAndroidTabletCard = !isIos && rootWidth >= CENTERED_MODAL_MIN_WIDTH;
 
   const latchedCardModeRef = useRef<boolean | null>(null);
   if (!props.visible) {
@@ -41,13 +44,13 @@ export function AdaptiveSheetModal(props: {
     latchedCardModeRef.current = liveAndroidTabletCard;
   }
   const useAndroidTabletCard = latchedCardModeRef.current ?? liveAndroidTabletCard;
-  const keyboardHeight = useKeyboardHeight(props.visible && useAndroidTabletCard);
+  const keyboardHeight = useKeyboardHeight(props.visible && useAndroidTabletCard, viewport);
 
-  const cardWidth = Math.min(props.maxWidth ?? 820, Math.max(320, width - 48));
+  const cardWidth = Math.min(props.maxWidth ?? 820, Math.max(320, viewport.width - 48));
   const verticalPadTop = 24;
   const verticalPadBottom = keyboardHeight > 0 ? keyboardHeight + 16 : 24;
-  const availableCardHeight = Math.max(240, height - verticalPadTop - verticalPadBottom);
-  const cardHeight = Math.min(Math.round(height * 0.88), availableCardHeight, 860);
+  const availableCardHeight = Math.max(240, viewport.height - verticalPadTop - verticalPadBottom);
+  const cardHeight = Math.min(Math.round(viewport.height * 0.88), availableCardHeight, 860);
 
   return (
     <SafeModal
@@ -61,7 +64,7 @@ export function AdaptiveSheetModal(props: {
       {() => (
         <SafeAreaProvider initialMetrics={initialWindowMetrics}>
           {useAndroidTabletCard ? (
-            <View style={styles.tabletRoot}>
+            <View style={styles.tabletRoot} onLayout={handleTabletRootLayout}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={tMobile(currentMobileLanguage(), 'common.action.dismiss')}

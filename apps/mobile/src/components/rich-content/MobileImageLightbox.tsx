@@ -1,14 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  useWindowDimensions,
-  View,
-  type ViewToken,
-} from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, type ViewToken } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import { Image as ExpoImage } from 'expo-image';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -33,6 +24,7 @@ import {
 import { shareFileSafely } from '../../features/media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_MOTION, MOBILE_SPRING_SNAPPY, useMotionConfig } from '../../theme/motion';
+import { useReliableWindowDimensions } from '../ResponsiveLayout';
 import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
@@ -473,7 +465,7 @@ export function MobileImageLightbox(props: {
   const { theme } = useMobileTheme();
   const { reduceMotion } = useMotionConfig();
   const insets = useSafeAreaInsets();
-  const windowDims = useWindowDimensions();
+  const windowDims = useReliableWindowDimensions();
   const [embeddedSize, setEmbeddedSize] = useState<{ width: number; height: number } | null>(null);
   const viewportW = embedded && embeddedSize && embeddedSize.width > 0 ? embeddedSize.width : windowDims.width;
   const viewportH = embedded && embeddedSize && embeddedSize.height > 0 ? embeddedSize.height : windowDims.height;

@@ -74,18 +74,141 @@ test('iOS UIScene lifecycle plugin avoids duplicate UIApplication notifications 
   assert.match(byRel.get('React/Base/RCTUtils.m') ?? '', /\[tidehand:uiscene-active-check\]/);
   assert.match(byRel.get('React/CoreModules/RCTAppState.mm') ?? '', /UISceneDidActivateNotification/);
   assert.match(byRel.get('React/CoreModules/RCTAppState.mm') ?? '', /UISceneDidEnterBackgroundNotification/);
-  assert.match(byRel.get('React/CoreModules/RCTDeviceInfo.mm') ?? '', /UISceneDidActivateNotification/);
+
+  const deviceInfoPatched = byRel.get('React/CoreModules/RCTDeviceInfo.mm') ?? '';
+  assert.match(deviceInfoPatched, /UISceneDidActivateNotification/);
+  assert.match(deviceInfoPatched, /name:RCTWindowFrameDidChangeNotification/);
+  assert.match(deviceInfoPatched, /\[tidehand:uiscene-deviceinfo-orientation-guard\]/);
+  assert.match(deviceInfoPatched, /\[tidehand:uiscene-deviceinfo-zero-guard\]/);
+  assert.match(deviceInfoPatched, /if \(windowSize\.width <= 0 \|\| windowSize\.height <= 0\)/);
+  assert.match(deviceInfoPatched, /if \(keyWindow == nil \|\| nextOrientation == UIInterfaceOrientationUnknown\)/);
+
+  const keyWindowPatched = byRel.get('React/Base/UIKitProxies/RCTKeyWindowValuesProxy.mm') ?? '';
+  assert.match(keyWindowPatched, /\[tidehand:uiscene-keywindow-kvo\]/);
+  assert.match(keyWindowPatched, /\[tidehand:uiscene-window-size-guard\]/);
+  assert.match(keyWindowPatched, /UIWindow \*observedWindow = _observedWindow;/);
+  assert.match(keyWindowPatched, /BOOL didChangeWindow = \(keyWindow != observedWindow\);/);
   assert.match(
-    byRel.get('React/Base/UIKitProxies/RCTKeyWindowValuesProxy.mm') ?? '',
-    /\[tidehand:uiscene-keywindow-kvo\]/,
+    keyWindowPatched,
+    /if \(_isObserving && _currentWindowSize\.width > 0 && _currentWindowSize\.height > 0\)/,
   );
+  assert.match(keyWindowPatched, /UIWindow \*observed = \[object isKindOfClass:\[UIWindow class\]\]/);
 
   // Applying a second time is strictly idempotent, and missing anchors throw explicitly.
   assert.equal(
     plugin.applyRctAppStatePatch!(byRel.get('React/CoreModules/RCTAppState.mm')!),
     byRel.get('React/CoreModules/RCTAppState.mm')!,
   );
+  assert.equal(plugin.applyRctDeviceInfoPatch!(deviceInfoPatched), deviceInfoPatched);
+  assert.equal(plugin.applyRctKeyWindowProxyPatch!(keyWindowPatched), keyWindowPatched);
+
+  // In-place upgrade from v1 patch (HEAD before v2 zero-guards) must succeed without duplicating ivars or observers.
+  const rnRoot = dirname(require.resolve('react-native/package.json', { paths: [MOBILE_ROOT] }));
+  const origDeviceInfo = readFileSync(join(rnRoot, 'React/CoreModules/RCTDeviceInfo.mm'), 'utf8');
+  const v1DeviceInfo = origDeviceInfo
+    .replace(
+      `  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(interfaceFrameDidChange)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];`,
+      `  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(interfaceFrameDidChange)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
+  // [tidehand:uiscene-deviceinfo] Re-sync dimensions and keyWindow observation on UIScene activation.
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(interfaceOrientationDidChange)
+                                               name:UISceneDidActivateNotification
+                                             object:nil];
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(interfaceFrameDidChange)
+                                               name:UISceneDidActivateNotification
+                                             object:nil];`,
+    )
+    .replace(
+      '  [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];',
+      `  [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];`,
+    );
+  const upgradedDeviceInfo = plugin.applyRctDeviceInfoPatch!(v1DeviceInfo);
+  assert.equal(
+    (upgradedDeviceInfo.match(/name:UISceneDidActivateNotification/g) ?? []).length,
+    3,
+    'v1->v2 upgrade must keep exactly 2 addObserver + 1 removeObserver for UISceneDidActivateNotification',
+  );
+  assert.equal(
+    (upgradedDeviceInfo.match(/name:RCTWindowFrameDidChangeNotification/g) ?? []).length,
+    2,
+    'v1->v2 upgrade must add exactly 1 addObserver + 1 removeObserver for RCTWindowFrameDidChangeNotification',
+  );
+  assert.equal(plugin.applyRctDeviceInfoPatch!(upgradedDeviceInfo), upgradedDeviceInfo);
+
+  const origKeyWindow = readFileSync(join(rnRoot, 'React/Base/UIKitProxies/RCTKeyWindowValuesProxy.mm'), 'utf8');
+  const v1KeyWindow = origKeyWindow
+    .replace('  BOOL _isObserving;', '  BOOL _isObserving;\n  __weak UIWindow *_observedWindow;')
+    .replace(
+      `  RCTUnsafeExecuteOnMainQueueSync(^{
+    [RCTKeyWindow() addObserver:self forKeyPath:kFrameKeyPath options:NSKeyValueObservingOptionNew context:nil];
+  });
+
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(_interfaceOrientationDidChange)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];`,
+      `  // [tidehand:uiscene-keywindow-kvo] Attach frame KVO whenever keyWindow becomes available after scene activation.
+  [self _reattachKeyWindowObserverIfNeeded];
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(_handleSceneOrAppActive)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(_handleSceneOrAppActive)
+                                               name:UISceneDidActivateNotification
+                                             object:nil];`,
+    )
+    .replace(
+      '- (void)_interfaceOrientationDidChange',
+      `- (void)_reattachKeyWindowObserverIfNeeded
+{
+  RCTUnsafeExecuteOnMainQueueSync(^{
+    UIWindow *keyWindow = RCTKeyWindow();
+    if (keyWindow != nil && keyWindow != _observedWindow) {
+      if (_observedWindow != nil) {
+        @try { [_observedWindow removeObserver:self forKeyPath:kFrameKeyPath]; } @catch (NSException *ignored) {}
+      }
+      _observedWindow = keyWindow;
+      [keyWindow addObserver:self forKeyPath:kFrameKeyPath options:NSKeyValueObservingOptionNew context:nil];
+      {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _currentWindowSize = keyWindow.bounds.size;
+        _currentInterfaceOrientation = keyWindow.windowScene.interfaceOrientation;
+      }
+      [[NSNotificationCenter defaultCenter] postNotificationName:RCTWindowFrameDidChangeNotification object:self];
+    }
+  });
+}
+
+- (void)_handleSceneOrAppActive
+{
+  [self _reattachKeyWindowObserverIfNeeded];
+  [self _interfaceOrientationDidChange];
+}
+
+- (void)_interfaceOrientationDidChange`,
+    );
+  const upgradedKeyWindow = plugin.applyRctKeyWindowProxyPatch!(v1KeyWindow);
+  assert.equal(
+    (upgradedKeyWindow.match(/__weak UIWindow \*_observedWindow;/g) ?? []).length,
+    1,
+    'v1->v2 upgrade must not duplicate _observedWindow ivar',
+  );
+  assert.match(upgradedKeyWindow, /\[tidehand:uiscene-window-size-guard\]/);
+  assert.match(upgradedKeyWindow, /BOOL didChangeWindow = \(keyWindow != observedWindow\);/);
+  assert.equal(plugin.applyRctKeyWindowProxyPatch!(upgradedKeyWindow), upgradedKeyWindow);
+
   assert.throws(() => plugin.applyRctUtilsPatch!('/* missing anchor */'), /Missing expected anchor/);
+  assert.throws(() => plugin.applyRctDeviceInfoPatch!('/* missing anchor */'), /Missing expected anchor/);
+  assert.throws(() => plugin.applyRctKeyWindowProxyPatch!('/* missing anchor */'), /Missing expected anchor/);
 });
 
 test('Expo native crash guards plugin dry-runs cleanly against real installed Swift anchors with full safety guards', () => {
@@ -146,6 +269,49 @@ test('mobile AppState consumers route through appForegroundState reconciliation 
   assert.doesNotMatch(osLifecycle, /\bAppState\.addEventListener\b/);
   assert.match(appIsActive, /appForegroundState/);
   assert.doesNotMatch(appIsActive, /\bAppState\.addEventListener\b/);
+});
+
+test('mobile viewport consumers route through RootViewportProvider / useReliableWindowDimensions instead of raw useWindowDimensions', () => {
+  const rootLayout = readFileSync(join(MOBILE_ROOT, 'app', '_layout.tsx'), 'utf8');
+  assert.match(rootLayout, /<RootViewportProvider>/);
+  assert.match(rootLayout, /useReliableWindowDimensions/);
+
+  const shellSrc = readFileSync(join(MOBILE_ROOT, 'src', 'components', 'AdaptiveTabletShell.tsx'), 'utf8');
+  assert.match(shellSrc, /useReliableWindowDimensions/);
+  assert.match(shellSrc, /useHasRootViewportProvider/);
+  assert.match(shellSrc, /onLayout=\{handleShellLayout\}/);
+
+  const responsiveSrc = readFileSync(join(MOBILE_ROOT, 'src', 'components', 'ResponsiveLayout.tsx'), 'utf8');
+  assert.match(responsiveSrc, /export function RootViewportProvider/);
+  assert.match(responsiveSrc, /export function useReliableWindowDimensions/);
+  assert.match(responsiveSrc, /Platform\.OS === 'ios'/);
+  assert.match(responsiveSrc, /resolveReliableViewportSize/);
+
+  const sheetFrameSrc = readFileSync(join(MOBILE_ROOT, 'src', 'components', 'AdaptiveSheetFrame.tsx'), 'utf8');
+  assert.match(sheetFrameSrc, /useMeasuredViewport/);
+  assert.match(sheetFrameSrc, /onLayout=\{handleTabletRootLayout\}/);
+
+  const allowRawUseWindowDimensions = new Set([
+    'src/components/ResponsiveLayout.tsx',
+    // Reads fontScale only (never width/height).
+    'src/features/onboarding/voyage/Voyage.tsx',
+  ]);
+  const rawCallers: string[] = [];
+  for (const absPath of collectAllMobileTsFiles()) {
+    const rel = relative(MOBILE_ROOT, absPath).replaceAll('\\', '/');
+    if (allowRawUseWindowDimensions.has(rel)) continue;
+    const stripped = readFileSync(absPath, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    if (/\buseWindowDimensions\s*\(/.test(stripped)) {
+      rawCallers.push(rel);
+    }
+  }
+  assert.deepEqual(
+    rawCallers,
+    [],
+    `Found raw useWindowDimensions() outside ResponsiveLayout.tsx: ${rawCallers.join(', ')}`,
+  );
 });
 
 test('all mobile WebView call sites across src and app use SandboxedWebView without render-phase slot acquisition', () => {

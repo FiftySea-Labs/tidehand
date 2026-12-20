@@ -1,6 +1,6 @@
 import '../src/transport/polyfills';
 import { useEffect, useMemo } from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -18,6 +18,7 @@ import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
 import { MobileSpeechTtsBar } from '../src/components/MobileSpeechTtsBar';
 import { MobileTelemetryNoticePill } from '../src/components/MobileTelemetryNoticePill';
 import { MobileToastHost } from '../src/components/toast';
+import { RootViewportProvider, useReliableWindowDimensions } from '../src/components/ResponsiveLayout';
 import { MermaidRendererHost } from '../src/components/rich-content/MermaidRendererHost';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
@@ -77,7 +78,7 @@ function RootNavigator() {
   useEffect(() => {
     syncMobileTelemetryAppearance({ mode, preset: presetId });
   }, [mode, presetId]);
-  const { width } = useWindowDimensions();
+  const { width } = useReliableWindowDimensions();
   const isWide = resolveWindowSizeClass(width) !== 'compact';
   const stackScreenOptions = useMemo(
     () => ({
@@ -165,7 +166,9 @@ export default function RootLayout() {
           <MobileThemeProvider>
             <MobileUpdateProvider>
               <RemoteAppProvider>
-                <RootNavigator />
+                <RootViewportProvider>
+                  <RootNavigator />
+                </RootViewportProvider>
               </RemoteAppProvider>
             </MobileUpdateProvider>
           </MobileThemeProvider>

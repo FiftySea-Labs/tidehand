@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   collectA2uiBlocksFromMessages,
   normalizeMessageTriggerMeta,
@@ -416,8 +416,7 @@ export type { BotChatMessageListProps };
 export const BotChatMessageList = React.memo(function BotChatMessageList(props: BotChatMessageListProps) {
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
-  const { height: windowHeight } = useWindowDimensions();
-  const drawDistance = Math.max(480, Math.round(windowHeight * 1.2));
+  const drawDistance = Math.max(480, Math.round(adaptive.height * 1.2));
   const schedules = useFlowStore((s) => s.schedules);
   const editableScheduleIds = useMemo(
     () => (props.allowEditSchedule ? new Set(schedules.map((s) => s.id)) : undefined),

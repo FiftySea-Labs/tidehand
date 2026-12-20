@@ -4,7 +4,6 @@ import {
   Platform,
   RefreshControl,
   type TextInput,
-  useWindowDimensions,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -129,7 +128,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
-  const { height: windowHeight } = useWindowDimensions();
+  const windowHeight = adaptive.height;
   const { language, connectionState, effectiveAcl, hostCapabilities, activeHostId } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,

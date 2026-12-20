@@ -1,10 +1,11 @@
 import { useCallback, useState } from 'react';
-import { useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import type { LayoutChangeEvent } from 'react-native';
+import { useReliableWindowDimensions } from './ResponsiveLayout';
 
 // iPad windows and presented modals can resize before Dimensions emits an update.
 // Measure the outer host, never the content that is being resized.
 export function useMeasuredViewport() {
-  const window = useWindowDimensions();
+  const window = useReliableWindowDimensions();
   const [bounds, setBounds] = useState<{ width: number; height: number }>();
   const onLayout = useCallback(
     ({
