@@ -16,6 +16,7 @@ import type {
   SubagentRuntimePolicy,
 } from '../../../shared/subagents';
 import { redactOutboundText } from '../../diagnostics/redact';
+import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import type { Attachments } from '../attachments';
 import type { AsyncBotTaskRecord } from '../bot-collab-tools';
@@ -275,6 +276,12 @@ export async function executeRunSubagentTool(deps: ExecuteRunSubagentDeps): Prom
       ...(inheritedOverride ? { modelOverride: inheritedOverride } : {}),
       origin: {
         ...preservedParentOrigin,
+        ...(policy.mountWorkspace
+          ? (() => {
+              const parentProject = resolveActiveProjectForRun(store, run);
+              return parentProject ? { projectId: parentProject.id } : {};
+            })()
+          : {}),
         callId: `${key}:${task.index}`,
         ephemeralSubagent: true,
         subagentId,

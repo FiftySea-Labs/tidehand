@@ -581,7 +581,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         ? (execution.prepared.metadata.runDirectoryPaths as string[])
         : [];
       const runReadFilePaths = getRunReadFilePaths(execution);
-      const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+      const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+        dataRoot,
+        nonOwner: nonOwnerRun,
+      });
+      const allowedDataRootDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
 
       let candidate: string;
       if (isAbsolute(requestedSource)) {
@@ -672,7 +676,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           if (trustedTarget) {
             matchedRoot = trustedTarget.matchedRoot;
           } else {
-            if (isSensitivePath(realSource, dataRoot, ws.workspacePath, runReadFilePaths)) {
+            if (
+              isSensitivePath(realSource, dataRoot, ws.workspacePath, runReadFilePaths, {
+                ...(allowedDataRootDirs ? { allowedDataRootDirs } : {}),
+              })
+            ) {
               throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
             }
             externalUnboundSource = true;
@@ -682,7 +690,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         // Relative path symlink pointing outside workspace is never allowed to escape.
         throw new HostError('RESOURCE_OUT_OF_SCOPE', { field: 'sourcePath' });
       }
-      if (externalUnboundSource && isSensitivePath(realSource, dataRoot, ws.workspacePath, runReadFilePaths)) {
+      if (
+        externalUnboundSource &&
+        isSensitivePath(realSource, dataRoot, ws.workspacePath, runReadFilePaths, {
+          ...(allowedDataRootDirs ? { allowedDataRootDirs } : {}),
+        })
+      ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
       }
       if (!matchedRoot && !externalUnboundSource) {

@@ -7,6 +7,7 @@ import { detectMacosHeadlessChromeShell } from '../capabilities/macos-headless-c
 import { createLogger } from '../diagnostics/logger';
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
+import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
 import { shouldFailClosedOnApproval } from '../policy/run-origin';
 import {
   isSensitivePath,
@@ -78,6 +79,8 @@ export interface ToolExecutionProfile {
   failClosedOnApproval: boolean;
   computerUseEnabled?: boolean;
   dataRoot?: string;
+  ownBotSandboxPath?: string;
+  projectProtections?: ReadonlyArray<{ rootPath: string; immutableDirs?: readonly string[] }>;
   allowedReadFiles?: readonly string[];
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
@@ -196,6 +199,8 @@ export function resolveExecutionProfile(params: {
   nonOwner: boolean;
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
+  ownBotSandboxPath?: string;
+  projectProtections?: ReadonlyArray<{ rootPath: string; immutableDirs?: readonly string[] }>;
 }): ToolExecutionProfile {
   const { run, prepared, nonOwner } = params;
   const meta = prepared.metadata ?? {};
@@ -306,6 +311,17 @@ export function resolveExecutionProfile(params: {
     (ro) => !isWithinWorkspace(ro, workspacePath) && !writableDirs.some((w) => isWithinWorkspace(ro, w)),
   );
 
+  const ownBotSandboxPath = params.ownBotSandboxPath;
+  const projectProtections = params.projectProtections;
+  const extraProfileFields = {
+    ...(dataRoot ? { dataRoot } : {}),
+    ...(ownBotSandboxPath ? { ownBotSandboxPath } : {}),
+    ...(projectProtections?.length ? { projectProtections } : {}),
+    ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
+    ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
+    ...(writableDirs.length ? { writableDirs } : {}),
+  };
+
   if (isHeadlessOrBackground) {
     return {
       mode: 'native_confined_workspace',
@@ -321,10 +337,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval,
       computerUseEnabled,
-      ...(dataRoot ? { dataRoot } : {}),
-      ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
-      ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
-      ...(writableDirs.length ? { writableDirs } : {}),
+      ...extraProfileFields,
     };
   }
 
@@ -343,10 +356,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: false,
       computerUseEnabled,
-      ...(dataRoot ? { dataRoot } : {}),
-      ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
-      ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
-      ...(writableDirs.length ? { writableDirs } : {}),
+      ...extraProfileFields,
     };
   }
 
@@ -364,10 +374,7 @@ export function resolveExecutionProfile(params: {
     requireHostApprovalForExternalWrite: true,
     failClosedOnApproval: false,
     computerUseEnabled,
-    ...(dataRoot ? { dataRoot } : {}),
-    ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
-    ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
-    ...(writableDirs.length ? { writableDirs } : {}),
+    ...extraProfileFields,
   };
 }
 
@@ -426,6 +433,11 @@ export function evaluateNativeToolDecision(params: {
 
   const cwd = profile.workspacePath;
   const effectiveDataRoot = dataRoot ?? profile.dataRoot;
+  const effectiveAllowedDataRootDirs = profile.ownBotSandboxPath ? [profile.ownBotSandboxPath] : undefined;
+  const effectiveAllowedDataRootReadDirs = [
+    ...(allowedDataRootReadDirs ?? []),
+    ...(effectiveAllowedDataRootDirs ?? []),
+  ];
   // Owner `trusted` profiles span both `native_owner` and `native_confined_workspace`
   // (owner Flows, schedules, owner IM DMs), while preserving `host_controlled_strict`
   // isolation, Plan Mode, and zero-floor hard denials (`dataRoot`, Keychains, runtime tokens).
@@ -439,9 +451,48 @@ export function evaluateNativeToolDecision(params: {
         isSensitivePath(target, effectiveDataRoot, cwd, readAllowlist, {
           allowSafeSshConfig,
           trustedOwnerBypass: trustedOwnerProfile,
+          ...(effectiveAllowedDataRootDirs ? { allowedDataRootDirs: effectiveAllowedDataRootDirs } : {}),
         })
       ) {
         return { action: 'deny', reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).` };
+      }
+    }
+  }
+
+  // Enforce `.tidehand/` metadata and `immutableDirs` protection across primary and registered project roots
+  // on ALL write tools — even under `trustedOwnerProfile` (never silently overwrite protected project state).
+  const effectiveProjectProtections: Array<{ rootPath: string; immutableDirs?: readonly string[] }> = [
+    ...(profile.projectProtections ?? []),
+  ];
+  if (!effectiveProjectProtections.some((p) => isWithinWorkspace(cwd, p.rootPath))) {
+    const cwdImmutable = readProjectImmutableDirsSync(cwd);
+    effectiveProjectProtections.push({
+      rootPath: cwd,
+      ...(cwdImmutable.length > 0 ? { immutableDirs: cwdImmutable } : {}),
+    });
+  }
+  if (isWrite) {
+    for (const target of paths) {
+      const resolvedTarget = resolveRealOrParent(target);
+      for (const prj of effectiveProjectProtections) {
+        const realPrjRoot = resolveRealOrParent(prj.rootPath);
+        if (!isWithinWorkspace(resolvedTarget, realPrjRoot)) continue;
+        const rel = relative(realPrjRoot, resolvedTarget).replace(/\\/g, '/');
+        if (isProjectMetadataRelPath(rel)) {
+          return {
+            action: 'deny',
+            reason: `SENSITIVE_PATH_BLOCKED: modifying protected project metadata (${rel}) is denied.`,
+          };
+        }
+        if (prj.immutableDirs && prj.immutableDirs.length > 0) {
+          const immutable = isPathInImmutableDir(realPrjRoot, resolvedTarget, prj.immutableDirs);
+          if (immutable.blocked) {
+            return {
+              action: 'deny',
+              reason: `IMMUTABLE_SOURCE_DIR: "${immutable.matchedDir}" is protected as AI read-only source material. Write companion *.notes.md files instead.`,
+            };
+          }
+        }
       }
     }
   }
@@ -484,7 +535,7 @@ export function evaluateNativeToolDecision(params: {
             effectiveShellCwd,
             cwd,
             profile.allowedReadFiles,
-            allowedDataRootReadDirs,
+            effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
           )
         ) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
@@ -545,7 +596,7 @@ export function evaluateNativeToolDecision(params: {
             effectiveShellCwd,
             cwd,
             profile.allowedReadFiles,
-            allowedDataRootReadDirs,
+            effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
           )
         ) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
@@ -557,7 +608,7 @@ export function evaluateNativeToolDecision(params: {
           effectiveShellCwd,
           cwd,
           profile.allowedReadFiles,
-          allowedDataRootReadDirs,
+          effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
         )
       ) {
         return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
@@ -565,6 +616,31 @@ export function evaluateNativeToolDecision(params: {
     }
     const summary = cmd.slice(0, 240) || toolName;
     const assessment = assessShellCommand(cmd, cwd);
+
+    // Guard `.tidehand/` and primary/secondary `immutableDirs` even under `trustedOwnerProfile` for mutating shell commands.
+    const allProtectedImmutableDirs = effectiveProjectProtections.flatMap((p) => p.immutableDirs ?? []);
+    const cmdForProjectMetaCheck = profile.ownBotSandboxPath
+      ? cmd.split(profile.ownBotSandboxPath).join('__OWN_BOT_SANDBOX__')
+      : cmd;
+    const touchesProjectProtectedPath =
+      /(?:^|[\s"'`=/\\])\.tidehand(?:$|[\s"'`/\\])/i.test(cmdForProjectMetaCheck) ||
+      Boolean(
+        allProtectedImmutableDirs.some((dir) => {
+          const clean = dir
+            .trim()
+            .replace(/\\/g, '/')
+            .replace(/^\/+|\/+$/g, '');
+          return Boolean(clean && cmd.replace(/\\/g, '/').toLowerCase().includes(clean.toLowerCase()));
+        }),
+      );
+    if (touchesProjectProtectedPath && assessment.risk !== 'safe_readonly') {
+      return {
+        action: 'ask',
+        riskLevel: 'high',
+        reason: 'Command targets protected project metadata (.tidehand) or an AI read-only source directory.',
+        argumentSummary: summary,
+      };
+    }
 
     if (!trustedOwnerProfile && assessment.risk === 'dangerous_blocked') {
       const blockReasons = assessment.reasons;
@@ -612,7 +688,7 @@ export function evaluateNativeToolDecision(params: {
           effectiveShellCwd,
           cwd,
           profile.allowedReadFiles,
-          allowedDataRootReadDirs,
+          effectiveAllowedDataRootReadDirs.length ? effectiveAllowedDataRootReadDirs : undefined,
         ) || shellTouchesWorkspaceSkillPath(cmd, effectiveShellCwd);
       const touchesOutside =
         Boolean(outsidePath) ||

@@ -75,6 +75,7 @@ export interface Conversation {
   id: string;
   version: number;
   botId: string;
+  projectId?: string;
   title: string;
   purpose: 'chat' | 'schedule' | 'call' | 'channel';
   ownerPrincipalId?: string;

@@ -75,7 +75,6 @@ import { formatNonBlockingAskUserAnswer } from './ask-user-tool';
 import type { TccGuardHooks } from './tools/tcc-guard';
 import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
 import type { ProjectFsDeltaEvent } from '../../shared/projects';
-import { findProjectForExecutor } from '../policy/project-scope';
 
 export interface CreateDomainsOptions {
   root?: string;
@@ -728,12 +727,14 @@ export function createDomains(
     const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
     const nonOwnerChannelDm = isNonOwnerChannelDm(run);
     const sessionProjectId = (() => {
-      const sid = run.request.target.sessionId;
-      if (!sid) return undefined;
       if (run.request.trigger === 'group_message') {
-        const gs = store.get<{ id: string; projectId?: string }>(STORE_TABLES.group_sessions, sid);
+        const gSid = run.request.target.groupSessionId ?? run.request.target.sessionId;
+        if (!gSid) return undefined;
+        const gs = store.get<{ id: string; projectId?: string }>(STORE_TABLES.group_sessions, gSid);
         return typeof gs?.projectId === 'string' && gs.projectId.trim() ? gs.projectId.trim() : undefined;
       }
+      const sid = run.request.target.sessionId;
+      if (!sid) return undefined;
       const bs = store.get<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions, sid);
       return typeof bs?.projectId === 'string' && bs.projectId.trim() ? bs.projectId.trim() : undefined;
     })();
@@ -969,8 +970,9 @@ export function createDomains(
       ) {
         const bot = bots.get(run.request.executor.id);
         const resolvedProjectId =
-          (typeof prepared.metadata?.projectId === 'string' && prepared.metadata.projectId.trim()) ||
-          findProjectForExecutor(store, 'bot', bot.id)?.id;
+          typeof prepared.metadata?.projectId === 'string' && prepared.metadata.projectId.trim()
+            ? prepared.metadata.projectId.trim()
+            : undefined;
         turnChanges.beginTurn({
           botId: bot.id,
           sessionId: run.request.target.sessionId,

@@ -32,6 +32,7 @@ export interface BotComposerSendControl {
 export interface CreateBotOptimisticSendOptions {
   botId: () => string;
   sessionId: () => string | undefined;
+  projectId?: () => string | undefined;
   isArchived: () => boolean;
   isBurningAnnotations: () => boolean;
   isRemote: () => boolean;
@@ -243,6 +244,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
     }
 
     try {
+      const scopedProjectId = options.projectId?.();
       const result = await invoke<{
         sessionId: string;
         messageId?: string;
@@ -256,6 +258,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         sessionId: effectiveSessionId,
         requestId: clientReqId,
         text: messageText,
+        ...(!effectiveSessionId && scopedProjectId ? { projectId: scopedProjectId } : {}),
         ...(finalIds.length ? { attachmentIds: finalIds } : {}),
         ...(mergedContextRefs.length ? { contextRefs: mergedContextRefs } : {}),
         ...(replyId ? { replyToMessageId: replyId } : {}),

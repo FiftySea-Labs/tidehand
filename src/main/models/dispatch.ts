@@ -12,6 +12,7 @@ import {
 import { routeStrategy } from '../../shared/model-routing';
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
+import { resolveDispatchExecutionProfile } from './dispatch-execution-profile';
 import {
   extractDispatchCutoffDetails,
   isActiveToolStallCutoff,
@@ -84,10 +85,8 @@ import { computeHarnessSessionKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
 import {
   collectConnectionAvailabilityState,
-  collectVerifiedGrantedDirs,
   filterRedundantHostTools,
   isNonOwnerChannelOrigin,
-  resolveExecutionProfile,
   type DispatchConnectionAvailability,
 } from './execution-profile';
 
@@ -400,23 +399,7 @@ export async function dispatch(
       overflowCandidateWindow = model.contextWindow;
     }
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
-    const workspacePathHint =
-      typeof prepared.metadata?.workspacePath === 'string' && prepared.metadata.workspacePath.trim()
-        ? prepared.metadata.workspacePath.trim()
-        : undefined;
-    const { readOnlyDirs: grantedReadOnlyDirs, writableDirs: grantedWritableDirs } = collectVerifiedGrantedDirs(
-      store,
-      run.request.executor,
-      undefined,
-      workspacePathHint,
-    );
-    const executionProfile = resolveExecutionProfile({
-      run,
-      prepared,
-      nonOwner: nonOwnerOrigin || prepared.metadata?.nonOwner === true,
-      ...(grantedReadOnlyDirs.length ? { readOnlyDirs: grantedReadOnlyDirs } : {}),
-      ...(grantedWritableDirs.length ? { writableDirs: grantedWritableDirs } : {}),
-    });
+    const executionProfile = resolveDispatchExecutionProfile({ store, run, prepared, nonOwnerOrigin });
     const webSearchConfig = store.get<Item & { provider?: string }>('web_search_settings', 'default');
     const customSearchProvider = typeof webSearchConfig?.provider === 'string' && webSearchConfig.provider !== 'auto';
     const effectiveHarness: Kind =

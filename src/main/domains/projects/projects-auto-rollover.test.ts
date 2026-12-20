@@ -425,7 +425,12 @@ describe('Projects V1-PR 1: Auto-Rollover, referencedRelPaths & <turn-context> T
     }) as { id: string };
     const projects = createProjectsDomain(store, { dataRoot, now: () => clock.now });
     const project = projects.createProject({ name: 'Investing', rootPath: projectDir, leadBotId: bot.id });
-    const sessionId = bots.createChatSession!(bot.id, 'Tool Refs');
+    const createdSess = bots.handlers['conversations.create']({
+      botId: bot.id,
+      title: 'Tool Refs',
+      projectId: project.id,
+    }) as { id: string };
+    const sessionId = createdSess.id;
 
     const run: Run = {
       id: 'run_tools',

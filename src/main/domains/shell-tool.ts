@@ -322,6 +322,31 @@ export function assertShellAccessAndWorkspace(
   };
 }
 
+export function matchesProjectProtectedShellPath(
+  command: string,
+  protectedImmutableDirs: readonly string[] | undefined,
+  ownBotSandboxPath?: string,
+  displayCwd?: string,
+): boolean {
+  const scrubbed = ownBotSandboxPath ? command.split(ownBotSandboxPath).join('__OWN_BOT_SANDBOX__') : command;
+  if (/(?:^|[\s"'`=/\\])\.tidehand(?:$|[\s"'`/\\])/i.test(scrubbed)) return true;
+  if (displayCwd && /(?:^|[/\\])\.tidehand(?:$|[/\\])/i.test(displayCwd)) return true;
+  return Boolean(
+    protectedImmutableDirs?.some((dir) => {
+      const clean = dir
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '');
+      if (!clean) return false;
+      const lowerDir = clean.toLowerCase();
+      return (
+        command.replace(/\\/g, '/').toLowerCase().includes(lowerDir) ||
+        Boolean(displayCwd && displayCwd.replace(/\\/g, '/').toLowerCase().includes(lowerDir))
+      );
+    }),
+  );
+}
+
 /**
  * Runs the complete pre-approval shell security pipeline:
  * desktop-input guard, CWD containment, command risk assessment, sandbox planning,
@@ -383,10 +408,12 @@ export async function prepareShellExecution(params: {
   // Under owner 1:1 `trusted` mode, run directly in the host environment without process sandboxing
   // so host SSH config/agent, git, rsync, and local ops scripts work seamlessly while preserving
   // SEC-03 group/non-owner isolation.
+  const secondaryReadDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
   const plan: SandboxedSpawnPlan = trustedOwnerBypass
     ? { command: shellBin, args: shellArgs, sandboxed: false, engine: 'none' }
     : wrapWithProcessSandbox(shellBin, shellArgs, {
         workspacePath: realWorkspace,
+        ...(secondaryReadDirs?.length ? { extraReadDirs: secondaryReadDirs } : {}),
         ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
         ...(ws.immutableDirs?.length ? { immutableDirs: ws.immutableDirs } : {}),
         ...(ws.excludedSubdirs?.length ? { excludedSubdirs: ws.excludedSubdirs } : {}),
@@ -407,7 +434,14 @@ export async function prepareShellExecution(params: {
       reason: 'Shell commands cannot access macOS Keychains.',
     });
   }
-  if (!plan.sandboxed && shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths)) {
+  // Keep `ws.ownBotSandboxPath` strictly in `allowedDataRootReadDirs` (`secondaryReadDirs`), NEVER in
+  // `ownWorkspacePath`: this guarantees arbitrary interpreters (`python3 -c`, `node -e`) and `ln -s`
+  // cannot pivot out of `<dataRoot>/bots/<botId>` into `<dataRoot>/tidehand.db` or sibling BOTs,
+  // while pure read-only shell commands (`cat`, `ls`, `head`, `rg`, `cp`) remain seamlessly allowed.
+  if (
+    !plan.sandboxed &&
+    shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths, secondaryReadDirs)
+  ) {
     throw new HostError('SENSITIVE_PATH_BLOCKED', {
       reason: 'Shell commands cannot access TideHand internal data storage or database files.',
     });
@@ -446,25 +480,20 @@ export async function prepareShellExecution(params: {
   // allow safe workspace-scoped non-network commands without interactive approval.
   const osOfflineSandboxActive = plan.sandboxed === true && plan.engine === 'macos-seatbelt' && !allowNetwork;
   const sandboxTempDir = resolveSandboxTempDir();
-  const touchesProjectProtectedPath =
-    /(?:^|[\s"'`=/\\])\.tidehand(?:$|[\s"'`/\\])/i.test(command) ||
-    /(?:^|[/\\])\.tidehand(?:$|[/\\])/i.test(displayCwd) ||
-    Boolean(
-      ws.immutableDirs?.some((dir) => {
-        const clean = dir
-          .trim()
-          .replace(/\\/g, '/')
-          .replace(/^\/+|\/+$/g, '');
-        if (!clean) return false;
-        const lowerCmd = command.replace(/\\/g, '/').toLowerCase();
-        const lowerDir = clean.toLowerCase();
-        return lowerCmd.includes(lowerDir) || displayCwd.replace(/\\/g, '/').toLowerCase().includes(lowerDir);
-      }),
-    );
+  const allProtectedImmutableDirs = [
+    ...(ws.immutableDirs ?? []),
+    ...(ws.secondaryWorkspaces ?? []).flatMap((sec) => sec.immutableDirs ?? []),
+  ];
+  const touchesProjectProtectedPath = matchesProjectProtectedShellPath(
+    command,
+    allProtectedImmutableDirs,
+    ws.ownBotSandboxPath,
+    displayCwd,
+  );
   const touchesSensitiveTarget =
     SENSITIVE_SHELL_RE.test(command) ||
     touchesProjectProtectedPath ||
-    shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths) ||
+    shellReferencesDataRoot(command, dataRoot, realCwd, realWorkspace, runReadFilePaths, secondaryReadDirs) ||
     shellTouchesWorkspaceSkillPath(command, realCwd) ||
     shellTouchesWorkspaceSkillPath(displayCwd);
   const touchesOutsideWorkspace = shellSegmentsReferenceOutsideWorkspace(assessment.segments, realCwd, realWorkspace, [
@@ -485,17 +514,21 @@ export async function prepareShellExecution(params: {
     hasNetworkIntent: assessment.hasNetworkIntent === true,
   });
 
+  // Never let `trustedOwnerBypass` silently mutate `.tidehand/` metadata or `immutableDirs` source files.
+  const requiresProjectProtectedApproval = touchesProjectProtectedPath && assessment.risk !== 'safe_readonly';
   const mustApprove = isGroupChannel
     ? true
-    : trustedOwnerBypass
-      ? false
-      : autoAllowSandboxedWorkspace
+    : requiresProjectProtectedApproval
+      ? true
+      : trustedOwnerBypass
         ? false
-        : assessment.risk === 'dangerous_blocked' ||
-          allowNetwork ||
-          vaultEnvBindings.length > 0 ||
-          !plan.sandboxed ||
-          (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
+        : autoAllowSandboxedWorkspace
+          ? false
+          : assessment.risk === 'dangerous_blocked' ||
+            allowNetwork ||
+            vaultEnvBindings.length > 0 ||
+            !plan.sandboxed ||
+            (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
 
   return {
     command,

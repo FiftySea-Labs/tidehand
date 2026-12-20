@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { HostError, type AttachmentMeta, type PreparedRun, type Run, type Store } from '../../../shared/host';
 import type { SubagentConfigOrigin } from '../../../shared/subagents';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
+import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
 import { resolveEffectiveRunPolicy, type RemoteAclStore } from '../../remote/acl';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
 import { resolveEffectiveBotSessionSelection } from '../bots/session-model-override';
@@ -84,9 +85,12 @@ export function prepareEphemeralSubagentRun(input: PrepareEphemeralSubagentInput
     ? origin.subagentReadFileNames.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
     : [];
 
-  const workspacePath = policy.mountWorkspace ? bot.workspacePath : undefined;
+  const effectiveWs = policy.mountWorkspace ? resolveExecutorWorkspace(store, run, callerPolicy, dataRoot) : undefined;
+  const workspacePath = policy.mountWorkspace ? (effectiveWs?.workspacePath ?? bot.workspacePath) : undefined;
   const workspaceDoc =
-    policy.mountWorkspace && config.includeWorkspaceDocs ? readWorkspaceInstructions(bot.workspacePath) : undefined;
+    policy.mountWorkspace && config.includeWorkspaceDocs && !effectiveWs?.projectId
+      ? readWorkspaceInstructions(workspacePath)
+      : undefined;
   const capSnapshot = evaluateRunCapabilities({
     store,
     run,

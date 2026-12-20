@@ -222,9 +222,10 @@ export async function isProtectedExternalPath(
   ownWorkspacePath?: string,
   allowedReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
-  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean },
+  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; allowedDataRootDirs?: readonly string[] },
 ): Promise<boolean> {
-  if (isZeroFloorProtectedPath(realPath, dataRoot, ownWorkspacePath, allowedReadFilePaths)) {
+  const allowedDataRootDirs = options?.allowedDataRootDirs;
+  if (isZeroFloorProtectedPath(realPath, dataRoot, ownWorkspacePath, allowedReadFilePaths, allowedDataRootDirs)) {
     return true;
   }
   for (const allowed of allowedReadFilePaths) {
@@ -239,6 +240,8 @@ export async function isProtectedExternalPath(
       // Ignore stale attachment path.
     }
   }
+  let matchedAllowedDataRootDir: string | undefined;
+  let resolvedRealPathForCheck: string | undefined;
   if (dataRoot) {
     try {
       const realDataRoot = await safeRealpath(dataRoot);
@@ -247,16 +250,34 @@ export async function isProtectedExternalPath(
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal,
       });
+      resolvedRealPathForCheck = resolvedRealPath;
       if (within(realDataRoot, resolvedRealPath)) {
-        let inOwnWorkspace = false;
         if (ownWorkspacePath) {
           try {
-            inOwnWorkspace = within(await safeRealpath(ownWorkspacePath), resolvedRealPath);
+            const realOwnWs = await safeRealpath(ownWorkspacePath);
+            if (!within(realOwnWs, realDataRoot) && within(realOwnWs, resolvedRealPath)) {
+              matchedAllowedDataRootDir = realOwnWs;
+            }
           } catch {
-            // Fall through to block.
+            // Fall through to secondary allowlist check.
           }
         }
-        if (!inOwnWorkspace) return true;
+        if (!matchedAllowedDataRootDir && allowedDataRootDirs?.length) {
+          for (const dir of allowedDataRootDirs) {
+            if (!dir) continue;
+            try {
+              const realAllowedDir = await safeRealpath(dir);
+              // Reject `dataRoot` itself or any ancestor of `dataRoot` (e.g. `/` or `$HOME`).
+              if (!within(realAllowedDir, realDataRoot) && within(realAllowedDir, resolvedRealPath)) {
+                matchedAllowedDataRootDir = realAllowedDir;
+                break;
+              }
+            } catch {
+              // Ignore unresolvable allowlist directory.
+            }
+          }
+        }
+        if (!matchedAllowedDataRootDir) return true;
       }
     } catch {
       // Ignore unavailable dataRoot or unresolvable candidate (already checked by isZeroFloorProtectedPath).
@@ -268,6 +289,15 @@ export async function isProtectedExternalPath(
   const normalized = realPath.replace(/\\/g, '/');
   if (options?.allowSafeSshConfig && isSafeSshConfigOrPublicKeyPath(normalized)) {
     return false;
+  }
+  // When the path resides inside an allowed dataRoot workspace (e.g. `~/.tidehand/bots/<botId>`),
+  // check sensitive credential paths on the full path, and check workspace-relative rules
+  // (such as `.tidehand`, `.env`, `.git/hooks`) strictly on the relative path inside that workspace
+  // so a `dataRoot` located under `~/.tidehand` does not falsely reject its own BOT sandbox.
+  if (matchedAllowedDataRootDir && resolvedRealPathForCheck) {
+    if (isSensitiveCredentialPath(normalized)) return true;
+    const relInsideAllowed = relative(matchedAllowedDataRootDir, resolvedRealPathForCheck).replace(/\\/g, '/');
+    return relInsideAllowed ? isSensitiveWorkspacePath(relInsideAllowed) : false;
   }
   return isSensitiveWorkspacePath(normalized);
 }
@@ -340,6 +370,7 @@ export async function resolveTrustedExternalReadTarget(
     await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal, {
       ...options,
       trustedOwnerBypass: options?.trustedOwnerBypass ?? true,
+      ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
     })
   ) {
     throwSensitivePathBlocked(realPath);
@@ -360,11 +391,12 @@ export async function resolveAuthorizedReadRoots(
   runDirs: readonly string[],
   signal?: AbortSignal,
   options?: { dataRoot?: string; nonOwner?: boolean; trustedDefaultDirs?: readonly string[] },
-): Promise<Array<{ root: string; label: string }>> {
+): Promise<Array<{ root: string; label: string; secondary?: boolean }>> {
   const seen = new Set<string>();
-  const roots: Array<{ root: string; label: string }> = [];
+  const roots: Array<{ root: string; label: string; secondary?: boolean }> = [];
   const realOwnWorkspace = ws.workspacePath ? resolveRealOrParent(ws.workspacePath) : undefined;
   const realDataRoot = options?.dataRoot ? resolveRealOrParent(options.dataRoot) : undefined;
+  const allowedDataRootDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
   const trustedDefaultRealSet = new Set<string>();
   for (const dir of options?.trustedDefaultDirs ?? []) {
     try {
@@ -383,7 +415,8 @@ export async function resolveAuthorizedReadRoots(
   const pushRoot = async (
     candidate: string | undefined,
     expectedIdentity?: string,
-    source: 'workspace' | 'grant' | 'runDir' = 'workspace',
+    source: 'workspace' | 'secondary' | 'grant' | 'runDir' = 'workspace',
+    customLabel?: string,
   ) => {
     if (!candidate) return;
     try {
@@ -400,7 +433,11 @@ export async function resolveAuthorizedReadRoots(
       });
       if (!info.isDirectory()) return;
       if (source !== 'workspace') {
-        if (await isProtectedExternalPath(real, options?.dataRoot, ws.workspacePath, [], signal)) {
+        if (
+          await isProtectedExternalPath(real, options?.dataRoot, ws.workspacePath, [], signal, {
+            ...(source === 'secondary' && allowedDataRootDirs ? { allowedDataRootDirs } : {}),
+          })
+        ) {
           return;
         }
         if (source === 'runDir') {
@@ -413,7 +450,11 @@ export async function resolveAuthorizedReadRoots(
       }
       if (seen.has(real)) return;
       seen.add(real);
-      roots.push({ root: real, label: basename(real) || real });
+      roots.push({
+        root: real,
+        label: customLabel || basename(real) || real,
+        ...(source === 'secondary' ? { secondary: true } : {}),
+      });
     } catch {
       // Ignore unavailable directories.
     }
@@ -427,6 +468,9 @@ export async function resolveAuthorizedReadRoots(
   }
   if (ws.readWorkspacePath) {
     await pushRoot(ws.readWorkspacePath, undefined, 'workspace');
+  }
+  for (const sec of ws.secondaryWorkspaces ?? []) {
+    await pushRoot(sec.rootPath, undefined, 'secondary', sec.label);
   }
   for (const grant of activeGrants) {
     if (grant.toolName === 'read_file' && grant.access === 'read' && grant.resourcePath) {

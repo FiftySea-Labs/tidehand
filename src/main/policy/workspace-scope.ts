@@ -1,9 +1,13 @@
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
+import type { ProjectRecord } from '../../shared/projects';
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   collapseGitWorktreeRoot,
+  findAllProjectsForExecutor,
   findProjectForExecutor,
+  isExecutorBoundToProject,
   normalizeProjectRelPath,
   readProjectImmutableDirsSync,
 } from './project-scope';
@@ -39,9 +43,20 @@ export interface WorkspacePrincipalPolicy {
 const BOT_WORKSPACES_DIR = 'bots';
 const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/u;
 
+export interface SecondaryWorkspaceEntry {
+  readonly rootPath: string;
+  readonly kind: 'bot_workspace' | 'project';
+  readonly label: string;
+  readonly projectId?: string;
+  readonly immutableDirs?: readonly string[];
+}
+
 export type WorkspacePolicyInfo = {
   workspacePath?: string;
   readWorkspacePath?: string;
+  secondaryWorkspaces?: SecondaryWorkspaceEntry[];
+  /** Exact path of this BOT's own `<dataRoot>/bots/<botId>` when mounted as a secondary workspace for Owner 1:1. */
+  ownBotSandboxPath?: string;
   projectId?: string;
   projectRootPath?: string;
   immutableDirs?: string[];
@@ -96,6 +111,100 @@ function isPathMatchingOrWithinProjectRoot(candidatePath: string, projectRootPat
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+function isSameCanonicalDir(a: string, b: string): boolean {
+  const canonA = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(a)));
+  const canonB = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(b)));
+  return canonA === canonB;
+}
+
+/**
+ * Resolves the active Project for a specific Run strictly from session / run scope:
+ * 1. Explicit `run.request.origin.projectId` (automations, watchers, flows, inherited subagents)
+ * 2. Schedule record `projectId` (when `run.request.origin.scheduleId` is set)
+ * 3. Native Group Chat: `group_sessions[groupSessionId].projectId`, falling back to the group's bound project
+ *    only when the group session has no explicit `projectId`
+ * 4. 1:1 BOT run: `bot_sessions[sessionId].projectId` ONLY (never falls back to "first active project" so
+ *    unscoped BOT-list conversations remain anchored to the BOT's own workspace)
+ * 5. Flow run: explicit `origin.projectId` or `findProjectForExecutor(store, 'flow', flowId)`
+ *
+ * Always verifies the resolved project is non-archived and that the executor (or group) is still bound to it.
+ */
+export function resolveActiveProjectForRun(store: Store, run: Run): ProjectRecord | undefined {
+  const isBot = run.request.executor.kind === 'bot';
+  const executorId = run.request.executor.id;
+  const originGroupChatId =
+    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
+      ? run.request.origin.groupChatId.trim()
+      : undefined;
+  const targetGroupChatId =
+    typeof run.request.target?.groupChatId === 'string' && run.request.target.groupChatId.trim()
+      ? run.request.target.groupChatId.trim()
+      : undefined;
+  const groupChatId = originGroupChatId ?? targetGroupChatId;
+
+  const verifyBoundProject = (projectId: string | undefined): ProjectRecord | undefined => {
+    const cleanId = typeof projectId === 'string' ? projectId.trim() : '';
+    if (!cleanId) return undefined;
+    const project = store.get<ProjectRecord>(STORE_TABLES.projects, cleanId);
+    if (!project || project.archived) return undefined;
+    if (groupChatId) {
+      if (isExecutorBoundToProject(project, 'group', groupChatId)) return project;
+      if (isBot && isExecutorBoundToProject(project, 'bot', executorId)) return project;
+      return undefined;
+    }
+    return isExecutorBoundToProject(project, isBot ? 'bot' : 'flow', executorId) ? project : undefined;
+  };
+
+  // 1. Explicit run origin `projectId`
+  const originProjectId =
+    typeof run.request.origin?.projectId === 'string' ? run.request.origin.projectId.trim() : undefined;
+  if (originProjectId) {
+    return verifyBoundProject(originProjectId);
+  }
+
+  // 2. Schedule record `projectId`
+  const scheduleId =
+    typeof run.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : undefined;
+  if (scheduleId) {
+    const sched = store.get<Item & { projectId?: string }>(STORE_TABLES.schedules, scheduleId);
+    if (sched?.projectId) {
+      return verifyBoundProject(sched.projectId);
+    }
+  }
+
+  // 3. Native Group Chat session
+  if (groupChatId) {
+    const groupSessionId =
+      typeof run.request.target?.groupSessionId === 'string' && run.request.target.groupSessionId.trim()
+        ? run.request.target.groupSessionId.trim()
+        : typeof run.request.target?.sessionId === 'string' && run.request.target.sessionId.trim()
+          ? run.request.target.sessionId.trim()
+          : undefined;
+    if (groupSessionId) {
+      const gSession = store.get<Item & { projectId?: string }>(STORE_TABLES.group_sessions, groupSessionId);
+      if (gSession?.projectId) {
+        return verifyBoundProject(gSession.projectId);
+      }
+    }
+    return findProjectForExecutor(store, 'group', groupChatId);
+  }
+
+  // 4. 1:1 BOT run: strictly scoped to `bot_sessions[sessionId].projectId`
+  if (isBot) {
+    const sessionId =
+      typeof run.request.target?.sessionId === 'string' && run.request.target.sessionId.trim()
+        ? run.request.target.sessionId.trim()
+        : undefined;
+    if (!sessionId) return undefined;
+    const session = store.get<Item & { projectId?: string }>(STORE_TABLES.bot_sessions, sessionId);
+    if (!session?.projectId) return undefined;
+    return verifyBoundProject(session.projectId);
+  }
+
+  // 5. Flow run
+  return findProjectForExecutor(store, 'flow', executorId);
+}
+
 export function resolveExecutorWorkspace(
   store: Store,
   run: Run,
@@ -118,13 +227,7 @@ export function resolveExecutorWorkspace(
   );
   const rawEntityWorkspace =
     typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
-  const originGroupChatId =
-    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
-      ? run.request.origin.groupChatId.trim()
-      : undefined;
-  const linkedProject =
-    (originGroupChatId ? findProjectForExecutor(store, 'group', originGroupChatId) : undefined) ??
-    findProjectForExecutor(store, isBot ? 'bot' : 'flow', run.request.executor.id);
+  const activeProject = resolveActiveProjectForRun(store, run);
   const entityUsesDefaultDir = Boolean(
     isBot &&
       dataRoot &&
@@ -132,38 +235,120 @@ export function resolveExecutorWorkspace(
       isDefaultBotWorkspace(dataRoot, run.request.executor.id, rawEntityWorkspace),
   );
   const isNonOwner = isNonOwnerRun(run, principalPolicy);
+  const isExternalGroup = isExternalGroupChannel(run);
+  const isNativeGroupChat = isNativeGroupChatRun(run);
+  const isUnattendedOrAutomated =
+    run.request.origin?.unattended === true ||
+    run.request.origin?.kind === 'webhook' ||
+    run.request.origin?.kind === 'schedule' ||
+    run.request.origin?.kind === 'watcher' ||
+    run.request.origin?.ephemeralSubagent === true ||
+    run.request.trigger === 'schedule' ||
+    run.request.trigger === 'schedule_trial' ||
+    run.request.trigger === 'proactive' ||
+    run.request.trigger === 'follow_up' ||
+    run.request.trigger === 'object_call';
+  const isOwner1on1Bot = isBot && !isNonOwner && !isExternalGroup && !isNativeGroupChat && !isUnattendedOrAutomated;
+
   // Confused-deputy defense: non-owner callers talking to a shared BOT/Group/Flow that happens to
-  // be bound to a Project must NEVER inherit the Project's root folder unless they also hold an
-  // explicit non-'none' grant on that Project.
+  // be bound to a Project must NEVER inherit the Project's root folder (nor read a rawEntityWorkspace
+  // pointing/symlinking into any unauthorized bound project) unless they hold an explicit non-'none' grant.
   const projectGrantMode =
-    linkedProject && isNonOwner
-      ? (principalPolicy?.projects?.grants?.[linkedProject.id] ?? principalPolicy?.projects?.defaultMode ?? 'none')
+    activeProject && isNonOwner
+      ? (principalPolicy?.projects?.grants?.[activeProject.id] ?? principalPolicy?.projects?.defaultMode ?? 'none')
       : 'manage';
-  const canInheritProjectRoot = Boolean(linkedProject) && (!isNonOwner || projectGrantMode !== 'none');
+  const canInheritProjectRoot = Boolean(activeProject) && (!isNonOwner || projectGrantMode !== 'none');
+
+  const isRawWorkspaceBlockedByUnauthorizedProject = (): boolean => {
+    if (!isNonOwner || !rawEntityWorkspace) return false;
+    const boundProjects = findAllProjectsForExecutor(store, isBot ? 'bot' : 'flow', run.request.executor.id);
+    for (const prj of boundProjects) {
+      const mode = principalPolicy?.projects?.grants?.[prj.id] ?? principalPolicy?.projects?.defaultMode ?? 'none';
+      if (mode === 'none' && isPathMatchingOrWithinProjectRoot(rawEntityWorkspace, prj.rootPath)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Unified primary workspace resolution:
+  // - Inside a Project-scoped session: primary workspace is ALWAYS `activeProject.rootPath`
+  //   (for both default-sandbox and custom-directory BOTs), provided the caller is authorized.
+  // - Outside a Project-scoped session: primary workspace is `rawEntityWorkspace` (BOT's own dir).
   const workspacePath =
-    linkedProject && canInheritProjectRoot && (!rawEntityWorkspace || entityUsesDefaultDir || originGroupChatId)
-      ? linkedProject.rootPath
-      : linkedProject &&
-          !canInheritProjectRoot &&
-          rawEntityWorkspace &&
-          isPathMatchingOrWithinProjectRoot(rawEntityWorkspace, linkedProject.rootPath)
+    activeProject && canInheritProjectRoot
+      ? activeProject.rootPath
+      : isRawWorkspaceBlockedByUnauthorizedProject()
         ? undefined
         : rawEntityWorkspace;
+
   const immutableDirs = workspacePath ? readProjectImmutableDirsSync(workspacePath) : [];
+  let effectiveExclusionProject: ProjectRecord | undefined =
+    isNonOwner && activeProject && canInheritProjectRoot ? activeProject : undefined;
+  if (isNonOwner && !effectiveExclusionProject && workspacePath) {
+    // Defense-in-depth: if a BOT's own workspacePath points directly at or inside a bound Project's
+    // root folder, enforce that Project's `excludedSubdirs` even in unscoped BOT-list sessions.
+    const boundProjects = findAllProjectsForExecutor(store, isBot ? 'bot' : 'flow', run.request.executor.id);
+    for (const prj of boundProjects) {
+      const mode = principalPolicy?.projects?.grants?.[prj.id] ?? principalPolicy?.projects?.defaultMode ?? 'none';
+      if (mode !== 'none' && isPathMatchingOrWithinProjectRoot(workspacePath, prj.rootPath)) {
+        effectiveExclusionProject = prj;
+        break;
+      }
+    }
+  }
   const rawExcludedSubdirs =
-    isNonOwner && linkedProject && canInheritProjectRoot
-      ? (principalPolicy?.projects?.scopes?.[linkedProject.id]?.excludedSubdirs ?? [])
+    isNonOwner && effectiveExclusionProject
+      ? (principalPolicy?.projects?.scopes?.[effectiveExclusionProject.id]?.excludedSubdirs ?? [])
       : [];
   const excludedSubdirs = rawExcludedSubdirs
     .filter((entry): entry is string => typeof entry === 'string')
     .map(normalizeProjectRelPath)
     .filter((entry) => entry.length > 0 && !entry.split('/').includes('..'));
+
+  // Secondary workspaces (strictly Owner 1:1 only; never mounted for non-owners, external groups, or group chats):
+  // - In a Project session: mount BOT's own workspace (default sandbox or custom folder) as secondary.
+  // - In an unscoped BOT session: mount all active bound Projects as secondary.
+  const secondaryWorkspaces: SecondaryWorkspaceEntry[] = [];
+  let ownBotSandboxPath: string | undefined;
+  if (isOwner1on1Bot) {
+    if (activeProject && canInheritProjectRoot) {
+      if (rawEntityWorkspace && !isSameCanonicalDir(rawEntityWorkspace, activeProject.rootPath)) {
+        secondaryWorkspaces.push({
+          rootPath: rawEntityWorkspace,
+          kind: 'bot_workspace',
+          label: 'BOT Workspace',
+        });
+        if (entityUsesDefaultDir) {
+          ownBotSandboxPath = rawEntityWorkspace;
+        }
+      }
+    } else {
+      const boundProjects = findAllProjectsForExecutor(store, 'bot', run.request.executor.id);
+      for (const prj of boundProjects) {
+        if (workspacePath && isSameCanonicalDir(prj.rootPath, workspacePath)) continue;
+        const prjImmutable = readProjectImmutableDirsSync(prj.rootPath);
+        secondaryWorkspaces.push({
+          rootPath: prj.rootPath,
+          kind: 'project',
+          label: prj.name,
+          projectId: prj.id,
+          ...(prjImmutable.length > 0 ? { immutableDirs: prjImmutable } : {}),
+        });
+      }
+    }
+  }
+
   const projectMeta = {
-    ...(linkedProject && canInheritProjectRoot
-      ? { projectId: linkedProject.id, projectRootPath: linkedProject.rootPath }
-      : {}),
+    ...(activeProject && canInheritProjectRoot
+      ? { projectId: activeProject.id, projectRootPath: activeProject.rootPath }
+      : effectiveExclusionProject && excludedSubdirs.length > 0
+        ? { projectRootPath: effectiveExclusionProject.rootPath }
+        : {}),
     ...(immutableDirs.length > 0 ? { immutableDirs } : {}),
     ...(excludedSubdirs.length > 0 ? { excludedSubdirs } : {}),
+    ...(secondaryWorkspaces.length > 0 ? { secondaryWorkspaces } : {}),
+    ...(ownBotSandboxPath ? { ownBotSandboxPath } : {}),
   };
 
   // Fail-closed: non-owner external IM turns (DM guests and group members) never inherit
@@ -181,7 +366,7 @@ export function resolveExecutorWorkspace(
   // External IM group Owner turns may mount the bound workspace strictly read-only
   // under `policy: 'ask'` (never `workspace_auto` or `trusted`), and every workspace
   // read tool requires explicit per-call Owner DM approval.
-  if (isExternalGroupChannel(run)) {
+  if (isExternalGroup) {
     return { workspacePath, policy: 'ask', allowWorkspaceWrite: false };
   }
 
@@ -204,9 +389,9 @@ export function resolveExecutorWorkspace(
     isTrustedOwnerBypass(policy, {
       isGroupChannel: false,
       nonOwnerRun: isNonOwner,
-      isNativeGroupChat: isNativeGroupChatRun(run),
+      isNativeGroupChat,
     });
-  const projectReadOnlyForNonOwner = Boolean(isNonOwner && linkedProject && projectGrantMode !== 'collaborate');
+  const projectReadOnlyForNonOwner = Boolean(isNonOwner && activeProject && projectGrantMode !== 'collaborate');
   const allowWorkspaceWrite = projectReadOnlyForNonOwner
     ? false
     : isBot

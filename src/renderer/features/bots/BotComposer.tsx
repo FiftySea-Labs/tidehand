@@ -197,7 +197,7 @@ export function BotComposer(props: BotComposerProps) {
       const active = trigger();
       if (active?.mode !== 'mention') return '';
       const truncatedQuery = catalogTruncated() ? active.query.trim() : '';
-      return `${props.bot.id}\u0000${props.projectId ?? ''}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
+      return `${props.bot.id}\u0000${props.projectId ?? props.session?.projectId ?? ''}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
     },
     (fetchKey) => {
       if (!fetchKey) return;

@@ -1,13 +1,17 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import type { PreparedRun, PromptSegmentBlock, Run, Store } from '../../../shared/host';
+import type { Item, PreparedRun, PromptSegmentBlock, Run, Store } from '../../../shared/host';
 import type { ProjectEntityKind, ProjectRecord } from '../../../shared/projects';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../../context/segments';
 import {
+  collapseGitWorktreeRoot,
+  findAllProjectsForExecutor,
   findProjectForExecutor,
   isPathInExcludedSubdir,
   readProjectImmutableDirsSync,
 } from '../../policy/project-scope';
-import type { WorkspacePrincipalPolicy } from '../../policy/workspace-scope';
+import { normalizePathForCompare, resolveRealOrParent } from '../../policy/sensitive-paths';
+import { resolveActiveProjectForRun, type WorkspacePrincipalPolicy } from '../../policy/workspace-scope';
 import {
   createRemoteAclStore,
   getProjectExcludedSubdirs,
@@ -32,6 +36,12 @@ export interface ProjectPromptContext {
   memoryPromptBlock?: string;
 }
 
+function isSameDir(a: string, b: string): boolean {
+  const ca = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(a)));
+  const cb = normalizePathForCompare(collapseGitWorktreeRoot(resolveRealOrParent(b)));
+  return ca === cb;
+}
+
 /**
  * Resolves the unified prompt context for any BOT, Group Chat, or Flow participating in a project.
  */
@@ -40,6 +50,7 @@ export function resolveProjectPromptContext(
   params: {
     executorKind: ProjectEntityKind;
     executorId: string;
+    project?: ProjectRecord;
     groupChatId?: string;
     callerBotId?: string;
     isGroupChatRun?: boolean;
@@ -48,6 +59,7 @@ export function resolveProjectPromptContext(
   },
 ): ProjectPromptContext | undefined {
   const project =
+    params.project ??
     (params.groupChatId ? findProjectForExecutor(store, 'group', params.groupChatId) : undefined) ??
     findProjectForExecutor(store, params.executorKind, params.executorId);
   if (!project) return undefined;
@@ -74,8 +86,12 @@ export function resolveProjectPromptContext(
 }
 
 /**
- * Decorates a prepared BOT, Group Chat, or Flow run with unified project context:
- * - Resolves project rootPath, immutableDirs, PROJECT.md instructions, and shared memory.
+ * Decorates a prepared BOT, Group Chat, or Flow run with session-scoped project context:
+ * - In a Project-scoped session: resolves that exact project's rootPath, immutableDirs, PROJECT.md
+ *   instructions, shared memory, index summary, and (for Owner 1:1) a concise pointer to the BOT's
+ *   secondary own workspace directory.
+ * - In an unscoped BOT-list 1:1 Owner session: avoids injecting full project instructions or memory,
+ *   and instead attaches a lightweight `<linked_projects>` manifest listing bound project roots.
  * - Preserves prompt-cache stability by placing project context in the `context` tier.
  * - Conceals host filesystem paths on external IM group channels and non-owner turns.
  * - Records referenced project-relative files on the session for File -> Conversations lookup.
@@ -90,6 +106,7 @@ export function decorateProjectRun(
     aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   },
 ): void {
+  const isBot = run.request.executor.kind === 'bot';
   const isGroupChatRun = isNativeGroupChatRun(run) || run.request.trigger === 'group_message';
   const groupChatId =
     typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
@@ -99,11 +116,41 @@ export function decorateProjectRun(
   const isExternalGroup = isExternalGroupChannel(run);
   const isEphemeralSubagent = run.request.origin?.ephemeralSubagent === true;
 
+  const activeProject = resolveActiveProjectForRun(store, run);
+  if (!activeProject) {
+    // Unscoped BOT-list Owner 1:1 session: inject only a lightweight manifest of bound projects
+    // (no full PROJECT.md, no shared memory dump, no index bloat) so the BOT knows which secondary
+    // project directories are directly readable and searchable on demand.
+    if (isBot && !isNonOwner && !isExternalGroup && !isGroupChatRun && !isEphemeralSubagent) {
+      const boundProjects = findAllProjectsForExecutor(store, 'bot', run.request.executor.id);
+      if (boundProjects.length > 0 && prepared.systemSegments) {
+        const lines = [
+          'Linked projects (secondary read-accessible directories; use absolute paths or project_search / project_memory_read to inspect; writes require explicit absolute paths and follow permission policy):',
+          ...boundProjects.map((prj) => {
+            const imm = readProjectImmutableDirsSync(prj.rootPath);
+            const immNote = imm.length > 0 ? ` | AI read-only dirs: ${imm.join(', ')}` : '';
+            return `- ${prj.name} (projectId: ${prj.id}, root: ${prj.rootPath}${immNote})`;
+          }),
+        ];
+        prepared.systemSegments = appendSystemBlocks(prepared.systemSegments, 'context', [
+          promptBlock(
+            'project:linked_manifest',
+            'workspace',
+            `<linked_projects>\n${lines.join('\n')}\n</linked_projects>`,
+          ),
+        ]);
+        syncPrimarySystemMessage(prepared);
+      }
+    }
+    return;
+  }
+
   const ctx = resolveProjectPromptContext(store, {
-    executorKind: run.request.executor.kind === 'bot' ? 'bot' : 'flow',
+    executorKind: isBot ? 'bot' : 'flow',
     executorId: run.request.executor.id,
+    project: activeProject,
     groupChatId,
-    callerBotId: run.request.executor.kind === 'bot' ? run.request.executor.id : undefined,
+    callerBotId: isBot ? run.request.executor.id : undefined,
     isGroupChatRun,
     isEphemeralSubagent,
     isNonOwner,
@@ -129,9 +176,7 @@ export function decorateProjectRun(
   const meta = prepared.metadata ?? {};
   meta.projectId = ctx.project.id;
   if (!isNonOwner && !isExternalGroup) {
-    if (isGroupChatRun || typeof meta.workspacePath !== 'string' || !meta.workspacePath.trim()) {
-      meta.workspacePath = ctx.rootPath;
-    }
+    meta.workspacePath = ctx.rootPath;
   }
   if (ctx.immutableDirs.length > 0) {
     meta.immutableDirs = ctx.immutableDirs;
@@ -145,9 +190,19 @@ export function decorateProjectRun(
   const concealPaths = isNonOwner || isExternalGroup;
   const scopeLines: string[] = [`Active project: ${ctx.project.name}`];
   if (!concealPaths) {
-    scopeLines.push(`Project root directory: ${ctx.rootPath}`);
+    scopeLines.push(`Project root directory (primary workspace): ${ctx.rootPath}`);
     if (ctx.extraReadPaths.length > 0) {
       scopeLines.push(`Additional read-only project directories: ${ctx.extraReadPaths.join(', ')}`);
+    }
+    if (isBot && !isGroupChatRun && !isEphemeralSubagent) {
+      const bot = store.get<Item & { workspacePath?: string }>(STORE_TABLES.bots, run.request.executor.id);
+      const botWs =
+        typeof bot?.workspacePath === 'string' && bot.workspacePath.trim() ? bot.workspacePath.trim() : undefined;
+      if (botWs && !isSameDir(botWs, ctx.rootPath)) {
+        scopeLines.push(
+          `Secondary workspace (BOT's own directory; readable directly by absolute path, writes require explicit absolute path and follow permission policy): ${botWs}`,
+        );
+      }
     }
   }
   if (ctx.immutableDirs.length > 0) {

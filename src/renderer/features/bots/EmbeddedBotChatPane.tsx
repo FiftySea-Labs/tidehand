@@ -216,6 +216,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   const optimisticSend = createBotOptimisticSend({
     botId: () => props.bot.id,
     sessionId: resolvedSessionId,
+    projectId: () => props.projectId,
     isArchived: () => Boolean(props.bot.archived || session()?.archived),
     isBurningAnnotations: burningAnnotations,
     isRemote: () => remote.isRemote(),
@@ -642,6 +643,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
       requestId: requestId(),
       text: payloadText,
       cardAction: effectiveCardAction,
+      ...(!sid && props.projectId ? { projectId: props.projectId } : {}),
       ...(props.extraContextRefs?.().length ? { contextRefs: props.extraContextRefs() } : {}),
     });
     const nextSid = sent.sessionId ?? sid;

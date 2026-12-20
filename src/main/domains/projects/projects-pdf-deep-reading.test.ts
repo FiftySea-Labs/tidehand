@@ -213,7 +213,11 @@ test('docs_inspect_pdf supports startPage/endPage, includeOutline, multimodal re
           request: {
             executor: { kind: 'bot', id: botId },
             text: 'inspect pdf',
-            origin: { principalId, source: principalId === OWNER_PRINCIPAL_ID ? 'local' : 'remote' },
+            origin: {
+              principalId,
+              source: principalId === OWNER_PRINCIPAL_ID ? 'local' : 'remote',
+              projectId: project.id,
+            },
           },
         },
         prepared: { metadata: { projectId: project.id } },

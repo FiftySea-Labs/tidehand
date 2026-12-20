@@ -15,6 +15,7 @@ import {
   assertShellAccessAndWorkspace,
   authorizeAndResolveShellEnv,
   killChildProcessTree,
+  matchesProjectProtectedShellPath,
   prepareShellExecution,
   redactShellOutput,
   type ShellApprovalRequest,
@@ -246,6 +247,8 @@ interface TerminalSession {
   trackedCwd: string;
   dataRoot?: string;
   runReadFilePaths?: string[];
+  ownBotSandboxPath?: string;
+  protectedImmutableDirs?: string[];
   sandboxed: boolean;
   sandboxEngine: 'macos-seatbelt' | 'none';
   allowNetwork: boolean;
@@ -733,6 +736,11 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       trackedCwd: trackShellCwdAfterPayload(preparation.command, preparation.realCwd),
       dataRoot,
       runReadFilePaths,
+      ...(access.ws.ownBotSandboxPath ? { ownBotSandboxPath: access.ws.ownBotSandboxPath } : {}),
+      protectedImmutableDirs: [
+        ...(access.ws.immutableDirs ?? []),
+        ...(access.ws.secondaryWorkspaces ?? []).flatMap((sec) => sec.immutableDirs ?? []),
+      ],
       sandboxed: preparation.plan.sandboxed,
       sandboxEngine: preparation.plan.engine,
       allowNetwork: preparation.allowNetwork,
@@ -905,6 +913,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         reason: 'Terminal stdin cannot access macOS Keychains.',
       });
     }
+    const secondaryReadDirs = session.ownBotSandboxPath ? [session.ownBotSandboxPath] : undefined;
     const refsDataRoot = payloads.some((p) =>
       shellReferencesDataRoot(
         p,
@@ -912,6 +921,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         session.trackedCwd,
         session.realWorkspace,
         session.runReadFilePaths,
+        secondaryReadDirs,
       ),
     );
     if (refsDataRoot) {
@@ -921,29 +931,42 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     }
 
     // Assess stdin command risk; require explicit approval (or reject if unapproved) for dangerous,
-    // sensitive, network-exfil, interactive-shell, or post-downgrade unsandboxed writes.
+    // sensitive, project-protected (`.tidehand/` / `immutableDirs`), network-exfil, interactive-shell,
+    // or post-downgrade unsandboxed writes.
     // Re-evaluating `currentTrustedOwnerBypass` on every write prevents TOCTOU bypass after a mid-run downgrade.
     const combinedPayload = payloads[payloads.length - 1]!;
-    if (combinedPayload.trim().length > 0 && !currentTrustedOwnerBypass) {
-      const writeAssessment = assessShellCommand(combinedPayload, session.realWorkspace);
-      const touchesSensitive = SENSITIVE_SHELL_RE.test(combinedPayload) || refsDataRoot;
-      const networkBlocked = writeAssessment.hasNetworkIntent === true && !session.allowNetwork;
-      const unsandboxedAfterDowngrade = !session.sandboxed;
+    const touchesProjectProtectedPath = matchesProjectProtectedShellPath(
+      combinedPayload,
+      session.protectedImmutableDirs,
+      session.ownBotSandboxPath,
+    );
+    const writeAssessment =
+      combinedPayload.trim().length > 0 ? assessShellCommand(combinedPayload, session.realWorkspace) : undefined;
+    const requiresProjectProtectedApproval =
+      Boolean(writeAssessment) && touchesProjectProtectedPath && writeAssessment!.risk !== 'safe_readonly';
+    if (combinedPayload.trim().length > 0 && (!currentTrustedOwnerBypass || requiresProjectProtectedApproval)) {
+      const touchesSensitive = SENSITIVE_SHELL_RE.test(combinedPayload) || refsDataRoot || touchesProjectProtectedPath;
+      const networkBlocked = writeAssessment!.hasNetworkIntent === true && !session.allowNetwork;
+      const unsandboxedAfterDowngrade = !session.sandboxed && !currentTrustedOwnerBypass;
       if (
-        writeAssessment.risk === 'dangerous_blocked' ||
-        writeAssessment.catastrophic ||
+        requiresProjectProtectedApproval ||
+        writeAssessment!.risk === 'dangerous_blocked' ||
+        writeAssessment!.catastrophic ||
         touchesSensitive ||
         networkBlocked ||
         session.requiresWriteApproval ||
         unsandboxedAfterDowngrade
       ) {
         const extraReasons = [
+          ...(requiresProjectProtectedApproval
+            ? ['Terminal stdin references protected project metadata (.tidehand) or read-only source directory']
+            : []),
           ...(refsDataRoot ? ['Terminal stdin references internal TideHand data directory'] : []),
-          ...(touchesSensitive && !refsDataRoot
+          ...(touchesSensitive && !refsDataRoot && !requiresProjectProtectedApproval
             ? ['Terminal stdin references sensitive credential or system path']
             : []),
           ...(networkBlocked ? ['Terminal stdin attempts network access in offline terminal'] : []),
-          ...(session.requiresWriteApproval
+          ...(session.requiresWriteApproval && !currentTrustedOwnerBypass
             ? ['Interactive shell terminal stdin write requires explicit approval']
             : []),
           ...(unsandboxedAfterDowngrade
@@ -953,7 +976,8 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         if (!approveShell) {
           throw new HostError('TOOL_APPROVAL_REQUIRED', {
             toolName: TERMINAL_WRITE_SPEC.name,
-            reason: extraReasons[0] ?? writeAssessment.reasons[0] ?? 'Terminal stdin write requires explicit approval.',
+            reason:
+              extraReasons[0] ?? writeAssessment!.reasons[0] ?? 'Terminal stdin write requires explicit approval.',
           });
         }
         await approveShell({
@@ -964,12 +988,12 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
           allowNetwork: session.allowNetwork,
           vaultEnv: [],
           assessment: {
-            ...writeAssessment,
+            ...writeAssessment!,
             risk: 'dangerous_blocked',
-            reasons: [...writeAssessment.reasons, ...extraReasons],
-            catastrophicReasons: writeAssessment.catastrophic
-              ? writeAssessment.catastrophicReasons
-              : [...writeAssessment.catastrophicReasons, ...extraReasons],
+            reasons: [...writeAssessment!.reasons, ...extraReasons],
+            catastrophicReasons: writeAssessment!.catastrophic
+              ? writeAssessment!.catastrophicReasons
+              : [...writeAssessment!.catastrophicReasons, ...extraReasons],
             prefixKey: undefined,
             prefixLabel: undefined,
           },

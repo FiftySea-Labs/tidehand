@@ -160,6 +160,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   const optimisticSend = createGroupOptimisticSend({
     groupChatId: () => props.groupChat.id,
     sessionId: selectedSessionId,
+    projectId: () => props.projectId,
     displayName: () => t('common.turnNav.you'),
     language,
     persistedTranscript,
@@ -513,6 +514,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
       requestId: requestId(),
       groupChatId: props.groupChat.id,
       groupSessionId: selectedSessionId(),
+      projectId: props.projectId,
       messageId,
       runId,
       act,

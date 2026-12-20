@@ -1,8 +1,9 @@
 import { HostError, type Data, type Item, type ModelSelection, type Run, type Store } from '../../../shared/host';
+import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import type { TurnContextSection } from '../../context/turn-context';
 import { savedDefaultSelection } from '../../models/settings';
-import { findProjectForExecutor, isPathInExcludedSubdir } from '../../policy/project-scope';
+import { findProjectForExecutor, isExecutorBoundToProject, isPathInExcludedSubdir } from '../../policy/project-scope';
 import {
   getBotGrantMode,
   getProjectConversationMode,
@@ -29,6 +30,28 @@ export interface ProjectRolloverResult<TSession> {
   session: TSession;
   rolledOverFromSessionId?: string;
   rolloverReason?: 'daily_idle' | 'context_threshold';
+}
+
+export function resolveSessionProjectForCaller(
+  store: Store,
+  kind: 'bot' | 'group',
+  entityId: string,
+  sessionProjectId: string | undefined,
+  callerPolicy?: PrincipalAclPolicy,
+): ProjectRecord | undefined {
+  const cleanId = typeof sessionProjectId === 'string' ? sessionProjectId.trim() : '';
+  if (!cleanId) return undefined;
+  const project = store.get<ProjectRecord>(STORE_TABLES.projects, cleanId);
+  if (!project || project.archived) return undefined;
+  if (!isExecutorBoundToProject(project, kind, entityId)) return undefined;
+  if (
+    callerPolicy &&
+    !isOwnerPolicy(callerPolicy) &&
+    !isProjectReadable(getProjectGrantMode(callerPolicy, project.id))
+  ) {
+    return undefined;
+  }
+  return project;
 }
 
 export function resolveLinkedProjectForCaller(
@@ -188,7 +211,7 @@ export function maybeAutoRolloverBotSession(params: {
     return { session };
   }
 
-  const project = resolveLinkedProjectForCaller(store, 'bot', bot.id, params.callerPolicy);
+  const project = resolveSessionProjectForCaller(store, 'bot', bot.id, session.projectId, params.callerPolicy);
   if (!project || !isProjectAutoRolloverEnabled(project.rootPath)) {
     return { session };
   }
@@ -285,7 +308,11 @@ export function maybeAutoRolloverGroupSession(params: {
     return { session };
   }
 
-  const project = resolveLinkedProjectForCaller(store, 'group', groupChat.id, params.callerPolicy);
+  const project =
+    resolveSessionProjectForCaller(store, 'group', groupChat.id, existingSession.projectId, params.callerPolicy) ??
+    (!existingSession.projectId
+      ? resolveLinkedProjectForCaller(store, 'group', groupChat.id, params.callerPolicy)
+      : undefined);
   if (!project || !isProjectAutoRolloverEnabled(project.rootPath)) {
     return { session };
   }
@@ -402,10 +429,11 @@ export function buildProjectTopicShiftTurnContext(params: {
   callerPolicy?: PrincipalAclPolicy;
 }): TurnContextSection | undefined {
   if (params.isGroupChannel || params.isNativeGroupChat) return undefined;
-  const project = resolveLinkedProjectForCaller(
+  const project = resolveSessionProjectForCaller(
     params.store,
     'bot',
     params.botId,
+    params.session.projectId,
     params.nonOwnerRun ? params.callerPolicy : undefined,
   );
   if (!project || !Array.isArray(params.session.referencedRelPaths) || params.session.referencedRelPaths.length === 0) {

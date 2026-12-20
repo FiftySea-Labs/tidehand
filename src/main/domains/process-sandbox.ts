@@ -25,6 +25,7 @@ export function resolveSandboxTempDir(): string {
 export interface ProcessSandboxOptions {
   workspacePath: string;
   extraWritableRoots?: readonly string[];
+  extraReadDirs?: readonly string[];
   extraReadFilePaths?: readonly string[];
   immutableDirs?: readonly string[];
   excludedSubdirs?: readonly string[];
@@ -381,7 +382,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const carvedReadFiles: string[] = [];
   const carvedTraversalAncestors: string[] = [];
   if (options.dataRoot && dataRootReal) {
-    const allowedInsideDataRoot = [options.workspacePath, ...safeExtraWritableRoots];
+    const allowedInsideDataRoot = [options.workspacePath, ...safeExtraWritableRoots, ...(options.extraReadDirs ?? [])];
     for (const candidate of allowedInsideDataRoot) {
       const candidateReal = resolveRealOrParent(candidate);
       if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {

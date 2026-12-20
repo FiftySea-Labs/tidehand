@@ -91,6 +91,7 @@ function loadHiddenPref(): boolean {
 export function useWorkspaceFileTree(props: {
   botId: () => string;
   workspacePath: () => string | undefined;
+  sessionId?: () => string | undefined;
   active?: () => boolean;
 }) {
   const remote = useRemoteContext();
@@ -165,8 +166,10 @@ export function useWorkspaceFileTree(props: {
     () => {
       const q = debouncedQuery().trim();
       if (!q && useLazyLocal()) return undefined;
+      const sessionId = props.sessionId?.();
       return {
         botId: props.botId(),
+        ...(sessionId ? { sessionId } : {}),
         query: q || undefined,
         maxDepth: q ? 4 : 3,
         limit: q ? 160 : 250,
@@ -177,9 +180,10 @@ export function useWorkspaceFileTree(props: {
   );
 
   async function fetchDir(dirPath: string, epoch: number, silent = false) {
-    const { local, botId, hidden } = untrack(() => ({
+    const { local, botId, sessionId, hidden } = untrack(() => ({
       local: useLazyLocal(),
       botId: props.botId(),
+      sessionId: props.sessionId?.(),
       hidden: includeHidden(),
     }));
     if (!local) return;
@@ -194,6 +198,7 @@ export function useWorkspaceFileTree(props: {
     try {
       const res = await invoke<WorkspaceListDirResult>('workspace.listDir', {
         botId,
+        ...(sessionId ? { sessionId } : {}),
         dirPath: dirPath || undefined,
         includeHidden: hidden,
       });
@@ -280,11 +285,12 @@ export function useWorkspaceFileTree(props: {
     { skipInitial: true },
   );
 
-  // Initial & reactive reload when botId, workspacePath, includeHidden, or remote mode changes.
+  // Initial & reactive reload when botId, workspacePath, sessionId, includeHidden, or remote mode changes.
   createEffect(
     () => ({
       botId: props.botId(),
       workspacePath: props.workspacePath(),
+      sessionId: props.sessionId?.(),
       includeHidden: includeHidden(),
       local: useLazyLocal(),
     }),
@@ -327,14 +333,18 @@ export function useWorkspaceFileTree(props: {
     () => ({
       botId: props.botId(),
       workspacePath: props.workspacePath(),
+      sessionId: props.sessionId?.(),
       local: useLazyLocal(),
       visible: docVisible() && (props.active ? props.active() : true),
     }),
-    ({ botId, workspacePath, local, visible }) => {
+    ({ botId, workspacePath, sessionId, local, visible }) => {
       if (!local || !visible || !workspacePath) return;
       let cancelled = false;
       let activeWatchId = '';
-      void invoke<{ watchId: string; active: boolean }>('workspace.watchStart', { botId })
+      void invoke<{ watchId: string; active: boolean }>('workspace.watchStart', {
+        botId,
+        ...(sessionId ? { sessionId } : {}),
+      })
         .then((res) => {
           if (cancelled) {
             if (res?.watchId) void invoke('workspace.watchStop', { watchId: res.watchId }).catch(() => {});

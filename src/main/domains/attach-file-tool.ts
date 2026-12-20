@@ -193,7 +193,9 @@ export async function resolveAuthorizedFileForExport(
     !relPath ||
     relPath.startsWith('..') ||
     isSensitiveWorkspacePath(relPath) ||
-    (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, [], execution.signal))
+    (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, [], execution.signal, {
+      ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+    }))
   ) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }

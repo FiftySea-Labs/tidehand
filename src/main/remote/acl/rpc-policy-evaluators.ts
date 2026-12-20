@@ -1,11 +1,6 @@
 import type { Data, Item, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import {
-  findProjectForExecutor,
-  isPathInExcludedSubdir,
-  isPathInImmutableDir,
-  readProjectImmutableDirsSync,
-} from '../../policy/project-scope';
+import { isPathInExcludedSubdir, isPathInImmutableDir, readProjectImmutableDirsSync } from '../../policy/project-scope';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -217,7 +212,7 @@ interface StoredProjectBindingRow extends Item {
   groupChatIds?: string[];
 }
 
-function validateExplicitProjectBinding(
+export function validateExplicitProjectBinding(
   ctx: Parameters<RpcAclEvaluator>[0],
   policy: Parameters<RpcAclEvaluator>[1],
   projectId: string,
@@ -250,9 +245,8 @@ export const evalConversationCreatePolicy: RpcAclEvaluator = (ctx, policy, input
     if (!binding.allowed) return binding;
   }
   if (input.visibility === 'shared') {
-    const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'bot', botId)?.id;
-    if (projectId) {
-      if (getProjectConversationMode(policy, projectId) !== 'shared') {
+    if (explicitProjectId) {
+      if (getProjectConversationMode(policy, explicitProjectId) !== 'shared') {
         return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
       }
     } else if (mode !== 'chat_shared') {
@@ -268,6 +262,45 @@ export const evalConversationCreatePolicy: RpcAclEvaluator = (ctx, policy, input
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
   }
   return { allowed: true };
+};
+
+export const evalConversationSendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const botId = ctx.readBotId(input);
+  const mode = getBotGrantMode(policy, botId);
+  if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
+  if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+  if (
+    ((Object.hasOwn(input, 'modelOverride') && input.modelOverride !== undefined) ||
+      (Object.hasOwn(input, 'sessionModelOverride') &&
+        input.sessionModelOverride !== undefined &&
+        input.sessionModelOverride !== null)) &&
+    !policy.capabilities.canSelectBotModel
+  ) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
+  }
+  if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
+    const check = ctx.checkSessionAccess(policy, botId, input.sessionId.trim(), true);
+    if (!check.allowed) return check;
+  } else {
+    const explicitProjectId =
+      typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
+    if (explicitProjectId) {
+      const binding = validateExplicitProjectBinding(ctx, policy, explicitProjectId, 'bot', botId);
+      if (!binding.allowed) return binding;
+    }
+    if (input.visibility === 'shared') {
+      if (explicitProjectId) {
+        if (getProjectConversationMode(policy, explicitProjectId) !== 'shared') {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+        }
+      } else if (mode !== 'chat_shared') {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+      }
+    }
+  }
+  const attachCheck = ctx.checkAttachmentsOwnership(policy, botId, input.attachmentIds);
+  if (!attachCheck.allowed) return attachCheck;
+  return ctx.checkQuota(policy);
 };
 
 export function createSessionModelOverrideEvaluator(baseSessionWrite: RpcAclEvaluator): RpcAclEvaluator {
@@ -678,9 +711,8 @@ export const evalGroupSessionCreatePolicy: RpcAclEvaluator = (ctx, policy, input
     if (!binding.allowed) return binding;
   }
   if (input.visibility === 'shared') {
-    const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'group', groupChatId)?.id;
-    if (projectId) {
-      if (getProjectConversationMode(policy, projectId) !== 'shared') {
+    if (explicitProjectId) {
+      if (getProjectConversationMode(policy, explicitProjectId) !== 'shared') {
         return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
       }
     } else if (groupMode !== 'chat_shared') {
@@ -722,16 +754,21 @@ export const evalGroupSendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
   if (groupSessionId) {
     const sessCheck = ctx.checkGroupSessionAccess(policy, groupChatId, groupSessionId, true);
     if (!sessCheck.allowed) return sessCheck;
-  } else if (input.visibility === 'shared') {
+  } else {
     const explicitProjectId =
       typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
-    const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'group', groupChatId)?.id;
-    if (projectId) {
-      if (getProjectConversationMode(policy, projectId) !== 'shared') {
+    if (explicitProjectId) {
+      const binding = validateExplicitProjectBinding(ctx, policy, explicitProjectId, 'group', groupChatId);
+      if (!binding.allowed) return binding;
+    }
+    if (input.visibility === 'shared') {
+      if (explicitProjectId) {
+        if (getProjectConversationMode(policy, explicitProjectId) !== 'shared') {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
+        }
+      } else if (groupMode !== 'chat_shared') {
         return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
       }
-    } else if (groupMode !== 'chat_shared') {
-      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
     }
   }
   const attachCheck = ctx.checkGroupAttachmentsOwnership(

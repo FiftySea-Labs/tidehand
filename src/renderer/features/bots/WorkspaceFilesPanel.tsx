@@ -80,6 +80,7 @@ export function WorkspaceFilesPanel(props: {
   const tree = useWorkspaceFileTree({
     botId: () => props.botId,
     workspacePath: () => props.workspacePath,
+    sessionId: () => props.sessionId,
   });
 
   const worktrees = createHostQuery<SessionWorktreeInfo[]>(
@@ -200,6 +201,7 @@ export function WorkspaceFilesPanel(props: {
     try {
       await invoke('workspace.revealOrOpen', {
         botId: props.botId,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
         path: entry ? entry.path || entry.displayPath : '',
         mode,
       });
@@ -238,6 +240,7 @@ export function WorkspaceFilesPanel(props: {
     try {
       const res = await invoke<{ ok: boolean; entry: WorkspaceTreeEntry }>('workspace.createEntry', {
         botId: props.botId,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
         parentPath: parentDisplayPath || undefined,
         name: rawName.trim(),
         kind,
@@ -270,6 +273,7 @@ export function WorkspaceFilesPanel(props: {
         'workspace.renameEntry',
         {
           botId: props.botId,
+          ...(props.sessionId ? { sessionId: props.sessionId } : {}),
           path: entry.path || entry.displayPath,
           newName: rawNewName.trim(),
         },
@@ -294,6 +298,7 @@ export function WorkspaceFilesPanel(props: {
     try {
       await invoke('workspace.trashEntry', {
         botId: props.botId,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
         path: target.path || target.displayPath,
       });
       setTrashTarget(undefined);
@@ -316,6 +321,7 @@ export function WorkspaceFilesPanel(props: {
     try {
       const res = await invoke<{ ok: boolean; copied: WorkspaceTreeEntry[] }>('workspace.copyIntoDir', {
         botId: props.botId,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
         targetDir: targetDirDisplayPath || undefined,
         sourcePaths,
       });
