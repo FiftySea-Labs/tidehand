@@ -117,7 +117,7 @@ test('projectMarkdownHelpers strips frontmatter with BOM and preserves code bloc
   const stripped = stripProjectFrontmatter(md);
   assert.ok(stripped.startsWith('See [[02-Thesis/NVDA|NVDA Core]]'));
   const formatted = formatProjectWikiLinksForPreview(stripped);
-  assert.ok(formatted.includes('See `NVDA Core` and `[[inline-code]]`.'));
+  assert.ok(formatted.includes('See [NVDA Core](tidehand-wiki://02-Thesis%2FNVDA) and `[[inline-code]]`.'));
   assert.ok(formatted.includes('const arr = [[1, 2], [3, 4]];'));
 });
 

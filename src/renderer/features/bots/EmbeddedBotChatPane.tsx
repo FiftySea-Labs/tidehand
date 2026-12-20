@@ -812,6 +812,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
         <BotComposer
           bot={props.bot}
           session={session()}
+          projectId={props.projectId}
           showSpeechCollar={props.showSpeechCollar ?? false}
           compactMode={props.compactMode}
           toastAnchorId={props.toastAnchorId}

@@ -52,6 +52,7 @@ import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './l
 export function GroupComposer(props: {
   groupChat: GroupChat;
   sessionId?: string;
+  projectId?: string;
   members: readonly Bot[];
   activeRuns: readonly Run[];
   replyTo?: GroupMessage;
@@ -200,13 +201,13 @@ export function GroupComposer(props: {
       const active = trigger();
       if (active?.mode !== 'mention') return '';
       const truncatedQuery = catalogTruncated() ? active.query.trim() : '';
-      return `${props.groupChat.id}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
+      return `${props.groupChat.id}\u0000${props.projectId ?? ''}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
     },
     (fetchKey) => {
       if (!fetchKey) return;
-      const [groupChatId, , query] = fetchKey.split('\u0000');
+      const [groupChatId, projectId, , query] = fetchKey.split('\u0000');
       if (!groupChatId) return;
-      const cacheKey = `group:${groupChatId}`;
+      const cacheKey = projectId ? `group:${groupChatId}:project:${projectId}` : `group:${groupChatId}`;
       const cached = getCachedMentionCatalog(cacheKey);
       if (cached) {
         setCatalogTruncated(Boolean(cached.truncatedFiles));
@@ -222,6 +223,7 @@ export function GroupComposer(props: {
         setCatalogLoading(true);
         void invoke<MentionCatalogResponse>('composer.mentionCatalog', {
           groupChatId,
+          ...(projectId ? { projectId } : {}),
           ...(query ? { query } : {}),
           fileLimit: 600,
         })

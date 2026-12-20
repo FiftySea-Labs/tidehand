@@ -312,6 +312,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   const composerKit = useMobileComposerKit({
     hostId: activeHostId ?? undefined,
     groupChatId: decodedId,
+    projectId: props.projectId,
     isGroupChat: true,
     draft,
     setDraft,

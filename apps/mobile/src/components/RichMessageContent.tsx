@@ -41,6 +41,7 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
 import { InteractiveUiBlockCard } from './attention-card/InteractiveUiBlockCard';
+import { parseProjectWikiLinkUrl } from '../features/projects/projectMarkdownHelpers';
 import { Reicon, type ReiconName } from './Reicon';
 import { HighlightedCodeText } from './rich-content/HighlightedCodeText';
 import { CollapsibleCodeBlock } from './rich-content/MobileCollapsibleCodeBlock';
@@ -135,6 +136,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   onCopyPath?: (key: string, path: string) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenWikiLink?: (target: string) => void;
   onToggleTaskCheckbox?: (taskIndex: number) => void;
 }) {
   const { theme } = useMobileTheme();
@@ -229,6 +231,24 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
         }
         if (span.kind === 'link') {
           const cleanLabel = stripOuterInlineMarkdown(span.label);
+          const wikiTarget = parseProjectWikiLinkUrl(span.url);
+          if (wikiTarget) {
+            return (
+              <Text
+                key={idx}
+                onPress={props.onOpenWikiLink ? () => props.onOpenWikiLink?.(wikiTarget) : undefined}
+                style={{
+                  ...textLayout.style,
+                  color: theme.colors.accent,
+                  textDecorationLine: props.onOpenWikiLink ? 'underline' : 'none',
+                  textDecorationColor: theme.colors.accent,
+                  fontWeight: '500',
+                }}
+              >
+                {cleanLabel}
+              </Text>
+            );
+          }
           const classified = classifyInlineLink(span.url, cleanLabel);
           if (!classified) {
             return <React.Fragment key={idx}>{cleanLabel}</React.Fragment>;
@@ -530,6 +550,7 @@ interface RichBlockItemProps {
   onHeadingLayout?: (blockIndex: number, y: number) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenWikiLink?: (target: string) => void;
   taskBaseIndex?: number;
   onToggleTaskCheckbox?: (taskIndex: number) => void;
 }
@@ -741,6 +762,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             onCopyPath={onCopyText}
             onOpenInternalRoute={props.onOpenInternalRoute}
             onOpenPdfCitation={props.onOpenPdfCitation}
+            onOpenWikiLink={props.onOpenWikiLink}
           />
         </View>
       );
@@ -805,6 +827,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             onCopyPath={onCopyText}
             onOpenInternalRoute={props.onOpenInternalRoute}
             onOpenPdfCitation={props.onOpenPdfCitation}
+            onOpenWikiLink={props.onOpenWikiLink}
           />
         </View>
       );
@@ -882,6 +905,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                     onCopyPath={onCopyText}
                     onOpenInternalRoute={props.onOpenInternalRoute}
                     onOpenPdfCitation={props.onOpenPdfCitation}
+                    onOpenWikiLink={props.onOpenWikiLink}
                   />
                 </View>
               </View>
@@ -945,6 +969,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                 onCopyPath={onCopyText}
                 onOpenInternalRoute={props.onOpenInternalRoute}
                 onOpenPdfCitation={props.onOpenPdfCitation}
+                onOpenWikiLink={props.onOpenWikiLink}
               />
             );
           })}
@@ -968,6 +993,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
         onCopyPath={onCopyText}
         onOpenInternalRoute={props.onOpenInternalRoute}
         onOpenPdfCitation={props.onOpenPdfCitation}
+        onOpenWikiLink={props.onOpenWikiLink}
       />
     );
   };
@@ -1007,6 +1033,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
   onHeadingLayout?: (blockIndex: number, y: number) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenWikiLink?: (target: string) => void;
   onToggleTaskCheckbox?: (taskIndex: number) => void;
 }) {
   const { theme } = useMobileTheme();
@@ -1114,6 +1141,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               onHeadingLayout={onHeadingLayout}
               onOpenInternalRoute={props.onOpenInternalRoute}
               onOpenPdfCitation={props.onOpenPdfCitation}
+              onOpenWikiLink={props.onOpenWikiLink}
               taskBaseIndex={taskBaseByBlock[bIdx] ?? 0}
               onToggleTaskCheckbox={props.onToggleTaskCheckbox}
             />

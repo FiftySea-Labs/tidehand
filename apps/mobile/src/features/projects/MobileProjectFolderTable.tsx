@@ -113,7 +113,9 @@ export function MobileProjectFolderTable(props: {
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <View style={[styles.tableWrap, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}>
           <View style={[styles.row, { borderBottomColor: theme.colors.border }]}>
-            <Text style={[styles.headerCell, styles.nameCol, { color: theme.colors.muted }]}>Name</Text>
+            <Text style={[styles.headerCell, styles.nameCol, { color: theme.colors.muted }]}>
+              {tMobile(language, 'mobile.projects.tableColName')}
+            </Text>
             {columns.map((col) => (
               <Text key={col} style={[styles.headerCell, { color: theme.colors.muted }]} numberOfLines={1}>
                 {col}

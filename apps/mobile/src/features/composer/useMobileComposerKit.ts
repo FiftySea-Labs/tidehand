@@ -61,6 +61,7 @@ export interface UseMobileComposerKitParams {
   hostId?: string;
   botId?: string;
   groupChatId?: string;
+  projectId?: string;
   isGroupChat: boolean;
   draft: string;
   setDraft: (value: string) => void;
@@ -69,6 +70,7 @@ export interface UseMobileComposerKitParams {
   fetchCatalog: (params: {
     botId?: string;
     groupChatId?: string;
+    projectId?: string;
     query?: string;
     fileLimit?: number;
   }) => Promise<MentionCatalogPayload>;
@@ -121,8 +123,18 @@ export interface MobileComposerKitState {
  * top Context Tray (`@file`/`@dir`), and 2-step atomic Backspace deletion.
  */
 export function useMobileComposerKit(params: UseMobileComposerKitParams): MobileComposerKitState {
-  const { hostId, botId, groupChatId, isGroupChat, draft, setDraft, fallbackItems, stagedAttachments, fetchCatalog } =
-    params;
+  const {
+    hostId,
+    botId,
+    groupChatId,
+    projectId,
+    isGroupChat,
+    draft,
+    setDraft,
+    fallbackItems,
+    stagedAttachments,
+    fetchCatalog,
+  } = params;
 
   const [selection, setSelection] = useState<{ start: number; end: number }>({
     start: draft.length,
@@ -211,7 +223,8 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   // Also prefetch on `/` triggers so active global and workspace skills appear in the slash palette.
   useEffect(() => {
     if (trigger?.mode !== 'mention' && trigger?.mode !== 'slash') return;
-    const scopeKey = `${hostId ?? 'local'}:${isGroupChat ? `group:${groupChatId ?? ''}` : `bot:${botId ?? ''}`}`;
+    const baseScope = isGroupChat ? `group:${groupChatId ?? ''}` : `bot:${botId ?? ''}`;
+    const scopeKey = `${hostId ?? 'local'}:${baseScope}${projectId ? `:project:${projectId}` : ''}`;
     const cached = mobileCatalogCache.get(scopeKey);
     const now = Date.now();
     if (cached && now - cached.fetchedAt < CATALOG_TTL_MS) {
@@ -227,6 +240,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       void fetchCatalog({
         ...(botId ? { botId } : {}),
         ...(groupChatId ? { groupChatId } : {}),
+        ...(projectId ? { projectId } : {}),
         ...(query ? { query } : {}),
         fileLimit: 600,
       })
@@ -245,7 +259,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [trigger, hostId, botId, groupChatId, isGroupChat, fetchCatalog]);
+  }, [trigger, hostId, botId, groupChatId, projectId, isGroupChat, fetchCatalog]);
 
   const stagedAttachmentCandidates = useMemo<MentionCandidate[]>(
     () =>

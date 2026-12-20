@@ -125,6 +125,7 @@ export function MobileProjectFileBrowser(props: {
   sort?: 'name' | 'recent';
   searchQuery?: string;
   searchHits?: MobileProjectSearchFileHit[];
+  searchConversations?: MobileProjectConversationSummary[];
   supportsSearch?: boolean;
   canEdit?: boolean;
   canAddFiles?: boolean;
@@ -143,6 +144,7 @@ export function MobileProjectFileBrowser(props: {
   onNavigateDir: (relDir: string) => void;
   onSelectFile: (entry: MobileProjectFileEntry) => void;
   onOpenSearchHit?: (relPath: string) => void;
+  onSelectSearchConversation?: (conv: MobileProjectConversationSummary) => void;
   onEntryMenu?: (entry: MobileProjectFileEntry) => void;
 }) {
   const { theme, language, dirData } = props;
@@ -191,27 +193,68 @@ export function MobileProjectFileBrowser(props: {
       ) : null}
 
       {isSearching ? (
-        (props.searchHits?.length ?? 0) === 0 ? (
+        (props.searchHits?.length ?? 0) === 0 && (props.searchConversations?.length ?? 0) === 0 ? (
           <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.emptyFolder')}</Text>
         ) : (
-          (props.searchHits ?? []).map((hit) => (
-            <Pressable
-              key={hit.relPath}
-              onPress={() => props.onOpenSearchHit?.(hit.relPath)}
-              style={rowStyle(hit.relPath)}
-            >
-              <Reicon name={iconForFile(hit)} color={c.textSecondary} size={15} boxSize={20} />
-              <View style={styles.flexGap2}>
-                <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
-                  {hit.title}
-                </Text>
-                <Text style={[styles.metaText, { color: c.muted }]} numberOfLines={1}>
-                  {hit.relPath}
-                  {hit.snippet ? ` · ${hit.snippet}` : ''}
-                </Text>
+          <>
+            {(props.searchHits?.length ?? 0) > 0 ? (
+              <View style={styles.sectionBlock}>
+                {(props.searchConversations?.length ?? 0) > 0 ? (
+                  <Text style={[styles.sectionLabel, { color: c.muted }]}>
+                    {t('mobile.projects.searchFilesHeading')}
+                  </Text>
+                ) : null}
+                {(props.searchHits ?? []).map((hit) => (
+                  <Pressable
+                    key={hit.relPath}
+                    onPress={() => props.onOpenSearchHit?.(hit.relPath)}
+                    style={rowStyle(hit.relPath)}
+                  >
+                    <Reicon name={iconForFile(hit)} color={c.textSecondary} size={15} boxSize={20} />
+                    <View style={styles.flexGap2}>
+                      <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
+                        {hit.title}
+                      </Text>
+                      <Text style={[styles.metaText, { color: c.muted }]} numberOfLines={1}>
+                        {hit.relPath}
+                        {hit.snippet ? ` · ${hit.snippet}` : ''}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
               </View>
-            </Pressable>
-          ))
+            ) : null}
+            {(props.searchConversations?.length ?? 0) > 0 ? (
+              <View style={styles.sectionBlock}>
+                <Text style={[styles.sectionLabel, { color: c.muted }]}>
+                  {t('mobile.projects.searchConversationsHeading')}
+                </Text>
+                {(props.searchConversations ?? []).map((conv) => (
+                  <Pressable
+                    key={conv.sessionId}
+                    onPress={() => props.onSelectSearchConversation?.(conv)}
+                    style={[styles.fileRow, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
+                  >
+                    <Reicon
+                      name={conv.kind === 'group' ? 'users' : 'bots'}
+                      color={c.textSecondary}
+                      size={15}
+                      boxSize={20}
+                    />
+                    <View style={styles.flexGap2}>
+                      <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
+                        {conv.title}
+                      </Text>
+                      <Text style={[styles.metaText, { color: c.muted }]} numberOfLines={1}>
+                        {conv.entityName}
+                        {conv.messageCount > 0 ? ` · ${conv.messageCount}` : ''}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+          </>
         )
       ) : (
         <>
@@ -455,6 +498,7 @@ export function MobileProjectFileViewer(props: {
   onReadCompanionNotes?: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
   onSaveCompanionNotes?: (relPath: string, content: string, expectedSha256?: string) => Promise<boolean>;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onOpenWikiLink?: (target: string) => void;
   onOpenLinkedFile?: (relPath: string) => void;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
 }) {
@@ -616,6 +660,13 @@ export function MobileProjectFileViewer(props: {
           </Text>
         </Pressable>
         <View style={styles.inlineActions}>
+          {!editing && !isPdf && file.capability.companionNotesRelPath && props.onOpenCompanionNotes ? (
+            <GhostBtn
+              theme={theme}
+              label={t('mobile.projects.companionNotes')}
+              onPress={() => props.onOpenCompanionNotes?.(file.capability.companionNotesRelPath!, true)}
+            />
+          ) : null}
           {!editing && props.onToggleSplit && props.splitToggleLabel ? (
             <GhostBtn theme={theme} label={props.splitToggleLabel} onPress={props.onToggleSplit} />
           ) : null}
@@ -717,6 +768,7 @@ export function MobileProjectFileViewer(props: {
                 selectable={true}
                 onResolveLocalImage={props.onResolveLocalImage}
                 onOpenPdfCitation={props.onOpenPdfCitation}
+                onOpenWikiLink={props.onOpenWikiLink}
               />
             ) : (
               (() => {
@@ -777,6 +829,7 @@ export function MobileProjectFileViewer(props: {
               selectable={true}
               onResolveLocalImage={props.onResolveLocalImage}
               onOpenPdfCitation={props.onOpenPdfCitation}
+              onOpenWikiLink={props.onOpenWikiLink}
               onToggleTaskCheckbox={editable ? props.onToggleTaskCheckbox : undefined}
             />
           ) : (
@@ -837,11 +890,13 @@ export function MobileProjectFlowsView(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   flows: Array<{ id: string; name: string; goal?: string }>;
+  canRun?: boolean;
   onRunFlow: (flowId: string) => Promise<void>;
 }) {
   const { theme, language } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
+  const canRun = props.canRun ?? true;
   const [busyId, setBusyId] = useState<string | null>(null);
   return (
     <ScrollView contentContainerStyle={styles.listPad}>
@@ -864,7 +919,7 @@ export function MobileProjectFlowsView(props: {
               </View>
               <NeutralCta
                 theme={theme}
-                disabled={busyId === flow.id}
+                disabled={!canRun || busyId === flow.id}
                 label={t('mobile.projects.runFlow')}
                 onPress={() => {
                   setBusyId(flow.id);
@@ -886,6 +941,7 @@ export function MobileProjectTasksView(props: {
   changes?: MobileProjectChangeSummary[];
   isOwner: boolean;
   canEdit?: boolean;
+  canRun?: boolean;
   onApprove: (key: string, sha256: string) => Promise<void>;
   onRunNow: (scheduleId: string, expectedVersion?: number) => Promise<void>;
   onLoadChangeDetail?: (changeSetId: string) => Promise<MobileProjectChangeDetail>;
@@ -895,16 +951,19 @@ export function MobileProjectTasksView(props: {
   const { theme, language, summary } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
+  const canRun = props.canRun ?? true;
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [diffDetail, setDiffDetail] = useState<MobileProjectChangeDetail | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [mutatingDiff, setMutatingDiff] = useState(false);
+  const [expandedHunks, setExpandedHunks] = useState<Record<string, boolean>>({});
 
   const openChangeDetail = async (cs: MobileProjectChangeSummary) => {
     if (!props.onLoadChangeDetail) return;
     setInspectingId(cs.id);
     setDiffDetail(null);
+    setExpandedHunks({});
     setLoadingDiff(true);
     try {
       setDiffDetail(await props.onLoadChangeDetail(cs.id));
@@ -1019,7 +1078,7 @@ export function MobileProjectTasksView(props: {
                 <GhostBtn
                   theme={theme}
                   primary
-                  disabled={busyKey === item.id}
+                  disabled={!canRun || busyKey === item.id}
                   label={t('mobile.projects.runNow')}
                   onPress={() => {
                     setBusyKey(item.id);
@@ -1108,20 +1167,40 @@ export function MobileProjectTasksView(props: {
                       +{fileDiff.additions} / -{fileDiff.deletions}
                     </Text>
                     {fileDiff.hunks.length > 0 ? (
-                      fileDiff.hunks.map((hunk, hi) => (
-                        <View key={`${fileDiff.path}-h-${hi}`} style={{ marginTop: 4 }}>
-                          <Text style={[styles.diffCodeLine, { color: c.muted }]}>{hunk.header}</Text>
-                          {hunk.lines.slice(0, 60).map((line, li) => (
-                            <Text
-                              key={`${fileDiff.path}-h-${hi}-l-${li}`}
-                              style={[styles.diffCodeLine, { color: diffColor(line.type) }]}
-                            >
-                              {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
-                              {line.text}
-                            </Text>
-                          ))}
-                        </View>
-                      ))
+                      fileDiff.hunks.map((hunk, hi) => {
+                        const hunkKey = `${fileDiff.path}:${hi}`;
+                        const isExpanded = Boolean(expandedHunks[hunkKey]);
+                        const hasOverflow = hunk.lines.length > 60;
+                        const visibleLines = isExpanded ? hunk.lines : hunk.lines.slice(0, 60);
+                        return (
+                          <View key={`${fileDiff.path}-h-${hi}`} style={{ marginTop: 4 }}>
+                            <Text style={[styles.diffCodeLine, { color: c.muted }]}>{hunk.header}</Text>
+                            {visibleLines.map((line, li) => (
+                              <Text
+                                key={`${fileDiff.path}-h-${hi}-l-${li}`}
+                                style={[styles.diffCodeLine, { color: diffColor(line.type) }]}
+                              >
+                                {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+                                {line.text}
+                              </Text>
+                            ))}
+                            {hasOverflow ? (
+                              <Pressable
+                                onPress={() =>
+                                  setExpandedHunks((prev) => ({ ...prev, [hunkKey]: !prev[hunkKey] }))
+                                }
+                                style={{ paddingVertical: 6 }}
+                              >
+                                <Text style={[styles.metaText, { color: c.accent, fontWeight: '500' }]}>
+                                  {isExpanded
+                                    ? t('mobile.projects.diffCollapseLines')
+                                    : t('mobile.projects.diffShowMoreLines', { count: hunk.lines.length - 60 })}
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        );
+                      })
                     ) : (
                       <Text style={[styles.diffCodeLine, { color: c.textSecondary }]}>{fileDiff.unifiedDiff}</Text>
                     )}

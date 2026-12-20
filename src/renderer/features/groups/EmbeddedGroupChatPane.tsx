@@ -632,6 +632,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
         <GroupComposer
           groupChat={props.groupChat}
           sessionId={selectedSessionId()}
+          projectId={props.projectId}
           members={memberBots()}
           activeRuns={activeRuns()}
           replyTo={replyTo()}

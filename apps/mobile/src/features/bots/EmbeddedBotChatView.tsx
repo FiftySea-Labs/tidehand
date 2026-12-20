@@ -403,6 +403,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     hostId: activeHostId ?? undefined,
     botId,
     isGroupChat: false,
+    projectId: props.projectId,
     draft,
     setDraft,
     fallbackItems: fallbackMentionItems,

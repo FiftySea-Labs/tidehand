@@ -285,6 +285,7 @@ export interface RemoteAppContextValue {
   getMentionCatalog: (params: {
     botId?: string;
     groupChatId?: string;
+    projectId?: string;
     query?: string;
     fileLimit?: number;
   }) => Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }>;

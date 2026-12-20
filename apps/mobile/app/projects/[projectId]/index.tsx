@@ -1,4 +1,4 @@
-import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { resolveProjectRelativeHref, type StructuredContextRef } from '@tidehand/composer-kit';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,6 +12,7 @@ import { EmbeddedBotChatView } from '../../../src/features/bots/EmbeddedBotChatV
 import { EmbeddedGroupChatView } from '../../../src/features/groups/EmbeddedGroupChatView';
 import { MobileConflictSheet } from '../../../src/features/projects/editor/MobileConflictSheet';
 import { useMobileProjectFileEditing } from '../../../src/features/projects/editor/useMobileProjectFileEditing';
+import { MobileProjectConversationsSheet } from '../../../src/features/projects/MobileProjectConversationsSheet';
 import {
   MobileProjectComposerCollar,
   MobileProjectDetailHeader,
@@ -60,6 +61,11 @@ import {
   resolveProjectCacheFence,
   resolveProjectFileReadError,
 } from '../../../src/features/projects/projectOfflineCache';
+import {
+  matchProjectWikiCandidate,
+  normalizeProjectWikiTarget,
+} from '../../../src/features/projects/projectMarkdownHelpers';
+import { resolveProjectQuickActionDispatch } from '../../../src/features/projects/useProjectQuickActions';
 import { useProjectLiveWatch } from '../../../src/features/projects/useProjectLiveWatch';
 import { useProjectMediaDrop } from '../../../src/features/projects/useProjectMediaDrop';
 import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
@@ -167,6 +173,8 @@ export default function ProjectDetailScreen() {
   const [fileSort, setFileSort] = useState<'name' | 'recent'>('name');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<MobileProjectSearchFileHit[]>([]);
+  const [searchConvs, setSearchConvs] = useState<MobileProjectConversationSummary[]>([]);
+  const [historySheetOpen, setHistorySheetOpen] = useState(false);
   const [dirData, setDirData] = useState<MobileProjectDirResponse | null>(null);
   const [openedFile, setOpenedFile] = useState<MobileProjectFileReadResult | null>(null);
   const [openedOffline, setOpenedOffline] = useState(false);
@@ -294,13 +302,22 @@ export default function ProjectDetailScreen() {
   useEffect(() => {
     if (!projectId || !supportsV2 || !isOnline || !searchQuery.trim()) {
       setSearchHits([]);
+      setSearchConvs([]);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
       void searchProject({ projectId, query: searchQuery.trim(), limit: 25 })
-        .then((res) => !cancelled && setSearchHits(res.files ?? []))
-        .catch(() => !cancelled && setSearchHits([]));
+        .then((res) => {
+          if (cancelled) return;
+          setSearchHits(res.files ?? []);
+          setSearchConvs(res.conversations ?? []);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setSearchHits([]);
+          setSearchConvs([]);
+        });
     }, 150);
     return () => {
       cancelled = true;
@@ -505,10 +522,10 @@ export default function ProjectDetailScreen() {
         key,
         value,
         language,
-        patchProjectFrontmatter,
+        patchProjectFrontmatter: supportsV2 ? updateProjectFrontmatter : patchProjectFrontmatter,
         refreshDir,
       }),
-    [language, patchProjectFrontmatter, projectId, refreshDir],
+    [language, patchProjectFrontmatter, projectId, refreshDir, supportsV2, updateProjectFrontmatter],
   );
 
   const openSettingsSheet = useCallback(async () => {
@@ -666,26 +683,117 @@ export default function ProjectDetailScreen() {
     [refreshMetadata],
   );
 
-  const handleQuickAction = useCallback(
-    (qa: MobileProjectQuickAction) => {
-      if (qa.kind === 'prompt_bot' && qa.promptTemplate) {
-        draftSetterRef.current?.(qa.promptTemplate);
+  const projectFlows = useMemo(
+    () => flows.filter((f) => detail?.project.flowIds?.includes(f.id)),
+    [detail?.project.flowIds, flows],
+  );
+
+  const handleOpenWikiLink = useCallback(
+    async (rawTarget: string) => {
+      if (!projectId) return;
+      const { pathTarget } = normalizeProjectWikiTarget(rawTarget);
+      if (!pathTarget) return;
+
+      const dirFilePaths = [
+        ...(dirData?.entries ?? []).filter((e) => e.kind === 'file').map((e) => e.relPath),
+        ...(dirData?.pinnedEntries ?? []).filter((e) => e.kind === 'file').map((e) => e.relPath),
+      ];
+      const directRel = openedFile ? resolveProjectRelativeHref(openedFile.relPath, pathTarget) : pathTarget;
+      const localMatch =
+        (directRel ? matchProjectWikiCandidate(directRel, dirFilePaths) : null) ??
+        matchProjectWikiCandidate(pathTarget, dirFilePaths);
+      if (localMatch) {
+        fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(localMatch, false));
         return;
       }
-      if (qa.kind === 'capture_modal') {
-        setCaptureSheet({
-          title: qa.label,
-          targetDir: qa.targetDir ?? detail?.manifest?.inboxDir ?? '',
-          text: '',
-        });
-        return;
+
+      if (supportsV2 && isOnline) {
+        try {
+          const res = await searchProject({ projectId, query: pathTarget, limit: 15 });
+          const searchPaths = (res.files ?? []).map((f) => f.relPath);
+          const matched = matchProjectWikiCandidate(pathTarget, searchPaths) ?? res.files?.[0]?.relPath ?? null;
+          if (matched) {
+            fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(matched, false));
+            return;
+          }
+        } catch {
+          // Fall through to direct candidate probe below.
+        }
       }
-      if (qa.kind === 'run_automation') {
-        if (useWideSplit) setPadRailTab('tasks');
-        else setPhoneTab('tasks');
+
+      const fallbackRel = directRel ?? pathTarget;
+      const withExt = /\.[a-z0-9]{1,8}$/i.test(fallbackRel) ? fallbackRel : `${fallbackRel}.md`;
+      try {
+        await readProjectFile(projectId, withExt);
+        fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(withExt, false));
+        return;
+      } catch {
+        mobileToast.info(tMobile(language, 'mobile.projects.wikiLinkNotFound', { target: rawTarget }));
       }
     },
-    [detail?.manifest?.inboxDir, useWideSplit],
+    [
+      dirData?.entries,
+      dirData?.pinnedEntries,
+      fileEditing,
+      isOnline,
+      language,
+      openFileRelPath,
+      openedFile,
+      projectId,
+      readProjectFile,
+      searchProject,
+      supportsV2,
+    ],
+  );
+
+  const handleQuickAction = useCallback(
+    (qa: MobileProjectQuickAction) => {
+      const boundGroupChats = groupChats
+        .filter((g) => detail?.project.groupChatIds?.includes(g.id))
+        .map((g) => ({ id: g.id, name: g.name }));
+      const dispatch = resolveProjectQuickActionDispatch({
+        action: qa,
+        inboxDir: detail?.manifest?.inboxDir,
+        leadBotId: detail?.project.leadBotId,
+        boundGroupChats,
+        boundFlows: projectFlows.map((f) => ({ id: f.id, name: f.name })),
+      });
+      if (dispatch.type === 'open_capture') {
+        setCaptureSheet({ title: dispatch.title, targetDir: dispatch.targetDir, text: '' });
+        return;
+      }
+      if (dispatch.type === 'open_tasks') {
+        if (useWideSplit) setPadRailTab('tasks');
+        else setPhoneTab('tasks');
+        return;
+      }
+      if (dispatch.type === 'open_flows') {
+        if (useWideSplit) setPadRailTab('flows');
+        else setPhoneTab('flows');
+        return;
+      }
+      if (dispatch.targetEntity) {
+        const switchingEntity =
+          activeEntity?.kind !== dispatch.targetEntity.kind || activeEntity?.id !== dispatch.targetEntity.id;
+        if (switchingEntity) {
+          setActiveEntity(dispatch.targetEntity);
+          setActiveSessionId(undefined);
+        }
+      }
+      if (useWideSplit) setPadShowSplitChat(true);
+      else setPhoneTab('chat');
+      setTimeout(() => draftSetterRef.current?.(dispatch.prompt), 40);
+    },
+    [
+      activeEntity?.id,
+      activeEntity?.kind,
+      detail?.manifest?.inboxDir,
+      detail?.project.groupChatIds,
+      detail?.project.leadBotId,
+      groupChats,
+      projectFlows,
+      useWideSplit,
+    ],
   );
 
   const submitCapture = useCallback(async () => {
@@ -884,6 +992,7 @@ export default function ProjectDetailScreen() {
       sort={fileSort}
       searchQuery={searchQuery}
       searchHits={searchHits}
+      searchConversations={searchConvs}
       supportsSearch={supportsV2}
       canEdit={canEdit}
       canAddFiles={canEdit}
@@ -898,6 +1007,12 @@ export default function ProjectDetailScreen() {
       onNavigateDir={setRelDir}
       onSelectFile={(entry) => fileEditing.confirmLeaveIfDirty(() => void handleSelectFile(entry))}
       onOpenSearchHit={(rel) => fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(rel, false))}
+      onSelectSearchConversation={(conv) => {
+        setActiveEntity({ kind: conv.kind, id: conv.entityId });
+        setActiveSessionId(conv.sessionId);
+        if (useWideSplit) setPadShowSplitChat(true);
+        else setPhoneTab('chat');
+      }}
       onEntryMenu={setEntryMenuTarget}
     />
   );
@@ -946,6 +1061,7 @@ export default function ProjectDetailScreen() {
         onReadCompanionNotes={handleReadCompanionNotes}
         onSaveCompanionNotes={handleSaveCompanionNotes}
         onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+        onOpenWikiLink={(target) => void handleOpenWikiLink(target)}
         onSelectConversation={(conv) => {
           setActiveEntity({ kind: conv.kind, id: conv.entityId });
           setActiveSessionId(conv.sessionId);
@@ -963,6 +1079,7 @@ export default function ProjectDetailScreen() {
       changes={changes}
       isOwner={Boolean(effectiveAcl?.isOwner)}
       canEdit={canEdit}
+      canRun={isOnline && canChatInProject}
       onApprove={handleApproveAutomation}
       onRunNow={handleRunScheduleNow}
       onLoadChangeDetail={(changeSetId) => getProjectChange(projectId!, changeSetId)}
@@ -981,11 +1098,6 @@ export default function ProjectDetailScreen() {
     />
   );
 
-  const projectFlows = useMemo(
-    () => flows.filter((f) => detail?.project.flowIds?.includes(f.id)),
-    [detail?.project.flowIds, flows],
-  );
-
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
       <MobileProjectDetailHeader
@@ -995,6 +1107,7 @@ export default function ProjectDetailScreen() {
         pendingConsentCount={pendingConsentCount}
         useWideSplit={useWideSplit}
         showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
+        showHistory={!useWideSplit && boundMembers.length > 0}
         showSettings={showSettings}
         hasMembers={boundMembers.length > 0}
         activeBot={activeBot}
@@ -1003,6 +1116,7 @@ export default function ProjectDetailScreen() {
         activeName={activeName}
         onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
         onCreateFreshSession={() => void handleCreateFreshSession()}
+        onOpenHistory={() => setHistorySheetOpen(true)}
         onOpenSwitcher={() => setSwitcherOpen(true)}
         onOpenSettings={() => void openSettingsSheet()}
       />
@@ -1073,6 +1187,7 @@ export default function ProjectDetailScreen() {
                 theme={theme}
                 language={language}
                 flows={projectFlows}
+                canRun={isOnline && canChatInProject}
                 onRunFlow={async (fid) => {
                   await startFlow(fid, {});
                 }}
@@ -1113,6 +1228,7 @@ export default function ProjectDetailScreen() {
               theme={theme}
               language={language}
               flows={projectFlows}
+              canRun={isOnline && canChatInProject}
               onRunFlow={async (fid) => {
                 await startFlow(fid, {});
               }}
@@ -1152,10 +1268,23 @@ export default function ProjectDetailScreen() {
         }}
         onDeleteEntry={(target) => {
           if (!projectId) return;
-          void trashProjectEntry({ projectId, relPath: target.relPath }).then(() => {
-            if (openedFile?.relPath === target.relPath) setOpenedFile(null);
-            return refreshDir();
-          });
+          Alert.alert(
+            tMobile(language, 'mobile.projects.deleteConfirmTitle'),
+            tMobile(language, 'mobile.projects.deleteConfirmDesc', { name: target.name }),
+            [
+              { text: tMobile(language, 'mobile.projects.cancel'), style: 'cancel' },
+              {
+                text: tMobile(language, 'mobile.projects.delete'),
+                style: 'destructive',
+                onPress: () => {
+                  void trashProjectEntry({ projectId, relPath: target.relPath }).then(() => {
+                    if (openedFile?.relPath === target.relPath) setOpenedFile(null);
+                    return refreshDir();
+                  });
+                },
+              },
+            ],
+          );
         }}
         entryDialog={entryDialog}
         onChangeEntryDialog={setEntryDialog}
@@ -1185,6 +1314,22 @@ export default function ProjectDetailScreen() {
             }
           })();
         }}
+      />
+
+      <MobileProjectConversationsSheet
+        visible={historySheetOpen}
+        theme={theme}
+        language={language}
+        conversations={allConvs}
+        activeSessionId={effectiveSessionId}
+        canCreateNewChat={canChatInProject}
+        onSelectConversation={(conv) => {
+          setActiveEntity({ kind: conv.kind, id: conv.entityId });
+          setActiveSessionId(conv.sessionId);
+          setPhoneTab('chat');
+        }}
+        onCreateNewChat={() => void handleCreateFreshSession()}
+        onClose={() => setHistorySheetOpen(false)}
       />
 
       <MobileConflictSheet theme={theme} language={language} busy={savingFile} {...fileEditing.conflictSheetProps} />

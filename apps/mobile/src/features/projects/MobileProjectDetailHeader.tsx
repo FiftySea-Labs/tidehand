@@ -17,6 +17,7 @@ export function MobileProjectDetailHeader(props: {
   pendingConsentCount: number;
   useWideSplit: boolean;
   showNewChat: boolean;
+  showHistory?: boolean;
   showSettings: boolean;
   hasMembers: boolean;
   activeBot?: MobileBotSummary;
@@ -25,6 +26,7 @@ export function MobileProjectDetailHeader(props: {
   activeName: string;
   onBack: () => void;
   onCreateFreshSession: () => void;
+  onOpenHistory?: () => void;
   onOpenSwitcher: () => void;
   onOpenSettings: () => void;
 }) {
@@ -66,6 +68,18 @@ export function MobileProjectDetailHeader(props: {
           </Text>
         ) : null}
       </View>
+
+      {props.showHistory && props.onOpenHistory ? (
+        <Pressable
+          onPress={props.onOpenHistory}
+          hitSlop={8}
+          accessibilityLabel={tMobile(language, 'mobile.projects.historyTitle')}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          testID="projectHeader.history"
+        >
+          <Reicon name="clock" color={theme.colors.text} size={15} boxSize={20} />
+        </Pressable>
+      ) : null}
 
       {props.showNewChat ? (
         <Pressable

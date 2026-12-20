@@ -23,7 +23,12 @@ export interface MobileProjectQuickAction {
   icon?: string;
   kind: 'capture_modal' | 'a2ui_form' | 'run_flow' | 'dispatch_group' | 'prompt_bot' | 'run_automation';
   targetDir?: string;
+  flowKey?: string;
+  groupKey?: string;
+  formId?: string;
+  automationKey?: string;
   promptTemplate?: string;
+  promptForFiles?: boolean;
 }
 
 export interface MobileProjectSummary {
