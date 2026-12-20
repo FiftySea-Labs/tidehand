@@ -1067,6 +1067,31 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
       entries: Array.isArray(raw.entries) ? raw.entries.map(projectHostDirEntry).filter(Boolean) : [],
     };
   }
+  if (action === 'projects.files.renderHtml' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const raw = value as Record<string, unknown>;
+    const { html, ...rest } = raw;
+    const projected = sanitizeGenericValue(rest) as Record<string, unknown>;
+    if (typeof html === 'string') {
+      // Preserve inlined base64 image/font data URLs verbatim while sanitizing all surrounding text.
+      const dataUrlRe = /data:(?:image|font)\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi;
+      let out = '';
+      let lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = dataUrlRe.exec(html)) !== null) {
+        if (match.index > lastIndex) {
+          out += sanitizeFreeText(html.slice(lastIndex, match.index));
+        }
+        out += match[0];
+        lastIndex = match.index + match[0].length;
+      }
+      if (lastIndex < html.length) {
+        out += sanitizeFreeText(html.slice(lastIndex));
+      }
+      projected.html = out;
+    }
+    return projected;
+  }
+
   if (
     (action === 'library.preview' ||
       action === 'projects.files.read' ||

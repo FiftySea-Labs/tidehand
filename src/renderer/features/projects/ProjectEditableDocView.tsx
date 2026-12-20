@@ -5,18 +5,30 @@ import type {
   ProjectFrontmatterValue,
   ProjectPropertiesSummary,
 } from '../../../shared/projects';
+import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { toast } from '../../ui/toast';
 import { ProjectMarkdownEditor, type ProjectEditorSelectionAction } from './editor/ProjectMarkdownEditor';
 import type { ProjectFileReadResult } from './live-types';
 import { preprocessProjectReadingMarkdown, type DocStageMode } from './project-file-utils';
-import { ProjectBacklinksSection } from './ProjectFileStagePanels';
+import { ProjectBacklinksSection, ProjectHtmlStageView } from './ProjectFileStagePanels';
 import { ProjectFrontmatterPanel } from './ProjectFrontmatterPanel';
 
 export function ProjectEditableDocView(props: {
   projectId: string;
   file: ProjectFileReadResult;
   isMarkdownFile: boolean;
+  isHtmlFile?: boolean;
+  htmlOversized?: boolean;
+  renderedHtml?: string;
+  htmlBlockedExternalCount?: number;
+  htmlBlockedExternalOrigins?: readonly string[];
+  allowExternalAssets?: boolean;
+  htmlReloadSeq?: number;
+  htmlExpandSeq?: number;
+  onToggleAllowExternalAssets?: (next: boolean) => void;
+  onOpenExternalHtml?: () => void;
+  onSwitchHtmlToSource?: () => void;
   canEditCurrentFile: boolean;
   docMode: DocStageMode;
   editDraft: string;
@@ -67,6 +79,63 @@ export function ProjectEditableDocView(props: {
       </Show>
 
       <Switch>
+        <Match when={props.docMode === 'read' && props.isHtmlFile}>
+          <ProjectHtmlStageView
+            title={props.file.name}
+            html={props.renderedHtml ?? props.file.content ?? ''}
+            oversized={props.htmlOversized}
+            allowExternalAssets={props.allowExternalAssets}
+            blockedExternalCount={props.htmlBlockedExternalCount}
+            blockedExternalOrigins={props.htmlBlockedExternalOrigins}
+            reloadSeq={props.htmlReloadSeq}
+            expandSeq={props.htmlExpandSeq}
+            onToggleAllowExternalAssets={props.onToggleAllowExternalAssets}
+            onOpenExternal={props.onOpenExternalHtml}
+            onSwitchToSource={props.onSwitchHtmlToSource}
+          />
+        </Match>
+
+        <Match when={props.docMode === 'split' && props.isHtmlFile}>
+          <div class="project-split-view">
+            <div class="project-split-pane is-editor">
+              <ProjectMarkdownEditor
+                projectId={props.projectId}
+                relPath={props.file.relPath}
+                value={props.editDraft}
+                mode="source"
+                isMarkdown={false}
+                readOnly={!props.canEditCurrentFile}
+                scrollToLine={props.scrollLine}
+                scrollToLineSeq={props.scrollLineSeq}
+                autoSaveEnabled={props.autoSaveEnabled}
+                autoSaveStatus={props.autoSaveStatus}
+                onToggleAutoSave={props.onToggleAutoSave}
+                onChange={props.onDraftChange}
+                onSave={props.onSave}
+                onOpenLink={props.onOpenLink}
+                onAskAiSelection={props.onAskAiSelection}
+                onAssetSaved={props.onAssetSaved}
+                onComposingChange={props.onComposingChange}
+              />
+            </div>
+            <div class="project-split-pane is-preview is-html-preview">
+              <HtmlArtifactFrame
+                variant="stage"
+                title={props.file.name}
+                html={props.renderedHtml ?? props.editDraft}
+                allowExternalAssets={props.allowExternalAssets}
+                blockedExternalCount={props.htmlBlockedExternalCount}
+                blockedExternalOrigins={props.htmlBlockedExternalOrigins}
+                reloadSeq={props.htmlReloadSeq}
+                expandSeq={props.htmlExpandSeq}
+                onToggleAllowExternalAssets={props.onToggleAllowExternalAssets}
+                onOpenExternal={props.onOpenExternalHtml}
+                onNotice={(msg) => toast.info(msg)}
+              />
+            </div>
+          </div>
+        </Match>
+
         <Match when={props.docMode === 'read'}>
           <div ref={props.setReadingContainerRef} onClick={(e) => props.onReadingInteraction(e)}>
             <Show when={props.isMarkdownFile} fallback={<pre class="project-l2-card">{props.file.content ?? ''}</pre>}>

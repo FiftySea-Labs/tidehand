@@ -1,7 +1,9 @@
 import { For, Show } from 'solid-js';
 import type { ProjectBacklinkEntry } from '../../../shared/projects';
 import { usePreferences } from '../../i18n/preferences';
+import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { Icon } from '../../ui/icons';
+import { toast } from '../../ui/toast';
 import type { OutlineHeading } from './project-file-utils';
 
 export function ProjectExternalConflictBanner(props: {
@@ -80,6 +82,62 @@ export function ProjectBacklinksSection(props: {
         </Show>
       </Show>
     </div>
+  );
+}
+
+export function ProjectHtmlStageView(props: {
+  title: string;
+  html: string;
+  oversized?: boolean;
+  allowExternalAssets?: boolean;
+  blockedExternalCount?: number;
+  blockedExternalOrigins?: readonly string[];
+  reloadSeq?: number;
+  expandSeq?: number;
+  onToggleAllowExternalAssets?: (next: boolean) => void;
+  onOpenExternal?: () => void;
+  onSwitchToSource?: () => void;
+}) {
+  const { t } = usePreferences();
+
+  return (
+    <Show
+      when={!props.oversized}
+      fallback={
+        <div class="project-l2-card project-html-fallback-card" role="status">
+          <span>{t('desktop.projects.htmlTooLargeHint')}</span>
+          <div class="project-html-fallback-actions">
+            <Show when={props.onSwitchToSource}>
+              <button type="button" class="project-ghost-btn" onClick={() => props.onSwitchToSource?.()}>
+                {t('desktop.projects.modeSource')}
+              </button>
+            </Show>
+            <Show when={props.onOpenExternal}>
+              <button type="button" class="project-neutral-cta" onClick={() => props.onOpenExternal?.()}>
+                <Icon name="arrowUpRight" size="xs" />
+                <span>{t('desktop.projects.htmlOpenInBrowser')}</span>
+              </button>
+            </Show>
+          </div>
+        </div>
+      }
+    >
+      <div class="project-html-stage">
+        <HtmlArtifactFrame
+          variant="stage"
+          title={props.title}
+          html={props.html}
+          allowExternalAssets={props.allowExternalAssets}
+          blockedExternalCount={props.blockedExternalCount}
+          blockedExternalOrigins={props.blockedExternalOrigins}
+          reloadSeq={props.reloadSeq}
+          expandSeq={props.expandSeq}
+          onToggleAllowExternalAssets={props.onToggleAllowExternalAssets}
+          onOpenExternal={props.onOpenExternal}
+          onNotice={(msg) => toast.info(msg)}
+        />
+      </div>
+    </Show>
   );
 }
 

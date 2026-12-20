@@ -824,6 +824,7 @@ export const PROJECT_READ_ACTIONS = [
   'projects.files.downloadInit',
   'projects.files.thumb',
   'projects.files.preview',
+  'projects.files.renderHtml',
   'projects.files.backlinks',
   'projects.files.propertiesSummary',
 ] as const;

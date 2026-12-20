@@ -14,6 +14,7 @@ import { HostError } from '../../../shared/host';
 import type { ProjectRecord } from '../../../shared/projects';
 import { isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
 import { resolveSafeProjectPath } from './files';
+import { bundleProjectHtmlPreview } from './html-preview-bundle';
 import { PROJECT_IMAGE_EXT_MIMES } from './media';
 
 const MAX_EXPORT_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -297,7 +298,7 @@ ${rendered}
 }
 
 /**
- * Loads a project Markdown file safely (enforcing `resolveSafeProjectPath` + `excludedSubdirs`)
+ * Loads a project Markdown or HTML file safely (enforcing `resolveSafeProjectPath` + `excludedSubdirs`)
  * and builds standalone zero-egress HTML for `.html` or `.pdf` export.
  */
 export function buildProjectExportHtmlFromDisk(params: {
@@ -318,6 +319,29 @@ export function buildProjectExportHtmlFromDisk(params: {
   });
   if (isPathInExcludedSubdir(realRoot, absPath, params.excludedSubdirs)) {
     throw new HostError('FILE_NOT_FOUND', { relPath });
+  }
+  const ext = extname(relPath).toLowerCase();
+  if (ext === '.html' || ext === '.htm') {
+    const bundled = bundleProjectHtmlPreview(params.project, relPath, {
+      draftHtml: params.overrideContent,
+      isRemote: false,
+      excludedSubdirs: params.excludedSubdirs,
+    });
+    const titleMatch = bundled.html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const extractedTitle = titleMatch?.[1]?.replace(/\s+/g, ' ').trim();
+    const fallbackStem = basename(relPath).replace(/\.html?$/i, '') || 'document';
+    const title = extractedTitle || fallbackStem;
+    const safeStem =
+      fallbackStem
+        .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64) || 'document';
+    return {
+      title,
+      html: bundled.html,
+      suggestedBaseName: safeStem,
+      relPath,
+    };
   }
   const content = typeof params.overrideContent === 'string' ? params.overrideContent : readFileSync(absPath, 'utf8');
   if (Buffer.byteLength(content, 'utf8') > MAX_EXPORT_MARKDOWN_BYTES) {

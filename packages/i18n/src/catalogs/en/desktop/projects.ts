@@ -338,6 +338,16 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.exportCopyRichText': 'Copy as rich text',
   'desktop.projects.exportHtml': 'Export standalone HTML',
   'desktop.projects.exportPdf': 'Export PDF',
+  'desktop.projects.htmlReloadPreview': 'Reload HTML preview',
+  'desktop.projects.htmlExternalAssetsBlocked': '{count} external resource(s) blocked by offline sandbox',
+  'desktop.projects.htmlExternalAssetsBlockedWithOrigins':
+    '{count} external resource(s) blocked by offline sandbox ({origins})',
+  'desktop.projects.htmlExternalAssetsEnabled': 'External HTTPS static assets temporarily enabled for this view',
+  'desktop.projects.htmlAllowExternalAssets': 'Allow external assets',
+  'desktop.projects.htmlRevertOfflineSandbox': 'Revert to offline sandbox',
+  'desktop.projects.htmlOpenInBrowser': 'Open in browser',
+  'desktop.projects.htmlTooLargeHint':
+    'This HTML file exceeds the inline sandbox preview limit. Open it in your browser or inspect source instead.',
   'desktop.projects.exportCopiedRichText': 'Copied rich text to clipboard',
   'desktop.projects.exportSuccess': 'Document exported',
   'desktop.projects.imagePreview': 'Image preview',

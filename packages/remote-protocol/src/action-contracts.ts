@@ -279,6 +279,7 @@ const REMOTE_ACTION_SPECS = {
   'projects.files.aiInlineEdit': capWrite('projects-v2', { timeoutMs: 120_000 }),
   'projects.files.aiInlineEditCancel': capWrite('projects-v2'),
   'projects.files.preview': capRead('projects-v2', { timeoutMs: 15_000 }),
+  'projects.files.renderHtml': capRead('projects-v2', { timeoutMs: 15_000 }),
   'projects.files.backlinks': capRead('projects-v2'),
   'projects.files.propertiesSummary': capRead('projects-v2'),
 

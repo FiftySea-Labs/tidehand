@@ -957,10 +957,20 @@
   padding: 4px 2px;
 }
 .workspace-preview-html {
-  height: 56vh;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 60vh;
+  min-height: 360px;
+}
+.workspace-preview-html .artifact-card.is-stage {
+  flex: 1;
+  min-height: 0;
+}
+.workspace-preview-html .artifact-iframe.is-stage,
+.workspace-preview-html .artifact-iframe-placeholder.is-stage {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
 }
 .workspace-preview-sheet {
   display: flex;

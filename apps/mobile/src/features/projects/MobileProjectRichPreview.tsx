@@ -6,7 +6,11 @@ import { HighlightedCodeText } from '../../components/rich-content/HighlightedCo
 import { MobileVideoPlayer } from '../../components/rich-content/MobileVideoPlayer';
 import { SandboxedWebView } from '../../components/rich-content/SandboxedWebView';
 import { mobileToast } from '../../components/toast';
-import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../attention/attentionStore';
+import {
+  buildMobileArtifactThemeCss,
+  buildSandboxedArtifactHtml,
+  isArtifactNavigationAllowed,
+} from '../attention/attentionStore';
 import { shareFileSafely } from '../media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
@@ -25,8 +29,14 @@ import {
  * (`default-src 'none'; base-uri 'none'; form-action 'none'; ...`) so HTML comments
  * or injected tags can never bypass CSP.
  */
-export function buildSafeProjectHtmlPreview(rawHtml: string): string {
-  return buildSandboxedArtifactHtml(rawHtml);
+export function buildSafeProjectHtmlPreview(
+  rawHtml: string,
+  options?: { themeCss?: string; allowExternalAssets?: boolean },
+): string {
+  return buildSandboxedArtifactHtml(rawHtml, {
+    themeCss: options?.themeCss,
+    allowExternalAssets: options?.allowExternalAssets === true,
+  });
 }
 
 export function MobileProjectCsvView(props: {
@@ -272,16 +282,17 @@ export function MobileProjectRichPreview(props: {
   }
 
   if (preview?.previewKind === 'html' && preview.text) {
+    const themeCss = buildMobileArtifactThemeCss(theme);
     return (
       <View style={[styles.htmlShell, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
         <SandboxedWebView
-          source={{ html: buildSafeProjectHtmlPreview(preview.text) }}
-          style={{ height: 480, width: '100%' }}
-          javaScriptEnabled={false}
+          source={{ html: buildSafeProjectHtmlPreview(preview.text, { themeCss }) }}
+          style={{ height: 520, width: '100%' }}
+          javaScriptEnabled
           domStorageEnabled={false}
           allowFileAccess={false}
           mixedContentMode="never"
-          originWhitelist={['about:blank']}
+          originWhitelist={['about:blank', 'data:*']}
           onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
         />
       </View>

@@ -160,7 +160,8 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
     'artifactSandbox.registerView': (input) => {
       if (typeof input.html !== 'string') throw new HostError('ARTIFACT_UNAVAILABLE');
       const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
-      return registerArtifactView(input.html, themeCss);
+      const allowExternalAssets = input.allowExternalAssets === true;
+      return registerArtifactView(input.html, themeCss, { allowExternalAssets });
     },
 
     'shareImage.renderPng': async (input) => {

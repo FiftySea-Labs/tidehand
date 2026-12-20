@@ -3431,6 +3431,42 @@
   max-height: 100%;
 }
 
+.project-html-stage {
+  width: 100%;
+  min-height: 0;
+}
+
+.project-html-fallback-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.project-html-fallback-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.project-split-pane.is-html-preview {
+  min-height: 360px;
+  max-height: calc(100vh - 210px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.project-split-pane.is-html-preview .artifact-iframe.is-stage,
+.project-split-pane.is-html-preview .artifact-iframe-placeholder.is-stage {
+  height: calc(100vh - 230px);
+  min-height: 360px;
+}
+
 .project-split-pane.is-preview {
   max-height: calc(100vh - 210px);
   overflow-y: auto;

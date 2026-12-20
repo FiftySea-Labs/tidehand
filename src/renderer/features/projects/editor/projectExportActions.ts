@@ -63,7 +63,7 @@ export async function exportProjectMarkdownAsHtml(params: {
 }
 
 /**
- * Exports a project Markdown file to PDF via Electron's local offscreen print renderer.
+ * Exports a project Markdown or HTML file to PDF via Electron's local offscreen print renderer.
  */
 export async function exportProjectMarkdownAsPdf(params: {
   projectId: string;
@@ -76,4 +76,68 @@ export async function exportProjectMarkdownAsPdf(params: {
     content: params.rawMarkdown,
   });
   return Boolean(res.saved);
+}
+
+/**
+ * Exports a project `.html` / `.htm` file to PDF via Electron's local offscreen print renderer
+ * (with same-project relative assets safely bundled on host). When `rawHtml` is omitted (Read mode),
+ * the host reads the complete untruncated file directly from disk.
+ */
+export async function exportProjectHtmlAsPdf(params: {
+  projectId: string;
+  relPath: string;
+  rawHtml?: string;
+}): Promise<boolean> {
+  const res = await invoke<{ saved: boolean }>('projects.files.exportPdf', {
+    projectId: params.projectId,
+    relPath: params.relPath,
+    ...(params.rawHtml !== undefined ? { content: params.rawHtml } : {}),
+  });
+  return Boolean(res.saved);
+}
+
+/**
+ * Dispatches Markdown or HTML export actions (Rich Text clipboard, standalone HTML, or PDF).
+ */
+export async function runProjectFileExportAction(params: {
+  kind: 'rich' | 'html' | 'pdf';
+  projectId: string;
+  relPath: string;
+  fileName: string;
+  content?: string;
+  isMarkdown: boolean;
+  isHtml: boolean;
+  isRemote: boolean;
+}): Promise<'copied' | 'exported' | 'noop'> {
+  if (params.kind === 'pdf' && params.isRemote) return 'noop';
+  if (params.isHtml) {
+    if (params.kind !== 'pdf') return 'noop';
+    const saved = await exportProjectHtmlAsPdf({
+      projectId: params.projectId,
+      relPath: params.relPath,
+      rawHtml: params.content,
+    });
+    return saved ? 'exported' : 'noop';
+  }
+  if (!params.isMarkdown) return 'noop';
+  const mdContent = params.content ?? '';
+  if (params.kind === 'rich') {
+    await copyProjectMarkdownAsRichText({ rawMarkdown: mdContent, relPath: params.relPath });
+    return 'copied';
+  }
+  const saved =
+    params.kind === 'html'
+      ? await exportProjectMarkdownAsHtml({
+          projectId: params.projectId,
+          relPath: params.relPath,
+          fileName: params.fileName,
+          rawMarkdown: mdContent,
+          isRemote: params.isRemote,
+        })
+      : await exportProjectMarkdownAsPdf({
+          projectId: params.projectId,
+          relPath: params.relPath,
+          rawMarkdown: mdContent,
+        });
+  return saved ? 'exported' : 'noop';
 }

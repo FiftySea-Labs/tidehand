@@ -21,6 +21,7 @@ import { MobileFrontmatterEditor, type MobilePropertyFieldSchema } from './edito
 import { type MobileEditorSelectionSnapshot, MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
 import { MobileProjectAiInlineEditSheet } from './editor/MobileProjectAiInlineEditSheet';
 import { MobileProjectAudioView } from './MobileProjectAudioView';
+import { MobileProjectHtmlView } from './MobileProjectHtmlView';
 import { MobileProjectImageView } from './MobileProjectImageView';
 import { MobileProjectPdfView } from './MobileProjectPdfView';
 import { MobileProjectCodeView, MobileProjectCsvView, MobileProjectRichPreview } from './MobileProjectRichPreview';
@@ -40,7 +41,9 @@ import {
   buildStandaloneProjectExportHtml,
   isProjectAudioExt,
   isProjectCodeExt,
+  isProjectHtmlExt,
   isProjectImageExt,
+  type MobileProjectHtmlRenderResult,
   type MobileProjectPdfInfoResult,
   type MobileProjectRichPreviewResult,
 } from './projectMediaClient';
@@ -117,6 +120,7 @@ export function MobileProjectFileViewer(props: {
   onAnalyzeImage?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
   onTranscribeAudio?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
   onLoadRichPreview?: (relPath: string, sheet?: string) => Promise<MobileProjectRichPreviewResult>;
+  onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
   onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
   onRunAiInlineEdit?: (params: {
     relPath: string;
@@ -140,6 +144,8 @@ export function MobileProjectFileViewer(props: {
   const t = translateForMobile(language);
   const [editing, setEditing] = useState(false);
   const [previewDraft, setPreviewDraft] = useState(false);
+  const [htmlSourceMode, setHtmlSourceMode] = useState(false);
+  const bundledHtmlRef = useRef<string | null>(null);
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -169,6 +175,8 @@ export function MobileProjectFileViewer(props: {
     if (fileChanged || resetTriggered) {
       setEditing(false);
       setPreviewDraft(false);
+      setHtmlSourceMode(false);
+      bundledHtmlRef.current = null;
       setDraft(file.content ?? '');
       setShowRelated(false);
     } else if (!editing || draft === prevContent) {
@@ -177,12 +185,32 @@ export function MobileProjectFileViewer(props: {
   }, [file.relPath, file.sha256, file.content, props.resetEditSeq, editing]);
 
   const isMarkdown = file.ext === '.md' || file.ext === '.markdown';
+  const isHtml = isProjectHtmlExt(file.ext);
   const isPdf = file.ext.toLowerCase() === '.pdf';
   const isAudio = isProjectAudioExt(file.ext);
   const isImage = Boolean(file.dataUrl) || isProjectImageExt(file.ext);
   const isCode = !isMarkdown && !file.csvPreview && isProjectCodeExt(file.ext);
   const isOnline = props.isOnline ?? !props.offlineCached;
   const csvTruncated = Boolean(file.csvPreview?.truncated);
+
+  const handleBundledHtmlChange = useRef((bundled: string | null) => {
+    bundledHtmlRef.current = bundled;
+  }).current;
+
+  const handleShareHtmlDoc = () => {
+    if (!isHtml || !FileSystem.cacheDirectory) return;
+    const rawContent = editing ? draft : (bundledHtmlRef.current ?? file.content ?? '');
+    const stem = file.name.replace(/\.html?$/i, '') || 'page';
+    void (async () => {
+      try {
+        const uri = `${FileSystem.cacheDirectory}${stem.replace(/[^a-zA-Z0-9._-]/g, '_')}-${Date.now()}.html`;
+        await FileSystem.writeAsStringAsync(uri, rawContent, { encoding: FileSystem.EncodingType.UTF8 });
+        await shareFileSafely(uri, { mimeType: 'text/html', dialogTitle: file.name });
+      } catch (err) {
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      }
+    })();
+  };
 
   const handleExportMarkdownDoc = () => {
     if (!isMarkdown || !FileSystem.cacheDirectory) return;
@@ -336,6 +364,16 @@ export function MobileProjectFileViewer(props: {
           {!editing && isMarkdown ? (
             <ViewerGhostBtn theme={theme} label={t('mobile.projects.exportShare')} onPress={handleExportMarkdownDoc} />
           ) : null}
+          {!editing && isHtml ? (
+            <>
+              <ViewerGhostBtn
+                theme={theme}
+                label={t(htmlSourceMode ? 'mobile.inbox.preview' : 'mobile.inbox.source')}
+                onPress={() => setHtmlSourceMode((v) => !v)}
+              />
+              <ViewerGhostBtn theme={theme} label={t('mobile.projects.exportShare')} onPress={handleShareHtmlDoc} />
+            </>
+          ) : null}
           {!editing &&
           !isPdf &&
           !isImage &&
@@ -361,7 +399,7 @@ export function MobileProjectFileViewer(props: {
           {editable ? (
             editing ? (
               <>
-                {isMarkdown ? (
+                {isMarkdown || isHtml ? (
                   <ViewerGhostBtn
                     theme={theme}
                     label={t(previewDraft ? 'mobile.projects.edit' : 'mobile.projects.preview')}
@@ -451,6 +489,20 @@ export function MobileProjectFileViewer(props: {
                 onOpenPdfCitation={props.onOpenPdfCitation}
                 onOpenWikiLink={props.onOpenWikiLink}
               />
+            ) : previewDraft && isHtml ? (
+              <MobileProjectHtmlView
+                theme={theme}
+                language={language}
+                file={file}
+                rawHtml={draft}
+                draftMode={true}
+                isWide={props.isWide}
+                supportsV2={Boolean(props.supportsV2)}
+                isOnline={isOnline}
+                onRenderHtml={props.onRenderHtml}
+                onRenderedHtmlChange={handleBundledHtmlChange}
+                onShareHtml={handleShareHtmlDoc}
+              />
             ) : (
               (() => {
                 const split = isMarkdown ? splitProjectFrontmatter(draft) : { frontmatterBlock: '', body: draft };
@@ -479,6 +531,23 @@ export function MobileProjectFileViewer(props: {
             )
           ) : file.csvPreview ? (
             <MobileProjectCsvView theme={theme} language={language} file={file} />
+          ) : isHtml ? (
+            htmlSourceMode ? (
+              <MobileProjectCodeView theme={theme} file={file} />
+            ) : (
+              <MobileProjectHtmlView
+                theme={theme}
+                language={language}
+                file={file}
+                rawHtml={file.content ?? ''}
+                isWide={props.isWide}
+                supportsV2={Boolean(props.supportsV2)}
+                isOnline={isOnline}
+                onRenderHtml={props.onRenderHtml}
+                onRenderedHtmlChange={handleBundledHtmlChange}
+                onShareHtml={handleShareHtmlDoc}
+              />
+            )
           ) : isMarkdown ? (
             <RichMessageContent
               text={displayProse}
@@ -539,6 +608,23 @@ export function MobileProjectFileViewer(props: {
             onOpenPdfCitation={props.onOpenPdfCitation}
             onOpenWikiLink={props.onOpenWikiLink}
           />
+        ) : isHtml ? (
+          htmlSourceMode ? (
+            <MobileProjectCodeView theme={theme} file={file} />
+          ) : (
+            <MobileProjectHtmlView
+              theme={theme}
+              language={language}
+              file={file}
+              rawHtml={file.content ?? ''}
+              isWide={props.isWide}
+              supportsV2={Boolean(props.supportsV2)}
+              isOnline={isOnline}
+              onRenderHtml={props.onRenderHtml}
+              onRenderedHtmlChange={handleBundledHtmlChange}
+              onShareHtml={handleShareHtmlDoc}
+            />
+          )
         ) : (
           <MobileProjectRichPreview
             theme={theme}

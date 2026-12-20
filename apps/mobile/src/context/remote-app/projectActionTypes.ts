@@ -20,6 +20,7 @@ import type {
 import type {
   MobileProjectAiInlineEditResult,
   MobileProjectAnalyzeImageResult,
+  MobileProjectHtmlRenderResult,
   MobileProjectPdfInfoResult,
   MobileProjectRichPreviewResult,
   MobileProjectThumbResult,
@@ -112,6 +113,11 @@ export interface ProjectRemoteAppActions {
     relPath: string;
     sheet?: string;
   }) => Promise<MobileProjectRichPreviewResult>;
+  renderProjectHtml: (params: {
+    projectId: string;
+    relPath: string;
+    draftHtml?: string;
+  }) => Promise<MobileProjectHtmlRenderResult>;
   getProjectPdfInfo: (projectId: string, relPath: string) => Promise<MobileProjectPdfInfoResult>;
   runProjectAiInlineEdit: (params: {
     projectId: string;

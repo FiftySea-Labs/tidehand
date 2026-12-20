@@ -24,6 +24,7 @@ import {
   saveProjectAsset,
   updateProjectFileFrontmatter,
 } from './file-ops';
+import { bundleProjectHtmlPreview } from './html-preview-bundle';
 import {
   createProjectEntry,
   listProjectDir,
@@ -410,6 +411,17 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const access = resolveCallerAccess(input, project.id);
       return previewProjectFile(project, relPath, {
         requestedSheet: optionalText(input.sheet, 'sheet', 160),
+        isRemote: access.isRemote,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+    },
+    'projects.files.renderHtml': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const draftHtml = typeof input.draftHtml === 'string' ? input.draftHtml : undefined;
+      const access = resolveCallerAccess(input, project.id);
+      return bundleProjectHtmlPreview(project, relPath, {
+        draftHtml,
         isRemote: access.isRemote,
         excludedSubdirs: access.excludedSubdirs,
       });

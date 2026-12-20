@@ -30,6 +30,7 @@ import {
   getRemoteProjectPdfInfo,
   getRemoteProjectThumb,
   previewRemoteProjectFile,
+  renderRemoteProjectHtml,
   revertRemoteProjectChangeHunk,
   runRemoteProjectAiInlineEdit,
   transcribeRemoteProjectAudio,
@@ -512,6 +513,13 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const renderProjectHtml = useCallback(
+    async (params: { projectId: string; relPath: string; draftHtml?: string }) => {
+      return renderRemoteProjectHtml(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
   const getProjectPdfInfo = useCallback(
     async (projectId: string, relPath: string) => {
       return getRemoteProjectPdfInfo(getActiveRpc(), caps(), projectId, relPath);
@@ -654,6 +662,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       analyzeProjectImage,
       transcribeProjectAudio,
       previewProjectFile,
+      renderProjectHtml,
       getProjectPdfInfo,
       runProjectAiInlineEdit,
       cancelProjectAiInlineEdit,
@@ -713,6 +722,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       analyzeProjectImage,
       transcribeProjectAudio,
       previewProjectFile,
+      renderProjectHtml,
       getProjectPdfInfo,
       runProjectAiInlineEdit,
       cancelProjectAiInlineEdit,

@@ -21,7 +21,10 @@ const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.aac', '.w
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.heic', '.svg']);
 const OFFICE_OR_HTML_EXTS = new Set(['.html', '.htm', '.xlsx', '.xls', '.docx', '.doc', '.pptx', '.ppt']);
+const HTML_EXTS = new Set(['.html', '.htm']);
 const CODE_EXTS = new Set([
+  '.html',
+  '.htm',
   '.ts',
   '.tsx',
   '.js',
@@ -70,6 +73,10 @@ export function isProjectImageExt(ext: string): boolean {
 
 export function isProjectOfficeOrHtmlExt(ext: string): boolean {
   return OFFICE_OR_HTML_EXTS.has(ext.toLowerCase());
+}
+
+export function isProjectHtmlExt(ext: string): boolean {
+  return HTML_EXTS.has(ext.toLowerCase());
 }
 
 export function isProjectCodeExt(ext: string): boolean {
@@ -167,6 +174,18 @@ export interface MobileProjectRichPreviewResult {
     truncated?: boolean;
   };
   reason?: string;
+}
+
+export interface MobileProjectHtmlRenderResult {
+  relPath: string;
+  name: string;
+  html: string;
+  bytes: number;
+  truncated: boolean;
+  inlinedAssetCount: number;
+  missingLocalAssets: string[];
+  blockedExternalCount: number;
+  blockedExternalOrigins: string[];
 }
 
 export interface MobileProjectAiInlineEditResult {
@@ -350,6 +369,15 @@ export async function previewRemoteProjectFile(
 ): Promise<MobileProjectRichPreviewResult> {
   const active = assertProjectsV2Supported(rpc, hostCapabilities);
   return active.invoke('projects.files.preview', params);
+}
+
+export async function renderRemoteProjectHtml(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; draftHtml?: string },
+): Promise<MobileProjectHtmlRenderResult> {
+  const active = assertProjectsV2Supported(rpc, hostCapabilities);
+  return active.invoke('projects.files.renderHtml', params);
 }
 
 export async function getRemoteProjectPdfInfo(

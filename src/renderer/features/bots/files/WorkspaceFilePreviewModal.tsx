@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import type {
   LibraryPreviewDocxData,
   LibraryPreviewPptxData,
@@ -34,6 +35,9 @@ export interface WorkspaceFilePreviewData {
   sheet?: LibraryPreviewSheetData;
   docx?: LibraryPreviewDocxData;
   pptx?: LibraryPreviewPptxData;
+  renderedHtml?: string;
+  blockedExternalCount?: number;
+  blockedExternalOrigins?: string[];
   reason?: string;
 }
 
@@ -69,6 +73,7 @@ export function WorkspaceFilePreviewModal(props: {
   const [pdfError, setPdfError] = createSignal(false);
   const [videoUrl, setVideoUrl] = createSignal<string>();
   const [videoError, setVideoError] = createSignal(false);
+  const [allowExternalAssets, setAllowExternalAssets] = createSignal(false);
   const saveAction = createHostAction();
 
   let fetchEpoch = 0;
@@ -80,6 +85,7 @@ export function WorkspaceFilePreviewModal(props: {
     setImageError(false);
     setPdfError(false);
     setVideoError(false);
+    setAllowExternalAssets(false);
     try {
       if (remote.isRemote()) {
         const res = await invoke<{
@@ -96,6 +102,8 @@ export function WorkspaceFilePreviewModal(props: {
         });
         if (epoch !== fetchEpoch) return;
         const isMd = /\.(md|markdown|mdx)$/i.test(res.name);
+        const isHtml = /\.html?$/i.test(res.name);
+        const external = isHtml ? detectExternalHtmlResources(res.text) : { count: 0, origins: [] };
         const payload: WorkspaceFilePreviewData = {
           path: res.path,
           displayPath: res.displayPath,
@@ -104,12 +112,15 @@ export function WorkspaceFilePreviewModal(props: {
           mtimeMs: props.entry.mtimeMs,
           writable: false,
           editable: false,
-          previewKind: isMd ? 'markdown' : 'text',
+          previewKind: isMd ? 'markdown' : isHtml ? 'html' : 'text',
           text: res.text,
+          ...(external.count > 0
+            ? { blockedExternalCount: external.count, blockedExternalOrigins: external.origins }
+            : {}),
         };
         setData(payload);
         setDraft(res.text);
-        setViewMode(isMd ? 'preview' : 'edit');
+        setViewMode(isMd || isHtml ? 'preview' : 'edit');
         return;
       }
 
@@ -238,9 +249,27 @@ export function WorkspaceFilePreviewModal(props: {
     );
   };
 
+  const htmlPreviewContent = createMemo(() => {
+    const f = data();
+    if (!f || f.previewKind !== 'html') return '';
+    return !isDirty() && f.renderedHtml ? f.renderedHtml : draft();
+  });
+
+  const htmlExternalInfo = createMemo(() => {
+    const f = data();
+    if (!f || f.previewKind !== 'html') return { count: 0, origins: [] as string[] };
+    if (isDirty()) return detectExternalHtmlResources(draft());
+    return {
+      count: f.blockedExternalCount ?? 0,
+      origins: f.blockedExternalOrigins ?? [],
+    };
+  });
+
   function saveOpenedFile() {
     const file = data();
     if (!file || !canEdit() || !isDirty()) return;
+    const savedPath = file.path;
+    const savedEpoch = fetchEpoch;
     setSavedFlag(false);
     void saveAction.execute(
       () =>
@@ -253,9 +282,13 @@ export function WorkspaceFilePreviewModal(props: {
         const nextText = draft();
         const nextBytes = new TextEncoder().encode(nextText).byteLength;
         const isSvg = file.previewKind === 'image' && /\.svg$/i.test(file.name);
+        const nextExternal = file.previewKind === 'html' ? detectExternalHtmlResources(nextText) : undefined;
         setData({
           ...file,
           text: nextText,
+          renderedHtml: file.previewKind === 'html' ? undefined : file.renderedHtml,
+          blockedExternalCount: nextExternal?.count,
+          blockedExternalOrigins: nextExternal?.origins,
           bytes: nextBytes,
           mtimeMs: Date.now(),
           ...(isSvg ? { dataUrl: `data:image/svg+xml;base64,${utf8ToBase64(nextText)}` } : {}),
@@ -263,6 +296,29 @@ export function WorkspaceFilePreviewModal(props: {
         setSavedFlag(true);
         toast.success(t('desktop.bots.saved'));
         props.onSaved?.();
+        if (file.previewKind === 'html' && !remote.isRemote()) {
+          void invoke<WorkspaceFilePreviewData>('workspace.previewFile', {
+            botId: props.botId,
+            path: savedPath,
+            relativePath: props.entry.displayPath,
+          })
+            .then((refreshed) => {
+              if (savedEpoch !== fetchEpoch) return;
+              setData((cur) =>
+                cur && cur.path === savedPath && draft() === nextText
+                  ? {
+                      ...cur,
+                      renderedHtml: refreshed.renderedHtml,
+                      blockedExternalCount: refreshed.blockedExternalCount,
+                      blockedExternalOrigins: refreshed.blockedExternalOrigins,
+                    }
+                  : cur,
+              );
+            })
+            .catch(() => {
+              // Keep raw draft preview fallback if background re-bundle fails transiently.
+            });
+        }
       },
     );
   }
@@ -501,7 +557,20 @@ export function WorkspaceFilePreviewModal(props: {
 
                   <Match when={file().previewKind === 'html' && typeof file().text === 'string'}>
                     <div class="workspace-preview-html">
-                      <HtmlArtifactFrame html={draft()} title={file().name} />
+                      <HtmlArtifactFrame
+                        variant="stage"
+                        html={htmlPreviewContent()}
+                        title={file().name}
+                        allowExternalAssets={allowExternalAssets()}
+                        blockedExternalCount={htmlExternalInfo().count}
+                        blockedExternalOrigins={htmlExternalInfo().origins}
+                        onToggleAllowExternalAssets={(next) => setAllowExternalAssets(next)}
+                        onOpenExternal={
+                          !remote.isRemote() && props.onOpenExternal
+                            ? () => props.onOpenExternal?.(props.entry)
+                            : undefined
+                        }
+                      />
                     </div>
                   </Match>
 
