@@ -38,6 +38,7 @@
   --space-chat-gap: 18px;
   --space-page-top: 52px;
   --workspace-measure: 700px;
+  --workspace-inset: 28px;
   --motion-scale: 1;
   --duration-fast: 120ms;
   --duration-normal: 140ms;

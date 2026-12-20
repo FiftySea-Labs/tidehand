@@ -425,13 +425,14 @@ export function listProjectConversations(
     candidateBotSessionIds.add(session.id);
   }
 
+  // Group Chat conversations are likewise strictly scoped to `gSession.projectId === project.id`
+  // so unscoped Group-list chats do not clutter bound projects' conversation rails.
   const candidateGroupSessions: Array<{ gSession: StoredGroupSessionLike; groupId: string; refs: string[] }> = [];
   const candidateGroupSessionIds = new Set<string>();
   for (const gSession of store.list<StoredGroupSessionLike>(STORE_TABLES.group_sessions)) {
     if (!includeArchived && gSession.archived) continue;
-    if (gSession.projectId && gSession.projectId !== project.id) continue;
+    if (gSession.projectId !== project.id) continue;
     const groupId = gSession.groupChatId ?? '';
-    if (!boundGroupIds.has(groupId) && gSession.projectId !== project.id) continue;
     if (options?.entityId && groupId !== options.entityId) continue;
 
     if (callerPolicy) {

@@ -9,6 +9,7 @@ import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { SessionProjectBadge } from './SessionProjectBadge';
 
 /**
  * Create a new multi-BOT Group Chat (`groupChats.save`) OR invite additional BOTs
@@ -391,6 +392,7 @@ export function GroupInspectorModal(props: {
   allBots: readonly MobileBotSummary[];
   botGroups: readonly MobileBotGroup[];
   sessions: readonly MobileGroupSession[];
+  projectNamesById?: ReadonlyMap<string, string>;
   activeSessionId?: string;
   canManage: boolean;
   canCreateSession: boolean;
@@ -928,17 +930,22 @@ export function GroupInspectorModal(props: {
                             {dotColor ? (
                               <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dotColor }} />
                             ) : null}
-                            <Text
-                              style={{
-                                color: theme.colors.text,
-                                fontSize: 14,
-                                fontWeight: active ? '600' : '400',
-                                flex: 1,
-                              }}
-                              numberOfLines={1}
-                            >
-                              {sess.title || sess.id}
-                            </Text>
+                            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Text
+                                style={{
+                                  color: theme.colors.text,
+                                  fontSize: 14,
+                                  fontWeight: active ? '600' : '400',
+                                  flexShrink: 1,
+                                }}
+                                numberOfLines={1}
+                              >
+                                {sess.title || sess.id}
+                              </Text>
+                              <SessionProjectBadge
+                                name={sess.projectId ? props.projectNamesById?.get(sess.projectId) : undefined}
+                              />
+                            </View>
                             {sess.pinned && !sess.archived ? (
                               <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
                                 {tMobile(props.language, 'common.session.groupPinned')}

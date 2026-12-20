@@ -10,8 +10,17 @@ import {
   type MessageCardActionMeta,
 } from '../../../shared/execution/a2ui';
 import { annotatedFileName, burnAnnotationsToPng } from '../../../shared/execution/annotation-burn-in';
+import type { WorkspacePanel } from '../../../app/workspace/WorkspaceLayout';
 import type { ModelDirectory } from '../../settings/model-types';
-import type { AttachmentMeta } from '../live-types';
+import type { AttachmentMeta, Bot } from '../live-types';
+import type { SessionProjectRef } from '../SessionPopover';
+
+export interface BotPageProps {
+  bot: Bot;
+  sessionId?: string;
+  projects?: readonly SessionProjectRef[];
+  panel: WorkspacePanel;
+}
 
 export type HostInvoker = <T = unknown>(action: string, input?: Record<string, unknown>) => Promise<T>;
 

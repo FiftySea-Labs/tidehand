@@ -62,6 +62,7 @@ export interface GroupSession {
   id: string;
   version: number;
   groupChatId: string;
+  projectId?: string;
   title: string;
   ownerPrincipalId?: string;
   visibility?: 'private' | 'shared';

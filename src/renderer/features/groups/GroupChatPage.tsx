@@ -68,6 +68,7 @@ import {
   type GroupMessagePage,
   type GroupSession,
 } from './live-types';
+import type { ProjectListItem } from '../projects/live-types';
 import '../../shared/execution/execution.css';
 import '../bots/bots.css';
 import './groups.css';
@@ -77,11 +78,13 @@ export function GroupChatPage(props: {
   sessionId?: string;
   allBots: readonly Bot[];
   botGroups: readonly BotGroup[];
+  projects?: readonly ProjectListItem[];
   canManage: boolean;
   panel: WorkspacePanel;
 }) {
   const { language, t, format } = usePreferences();
   const remote = useRemoteContext();
+  const projectNamesById = createMemo(() => new Map((props.projects ?? []).map((p) => [p.id, p.name])));
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
     () => ({ groupChatId: props.groupChat.id, includeArchived: true }),
@@ -618,6 +621,7 @@ export function GroupChatPage(props: {
           mark={<GroupAvatar members={memberBots()} size="small" />}
           groupChat={props.groupChat}
           sessions={sessions.data() ?? []}
+          projectNamesById={projectNamesById()}
           selected={selectedSessionId()}
           readOnly={readOnly()}
           onSelect={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}

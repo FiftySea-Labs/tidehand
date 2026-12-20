@@ -46,7 +46,7 @@ import {
 } from '../../features/security/aclPermissions';
 import type { MobileLanguage } from '../../i18n';
 import { tMobile } from '../../i18n';
-import { useChatStore, useRunStreamStore } from '../../stores/remoteStores';
+import { useChatStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../ArtifactPreviewModal';
 import { BotEditorModal } from '../BotEditorModal';
 import { BotInspectorModal, RewindPreviewModal, RunDetailInspectModal } from '../BotInspectorModal';
@@ -434,6 +434,9 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     return Array.from(byId.values());
   }, [conversations, sessionsByBot]);
 
+  const projects = useRosterStore((s) => s.projects);
+  const projectNamesById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
+
   return (
     <>
       <SessionSwitcherModal
@@ -441,6 +444,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         language={language}
         conversations={conversations}
         archivedConversations={archivedConversations}
+        projectNamesById={projectNamesById}
         activeSessionId={resolvedSessionId}
         draftSessionId={draft.trim() ? resolvedSessionId : undefined}
         allowCreate={canCreateSession}

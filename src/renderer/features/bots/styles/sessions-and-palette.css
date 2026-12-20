@@ -340,6 +340,13 @@
   gap: 8px;
   min-width: 0;
 }
+.session-search-hit-title {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .session-search-hit-head strong {
   font-size: 13px;
   font-weight: 500;
@@ -685,7 +692,7 @@
   text-align: right;
 }
 
-/* P1: Session Popover fork / split badges */
+/* P1: Session Popover fork / split / project badges */
 .session-fork-badge {
   flex: none;
   font-size: 10px;
@@ -695,6 +702,37 @@
   background: var(--quiet);
   color: var(--muted);
   border: 1px solid var(--line);
+}
+.session-project-badge {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 112px;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--quiet);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.session-row:hover .session-project-badge,
+.session-search-hit:hover .session-project-badge {
+  background: var(--surface);
+}
+.session-project-badge .icon {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  opacity: 0.85;
+}
+.session-project-badge-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* P1: In-conversation Find bar & toast */

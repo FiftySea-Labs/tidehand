@@ -17,7 +17,7 @@ import { useRemoteContext } from '../../app/remote-context';
 import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
 import { resolveSessionUnreadFlag, useForegroundAutoMarkRead } from '../../app/unread-suppression';
-import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
+import { WorkspaceLayout } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { toast, type ToastTone } from '../../ui/toast';
@@ -76,6 +76,7 @@ import {
   isStepCommittedSelection,
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
   resolveBotModelSetupBannerMode,
+  type BotPageProps,
 } from './page/bot-page-actions';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
 import {
@@ -104,7 +105,7 @@ import type {
 import '../../shared/execution/execution.css';
 import './bots.css';
 
-export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
+export function BotPage(props: BotPageProps) {
   const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const { sessions, selected, session, messages, turnChanges, controlActions } = createBotConversationQueries(
@@ -995,6 +996,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       <BotComposer
         bot={props.bot}
         session={session()}
+        projectId={session()?.projectId}
         models={models.data()}
         activeRun={activeRun()}
         pendingAskUser={hasPendingAskUser()}
@@ -1221,6 +1223,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
               bot={props.bot}
               sessions={sessions.data() ?? []}
+              projects={props.projects}
               selected={selected()}
               draftSessionId={draft().trim() ? selected() : undefined}
               canSplit={canSplit()}
@@ -1229,13 +1232,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               onOpenSplit={openSplitSession}
               onStopSession={(sid) => {
                 const targetRun = findStoppableSessionRun(runs.data() ?? [], props.bot.id, sid);
-                if (targetRun) {
+                if (targetRun)
                   void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), refreshHostViews);
-                }
               }}
-              onCompactSession={(sid) => {
-                compactSession(undefined, sid);
-              }}
+              onCompactSession={(sid) => compactSession(undefined, sid)}
               onExport={(sid) => exportSession(sid)}
               onPromoteToFlow={() => {
                 setDraft(t('desktop.bots.pleaseDistillTheWorkflowWe'));
@@ -1250,10 +1250,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               terminalOpen={terminalOpen() && !remote.isRemote()}
               sideQuestionActive={props.panel.open && rightRailMode() === 'side_question'}
               onToggleTerminal={() => setTerminalOpen((v) => !v)}
-              onToggleSideQuestion={() => {
-                if (props.panel.open && rightRailMode() === 'side_question') props.panel.toggle();
-                else openSideQuestion();
-              }}
+              onToggleSideQuestion={() =>
+                props.panel.open && rightRailMode() === 'side_question' ? props.panel.toggle() : openSideQuestion()
+              }
             />
           }
           inspectorActions={

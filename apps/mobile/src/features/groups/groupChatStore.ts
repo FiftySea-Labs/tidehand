@@ -48,6 +48,7 @@ export interface MobileGroupChat {
 export interface MobileGroupSession {
   id: string;
   groupChatId: string;
+  projectId?: string;
   title: string;
   updatedAt?: number;
   lastBotMessageAt?: number;

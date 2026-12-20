@@ -65,6 +65,13 @@ Rendered via `AnchoredMenuPortal` (same menu for hover `···` click and row `o
 
 - When `>= 2` idle, unpinned, non-archived, `0`-message `chat` conversations exist (excluding the single active empty chat if currently selected), expose a quiet `Clean up empty chats (N)` option in a compact `···` menu beside `+` (hidden otherwise) with a confirmation modal that safely deletes only redundant empty conversations.
 
+### 2.4 Strict Project Isolation, Cross-View Project Badges, Composer Alignment & Portal Menus
+
+- **Strict Project-Only Scoping**: `projects.conversations.list` strictly requires `projectId === project.id` for **both** 1:1 BOT sessions (`bot_sessions`) and Group Chat sessions (`group_sessions`), ensuring unscoped BOT/Group-list conversations and sessions belonging to other projects never appear inside a project's conversation list.
+- **Owning Project Badge Outside Projects**: In BOT and Group Chat conversation lists outside a Project (Desktop `SessionPopover` / `GroupSessionPopover` and Mobile `SessionSwitcherModal` / `GroupInspectorModal`), any conversation with a `projectId` matching an authorized project displays a compact `folder` + project-name badge directly to the right of the conversation title (truncated safely with tooltip on Desktop; omitted when `projectId` is absent or unauthorized).
+- **Embedded Project Chat Spacing & Alignment**: Define `--workspace-inset: 28px` at `:root` (`tokens.css`) alongside `--workspace-measure: 700px` (with `--workspace-inset: 12px` in `.embedded-chat-pane.is-compact`) so embedded `BotComposer` / `GroupComposer` docks inside `ProjectChatPane` inherit the standard `18px` bottom breathing room (`14px` in compact Split/Floating modes) and align cleanly with `.transcript`.
+- **Top-Level Portal Menus**: Render `ProjectLeftRail` file/folder row `···` (and right-click) menus, `+` create-entry menu, and `ProjectChatPane` entity switcher via `AnchoredMenuPortal` (`project-portal-menu`) so menus are never clipped by `<Collapse>`, scroll containers, or floating panes.
+
 ---
 
 ## 3. Backend Contract & Backward Compatibility

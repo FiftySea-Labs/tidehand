@@ -17,6 +17,8 @@ import { CommandButton, ErrorNotice, LiveForm, Loading } from '../../ui/live';
 import type { Bot, Conversation, ConversationMessage } from './live-types';
 import { formatCompactSessionTime, groupSessionsByRecency, type SessionRecencyBucket } from './session-grouping';
 
+export type SessionProjectRef = { id: string; name: string };
+
 /**
  * Quiet Command Popover for switching, filtering, pinning, creating, searching,
  * splitting, stopping, compacting, renaming, archiving, exporting, and directly
@@ -25,6 +27,7 @@ import { formatCompactSessionTime, groupSessionsByRecency, type SessionRecencyBu
 export function SessionPopover(props: {
   bot: Bot;
   sessions: Conversation[];
+  projects?: readonly SessionProjectRef[];
   selected?: string;
   draftSessionId?: string;
   canSplit?: boolean;
@@ -41,6 +44,7 @@ export function SessionPopover(props: {
   onPromoteToFlow?: (sessionId: string) => void;
 }) {
   const { t, language } = usePreferences();
+  const projectNamesById = createMemo(() => new Map((props.projects ?? []).map((p) => [p.id, p.name])));
   let wrapRef: HTMLDivElement | undefined;
   let triggerBtnRef: HTMLButtonElement | undefined;
   let popoverRef: HTMLDivElement | undefined;
@@ -416,6 +420,7 @@ export function SessionPopover(props: {
                             <SessionRow
                               botId={props.bot.id}
                               session={item}
+                              projectName={item.projectId ? projectNamesById().get(item.projectId) : undefined}
                               runtimeState={effectiveState(item)}
                               current={item.id === props.selected}
                               kbFocused={kbFocusedSessionId() === item.id}
@@ -473,6 +478,7 @@ export function SessionPopover(props: {
                                 <SessionRow
                                   botId={props.bot.id}
                                   session={item}
+                                  projectName={item.projectId ? projectNamesById().get(item.projectId) : undefined}
                                   runtimeState={effectiveState(item)}
                                   current={item.id === props.selected}
                                   kbFocused={kbFocusedSessionId() === item.id}
@@ -545,6 +551,7 @@ export function SessionPopover(props: {
                             <SessionRow
                               botId={props.bot.id}
                               session={item}
+                              projectName={item.projectId ? projectNamesById().get(item.projectId) : undefined}
                               runtimeState={effectiveState(item)}
                               current={item.id === props.selected}
                               kbFocused={kbFocusedSessionId() === item.id}
@@ -575,25 +582,42 @@ export function SessionPopover(props: {
                   }
                 >
                   <For each={search.data()}>
-                    {(hit) => (
-                      <button type="button" class="session-search-hit" onClick={() => choose(hit.session.id)}>
-                        <span class="session-search-hit-head">
-                          <strong>{hit.session.title}</strong>
-                          <small class="session-row-time">
-                            {formatCompactSessionTime(hit.session.updatedAt, Date.now(), compactTimeLabels())}
-                          </small>
-                        </span>
-                        <Show when={hit.message}>
-                          {(msg) => (
-                            <small class="session-search-hit-snippet">
-                              {msg().role === 'user'
-                                ? resolveUserMessagePlainDisplayText(msg(), createCardActionDisplayOptions(language()))
-                                : msg().text}
+                    {(hit) => {
+                      const hitProjectName = () =>
+                        hit.session.projectId ? projectNamesById().get(hit.session.projectId) : undefined;
+                      return (
+                        <button type="button" class="session-search-hit" onClick={() => choose(hit.session.id)}>
+                          <span class="session-search-hit-head">
+                            <span class="session-search-hit-title">
+                              <strong>{hit.session.title}</strong>
+                              <Show when={hitProjectName()}>
+                                {(projectName) => (
+                                  <span class="session-project-badge" title={projectName()}>
+                                    <Icon name="folder" />
+                                    <span class="session-project-badge-name">{projectName()}</span>
+                                  </span>
+                                )}
+                              </Show>
+                            </span>
+                            <small class="session-row-time">
+                              {formatCompactSessionTime(hit.session.updatedAt, Date.now(), compactTimeLabels())}
                             </small>
-                          )}
-                        </Show>
-                      </button>
-                    )}
+                          </span>
+                          <Show when={hit.message}>
+                            {(msg) => (
+                              <small class="session-search-hit-snippet">
+                                {msg().role === 'user'
+                                  ? resolveUserMessagePlainDisplayText(
+                                      msg(),
+                                      createCardActionDisplayOptions(language()),
+                                    )
+                                  : msg().text}
+                              </small>
+                            )}
+                          </Show>
+                        </button>
+                      );
+                    }}
                   </For>
                 </Show>
               </Show>
@@ -682,6 +706,7 @@ export function SessionPopover(props: {
 function SessionRow(props: {
   botId: string;
   session: Conversation;
+  projectName?: string;
   runtimeState: ConversationRuntimeState;
   current: boolean;
   kbFocused?: boolean;
@@ -796,6 +821,14 @@ function SessionRow(props: {
             <span class="session-current-dot" aria-hidden="true" />
           </Show>
           <strong>{props.session.title}</strong>
+          <Show when={props.projectName}>
+            {(projectName) => (
+              <span class="session-project-badge" title={projectName()}>
+                <Icon name="folder" />
+                <span class="session-project-badge-name">{projectName()}</span>
+              </span>
+            )}
+          </Show>
           <Show when={props.runtimeState === 'awaiting'}>
             <span class="session-status-pill is-awaiting">{t('common.session.statusAwaiting')}</span>
           </Show>
