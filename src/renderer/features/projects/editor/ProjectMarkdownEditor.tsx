@@ -58,6 +58,9 @@ export function ProjectMarkdownEditor(props: {
   compact?: boolean;
   scrollToLine?: number;
   scrollToLineSeq?: number;
+  initialCursorEnd?: boolean;
+  insertSnippet?: { seq: number; text: string };
+  onInsertSnippetConsumed?: (seq: number) => void;
   autoSaveEnabled?: boolean;
   autoSaveStatus?: 'idle' | 'saving' | 'saved' | 'paused';
   onToggleAutoSave?: (enabled: boolean) => void;
@@ -102,6 +105,7 @@ export function ProjectMarkdownEditor(props: {
   let mountedDocKey: string | undefined;
   let syncingExternal = false;
   let ignoreNextScrollSync = false;
+  let lastHandledInsertSeq = props.insertSnippet?.seq ?? 0;
   const currentDocKey = () => `${props.projectId}\u0000${props.relPath}`;
 
   const docStats = createMemo(() => (props.isMarkdown ? computeMarkdownDocumentStats(props.value) : null));
@@ -677,6 +681,11 @@ export function ProjectMarkdownEditor(props: {
           selection: { anchor: lineInfo.from },
           effects: EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
         });
+      } else if (props.initialCursorEnd && view.state.doc.length > 0) {
+        const endPos = view.state.doc.length;
+        view.dispatch({
+          selection: { anchor: endPos },
+        });
       }
       return () => {
         props.onComposingChange?.(false);
@@ -747,6 +756,34 @@ export function ProjectMarkdownEditor(props: {
       } finally {
         syncingExternal = false;
       }
+    },
+  );
+
+  // Insert programmatic snippet (e.g. `[p.N]` PDF page anchor) at active cursor position.
+  createEffect(
+    () => props.insertSnippet,
+    (snippet) => {
+      if (!view || props.readOnly || !snippet || snippet.seq <= 0 || snippet.seq === lastHandledInsertSeq) return;
+      lastHandledInsertSeq = snippet.seq;
+      const doc = view.state.doc;
+      let { from, to } = view.state.selection.main;
+      let insertText = snippet.text;
+      // Avoid breaking an H1/H2 heading or YAML frontmatter block when cursor is at position 0.
+      const firstLine = doc.lines >= 1 ? doc.line(1).text : '';
+      if (from === 0 && to === 0 && (/^#{1,6}\s/.test(firstLine) || firstLine.trim() === '---')) {
+        from = doc.length;
+        to = doc.length;
+        const prefix = doc.length > 0 && !doc.toString().endsWith('\n') ? '\n\n- ' : '- ';
+        insertText = `${prefix}${snippet.text}`;
+      }
+      const anchor = from + insertText.length;
+      view.dispatch({
+        changes: { from, to, insert: insertText },
+        selection: { anchor },
+        effects: EditorView.scrollIntoView(anchor, { y: 'nearest' }),
+      });
+      view.focus();
+      props.onInsertSnippetConsumed?.(snippet.seq);
     },
   );
 

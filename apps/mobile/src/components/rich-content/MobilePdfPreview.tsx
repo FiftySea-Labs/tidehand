@@ -1,6 +1,7 @@
+import * as Clipboard from 'expo-clipboard';
+import * as FileSystem from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import * as FileSystem from 'expo-file-system';
 import { loadPdfWebViewRuntime, type PdfWebViewRuntime } from '../../features/media/pdfRuntimeAsset';
 import {
   buildPdfWebViewHtml,
@@ -13,6 +14,7 @@ import { shareFileSafely } from '../../features/media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
+import { mobileToast } from '../toast';
 import { SandboxedWebView, type SandboxedWebViewHandle, type WebViewMessageEvent } from './SandboxedWebView';
 
 const MAX_WEBVIEW_CRASH_RECOVERIES = 2;
@@ -30,6 +32,8 @@ export function MobilePdfPreview(props: {
   targetPageSeq?: number;
   onPageChange?: (page: number, totalPages: number) => void;
   onExpandFullscreen?: () => void;
+  onClipSelection?: (params: { page: number; quote: string }) => void;
+  onAskSelection?: (params: { page: number; quote: string }) => void;
 }) {
   const {
     localUri,
@@ -40,6 +44,8 @@ export function MobilePdfPreview(props: {
     targetPageSeq,
     onPageChange,
     onExpandFullscreen,
+    onClipSelection,
+    onAskSelection,
   } = props;
   const { theme } = useMobileTheme();
   const webViewRef = useRef<SandboxedWebViewHandle | null>(null);
@@ -87,6 +93,7 @@ export function MobilePdfPreview(props: {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState(0);
   const [activeMatchIndex, setActiveMatchIndex] = useState(-1);
+  const [selectedQuote, setSelectedQuote] = useState<{ text: string; page: number } | null>(null);
 
   const [sharing, setSharing] = useState(false);
 
@@ -145,6 +152,7 @@ export function MobilePdfPreview(props: {
     setSearchQuery('');
     setSearchMatches(0);
     setActiveMatchIndex(-1);
+    setSelectedQuote(null);
     void loadSource();
   }, [loadSource]);
 
@@ -241,6 +249,10 @@ export function MobilePdfPreview(props: {
         setActiveMatchIndex(msg.activeMatchIndex);
         return;
       }
+      if (msg.type === 'selection') {
+        setSelectedQuote(msg.text.trim().length >= 2 ? { text: msg.text, page: msg.page || 1 } : null);
+        return;
+      }
       if (msg.type === 'error') {
         setErrorMessage(msg.message || tMobile(language, 'mobile.media.pdfLoadFailed'));
       }
@@ -278,6 +290,24 @@ export function MobilePdfPreview(props: {
     if (!trimmed) return;
     sendCommand({ type: 'submitPassword', password: trimmed });
   }, [passwordInput, sendCommand]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedQuote(null);
+    sendCommand({ type: 'clearSelection' });
+  }, [sendCommand]);
+
+  const handleCopySelection = useCallback(() => {
+    const sel = selectedQuote;
+    if (!sel) return;
+    handleClearSelection();
+    void Clipboard.setStringAsync(sel.text)
+      .then(() => {
+        mobileToast.success(tMobile(language, 'common.action.copied'));
+      })
+      .catch(() => {
+        // Ignore clipboard errors in restricted contexts.
+      });
+  }, [handleClearSelection, language, selectedQuote]);
 
   const handleSubmitSearch = useCallback(
     (nextQuery: string) => {
@@ -508,6 +538,67 @@ export function MobilePdfPreview(props: {
         ) : null}
       </View>
 
+      {!compact && selectedQuote ? (
+        <View
+          style={[
+            styles.selectionActionBar,
+            {
+              backgroundColor: theme.colors.surfaceL3,
+              borderTopColor: theme.colors.border,
+            },
+          ]}
+        >
+          <Pressable
+            onPress={handleCopySelection}
+            style={[styles.selectionChip, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
+          >
+            <Reicon name="copy" color={theme.colors.text} size={13} boxSize={16} />
+            <Text style={[styles.selectionChipText, { color: theme.colors.text }]}>
+              {tMobile(language, 'common.action.copy')}
+            </Text>
+          </Pressable>
+          {onClipSelection ? (
+            <Pressable
+              onPress={() => {
+                const cur = selectedQuote;
+                handleClearSelection();
+                onClipSelection({ page: cur.page, quote: cur.text });
+              }}
+              style={[
+                styles.selectionChip,
+                { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
+              ]}
+            >
+              <Reicon name="edit" color={theme.colors.text} size={13} boxSize={16} />
+              <Text style={[styles.selectionChipText, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.projects.pdfClipToNotes')}
+              </Text>
+            </Pressable>
+          ) : null}
+          {onAskSelection ? (
+            <Pressable
+              onPress={() => {
+                const cur = selectedQuote;
+                handleClearSelection();
+                onAskSelection({ page: cur.page, quote: cur.text });
+              }}
+              style={[
+                styles.selectionChip,
+                { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
+              ]}
+            >
+              <Reicon name="messageSquare" color={theme.colors.text} size={13} boxSize={16} />
+              <Text style={[styles.selectionChipText, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.projects.aiAskSelection')}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Pressable onPress={handleClearSelection} hitSlop={8} style={styles.selectionCloseBtn}>
+            <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
+          </Pressable>
+        </View>
+      ) : null}
+
       {!compact && totalPages > 0 ? (
         <View
           style={[
@@ -537,31 +628,43 @@ export function MobilePdfPreview(props: {
             </Pressable>
           </View>
 
-          <Pressable
-            onPress={() => {
-              if (searchOpen) {
-                setSearchOpen(false);
-                handleSubmitSearch('');
-              } else {
-                setSearchOpen(true);
-              }
-            }}
-            hitSlop={8}
-            accessibilityLabel={tMobile(language, 'mobile.media.pdfSearchPlaceholder')}
-            style={[
-              styles.searchToggleBtn,
-              {
-                backgroundColor: searchOpen ? theme.colors.selected : 'transparent',
-              },
-            ]}
-          >
-            <Reicon
-              name="search"
-              color={searchOpen ? theme.colors.accent : theme.colors.textSecondary}
-              size={16}
-              boxSize={20}
-            />
-          </Pressable>
+          <View style={styles.navGroup}>
+            {onExpandFullscreen ? (
+              <Pressable
+                onPress={onExpandFullscreen}
+                hitSlop={8}
+                accessibilityLabel={tMobile(language, 'mobile.media.expandFullscreen')}
+                style={styles.searchToggleBtn}
+              >
+                <Reicon name="maximize" color={theme.colors.textSecondary} size={15} boxSize={19} />
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => {
+                if (searchOpen) {
+                  setSearchOpen(false);
+                  handleSubmitSearch('');
+                } else {
+                  setSearchOpen(true);
+                }
+              }}
+              hitSlop={8}
+              accessibilityLabel={tMobile(language, 'mobile.media.pdfSearchPlaceholder')}
+              style={[
+                styles.searchToggleBtn,
+                {
+                  backgroundColor: searchOpen ? theme.colors.selected : 'transparent',
+                },
+              ]}
+            >
+              <Reicon
+                name="search"
+                color={searchOpen ? theme.colors.accent : theme.colors.textSecondary}
+                size={16}
+                boxSize={20}
+              />
+            </Pressable>
+          </View>
         </View>
       ) : null}
     </View>
@@ -673,6 +776,35 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectionActionBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  selectionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  selectionChipText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  selectionCloseBtn: {
+    marginLeft: 'auto',
+    width: 28,
+    height: 28,
     alignItems: 'center',
     justifyContent: 'center',
   },

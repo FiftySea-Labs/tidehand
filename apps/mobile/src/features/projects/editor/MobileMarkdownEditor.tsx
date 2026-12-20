@@ -41,6 +41,8 @@ export function MobileMarkdownEditor(props: {
   canAiInlineEdit?: boolean;
   uploadingImage?: boolean;
   jumpToOffset?: { offset: number; length?: number; seq: number } | null;
+  insertSnippet?: { seq: number; text: string } | null;
+  onInsertSnippetConsumed?: (seq: number) => void;
   onChange: (next: string) => void;
   onPickInsertImage?: (source: 'camera' | 'photos') => Promise<string | null>;
   onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
@@ -59,10 +61,33 @@ export function MobileMarkdownEditor(props: {
     start: props.value.length,
     end: props.value.length,
   });
+  const lastHandledSnippetSeqRef = useRef<number>(props.insertSnippet?.seq ?? 0);
   const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [hasSelection, setHasSelection] = useState(false);
   const [wikiQuery, setWikiQuery] = useState<{ start: number; query: string } | null>(null);
   const [wikiHits, setWikiHits] = useState<Array<{ relPath: string; title: string }>>([]);
+
+  useEffect(() => {
+    const snippet = props.insertSnippet;
+    if (!snippet || snippet.seq <= 0 || snippet.seq === lastHandledSnippetSeqRef.current) return;
+    lastHandledSnippetSeqRef.current = snippet.seq;
+    const live = valueRef.current;
+    const firstLine = live.split('\n', 1)[0] ?? '';
+    const { start, end } = selectionRef.current;
+    // Protect leading `# heading` or YAML `---` frontmatter when cursor is at position 0 or on single-line heading.
+    if (
+      (start === 0 && end === 0 && (/^#{1,6}\s/.test(firstLine) || firstLine.trim() === '---')) ||
+      (!live.includes('\n') && /^#{1,6}\s/.test(firstLine) && start === live.length)
+    ) {
+      const prefix = live.length > 0 && !live.endsWith('\n') ? '\n\n- ' : '- ';
+      selectionRef.current = { start: live.length, end: live.length };
+      insertAtCursor(`${prefix}${snippet.text}`);
+    } else {
+      const needsLeadingSpace = start > 0 && !/[\s\n]/.test(live[start - 1] ?? '');
+      insertAtCursor(`${needsLeadingSpace ? ' ' : ''}${snippet.text}`);
+    }
+    props.onInsertSnippetConsumed?.(snippet.seq);
+  }, [props.insertSnippet]);
 
   useEffect(() => {
     if (!props.jumpToOffset) return;

@@ -281,9 +281,199 @@ describe('pdfWebViewHtml', () => {
       parsePdfWebViewMessage('{"type":"searchResult","query":"budget","matches":4,"activeMatchIndex":1}'),
       { type: 'searchResult', query: 'budget', matches: 4, activeMatchIndex: 1 },
     );
+    assert.deepEqual(parsePdfWebViewMessage('{"type":"selection","text":"复利增长","page":2}'), {
+      type: 'selection',
+      text: '复利增长',
+      page: 2,
+    });
+    // RN trust boundary: clamp oversized selection strings and reject non-finite numbers.
+    const oversizedSel = parsePdfWebViewMessage(JSON.stringify({ type: 'selection', text: 'a'.repeat(5000), page: 3 }));
+    assert.ok(oversizedSel && oversizedSel.type === 'selection' && oversizedSel.text.length === 1200);
+    assert.equal(parsePdfWebViewMessage('{"type":"selection","text":"ok","page":1e309}'), null);
+    assert.equal(parsePdfWebViewMessage('{"type":"status","page":1e309,"pages":2,"zoom":1}'), null);
     assert.equal(parsePdfWebViewMessage('not-json'), null);
     assert.equal(parsePdfWebViewMessage('{"type":"unknown"}'), null);
     assert.equal(escapePdfHtmlText("<b>'a'</b>"), '&lt;b&gt;&#39;a&#39;&lt;/b&gt;');
+  });
+
+  it('deduplicates concurrent renderPage calls via renderEpochs so each page slot keeps at most one canvas', async () => {
+    const html = buildPdfWebViewHtml({
+      runtime: { js: '', css: '' },
+      title: 'Epoch.pdf',
+      themeVars: { background: '#fff', text: '#111', muted: '#666', accent: '#c94630' },
+    });
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const viewerJs = scripts[1]!;
+
+    type MockEl = {
+      tag: string;
+      className: string;
+      children: MockEl[];
+      attrs: Record<string, string>;
+      style: Record<string, string> & { setProperty(k: string, v: string): void };
+      width?: number;
+      height?: number;
+      parentNode: MockEl | null;
+      get firstChild(): MockEl | null;
+      get nextSibling(): MockEl | null;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      appendChild(c: MockEl): MockEl;
+      insertBefore(c: MockEl, ref: MockEl | null): MockEl;
+      remove(): void;
+      querySelector(sel: string): MockEl | null;
+      querySelectorAll(sel: string): MockEl[];
+      getContext(): Record<string, unknown>;
+    };
+
+    const makeEl = (tag: string): MockEl => {
+      const styleObj = {
+        setProperty(k: string, v: string) {
+          (styleObj as Record<string, unknown>)[k] = v;
+        },
+      } as MockEl['style'];
+      const el: MockEl = {
+        tag,
+        className: '',
+        children: [],
+        attrs: {},
+        style: styleObj,
+        parentNode: null,
+        get firstChild() {
+          return this.children[0] ?? null;
+        },
+        get nextSibling() {
+          if (!this.parentNode) return null;
+          const idx = this.parentNode.children.indexOf(this);
+          return idx >= 0 ? (this.parentNode.children[idx + 1] ?? null) : null;
+        },
+        setAttribute(k, v) {
+          this.attrs[k] = v;
+        },
+        getAttribute(k) {
+          return this.attrs[k] ?? null;
+        },
+        appendChild(c) {
+          c.parentNode = this;
+          this.children.push(c);
+          return c;
+        },
+        insertBefore(c, ref) {
+          c.parentNode = this;
+          const idx = ref ? this.children.indexOf(ref) : -1;
+          if (idx >= 0) this.children.splice(idx, 0, c);
+          else this.children.push(c);
+          return c;
+        },
+        remove() {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        },
+        querySelector(sel) {
+          return this.querySelectorAll(sel)[0] ?? null;
+        },
+        querySelectorAll(sel) {
+          if (sel === 'canvas') return this.children.filter((c) => c.tag === 'canvas');
+          if (sel === '.pdf-text-layer') return this.children.filter((c) => c.className === 'pdf-text-layer');
+          return [];
+        },
+        getContext() {
+          return {};
+        },
+      };
+      return el;
+    };
+
+    const mockViewport = { clientWidth: 390, clientHeight: 800, scrollTop: 0, addEventListener: () => {} };
+    const mockPages = makeEl('div');
+    let ioCallback: ((entries: Array<{ target: MockEl; isIntersecting: boolean }>) => void) | null = null;
+    class MockIntersectionObserver {
+      constructor(cb: (entries: Array<{ target: MockEl; isIntersecting: boolean }>) => void) {
+        ioCallback = cb;
+      }
+      observe(target: MockEl) {
+        // Trigger immediate intersecting callback just like real browsers do on mount.
+        ioCallback?.([{ target, isIntersecting: true }]);
+      }
+      disconnect() {}
+    }
+
+    const mockPage = {
+      getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale, scale }),
+      render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
+      getTextContent: () => Promise.resolve({ items: [] }),
+    };
+    const mockWindow: Record<string, unknown> = {
+      innerWidth: 390,
+      devicePixelRatio: 2,
+      ReactNativeWebView: { postMessage: () => {} },
+      pdfjsLib: {
+        GlobalWorkerOptions: { workerSrc: '' },
+        getDocument: () => ({
+          promise: Promise.resolve({
+            numPages: 1,
+            getPage: () => Promise.resolve(mockPage),
+          }),
+        }),
+      },
+    };
+    const mockDocument = {
+      getElementById: (id: string) => (id === 'viewport' ? mockViewport : mockPages),
+      createDocumentFragment: () => makeEl('frag'),
+      createElement: (tag: string) => makeEl(tag),
+    };
+
+    // Flatten fragment appendChild for mockPages
+    const origAppend = mockPages.appendChild.bind(mockPages);
+    mockPages.appendChild = (c: MockEl) => {
+      if (c.tag === 'frag') {
+        for (const ch of c.children) origAppend(ch);
+        return c;
+      }
+      return origAppend(c);
+    };
+
+    const run = new Function('window', 'document', 'requestAnimationFrame', 'IntersectionObserver', viewerJs) as (
+      w: unknown,
+      d: unknown,
+      raf: unknown,
+      io: unknown,
+    ) => void;
+    run(
+      mockWindow,
+      mockDocument,
+      (fn: () => void) => {
+        fn();
+        return 1;
+      },
+      MockIntersectionObserver,
+    );
+
+    const cmd = mockWindow.__pdfViewerCmd as (payload: Record<string, unknown>) => void;
+    cmd({ type: 'loadPdf', base64: Buffer.from('%PDF-1.7 epoch').toString('base64') });
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+    const slot1 = mockPages.children[0]!;
+    assert.equal(slot1.querySelectorAll('canvas').length, 1);
+  });
+
+  it('embeds PDF.js 6.x TextLayer selection CSS (transparent ::selection) and ResizeObserver reflow', () => {
+    const html = buildPdfWebViewHtml({
+      runtime: { js: '', css: '' },
+      title: 'Selection.pdf',
+      themeVars: { background: '#fff', text: '#111', muted: '#666', accent: '#c94630' },
+    });
+    assert.ok(html.includes('.pdf-text-layer'));
+    assert.ok(html.includes('--total-scale-factor:'));
+    assert.ok(html.includes('.pdf-text-layer[data-main-rotation="90"]'));
+    assert.ok(html.includes('.pdf-text-layer[data-main-rotation="180"]'));
+    assert.ok(html.includes('.pdf-text-layer[data-main-rotation="270"]'));
+    assert.ok(html.includes('.pdf-text-layer ::selection'));
+    assert.ok(html.includes('color:transparent'));
+    assert.ok(html.includes('ResizeObserver'));
+    assert.ok(html.includes('clearSelection'));
   });
 
   it('inflates the real bundled pdf.cgz artifact cleanly', () => {
