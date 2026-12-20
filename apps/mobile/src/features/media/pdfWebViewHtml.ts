@@ -428,6 +428,14 @@ export function buildPdfWebViewHtml(params: {
       post({ type: "error", message: "PDF runtime unavailable" });
       return;
     }
+    // Force PDF.js to use the already-inlined globalThis.pdfjsWorker loopback immediately;
+    // on iOS WKWebView (about:blank), new Worker("about:blank") hangs silently instead of
+    // falling back to the fake worker.
+    try {
+      if (window.pdfjsWorker && typeof window.Worker !== "undefined") {
+        window.Worker = undefined;
+      }
+    } catch(e) {}
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = "about:blank";
     var opts = {
       data: bytes.slice(0),
@@ -564,8 +572,28 @@ export function buildPdfWebViewHtml(params: {
     });
   }
 
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("error", function(ev){
+      var msg = (ev && ev.message) ? String(ev.message) : "PDF viewer runtime error";
+      post({ type: "error", message: msg });
+    });
+    window.addEventListener("unhandledrejection", function(ev){
+      var reason = ev && ev.reason;
+      var msg = (reason && reason.message) ? String(reason.message) : String(reason || "PDF viewer promise error");
+      post({ type: "error", message: msg });
+    });
+  }
+
   window.__pdfViewerCmd = function(cmd){
     if (!cmd || typeof cmd !== "object") return;
+    if (cmd.type === "ping") {
+      if (!pdfDoc && !loadingTask && incomingTransferId === null) {
+        post({ type: "ready" });
+      } else if (totalPages > 0) {
+        emitStatus();
+      }
+      return;
+    }
     if (cmd.type === "loadPdfStart") {
       incomingTransferId = cmd.transferId;
       incomingChunks = [];

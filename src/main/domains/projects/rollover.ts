@@ -1,9 +1,10 @@
-import type { Data, ModelSelection, Run, Store } from '../../../shared/host';
+import { HostError, type Data, type Item, type ModelSelection, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import type { TurnContextSection } from '../../context/turn-context';
 import { savedDefaultSelection } from '../../models/settings';
 import { findProjectForExecutor, isPathInExcludedSubdir } from '../../policy/project-scope';
 import {
+  getBotGrantMode,
   getProjectConversationMode,
   getProjectExcludedSubdirs,
   getProjectGrantMode,
@@ -46,6 +47,68 @@ export function resolveLinkedProjectForCaller(
     return undefined;
   }
   return project;
+}
+
+/**
+ * Validates an explicit `projectId` supplied to `conversations.create` or `groupChats.sessions.create`:
+ * enforces existence, non-archived status, caller readability, target binding, and returns whether
+ * shared session creation is allowed under the project's `conversationMode`.
+ */
+export function validateExplicitProjectSessionCreate(params: {
+  store: Store;
+  projectId?: string;
+  targetKind: 'bot' | 'group';
+  targetId: string;
+  callerPolicy?: PrincipalAclPolicy;
+  defaultCanCreateShared: boolean;
+}): { projectId?: string; canCreateShared: boolean } {
+  const { store, projectId, targetKind, targetId, callerPolicy, defaultCanCreateShared } = params;
+  if (!projectId) return { canCreateShared: defaultCanCreateShared };
+  const project = store.get<
+    Item & { archived?: boolean; leadBotId?: string; memberBotIds?: string[]; groupChatIds?: string[] }
+  >(STORE_TABLES.projects, projectId);
+  const nonOwner = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+  if (!project || project.archived || (nonOwner && !isProjectReadable(getProjectGrantMode(callerPolicy!, projectId)))) {
+    throw new HostError('PROJECT_NOT_FOUND', { projectId });
+  }
+  const bound =
+    targetKind === 'bot'
+      ? project.leadBotId === targetId ||
+        (Array.isArray(project.memberBotIds) && project.memberBotIds.includes(targetId))
+      : Array.isArray(project.groupChatIds) && project.groupChatIds.includes(targetId);
+  if (!bound) {
+    throw new HostError('FORBIDDEN', {
+      reason: targetKind === 'bot' ? 'BOT_NOT_BOUND_TO_PROJECT' : 'GROUP_NOT_BOUND_TO_PROJECT',
+      projectId,
+      ...(targetKind === 'bot' ? { botId: targetId } : { groupChatId: targetId }),
+    });
+  }
+  return {
+    projectId,
+    canCreateShared: !nonOwner || getProjectConversationMode(callerPolicy!, projectId) === 'shared',
+  };
+}
+
+export function resolveBotSessionCreateScope(
+  store: Store,
+  botId: string,
+  projectId: string | undefined,
+  requestedVisibility: unknown,
+  callerPolicy: PrincipalAclPolicy | undefined,
+): { projectId?: string; visibility: 'private' | 'shared' } {
+  const checked = validateExplicitProjectSessionCreate({
+    store,
+    projectId,
+    targetKind: 'bot',
+    targetId: botId,
+    callerPolicy,
+    defaultCanCreateShared:
+      !callerPolicy || isOwnerPolicy(callerPolicy) || getBotGrantMode(callerPolicy, botId) === 'chat_shared',
+  });
+  return {
+    ...(checked.projectId ? { projectId: checked.projectId } : {}),
+    visibility: requestedVisibility === 'shared' && checked.canCreateShared ? 'shared' : 'private',
+  };
 }
 
 function filterReferencedPathsForCaller(

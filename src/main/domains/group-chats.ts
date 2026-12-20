@@ -29,6 +29,7 @@ import {
   collectGroupSessionHandoffNotes,
   maybeAutoRolloverGroupSession,
   resolveLinkedProjectForCaller,
+  validateExplicitProjectSessionCreate,
 } from './projects/rollover';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
@@ -1322,16 +1323,30 @@ export function createGroupChats(
       const principalId = resolveOriginPrincipal(origin);
       const policy = resolveCallerPolicy(principalId);
       const groupMode = policy ? getGroupGrantMode(policy, groupChatId) : 'chat_shared';
+      const { projectId, canCreateShared } = validateExplicitProjectSessionCreate({
+        store,
+        projectId: optionalText(input.projectId, 'projectId', 200),
+        targetKind: 'group',
+        targetId: groupChatId,
+        callerPolicy: policy,
+        defaultCanCreateShared: principalId === OWNER_PRINCIPAL_ID || groupMode === 'chat_shared',
+      });
       const title = optionalText(input.title, 'title', 120) ?? gc.name;
       const visibility: 'private' | 'shared' =
         principalId === OWNER_PRINCIPAL_ID
           ? input.visibility === 'private'
             ? 'private'
             : 'shared'
-          : groupMode === 'chat_shared'
+          : canCreateShared
             ? 'shared'
             : 'private';
-      const created = createSessionRecord(groupChatId, title, principalId, visibility);
+      const created = createSessionRecord(
+        groupChatId,
+        title,
+        principalId,
+        visibility,
+        projectId ? { projectId } : undefined,
+      );
       extras?.onGroupChanged?.(groupChatId, created.id);
       return stripInternalGroupSessionFields(created);
     },

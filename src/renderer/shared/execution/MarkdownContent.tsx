@@ -586,6 +586,7 @@ function MarkdownProseBlockItem(props: {
   allowRemoteImages: boolean;
   loadImageLabel: string;
   enablePdfCitations?: boolean;
+  interactiveTaskCheckboxes?: boolean;
   animateEnter: boolean;
 }) {
   const [entering, setEntering] = createSignal(untrack(() => props.animateEnter && !isDesktopReducedMotion()));
@@ -624,6 +625,7 @@ function MarkdownProseBlockItem(props: {
       props.allowRemoteImages,
       props.loadImageLabel,
       Boolean(props.enablePdfCitations),
+      Boolean(props.interactiveTaskCheckboxes),
     );
     if (!isActiveTail) {
       prevVisibleUnits = null;
@@ -706,6 +708,7 @@ function MarkdownProseSegment(props: {
   allowRemoteImages: boolean;
   loadImageLabel: string;
   enablePdfCitations?: boolean;
+  interactiveTaskCheckboxes?: boolean;
   segmentEnteredLive: boolean;
   onClick: (event: MouseEvent) => void;
   onKeyDown: (event: KeyboardEvent) => void;
@@ -733,6 +736,7 @@ function MarkdownProseSegment(props: {
             allowRemoteImages={props.allowRemoteImages}
             loadImageLabel={props.loadImageLabel}
             enablePdfCitations={props.enablePdfCitations}
+            interactiveTaskCheckboxes={props.interactiveTaskCheckboxes}
             animateEnter={Boolean(props.revealing && blockIdx() >= initialBlockCount)}
           />
         )}
@@ -762,6 +766,7 @@ export function MarkdownContent(props: {
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  interactiveTaskCheckboxes?: boolean;
   resolveLocalImageUrl?: (imgPath: string) => Promise<{ url: string; name: string } | null>;
   onOpenImageLightbox?: (url: string, alt: string) => void;
 }) {
@@ -1022,6 +1027,7 @@ export function MarkdownContent(props: {
                 allowRemoteImages={remoteChatContentEnabled()}
                 loadImageLabel={t('desktop.execution.loadImage')}
                 enablePdfCitations={Boolean(props.onOpenPdfCitation)}
+                interactiveTaskCheckboxes={Boolean(props.interactiveTaskCheckboxes)}
                 segmentEnteredLive={Boolean(reveal.revealing() && segIndex() >= initialSegmentCount)}
                 onClick={handleProseClick}
                 onKeyDown={handleProseKeyDown}

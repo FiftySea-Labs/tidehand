@@ -261,7 +261,7 @@ export interface RemoteAppContextValue {
   createBotConversation: (
     botId: string,
     title?: string,
-    options?: { modelOverride?: Record<string, unknown> },
+    options?: { modelOverride?: Record<string, unknown>; projectId?: string },
   ) => Promise<MobileConversationItem | undefined>;
   renameBotConversation: (botId: string, sessionId: string, title: string) => Promise<void>;
   archiveBotConversation: (botId: string, sessionId: string) => Promise<void>;
@@ -406,7 +406,11 @@ export interface RemoteAppContextValue {
   ) => Promise<void>;
   archiveGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
   restoreGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
-  createGroupSession: (groupChatId: string, title?: string) => Promise<MobileGroupSession | undefined>;
+  createGroupSession: (
+    groupChatId: string,
+    title?: string,
+    options?: { projectId?: string },
+  ) => Promise<MobileGroupSession | undefined>;
   renameGroupSession: (groupChatId: string, groupSessionId: string, title: string) => Promise<void>;
   setGroupSessionPinned: (groupChatId: string, groupSessionId: string, pinned: boolean) => Promise<void>;
   markGroupSessionRead: (groupChatId: string, groupSessionId: string) => Promise<void>;

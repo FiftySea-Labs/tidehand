@@ -627,12 +627,17 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
   );
 
   const createGroupSession = useCallback(
-    async (groupChatId: string, title?: string): Promise<MobileGroupSession | undefined> => {
+    async (
+      groupChatId: string,
+      title?: string,
+      options?: { projectId?: string },
+    ): Promise<MobileGroupSession | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) return undefined;
       const created = await rpc.invoke<MobileGroupSession>('groupChats.sessions.create', {
         groupChatId,
         ...(title ? { title } : {}),
+        ...(options?.projectId ? { projectId: options.projectId } : {}),
       });
       if (created) {
         setGroupSessionsByChat((prev) => ({

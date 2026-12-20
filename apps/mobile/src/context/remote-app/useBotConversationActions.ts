@@ -133,7 +133,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     async (
       botId: string,
       title?: string,
-      options?: { modelOverride?: Record<string, unknown> },
+      options?: { modelOverride?: Record<string, unknown>; projectId?: string },
     ): Promise<MobileConversationItem | undefined> => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return undefined;

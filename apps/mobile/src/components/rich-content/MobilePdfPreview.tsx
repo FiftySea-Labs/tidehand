@@ -169,13 +169,24 @@ export function MobilePdfPreview(props: {
 
   const showWebView = Boolean(html && !oversized && !errorMessage);
 
-  // Reset readiness whenever the WebView remounts (crash recovery, retry, or theme change) or unmounts.
+  const lastLoadedPayloadRef = useRef<string | null>(null);
+  const prevWebViewKeyRef = useRef<string>(webViewInstanceKey);
+
+  // Reset readiness only when the WebView unmounts or remounts with a new instance key,
+  // never clobbering an early `{ type: 'ready' }` emitted during initial mount.
   useEffect(() => {
-    setReadyTick(0);
+    if (!showWebView || prevWebViewKeyRef.current !== webViewInstanceKey) {
+      prevWebViewKeyRef.current = webViewInstanceKey;
+      lastLoadedPayloadRef.current = null;
+      setReadyTick(0);
+    }
   }, [webViewInstanceKey, showWebView]);
 
   useEffect(() => {
     if (readyTick <= 0 || !pdfBase64) return;
+    const payloadKey = `${webViewInstanceKey}:${readyTick}:${localUri}:${pdfBase64.length}`;
+    if (lastLoadedPayloadRef.current === payloadKey) return;
+    lastLoadedPayloadRef.current = payloadKey;
     const transferId = ++pdfTransferIdRef.current;
     const chunks = splitPdfBase64Chunks(pdfBase64);
     sendCommand({ type: 'loadPdfStart', transferId, totalChunks: chunks.length });
@@ -183,7 +194,7 @@ export function MobilePdfPreview(props: {
       sendCommand({ type: 'loadPdfChunk', transferId, index, chunk: chunks[index] });
     }
     sendCommand({ type: 'loadPdfCommit', transferId });
-  }, [pdfBase64, readyTick, sendCommand]);
+  }, [localUri, pdfBase64, readyTick, sendCommand, webViewInstanceKey]);
 
   // React ONLY to explicit programmatic jumps (`targetPageSeq`), never scroll-driven `targetPage` feedback.
   useEffect(() => {
@@ -238,6 +249,8 @@ export function MobilePdfPreview(props: {
   );
 
   const handleProcessTerminated = useCallback(() => {
+    lastLoadedPayloadRef.current = null;
+    setTotalPages(0);
     setReadyTick(0);
   }, []);
 
@@ -445,6 +458,11 @@ export function MobilePdfPreview(props: {
           mixedContentMode="never"
           allowFileAccess={false}
           onShouldStartLoadWithRequest={(req) => isPdfWebViewNavigationAllowed(req.url)}
+          onLoadEnd={() => {
+            if (totalPages === 0) {
+              sendCommand({ type: 'ping' });
+            }
+          }}
           onMessage={handleMessage}
           onRenderProcessGone={handleProcessTerminated}
           onContentProcessDidTerminate={handleProcessTerminated}

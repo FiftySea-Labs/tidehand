@@ -351,6 +351,7 @@ export function listProjectConversations(
 
   for (const session of store.list<StoredSessionRecord>(STORE_TABLES.bot_sessions)) {
     if (session.archived) continue;
+    if (session.projectId && session.projectId !== project.id) continue;
     const botId = session.botId ?? '';
     if (!boundBotIds.has(botId) && session.projectId !== project.id) continue;
     if (options?.entityId && botId !== options.entityId) continue;
@@ -382,6 +383,7 @@ export function listProjectConversations(
 
   for (const gSession of store.list<StoredGroupSessionLike>(STORE_TABLES.group_sessions)) {
     if (gSession.archived) continue;
+    if (gSession.projectId && gSession.projectId !== project.id) continue;
     const groupId = gSession.groupChatId ?? '';
     if (!boundGroupIds.has(groupId) && gSession.projectId !== project.id) continue;
     if (options?.entityId && groupId !== options.entityId) continue;

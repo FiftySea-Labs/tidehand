@@ -51,6 +51,7 @@ type Rule = Item &
     name: string;
     mode: 'bot' | 'flow';
     targetId: string;
+    projectId?: string;
     sessionId?: string;
     instruction?: string;
     historyScope?: 'recent' | 'none';
@@ -233,17 +234,24 @@ export function createScheduler(
       throw new HostError('SCHEDULE_SESSION_UNAVAILABLE');
     }
   }
-  function createAutoChatSession(botId: string, title?: string): string {
+  function createAutoChatSession(botId: string, title?: string, projectId?: string): string {
     const cleanTitle = resolveScheduleAutoSessionTitle(title);
-    if (domains.createChatSession) {
+    if (!projectId && domains.createChatSession) {
       return domains.createChatSession(botId, cleanTitle);
     }
     const createHandler = domains.handlers?.['conversations.create'];
     if (createHandler) {
-      const created = createHandler({ botId, title: cleanTitle }) as { id?: string } | undefined;
+      const created = createHandler({
+        botId,
+        title: cleanTitle,
+        ...(projectId ? { projectId } : {}),
+      }) as { id?: string } | undefined;
       if (typeof created?.id === 'string' && created.id) {
         return created.id;
       }
+    }
+    if (domains.createChatSession) {
+      return domains.createChatSession(botId, cleanTitle);
     }
     throw new HostError('SCHEDULE_SESSION_UNAVAILABLE');
   }
@@ -347,6 +355,28 @@ export function createScheduler(
       channelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
     }
     const enabled = input.enabled !== false;
+    const projectId =
+      typeof input.projectId === 'string' && input.projectId.trim()
+        ? input.projectId.trim().slice(0, 128)
+        : input.projectId === null
+          ? undefined
+          : previous?.projectId;
+    if (projectId && typeof input.projectId === 'string') {
+      const project = store.get<
+        Item & { archived?: boolean; leadBotId?: string; memberBotIds?: string[]; flowIds?: string[] }
+      >(STORE_TABLES.projects, projectId);
+      if (!project || project.archived) {
+        throw new HostError('PROJECT_NOT_FOUND', { projectId });
+      }
+      const boundTarget =
+        input.mode === 'bot'
+          ? project.leadBotId === targetId ||
+            (Array.isArray(project.memberBotIds) && project.memberBotIds.includes(targetId))
+          : Array.isArray(project.flowIds) && project.flowIds.includes(targetId);
+      if (!boundTarget) {
+        throw new HostError('FORBIDDEN', { reason: 'SCHEDULE_TARGET_NOT_BOUND_TO_PROJECT', projectId, targetId });
+      }
+    }
     return {
       id,
       name,
@@ -357,6 +387,7 @@ export function createScheduler(
         : {}),
       mode: input.mode,
       targetId,
+      ...(projectId ? { projectId } : {}),
       sessionId,
       instruction,
       input: input.mode === 'flow' ? (object(input.input) ?? {}) : undefined,
@@ -868,7 +899,7 @@ export function createScheduler(
         if (rule.enabled && rule.frequency === 'once' && !next) throw new HostError('SCHEDULE_DATE_PASSED');
         let finalRule = rule;
         if (rule.mode === 'bot' && !rule.sessionId && input.autoCreateSession === true) {
-          const autoSessionId = createAutoChatSession(rule.targetId, rule.name);
+          const autoSessionId = createAutoChatSession(rule.targetId, rule.name, rule.projectId);
           finalRule = { ...rule, sessionId: autoSessionId };
         }
         return { value: savePoint(finalRule, next), hadPrevious: Boolean(previous) };

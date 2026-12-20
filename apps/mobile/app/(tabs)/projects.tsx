@@ -237,8 +237,21 @@ export default function ProjectsTab() {
                   onChangeText={setQuery}
                   placeholder={tMobile(language, 'mobile.projects.searchProjectsPlaceholder')}
                   placeholderTextColor={theme.colors.muted}
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                  returnKeyType="search"
                   style={[styles.searchInput, { color: theme.colors.text }]}
                 />
+                {query.length > 0 ? (
+                  <Pressable
+                    onPress={() => setQuery('')}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={tMobile(language, 'common.action.clear')}
+                  >
+                    <Reicon name="closeCircle" color={theme.colors.muted} size={15} boxSize={20} />
+                  </Pressable>
+                ) : null}
               </View>
             ) : null
           }
@@ -256,15 +269,24 @@ export default function ProjectsTab() {
             <RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor={theme.colors.accent} />
           }
           ListEmptyComponent={
-            <View style={styles.emptyWrap}>
-              <Reicon name="folder" color={theme.colors.muted} size={28} boxSize={36} />
-              <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>
-                {tMobile(language, 'mobile.projects.emptyTitle')}
-              </Text>
-              <Text style={[styles.emptyBody, { color: theme.colors.muted }]}>
-                {tMobile(language, 'mobile.projects.emptyBody')}
-              </Text>
-            </View>
+            items.length > 0 && query.trim().length > 0 ? (
+              <View style={styles.emptyWrap}>
+                <Reicon name="search" color={theme.colors.muted} size={24} boxSize={34} />
+                <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>
+                  {tMobile(language, 'mobile.projects.noMatchingProjects')}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.emptyWrap}>
+                <Reicon name="folder" color={theme.colors.muted} size={28} boxSize={36} />
+                <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>
+                  {tMobile(language, 'mobile.projects.emptyTitle')}
+                </Text>
+                <Text style={[styles.emptyBody, { color: theme.colors.muted }]}>
+                  {tMobile(language, 'mobile.projects.emptyBody')}
+                </Text>
+              </View>
+            )
           }
           renderItem={({ item }) => {
             const leadBot = botsById.get(item.leadBotId);

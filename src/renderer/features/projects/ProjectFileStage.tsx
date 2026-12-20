@@ -358,13 +358,18 @@ export function ProjectFileStage(props: {
     );
   });
 
-  function reloadFromExternalConflict() {
+  function exitEditToRead(opts?: { clearDraft?: boolean; clearCsv?: boolean }) {
+    if (opts?.clearDraft) clearLocalDraft();
+    setDirty(false);
+    if (opts?.clearCsv) setCsvDirty(false);
+    setConflictState(undefined);
     setExternalConflict(undefined);
     setKeptDraftBaseSha256(undefined);
-    clearLocalDraft();
-    setDirty(false);
-    setCsvDirty(false);
     setDocMode('read');
+  }
+
+  function reloadFromExternalConflict() {
+    exitEditToRead({ clearDraft: true, clearCsv: true });
     fileQuery.refresh();
   }
 
@@ -391,8 +396,8 @@ export function ProjectFileStage(props: {
     () => fileQuery.data()?.csvPreview,
     (preview) => {
       if (!preview || csvDirty()) return;
-      setCsvHeaders([...preview.headers]);
-      setCsvRows(preview.rows.map((r) => [...r]));
+      setCsvHeaders([...(preview.headers ?? [])]);
+      setCsvRows((preview.rows ?? []).map((r) => [...r]));
     },
   );
 
@@ -510,6 +515,7 @@ export function ProjectFileStage(props: {
     if (docMode() === 'read') {
       const initial = f.content ?? '';
       setEditDraft(initial);
+      setKeptDraftBaseSha256(f.sha256 || undefined);
       if (targetMode === 'split') {
         setSplitPreviewText(preprocessProjectReadingMarkdown(initial, f.relPath));
       }
@@ -588,13 +594,14 @@ export function ProjectFileStage(props: {
 
       const userTypedDuringSave = editDraft() !== submittedDraft;
       if (!userTypedDuringSave) {
-        if (typeof saved?.content === 'string') {
-          setEditDraft(saved.content);
-        }
+        if (typeof saved?.content === 'string') setEditDraft(saved.content);
         setDirty(false);
         props.onDirtyChange?.(false);
         clearLocalDraft(targetRelPath);
-        if (exitToRead) setDocMode('read');
+        if (exitToRead) {
+          setDocMode('read');
+          setKeptDraftBaseSha256(undefined);
+        }
       } else {
         // Preserve keystrokes typed during save and re-anchor local draft to the newly written sha256.
         void saveProjectDraft({
@@ -644,22 +651,18 @@ export function ProjectFileStage(props: {
     const conflict = conflictState();
     if (!f || !conflict) return;
     try {
-      const relPath = await createProjectConflictCopyFile({
+      await createProjectConflictCopyFile({
         projectId: props.project.id,
         relPath: f.relPath,
         fileName: f.name,
         ext: f.ext,
         localContent: conflict.localContent,
+      }).then((relPath) => {
+        exitEditToRead({ clearDraft: true });
+        props.onFileMutated();
+        toast.success(t('desktop.projects.saved'));
+        props.onSelectEntry({ kind: 'file', relPath });
       });
-      clearLocalDraft(f.relPath);
-      setConflictState(undefined);
-      setExternalConflict(undefined);
-      setKeptDraftBaseSha256(undefined);
-      setDirty(false);
-      setDocMode('read');
-      props.onFileMutated();
-      toast.success(t('desktop.projects.saved'));
-      props.onSelectEntry({ kind: 'file', relPath });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -713,7 +716,7 @@ export function ProjectFileStage(props: {
         projectId: props.project.id,
         relPath: f.relPath,
         patch,
-        expectedSha256: keptDraftBaseSha256() ?? f.sha256,
+        expectedSha256: docMode() === 'read' ? f.sha256 : (keptDraftBaseSha256() ?? f.sha256),
       });
       if (docMode() !== 'read') {
         setEditDraft(res.content);
@@ -917,16 +920,9 @@ export function ProjectFileStage(props: {
         onChangeFolderMode={setFolderMode}
         docMode={docMode()}
         canSplitView={props.isFullWidth}
-        onSetDocModeRead={() => {
-          if (dirty()) void saveTextEdit(undefined, true);
-          else setDocMode('read');
-        }}
+        onSetDocModeRead={() => (dirty() ? void saveTextEdit(undefined, true) : exitEditToRead())}
         onStartEdit={startEdit}
-        onCancelTextEdit={() => {
-          clearLocalDraft();
-          setDirty(false);
-          setDocMode('read');
-        }}
+        onCancelTextEdit={() => exitEditToRead({ clearDraft: true })}
         onSaveTextEdit={(exitToRead) => void saveTextEdit(undefined, exitToRead)}
         isMarkdownFile={isMarkdownFile()}
         canEditCurrentFile={canEditCurrentFile()}
@@ -1153,12 +1149,13 @@ export function ProjectFileStage(props: {
         onCloseLightbox={() => setLightboxImage(undefined)}
         conflictState={conflictState()}
         onReloadDisk={(diskContent) => {
+          const diskSha = conflictState()?.diskSha256;
           clearLocalDraft();
           setEditDraft(diskContent);
           setDirty(false);
           setConflictState(undefined);
           setExternalConflict(undefined);
-          setKeptDraftBaseSha256(undefined);
+          setKeptDraftBaseSha256(diskSha || undefined);
           fileQuery.refresh();
         }}
         onOverwriteDisk={(diskSha256) => void saveTextEdit(diskSha256, false)}

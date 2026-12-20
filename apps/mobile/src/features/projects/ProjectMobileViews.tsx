@@ -29,7 +29,12 @@ import { MobileFrontmatterEditor, type MobilePropertyFieldSchema } from './edito
 import { MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
 import { MobileProjectPdfView } from './MobileProjectPdfView';
-import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from './projectMarkdownHelpers';
+import {
+  formatProjectWikiLinksForPreview,
+  joinProjectFrontmatter,
+  splitProjectFrontmatter,
+  stripProjectFrontmatter,
+} from './projectMarkdownHelpers';
 import type {
   MobileProjectBacklinkEntry,
   MobileProjectChangeDetail,
@@ -714,16 +719,25 @@ export function MobileProjectFileViewer(props: {
                 onOpenPdfCitation={props.onOpenPdfCitation}
               />
             ) : (
-              <MobileMarkdownEditor
-                theme={theme}
-                language={language}
-                value={draft}
-                isMarkdown={isMarkdown}
-                canInsertImage={Boolean(props.canInsertImage && isMarkdown)}
-                uploadingImage={props.uploadingImage}
-                onChange={handleDraftChange}
-                onPickInsertImage={props.onPickInsertImage}
-              />
+              (() => {
+                const split = isMarkdown ? splitProjectFrontmatter(draft) : { frontmatterBlock: '', body: draft };
+                return (
+                  <MobileMarkdownEditor
+                    theme={theme}
+                    language={language}
+                    value={split.body}
+                    isMarkdown={isMarkdown}
+                    canInsertImage={Boolean(props.canInsertImage && isMarkdown)}
+                    uploadingImage={props.uploadingImage}
+                    onChange={(nextBody) =>
+                      handleDraftChange(
+                        isMarkdown ? joinProjectFrontmatter(split.frontmatterBlock, nextBody) : nextBody,
+                      )
+                    }
+                    onPickInsertImage={props.onPickInsertImage}
+                  />
+                );
+              })()
             )
           ) : file.csvPreview ? (
             <View style={{ width: '100%' }}>
@@ -735,7 +749,7 @@ export function MobileProjectFileViewer(props: {
               <ScrollView horizontal showsHorizontalScrollIndicator>
                 <View style={[styles.csvTable, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
                   <View style={[styles.csvRow, { backgroundColor: c.quiet, borderBottomColor: c.border }]}>
-                    {file.csvPreview.headers.map((header, hIdx) => (
+                    {(file.csvPreview.headers ?? []).map((header, hIdx) => (
                       <Text
                         key={`h-${hIdx}`}
                         style={[styles.csvCell, styles.csvHeaderText, { color: c.textSecondary }]}
@@ -744,9 +758,9 @@ export function MobileProjectFileViewer(props: {
                       </Text>
                     ))}
                   </View>
-                  {file.csvPreview.rows.map((row, rIdx) => (
+                  {(file.csvPreview.rows ?? []).map((row, rIdx) => (
                     <View key={`r-${rIdx}`} style={[styles.csvRow, { borderBottomColor: c.border }]}>
-                      {row.map((cell, cIdx) => (
+                      {(row ?? []).map((cell, cIdx) => (
                         <Text key={`c-${cIdx}`} style={[styles.csvCell, { color: c.text }]}>
                           {cell}
                         </Text>
@@ -952,7 +966,7 @@ export function MobileProjectTasksView(props: {
                     : undefined,
                 ]}
               >
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, minWidth: 140 }}>
                   <Text style={[styles.fileName, { color: c.text }]}>{item.name}</Text>
                   <Text style={[styles.metaText, { color: c.muted }]}>
                     {item.kind} · {item.sha256.slice(0, 10)}

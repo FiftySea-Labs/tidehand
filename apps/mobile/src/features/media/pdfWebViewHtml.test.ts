@@ -195,6 +195,68 @@ describe('pdfWebViewHtml', () => {
     assert.equal(Buffer.from(receivedBytes[0]!).toString('utf8'), rawText);
   });
 
+  it('guards ping against mid-chunk transfer races and disables window.Worker when inline pdfjsWorker is present', async () => {
+    const html = buildPdfWebViewHtml({
+      runtime: { js: '', css: '' },
+      title: 'Ping.pdf',
+      themeVars: { background: '#fff', text: '#111', muted: '#666', accent: '#c94630' },
+    });
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const viewerJs = scripts[1]!;
+
+    const posted: Array<{ type?: string }> = [];
+    let workerSeenDuringGetDocument: unknown = 'unset';
+    const mockViewport = { clientWidth: 390, clientHeight: 800, scrollTop: 0, addEventListener: () => {} };
+    const mockPages = { style: { transform: '' }, innerHTML: '', appendChild: () => {} };
+    const mockWindow: Record<string, unknown> = {
+      innerWidth: 390,
+      devicePixelRatio: 1,
+      Worker: Object,
+      pdfjsWorker: { WorkerMessageHandler: {} },
+      ReactNativeWebView: { postMessage: (raw: string) => posted.push(JSON.parse(raw)) },
+      pdfjsLib: {
+        GlobalWorkerOptions: { workerSrc: '' },
+        getDocument: () => {
+          workerSeenDuringGetDocument = mockWindow.Worker;
+          return { promise: Promise.resolve({ numPages: 0 }) };
+        },
+      },
+    };
+    const mockDocument = {
+      getElementById: (id: string) => (id === 'viewport' ? mockViewport : mockPages),
+    };
+
+    const run = new Function('window', 'document', 'requestAnimationFrame', viewerJs) as (
+      w: unknown,
+      d: unknown,
+      raf: unknown,
+    ) => void;
+    run(mockWindow, mockDocument, (fn: () => void) => {
+      fn();
+      return 1;
+    });
+
+    const cmd = mockWindow.__pdfViewerCmd as (payload: Record<string, unknown>) => void;
+    const readyCount = () => posted.filter((m) => m.type === 'ready').length;
+    assert.equal(readyCount(), 1); // initial boot ready
+
+    // Ping while idle MUST emit ready.
+    cmd({ type: 'ping' });
+    assert.equal(readyCount(), 2);
+
+    // Ping mid-chunk transfer MUST NOT emit ready (prevents duplicate transfer races).
+    const b64 = Buffer.from('%PDF-1.7 ping', 'utf8').toString('base64');
+    cmd({ type: 'loadPdfStart', transferId: 9, totalChunks: 1 });
+    cmd({ type: 'ping' });
+    assert.equal(readyCount(), 2);
+
+    // Committing PDF with inline pdfjsWorker MUST disable window.Worker before pdfjsLib.getDocument.
+    cmd({ type: 'loadPdfChunk', transferId: 9, index: 0, chunk: b64 });
+    cmd({ type: 'loadPdfCommit', transferId: 9 });
+    await Promise.resolve();
+    assert.equal(workerSeenDuringGetDocument, undefined);
+  });
+
   it('allows only sandbox-local navigation schemes', () => {
     assert.equal(isPdfWebViewNavigationAllowed('about:blank'), true);
     assert.equal(isPdfWebViewNavigationAllowed('data:text/html;base64,abc'), true);

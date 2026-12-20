@@ -5,6 +5,8 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.title': '项目',
   'mobile.projects.subtitle': '绑定本地文件夹，聚合文件、助手与定时任务',
   'mobile.projects.emptyTitle': '还没有项目',
+  'mobile.projects.noMatchingProjects': '未找到匹配的项目',
+  'mobile.projects.studioEmptyPrompt': '开始对话',
   'mobile.projects.emptyBody':
     '在 Mac 端搭把手新建项目并绑定本地文件夹后，即可在手机与 iPad 上随时查阅、轻编辑与对话。',
   'mobile.projects.unsupportedHost': '请升级 Mac 端搭把手以远程访问项目功能。',

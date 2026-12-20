@@ -210,14 +210,46 @@ export const evalProjectQuotaCollaboratePolicy: RpcAclEvaluator = (ctx, policy, 
   return ctx.checkQuota(policy);
 };
 
+interface StoredProjectBindingRow extends Item {
+  archived?: boolean;
+  leadBotId?: string;
+  memberBotIds?: string[];
+  groupChatIds?: string[];
+}
+
+function validateExplicitProjectBinding(
+  ctx: Parameters<RpcAclEvaluator>[0],
+  policy: Parameters<RpcAclEvaluator>[1],
+  projectId: string,
+  kind: 'bot' | 'group',
+  entityId: string,
+): { allowed: true } | { allowed: false; code: string } {
+  const project = ctx.store.get<StoredProjectBindingRow>(STORE_TABLES.projects, projectId);
+  if (!project || project.archived || !isProjectReadable(getProjectGrantMode(policy, projectId))) {
+    return { allowed: false, code: 'PROJECT_NOT_FOUND' };
+  }
+  const bound =
+    kind === 'bot'
+      ? project.leadBotId === entityId ||
+        (Array.isArray(project.memberBotIds) && project.memberBotIds.includes(entityId))
+      : Array.isArray(project.groupChatIds) && project.groupChatIds.includes(entityId);
+  if (!bound) {
+    return { allowed: false, code: 'ACL_FORBIDDEN' };
+  }
+  return { allowed: true };
+}
+
 export const evalConversationCreatePolicy: RpcAclEvaluator = (ctx, policy, input) => {
   const botId = ctx.readBotId(input);
   const mode = getBotGrantMode(policy, botId);
   if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
   if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+  const explicitProjectId = typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
+  if (explicitProjectId) {
+    const binding = validateExplicitProjectBinding(ctx, policy, explicitProjectId, 'bot', botId);
+    if (!binding.allowed) return binding;
+  }
   if (input.visibility === 'shared') {
-    const explicitProjectId =
-      typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
     const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'bot', botId)?.id;
     if (projectId) {
       if (getProjectConversationMode(policy, projectId) !== 'shared') {
@@ -640,9 +672,12 @@ export const evalGroupSessionCreatePolicy: RpcAclEvaluator = (ctx, policy, input
   if (!base.allowed) return base;
   const groupMode = getGroupGrantMode(policy, groupChatId);
   if (!isGroupWritable(groupMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+  const explicitProjectId = typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
+  if (explicitProjectId) {
+    const binding = validateExplicitProjectBinding(ctx, policy, explicitProjectId, 'group', groupChatId);
+    if (!binding.allowed) return binding;
+  }
   if (input.visibility === 'shared') {
-    const explicitProjectId =
-      typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
     const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'group', groupChatId)?.id;
     if (projectId) {
       if (getProjectConversationMode(policy, projectId) !== 'shared') {

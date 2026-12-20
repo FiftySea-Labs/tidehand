@@ -95,21 +95,21 @@ export function ProjectPdfNotesStage(props: {
         </Show>
 
         <Show when={props.pdfView !== 'source'}>
-          <div class="project-l2-card">
-            <div
-              style={{
-                display: 'flex',
-                'justify-content': 'space-between',
-                'align-items': 'center',
-                'margin-bottom': '10px',
-              }}
-            >
-              <strong>{props.companionNotesRelPath?.split('/').pop()}</strong>
+          <div class="project-l2-card" style={{ 'min-width': 0 }}>
+            <div class="project-pdf-notes-header">
+              <strong class="project-pdf-notes-title" title={props.companionNotesRelPath?.split('/').pop()}>
+                {props.companionNotesRelPath?.split('/').pop()}
+              </strong>
               <Show when={props.canWrite}>
                 <Show
                   when={props.notesEditing}
                   fallback={
-                    <button type="button" class="project-ghost-btn" onClick={props.onStartNotesEdit}>
+                    <button
+                      type="button"
+                      class="project-ghost-btn"
+                      style={{ 'flex-shrink': 0, 'white-space': 'nowrap' }}
+                      onClick={props.onStartNotesEdit}
+                    >
                       <Icon name="edit" size="xs" />
                       <span>
                         {t(
