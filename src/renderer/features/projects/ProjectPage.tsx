@@ -438,7 +438,15 @@ export function ProjectPage(props: {
               size="sm"
             />
             <span class="project-title-name">{currentProject().name}</span>
-            <Show when={props.project.folderLabel && props.project.folderLabel !== currentProject().name}>
+            <Show
+              when={
+                props.project.folderLabel &&
+                props.project.folderLabel.toLowerCase().replace(/[-_\s]+/g, '') !==
+                  currentProject()
+                    .name.toLowerCase()
+                    .replace(/[-_\s]+/g, '')
+              }
+            >
               <span class="project-title-sep">·</span>
               <span class="project-title-folder">{props.project.folderLabel}</span>
             </Show>

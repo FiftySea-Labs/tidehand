@@ -136,7 +136,7 @@ export function ProjectCreateModal(props: {
             </For>
           </div>
           <div class="project-icon-grid">
-            <For each={PROJECT_ICON_CHOICES.slice(0, 6)}>
+            <For each={PROJECT_ICON_CHOICES}>
               {(iconName) => (
                 <button
                   type="button"

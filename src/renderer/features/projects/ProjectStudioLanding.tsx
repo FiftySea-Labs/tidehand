@@ -51,7 +51,12 @@ export function ProjectStudioLanding(props: {
                 <span>{props.detail?.folderLabel}</span>
                 <span>·</span>
               </Show>
-              <span>{t('desktop.projects.studioMembersCount', { count: memberCount() })}</span>
+              <span>
+                {t(
+                  memberCount() === 1 ? 'desktop.projects.studioMemberSingular' : 'desktop.projects.studioMembersCount',
+                  { count: memberCount() },
+                )}
+              </span>
               <Show when={protectedCount() > 0}>
                 <span>·</span>
                 <span style={{ display: 'inline-flex', 'align-items': 'center', gap: '4px' }}>

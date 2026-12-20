@@ -982,167 +982,166 @@ export function ProjectFileStage(props: {
           }
         >
           <Show when={fileQuery.data()}>
-            {(f) => (
-              <div class="project-doc-layout">
-                <div class={['project-doc-measure', { 'is-split': docMode() === 'split' }]}>
-                  <Switch>
-                    <Match when={f().csvPreview && !rawCsvMode()}>
-                      <ProjectCsvEditor
-                        headers={csvHeaders()}
-                        rows={csvRows()}
-                        truncated={f().csvPreview?.truncated}
-                        canWrite={canEditCurrentFile()}
-                        onUpdateHeaders={(next) => {
-                          setCsvDirty(true);
-                          setCsvHeaders(next);
-                        }}
-                        onUpdateRows={(next) => {
-                          setCsvDirty(true);
-                          setCsvRows(next);
-                        }}
-                        onSwitchToRawSource={
-                          canEditCurrentFile()
-                            ? () => {
-                                setRawCsvMode(true);
-                                startEdit('source');
-                              }
-                            : undefined
-                        }
-                      />
-                    </Match>
-
-                    <Match when={f().capability.tier === 'editable'}>
-                      <ProjectEditableDocView
-                        projectId={props.project.id}
-                        file={f()}
-                        isMarkdownFile={isMarkdownFile()}
-                        canEditCurrentFile={canEditCurrentFile()}
-                        docMode={docMode()}
-                        editDraft={editDraft()}
-                        splitPreviewText={splitPreviewText()}
-                        effectiveFrontmatter={effectiveFrontmatter()}
-                        schema={activeDirSchema()}
-                        summary={propsSummaryQuery.data()}
-                        scrollLine={scrollLine()}
-                        scrollLineSeq={scrollLineSeq()}
-                        autoSaveEnabled={autoSaveEnabled()}
-                        autoSaveStatus={externalConflict() || conflictState() ? 'paused' : saving() ? 'saving' : 'idle'}
-                        outlineOpen={outlineOpen()}
-                        backlinksOpen={backlinksOpen()}
-                        backlinks={backlinksList()}
-                        editorScrollSyncRatio={editorScrollSyncRatio()}
-                        setReadingContainerRef={(el) => {
-                          readingContainerRef = el;
-                        }}
-                        setSplitPreviewScrollRef={(el) => {
-                          splitPreviewScrollRef = el;
-                        }}
-                        onSplitPreviewScroll={(el) => {
-                          if (ignoreNextSplitPreviewScroll) {
-                            ignoreNextSplitPreviewScroll = false;
-                            return;
+            {(f) => {
+              const wideCsv = () => Boolean(f().csvPreview && !rawCsvMode());
+              return (
+                <div class="project-doc-layout">
+                  <div class={['project-doc-measure', { 'is-split': docMode() === 'split', 'is-wide': wideCsv() }]}>
+                    <Switch>
+                      <Match when={wideCsv()}>
+                        <ProjectCsvEditor
+                          headers={csvHeaders()}
+                          rows={csvRows()}
+                          truncated={f().csvPreview?.truncated}
+                          canWrite={canEditCurrentFile()}
+                          onUpdateHeaders={(next) => (setCsvDirty(true), setCsvHeaders(next))}
+                          onUpdateRows={(next) => (setCsvDirty(true), setCsvRows(next))}
+                          onSwitchToRawSource={
+                            canEditCurrentFile()
+                              ? () => {
+                                  setRawCsvMode(true);
+                                  startEdit('source');
+                                }
+                              : undefined
                           }
-                          const max = el.scrollHeight - el.clientHeight;
-                          if (max > 0) setEditorScrollSyncRatio(Math.max(0, Math.min(1, el.scrollTop / max)));
-                        }}
-                        onEditorScrollRatio={(ratio) => {
-                          if (!splitPreviewScrollRef) return;
-                          const max = splitPreviewScrollRef.scrollHeight - splitPreviewScrollRef.clientHeight;
-                          if (max <= 0) return;
-                          ignoreNextSplitPreviewScroll = true;
-                          splitPreviewScrollRef.scrollTop = Math.round(ratio * max);
-                        }}
-                        onToggleAutoSave={(next) => {
-                          setAutoSaveEnabled(next);
-                          writeProjectAutoSavePref(next);
-                        }}
-                        onDraftChange={handleDraftChange}
-                        onSave={() => void saveTextEdit(undefined, false)}
-                        onOpenLink={(target) => void openProjectLinkTarget(target)}
-                        onToggleOutline={() => setOutlineOpen((v) => !v)}
-                        onToggleBacklinks={() => setBacklinksOpen((v) => !v)}
-                        onSelectBacklink={(relPath) => requestNavigation({ kind: 'file', relPath })}
-                        onPatchFrontmatter={handlePatchFrontmatter}
-                        onFilterByTag={(tag) => props.onOpenSearchWithQuery?.(`tag:${tag}`)}
-                        onReadingInteraction={(e) => void handleReadingInteraction(e)}
-                        resolveLocalImageUrl={resolveProjectImageForMarkdown}
-                        onOpenImageLightbox={(url, alt) => setLightboxImage({ url, alt })}
-                        onComposingChange={setEditorComposing}
-                        onOpenPdfCitation={props.onOpenPdfCitation}
-                        onAskAiSelection={
-                          props.onAskAiSelection
-                            ? (act: ProjectEditorSelectionAction) =>
-                                props.onAskAiSelection?.({
-                                  relPath: f().relPath,
-                                  selectedText: act.selectedText,
-                                  promptPrefix: act.promptPrefix,
-                                })
-                            : undefined
-                        }
-                        onAssetSaved={() => props.onFileMutated()}
-                      />
-                    </Match>
+                        />
+                      </Match>
 
-                    <Match when={true}>
-                      <ProjectNonEditableStage
-                        projectId={props.project.id}
-                        file={f()}
-                        canWrite={props.canWrite}
-                        saving={saving()}
-                        pdfView={pdfView()}
-                        onChangePdfView={setPdfView}
-                        pdfPageAnchor={pdfPageAnchor()}
-                        pdfPageJumpSeq={pdfPageJumpSeq()}
-                        pdfTotalPages={pdfTotalPages()}
-                        onPdfPageChange={(page, total) => {
-                          setPdfPageAnchor(page);
-                          if (total > 0) setPdfTotalPages(total);
-                        }}
-                        onChangePdfPageDirect={setPdfPageAnchor}
-                        videoStreamUrl={videoStreamUrl()}
-                        richPreview={richPreviewQuery.data()}
-                        selectedSheet={selectedSheet()}
-                        onSelectSheet={setSelectedSheet}
-                        analyzingImage={analyzingImage()}
-                        onAnalyzeImage={() => void handleAnalyzeOpenImage()}
-                        companionNotesRelPath={companionNotesRelPath()}
-                        companionNotesContent={companionNotesQuery.data()?.content}
-                        notesEditing={notesEditing()}
-                        notesDraft={notesDraft()}
-                        onStartNotesEdit={() => {
-                          setNotesDraft(
-                            companionNotesQuery.data()?.content ??
-                              `# ${f().name} Notes\n\n- [p.${pdfPageAnchor()}] Key takeaway\n`,
-                          );
-                          setNotesEditing(true);
-                        }}
-                        onCancelNotesEdit={() => {
-                          setNotesEditing(false);
-                          setNotesDirty(false);
-                        }}
-                        onChangeNotesDraft={(val) => {
-                          setNotesDraft(val);
-                          setNotesDirty(val !== (companionNotesQuery.data()?.content ?? ''));
-                        }}
-                        onSaveCompanionNotes={() => void saveCompanionNotes()}
-                        onClipToNotes={(params) => void clipExcerptToCompanionNotes(params)}
-                        onAskPdfPrompt={props.onAskPdfPrompt}
-                        onCompanionCitationClick={handleCompanionCitationClick}
-                        onOpenLink={(target) => void openProjectLinkTarget(target)}
-                        onAudioMutated={() => {
-                          fileQuery.refresh();
-                          props.onFileMutated();
-                        }}
-                      />
-                    </Match>
-                  </Switch>
+                      <Match when={f().capability.tier === 'editable'}>
+                        <ProjectEditableDocView
+                          projectId={props.project.id}
+                          file={f()}
+                          isMarkdownFile={isMarkdownFile()}
+                          canEditCurrentFile={canEditCurrentFile()}
+                          docMode={docMode()}
+                          editDraft={editDraft()}
+                          splitPreviewText={splitPreviewText()}
+                          effectiveFrontmatter={effectiveFrontmatter()}
+                          schema={activeDirSchema()}
+                          summary={propsSummaryQuery.data()}
+                          scrollLine={scrollLine()}
+                          scrollLineSeq={scrollLineSeq()}
+                          autoSaveEnabled={autoSaveEnabled()}
+                          autoSaveStatus={
+                            externalConflict() || conflictState() ? 'paused' : saving() ? 'saving' : 'idle'
+                          }
+                          outlineOpen={outlineOpen()}
+                          backlinksOpen={backlinksOpen()}
+                          backlinks={backlinksList()}
+                          editorScrollSyncRatio={editorScrollSyncRatio()}
+                          setReadingContainerRef={(el) => {
+                            readingContainerRef = el;
+                          }}
+                          setSplitPreviewScrollRef={(el) => {
+                            splitPreviewScrollRef = el;
+                          }}
+                          onSplitPreviewScroll={(el) => {
+                            if (ignoreNextSplitPreviewScroll) {
+                              ignoreNextSplitPreviewScroll = false;
+                              return;
+                            }
+                            const max = el.scrollHeight - el.clientHeight;
+                            if (max > 0) setEditorScrollSyncRatio(Math.max(0, Math.min(1, el.scrollTop / max)));
+                          }}
+                          onEditorScrollRatio={(ratio) => {
+                            if (!splitPreviewScrollRef) return;
+                            const max = splitPreviewScrollRef.scrollHeight - splitPreviewScrollRef.clientHeight;
+                            if (max <= 0) return;
+                            ignoreNextSplitPreviewScroll = true;
+                            splitPreviewScrollRef.scrollTop = Math.round(ratio * max);
+                          }}
+                          onToggleAutoSave={(next) => {
+                            setAutoSaveEnabled(next);
+                            writeProjectAutoSavePref(next);
+                          }}
+                          onDraftChange={handleDraftChange}
+                          onSave={() => void saveTextEdit(undefined, false)}
+                          onOpenLink={(target) => void openProjectLinkTarget(target)}
+                          onToggleOutline={() => setOutlineOpen((v) => !v)}
+                          onToggleBacklinks={() => setBacklinksOpen((v) => !v)}
+                          onSelectBacklink={(relPath) => requestNavigation({ kind: 'file', relPath })}
+                          onPatchFrontmatter={handlePatchFrontmatter}
+                          onFilterByTag={(tag) => props.onOpenSearchWithQuery?.(`tag:${tag}`)}
+                          onReadingInteraction={(e) => void handleReadingInteraction(e)}
+                          resolveLocalImageUrl={resolveProjectImageForMarkdown}
+                          onOpenImageLightbox={(url, alt) => setLightboxImage({ url, alt })}
+                          onComposingChange={setEditorComposing}
+                          onOpenPdfCitation={props.onOpenPdfCitation}
+                          onAskAiSelection={
+                            props.onAskAiSelection
+                              ? (act: ProjectEditorSelectionAction) =>
+                                  props.onAskAiSelection?.({
+                                    relPath: f().relPath,
+                                    selectedText: act.selectedText,
+                                    promptPrefix: act.promptPrefix,
+                                  })
+                              : undefined
+                          }
+                          onAssetSaved={() => props.onFileMutated()}
+                        />
+                      </Match>
+
+                      <Match when={true}>
+                        <ProjectNonEditableStage
+                          projectId={props.project.id}
+                          file={f()}
+                          canWrite={props.canWrite}
+                          saving={saving()}
+                          pdfView={pdfView()}
+                          onChangePdfView={setPdfView}
+                          pdfPageAnchor={pdfPageAnchor()}
+                          pdfPageJumpSeq={pdfPageJumpSeq()}
+                          pdfTotalPages={pdfTotalPages()}
+                          onPdfPageChange={(page, total) => {
+                            setPdfPageAnchor(page);
+                            if (total > 0) setPdfTotalPages(total);
+                          }}
+                          onChangePdfPageDirect={setPdfPageAnchor}
+                          videoStreamUrl={videoStreamUrl()}
+                          richPreview={richPreviewQuery.data()}
+                          selectedSheet={selectedSheet()}
+                          onSelectSheet={setSelectedSheet}
+                          analyzingImage={analyzingImage()}
+                          onAnalyzeImage={() => void handleAnalyzeOpenImage()}
+                          companionNotesRelPath={companionNotesRelPath()}
+                          companionNotesContent={companionNotesQuery.data()?.content}
+                          notesEditing={notesEditing()}
+                          notesDraft={notesDraft()}
+                          onStartNotesEdit={() => {
+                            setNotesDraft(
+                              companionNotesQuery.data()?.content ??
+                                `# ${f().name} Notes\n\n- [p.${pdfPageAnchor()}] Key takeaway\n`,
+                            );
+                            setNotesEditing(true);
+                          }}
+                          onCancelNotesEdit={() => {
+                            setNotesEditing(false);
+                            setNotesDirty(false);
+                          }}
+                          onChangeNotesDraft={(val) => {
+                            setNotesDraft(val);
+                            setNotesDirty(val !== (companionNotesQuery.data()?.content ?? ''));
+                          }}
+                          onSaveCompanionNotes={() => void saveCompanionNotes()}
+                          onClipToNotes={(params) => void clipExcerptToCompanionNotes(params)}
+                          onAskPdfPrompt={props.onAskPdfPrompt}
+                          onCompanionCitationClick={handleCompanionCitationClick}
+                          onOpenLink={(target) => void openProjectLinkTarget(target)}
+                          onAudioMutated={() => {
+                            fileQuery.refresh();
+                            props.onFileMutated();
+                          }}
+                        />
+                      </Match>
+                    </Switch>
+                  </div>
+
+                  <Show when={outlineOpen() && outlineHeadings().length > 0}>
+                    <ProjectOutlineRail headings={outlineHeadings()} onJumpHeading={jumpToHeading} />
+                  </Show>
                 </div>
-
-                <Show when={outlineOpen() && outlineHeadings().length > 0}>
-                  <ProjectOutlineRail headings={outlineHeadings()} onJumpHeading={jumpToHeading} />
-                </Show>
-              </div>
-            )}
+              );
+            }}
           </Show>
         </Show>
       </div>

@@ -1089,6 +1089,10 @@ export interface RemoteAppContextValue {
     newTargetDir?: string;
     newFileRelPath?: string;
   }>;
+  startProjectWatch: (
+    projectId: string,
+  ) => Promise<{ watchId?: string; active: boolean; stop: () => Promise<void> } | null>;
+  stopProjectWatch: (projectId: string, watchId?: string) => Promise<void>;
   updateProject: (params: {
     projectId: string;
     expectedVersion?: number;

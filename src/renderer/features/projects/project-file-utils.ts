@@ -28,10 +28,60 @@ export function isAudioFile(file: ProjectFileReadResult): boolean {
 }
 
 export function stripMarkdownFrontmatter(content: string): string {
-  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return content;
-  const endMatch = content.slice(3).match(/\r?\n---(?:\r?\n|$)/);
+  const clean = content.startsWith('\uFEFF') ? content.slice(1) : content;
+  const openMatch = /^---[ \t]*\r?\n/.exec(clean);
+  if (!openMatch) return content;
+  const rest = clean.slice(openMatch[0].length);
+  const endMatch = /(?:^|\r?\n)---[ \t]*(?:\r?\n|$)/.exec(rest);
   if (!endMatch || endMatch.index === undefined) return content;
-  return content.slice(3 + endMatch.index + endMatch[0].length);
+  return rest.slice(endMatch.index + endMatch[0].length);
+}
+
+function replaceOutsideCode(input: string, replacer: (segment: string) => string): string {
+  const lines = input.split('\n');
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  return lines
+    .map((line) => {
+      const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch?.[1]) {
+        const ch = fenceMatch[1][0] as '`' | '~';
+        const len = fenceMatch[1].length;
+        if (!fenceChar) {
+          fenceChar = ch;
+          fenceLen = len;
+          return line;
+        }
+        if (fenceChar === ch && len >= fenceLen && /^[ \t]*$/.test(line.slice(fenceMatch[0].length))) {
+          fenceChar = null;
+          fenceLen = 0;
+        }
+        return line;
+      }
+      if (fenceChar) return line;
+      let out = '';
+      let cursor = 0;
+      while (cursor < line.length) {
+        const tickStart = line.indexOf('`', cursor);
+        if (tickStart === -1) {
+          out += replacer(line.slice(cursor));
+          break;
+        }
+        if (tickStart > cursor) out += replacer(line.slice(cursor, tickStart));
+        let tickEnd = tickStart;
+        while (tickEnd < line.length && line[tickEnd] === '`') tickEnd += 1;
+        const delim = line.slice(tickStart, tickEnd);
+        const closeIdx = line.indexOf(delim, tickEnd);
+        if (closeIdx === -1) {
+          out += line.slice(tickStart);
+          break;
+        }
+        out += line.slice(tickStart, closeIdx + delim.length);
+        cursor = closeIdx + delim.length;
+      }
+      return out;
+    })
+    .join('\n');
 }
 
 /**
@@ -58,13 +108,13 @@ export function preprocessProjectReadingMarkdown(content: string, currentRelPath
       )
     : body;
 
-  return withNormalizedImages.replace(
-    /\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g,
-    (_m, rawTarget: string, rawLabel?: string) => {
+  return replaceOutsideCode(withNormalizedImages, (segment) =>
+    segment.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
       const target = rawTarget.trim();
       const label = (rawLabel ?? target).trim();
-      return `[${label}](#project-link:${encodeURIComponent(target)})`;
-    },
+      const encoded = encodeURIComponent(target).replace(/\(/g, '%28').replace(/\)/g, '%29');
+      return `[${label}](#project-link:${encoded})`;
+    }),
   );
 }
 

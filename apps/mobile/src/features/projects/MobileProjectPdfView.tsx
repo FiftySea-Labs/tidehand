@@ -5,6 +5,7 @@ import { MobilePdfPreview } from '../../components/rich-content/MobilePdfPreview
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectFileReadResult } from './projectClient';
+import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from './projectMarkdownHelpers';
 
 export function MobileProjectPdfView(props: {
   theme: MobileTheme;
@@ -31,6 +32,9 @@ export function MobileProjectPdfView(props: {
   const [notesEditing, setNotesEditing] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
   const [notesSaving, setNotesSaving] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(0);
+
+  const effectiveWide = Boolean(props.isWide) && containerWidth >= 760;
 
   const companionRelPath = file.capability.companionNotesRelPath ?? `${file.relPath.replace(/\.pdf$/i, '')}.notes.md`;
   const prevRelPathRef = useRef(file.relPath);
@@ -131,8 +135,14 @@ export function MobileProjectPdfView(props: {
   };
 
   return (
-    <View style={styles.pdfWrap}>
-      {!props.isWide ? (
+    <View
+      style={styles.pdfWrap}
+      onLayout={(e) => {
+        const w = Math.round(e.nativeEvent.layout.width);
+        if (w > 0 && Math.abs(w - containerWidth) > 8) setContainerWidth(w);
+      }}
+    >
+      {!effectiveWide ? (
         <View style={[styles.pdfSegWrap, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
           {(
             [
@@ -158,12 +168,12 @@ export function MobileProjectPdfView(props: {
         </View>
       ) : null}
 
-      <View style={props.isWide ? styles.pdfWideRow : styles.pdfStack}>
-        {props.isWide || pdfTab === 'source' ? (
+      <View style={effectiveWide ? styles.pdfWideRow : styles.pdfStack}>
+        {effectiveWide || pdfTab === 'source' ? (
           <View
             style={[
               styles.pdfCanvasBox,
-              props.isWide ? styles.pdfWidePane : undefined,
+              effectiveWide ? styles.pdfWidePane : undefined,
               { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
             ]}
           >
@@ -194,11 +204,11 @@ export function MobileProjectPdfView(props: {
           </View>
         ) : null}
 
-        {props.isWide || pdfTab === 'notes' ? (
+        {effectiveWide || pdfTab === 'notes' ? (
           <View
             style={[
               styles.cardL2,
-              props.isWide ? styles.pdfWidePane : undefined,
+              effectiveWide ? styles.pdfWidePane : undefined,
               { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
             ]}
           >
@@ -269,7 +279,7 @@ export function MobileProjectPdfView(props: {
             ) : companionNotes?.content ? (
               <View style={{ marginTop: 8 }}>
                 <RichMessageContent
-                  text={companionNotes.content}
+                  text={formatProjectWikiLinksForPreview(stripProjectFrontmatter(companionNotes.content))}
                   language={language}
                   onOpenPdfCitation={handleCompanionNoteCitation}
                 />
@@ -303,7 +313,7 @@ const styles = StyleSheet.create({
   },
   pdfStack: { gap: 10 },
   pdfWideRow: { flexDirection: 'row', alignItems: 'stretch', gap: 12 },
-  pdfWidePane: { flex: 1, minWidth: 0 },
+  pdfWidePane: { flex: 1, flexBasis: 0, minWidth: 0 },
   pdfCanvasBox: {
     height: 520,
     borderRadius: 14,

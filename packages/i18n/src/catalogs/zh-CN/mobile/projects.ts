@@ -122,6 +122,7 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.uploadPhoto': '上传图片',
   'mobile.projects.searchProjectsPlaceholder': '搜索项目…',
   'mobile.projects.studioQuickActions': '项目快捷动作',
+  'mobile.projects.studioMemberSingular': '{count} 位成员',
   'mobile.projects.studioMembersCount': '{count} 位成员',
   'mobile.projects.thinking': '正在思考与处理…',
   'mobile.projects.insertImage': '插入图片',

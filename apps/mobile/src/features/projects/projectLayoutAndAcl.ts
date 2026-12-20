@@ -1,0 +1,65 @@
+import type { EffectiveAclView, ProjectGrantMode } from '@tidehand/remote-protocol';
+import { canEditProjectRemotely, type MobileProjectQuickAction } from './projectClient';
+
+export interface PadProjectGeometry {
+  useWideSplit: boolean;
+  padRailWidth: number;
+  padChatWidth: number;
+  shouldDefaultSplitChat: boolean;
+}
+
+export function resolvePadProjectGeometry(width: number): PadProjectGeometry {
+  const useWideSplit = width >= 900;
+  return {
+    useWideSplit,
+    padRailWidth: width >= 1200 ? 272 : 244,
+    padChatWidth: width >= 1160 ? 368 : 316,
+    shouldDefaultSplitChat: width >= 1120,
+  };
+}
+
+export interface MobileProjectEffectivePermissions {
+  effectiveGrantMode: ProjectGrantMode | undefined;
+  canEdit: boolean;
+  canChat: boolean;
+  showSettings: boolean;
+}
+
+/**
+ * Resolves live Project permissions prioritizing the push-updated `effectiveAcl.projectModes`
+ * over cached `detail.remoteGrantMode` so live `view_only` downgrades take effect immediately
+ * without waiting for a `projects.get` round-trip.
+ */
+export function resolveMobileProjectPermissions(params: {
+  projectId?: string;
+  isOnline: boolean;
+  effectiveAcl: EffectiveAclView | null;
+  detailGrantMode?: ProjectGrantMode;
+  rosterGrantMode?: ProjectGrantMode;
+}): MobileProjectEffectivePermissions {
+  const effectiveGrantMode =
+    (params.projectId ? params.effectiveAcl?.projectModes?.[params.projectId] : undefined) ??
+    params.detailGrantMode ??
+    params.rosterGrantMode;
+  const canEdit = params.isOnline && canEditProjectRemotely(params.effectiveAcl, effectiveGrantMode);
+  const canChat =
+    params.isOnline &&
+    (Boolean(params.effectiveAcl?.isOwner) || effectiveGrantMode === 'collaborate' || effectiveGrantMode === 'manage');
+  return {
+    effectiveGrantMode,
+    canEdit,
+    canChat,
+    showSettings: params.isOnline && Boolean(params.effectiveAcl?.isOwner),
+  };
+}
+
+export function filterProjectQuickActionsByAcl(
+  actions: readonly MobileProjectQuickAction[] | undefined,
+  perms: Pick<MobileProjectEffectivePermissions, 'canEdit' | 'canChat'>,
+): MobileProjectQuickAction[] {
+  return (actions ?? []).filter((qa) => {
+    if (qa.kind === 'capture_modal') return perms.canEdit;
+    if (qa.kind === 'prompt_bot' || qa.kind === 'run_automation') return perms.canChat;
+    return true;
+  });
+}

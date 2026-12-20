@@ -450,13 +450,30 @@ export const useHostSessionStore = create<HostSessionStoreState>((set) => ({
     }),
 }));
 
+export interface ProjectFsChangeSignal {
+  revision: number;
+  manifestChanged: boolean;
+  automationsChanged: boolean;
+  relPaths: string[];
+}
+
+export function makeProjectFsEventKey(hostId: string, projectId: string): string {
+  return `${hostId}:${projectId}`;
+}
+
 export interface RosterStoreState {
   bots: MobileBotSummary[];
   botGroups: MobileBotGroup[];
   sidebarPrefs: MobileSidebarPrefs | null;
   groupChats: MobileGroupChat[];
   projects: MobileProjectSummary[];
-  patch: (partial: Partial<Omit<RosterStoreState, 'patch'>>) => void;
+  projectFsEventsByKey: Record<string, ProjectFsChangeSignal>;
+  recordProjectFsEvent: (
+    hostId: string,
+    projectId: string,
+    payload?: { manifestChanged?: boolean; automationsChanged?: boolean; relPaths?: readonly string[] },
+  ) => void;
+  patch: (partial: Partial<Omit<RosterStoreState, 'patch' | 'recordProjectFsEvent'>>) => void;
 }
 
 export const useRosterStore = create<RosterStoreState>((set) => ({
@@ -465,6 +482,26 @@ export const useRosterStore = create<RosterStoreState>((set) => ({
   sidebarPrefs: null,
   groupChats: [],
   projects: [],
+  projectFsEventsByKey: {},
+  recordProjectFsEvent: (hostId, projectId, payload) =>
+    set((state) => {
+      const key = makeProjectFsEventKey(hostId, projectId);
+      const prev = state.projectFsEventsByKey[key];
+      const nextPaths = Array.isArray(payload?.relPaths)
+        ? payload.relPaths.filter((p): p is string => typeof p === 'string').slice(0, 64)
+        : [];
+      return {
+        projectFsEventsByKey: {
+          ...state.projectFsEventsByKey,
+          [key]: {
+            revision: (prev?.revision ?? 0) + 1,
+            manifestChanged: Boolean(payload?.manifestChanged),
+            automationsChanged: Boolean(payload?.automationsChanged),
+            relPaths: nextPaths,
+          },
+        },
+      };
+    }),
   patch: (partial) => set(partial),
 }));
 
@@ -923,6 +960,8 @@ export function resetAllRemoteStores(): void {
     botGroups: [],
     sidebarPrefs: null,
     groupChats: [],
+    projects: [],
+    projectFsEventsByKey: {},
   });
   useChatStore.setState({
     conversationsByBot: {},

@@ -301,6 +301,48 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const startProjectWatch = useCallback(
+    async (projectId: string): Promise<{ watchId?: string; active: boolean; stop: () => Promise<void> } | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc || !projectId) return null;
+      const res = (await rpc.invoke('projects.watchStart', { projectId })) as
+        | { watchId?: string; active?: boolean }
+        | undefined;
+      const watchId = typeof res?.watchId === 'string' && res.watchId.trim() ? res.watchId.trim() : undefined;
+      let stopped = false;
+      const stop = async () => {
+        if (stopped) return;
+        stopped = true;
+        try {
+          if (watchId) {
+            await rpc.invoke('projects.watchStop', { projectId, watchId });
+          }
+        } catch {
+          // Best-effort cleanup if host disconnected or session closed.
+        } finally {
+          void rpc.unsubscribe([`project:${projectId}:fs` as `project:${string}:fs`]).catch(() => {});
+        }
+      };
+      return { watchId, active: Boolean(res?.active && watchId), stop };
+    },
+    [getActiveRpc],
+  );
+
+  const stopProjectWatch = useCallback(
+    async (projectId: string, watchId?: string): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc || !projectId) return;
+      try {
+        if (watchId) {
+          await rpc.invoke('projects.watchStop', { projectId, watchId });
+        }
+      } finally {
+        void rpc.unsubscribe([`project:${projectId}:fs` as `project:${string}:fs`]).catch(() => {});
+      }
+    },
+    [getActiveRpc],
+  );
+
   return useMemo(
     () => ({
       listProjects,
@@ -331,6 +373,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       reapplyProjectChange,
       approveProjectAutomation,
       evaluateProjectCrossTopicNudge,
+      startProjectWatch,
+      stopProjectWatch,
     }),
     [
       listProjects,
@@ -361,6 +405,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       reapplyProjectChange,
       approveProjectAutomation,
       evaluateProjectCrossTopicNudge,
+      startProjectWatch,
+      stopProjectWatch,
     ],
   );
 }

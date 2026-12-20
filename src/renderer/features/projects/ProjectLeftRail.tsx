@@ -662,14 +662,12 @@ export function ProjectLeftRail(props: {
           </>
         }
       >
-        <button
-          type="button"
-          class={['project-rail-back-chat', { 'is-active': !props.selection }]}
-          onClick={() => props.onSelectEntry(undefined)}
-        >
-          <Icon name="chat" size="sm" />
-          <span>{t('desktop.projects.backToChat')}</span>
-        </button>
+        <Show when={Boolean(props.selection)}>
+          <button type="button" class="project-rail-back-chat" onClick={() => props.onSelectEntry(undefined)}>
+            <Icon name="chat" size="sm" />
+            <span>{t('desktop.projects.backToChat')}</span>
+          </button>
+        </Show>
 
         <div class="project-file-search-bar">
           <Icon name="search" size="xs" />

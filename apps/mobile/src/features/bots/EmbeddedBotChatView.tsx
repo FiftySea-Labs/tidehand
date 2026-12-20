@@ -101,13 +101,14 @@ export interface EmbeddedBotChatViewProps {
   devMode?: string;
   openFilesParam?: string;
   inspectorParam?: string;
-  /** When true, omits full-screen floating header, top scrim, and top safe-area inset for embedding inside Projects. */
+  /** Optional slots for embedding inside Projects (omits full-screen header/scrim when embedded). */
   embedded?: boolean;
   projectId?: string;
   extraContextRefs?: readonly StructuredContextRef[];
   composerCollarSlot?: React.ReactNode;
   quickActionsSlot?: React.ReactNode;
   rolloverNoticeSlot?: React.ReactNode;
+  emptyStateSlot?: React.ReactNode;
   onSessionResolved?: (
     sessionId: string,
     meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
@@ -129,6 +130,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     composerCollarSlot,
     quickActionsSlot,
     rolloverNoticeSlot,
+    emptyStateSlot,
     onSessionResolved,
     onRegisterDraftSetter,
   } = props;
@@ -147,18 +149,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
       activeHostId: s.activeHost?.hostId,
     })),
   );
-  const { bots, botGroups } = useRosterStore(
-    useShallow((s) => ({
-      bots: s.bots,
-      botGroups: s.botGroups,
-    })),
-  );
-  const { flows, schedules } = useFlowStore(
-    useShallow((s) => ({
-      flows: s.flows,
-      schedules: s.schedules,
-    })),
-  );
+  const { bots, botGroups } = useRosterStore(useShallow((s) => ({ bots: s.bots, botGroups: s.botGroups })));
+  const { flows, schedules } = useFlowStore(useShallow((s) => ({ flows: s.flows, schedules: s.schedules })));
   const attentions = useAttentionStore((s) => s.attentions);
   const {
     loadBotConversation,
@@ -938,6 +930,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onOpenTriggerDetail={handleOpenTriggerDetail}
             onNotice={flashNotice}
             navController={chatNav}
+            emptyStateSlot={emptyStateSlot}
           />
         </View>
 

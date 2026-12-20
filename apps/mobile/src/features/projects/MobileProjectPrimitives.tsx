@@ -241,7 +241,12 @@ export function MobileProjectStudioLanding(props: {
             {project.name}
           </Text>
           <Text style={[styles.studioMeta, { color: theme.colors.muted }]} numberOfLines={1}>
-            {project.folderLabel} · {tMobile(language, 'mobile.projects.studioMembersCount', { count: memberCount })}
+            {project.folderLabel} ·{' '}
+            {tMobile(
+              language,
+              memberCount === 1 ? 'mobile.projects.studioMemberSingular' : 'mobile.projects.studioMembersCount',
+              { count: memberCount },
+            )}
           </Text>
         </View>
       </View>

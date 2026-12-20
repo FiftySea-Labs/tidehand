@@ -150,7 +150,7 @@ export function ProjectPdfNotesStage(props: {
                 >
                   {(content) => (
                     <MarkdownContent
-                      text={content()}
+                      text={stripMarkdownFrontmatter(content())}
                       scopeKey={`${props.projectId}:${props.companionNotesRelPath}`}
                       onNotice={(msg) => toast.info(msg)}
                       onOpenPdfCitation={props.onCompanionCitationClick}
