@@ -41,7 +41,7 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
     pendingAttentionCount,
     inboxUnreadCount = 0,
     showLibrary,
-    showProjects = false,
+    showProjects = true,
     onSelectDomain,
   } = props;
   const inboxBadge = resolveInboxNavBadge({ actionable: pendingAttentionCount, unread: inboxUnreadCount });

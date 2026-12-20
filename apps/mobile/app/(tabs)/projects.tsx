@@ -1,6 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useIsFocused } from '@react-navigation/native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -13,48 +14,84 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { MobileBotAvatar } from '../../src/components/EntityAvatar';
+import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
+import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
+import { MobileRootTabHeader } from '../../src/components/MobileRootTabHeader';
+import { MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
+import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
+import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { MobileProjectIdentityBadge } from '../../src/features/projects/MobileProjectPrimitives';
 import { hostSupportsProjects, type MobileProjectSummary } from '../../src/features/projects/projectClient';
+import { isStaleProjectsLoad, resolveProjectsTabViewState } from '../../src/features/projects/projectsTabState';
+import { canGlobalSearchOnHost, canViewLibraryOnHost } from '../../src/features/security/aclPermissions';
 import { tMobile } from '../../src/i18n';
 import { useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
-export default function ProjectsListScreen() {
+export default function ProjectsTab() {
   const router = useRouter();
+  const isFocused = useIsFocused();
+  const shell = useTabletShell();
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
-  const { listProjects } = useRemoteActions();
-  const { language, hostCapabilities, connectionState } = useHostSessionStore(
+  const { listProjects, searchGlobal } = useRemoteActions();
+  const { language, hostCapabilities, connectionState, activeHost, demoMode, hydrationState } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
       hostCapabilities: s.hostCapabilities,
       connectionState: s.connectionState,
+      activeHost: s.activeHost,
+      demoMode: s.demoMode,
+      hydrationState: s.hydrationState,
     })),
   );
   const { cachedProjects, bots } = useRosterStore(useShallow((s) => ({ cachedProjects: s.projects, bots: s.bots })));
 
   const isOnline = connectionState.kind === 'online';
   const supported = hostSupportsProjects(hostCapabilities);
+  const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
+  const allowLibrary = canViewLibraryOnHost(hostCapabilities);
+
   const [items, setItems] = useState<MobileProjectSummary[]>(() => cachedProjects);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(() => cachedProjects.length === 0 && isOnline);
+  const [loading, setLoading] = useState(() => cachedProjects.length === 0 && isOnline && supported);
   const [refreshing, setRefreshing] = useState(false);
+  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+  const [showWorkspaceTools, setShowWorkspaceTools] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const isWideGrid = adaptive.width >= 760;
 
   useEffect(() => {
-    if (cachedProjects.length > 0 && items.length === 0) {
-      setItems(cachedProjects);
+    setQuery('');
+  }, [activeHost?.hostId]);
+
+  useEffect(() => {
+    setItems(cachedProjects);
+    if (cachedProjects.length > 0) {
       setLoading(false);
     }
-  }, [cachedProjects, items.length]);
+  }, [cachedProjects]);
+
+  useKeyCommand(
+    'search',
+    () => {
+      if (hasActiveModalKeyScope()) return false;
+      setShowGlobalSearch(true);
+      return true;
+    },
+    isFocused && allowGlobalSearch && !showGlobalSearch,
+  );
 
   const load = useCallback(
     async (isRefresh = false) => {
+      const requestSeq = ++loadSeqRef.current;
+      const requestHostId = useHostSessionStore.getState().activeHost?.hostId ?? null;
       if (!supported) {
         setLoading(false);
         setRefreshing(false);
@@ -70,14 +107,36 @@ export default function ProjectsListScreen() {
       else if (useRosterStore.getState().projects.length === 0) setLoading(true);
       try {
         const list = await listProjects();
+        if (
+          isStaleProjectsLoad({
+            requestSeq,
+            latestSeq: loadSeqRef.current,
+            requestHostId,
+            currentHostId: useHostSessionStore.getState().activeHost?.hostId ?? null,
+          })
+        ) {
+          return;
+        }
         setItems(list);
       } catch {
+        if (
+          isStaleProjectsLoad({
+            requestSeq,
+            latestSeq: loadSeqRef.current,
+            requestHostId,
+            currentHostId: useHostSessionStore.getState().activeHost?.hostId ?? null,
+          })
+        ) {
+          return;
+        }
         // Keep cached/existing list on transient disconnect.
         const fallback = useRosterStore.getState().projects;
         if (fallback.length > 0) setItems(fallback);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (requestSeq === loadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [isOnline, listProjects, supported],
@@ -85,7 +144,18 @@ export default function ProjectsListScreen() {
 
   useEffect(() => {
     void load(false);
-  }, [load]);
+  }, [activeHost?.hostId, load]);
+
+  const viewState = resolveProjectsTabViewState({
+    supported,
+    capabilitiesCount: hostCapabilities.size,
+    loading,
+    itemCount: items.length,
+    isOnline,
+    demoMode,
+    hydrationState,
+    connectionKind: connectionState.kind,
+  });
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -96,32 +166,34 @@ export default function ProjectsListScreen() {
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top', 'bottom']}>
-      <View
-        style={[
-          styles.header,
-          {
-            borderBottomColor: theme.colors.border,
-            paddingHorizontal: adaptive.horizontalPadding,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={() => router.back()}
-          hitSlop={8}
-          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-        >
-          <Reicon name="back" color={theme.colors.text} size={16} boxSize={20} />
-        </Pressable>
-        <Text style={[styles.title, { color: theme.colors.text }]}>{tMobile(language, 'mobile.projects.title')}</Text>
-        <View style={styles.headerSpacer} />
-      </View>
+    <SafeAreaView
+      style={[styles.root, { backgroundColor: theme.colors.background }]}
+      edges={['top']}
+      testID="projects.screen"
+    >
+      <MobileRootTabHeader
+        title={tMobile(language, 'mobile.projects.title')}
+        language={language}
+        horizontalPadding={adaptive.horizontalPadding}
+        maxContentWidth={adaptive.isWide ? adaptive.maxContentWidth : undefined}
+        showRail={shell.geometry.showRail}
+        testIDPrefix="projects"
+        onOpenWorkspaceTools={() => setShowWorkspaceTools(true)}
+        showSearch={allowGlobalSearch}
+        onOpenSearch={() => setShowGlobalSearch(true)}
+      />
 
-      {!isOnline && supported ? (
+      {!isOnline && viewState === 'ready' ? (
         <View
           style={[
             styles.offlineBanner,
-            { borderBottomColor: theme.colors.border, paddingHorizontal: adaptive.horizontalPadding },
+            {
+              borderBottomColor: theme.colors.border,
+              paddingHorizontal: adaptive.horizontalPadding,
+              maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
+              alignSelf: 'center',
+              width: '100%',
+            },
           ]}
         >
           <View style={[styles.offlineRail, { borderLeftColor: theme.colors.fieldBorder }]}>
@@ -132,15 +204,15 @@ export default function ProjectsListScreen() {
         </View>
       ) : null}
 
-      {!supported ? (
-        <View style={styles.emptyWrap}>
+      {viewState === 'unsupported' ? (
+        <View style={[styles.emptyWrap, { paddingBottom: shell.geometry.showRail ? 48 : FLOATING_TAB_BAR_CLEARANCE }]}>
           <Reicon name="folder" color={theme.colors.muted} size={28} boxSize={36} />
           <Text style={[styles.emptyBody, { color: theme.colors.muted }]}>
             {tMobile(language, 'mobile.projects.unsupportedHost')}
           </Text>
         </View>
-      ) : loading ? (
-        <View style={styles.emptyWrap}>
+      ) : viewState === 'loading' ? (
+        <View style={[styles.emptyWrap, { paddingBottom: shell.geometry.showRail ? 48 : FLOATING_TAB_BAR_CLEARANCE }]}>
           <ActivityIndicator color={theme.colors.accent} />
         </View>
       ) : (
@@ -177,6 +249,7 @@ export default function ProjectsListScreen() {
               alignSelf: 'center',
               width: '100%',
               paddingHorizontal: adaptive.horizontalPadding,
+              paddingBottom: shell.geometry.showRail ? 28 : FLOATING_TAB_BAR_CLEARANCE + 16,
             },
           ]}
           refreshControl={
@@ -199,15 +272,14 @@ export default function ProjectsListScreen() {
               .map((id) => botsById.get(id))
               .filter((b): b is NonNullable<typeof b> => Boolean(b))
               .slice(0, 3);
-            return (
+            const card = (
               <Pressable
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                  router.push(`/projects/${item.id}` as Href);
+                  router.push(`/projects/${encodeURIComponent(item.id)}` as Href);
                 }}
                 style={({ pressed }) => [
                   styles.row,
-                  isWideGrid ? styles.gridCard : undefined,
                   {
                     backgroundColor: pressed ? theme.colors.selected : theme.colors.surfaceL2,
                     borderColor: theme.colors.border,
@@ -257,35 +329,52 @@ export default function ProjectsListScreen() {
                 <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={18} />
               </Pressable>
             );
+            return isWideGrid ? <View style={styles.gridCell}>{card}</View> : card;
           }}
         />
       )}
+
+      <GlobalSearchModal
+        visible={showGlobalSearch}
+        language={language}
+        onSearch={searchGlobal}
+        onSelectHit={(hit) => {
+          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+            router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
+          } else if (hit.kind === 'flow') {
+            router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
+          } else if (hit.kind === 'schedule') {
+            router.push((hit.id ? `/schedules/${encodeURIComponent(hit.id)}` : '/schedules') as Href);
+          } else if (hit.botId) {
+            router.push(
+              (hit.sessionId
+                ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
+                : `/bots/${encodeURIComponent(hit.botId)}`) as Href,
+            );
+          }
+        }}
+        onClose={() => setShowGlobalSearch(false)}
+      />
+
+      {!shell.geometry.showRail ? (
+        <MobileWorkspaceToolsMenu
+          visible={showWorkspaceTools}
+          language={language}
+          allowLibrary={allowLibrary}
+          rightOffset={adaptive.horizontalPadding}
+          testID="projects.workspaceToolsMenu"
+          onClose={() => setShowWorkspaceTools(false)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  header: {
-    height: 54,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerSpacer: { width: 34 },
-  title: { fontSize: 16, fontWeight: '600' },
-  listContent: { paddingVertical: 14, gap: 10 },
-  gridRow: { gap: 10 },
-  gridCard: { flex: 1, maxWidth: '50%' },
+  listContent: { paddingTop: 10, gap: 10 },
+  gridRow: { marginHorizontal: -5 },
+  gridCell: { width: '50%', paddingHorizontal: 5 },
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',

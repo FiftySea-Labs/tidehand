@@ -236,7 +236,7 @@ export default function SettingsTab() {
             onGetSkillLearningSettings={getSkillLearningSettings}
             onGetPendingSkillSuggestionsCount={getPendingSkillSuggestionsCount}
             onSaveSkillLearningSettings={saveSkillLearningSettings}
-            onOpenInbox={() => router.navigate('/(tabs)/inbox' as never)}
+            onOpenInbox={() => router.push('/inbox' as Href)}
           />
         );
       case 'appearance':

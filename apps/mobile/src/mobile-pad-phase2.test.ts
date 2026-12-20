@@ -53,7 +53,7 @@ test('Pad Phase 2 (AC-P2-1): resolveTabletRouteContext classifies every mobile r
   assert.equal(runSubDetail.isSubDetail, true);
   assert.equal(runSubDetail.activeEntityId, 'flow-42');
 
-  for (const singleCanvasPath of ['/(tabs)/inbox', '/library', '/(tabs)/settings']) {
+  for (const singleCanvasPath of ['/inbox', '/(tabs)/projects', '/library', '/(tabs)/settings']) {
     const ctx = resolveTabletRouteContext(singleCanvasPath);
     assert.equal(ctx.supportsSplitMaster, false);
     assert.equal(ctx.hideRail, false);

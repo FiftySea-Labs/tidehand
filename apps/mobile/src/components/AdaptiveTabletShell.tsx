@@ -25,7 +25,6 @@ import {
   type TabletShellGeometry,
 } from '../features/navigation/tabletShell';
 import { canViewLibraryOnHost } from '../features/security/aclPermissions';
-import { hostSupportsProjects } from '../features/projects/projectClient';
 import { useHostSessionStore, useInboxUnreadCount, usePendingAttentionCount } from '../stores/remoteStores';
 import { MOBILE_EASE_IN, MOBILE_EASE_OUT } from '../theme/motion';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
@@ -141,7 +140,6 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const pendingAttentionCount = usePendingAttentionCount();
   const inboxUnreadCount = useInboxUnreadCount();
   const showLibrary = canViewLibraryOnHost(hostCapabilities);
-  const showProjects = hostSupportsProjects(hostCapabilities);
 
   const routeContext = useMemo(() => resolveTabletRouteContext(pathname), [pathname]);
 
@@ -350,7 +348,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     ],
   );
 
-  // Global Cmd+1..4 navigation works across screens, but stays disabled on fullscreen /pair & /incoming-share.
+  // Global Cmd+1..4 and Cmd+Shift+I navigation works across screens, but stays disabled on fullscreen /pair & /incoming-share.
   const tabShortcutsEnabled = !routeContext.hideRail;
   useKeyCommand(
     'tabBots',
@@ -368,6 +366,16 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
       setOverlayDrawerOpen(false);
       executeDomainNavigation('flows');
+      return true;
+    },
+    tabShortcutsEnabled,
+  );
+  useKeyCommand(
+    'tabProjects',
+    () => {
+      if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
+      setOverlayDrawerOpen(false);
+      executeDomainNavigation('projects');
       return true;
     },
     tabShortcutsEnabled,
@@ -632,7 +640,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               pendingAttentionCount={pendingAttentionCount}
               inboxUnreadCount={inboxUnreadCount}
               showLibrary={showLibrary}
-              showProjects={showProjects}
+              showProjects
               onSelectDomain={navigateDomain}
             />
           ) : null}

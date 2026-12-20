@@ -40,6 +40,7 @@ import {
 } from '../features/groups/mobileListRedesignHelpers';
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
+import { formatMobileHostDisplayName } from '../features/hosts/hostDisplayName';
 import { findPreferredUnreadSessionId } from '../features/inbox/unreadSyncHelpers';
 import {
   canCreateBotOnHost,
@@ -63,17 +64,6 @@ import {
   MobileWaitChip,
 } from './MobileRosterRows';
 import { Reicon } from './Reicon';
-
-function formatHostPillLabel(raw?: string): string {
-  const trimmed = raw?.trim();
-  if (!trimmed) return 'Mac';
-  if (trimmed.includes('·')) {
-    const first = trimmed.split('·')[0]?.trim();
-    if (first && !/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(first)) return first;
-  }
-  if (/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(trimmed)) return 'Mac';
-  return trimmed;
-}
 
 type MasterRow =
   | { key: string; kind: 'attentionHeader'; label: string; count: number; hasDecide: boolean }
@@ -746,7 +736,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         >
           <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={8} />
           <Text style={[styles.hostLabel, { color: theme.colors.text }]} numberOfLines={1}>
-            {formatHostPillLabel(activeHost?.hostName)}
+            {formatMobileHostDisplayName(activeHost?.hostName)}
           </Text>
           <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
         </Pressable>

@@ -114,10 +114,19 @@ function resolveMobileEntityRoute(subPath: string, query: string): string | null
   const attMatch = /^attention\/([^/]+)$/i.exec(normalized);
   if (attMatch) {
     const attId = encodeSafeSegment(attMatch[1]!);
-    return attId ? appendExtraQuery(`/(tabs)/inbox?attentionId=${attId}`, query) : null;
+    return attId ? appendExtraQuery(`/inbox?attentionId=${attId}`, query) : null;
   }
   if (/^(?:attention|inbox)$/i.test(normalized)) {
-    return `/(tabs)/inbox${query}`;
+    return `/inbox${query}`;
+  }
+
+  const projectMatch = /^projects?\/([^/]+)$/i.exec(normalized);
+  if (projectMatch) {
+    const projectId = encodeSafeSegment(projectMatch[1]!);
+    return projectId ? `/projects/${projectId}${query}` : null;
+  }
+  if (/^projects?$/i.test(normalized)) {
+    return `/(tabs)/projects${query}`;
   }
 
   const botSessionMatch = /^bots?\/([^/]+)\/sessions\/([^/]+)$/i.exec(normalized);

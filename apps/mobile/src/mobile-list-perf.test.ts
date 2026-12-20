@@ -239,9 +239,9 @@ test('Perf-6: Structural optimization contracts stay wired across RN navigation,
   assert.doesNotMatch(flowsTab, /LiquidGlassSurface/);
   assert.doesNotMatch(flowsTab, /useRemoteApp\(/);
 
-  const inboxTab = readFileSync(join(mobileRoot, 'app/(tabs)/inbox.tsx'), 'utf8');
-  assert.match(inboxTab, /<FlatList/);
-  assert.doesNotMatch(inboxTab, /useRemoteApp\(/);
+  const inboxScreen = readFileSync(join(mobileRoot, 'app/inbox/index.tsx'), 'utf8');
+  assert.match(inboxScreen, /<FlatList/);
+  assert.doesNotMatch(inboxScreen, /useRemoteApp\(/);
 
   const botDetail = readFileSync(join(mobileRoot, 'src/features/bots/EmbeddedBotChatView.tsx'), 'utf8');
   assert.match(botDetail, /<BotChatMessageList/);

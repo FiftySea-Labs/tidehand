@@ -1,20 +1,20 @@
 import React, { useMemo } from 'react';
-import { Platform, Pressable, StyleSheet } from 'react-native';
+import { PixelRatio, Platform, Pressable, StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { hostSupportsProjects } from '../features/projects/projectClient';
 import { formatSchedulesEntrySummary } from '../features/schedules/schedulePresentation';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { useFlowStore, useHostSessionStore, useRunStreamStore } from '../stores/remoteStores';
+import { useFlowStore, useRunStreamStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { AnchoredHeaderMenu, type AnchoredHeaderMenuItem } from './AnchoredHeaderMenu';
 import { Reicon } from './Reicon';
 
 /**
- * Shared top-bar Workspace Tools button (`layers`) used identically on both
- * Phone `BOTs` and `Flows` root headers so cross-entity tools (`Schedules`,
- * `Library`) live under a single symmetric entry matching Desktop `workspaceMenu`.
+ * Shared top-bar Workspace Tools button (`layers`) used identically across
+ * Phone `BOTs`, `Flows`, and `Projects` root headers so cross-entity tools
+ * (`Schedules`, `Runs`, `Library`) live under a single symmetric entry matching
+ * Desktop `workspaceMenu`.
  */
 export const MobileWorkspaceToolsButton = React.memo(function MobileWorkspaceToolsButton(props: {
   language: MobileLanguage;
@@ -48,13 +48,14 @@ export const MobileWorkspaceToolsButton = React.memo(function MobileWorkspaceToo
 });
 
 /**
- * Anchored popover menu for Phone cross-entity workspace tools (`Schedules` + `Library`).
+ * Anchored popover menu for Phone cross-entity workspace tools (`Schedules`, `Runs`, `Library`).
  * Mount at the screen root (sibling to `FlatList`) so the overlay spans the full screen.
  */
 export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceToolsMenu(props: {
   visible: boolean;
   language: MobileLanguage;
   allowLibrary: boolean;
+  topOffset?: number;
   rightOffset?: number;
   testID?: string;
   onClose: () => void;
@@ -63,8 +64,6 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
   const insets = useSafeAreaInsets();
   const schedules = useFlowStore((s) => s.schedules);
   const activeEntityRuns = useRunStreamStore((s) => s.activeEntityRuns);
-  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
-  const supportsProjects = hostSupportsProjects(hostCapabilities);
 
   const scheduleSummary = useMemo(
     () => formatSchedulesEntrySummary(Array.isArray(schedules) ? schedules : [], props.language),
@@ -109,25 +108,16 @@ export const MobileWorkspaceToolsMenu = React.memo(function MobileWorkspaceTools
         },
       });
     }
-    if (supportsProjects) {
-      list.push({
-        key: 'projects',
-        label: tMobile(props.language, 'mobile.projects.title'),
-        subtitle: tMobile(props.language, 'mobile.projects.subtitle'),
-        icon: 'folder',
-        testID: 'workspaceTools.projects',
-        onPress: () => {
-          router.push('/projects' as Href);
-        },
-      });
-    }
     return list;
-  }, [activeRunCount, props.allowLibrary, props.language, router, scheduleSummary, supportsProjects]);
+  }, [activeRunCount, props.allowLibrary, props.language, router, scheduleSummary]);
+
+  const fontScale = Math.min(Math.max(PixelRatio.getFontScale(), 1), 1.35);
+  const defaultTopOffset = Math.max(insets.top, 12) + Math.round(82 * fontScale);
 
   return (
     <AnchoredHeaderMenu
       visible={props.visible}
-      topOffset={Math.max(insets.top, 12) + 56}
+      topOffset={props.topOffset ?? defaultTopOffset}
       rightOffset={props.rightOffset ?? 16}
       items={items}
       onClose={props.onClose}

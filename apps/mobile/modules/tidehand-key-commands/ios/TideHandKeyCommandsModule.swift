@@ -141,8 +141,9 @@ public final class TideHandKeyCommandHostView: ExpoView {
             ("toggleOutline", "o", [.command, .shift], zh ? "目录与轮次导航" : "Outline & Turns"),
             ("tabBots", "1", [.command], zh ? "助手" : "BOTs"),
             ("tabFlows", "2", [.command], zh ? "流程" : "Flows"),
-            ("tabInbox", "3", [.command], zh ? "待处理" : "Inbox"),
+            ("tabProjects", "3", [.command], zh ? "项目" : "Projects"),
             ("tabSettings", "4", [.command], zh ? "设置" : "Settings"),
+            ("tabInbox", "i", [.command, .shift], zh ? "待处理" : "Inbox"),
             ("escape", UIKeyCommand.inputEscape, [], zh ? "关闭浮层" : "Dismiss"),
           ]
 

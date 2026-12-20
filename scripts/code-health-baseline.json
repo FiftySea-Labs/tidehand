@@ -4,7 +4,6 @@
   "hardLineCeiling": 2200,
   "oversizedFiles": {
     "apps/mobile/app/(tabs)/bots.tsx": 1372,
-    "apps/mobile/app/(tabs)/inbox.tsx": 1411,
     "apps/mobile/app/bots/[botId]/index.tsx": 1469,
     "apps/mobile/src/components/AttentionCard.tsx": 1517,
     "apps/mobile/src/components/BotChatStreamView.tsx": 1211,

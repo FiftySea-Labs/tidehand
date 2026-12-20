@@ -15,13 +15,27 @@ appId: ${APP_ID:-app.tidehand.mobile}
 - takeScreenshot:
     path: visual-tab-flows
 - tapOn:
-    id: "tab.inbox"
+    id: "tab.projects"
+- extendedWaitUntil:
+    visible:
+      id: "projects.screen"
+    timeout: 8000
+- takeScreenshot:
+    path: visual-tab-projects
+- tapOn:
+    id: "projects.headerInboxButton"
 - extendedWaitUntil:
     visible:
       id: "inbox.screen"
     timeout: 8000
 - takeScreenshot:
     path: visual-tab-inbox
+- tapOn:
+    id: "inbox.headerBackButton"
+- extendedWaitUntil:
+    visible:
+      id: "projects.screen"
+    timeout: 8000
 - tapOn:
     id: "tab.settings"
 - extendedWaitUntil:

@@ -95,7 +95,7 @@ test('P0-2: runBackgroundQuickApproval dials ephemeral session when disconnected
   // Deep link preserves query parameters for Android quick actions and Flow runId.
   assert.equal(
     interceptIncomingDeepLink('tidehand://host/host-1/attention/att-99?quickAction=allow_once'),
-    '/(tabs)/inbox?attentionId=att-99&quickAction=allow_once',
+    '/inbox?attentionId=att-99&quickAction=allow_once',
   );
   assert.equal(
     interceptIncomingDeepLink('tidehand://host/host-1/bots/bot-a/sessions/sess-1'),

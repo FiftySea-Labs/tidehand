@@ -32,9 +32,13 @@ function createMemoryKv() {
 
 test('M14 P1: interceptIncomingDeepLink parses multi-host push deep links and sets one-shot pending host switch', () => {
   const attRoute = interceptIncomingDeepLink('tidehand://host/mac-office/attention/att-99');
-  assert.equal(attRoute, '/(tabs)/inbox?attentionId=att-99');
+  assert.equal(attRoute, '/inbox?attentionId=att-99');
   assert.equal(consumePendingHostSwitchId(), 'mac-office');
   assert.equal(consumePendingHostSwitchId(), null);
+
+  assert.equal(interceptIncomingDeepLink('tidehand://inbox'), '/inbox');
+  assert.equal(interceptIncomingDeepLink('tidehand://projects'), '/(tabs)/projects');
+  assert.equal(interceptIncomingDeepLink('tidehand://projects/proj-1'), '/projects/proj-1');
 
   const botSessionRoute = interceptIncomingDeepLink('tidehand://host/mac-home/bots/bot-1/sessions/sess-7');
   assert.equal(botSessionRoute, '/bots/bot-1?sessionId=sess-7');
@@ -80,7 +84,7 @@ test('M14 P1 regression: bare host test push, notification settings, host-less s
   // Android lock-screen quick action query, MCP extra query, unknown settings subroute, and #fragment stripping.
   assert.equal(
     interceptIncomingDeepLink(`tidehand://host/${hostId}/attention/att-1?quickAction=allow_once`),
-    '/(tabs)/inbox?attentionId=att-1&quickAction=allow_once',
+    '/inbox?attentionId=att-1&quickAction=allow_once',
   );
   assert.equal(consumePendingHostSwitchId(), hostId);
   assert.equal(

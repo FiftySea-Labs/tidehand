@@ -314,9 +314,22 @@ export function isTabletTabRoot(routeContext: TabletRouteContext): boolean {
     !routeContext.isDetail &&
     (routeContext.domain === 'bots' ||
       routeContext.domain === 'flows' ||
-      routeContext.domain === 'inbox' ||
+      routeContext.domain === 'projects' ||
       routeContext.domain === 'settings')
   );
+}
+
+/**
+ * Returns true only when the Phone floating bottom tab bar is actively visible on screen
+ * (compact viewport without the Tablet Navigation Rail AND currently at a `(tabs)` root).
+ * Prevents the mounted underlying tab bar from inflating root Toast clearance on pushed
+ * standalone routes such as `/inbox` or `/bots/[botId]`.
+ */
+export function shouldReserveFloatingTabBarToastClearance(
+  showRail: boolean,
+  routeContext: TabletRouteContext,
+): boolean {
+  return !showRail && isTabletTabRoot(routeContext);
 }
 
 /**
@@ -324,7 +337,7 @@ export function isTabletTabRoot(routeContext: TabletRouteContext): boolean {
  */
 export function isTabRouteHref(href: string): boolean {
   const pathOnly = href.split(/[?#]/u, 1)[0] ?? '';
-  return /^\/\(tabs\)(?:\/|$)/u.test(pathOnly) || /^\/(?:bots|flows|inbox|settings)\/?$/u.test(pathOnly);
+  return /^\/\(tabs\)(?:\/|$)/u.test(pathOnly) || /^\/(?:bots|flows|projects|settings)\/?$/u.test(pathOnly);
 }
 
 export type TabReturnNavigationAction = 'dismissTo' | 'navigate' | 'replace';
@@ -392,19 +405,19 @@ export function resolveMasterSelectNavigationMode(
 }
 
 const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
-  projects: '/projects',
+  projects: '/(tabs)/projects',
   bots: '/(tabs)/bots',
   flows: '/(tabs)/flows',
   schedules: '/schedules',
   runs: '/runs',
-  inbox: '/(tabs)/inbox',
+  inbox: '/inbox',
   library: '/library',
   settings: '/(tabs)/settings',
 };
 
 /**
  * Resolves a root-stack-safe navigation plan for tablet domain switches (Rail clicks,
- * Cmd+1..4 shortcuts, Android Back, and deep tab jumps).
+ * Cmd+1..4 / Cmd+Shift+I shortcuts, Android Back, and deep tab jumps).
  *
  * - Never uses root-stack `NAVIGATE` when returning from a pushed detail or `/library`
  *   screen to `(tabs)` because React Navigation 7 reorders an existing `(tabs)` route to
@@ -422,7 +435,7 @@ export function resolveTabletDomainNavigationPlan(
   const href = options?.hrefOverride ?? DOMAIN_DEFAULT_HREF[targetDomain];
 
   if (
-    targetDomain === 'projects' ||
+    targetDomain === 'inbox' ||
     targetDomain === 'library' ||
     targetDomain === 'schedules' ||
     targetDomain === 'runs'
@@ -442,7 +455,7 @@ export function resolveTabletDomainNavigationPlan(
     return { kind: 'push', href };
   }
 
-  // Target is a tab domain (`bots`, `flows`, `inbox`, `settings`) inside `(tabs)`.
+  // Target is a tab domain (`bots`, `flows`, `projects`, `settings`) inside `(tabs)`.
   if (isTabletTabRoot(routeContext)) {
     return { kind: 'tabSwitch', href };
   }
