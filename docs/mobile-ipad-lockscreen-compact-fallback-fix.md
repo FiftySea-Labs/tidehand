@@ -5,6 +5,7 @@
 On iPad (landscape full-screen with hardware keyboard or split/regular viewports), TideHand occasionally drops out of the iPad Navigation Rail + Split View shell into the compact phone layout — most noticeably right after locking the screen and unlocking it again.
 
 When this happens, the native root view remains full iPad landscape width (edge-to-edge header chrome), while `AdaptiveTabletShell` and `useAdaptiveLayout()` compute `sizeClass: 'compact'` with `width = 390`:
+
 - The left `TabletNavigationRail` disappears and the compact `FloatingGlassTabBar` (`maxWidth: 420`) reappears at the bottom.
 - Root tab headers (`MobileRootTabHeader`) drop their `maxContentWidth` constraint and expose phone-only Inbox and Workspace Tools buttons.
 - Centered content lists (such as the Projects `FlatList`) clamp to `390pt` (`350pt` card width after `20pt` horizontal padding) in the middle of the wide iPad canvas.
@@ -15,11 +16,11 @@ When this happens, the native root view remains full iPad landscape width (edge-
 Three compounding issues across React Native 0.79 iOS native proxies, the UIScene config plugin, and JS viewport consumption produce this failure:
 
 1. **Background / Lock-Screen `{0, 0}` Poisoning in `RCTKeyWindowValuesProxy.mm`**:
-   - React Native 0.79's `observeValueForKeyPath:` for `UIWindow.frame` posts `RCTWindowFrameDidChangeNotification` *before* updating `_currentWindowSize`, and then unconditionally executes `_currentWindowSize = RCTKeyWindow().bounds.size;`.
+   - React Native 0.79's `observeValueForKeyPath:` for `UIWindow.frame` posts `RCTWindowFrameDidChangeNotification` _before_ updating `_currentWindowSize`, and then unconditionally executes `_currentWindowSize = RCTKeyWindow().bounds.size;`.
    - Under `UIApplicationSceneManifest`, `RCTKeyWindow()` in `RCTUtils.m` only matches `UISceneActivationStateForegroundActive` or `UISceneActivationStateForegroundInactive`. When the device locks or enters `UISceneActivationStateBackground`, `RCTKeyWindow()` returns `nil`.
    - Any `frame` KVO notification during lock/background snapshotting evaluates `nil.bounds.size` (`{0, 0}`), poisoning `_currentWindowSize` to `CGSizeZero`.
 2. **Missed Re-Sync on Unlock & Unobserved Notification in `with-ios-scene-lifecycle.js` / `RCTDeviceInfo.mm`**:
-   - `_reattachKeyWindowObserverIfNeeded` in `apps/mobile/plugins/with-ios-scene-lifecycle.js` only refreshed `_currentWindowSize` when `keyWindow != _observedWindow`. Unlocking returns to the *same* `UIWindow` instance, so `_currentWindowSize` remained `{0, 0}`.
+   - `_reattachKeyWindowObserverIfNeeded` in `apps/mobile/plugins/with-ios-scene-lifecycle.js` only refreshed `_currentWindowSize` when `keyWindow != _observedWindow`. Unlocking returns to the _same_ `UIWindow` instance, so `_currentWindowSize` remained `{0, 0}`.
    - `RCTDeviceInfo.mm` (`RCTExportedDimensions`) documents a screen-size fallback when no key window is found, but never guards against `windowSize.width <= 0 || windowSize.height <= 0`. On `UISceneDidActivateNotification` / `UIApplicationDidBecomeActiveNotification`, `RCTIsAppActive()` is `YES`, so `RCTDeviceInfo` actively broadcasts `didUpdateDimensions` with `window: { width: 0, height: 0 }` to JS (and `interfaceOrientationDidChange` lacks nil-window / unknown-orientation / non-positive dimension guards).
    - `RCTDeviceInfo.mm` also never observes `RCTWindowFrameDidChangeNotification`, making `SceneDelegate.sceneDidBecomeActive`'s notification a no-op.
 3. **Blind `0 -> 390` Fallback in JS Shell Layout**:
@@ -47,8 +48,8 @@ Three compounding issues across React Native 0.79 iOS native proxies, the UIScen
 
 - Extend `applyRctKeyWindowProxyPatch` for React Native 0.79 `RCTKeyWindowValuesProxy.mm` with per-hunk idempotency and clean in-place upgrade from v1 patches:
   - Lift `__weak UIWindow *_observedWindow` into a local strong `UIWindow *observedWindow = _observedWindow;` once per method/block to eliminate repeated weak reads (`-Warc-repeated-use-of-weak`).
-  - In `_reattachKeyWindowObserverIfNeeded`: even when `keyWindow == observedWindow`, refresh `_currentWindowSize` (only when `width > 0 && height > 0`) and `_currentInterfaceOrientation` (when `!= UIInterfaceOrientationUnknown`), and post `RCTWindowFrameDidChangeNotification` *after* updating `_currentWindowSize` whenever the window changed or the size updated.
-  - In `observeValueForKeyPath:`: read `bounds.size` from the observed `UIWindow` (`object`) first before falling back to `RCTKeyWindow()`, ignore stale KVO notifications from previously observed windows, never overwrite `_currentWindowSize` with non-positive sizes, and update `_currentWindowSize` *before* posting `RCTWindowFrameDidChangeNotification`.
+  - In `_reattachKeyWindowObserverIfNeeded`: even when `keyWindow == observedWindow`, refresh `_currentWindowSize` (only when `width > 0 && height > 0`) and `_currentInterfaceOrientation` (when `!= UIInterfaceOrientationUnknown`), and post `RCTWindowFrameDidChangeNotification` _after_ updating `_currentWindowSize` whenever the window changed or the size updated.
+  - In `observeValueForKeyPath:`: read `bounds.size` from the observed `UIWindow` (`object`) first before falling back to `RCTKeyWindow()`, ignore stale KVO notifications from previously observed windows, never overwrite `_currentWindowSize` with non-positive sizes, and update `_currentWindowSize` _before_ posting `RCTWindowFrameDidChangeNotification`.
   - In `windowSize`: only return cached `_currentWindowSize` when `_isObserving` and both dimensions are `> 0`; otherwise query `RCTKeyWindow() ?: observedWindow` on the main queue with `UIScreen.mainScreen.bounds.size` fallback and cache the positive result.
   - In `_interfaceOrientationDidChange`: avoid overwriting `_currentInterfaceOrientation` with `UIInterfaceOrientationUnknown` when `RCTKeyWindow()` is `nil`.
 - Extend `applyRctDeviceInfoPatch` for React Native 0.79 `RCTDeviceInfo.mm` with per-hunk idempotency and clean in-place upgrade from v1 patches:
@@ -60,6 +61,7 @@ Three compounding issues across React Native 0.79 iOS native proxies, the UIScen
 ## Rollout Note (`@expo/fingerprint` & OTA `runtimeVersion`)
 
 `apps/mobile/app.config.ts` uses `runtimeVersion: { policy: 'fingerprint' }`, which hashes `plugins/with-ios-scene-lifecycle.js`:
+
 - **To ship an immediate OTA fix to existing installed binaries** (e.g., current TestFlight / App Store builds without changing `runtimeVersion`): merge and publish the JS-only layer first (excluding `plugins/with-ios-scene-lifecycle.js`), then merge the native plugin patch in a follow-up commit for the next native build.
 - **If shipping a new native build directly**: both layers can merge together into the next native release.
 
