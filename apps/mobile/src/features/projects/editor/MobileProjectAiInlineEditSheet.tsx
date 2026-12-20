@@ -21,7 +21,7 @@ export function MobileProjectAiInlineEditSheet(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   selectionText: string;
-  onRunInlineEdit: (instruction: string, requestId: string) => Promise<{ replacement: string }>;
+  onRunInlineEdit: (instruction: string, requestId: string) => Promise<{ rewrittenText: string }>;
   onCancelInlineEdit?: (requestId: string) => Promise<void>;
   onAcceptReplacement: (replacement: string) => void;
   onClose: () => void;
@@ -50,7 +50,7 @@ export function MobileProjectAiInlineEditSheet(props: {
     try {
       const res = await props.onRunInlineEdit(clean, reqId);
       if (requestIdRef.current === reqId) {
-        setReplacement(res.replacement);
+        setReplacement(typeof res?.rewrittenText === 'string' ? res.rewrittenText : '');
       }
     } catch (err) {
       if (requestIdRef.current === reqId) {
@@ -99,8 +99,14 @@ export function MobileProjectAiInlineEditSheet(props: {
           <View style={styles.presetsRow}>
             {(
               [
-                [tMobile(language, 'mobile.projects.aiInlinePolish'), 'Polish clarity, flow, and phrasing while preserving meaning.'],
-                [tMobile(language, 'mobile.projects.aiInlineConcise'), 'Make this selection more concise without losing key facts.'],
+                [
+                  tMobile(language, 'mobile.projects.aiInlinePolish'),
+                  'Polish clarity, flow, and phrasing while preserving meaning.',
+                ],
+                [
+                  tMobile(language, 'mobile.projects.aiInlineConcise'),
+                  'Make this selection more concise without losing key facts.',
+                ],
               ] as const
             ).map(([label, prompt]) => (
               <Pressable
@@ -120,10 +126,7 @@ export function MobileProjectAiInlineEditSheet(props: {
               onChangeText={setInstruction}
               placeholder={tMobile(language, 'mobile.projects.aiInlinePlaceholder')}
               placeholderTextColor={c.muted}
-              style={[
-                styles.input,
-                { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
-              ]}
+              style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
               onSubmitEditing={() => void runWithInstruction(instruction)}
               returnKeyType="send"
             />
@@ -159,8 +162,7 @@ export function MobileProjectAiInlineEditSheet(props: {
                     style={[
                       styles.diffLine,
                       {
-                        color:
-                          line.kind === 'added' ? c.success : line.kind === 'removed' ? c.danger : c.textSecondary,
+                        color: line.kind === 'added' ? c.success : line.kind === 'removed' ? c.danger : c.textSecondary,
                       },
                     ]}
                   >
@@ -170,10 +172,7 @@ export function MobileProjectAiInlineEditSheet(props: {
                 ))}
               </ScrollView>
               <View style={styles.footer}>
-                <Pressable
-                  onPress={() => setReplacement(null)}
-                  style={[styles.ghostBtn, { borderColor: c.border }]}
-                >
+                <Pressable onPress={() => setReplacement(null)} style={[styles.ghostBtn, { borderColor: c.border }]}>
                   <Text style={[styles.ghostText, { color: c.textSecondary }]}>
                     {tMobile(language, 'mobile.projects.aiInlineDiscard')}
                   </Text>

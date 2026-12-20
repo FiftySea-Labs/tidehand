@@ -15,6 +15,7 @@ export function MobileProjectMemoryPanel(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   projectId: string;
+  botNamesById?: ReadonlyMap<string, string>;
   onReadMemory: (fileName?: string) => Promise<{ content: string; sha256: string }>;
   onWriteMemory: (content: string, expectedSha256?: string, fileName?: string) => Promise<void>;
   onListMemoryFiles: () => Promise<{ files: MobileProjectMemoryFileSummary[] }>;
@@ -102,7 +103,10 @@ export function MobileProjectMemoryPanel(props: {
           ],
         );
       } else {
-        Alert.alert(tMobile(language, 'mobile.projects.sharedMemory'), err instanceof Error ? err.message : String(err));
+        Alert.alert(
+          tMobile(language, 'mobile.projects.sharedMemory'),
+          err instanceof Error ? err.message : String(err),
+        );
       }
     } finally {
       setBusyProposalId(null);
@@ -174,11 +178,15 @@ export function MobileProjectMemoryPanel(props: {
           {proposals.map((p) => (
             <View key={p.id} style={[styles.proposalCard, { borderTopColor: c.border }]}>
               <Text style={[styles.proposalMeta, { color: c.muted }]}>
-                {p.proposerEntityName || 'BOT'} · {p.targetFile} · {p.operation}
+                {props.botNamesById?.get(p.proposerBotId) || p.proposerBotId || 'BOT'} · {p.targetFileName} ·{' '}
+                {p.operation}
+                {p.sectionHeading ? ` · ${p.sectionHeading}` : ''}
               </Text>
-              {p.rationale ? <Text style={[styles.proposalText, { color: c.textSecondary }]}>{p.rationale}</Text> : null}
-              <Text style={[styles.proposalBody, { color: c.text }]} numberOfLines={6}>
-                {p.content}
+              {p.rationale ? (
+                <Text style={[styles.proposalText, { color: c.textSecondary }]}>{p.rationale}</Text>
+              ) : null}
+              <Text style={[styles.proposalBody, { color: c.text }]} numberOfLines={8}>
+                {p.proposedContent}
               </Text>
               <View style={styles.proposalActions}>
                 <Pressable
@@ -243,10 +251,7 @@ export function MobileProjectMemoryPanel(props: {
           </View>
           <View style={[styles.meterTrack, { backgroundColor: c.quiet }]}>
             <View
-              style={[
-                styles.meterFill,
-                { width: `${meterPct}%`, backgroundColor: overCap ? c.danger : c.accent },
-              ]}
+              style={[styles.meterFill, { width: `${meterPct}%`, backgroundColor: overCap ? c.danger : c.accent }]}
             />
           </View>
         </View>
@@ -257,19 +262,13 @@ export function MobileProjectMemoryPanel(props: {
         value={content}
         onChangeText={setContent}
         textAlignVertical="top"
-        style={[
-          styles.editor,
-          { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
-        ]}
+        style={[styles.editor, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
       />
 
       <Pressable
         disabled={saving || overCap}
         onPress={() => void handleSave()}
-        style={[
-          styles.saveBtn,
-          { backgroundColor: c.ctaNeutral, opacity: saving || overCap ? 0.5 : 1 },
-        ]}
+        style={[styles.saveBtn, { backgroundColor: c.ctaNeutral, opacity: saving || overCap ? 0.5 : 1 }]}
       >
         <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
           {tMobile(language, saving ? 'mobile.projects.saving' : 'mobile.projects.save')}

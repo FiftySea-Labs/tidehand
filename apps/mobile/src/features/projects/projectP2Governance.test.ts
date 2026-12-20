@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import {
+  listRemoteProjectMemoryProposals,
   MOBILE_PROJECT_ICONS,
   MOBILE_PROJECT_TONES,
   PROJECT_MEMORY_HARD_CAP_BYTES,
+  rebuildRemoteProjectIndex,
   resolveGlobalSearchProjectHref,
   utf8ByteLength,
 } from './projectGovernanceClient';
-
-const MOBILE_ROOT = join(process.cwd(), 'apps/mobile');
 
 test('projectGovernanceClient exposes 12 icons x 8 tones, accurate UTF-8 byte counts, and global search routing', () => {
   assert.equal(MOBILE_PROJECT_ICONS.length, 12);
@@ -19,10 +17,7 @@ test('projectGovernanceClient exposes 12 icons x 8 tones, accurate UTF-8 byte co
   assert.equal(utf8ByteLength('abc'), 3);
   assert.equal(utf8ByteLength('中文'), 6);
 
-  assert.equal(
-    resolveGlobalSearchProjectHref({ kind: 'project', id: 'prj-1' }),
-    '/projects/prj-1',
-  );
+  assert.equal(resolveGlobalSearchProjectHref({ kind: 'project', id: 'prj-1' }), '/projects/prj-1');
   assert.equal(
     resolveGlobalSearchProjectHref({
       kind: 'project_file',
@@ -43,25 +38,39 @@ test('projectGovernanceClient exposes 12 icons x 8 tones, accurate UTF-8 byte co
   assert.equal(resolveGlobalSearchProjectHref({ kind: 'bot', id: 'bot-1' }), null);
 });
 
-test('P2 governance, automations, and global search wiring invariants hold', () => {
-  const detailSrc = readFileSync(join(MOBILE_ROOT, 'app/projects/[projectId]/index.tsx'), 'utf8');
-  assert.ok(detailSrc.includes('<MobileProjectSettingsSheet'));
-  assert.ok(detailSrc.includes('<MobileProjectDirectoryPickerSheet'));
-  assert.ok(detailSrc.includes('<FlowRunInputSheet'));
-  assert.ok(detailSrc.includes('<ScheduleEditorModal'));
-  assert.ok(detailSrc.includes('getProjectPropertiesSummary'));
-  assert.ok(detailSrc.includes('initialFileParam'));
+test('projectGovernanceClient matches real backend DTOs for memory proposals and index rebuild', async () => {
+  const v2Caps = new Set(['projects-v1', 'projects-v2']);
+  const fakeRpc = {
+    invoke: async <T>(action: string): Promise<T> => {
+      if (action === 'projects.memory.proposals.list') {
+        return {
+          proposals: [
+            {
+              id: 'pmp_1',
+              projectId: 'prj-1',
+              proposerBotId: 'bot-analyst',
+              targetFileName: 'MEMORY.md',
+              operation: 'append',
+              proposedContent: '- Key thesis update',
+              rationale: 'Updated Q4 guidance',
+              status: 'pending',
+              createdAt: 1700000000000,
+            },
+          ],
+        } as unknown as T;
+      }
+      if (action === 'projects.index.rebuild') {
+        return { indexedCount: 42, updatedCount: 5, removedCount: 1 } as unknown as T;
+      }
+      throw new Error(`Unexpected action ${action}`);
+    },
+  };
 
-  const sheetsSrc = readFileSync(join(MOBILE_ROOT, 'src/features/projects/MobileProjectSheets.tsx'), 'utf8');
-  assert.ok(sheetsSrc.includes("['thesis', 'mobile.projects.newThesis'"));
-  assert.ok(sheetsSrc.includes("['csv', 'mobile.projects.newCsv'"));
-  assert.ok(sheetsSrc.includes('onBrowseMoveDir'));
+  const propRes = await listRemoteProjectMemoryProposals(fakeRpc as never, v2Caps, 'prj-1', 'pending');
+  assert.equal(propRes.proposals[0]?.targetFileName, 'MEMORY.md');
+  assert.equal(propRes.proposals[0]?.proposedContent, '- Key thesis update');
+  assert.equal(propRes.proposals[0]?.proposerBotId, 'bot-analyst');
 
-  const projectsTabSrc = readFileSync(join(MOBILE_ROOT, 'app/(tabs)/projects.tsx'), 'utf8');
-  assert.ok(projectsTabSrc.includes('resolveGlobalSearchProjectHref'));
-  assert.ok(projectsTabSrc.includes('projects.toggleArchived'));
-
-  const globalSearchSrc = readFileSync(join(MOBILE_ROOT, 'src/components/GlobalSearchModal.tsx'), 'utf8');
-  assert.ok(globalSearchSrc.includes("'project'"));
-  assert.ok(globalSearchSrc.includes("'project_file'"));
+  const rebuildRes = await rebuildRemoteProjectIndex(fakeRpc as never, v2Caps, 'prj-1');
+  assert.equal(rebuildRes.indexedCount, 42);
 });

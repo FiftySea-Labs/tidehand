@@ -1,8 +1,4 @@
-import {
-  RemoteProtocolError,
-  type ProjectConversationMode,
-  type ProjectGrantMode,
-} from '@tidehand/remote-protocol';
+import { RemoteProtocolError, type ProjectConversationMode, type ProjectGrantMode } from '@tidehand/remote-protocol';
 import {
   assertProjectsSupported,
   type MobileCapabilitiesCollection,

@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { SafeModal } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
-import type { MobileProjectFileEntry, MobileProjectSummary } from './projectClient';
+import type { MobileProjectDirResponse, MobileProjectFileEntry, MobileProjectSummary } from './projectClient';
+import { MobileProjectDirectoryPickerContent } from './MobileProjectDirectoryPickerSheet';
 
 export type MobileProjectEntryDialogState =
   | { mode: 'create'; kind: 'md' | 'thesis' | 'csv' | 'folder'; value: string }
@@ -35,7 +37,7 @@ export function MobileProjectModals(props: {
   onPinToggle: (entry: MobileProjectFileEntry) => void;
   onStartRename: (entry: MobileProjectFileEntry) => void;
   onStartMove: (entry: MobileProjectFileEntry) => void;
-  onBrowseMoveDir?: () => void;
+  onListDir?: (relDir: string) => Promise<MobileProjectDirResponse>;
   onDeleteEntry: (entry: MobileProjectFileEntry) => void;
   entryDialog: MobileProjectEntryDialogState;
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
@@ -49,6 +51,7 @@ export function MobileProjectModals(props: {
   onSaveSettings?: () => void;
 }) {
   const { theme, language } = props;
+  const [browsingMoveDir, setBrowsingMoveDir] = useState(false);
 
   return (
     <>
@@ -254,13 +257,22 @@ export function MobileProjectModals(props: {
         visible={Boolean(props.entryDialog)}
         transparent
         animationType="fade"
-        onRequestClose={() => props.onChangeEntryDialog(null)}
+        onRequestClose={() => {
+          setBrowsingMoveDir(false);
+          props.onChangeEntryDialog(null);
+        }}
       >
         <KeyboardAvoidingView
           style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => props.onChangeEntryDialog(null)} />
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              setBrowsingMoveDir(false);
+              props.onChangeEntryDialog(null);
+            }}
+          />
           <View
             style={[
               styles.sheetCard,
@@ -271,100 +283,129 @@ export function MobileProjectModals(props: {
               },
             ]}
           >
-            <Text style={[styles.title, { color: theme.colors.text, marginBottom: 10 }]}>
-              {props.entryDialog?.mode === 'create'
-                ? tMobile(language, 'mobile.projects.newEntry')
-                : props.entryDialog?.mode === 'move'
-                  ? tMobile(language, 'mobile.projects.move')
-                  : tMobile(language, 'mobile.projects.rename')}
-            </Text>
-            {props.entryDialog?.mode === 'create' ? (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-                {(
-                  [
-                    ['md', 'mobile.projects.newMarkdown', 'note.md'],
-                    ['thesis', 'mobile.projects.newThesis', 'thesis.md'],
-                    ['csv', 'mobile.projects.newCsv', 'table.csv'],
-                    ['folder', 'mobile.projects.newFolder', 'New-Folder'],
-                  ] as const
-                ).map(([k, labelKey, defaultName]) => (
-                  <Pressable
-                    key={k}
-                    onPress={() =>
-                      props.onChangeEntryDialog({
-                        mode: 'create',
-                        kind: k,
-                        value: defaultName,
-                      })
+            {browsingMoveDir && props.entryDialog?.mode === 'move' && props.onListDir ? (
+              <MobileProjectDirectoryPickerContent
+                theme={theme}
+                language={language}
+                title={tMobile(language, 'mobile.projects.move')}
+                initialDir={props.entryDialog.value}
+                onListDir={props.onListDir}
+                onSelectSingle={(dir) => {
+                  props.onChangeEntryDialog(
+                    props.entryDialog?.mode === 'move' ? { ...props.entryDialog, value: dir } : props.entryDialog,
+                  );
+                }}
+                onDone={() => setBrowsingMoveDir(false)}
+              />
+            ) : (
+              <>
+                <Text style={[styles.title, { color: theme.colors.text, marginBottom: 10 }]}>
+                  {props.entryDialog?.mode === 'create'
+                    ? tMobile(language, 'mobile.projects.newEntry')
+                    : props.entryDialog?.mode === 'move'
+                      ? tMobile(language, 'mobile.projects.move')
+                      : tMobile(language, 'mobile.projects.rename')}
+                </Text>
+                {props.entryDialog?.mode === 'create' ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                    {(
+                      [
+                        ['md', 'mobile.projects.newMarkdown', 'note.md'],
+                        ['thesis', 'mobile.projects.newThesis', 'thesis.md'],
+                        ['csv', 'mobile.projects.newCsv', 'table.csv'],
+                        ['folder', 'mobile.projects.newFolder', 'New-Folder'],
+                      ] as const
+                    ).map(([k, labelKey, defaultName]) => (
+                      <Pressable
+                        key={k}
+                        onPress={() =>
+                          props.onChangeEntryDialog({
+                            mode: 'create',
+                            kind: k,
+                            value: defaultName,
+                          })
+                        }
+                        style={[
+                          styles.chipBtn,
+                          {
+                            borderColor: theme.colors.border,
+                            backgroundColor:
+                              props.entryDialog?.mode === 'create' && props.entryDialog.kind === k
+                                ? theme.colors.selected
+                                : theme.colors.surfaceL2,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.chipText, { color: theme.colors.text }]}>
+                          {tMobile(language, labelKey)}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+                  <TextInput
+                    value={props.entryDialog?.value ?? ''}
+                    onChangeText={(value) =>
+                      props.onChangeEntryDialog(props.entryDialog ? { ...props.entryDialog, value } : null)
                     }
+                    placeholder={tMobile(
+                      language,
+                      props.entryDialog?.mode === 'move'
+                        ? 'mobile.projects.targetDirPlaceholder'
+                        : 'mobile.projects.namePlaceholder',
+                    )}
+                    placeholderTextColor={theme.colors.muted}
                     style={[
-                      styles.chipBtn,
+                      styles.inputBox,
                       {
-                        borderColor: theme.colors.border,
-                        backgroundColor:
-                          props.entryDialog?.mode === 'create' && props.entryDialog.kind === k
-                            ? theme.colors.selected
-                            : theme.colors.surfaceL2,
+                        flex: 1,
+                        backgroundColor: theme.colors.surfaceL2,
+                        borderColor: theme.colors.fieldBorder,
+                        color: theme.colors.text,
                       },
                     ]}
+                  />
+                  {props.entryDialog?.mode === 'move' && props.onListDir ? (
+                    <Pressable
+                      onPress={() => setBrowsingMoveDir(true)}
+                      style={[
+                        styles.chipBtn,
+                        { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 },
+                      ]}
+                    >
+                      <Text style={[styles.chipText, { color: theme.colors.text }]}>
+                        {tMobile(language, 'mobile.projects.chooseFolder')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                <View style={styles.actionsRow}>
+                  <Pressable
+                    onPress={() => {
+                      setBrowsingMoveDir(false);
+                      props.onChangeEntryDialog(null);
+                    }}
+                    style={[styles.chipBtn, { borderColor: theme.colors.border }]}
                   >
-                    <Text style={[styles.chipText, { color: theme.colors.text }]}>{tMobile(language, labelKey)}</Text>
+                    <Text style={[styles.chipText, { color: theme.colors.textSecondary }]}>
+                      {tMobile(language, 'mobile.projects.cancel')}
+                    </Text>
                   </Pressable>
-                ))}
-              </View>
-            ) : null}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-              <TextInput
-                value={props.entryDialog?.value ?? ''}
-                onChangeText={(value) =>
-                  props.onChangeEntryDialog(props.entryDialog ? { ...props.entryDialog, value } : null)
-                }
-                placeholder={tMobile(
-                  language,
-                  props.entryDialog?.mode === 'move'
-                    ? 'mobile.projects.targetDirPlaceholder'
-                    : 'mobile.projects.namePlaceholder',
-                )}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.inputBox,
-                  {
-                    flex: 1,
-                    backgroundColor: theme.colors.surfaceL2,
-                    borderColor: theme.colors.fieldBorder,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-              {props.entryDialog?.mode === 'move' && props.onBrowseMoveDir ? (
-                <Pressable
-                  onPress={props.onBrowseMoveDir}
-                  style={[styles.chipBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
-                >
-                  <Text style={[styles.chipText, { color: theme.colors.text }]}>
-                    {tMobile(language, 'mobile.projects.chooseFolder')}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-            <View style={styles.actionsRow}>
-              <Pressable
-                onPress={() => props.onChangeEntryDialog(null)}
-                style={[styles.chipBtn, { borderColor: theme.colors.border }]}
-              >
-                <Text style={[styles.chipText, { color: theme.colors.textSecondary }]}>
-                  {tMobile(language, 'mobile.projects.cancel')}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={props.onSubmitEntryDialog}
-                style={[styles.saveBtn, { backgroundColor: theme.colors.ctaNeutral }]}
-              >
-                <Text style={[styles.saveText, { color: theme.colors.onCtaNeutral }]}>
-                  {tMobile(language, 'mobile.projects.save')}
-                </Text>
-              </Pressable>
-            </View>
+                  <Pressable
+                    onPress={() => {
+                      setBrowsingMoveDir(false);
+                      props.onSubmitEntryDialog();
+                    }}
+                    style={[styles.saveBtn, { backgroundColor: theme.colors.ctaNeutral }]}
+                  >
+                    <Text style={[styles.saveText, { color: theme.colors.onCtaNeutral }]}>
+                      {tMobile(language, 'mobile.projects.save')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
           </View>
         </KeyboardAvoidingView>
       </SafeModal>

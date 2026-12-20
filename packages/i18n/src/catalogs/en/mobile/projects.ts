@@ -224,7 +224,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.unarchiveProject': 'Unarchive project',
   'mobile.projects.showArchived': 'Archived ({count})',
   'mobile.projects.deleteProjectTitle': 'Remove project',
-  'mobile.projects.deleteProjectDesc': 'Remove "{name}" from TideHand? Your local business files will never be deleted.',
+  'mobile.projects.deleteProjectDesc':
+    'Remove "{name}" from TideHand? Your local business files will never be deleted.',
   'mobile.projects.deleteProjectConfirm': 'Remove',
   'mobile.projects.removeMetadataDirToggle': 'Also move .tidehand/ metadata to Trash',
   'mobile.projects.newThesis': 'Thesis',
@@ -257,4 +258,7 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.sharingExcludedLabel': 'Hidden folders',
   'mobile.projects.sharingSyncExecutors': 'Auto-grant bound BOTs & Groups',
   'mobile.projects.sharingSavedToast': 'Updated sharing for {name}.',
+  'mobile.projects.sharingVersionConflictToast': 'Member permissions changed elsewhere. Refreshed list.',
+  'mobile.projects.scheduleEnabledOn': 'On',
+  'mobile.projects.scheduleEnabledOff': 'Off',
 });

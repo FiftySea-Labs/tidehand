@@ -58,7 +58,6 @@ import {
   togglePinRemoteProjectFile,
   trashRemoteProjectEntry,
   undoRemoteProjectChange,
-  updateRemoteProject,
   updateRemoteProjectFrontmatter,
   uploadRemoteProjectFile,
   writeRemoteProjectFile,
@@ -217,8 +216,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
   );
 
   const listHostDirs = useCallback(
-    async (params?: { path?: string; showHidden?: boolean }) =>
-      listRemoteHostDirs(getActiveRpc(), caps(), params),
+    async (params?: { path?: string; showHidden?: boolean }) => listRemoteHostDirs(getActiveRpc(), caps(), params),
     [getActiveRpc],
   );
 

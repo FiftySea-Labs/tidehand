@@ -258,4 +258,7 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.sharingExcludedLabel': '隐藏子目录',
   'mobile.projects.sharingSyncExecutors': '自动同步关联助手与群聊权限',
   'mobile.projects.sharingSavedToast': '已更新 {name} 的项目共享权限。',
+  'mobile.projects.sharingVersionConflictToast': '成员权限已在别处更新，已自动刷新列表。',
+  'mobile.projects.scheduleEnabledOn': '已启用',
+  'mobile.projects.scheduleEnabledOff': '已暂停',
 });

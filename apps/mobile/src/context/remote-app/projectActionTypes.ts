@@ -1,0 +1,254 @@
+import type { MobileProjectFileUploadParams, MobileProjectFileUploadResult } from '../../features/media/transferClient';
+import type {
+  MobileProjectBacklinkEntry,
+  MobileProjectChangeDetail,
+  MobileProjectChangeSummary,
+  MobileProjectConversationSummary,
+  MobileProjectDetail,
+  MobileProjectDirResponse,
+  MobileProjectFileReadResult,
+  MobileProjectFrontmatterValue,
+  MobileProjectSchedulesSummary,
+  MobileProjectSearchResult,
+  MobileProjectSummary,
+} from '../../features/projects/projectClient';
+import type {
+  MobileProjectMemoryFileSummary,
+  MobileProjectMemoryProposal,
+  MobileProjectPropertiesSummary,
+} from '../../features/projects/projectGovernanceClient';
+import type {
+  MobileProjectAiInlineEditResult,
+  MobileProjectAnalyzeImageResult,
+  MobileProjectPdfInfoResult,
+  MobileProjectRichPreviewResult,
+  MobileProjectThumbResult,
+  MobileProjectTranscribeAudioResult,
+} from '../../features/projects/projectMediaClient';
+import type {
+  MobileHostDirEntry,
+  MobileHostDirListResult,
+  MobileProjectSharingMember,
+  MobileProjectTemplateItem,
+} from '../../features/projects/projectV3Client';
+
+export interface ProjectRemoteAppActions {
+  listProjects: () => Promise<MobileProjectSummary[]>;
+  getProject: (projectId: string) => Promise<MobileProjectDetail>;
+  listProjectDir: (params: {
+    projectId: string;
+    relDir?: string;
+    filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+    sort?: 'name' | 'recent';
+    includeFrontmatter?: boolean;
+  }) => Promise<MobileProjectDirResponse>;
+  readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
+  writeProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+    content: string;
+    expectedSha256?: string;
+    autoTouchFrontmatter?: boolean;
+  }) => Promise<{ relPath: string; sha256: string; bytes: number; mtimeMs: number }>;
+  patchProjectFrontmatter: (params: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, string | string[] | number | boolean | null>;
+    expectedSha256?: string;
+  }) => Promise<{
+    relPath: string;
+    sha256: string;
+    bytes: number;
+    mtimeMs: number;
+    frontmatter?: Record<string, string | string[] | number | boolean>;
+  }>;
+  createProjectEntry: (params: {
+    projectId: string;
+    parentRelDir?: string;
+    name: string;
+    kind: 'md' | 'thesis' | 'csv' | 'folder';
+    initialContent?: string;
+  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
+  uploadProjectFile: (params: MobileProjectFileUploadParams) => Promise<MobileProjectFileUploadResult>;
+  downloadProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+    signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
+  }) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }>;
+  listProjectConversations: (params: {
+    projectId: string;
+    relPath?: string;
+    entityId?: string;
+    query?: string;
+    limit?: number;
+  }) => Promise<MobileProjectConversationSummary[]>;
+  listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
+  listProjectChanges: (projectId: string, limit?: number) => Promise<MobileProjectChangeSummary[]>;
+  getProjectChange: (projectId: string, changeSetId: string) => Promise<MobileProjectChangeDetail>;
+  undoProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
+  reapplyProjectChange: (projectId: string, changeSetId: string) => Promise<unknown>;
+  revertProjectChangeHunk: (params: {
+    projectId: string;
+    changeSetId: string;
+    path: string;
+    hunkIndex: number;
+  }) => Promise<MobileProjectChangeDetail>;
+  getProjectFileThumb: (projectId: string, relPath: string) => Promise<MobileProjectThumbResult>;
+  analyzeProjectImage: (params: {
+    projectId: string;
+    relPath: string;
+    language?: string;
+  }) => Promise<MobileProjectAnalyzeImageResult>;
+  transcribeProjectAudio: (params: {
+    projectId: string;
+    relPath: string;
+    mode?: 'auto' | 'local' | 'cloud';
+    language?: 'auto' | 'zh' | 'en';
+  }) => Promise<MobileProjectTranscribeAudioResult>;
+  previewProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+    sheet?: string;
+  }) => Promise<MobileProjectRichPreviewResult>;
+  getProjectPdfInfo: (projectId: string, relPath: string) => Promise<MobileProjectPdfInfoResult>;
+  runProjectAiInlineEdit: (params: {
+    projectId: string;
+    relPath: string;
+    selectionText: string;
+    instruction: string;
+    prefixContext?: string;
+    suffixContext?: string;
+    requestId?: string;
+    language?: string;
+  }) => Promise<MobileProjectAiInlineEditResult>;
+  cancelProjectAiInlineEdit: (params: { projectId: string; requestId: string }) => Promise<{ cancelled: boolean }>;
+  approveProjectAutomation: (params: { projectId: string; key: string; sha256: string }) => Promise<unknown>;
+  evaluateProjectCrossTopicNudge: (params: {
+    sessionReferencedRelPaths: readonly string[];
+    turnCount: number;
+    openedFileRelPath: string;
+  }) => Promise<{
+    shouldNudge: boolean;
+    currentFocusDir?: string;
+    newTargetDir?: string;
+    newFileRelPath?: string;
+  }>;
+  startProjectWatch: (
+    projectId: string,
+  ) => Promise<{ watchId?: string; active: boolean; stop: () => Promise<void> } | null>;
+  stopProjectWatch: (projectId: string, watchId?: string) => Promise<void>;
+  updateProject: (params: {
+    projectId: string;
+    expectedVersion?: number;
+    name?: string;
+    icon?: string;
+    color?: string;
+    leadBotId?: string;
+    inboxDir?: string;
+    immutableDirs?: string[];
+    autoRolloverEnabled?: boolean;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  archiveProject: (params: { projectId: string; archived: boolean }) => Promise<{ project: MobileProjectSummary }>;
+  deleteProject: (params: { projectId: string; removeMetadataDir?: boolean }) => Promise<{ deleted: boolean }>;
+  linkProjectEntity: (params: {
+    projectId: string;
+    kind: 'bot' | 'group' | 'flow';
+    entityId: string;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  unlinkProjectEntity: (params: {
+    projectId: string;
+    kind: 'bot' | 'group' | 'flow';
+    entityId: string;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  listProjectMemoryFiles: (projectId: string) => Promise<{ files: MobileProjectMemoryFileSummary[] }>;
+  deleteProjectMemoryFile: (projectId: string, fileName: string) => Promise<{ deleted: boolean }>;
+  listProjectMemoryProposals: (
+    projectId: string,
+    status?: 'pending' | 'applied' | 'rejected' | 'all',
+  ) => Promise<{ proposals: MobileProjectMemoryProposal[] }>;
+  applyProjectMemoryProposal: (params: {
+    projectId: string;
+    proposalId: string;
+    editedContent?: string;
+    forceOverwrite?: boolean;
+  }) => Promise<{ applied: boolean; proposal?: MobileProjectMemoryProposal }>;
+  rejectProjectMemoryProposal: (params: {
+    projectId: string;
+    proposalId: string;
+  }) => Promise<{ rejected: boolean; undoToken?: string }>;
+  exportProjectConfigBundle: (projectId: string) => Promise<{ bundle: Record<string, unknown> }>;
+  importProjectConfigBundle: (params: {
+    projectId: string;
+    bundle: Record<string, unknown>;
+  }) => Promise<{ imported: boolean }>;
+  rebuildProjectIndex: (
+    projectId: string,
+  ) => Promise<{ indexedCount: number; updatedCount: number; removedCount: number }>;
+  getProjectPropertiesSummary: (projectId: string) => Promise<MobileProjectPropertiesSummary>;
+  listHostDirs: (params?: { path?: string; showHidden?: boolean }) => Promise<MobileHostDirListResult>;
+  createHostDir: (params: { parentPath: string; name: string }) => Promise<{ entry: MobileHostDirEntry }>;
+  listProjectTemplates: () => Promise<MobileProjectTemplateItem[]>;
+  createProject: (params: {
+    name: string;
+    rootPath: string;
+    leadBotId: string;
+    templateId?: string;
+    icon?: string;
+    color?: string;
+  }) => Promise<{ project: MobileProjectSummary }>;
+  listProjectSharing: (projectId: string) => Promise<{ projectId: string; members: MobileProjectSharingMember[] }>;
+  updateProjectSharing: (params: {
+    projectId: string;
+    principalId: string;
+    expectedVersion?: number;
+    mode: 'none' | 'view_only' | 'collaborate';
+    conversationMode?: 'isolated' | 'shared';
+    excludedSubdirs?: string[];
+    syncBaseExecutors?: boolean;
+  }) => Promise<{ member: MobileProjectSharingMember }>;
+  updateProjectFrontmatter: (params: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, MobileProjectFrontmatterValue | null>;
+    expectedSha256?: string;
+  }) => Promise<{
+    relPath: string;
+    sha256: string;
+    content: string;
+    frontmatter?: Record<string, MobileProjectFrontmatterValue>;
+  }>;
+  renameProjectEntry: (params: {
+    projectId: string;
+    relPath: string;
+    newName: string;
+  }) => Promise<{ oldRelPath: string; newRelPath: string }>;
+  moveProjectEntry: (params: {
+    projectId: string;
+    relPath: string;
+    targetParentRelDir?: string;
+  }) => Promise<{ oldRelPath: string; newRelPath: string }>;
+  trashProjectEntry: (params: { projectId: string; relPath: string }) => Promise<{ relPath: string; trashed: true }>;
+  togglePinProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+  }) => Promise<{ relPath: string; pinned: boolean; pinnedFiles: string[] }>;
+  saveProjectAsset: (params: {
+    projectId: string;
+    currentRelPath?: string;
+    fileName?: string;
+    dataBase64: string;
+  }) => Promise<{ relPath: string; markdownRelPath: string; bytes: number }>;
+  searchProject: (params: { projectId: string; query: string; limit?: number }) => Promise<MobileProjectSearchResult>;
+  listProjectBacklinks: (projectId: string, relPath: string) => Promise<MobileProjectBacklinkEntry[]>;
+  readProjectMemory: (
+    projectId: string,
+    fileName?: string,
+  ) => Promise<{ content: string; sha256: string; bytes: number }>;
+  writeProjectMemory: (params: {
+    projectId: string;
+    content: string;
+    expectedSha256?: string;
+    fileName?: string;
+  }) => Promise<{ sha256: string; bytes: number }>;
+}

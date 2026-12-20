@@ -45,16 +45,17 @@ export interface MobileProjectMemoryFileSummary {
 export interface MobileProjectMemoryProposal {
   id: string;
   projectId: string;
-  targetFile: string;
+  proposerBotId: string;
+  proposerSessionId?: string;
+  targetFileName: string;
   operation: 'append' | 'replace_section' | 'upsert_file';
   sectionHeading?: string;
-  content: string;
+  proposedContent: string;
   rationale?: string;
-  proposerEntityKind?: 'bot' | 'group' | 'subagent';
-  proposerEntityName?: string;
   status: 'pending' | 'applied' | 'rejected';
   baseSha256?: string;
   createdAt: number;
+  resolvedAt?: number;
 }
 
 export interface MobileProjectPropertiesSummary {
@@ -226,7 +227,7 @@ export async function rebuildRemoteProjectIndex(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
   projectId: string,
-): Promise<{ indexedFiles: number }> {
+): Promise<{ indexedCount: number; updatedCount: number; removedCount: number }> {
   const active = assertProjectsV2Supported(rpc, hostCapabilities);
   return active.invoke('projects.index.rebuild', { projectId });
 }

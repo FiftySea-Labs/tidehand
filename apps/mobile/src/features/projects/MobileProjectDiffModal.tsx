@@ -28,6 +28,7 @@ export function MobileProjectDiffModal(props: {
   const [expandedHunks, setExpandedHunks] = useState<Record<string, boolean>>({});
 
   const activeDetail = localDetail && localDetail.id === detail?.id ? localDetail : detail;
+  const monoStyle = { fontFamily: theme.typography.fontMono };
   const diffColor = (type: string) => (type === 'add' ? c.success : type === 'del' ? c.danger : c.textSecondary);
 
   const handleTurnAction = async (kind: 'undo' | 'reapply') => {
@@ -38,7 +39,10 @@ export function MobileProjectDiffModal(props: {
       else await props.onReapplyTurn?.(activeDetail.id);
       if (props.onReloadDetail) setLocalDetail(await props.onReloadDetail(activeDetail.id));
     } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.changeDiffTitle'), err instanceof Error ? err.message : String(err));
+      Alert.alert(
+        tMobile(language, 'mobile.projects.changeDiffTitle'),
+        err instanceof Error ? err.message : String(err),
+      );
     } finally {
       setMutating(false);
     }
@@ -51,7 +55,10 @@ export function MobileProjectDiffModal(props: {
       const updated = await props.onRevertHunk(activeDetail.id, path, hunkIndex);
       setLocalDetail(updated);
     } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.changeDiffTitle'), err instanceof Error ? err.message : String(err));
+      Alert.alert(
+        tMobile(language, 'mobile.projects.changeDiffTitle'),
+        err instanceof Error ? err.message : String(err),
+      );
     } finally {
       setMutating(false);
     }
@@ -152,7 +159,7 @@ export function MobileProjectDiffModal(props: {
                       return (
                         <View key={hunkKey} style={[styles.hunkBlock, { borderTopColor: c.border }]}>
                           <View style={styles.hunkHead}>
-                            <Text style={[styles.codeLine, { color: c.muted, flex: 1 }]} numberOfLines={1}>
+                            <Text style={[styles.codeLine, monoStyle, { color: c.muted, flex: 1 }]} numberOfLines={1}>
                               {hunk.header}
                             </Text>
                             {props.canMutate &&
@@ -174,7 +181,7 @@ export function MobileProjectDiffModal(props: {
                           {visibleLines.map((line, li) => (
                             <Text
                               key={`${hunkKey}-${li}`}
-                              style={[styles.codeLine, { color: diffColor(line.type) }]}
+                              style={[styles.codeLine, monoStyle, { color: diffColor(line.type) }]}
                             >
                               {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
                               {line.text}
@@ -198,7 +205,7 @@ export function MobileProjectDiffModal(props: {
                       );
                     })
                   ) : (
-                    <Text style={[styles.codeLine, { color: c.textSecondary }]}>{fileDiff.unifiedDiff}</Text>
+                    <Text style={[styles.codeLine, monoStyle, { color: c.textSecondary }]}>{fileDiff.unifiedDiff}</Text>
                   )}
                 </View>
               ))}
@@ -260,6 +267,6 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   hunkBtnText: { fontSize: 11, fontWeight: '500' },
-  codeLine: { fontSize: 11.5, lineHeight: 17, fontFamily: 'Menlo' },
+  codeLine: { fontSize: 11.5, lineHeight: 17 },
   expandLink: { fontSize: 12, fontWeight: '500' },
 });

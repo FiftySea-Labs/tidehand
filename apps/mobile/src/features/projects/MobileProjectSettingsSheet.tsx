@@ -28,7 +28,7 @@ import {
   type MobileProjectMemoryFileSummary,
   type MobileProjectMemoryProposal,
 } from './projectGovernanceClient';
-import { MobileProjectDirectoryPickerSheet } from './MobileProjectDirectoryPickerSheet';
+import { MobileProjectDirectoryPickerContent } from './MobileProjectDirectoryPickerSheet';
 import { MobileProjectMemoryPanel } from './MobileProjectMemoryPanel';
 import {
   MobileProjectIdentityBadge,
@@ -68,7 +68,7 @@ export function MobileProjectSettingsSheet(props: {
   onListProposals: () => Promise<{ proposals: MobileProjectMemoryProposal[] }>;
   onApplyProposal: (proposalId: string, forceOverwrite?: boolean) => Promise<void>;
   onRejectProposal: (proposalId: string) => Promise<void>;
-  onRebuildIndex?: () => Promise<{ indexedFiles: number }>;
+  onRebuildIndex?: () => Promise<{ indexedCount: number; updatedCount: number; removedCount: number }>;
   onExportBundle: () => Promise<{ bundle: Record<string, unknown> }>;
   onImportBundle: (bundle: Record<string, unknown>) => Promise<void>;
   onArchiveProject: (archived: boolean) => Promise<void>;
@@ -103,7 +103,13 @@ export function MobileProjectSettingsSheet(props: {
     setImmutableDirs([...(detail?.manifest?.immutableDirs ?? [])]);
     setAutoRollover(detail?.manifest?.autoRolloverEnabled !== false);
     setRemoveMetadata(false);
-  }, [detail?.manifest?.autoRolloverEnabled, detail?.manifest?.immutableDirs, detail?.manifest?.inboxDir, project, props.visible]);
+  }, [
+    detail?.manifest?.autoRolloverEnabled,
+    detail?.manifest?.immutableDirs,
+    detail?.manifest?.inboxDir,
+    project,
+    props.visible,
+  ]);
 
   if (!project) return null;
 
@@ -160,7 +166,10 @@ export function MobileProjectSettingsSheet(props: {
   const handleImportBundle = async () => {
     setBusyAction('import');
     try {
-      const picked = await DocumentPicker.getDocumentAsync({ type: ['application/json', '*/*'], copyToCacheDirectory: true });
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', '*/*'],
+        copyToCacheDirectory: true,
+      });
       if (picked.canceled || !picked.assets?.[0]?.uri) return;
       const raw = await FileSystem.readAsStringAsync(picked.assets[0].uri, { encoding: FileSystem.EncodingType.UTF8 });
       const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -178,7 +187,7 @@ export function MobileProjectSettingsSheet(props: {
     setBusyAction('rebuild');
     try {
       const res = await props.onRebuildIndex();
-      mobileToast.success(tMobile(language, 'mobile.projects.indexRebuiltToast', { count: res.indexedFiles }));
+      mobileToast.success(tMobile(language, 'mobile.projects.indexRebuiltToast', { count: res.indexedCount }));
     } catch (err) {
       Alert.alert(tMobile(language, 'mobile.projects.rebuildIndex'), err instanceof Error ? err.message : String(err));
     } finally {
@@ -216,213 +225,284 @@ export function MobileProjectSettingsSheet(props: {
   const boundBotIds = new Set([project.leadBotId, ...(project.memberBotIds ?? [])]);
   const boundGroupIds = new Set(project.groupChatIds ?? []);
   const boundFlowIds = new Set(project.flowIds ?? []);
+  const botNamesById = new Map(props.allBots.map((b) => [b.id, b.name]));
 
   return (
-    <>
-      <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
-        <View style={[styles.backdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={props.onClose} />
-          <View style={[styles.card, { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder }]}>
-            <View style={[styles.head, { borderBottomColor: c.border }]}>
-              <Text style={[styles.title, { color: c.text }]}>
-                {tMobile(language, 'mobile.projects.settingsTitle')}
-              </Text>
-              <Pressable onPress={props.onClose} hitSlop={8}>
-                <Reicon name="x" color={c.muted} size={16} boxSize={20} />
-              </Pressable>
+    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+      <View style={[styles.backdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={props.onClose} />
+        <View style={[styles.card, { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder }]}>
+          {dirPickerMode !== null ? (
+            <View style={{ padding: 16 }}>
+              <MobileProjectDirectoryPickerContent
+                theme={theme}
+                language={language}
+                title={tMobile(
+                  language,
+                  dirPickerMode === 'inbox' ? 'mobile.projects.inboxDirLabel' : 'mobile.projects.immutableDirsLabel',
+                )}
+                initialDir={dirPickerMode === 'inbox' ? inboxDir : ''}
+                selectedDirs={dirPickerMode === 'immutable' ? immutableDirs : undefined}
+                multiSelect={dirPickerMode === 'immutable'}
+                allowRoot={dirPickerMode === 'inbox'}
+                onListDir={props.onListDir}
+                onSelectSingle={(dir) => setInboxDir(dir)}
+                onToggleMulti={(dir) => {
+                  setImmutableDirs((prev) =>
+                    prev.some((d) => d.toLowerCase() === dir.toLowerCase())
+                      ? prev.filter((d) => d.toLowerCase() !== dir.toLowerCase())
+                      : [...prev, dir],
+                  );
+                }}
+                onDone={() => setDirPickerMode(null)}
+              />
             </View>
+          ) : (
+            <>
+              <View style={[styles.head, { borderBottomColor: c.border }]}>
+                <Text style={[styles.title, { color: c.text }]}>
+                  {tMobile(language, 'mobile.projects.settingsTitle')}
+                </Text>
+                <Pressable onPress={props.onClose} hitSlop={8}>
+                  <Reicon name="x" color={c.muted} size={16} boxSize={20} />
+                </Pressable>
+              </View>
 
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabRow}>
-              {tabs.map(([id, label]) => {
-                const active = tab === id;
-                return (
-                  <Pressable
-                    key={id}
-                    onPress={() => setTab(id)}
-                    style={[
-                      styles.tabChip,
-                      { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
-                    ]}
-                    testID={`projectSettings.tab.${id}`}
-                  >
-                    <Text style={[styles.tabText, { color: active ? c.text : c.muted }]}>{label}</Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-
-            <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-              {tab === 'general' ? (
-                <>
-                  <View style={styles.identityPreviewRow}>
-                    <MobileProjectIdentityBadge
-                      theme={theme}
-                      projectId={project.id}
-                      icon={icon}
-                      color={color}
-                      templateId={project.templateId}
-                      size="lg"
-                    />
-                    <TextInput
-                      value={name}
-                      onChangeText={setName}
-                      placeholder={tMobile(language, 'mobile.projects.projectName')}
-                      placeholderTextColor={c.muted}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabRow}>
+                {tabs.map(([id, label]) => {
+                  const active = tab === id;
+                  return (
+                    <Pressable
+                      key={id}
+                      onPress={() => setTab(id)}
                       style={[
-                        styles.input,
-                        { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+                        styles.tabChip,
+                        { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
                       ]}
-                    />
-                  </View>
+                      testID={`projectSettings.tab.${id}`}
+                    >
+                      <Text style={[styles.tabText, { color: active ? c.text : c.muted }]}>{label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
 
-                  <Text style={[styles.label, { color: c.muted }]}>
-                    {tMobile(language, 'mobile.projects.identityColor')}
-                  </Text>
-                  <View style={styles.chipWrap}>
-                    {MOBILE_PROJECT_TONES.map((tone) => {
-                      const pal = theme.avatarTones[tone] ?? theme.avatarTones.coral;
-                      const selected = color === tone;
-                      return (
-                        <Pressable
-                          key={tone}
-                          onPress={() => setColor(tone)}
-                          style={[
-                            styles.toneDot,
-                            {
-                              backgroundColor: pal.bg,
-                              borderColor: selected ? c.text : c.border,
-                              borderWidth: selected ? 2 : 1,
-                            },
-                          ]}
-                        />
-                      );
-                    })}
-                  </View>
+              <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+                {tab === 'general' ? (
+                  <>
+                    <View style={styles.identityPreviewRow}>
+                      <MobileProjectIdentityBadge
+                        theme={theme}
+                        projectId={project.id}
+                        icon={icon}
+                        color={color}
+                        templateId={project.templateId}
+                        size="lg"
+                      />
+                      <TextInput
+                        value={name}
+                        onChangeText={setName}
+                        placeholder={tMobile(language, 'mobile.projects.projectName')}
+                        placeholderTextColor={c.muted}
+                        style={[
+                          styles.input,
+                          { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+                        ]}
+                      />
+                    </View>
 
-                  <Text style={[styles.label, { color: c.muted }]}>
-                    {tMobile(language, 'mobile.projects.identityIcon')}
-                  </Text>
-                  <View style={styles.chipWrap}>
-                    {MOBILE_PROJECT_ICONS.map((ic) => {
-                      const selected = icon === ic;
-                      return (
-                        <Pressable
-                          key={ic}
-                          onPress={() => setIcon(ic)}
-                          style={[
-                            styles.iconChoice,
-                            {
-                              backgroundColor: selected ? c.selected : c.surfaceL2,
-                              borderColor: selected ? c.text : c.border,
-                            },
-                          ]}
-                        >
-                          <Reicon name={resolveMobileProjectIcon(ic)} color={c.text} size={15} boxSize={18} />
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-
-                  <Text style={[styles.label, { color: c.muted }]}>
-                    {tMobile(language, 'mobile.projects.leadBotLabel')}
-                  </Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                    {props.allBots
-                      .filter((b) => !b.archived)
-                      .map((b) => {
-                        const selected = b.id === leadBotId;
+                    <Text style={[styles.label, { color: c.muted }]}>
+                      {tMobile(language, 'mobile.projects.identityColor')}
+                    </Text>
+                    <View style={styles.chipWrap}>
+                      {MOBILE_PROJECT_TONES.map((tone) => {
+                        const pal = theme.avatarTones[tone] ?? theme.avatarTones.coral;
+                        const selected = color === tone;
                         return (
                           <Pressable
-                            key={b.id}
-                            onPress={() => setLeadBotId(b.id)}
+                            key={tone}
+                            onPress={() => setColor(tone)}
                             style={[
-                              styles.optionChip,
-                              { backgroundColor: selected ? c.selected : c.surfaceL2, borderColor: c.border },
+                              styles.toneDot,
+                              {
+                                backgroundColor: pal.bg,
+                                borderColor: selected ? c.text : c.border,
+                                borderWidth: selected ? 2 : 1,
+                              },
+                            ]}
+                          />
+                        );
+                      })}
+                    </View>
+
+                    <Text style={[styles.label, { color: c.muted }]}>
+                      {tMobile(language, 'mobile.projects.identityIcon')}
+                    </Text>
+                    <View style={styles.chipWrap}>
+                      {MOBILE_PROJECT_ICONS.map((ic) => {
+                        const selected = icon === ic;
+                        return (
+                          <Pressable
+                            key={ic}
+                            onPress={() => setIcon(ic)}
+                            style={[
+                              styles.iconChoice,
+                              {
+                                backgroundColor: selected ? c.selected : c.surfaceL2,
+                                borderColor: selected ? c.text : c.border,
+                              },
                             ]}
                           >
-                            <Text style={[styles.optionText, { color: selected ? c.text : c.textSecondary }]}>
-                              {b.name}
-                            </Text>
+                            <Reicon name={resolveMobileProjectIcon(ic)} color={c.text} size={15} boxSize={18} />
                           </Pressable>
                         );
                       })}
-                  </ScrollView>
-
-                  <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.rowTitle, { color: c.text }]}>
-                        {tMobile(language, 'mobile.projects.inboxDirLabel')}
-                      </Text>
-                      <Text style={[styles.meta, { color: c.muted }]}>
-                        {inboxDir ? `/${inboxDir}` : tMobile(language, 'mobile.projects.backToRoot')}
-                      </Text>
                     </View>
-                    <Pressable
-                      onPress={() => setDirPickerMode('inbox')}
-                      style={[styles.ghostBtn, { borderColor: c.border }]}
-                    >
-                      <Text style={[styles.ghostText, { color: c.text }]}>
-                        {tMobile(language, 'mobile.projects.chooseFolder')}
-                      </Text>
-                    </Pressable>
-                  </View>
 
-                  <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.rowTitle, { color: c.text }]}>
-                        {tMobile(language, 'mobile.projects.immutableDirsLabel')}
-                      </Text>
-                      <Text style={[styles.meta, { color: c.muted }]} numberOfLines={2}>
-                        {immutableDirs.length > 0
-                          ? immutableDirs.join(', ')
-                          : tMobile(language, 'mobile.projects.noneConfigured')}
-                      </Text>
-                    </View>
-                    <Pressable
-                      onPress={() => setDirPickerMode('immutable')}
-                      style={[styles.ghostBtn, { borderColor: c.border }]}
-                    >
-                      <Text style={[styles.ghostText, { color: c.text }]}>
-                        {tMobile(language, 'mobile.projects.chooseFolder')}
-                      </Text>
-                    </Pressable>
-                  </View>
-
-                  <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                    <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
-                      {tMobile(language, 'mobile.projects.autoRolloverLabel')}
+                    <Text style={[styles.label, { color: c.muted }]}>
+                      {tMobile(language, 'mobile.projects.leadBotLabel')}
                     </Text>
-                    <Switch value={autoRollover} onValueChange={setAutoRollover} />
-                  </View>
-
-                  <Pressable
-                    disabled={savingGeneral}
-                    onPress={() => void handleSaveGeneral()}
-                    style={[styles.primaryBtn, { backgroundColor: c.ctaNeutral, opacity: savingGeneral ? 0.55 : 1 }]}
-                    testID="projectSettings.saveGeneral"
-                  >
-                    <Text style={[styles.primaryBtnText, { color: c.onCtaNeutral }]}>
-                      {tMobile(language, savingGeneral ? 'mobile.projects.saving' : 'mobile.projects.save')}
-                    </Text>
-                  </Pressable>
-                </>
-              ) : tab === 'members' ? (
-                <>
-                  <Text style={[styles.label, { color: c.muted }]}>BOTs</Text>
-                  {props.allBots
-                    .filter((b) => !b.archived)
-                    .map((bot) => {
-                      const linked = boundBotIds.has(bot.id);
-                      const isLead = bot.id === project.leadBotId;
-                      return (
-                        <View key={bot.id} style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                          <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
-                            {bot.name}
-                            {isLead ? ` (${tMobile(language, 'mobile.projects.leadBadge')})` : ''}
-                          </Text>
-                          {!isLead ? (
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.chipRow}
+                    >
+                      {props.allBots
+                        .filter((b) => !b.archived)
+                        .map((b) => {
+                          const selected = b.id === leadBotId;
+                          return (
                             <Pressable
-                              onPress={() => void (linked ? props.onUnlinkEntity('bot', bot.id) : props.onLinkEntity('bot', bot.id))}
+                              key={b.id}
+                              onPress={() => setLeadBotId(b.id)}
+                              style={[
+                                styles.optionChip,
+                                { backgroundColor: selected ? c.selected : c.surfaceL2, borderColor: c.border },
+                              ]}
+                            >
+                              <Text style={[styles.optionText, { color: selected ? c.text : c.textSecondary }]}>
+                                {b.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                    </ScrollView>
+
+                    <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.rowTitle, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.inboxDirLabel')}
+                        </Text>
+                        <Text style={[styles.meta, { color: c.muted }]}>
+                          {inboxDir ? `/${inboxDir}` : tMobile(language, 'mobile.projects.backToRoot')}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => setDirPickerMode('inbox')}
+                        style={[styles.ghostBtn, { borderColor: c.border }]}
+                      >
+                        <Text style={[styles.ghostText, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.chooseFolder')}
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.rowTitle, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.immutableDirsLabel')}
+                        </Text>
+                        <Text style={[styles.meta, { color: c.muted }]} numberOfLines={2}>
+                          {immutableDirs.length > 0
+                            ? immutableDirs.join(', ')
+                            : tMobile(language, 'mobile.projects.noneConfigured')}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => setDirPickerMode('immutable')}
+                        style={[styles.ghostBtn, { borderColor: c.border }]}
+                      >
+                        <Text style={[styles.ghostText, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.chooseFolder')}
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                      <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
+                        {tMobile(language, 'mobile.projects.autoRolloverLabel')}
+                      </Text>
+                      <Switch value={autoRollover} onValueChange={setAutoRollover} />
+                    </View>
+
+                    <Pressable
+                      disabled={savingGeneral}
+                      onPress={() => void handleSaveGeneral()}
+                      style={[styles.primaryBtn, { backgroundColor: c.ctaNeutral, opacity: savingGeneral ? 0.55 : 1 }]}
+                      testID="projectSettings.saveGeneral"
+                    >
+                      <Text style={[styles.primaryBtnText, { color: c.onCtaNeutral }]}>
+                        {tMobile(language, savingGeneral ? 'mobile.projects.saving' : 'mobile.projects.save')}
+                      </Text>
+                    </Pressable>
+                  </>
+                ) : tab === 'members' ? (
+                  <>
+                    <Text style={[styles.label, { color: c.muted }]}>BOTs</Text>
+                    {props.allBots
+                      .filter((b) => !b.archived)
+                      .map((bot) => {
+                        const linked = boundBotIds.has(bot.id);
+                        const isLead = bot.id === project.leadBotId;
+                        return (
+                          <View
+                            key={bot.id}
+                            style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+                          >
+                            <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
+                              {bot.name}
+                              {isLead ? ` (${tMobile(language, 'mobile.projects.leadBadge')})` : ''}
+                            </Text>
+                            {!isLead ? (
+                              <Pressable
+                                onPress={() =>
+                                  void (linked
+                                    ? props.onUnlinkEntity('bot', bot.id)
+                                    : props.onLinkEntity('bot', bot.id))
+                                }
+                                style={[
+                                  styles.ghostBtn,
+                                  { borderColor: c.border, backgroundColor: linked ? c.selected : 'transparent' },
+                                ]}
+                              >
+                                <Text style={[styles.ghostText, { color: c.text }]}>
+                                  {tMobile(language, linked ? 'mobile.projects.unlink' : 'mobile.projects.link')}
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        );
+                      })}
+
+                    <Text style={[styles.label, { color: c.muted }]}>
+                      {tMobile(language, 'mobile.workspace.groups')}
+                    </Text>
+                    {props.allGroups
+                      .filter((g) => !g.archived)
+                      .map((g) => {
+                        const linked = boundGroupIds.has(g.id);
+                        return (
+                          <View
+                            key={g.id}
+                            style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+                          >
+                            <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
+                              {g.name}
+                            </Text>
+                            <Pressable
+                              onPress={() =>
+                                void (linked ? props.onUnlinkEntity('group', g.id) : props.onLinkEntity('group', g.id))
+                              }
                               style={[
                                 styles.ghostBtn,
                                 { borderColor: c.border, backgroundColor: linked ? c.selected : 'transparent' },
@@ -432,218 +512,173 @@ export function MobileProjectSettingsSheet(props: {
                                 {tMobile(language, linked ? 'mobile.projects.unlink' : 'mobile.projects.link')}
                               </Text>
                             </Pressable>
-                          ) : null}
-                        </View>
-                      );
-                    })}
+                          </View>
+                        );
+                      })}
 
-                  <Text style={[styles.label, { color: c.muted }]}>
-                    {tMobile(language, 'mobile.workspace.groups')}
-                  </Text>
-                  {props.allGroups
-                    .filter((g) => !g.archived)
-                    .map((g) => {
-                      const linked = boundGroupIds.has(g.id);
-                      return (
-                        <View key={g.id} style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                          <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
-                            {g.name}
-                          </Text>
-                          <Pressable
-                            onPress={() => void (linked ? props.onUnlinkEntity('group', g.id) : props.onLinkEntity('group', g.id))}
-                            style={[
-                              styles.ghostBtn,
-                              { borderColor: c.border, backgroundColor: linked ? c.selected : 'transparent' },
-                            ]}
+                    <Text style={[styles.label, { color: c.muted }]}>
+                      {tMobile(language, 'mobile.projects.tabFlows')}
+                    </Text>
+                    {props.allFlows
+                      .filter((f) => !f.archived)
+                      .map((f) => {
+                        const linked = boundFlowIds.has(f.id);
+                        return (
+                          <View
+                            key={f.id}
+                            style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
                           >
-                            <Text style={[styles.ghostText, { color: c.text }]}>
-                              {tMobile(language, linked ? 'mobile.projects.unlink' : 'mobile.projects.link')}
+                            <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
+                              {f.name}
                             </Text>
-                          </Pressable>
-                        </View>
-                      );
-                    })}
+                            <Pressable
+                              onPress={() =>
+                                void (linked ? props.onUnlinkEntity('flow', f.id) : props.onLinkEntity('flow', f.id))
+                              }
+                              style={[
+                                styles.ghostBtn,
+                                { borderColor: c.border, backgroundColor: linked ? c.selected : 'transparent' },
+                              ]}
+                            >
+                              <Text style={[styles.ghostText, { color: c.text }]}>
+                                {tMobile(language, linked ? 'mobile.projects.unlink' : 'mobile.projects.link')}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        );
+                      })}
+                  </>
+                ) : tab === 'memory' ? (
+                  <MobileProjectMemoryPanel
+                    theme={theme}
+                    language={language}
+                    projectId={project.id}
+                    botNamesById={botNamesById}
+                    onReadMemory={props.onReadMemory}
+                    onWriteMemory={props.onWriteMemory}
+                    onListMemoryFiles={props.onListMemoryFiles}
+                    onDeleteMemoryFile={props.onDeleteMemoryFile}
+                    onListProposals={props.onListProposals}
+                    onApplyProposal={props.onApplyProposal}
+                    onRejectProposal={props.onRejectProposal}
+                  />
+                ) : tab === 'sharing' && props.sharingSlot ? (
+                  props.sharingSlot
+                ) : (
+                  <>
+                    {props.supportsV2 && props.onRebuildIndex ? (
+                      <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                        <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
+                          {tMobile(language, 'mobile.projects.rebuildIndex')}
+                        </Text>
+                        <Pressable
+                          disabled={Boolean(busyAction)}
+                          onPress={() => void handleRebuildIndex()}
+                          style={[styles.ghostBtn, { borderColor: c.border }]}
+                        >
+                          {busyAction === 'rebuild' ? (
+                            <ActivityIndicator size="small" color={c.accent} />
+                          ) : (
+                            <Text style={[styles.ghostText, { color: c.text }]}>
+                              {tMobile(language, 'mobile.projects.runFlow')}
+                            </Text>
+                          )}
+                        </Pressable>
+                      </View>
+                    ) : null}
 
-                  <Text style={[styles.label, { color: c.muted }]}>
-                    {tMobile(language, 'mobile.projects.tabFlows')}
-                  </Text>
-                  {props.allFlows
-                    .filter((f) => !f.archived)
-                    .map((f) => {
-                      const linked = boundFlowIds.has(f.id);
-                      return (
-                        <View key={f.id} style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                          <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
-                            {f.name}
-                          </Text>
-                          <Pressable
-                            onPress={() => void (linked ? props.onUnlinkEntity('flow', f.id) : props.onLinkEntity('flow', f.id))}
-                            style={[
-                              styles.ghostBtn,
-                              { borderColor: c.border, backgroundColor: linked ? c.selected : 'transparent' },
-                            ]}
-                          >
-                            <Text style={[styles.ghostText, { color: c.text }]}>
-                              {tMobile(language, linked ? 'mobile.projects.unlink' : 'mobile.projects.link')}
-                            </Text>
-                          </Pressable>
-                        </View>
-                      );
-                    })}
-                </>
-              ) : tab === 'memory' ? (
-                <MobileProjectMemoryPanel
-                  theme={theme}
-                  language={language}
-                  projectId={project.id}
-                  onReadMemory={props.onReadMemory}
-                  onWriteMemory={props.onWriteMemory}
-                  onListMemoryFiles={props.onListMemoryFiles}
-                  onDeleteMemoryFile={props.onDeleteMemoryFile}
-                  onListProposals={props.onListProposals}
-                  onApplyProposal={props.onApplyProposal}
-                  onRejectProposal={props.onRejectProposal}
-                />
-              ) : tab === 'sharing' && props.sharingSlot ? (
-                <>{props.sharingSlot}</>
-              ) : (
-                <>
-                  {props.supportsV2 && props.onRebuildIndex ? (
                     <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
                       <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
-                        {tMobile(language, 'mobile.projects.rebuildIndex')}
+                        {tMobile(language, 'mobile.projects.exportBundle')}
                       </Text>
                       <Pressable
                         disabled={Boolean(busyAction)}
-                        onPress={() => void handleRebuildIndex()}
+                        onPress={() => void handleExportBundle()}
                         style={[styles.ghostBtn, { borderColor: c.border }]}
                       >
-                        {busyAction === 'rebuild' ? (
-                          <ActivityIndicator size="small" color={c.accent} />
-                        ) : (
-                          <Text style={[styles.ghostText, { color: c.text }]}>
-                            {tMobile(language, 'mobile.projects.runFlow')}
-                          </Text>
-                        )}
+                        <Text style={[styles.ghostText, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.exportShare')}
+                        </Text>
                       </Pressable>
                     </View>
-                  ) : null}
 
-                  <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                    <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
-                      {tMobile(language, 'mobile.projects.exportBundle')}
-                    </Text>
-                    <Pressable
-                      disabled={Boolean(busyAction)}
-                      onPress={() => void handleExportBundle()}
-                      style={[styles.ghostBtn, { borderColor: c.border }]}
-                    >
-                      <Text style={[styles.ghostText, { color: c.text }]}>
-                        {tMobile(language, 'mobile.projects.exportShare')}
+                    <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                      <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
+                        {tMobile(language, 'mobile.projects.importBundle')}
                       </Text>
-                    </Pressable>
-                  </View>
+                      <Pressable
+                        disabled={Boolean(busyAction)}
+                        onPress={() => void handleImportBundle()}
+                        style={[styles.ghostBtn, { borderColor: c.border }]}
+                      >
+                        <Text style={[styles.ghostText, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.select')}
+                        </Text>
+                      </Pressable>
+                    </View>
 
-                  <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                    <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
-                      {tMobile(language, 'mobile.projects.importBundle')}
-                    </Text>
-                    <Pressable
-                      disabled={Boolean(busyAction)}
-                      onPress={() => void handleImportBundle()}
-                      style={[styles.ghostBtn, { borderColor: c.border }]}
-                    >
-                      <Text style={[styles.ghostText, { color: c.text }]}>
-                        {tMobile(language, 'mobile.projects.select')}
-                      </Text>
-                    </Pressable>
-                  </View>
-
-                  <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                    <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
-                      {tMobile(
-                        language,
-                        project.archived ? 'mobile.projects.unarchiveProject' : 'mobile.projects.archiveProject',
-                      )}
-                    </Text>
-                    <Pressable
-                      disabled={Boolean(busyAction)}
-                      onPress={() => {
-                        setBusyAction('archive');
-                        void props
-                          .onArchiveProject(!project.archived)
-                          .then(() => {
-                            mobileToast.success(tMobile(language, 'mobile.projects.saved'));
-                            props.onClose();
-                          })
-                          .catch((err) =>
-                            Alert.alert(
-                              tMobile(language, 'mobile.projects.settingsTitle'),
-                              err instanceof Error ? err.message : String(err),
-                            ),
-                          )
-                          .finally(() => setBusyAction(null));
-                      }}
-                      style={[styles.ghostBtn, { borderColor: c.border }]}
-                    >
-                      <Text style={[styles.ghostText, { color: c.text }]}>
+                    <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                      <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
                         {tMobile(
                           language,
                           project.archived ? 'mobile.projects.unarchiveProject' : 'mobile.projects.archiveProject',
                         )}
                       </Text>
-                    </Pressable>
-                  </View>
-
-                  <View style={[styles.dangerCard, { borderColor: c.danger, backgroundColor: c.surfaceL2 }]}>
-                    <View style={styles.dangerToggleRow}>
-                      <Text style={[styles.meta, { color: c.textSecondary, flex: 1 }]}>
-                        {tMobile(language, 'mobile.projects.removeMetadataDirToggle')}
-                      </Text>
-                      <Switch value={removeMetadata} onValueChange={setRemoveMetadata} />
+                      <Pressable
+                        disabled={Boolean(busyAction)}
+                        onPress={() => {
+                          setBusyAction('archive');
+                          void props
+                            .onArchiveProject(!project.archived)
+                            .then(() => {
+                              mobileToast.success(tMobile(language, 'mobile.projects.saved'));
+                              props.onClose();
+                            })
+                            .catch((err) =>
+                              Alert.alert(
+                                tMobile(language, 'mobile.projects.settingsTitle'),
+                                err instanceof Error ? err.message : String(err),
+                              ),
+                            )
+                            .finally(() => setBusyAction(null));
+                        }}
+                        style={[styles.ghostBtn, { borderColor: c.border }]}
+                      >
+                        <Text style={[styles.ghostText, { color: c.text }]}>
+                          {tMobile(
+                            language,
+                            project.archived ? 'mobile.projects.unarchiveProject' : 'mobile.projects.archiveProject',
+                          )}
+                        </Text>
+                      </Pressable>
                     </View>
-                    <Pressable
-                      disabled={Boolean(busyAction)}
-                      onPress={handleDeleteConfirm}
-                      style={[styles.dangerBtn, { borderColor: c.danger }]}
-                      testID="projectSettings.deleteProject"
-                    >
-                      <Text style={[styles.dangerBtnText, { color: c.danger }]}>
-                        {tMobile(language, 'mobile.projects.deleteProjectTitle')}
-                      </Text>
-                    </Pressable>
-                  </View>
-                </>
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </SafeModal>
 
-      <MobileProjectDirectoryPickerSheet
-        visible={dirPickerMode !== null}
-        theme={theme}
-        language={language}
-        title={tMobile(
-          language,
-          dirPickerMode === 'inbox' ? 'mobile.projects.inboxDirLabel' : 'mobile.projects.immutableDirsLabel',
-        )}
-        initialDir={dirPickerMode === 'inbox' ? inboxDir : ''}
-        selectedDirs={dirPickerMode === 'immutable' ? immutableDirs : undefined}
-        multiSelect={dirPickerMode === 'immutable'}
-        allowRoot={dirPickerMode === 'inbox'}
-        onListDir={props.onListDir}
-        onSelectSingle={(dir) => setInboxDir(dir)}
-        onToggleMulti={(dir) => {
-          setImmutableDirs((prev) =>
-            prev.some((d) => d.toLowerCase() === dir.toLowerCase())
-              ? prev.filter((d) => d.toLowerCase() !== dir.toLowerCase())
-              : [...prev, dir],
-          );
-        }}
-        onClose={() => setDirPickerMode(null)}
-      />
-    </>
+                    <View style={[styles.dangerCard, { borderColor: c.danger, backgroundColor: c.surfaceL2 }]}>
+                      <View style={styles.dangerToggleRow}>
+                        <Text style={[styles.meta, { color: c.textSecondary, flex: 1 }]}>
+                          {tMobile(language, 'mobile.projects.removeMetadataDirToggle')}
+                        </Text>
+                        <Switch value={removeMetadata} onValueChange={setRemoveMetadata} />
+                      </View>
+                      <Pressable
+                        disabled={Boolean(busyAction)}
+                        onPress={handleDeleteConfirm}
+                        style={[styles.dangerBtn, { borderColor: c.danger }]}
+                        testID="projectSettings.deleteProject"
+                      >
+                        <Text style={[styles.dangerBtnText, { color: c.danger }]}>
+                          {tMobile(language, 'mobile.projects.deleteProjectTitle')}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </>
+                )}
+              </ScrollView>
+            </>
+          )}
+        </View>
+      </View>
+    </SafeModal>
   );
 }
 

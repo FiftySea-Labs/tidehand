@@ -6,6 +6,7 @@ import { HighlightedCodeText } from '../../components/rich-content/HighlightedCo
 import { MobileVideoPlayer } from '../../components/rich-content/MobileVideoPlayer';
 import { SandboxedWebView } from '../../components/rich-content/SandboxedWebView';
 import { mobileToast } from '../../components/toast';
+import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../attention/attentionStore';
 import { shareFileSafely } from '../media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
@@ -19,14 +20,13 @@ import {
   type MobileProjectRichPreviewResult,
 } from './projectMediaClient';
 
-const ZERO_EGRESS_CSP =
-  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;">`;
-
-function wrapZeroEgressHtml(rawHtml: string): string {
-  if (/<head[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${ZERO_EGRESS_CSP}`);
-  }
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${ZERO_EGRESS_CSP}</head><body>${rawHtml}</body></html>`;
+/**
+ * Wraps project HTML through the canonical zero-egress artifact sandbox
+ * (`default-src 'none'; base-uri 'none'; form-action 'none'; ...`) so HTML comments
+ * or injected tags can never bypass CSP.
+ */
+export function buildSafeProjectHtmlPreview(rawHtml: string): string {
+  return buildSandboxedArtifactHtml(rawHtml);
 }
 
 export function MobileProjectCsvView(props: {
@@ -45,7 +45,13 @@ export function MobileProjectCsvView(props: {
   const filteredRows = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const list = q
-      ? rawRows.filter((row) => row.some((cell) => String(cell ?? '').toLowerCase().includes(q)))
+      ? rawRows.filter((row) =>
+          row.some((cell) =>
+            String(cell ?? '')
+              .toLowerCase()
+              .includes(q),
+          ),
+        )
       : [...rawRows];
     if (sortCol !== null) {
       list.sort((a, b) => {
@@ -92,7 +98,10 @@ export function MobileProjectCsvView(props: {
           />
         </View>
         {file.content ? (
-          <Pressable onPress={copyCsv} style={[styles.ghostBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+          <Pressable
+            onPress={copyCsv}
+            style={[styles.ghostBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+          >
             <Text style={[styles.ghostText, { color: c.textSecondary }]}>
               {tMobile(language, 'mobile.projects.copyCsv')}
             </Text>
@@ -250,14 +259,7 @@ export function MobileProjectRichPreview(props: {
       );
     }
     if (videoUri) {
-      return (
-        <MobileVideoPlayer
-          uri={videoUri}
-          name={file.name}
-          mimeType={file.mimeType}
-          language={language}
-        />
-      );
+      return <MobileVideoPlayer uri={videoUri} name={file.name} mimeType={file.mimeType} language={language} />;
     }
   }
 
@@ -273,10 +275,14 @@ export function MobileProjectRichPreview(props: {
     return (
       <View style={[styles.htmlShell, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
         <SandboxedWebView
-          source={{ html: wrapZeroEgressHtml(preview.text) }}
+          source={{ html: buildSafeProjectHtmlPreview(preview.text) }}
           style={{ height: 480, width: '100%' }}
           javaScriptEnabled={false}
+          domStorageEnabled={false}
+          allowFileAccess={false}
+          mixedContentMode="never"
           originWhitelist={['about:blank']}
+          onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
         />
       </View>
     );
@@ -284,11 +290,15 @@ export function MobileProjectRichPreview(props: {
 
   if (preview?.previewKind === 'sheet' && preview.sheet) {
     const sh = preview.sheet;
+    const sheetNames = Array.isArray(sh.sheets) ? sh.sheets : [];
+    const allRows = Array.isArray(sh.rows) ? sh.rows : [];
+    const headerRow = allRows[0] ?? [];
+    const bodyRows = allRows.slice(1);
     return (
       <View style={styles.root}>
-        {sh.sheetNames.length > 1 ? (
+        {sheetNames.length > 1 ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sheetTabs}>
-            {sh.sheetNames.map((name) => {
+            {sheetNames.map((name) => {
               const active = name === sh.activeSheet;
               return (
                 <Pressable
@@ -307,18 +317,20 @@ export function MobileProjectRichPreview(props: {
         ) : null}
         <ScrollView horizontal showsHorizontalScrollIndicator>
           <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-            <View style={[styles.tableRow, { backgroundColor: c.quiet, borderBottomColor: c.border }]}>
-              {sh.headers.map((h, i) => (
-                <Text key={`sh-${i}`} style={[styles.csvCell, styles.csvHeaderText, { color: c.textSecondary }]}>
-                  {h}
-                </Text>
-              ))}
-            </View>
-            {sh.rows.map((r, ri) => (
+            {headerRow.length > 0 ? (
+              <View style={[styles.tableRow, { backgroundColor: c.quiet, borderBottomColor: c.border }]}>
+                {headerRow.map((h, i) => (
+                  <Text key={`sh-${i}`} style={[styles.csvCell, styles.csvHeaderText, { color: c.textSecondary }]}>
+                    {String(h ?? '')}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            {bodyRows.map((r, ri) => (
               <View key={`sr-${ri}`} style={[styles.tableRow, { borderBottomColor: c.border }]}>
-                {r.map((cell, ci) => (
+                {(Array.isArray(r) ? r : []).map((cell, ci) => (
                   <Text key={`sc-${ci}`} style={[styles.csvCell, styles.csvCellText, { color: c.text }]}>
-                    {cell}
+                    {String(cell ?? '')}
                   </Text>
                 ))}
               </View>
@@ -332,7 +344,7 @@ export function MobileProjectRichPreview(props: {
   if (preview?.previewKind === 'docx' && preview.docx) {
     return (
       <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, gap: 10 }]}>
-        {preview.docx.paragraphs.map((p, idx) => (
+        {(Array.isArray(preview.docx.paragraphs) ? preview.docx.paragraphs : []).map((p, idx) => (
           <Text key={`dp-${idx}`} selectable style={[styles.prose, { color: c.text }]}>
             {p}
           </Text>
@@ -344,12 +356,12 @@ export function MobileProjectRichPreview(props: {
   if (preview?.previewKind === 'pptx' && preview.pptx) {
     return (
       <View style={styles.root}>
-        {preview.pptx.slides.map((slide) => (
+        {(Array.isArray(preview.pptx.slides) ? preview.pptx.slides : []).map((slide) => (
           <View key={slide.index} style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
             <Text style={[styles.meta, { color: c.muted }]}>
               #{slide.index} {slide.title ? `· ${slide.title}` : ''}
             </Text>
-            {slide.texts.map((line, i) => (
+            {(Array.isArray(slide.lines) ? slide.lines : []).map((line, i) => (
               <Text key={`sl-${slide.index}-${i}`} selectable style={[styles.prose, { color: c.text }]}>
                 {line}
               </Text>
@@ -371,7 +383,10 @@ export function MobileProjectRichPreview(props: {
         <Pressable
           disabled={sharing}
           onPress={() => void handleDownloadAndShare()}
-          style={[styles.ctaBtn, { backgroundColor: c.ctaNeutral, alignSelf: 'flex-start', opacity: sharing ? 0.6 : 1 }]}
+          style={[
+            styles.ctaBtn,
+            { backgroundColor: c.ctaNeutral, alignSelf: 'flex-start', opacity: sharing ? 0.6 : 1 },
+          ]}
           testID="projectBinary.downloadShare"
         >
           <Reicon name="share" color={c.onCtaNeutral} size={13} boxSize={16} />

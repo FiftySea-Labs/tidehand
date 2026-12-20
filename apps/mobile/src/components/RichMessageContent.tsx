@@ -42,6 +42,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
 import { InteractiveUiBlockCard } from './attention-card/InteractiveUiBlockCard';
 import { parseProjectWikiLinkUrl } from '../features/projects/projectMarkdownHelpers';
+import { richMessageContentStyles as styles } from './rich-content/richMessageContentStyles';
 import { Reicon, type ReiconName } from './Reicon';
 import { HighlightedCodeText } from './rich-content/HighlightedCodeText';
 import { CollapsibleCodeBlock } from './rich-content/MobileCollapsibleCodeBlock';
@@ -1150,75 +1151,4 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
       </View>
     </StreamRevealProvider>
   );
-});
-
-const styles = StyleSheet.create({
-  root: { gap: 10 },
-  hr: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 4 },
-  mathBlock: {
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  codeBlock: {
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  codeHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  copyBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  tableWrap: {
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  tableScrollContent: { flexGrow: 1, minWidth: '100%' },
-  tableInner: { minWidth: '100%' },
-  tableRow: { flexDirection: 'row', width: '100%', borderBottomWidth: StyleSheet.hairlineWidth },
-  tableCell: { paddingHorizontal: 12, paddingVertical: 9, flexShrink: 0 },
-  quote: {
-    borderLeftWidth: 3,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  list: { gap: 6 },
-  listRow: { flexDirection: 'row', alignItems: 'flex-start' },
-  taskBox: {
-    width: 15,
-    height: 15,
-    borderRadius: 4,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 4,
-    marginRight: 8,
-  },
-  inlineLinkIconWrap: {
-    width: 16,
-    height: 13,
-    paddingRight: 3,
-    alignItems: 'center',
-    justifyContent: 'center',
-    transform: [{ translateY: 1.5 }],
-  },
-  inlineChipPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    marginHorizontal: 2,
-    borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 320,
-    overflow: 'hidden',
-    transform: [{ translateY: 2.5 }],
-  },
 });

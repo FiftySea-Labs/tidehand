@@ -46,9 +46,7 @@ export function MobileProjectConversationsSheet(props: {
           ]}
         >
           <View style={[styles.header, { borderBottomColor: c.border }]}>
-            <Text style={[styles.title, { color: c.text }]}>
-              {tMobile(language, 'mobile.projects.historyTitle')}
-            </Text>
+            <Text style={[styles.title, { color: c.text }]}>{tMobile(language, 'mobile.projects.historyTitle')}</Text>
             <View style={styles.headerActions}>
               {props.canCreateNewChat ? (
                 <Pressable

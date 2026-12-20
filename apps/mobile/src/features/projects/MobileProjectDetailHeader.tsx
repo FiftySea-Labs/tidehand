@@ -59,11 +59,7 @@ export function MobileProjectDetailHeader(props: {
         />
       ) : null}
 
-      <Pressable
-        disabled={!props.onSwitchProject}
-        onPress={props.onSwitchProject}
-        style={styles.headerTitleBox}
-      >
+      <Pressable disabled={!props.onSwitchProject} onPress={props.onSwitchProject} style={styles.headerTitleBox}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
           <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
             {detail?.project.name ?? tMobile(language, 'mobile.projects.title')}

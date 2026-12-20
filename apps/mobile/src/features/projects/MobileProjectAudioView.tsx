@@ -1,6 +1,6 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import { mobileToast } from '../../components/toast';
@@ -57,18 +57,45 @@ function NativeAudioPlayerBar(props: {
     p.loop = false;
   });
 
+  // Pause playback when switching files, unmounting, or backgrounding the app.
   useEffect(() => {
-    const timer = setInterval(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        try {
+          player.pause();
+          setPlaying(false);
+        } catch {
+          // Ignore pause errors on disposed player.
+        }
+      }
+    });
+    return () => {
+      sub.remove();
       try {
-        setPlaying(Boolean(player.playing));
+        player.pause();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
+  }, [player]);
+
+  // Poll progress only while actively playing (syncs once on mount/uri change for initial duration).
+  useEffect(() => {
+    const sync = () => {
+      try {
+        const isNowPlaying = Boolean(player.playing);
+        setPlaying(isNowPlaying);
         setCurrentSec(Number(player.currentTime) || 0);
         setDurationSec(Number(player.duration) || 0);
       } catch {
         // Ignore transient player state reads.
       }
-    }, 350);
+    };
+    sync();
+    if (!playing) return;
+    const timer = setInterval(sync, 400);
     return () => clearInterval(timer);
-  }, [player]);
+  }, [player, playing]);
 
   useEffect(() => {
     if (!seekTarget) return;
@@ -236,7 +263,10 @@ export function MobileProjectAudioView(props: {
       }
       mobileToast.success(tMobile(language, 'mobile.projects.transcribeDoneToast'));
     } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.transcribeAudio'), err instanceof Error ? err.message : String(err));
+      Alert.alert(
+        tMobile(language, 'mobile.projects.transcribeAudio'),
+        err instanceof Error ? err.message : String(err),
+      );
     } finally {
       setTranscribing(false);
     }
@@ -264,7 +294,10 @@ export function MobileProjectAudioView(props: {
               <Reicon name="mic" color={c.onCtaNeutral} size={13} boxSize={16} />
             )}
             <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
-              {tMobile(language, transcribing ? 'mobile.projects.transcribingAudio' : 'mobile.projects.transcribeAudio')}
+              {tMobile(
+                language,
+                transcribing ? 'mobile.projects.transcribingAudio' : 'mobile.projects.transcribeAudio',
+              )}
             </Text>
           </Pressable>
         ) : null}
@@ -277,7 +310,9 @@ export function MobileProjectAudioView(props: {
           </Text>
         </View>
       ) : downloading ? (
-        <View style={[styles.playerCard, { backgroundColor: c.surfaceL2, borderColor: c.border, alignItems: 'center' }]}>
+        <View
+          style={[styles.playerCard, { backgroundColor: c.surfaceL2, borderColor: c.border, alignItems: 'center' }]}
+        >
           <ActivityIndicator size="small" color={c.accent} />
           <Text style={[styles.meta, { color: c.muted }]}>
             {tMobile(language, 'mobile.projects.mediaDownloading', { percent: downloadPct })}

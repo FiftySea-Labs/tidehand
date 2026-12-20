@@ -4,11 +4,7 @@ import { Reicon } from '../../components/Reicon';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectFileEntry } from './projectClient';
-import {
-  getCachedProjectThumb,
-  isProjectImageExt,
-  setCachedProjectThumb,
-} from './projectMediaClient';
+import { getCachedProjectThumb, isProjectImageExt, setCachedProjectThumb } from './projectMediaClient';
 
 const MAX_CONCURRENT_THUMBS = 4;
 
@@ -38,6 +34,16 @@ export function MobileProjectGalleryView(props: {
 
   const relKey = images.map((i) => i.relPath).join('\u0000');
 
+  // Evict component-local thumbnail state immediately whenever the ACL fence or project changes.
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    for (const img of images) {
+      const hit = getCachedProjectThumb(fenceKey, projectId, img.relPath);
+      if (hit) next[img.relPath] = hit;
+    }
+    setThumbs(next);
+  }, [fenceKey, projectId]);
+
   useEffect(() => {
     let cancelled = false;
     const pending = images.filter((img) => !getCachedProjectThumb(fenceKey, projectId, img.relPath));
@@ -66,9 +72,7 @@ export function MobileProjectGalleryView(props: {
   }, [fenceKey, onLoadThumb, projectId, relKey]);
 
   if (images.length === 0) {
-    return (
-      <Text style={[styles.empty, { color: c.muted }]}>{tMobile(language, 'mobile.projects.galleryEmpty')}</Text>
-    );
+    return <Text style={[styles.empty, { color: c.muted }]}>{tMobile(language, 'mobile.projects.galleryEmpty')}</Text>;
   }
 
   const tileWidthPct = `${Math.floor(10000 / columns) / 100}%` as `${number}%`;

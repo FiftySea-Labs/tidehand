@@ -18,15 +18,8 @@ import type { MobileBotSummary } from '../bots/botChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
 import { MOBILE_PROJECT_ICONS, MOBILE_PROJECT_TONES } from './projectGovernanceClient';
-import {
-  MobileProjectIdentityBadge,
-  resolveMobileProjectIcon,
-} from './MobileProjectPrimitives';
-import type {
-  MobileHostDirEntry,
-  MobileHostDirListResult,
-  MobileProjectTemplateItem,
-} from './projectV3Client';
+import { MobileProjectIdentityBadge, resolveMobileProjectIcon } from './MobileProjectPrimitives';
+import type { MobileHostDirEntry, MobileHostDirListResult, MobileProjectTemplateItem } from './projectV3Client';
 
 export function MobileProjectCreateSheet(props: {
   visible: boolean;
@@ -159,7 +152,10 @@ export function MobileProjectCreateSheet(props: {
                 </Pressable>
               ) : null}
               <Text style={[styles.title, { color: c.text }]}>
-                {tMobile(language, step === 'folder' ? 'mobile.projects.pickHostFolderTitle' : 'mobile.projects.createTitle')}
+                {tMobile(
+                  language,
+                  step === 'folder' ? 'mobile.projects.pickHostFolderTitle' : 'mobile.projects.createTitle',
+                )}
               </Text>
             </View>
             <Pressable onPress={props.onClose} hitSlop={8}>
@@ -224,14 +220,21 @@ export function MobileProjectCreateSheet(props: {
                   onChangeText={setNewFolderName}
                   placeholder={tMobile(language, 'mobile.projects.newHostFolderPlaceholder')}
                   placeholderTextColor={c.muted}
-                  style={[styles.input, { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
+                  style={[
+                    styles.input,
+                    { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+                  ]}
                 />
                 <Pressable
                   disabled={!newFolderName.trim() || creatingDir}
                   onPress={() => void handleCreateSubfolder()}
                   style={[
                     styles.ghostBtn,
-                    { borderColor: c.border, backgroundColor: c.surfaceL2, opacity: !newFolderName.trim() || creatingDir ? 0.5 : 1 },
+                    {
+                      borderColor: c.border,
+                      backgroundColor: c.surfaceL2,
+                      opacity: !newFolderName.trim() || creatingDir ? 0.5 : 1,
+                    },
                   ]}
                   testID="projectCreate.createHostDir"
                 >
@@ -287,7 +290,11 @@ export function MobileProjectCreateSheet(props: {
               )}
             </View>
           ) : (
-            <ScrollView style={styles.scroll} contentContainerStyle={styles.bodyWrap} keyboardShouldPersistTaps="handled">
+            <ScrollView
+              style={styles.scroll}
+              contentContainerStyle={styles.bodyWrap}
+              keyboardShouldPersistTaps="handled"
+            >
               <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
                 {selectedPath}
               </Text>
@@ -306,7 +313,10 @@ export function MobileProjectCreateSheet(props: {
                   onChangeText={setName}
                   placeholder={tMobile(language, 'mobile.projects.projectName')}
                   placeholderTextColor={c.muted}
-                  style={[styles.input, { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
+                  style={[
+                    styles.input,
+                    { flex: 1, backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+                  ]}
                 />
               </View>
 
@@ -345,7 +355,11 @@ export function MobileProjectCreateSheet(props: {
                       onPress={() => setColor(tone)}
                       style={[
                         styles.toneDot,
-                        { backgroundColor: pal.bg, borderColor: selected ? c.text : c.border, borderWidth: selected ? 2 : 1 },
+                        {
+                          backgroundColor: pal.bg,
+                          borderColor: selected ? c.text : c.border,
+                          borderWidth: selected ? 2 : 1,
+                        },
                       ]}
                     />
                   );
@@ -362,7 +376,10 @@ export function MobileProjectCreateSheet(props: {
                     onPress={() => setIcon(ic)}
                     style={[
                       styles.iconChoice,
-                      { backgroundColor: icon === ic ? c.selected : c.surfaceL2, borderColor: icon === ic ? c.text : c.border },
+                      {
+                        backgroundColor: icon === ic ? c.selected : c.surfaceL2,
+                        borderColor: icon === ic ? c.text : c.border,
+                      },
                     ]}
                   >
                     <Reicon name={resolveMobileProjectIcon(ic)} color={c.text} size={15} boxSize={18} />

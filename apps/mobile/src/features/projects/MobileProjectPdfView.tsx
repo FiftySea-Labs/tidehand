@@ -187,7 +187,10 @@ export function MobileProjectPdfView(props: {
       <View style={styles.pdfActionRow}>
         {!effectiveWide ? (
           <View
-            style={[styles.pdfSegWrap, { flex: 1, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            style={[
+              styles.pdfSegWrap,
+              { flex: 1, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+            ]}
           >
             {(
               [
@@ -205,9 +208,7 @@ export function MobileProjectPdfView(props: {
                     : undefined,
                 ]}
               >
-                <Text
-                  style={[styles.ghostBtnText, { color: pdfTab === tab ? theme.colors.text : theme.colors.muted }]}
-                >
+                <Text style={[styles.ghostBtnText, { color: pdfTab === tab ? theme.colors.text : theme.colors.muted }]}>
                   {tMobile(language, labelKey)}
                 </Text>
               </Pressable>
@@ -372,7 +373,16 @@ export function MobileProjectPdfView(props: {
               { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.fieldBorder },
             ]}
           >
-            <View style={[styles.pdfNotesHeader, { paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border }]}>
+            <View
+              style={[
+                styles.pdfNotesHeader,
+                {
+                  paddingBottom: 10,
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: theme.colors.border,
+                },
+              ]}
+            >
               <Text style={[styles.fileName, { color: theme.colors.text }]}>
                 {tMobile(language, 'mobile.projects.pdfOutline')}
                 {pdfInfo?.pageCount ? ` (${pdfInfo.pageCount})` : ''}
@@ -450,7 +460,13 @@ export function MobileProjectPdfView(props: {
 
 const styles = StyleSheet.create({
   pdfWrap: { gap: 10 },
-  pdfActionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+  pdfActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
   modalBackdrop: { flex: 1, justifyContent: 'flex-end' },
   outlineSheet: {
     borderTopLeftRadius: 20,

@@ -1,0 +1,418 @@
+import { useCallback, useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { Alert } from 'react-native';
+import { mobileToast } from '../../components/toast';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { cachePinnedProjectFile } from './offlineCache';
+import type {
+  MobileProjectBacklinkEntry,
+  MobileProjectChangeSummary,
+  MobileProjectConversationSummary,
+  MobileProjectDetail,
+  MobileProjectDirResponse,
+  MobileProjectFileReadResult,
+  MobileProjectFrontmatterValue,
+  MobileProjectSchedulesSummary,
+  MobileProjectSearchFileHit,
+  MobileProjectSearchResult,
+} from './projectClient';
+import type { MobileProjectPropertiesSummary } from './projectGovernanceClient';
+import {
+  getSharedProjectOfflineCache,
+  readFencedOfflineProjectFile,
+  resolveProjectFileReadError,
+  type ProjectCacheSecurityFence,
+} from './projectOfflineCache';
+
+export function useProjectSearchAndTags(params: {
+  projectId?: string;
+  supportsV2: boolean;
+  isOnline: boolean;
+  searchQuery: string;
+  searchProject: (input: { projectId: string; query: string; limit?: number }) => Promise<MobileProjectSearchResult>;
+  getProjectPropertiesSummary: (projectId: string) => Promise<MobileProjectPropertiesSummary>;
+}) {
+  const { projectId, supportsV2, isOnline, searchQuery, searchProject, getProjectPropertiesSummary } = params;
+  const [searchHits, setSearchHits] = useState<MobileProjectSearchFileHit[]>([]);
+  const [searchConvs, setSearchConvs] = useState<MobileProjectConversationSummary[]>([]);
+  const [topTags, setTopTags] = useState<Array<{ tag: string; count: number }>>([]);
+
+  useEffect(() => {
+    if (!projectId || !supportsV2 || !isOnline || !searchQuery.trim()) {
+      setSearchHits([]);
+      setSearchConvs([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void searchProject({ projectId, query: searchQuery.trim(), limit: 25 })
+        .then((res) => {
+          if (cancelled) return;
+          setSearchHits(res.files ?? []);
+          setSearchConvs(res.conversations ?? []);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setSearchHits([]);
+          setSearchConvs([]);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOnline, projectId, searchProject, searchQuery, supportsV2]);
+
+  useEffect(() => {
+    if (!projectId || !supportsV2 || !isOnline) {
+      setTopTags([]);
+      return;
+    }
+    let cancelled = false;
+    void getProjectPropertiesSummary(projectId)
+      .then((res) => {
+        if (!cancelled) setTopTags(res.tags ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setTopTags([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [getProjectPropertiesSummary, isOnline, projectId, supportsV2]);
+
+  return { searchHits, searchConvs, topTags };
+}
+
+export function useProjectStudioLoaders(params: {
+  projectId?: string;
+  cacheFence: ProjectCacheSecurityFence | null;
+  isOnline: boolean;
+  relDir: string;
+  fileFilter: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+  fileSort: 'name' | 'recent';
+  metaSeqRef: MutableRefObject<number>;
+  dirSeqRef: MutableRefObject<number>;
+  getProject: (projectId: string) => Promise<MobileProjectDetail>;
+  listProjectDir: (input: {
+    projectId: string;
+    relDir?: string;
+    filter?: 'all' | 'md' | 'pdf' | 'media' | 'sheet';
+    sort?: 'name' | 'recent';
+    includeFrontmatter?: boolean;
+  }) => Promise<MobileProjectDirResponse>;
+  listProjectConversations: (input: {
+    projectId: string;
+    limit?: number;
+  }) => Promise<MobileProjectConversationSummary[]>;
+  listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
+  listProjectChanges: (projectId: string, limit?: number) => Promise<MobileProjectChangeSummary[]>;
+  setDetail: Dispatch<SetStateAction<MobileProjectDetail | null>>;
+  setAllConvs: Dispatch<SetStateAction<MobileProjectConversationSummary[]>>;
+  setSchedules: Dispatch<SetStateAction<MobileProjectSchedulesSummary | null>>;
+  setChanges: Dispatch<SetStateAction<MobileProjectChangeSummary[]>>;
+  setDirData: Dispatch<SetStateAction<MobileProjectDirResponse | null>>;
+  setActiveEntity: Dispatch<SetStateAction<{ kind: 'bot' | 'group'; id: string } | null>>;
+  setLoading: Dispatch<SetStateAction<boolean>>;
+}) {
+  const {
+    projectId,
+    cacheFence,
+    isOnline,
+    relDir,
+    fileFilter,
+    fileSort,
+    metaSeqRef,
+    dirSeqRef,
+    getProject,
+    listProjectDir,
+    listProjectConversations,
+    listProjectSchedules,
+    listProjectChanges,
+    setDetail,
+    setAllConvs,
+    setSchedules,
+    setChanges,
+    setDirData,
+    setActiveEntity,
+    setLoading,
+  } = params;
+
+  const refreshMetadata = useCallback(async () => {
+    if (!projectId) return;
+    const seq = ++metaSeqRef.current;
+    const cache = getSharedProjectOfflineCache();
+    if (cache && cacheFence) {
+      const cachedDetail = await cache.readDetail(cacheFence, projectId).catch(() => null);
+      if (seq !== metaSeqRef.current) return;
+      if (cachedDetail) {
+        setDetail((prev) => prev ?? cachedDetail);
+        setActiveEntity((prev) => prev ?? { kind: 'bot', id: cachedDetail.project.leadBotId });
+        setLoading(false);
+      }
+    }
+    if (!isOnline) {
+      if (seq === metaSeqRef.current) setLoading(false);
+      return;
+    }
+    try {
+      const [det, convs, sched, chgs] = await Promise.all([
+        getProject(projectId),
+        listProjectConversations({ projectId, limit: 40 }),
+        listProjectSchedules(projectId),
+        listProjectChanges(projectId, 20).catch(() => [] as MobileProjectChangeSummary[]),
+      ]);
+      if (seq !== metaSeqRef.current) return;
+      setDetail(det);
+      setAllConvs(convs);
+      setSchedules(sched);
+      setChanges(chgs);
+      setActiveEntity((prev) => prev ?? { kind: 'bot', id: det.project.leadBotId });
+      if (cache && cacheFence) void cache.saveDetail(cacheFence, projectId, det).catch(() => {});
+    } catch {
+      // Keep cached/existing state on transient offline error.
+    } finally {
+      if (seq === metaSeqRef.current) setLoading(false);
+    }
+  }, [
+    cacheFence,
+    getProject,
+    isOnline,
+    listProjectChanges,
+    listProjectConversations,
+    listProjectSchedules,
+    metaSeqRef,
+    projectId,
+    setActiveEntity,
+    setAllConvs,
+    setChanges,
+    setDetail,
+    setLoading,
+    setSchedules,
+  ]);
+
+  const refreshDir = useCallback(async () => {
+    if (!projectId) return;
+    const seq = ++dirSeqRef.current;
+    const isDefaultQuery = fileFilter === 'all' && fileSort === 'name';
+    const cache = getSharedProjectOfflineCache();
+    if (isDefaultQuery && cache && cacheFence) {
+      const cachedDir = await cache.readDir(cacheFence, projectId, relDir).catch(() => null);
+      if (seq !== dirSeqRef.current) return;
+      if (cachedDir) setDirData(cachedDir);
+    }
+    if (!isOnline) return;
+    try {
+      const dir = await listProjectDir({
+        projectId,
+        relDir,
+        filter: fileFilter,
+        sort: fileSort,
+        includeFrontmatter: true,
+      });
+      if (seq !== dirSeqRef.current) return;
+      setDirData(dir);
+      if (isDefaultQuery && cache && cacheFence) void cache.saveDir(cacheFence, projectId, relDir, dir).catch(() => {});
+    } catch {
+      // Keep cached/existing directory listing on transient error.
+    }
+  }, [cacheFence, dirSeqRef, fileFilter, fileSort, isOnline, listProjectDir, projectId, relDir, setDirData]);
+
+  return { refreshMetadata, refreshDir };
+}
+
+export function useProjectViewerFrontmatterPatch(params: {
+  projectId?: string;
+  openedFile: MobileProjectFileReadResult | null;
+  supportsV2: boolean;
+  cacheFence: ProjectCacheSecurityFence | null;
+  language: MobileLanguage;
+  updateProjectFrontmatter: (input: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, MobileProjectFrontmatterValue | null>;
+    expectedSha256?: string;
+  }) => Promise<unknown>;
+  patchProjectFrontmatter: (input: {
+    projectId: string;
+    relPath: string;
+    patch: Record<string, MobileProjectFrontmatterValue | null>;
+    expectedSha256?: string;
+  }) => Promise<unknown>;
+  readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
+  setOpenedFile: Dispatch<SetStateAction<MobileProjectFileReadResult | null>>;
+}) {
+  const {
+    projectId,
+    openedFile,
+    supportsV2,
+    cacheFence,
+    language,
+    updateProjectFrontmatter,
+    patchProjectFrontmatter,
+    readProjectFile,
+    setOpenedFile,
+  } = params;
+
+  return useCallback(
+    async (patch: Record<string, MobileProjectFrontmatterValue | null>) => {
+      if (!projectId || !openedFile) return;
+      try {
+        const input = { projectId, relPath: openedFile.relPath, patch, expectedSha256: openedFile.sha256 };
+        if (supportsV2) await updateProjectFrontmatter(input);
+        else await patchProjectFrontmatter(input);
+        const reloaded = await readProjectFile(projectId, openedFile.relPath);
+        setOpenedFile(reloaded);
+        const cache = getSharedProjectOfflineCache();
+        if (cache && cacheFence) void cache.saveFile(cacheFence, projectId, reloaded).catch(() => {});
+      } catch (err) {
+        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      cacheFence,
+      language,
+      openedFile,
+      patchProjectFrontmatter,
+      projectId,
+      readProjectFile,
+      setOpenedFile,
+      supportsV2,
+      updateProjectFrontmatter,
+    ],
+  );
+}
+
+export function useProjectFileOpener(params: {
+  projectId?: string;
+  activeHostId: string;
+  cacheFence: ProjectCacheSecurityFence | null;
+  detail: MobileProjectDetail | null;
+  isOnline: boolean;
+  supportsV2: boolean;
+  language: MobileLanguage;
+  readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
+  writeProjectFile: (input: {
+    projectId: string;
+    relPath: string;
+    content: string;
+    expectedSha256?: string;
+  }) => Promise<unknown>;
+  listProjectConversations: (input: {
+    projectId: string;
+    relPath?: string;
+  }) => Promise<MobileProjectConversationSummary[]>;
+  listProjectBacklinks: (projectId: string, relPath: string) => Promise<MobileProjectBacklinkEntry[]>;
+  refreshDir: () => Promise<void>;
+  setOpenedFile: (file: MobileProjectFileReadResult | null) => void;
+  setOpenedOffline: (offline: boolean) => void;
+  setRelatedConvs: (convs: MobileProjectConversationSummary[]) => void;
+  setBacklinks: (links: MobileProjectBacklinkEntry[]) => void;
+}) {
+  const {
+    projectId,
+    activeHostId,
+    cacheFence,
+    detail,
+    isOnline,
+    supportsV2,
+    language,
+    readProjectFile,
+    writeProjectFile,
+    listProjectConversations,
+    listProjectBacklinks,
+    refreshDir,
+    setOpenedFile,
+    setOpenedOffline,
+    setRelatedConvs,
+    setBacklinks,
+  } = params;
+
+  return useCallback(
+    async (relPath: string, createNotesIfMissing = false) => {
+      if (!projectId) return;
+      const cache = getSharedProjectOfflineCache();
+      if (!isOnline) {
+        const cachedFile = createNotesIfMissing
+          ? null
+          : await readFencedOfflineProjectFile({ cache, fence: cacheFence, projectId, relPath });
+        if (cachedFile) {
+          setOpenedFile(cachedFile);
+          setOpenedOffline(true);
+          setRelatedConvs([]);
+          setBacklinks([]);
+        } else {
+          mobileToast.info(tMobile(language, 'mobile.projects.offlineUnavailable'));
+        }
+        return;
+      }
+      try {
+        if (createNotesIfMissing) {
+          const base =
+            relPath
+              .split('/')
+              .pop()
+              ?.replace(/\.notes\.md$/i, '') ?? 'Notes';
+          await writeProjectFile({ projectId, relPath, content: `# ${base}\n\n- [p.1] `, expectedSha256: '' });
+          await refreshDir();
+        }
+        const [f, rel, bl] = await Promise.all([
+          readProjectFile(projectId, relPath),
+          listProjectConversations({ projectId, relPath }),
+          supportsV2
+            ? listProjectBacklinks(projectId, relPath).catch(() => [] as MobileProjectBacklinkEntry[])
+            : Promise.resolve([] as MobileProjectBacklinkEntry[]),
+        ]);
+        setOpenedFile(f);
+        setOpenedOffline(false);
+        setRelatedConvs(rel);
+        setBacklinks(bl);
+        if (cache && cacheFence) {
+          void cache.saveFile(cacheFence, projectId, f).catch(() => {});
+          if (detail?.manifest?.pinnedFiles?.includes(relPath)) cachePinnedProjectFile(cacheFence.hostId, projectId, f);
+        }
+      } catch (err) {
+        const outcome = await resolveProjectFileReadError({
+          err,
+          allowCacheFallback: !createNotesIfMissing,
+          cache,
+          fence: cacheFence,
+          hostId: activeHostId,
+          projectId,
+          relPath,
+        });
+        if (outcome.action === 'fallback') {
+          setOpenedFile(outcome.file);
+          setOpenedOffline(true);
+          setRelatedConvs([]);
+          setBacklinks([]);
+          return;
+        }
+        if (outcome.action === 'clear_and_alert') {
+          setOpenedFile(null);
+          setOpenedOffline(false);
+          setRelatedConvs([]);
+          setBacklinks([]);
+        }
+        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      activeHostId,
+      cacheFence,
+      detail?.manifest?.pinnedFiles,
+      isOnline,
+      language,
+      listProjectBacklinks,
+      listProjectConversations,
+      projectId,
+      readProjectFile,
+      refreshDir,
+      setBacklinks,
+      setOpenedFile,
+      setOpenedOffline,
+      setRelatedConvs,
+      supportsV2,
+      writeProjectFile,
+    ],
+  );
+}

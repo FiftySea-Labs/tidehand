@@ -1005,16 +1005,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         const botId = ctx.readBotId(input);
         const groupChatId = ctx.readGroupChatId(input);
         const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
-        if (projectId && getProjectGrantMode(policy, projectId) === 'none') {
+        if (projectId && getProjectGrantMode(policy, projectId) === 'none')
           return { allowed: false, code: 'PROJECT_NOT_FOUND' };
-        }
         if (groupChatId) return ctx.checkGroupChatReadable(policy, groupChatId);
-        if (botId) {
-          if (!isBotReadable(getBotGrantMode(policy, botId))) {
-            return { allowed: false, code: 'BOT_NOT_FOUND' };
-          }
-          return { allowed: true };
-        }
+        if (botId && !isBotReadable(getBotGrantMode(policy, botId))) return { allowed: false, code: 'BOT_NOT_FOUND' };
         return { allowed: true };
       },
     },

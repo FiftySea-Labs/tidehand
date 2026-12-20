@@ -5,7 +5,7 @@ import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectDirResponse } from './projectClient';
-import { MobileProjectDirectoryPickerSheet } from './MobileProjectDirectoryPickerSheet';
+import { MobileProjectDirectoryPickerContent } from './MobileProjectDirectoryPickerSheet';
 import type { MobileProjectSharingMember } from './projectV3Client';
 
 interface SharingDraft {
@@ -45,7 +45,16 @@ export function MobileProjectSharingPanel(props: {
       setMembers(res.members ?? []);
       setDrafts({});
     } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.settingsTabSharing'), err instanceof Error ? err.message : String(err));
+      const code = (err as { code?: string })?.code;
+      if (code === 'VERSION_CONFLICT') {
+        mobileToast.info(tMobile(language, 'mobile.projects.sharingVersionConflictToast'));
+        await load();
+      } else {
+        Alert.alert(
+          tMobile(language, 'mobile.projects.settingsTabSharing'),
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -91,7 +100,16 @@ export function MobileProjectSharingPanel(props: {
       });
       mobileToast.success(tMobile(language, 'mobile.projects.sharingSavedToast', { name: m.displayName }));
     } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.settingsTabSharing'), err instanceof Error ? err.message : String(err));
+      const code = (err as { code?: string })?.code;
+      if (code === 'VERSION_CONFLICT') {
+        mobileToast.info(tMobile(language, 'mobile.projects.sharingVersionConflictToast'));
+        await load();
+      } else {
+        Alert.alert(
+          tMobile(language, 'mobile.projects.settingsTabSharing'),
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     } finally {
       setSavingId(null);
     }
@@ -106,14 +124,39 @@ export function MobileProjectSharingPanel(props: {
   }
 
   if (members.length === 0) {
-    return (
-      <Text style={[styles.empty, { color: c.muted }]}>
-        {tMobile(language, 'mobile.projects.sharingEmpty')}
-      </Text>
-    );
+    return <Text style={[styles.empty, { color: c.muted }]}>{tMobile(language, 'mobile.projects.sharingEmpty')}</Text>;
   }
 
-  const pickerMember = pickerMemberId ? members.find((m) => m.principalId === pickerMemberId) ?? null : null;
+  const pickerMember = pickerMemberId ? (members.find((m) => m.principalId === pickerMemberId) ?? null) : null;
+
+  // Render excluded-folder picker in-sheet inside Settings modal to avoid stacking a second native Modal on iOS.
+  if (pickerMember) {
+    return (
+      <MobileProjectDirectoryPickerContent
+        theme={theme}
+        language={language}
+        title={tMobile(language, 'mobile.projects.sharingExcludedLabel')}
+        selectedDirs={getDraft(pickerMember).excludedSubdirs}
+        multiSelect
+        allowRoot={false}
+        onListDir={props.onListDir}
+        onToggleMulti={(dir) => {
+          patchDraft(pickerMember, (cur) => {
+            const exists = cur.excludedSubdirs.some((d) => d.toLowerCase() === dir.toLowerCase());
+            if (exists) {
+              return {
+                ...cur,
+                excludedSubdirs: cur.excludedSubdirs.filter((d) => d.toLowerCase() !== dir.toLowerCase()),
+              };
+            }
+            if (cur.excludedSubdirs.length >= 64) return cur;
+            return { ...cur, excludedSubdirs: [...cur.excludedSubdirs, dir] };
+          });
+        }}
+        onDone={() => setPickerMemberId(null)}
+      />
+    );
+  }
 
   return (
     <View style={styles.root}>
@@ -134,7 +177,10 @@ export function MobileProjectSharingPanel(props: {
               <Pressable
                 disabled={savingId === m.principalId}
                 onPress={() => void handleSave(m)}
-                style={[styles.ctaBtn, { backgroundColor: c.ctaNeutral, opacity: savingId === m.principalId ? 0.55 : 1 }]}
+                style={[
+                  styles.ctaBtn,
+                  { backgroundColor: c.ctaNeutral, opacity: savingId === m.principalId ? 0.55 : 1 },
+                ]}
                 testID={`projectSharing.save.${m.principalId}`}
               >
                 <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
@@ -236,32 +282,6 @@ export function MobileProjectSharingPanel(props: {
           </View>
         );
       })}
-
-      <MobileProjectDirectoryPickerSheet
-        visible={Boolean(pickerMember)}
-        theme={theme}
-        language={language}
-        title={tMobile(language, 'mobile.projects.sharingExcludedLabel')}
-        selectedDirs={pickerMember ? getDraft(pickerMember).excludedSubdirs : []}
-        multiSelect
-        allowRoot={false}
-        onListDir={props.onListDir}
-        onToggleMulti={(dir) => {
-          if (!pickerMember) return;
-          patchDraft(pickerMember, (cur) => {
-            const exists = cur.excludedSubdirs.some((d) => d.toLowerCase() === dir.toLowerCase());
-            if (exists) {
-              return {
-                ...cur,
-                excludedSubdirs: cur.excludedSubdirs.filter((d) => d.toLowerCase() !== dir.toLowerCase()),
-              };
-            }
-            if (cur.excludedSubdirs.length >= 64) return cur;
-            return { ...cur, excludedSubdirs: [...cur.excludedSubdirs, dir] };
-          });
-        }}
-        onClose={() => setPickerMemberId(null)}
-      />
     </View>
   );
 }

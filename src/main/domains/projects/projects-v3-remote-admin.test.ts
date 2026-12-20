@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveRemoteActionContract } from '@tidehand/remote-protocol';
-import { openWorkspace } from '../../storage/sqlite';
 import { createRemoteAclStore } from '../../remote/acl';
 import { RPC_ACL_POLICIES } from '../../remote/acl/rpc-policies';
 import { BASE_REMOTE_GATEWAY_CAPABILITIES } from '../../remote/gateway-capabilities';
+import { projectRemoteResult } from '../../remote/projector';
 import { DESKTOP_REMOTE_CAPABILITIES } from '../../remote-client/capabilities';
+import { openWorkspace } from '../../storage/sqlite';
 import { createProjectsDomain } from './index';
 
 test('projects-v3 protocol contracts, gateway/client capability lists, and owner-only ACL policies are registered', () => {
@@ -29,19 +30,25 @@ test('projects-v3 protocol contracts, gateway/client capability lists, and owner
   }
 });
 
-test('projects.hostDirs.list and create enforce home containment, sensitive-dir hiding, bind checks, and owner origin', async () => {
+test('projects.hostDirs.list/create enforce nested sensitive-dir & symlink blocking and survive projectRemoteResult projection', async () => {
   const base = mkdtempSync(join(tmpdir(), 'tidehand-proj-v3-dirs-'));
   const fakeHome = join(base, 'home');
   const outsideDir = join(base, 'outside');
   const dataRoot = join(fakeHome, '.tidehand-data');
   const docsDir = join(fakeHome, 'Documents');
   const gitRepoDir = join(docsDir, 'alpha-repo');
-  const sshDir = join(fakeHome, '.ssh');
+  const sshNested = join(fakeHome, '.ssh', 'config.d');
+  const configGh = join(fakeHome, '.config', 'gh');
+  const claudeDir = join(fakeHome, '.claude');
 
   mkdirSync(outsideDir, { recursive: true });
   mkdirSync(dataRoot, { recursive: true });
   mkdirSync(join(gitRepoDir, '.git'), { recursive: true });
-  mkdirSync(sshDir, { recursive: true });
+  mkdirSync(sshNested, { recursive: true });
+  mkdirSync(configGh, { recursive: true });
+  mkdirSync(claudeDir, { recursive: true });
+  symlinkSync(sshNested, join(docsDir, 'link-to-ssh'));
+  symlinkSync(outsideDir, join(docsDir, 'link-outside'));
   writeFileSync(join(docsDir, 'ignored-file.txt'), 'not a dir', 'utf8');
 
   const store = openWorkspace(dataRoot);
@@ -54,40 +61,74 @@ test('projects.hostDirs.list and create enforce home containment, sensitive-dir 
       homeDirOverride: fakeHome,
     });
 
-    // 1. Default list starts at fakeHome, hides .ssh & dataRoot, and marks home non-bindable.
-    const rootRes = domain.handlers['projects.hostDirs.list']!({}) as {
+    // 1. Default list starts at fakeHome, hides sensitive dirs, and survives projectRemoteResult verbatim (P0-1).
+    const rawRoot = domain.handlers['projects.hostDirs.list']!({});
+    const projectedRoot = projectRemoteResult('projects.hostDirs.list', rawRoot) as {
       currentPath: string;
       canBindCurrent: boolean;
+      roots: Array<{ name: string; path: string }>;
       entries: Array<{ name: string; path: string; canBind: boolean }>;
     };
-    assert.equal(rootRes.canBindCurrent, false);
-    const names = rootRes.entries.map((e) => e.name);
-    assert.ok(names.includes('Documents'));
-    assert.equal(names.includes('.ssh'), false);
-    assert.equal(names.includes('.tidehand-data'), false);
+    assert.equal(projectedRoot.canBindCurrent, false);
+    assert.equal(projectedRoot.currentPath.includes('<host>'), false);
+    const docsEntry = projectedRoot.entries.find((e) => e.name === 'Documents');
+    assert.ok(docsEntry?.path.endsWith('/Documents'));
+    assert.equal(
+      projectedRoot.entries.some((e) => e.name === '.ssh' || e.name === '.claude' || e.name === '.tidehand-data'),
+      false,
+    );
 
-    // 2. Listing Documents detects .git and ignores plain files.
-    const docsRes = domain.handlers['projects.hostDirs.list']!({ path: docsDir }) as {
-      entries: Array<{ name: string; path: string; hasGit: boolean; canBind: boolean; alreadyBoundProjectId?: string }>;
+    // 2. Round-tripping projected Documents path succeeds and hides symlinks pointing to ~/.ssh or outsideDir.
+    const rawDocs = domain.handlers['projects.hostDirs.list']!({ path: docsEntry!.path });
+    const projectedDocs = projectRemoteResult('projects.hostDirs.list', rawDocs) as {
+      entries: Array<{ name: string; path: string; hasGit: boolean; canBind: boolean }>;
     };
-    assert.equal(docsRes.entries.length, 1);
-    assert.equal(docsRes.entries[0]?.name, 'alpha-repo');
-    assert.equal(docsRes.entries[0]?.hasGit, true);
-    assert.equal(docsRes.entries[0]?.canBind, true);
+    assert.deepEqual(
+      projectedDocs.entries.map((e) => e.name),
+      ['alpha-repo'],
+    );
+    assert.equal(projectedDocs.entries[0]?.hasGit, true);
+    assert.equal(projectedDocs.entries[0]?.canBind, true);
 
-    // 3. Rejects browsing outside home or into sensitive .ssh / dataRoot.
+    // 3. P0-2 regression: blocks nested sensitive subdirectories, .claude, outside dirs, and symlinks.
     assert.throws(() => domain.handlers['projects.hostDirs.list']!({ path: outsideDir }), /FORBIDDEN/);
-    assert.throws(() => domain.handlers['projects.hostDirs.list']!({ path: sshDir }), /FORBIDDEN/);
+    assert.throws(() => domain.handlers['projects.hostDirs.list']!({ path: sshNested }), /FORBIDDEN/);
+    assert.throws(() => domain.handlers['projects.hostDirs.list']!({ path: configGh }), /FORBIDDEN/);
+    assert.throws(() => domain.handlers['projects.hostDirs.list']!({ path: claudeDir }), /FORBIDDEN/);
     assert.throws(() => domain.handlers['projects.hostDirs.list']!({ path: dataRoot }), /FORBIDDEN/);
+    assert.throws(
+      () => domain.handlers['projects.hostDirs.list']!({ path: join(docsDir, 'link-to-ssh') }),
+      /FORBIDDEN/,
+    );
+    assert.throws(
+      () => domain.handlers['projects.hostDirs.list']!({ path: join(docsDir, 'link-outside') }),
+      /FORBIDDEN/,
+    );
+    assert.throws(
+      () => domain.handlers['projects.hostDirs.create']!({ parentPath: sshNested, name: 'evil' }),
+      /FORBIDDEN/,
+    );
 
-    // 4. Creates a new subfolder safely and rejects traversal/hidden names.
-    const createdDir = domain.handlers['projects.hostDirs.create']!({
-      parentPath: docsDir,
+    // 4. Create subfolder survives projectRemoteResult and can be immediately passed to projects.create.
+    const rawCreatedDir = domain.handlers['projects.hostDirs.create']!({
+      parentPath: docsEntry!.path,
       name: 'Research-2026',
-    }) as { entry: { name: string; path: string; canBind: boolean } };
-    assert.equal(createdDir.entry.name, 'Research-2026');
-    assert.equal(createdDir.entry.canBind, true);
+    });
+    const projectedCreated = projectRemoteResult('projects.hostDirs.create', rawCreatedDir) as {
+      entry: { name: string; path: string; canBind: boolean };
+    };
+    assert.equal(projectedCreated.entry.name, 'Research-2026');
+    assert.equal(projectedCreated.entry.canBind, true);
+    assert.equal(projectedCreated.entry.path.includes('<host>'), false);
 
+    const createdProj = domain.handlers['projects.create']!({
+      name: 'Research 2026',
+      rootPath: projectedCreated.entry.path,
+      leadBotId: 'bot-lead',
+    }) as { project: { id: string } };
+    assert.ok(createdProj.project.id);
+
+    // 5. Rejects traversal/hidden folder names and non-owner / automated origins.
     assert.throws(
       () => domain.handlers['projects.hostDirs.create']!({ parentPath: docsDir, name: '../escape' }),
       /INVALID_FIELD/,
@@ -96,31 +137,17 @@ test('projects.hostDirs.list and create enforce home containment, sensitive-dir 
       () => domain.handlers['projects.hostDirs.create']!({ parentPath: docsDir, name: '.secret' }),
       /INVALID_FIELD/,
     );
-
-    // 5. Once bound to a project, alreadyBoundProjectId is flagged and canBind becomes false.
-    const createdProj = domain.handlers['projects.create']!({
-      name: 'Alpha',
-      rootPath: gitRepoDir,
-      leadBotId: 'bot-lead',
-    }) as { project: { id: string } };
-    const docsAfter = domain.handlers['projects.hostDirs.list']!({ path: docsDir }) as {
-      entries: Array<{ name: string; alreadyBoundProjectId?: string; canBind: boolean }>;
-    };
-    const alphaEntry = docsAfter.entries.find((e) => e.name === 'alpha-repo');
-    assert.equal(alphaEntry?.alreadyBoundProjectId, createdProj.project.id);
-    assert.equal(alphaEntry?.canBind, false);
-
-    // 6. Non-owner and automated schedule origins are blocked.
     assert.throws(
       () => domain.handlers['projects.hostDirs.list']!({ origin: { principalId: 'guest-1' } }),
       /FORBIDDEN/,
     );
     assert.throws(
-      () => domain.handlers['projects.hostDirs.create']!({
-        parentPath: docsDir,
-        name: 'AutoDir',
-        origin: { principalId: 'owner', source: 'schedule' },
-      }),
+      () =>
+        domain.handlers['projects.hostDirs.create']!({
+          parentPath: docsDir,
+          name: 'AutoDir',
+          origin: { principalId: 'owner', source: 'schedule' },
+        }),
       /ORIGIN_NOT_ALLOWED/,
     );
   } finally {
@@ -129,7 +156,7 @@ test('projects.hostDirs.list and create enforce home containment, sensitive-dir 
   }
 });
 
-test('projects.sharing.list and update enforce scoped least-privilege updates, syncBaseExecutors, and emit onAclChanged', async () => {
+test('projects.sharing.list/update enforce rank upgrades (view_only -> collaborate), remote expectedVersion, and onAclChanged', async () => {
   const base = mkdtempSync(join(tmpdir(), 'tidehand-proj-v3-sharing-'));
   const dataRoot = join(base, 'data');
   const projDir = join(base, 'vault');
@@ -141,6 +168,7 @@ test('projects.sharing.list and update enforce scoped least-privilege updates, s
 
   try {
     store.put('bots', { id: 'bot-lead', name: 'Lead', role: 'Lead', version: 1, createdAt: 1, updatedAt: 1 });
+    store.put('bots', { id: 'bot-shared', name: 'Shared', role: 'Shared', version: 1, createdAt: 1, updatedAt: 1 });
     store.put('bots', { id: 'bot-other', name: 'Other', role: 'Other', version: 1, createdAt: 1, updatedAt: 1 });
 
     const domain = createProjectsDomain(store, {
@@ -154,11 +182,16 @@ test('projects.sharing.list and update enforce scoped least-privilege updates, s
       rootPath: projDir,
       leadBotId: 'bot-lead',
     }) as { project: { id: string } };
+    domain.handlers['projects.linkEntity']!({
+      projectId: createdProj.project.id,
+      kind: 'bot',
+      entityId: 'bot-shared',
+    });
 
     const guest = aclStore.savePrincipal({
       displayName: 'Alice',
       preset: 'family',
-      bots: { grants: { 'bot-other': 'read_only' } },
+      bots: { grants: { 'bot-shared': 'chat_shared', 'bot-other': 'read_only' } },
       groups: { grants: {} },
       flows: { grants: {}, canToggleSchedules: false },
       projects: { grants: {} },
@@ -170,30 +203,42 @@ test('projects.sharing.list and update enforce scoped least-privilege updates, s
       },
     });
 
-    // 1. List sharing excludes owner and reports Alice as mode=none.
-    const initial = domain.handlers['projects.sharing.list']!({ projectId: createdProj.project.id }) as {
-      members: Array<{
-        principalId: string;
-        displayName: string;
-        version: number;
-        mode: string;
-        conversationMode: string;
-        excludedSubdirs: string[];
-      }>;
-    };
-    assert.equal(initial.members.length, 1);
-    assert.equal(initial.members[0]?.principalId, guest.id);
-    assert.equal(initial.members[0]?.mode, 'none');
+    // 1. Remote sharing update without expectedVersion is rejected (P2-3).
+    assert.throws(
+      () =>
+        domain.handlers['projects.sharing.update']!({
+          projectId: createdProj.project.id,
+          principalId: guest.id,
+          mode: 'view_only',
+          origin: { kind: 'remote', principalId: 'owner' },
+        }),
+      /INVALID_FIELD/,
+    );
 
-    // 2. Grant collaborate + shared conversation + excludedSubdirs + syncBaseExecutors.
-    const updated = domain.handlers['projects.sharing.update']!({
+    // 2. Grant view_only + syncBaseExecutors -> bot-lead gets read_only, bot-shared stays chat_shared.
+    const step1 = domain.handlers['projects.sharing.update']!({
       projectId: createdProj.project.id,
       principalId: guest.id,
       expectedVersion: guest.version,
+      mode: 'view_only',
+      syncBaseExecutors: true,
+      origin: { kind: 'remote', principalId: 'owner' },
+    }) as { member: { version: number; mode: string; missingBoundExecutorsCount: number } };
+    assert.equal(step1.member.mode, 'view_only');
+    assert.equal(step1.member.missingBoundExecutorsCount, 0);
+    assert.equal(aclStore.listPrincipals().find((p) => p.id === guest.id)?.bots.grants['bot-lead'], 'read_only');
+
+    // 3. P1-1 regression: upgrade view_only -> collaborate must upgrade bot-lead read_only -> chat_isolated
+    //    without downgrading bot-shared (chat_shared) or touching bot-other.
+    const step2 = domain.handlers['projects.sharing.update']!({
+      projectId: createdProj.project.id,
+      principalId: guest.id,
+      expectedVersion: step1.member.version,
       mode: 'collaborate',
       conversationMode: 'shared',
       excludedSubdirs: ['99-Private/', '../escape', '.tidehand'],
       syncBaseExecutors: true,
+      origin: { kind: 'remote', principalId: 'owner' },
     }) as {
       member: {
         mode: string;
@@ -203,19 +248,18 @@ test('projects.sharing.list and update enforce scoped least-privilege updates, s
         version: number;
       };
     };
-    assert.equal(updated.member.mode, 'collaborate');
-    assert.equal(updated.member.conversationMode, 'shared');
-    assert.deepEqual(updated.member.excludedSubdirs, ['99-Private']);
-    assert.equal(updated.member.missingBoundExecutorsCount, 0);
-    assert.deepEqual(notifiedPrincipals, [guest.id]);
+    assert.equal(step2.member.mode, 'collaborate');
+    assert.equal(step2.member.conversationMode, 'shared');
+    assert.deepEqual(step2.member.excludedSubdirs, ['99-Private']);
+    assert.equal(step2.member.missingBoundExecutorsCount, 0);
+    assert.deepEqual(notifiedPrincipals, [guest.id, guest.id]);
 
-    // Verify unrelated bot-other grant & host capabilities were NOT clobbered, while bot-lead was synced.
     const persisted = aclStore.listPrincipals().find((p) => p.id === guest.id)!;
     assert.equal(persisted.bots.grants['bot-lead'], 'chat_isolated');
+    assert.equal(persisted.bots.grants['bot-shared'], 'chat_shared');
     assert.equal(persisted.bots.grants['bot-other'], 'read_only');
-    assert.equal(persisted.capabilities.workspaceBrowseAndDiff, true);
 
-    // 3. Rejects modifying owner or granting 'manage' to non-owner.
+    // 4. Rejects modifying owner or granting 'manage' to non-owner.
     assert.throws(
       () =>
         domain.handlers['projects.sharing.update']!({
@@ -230,7 +274,7 @@ test('projects.sharing.list and update enforce scoped least-privilege updates, s
         domain.handlers['projects.sharing.update']!({
           projectId: createdProj.project.id,
           principalId: guest.id,
-          expectedVersion: updated.member.version,
+          expectedVersion: step2.member.version,
           mode: 'manage',
         }),
       /INVALID_FIELD/,

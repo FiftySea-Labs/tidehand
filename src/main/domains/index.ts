@@ -1,4 +1,5 @@
 import type { createAttention } from '../runtime/attention';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { TrackProcess } from '../runtime/process-registry';
 import {
   HostError,
@@ -730,10 +731,10 @@ export function createDomains(
       const sid = run.request.target.sessionId;
       if (!sid) return undefined;
       if (run.request.trigger === 'group_message') {
-        const gs = store.get<{ id: string; projectId?: string }>('group_sessions', sid);
+        const gs = store.get<{ id: string; projectId?: string }>(STORE_TABLES.group_sessions, sid);
         return typeof gs?.projectId === 'string' && gs.projectId.trim() ? gs.projectId.trim() : undefined;
       }
-      const bs = store.get<{ id: string; projectId?: string }>('bot_sessions', sid);
+      const bs = store.get<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions, sid);
       return typeof bs?.projectId === 'string' && bs.projectId.trim() ? bs.projectId.trim() : undefined;
     })();
     const block = await composerMentions.resolveContextMentions({

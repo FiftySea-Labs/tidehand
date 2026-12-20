@@ -63,7 +63,10 @@ export function MobileProjectImageView(props: {
       setTab('notes');
       mobileToast.success(tMobile(language, 'mobile.projects.ocrDoneToast'));
     } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.extractImageOcr'), err instanceof Error ? err.message : String(err));
+      Alert.alert(
+        tMobile(language, 'mobile.projects.extractImageOcr'),
+        err instanceof Error ? err.message : String(err),
+      );
     } finally {
       setAnalyzing(false);
     }
@@ -84,7 +87,10 @@ export function MobileProjectImageView(props: {
                 style={[styles.tabPill, tab === mode ? { backgroundColor: c.surfaceL3 } : undefined]}
               >
                 <Text style={[styles.tabText, { color: tab === mode ? c.text : c.muted }]}>
-                  {tMobile(language, mode === 'source' ? 'mobile.projects.pdfSourceTab' : 'mobile.projects.pdfNotesTab')}
+                  {tMobile(
+                    language,
+                    mode === 'source' ? 'mobile.projects.pdfSourceTab' : 'mobile.projects.pdfNotesTab',
+                  )}
                 </Text>
               </Pressable>
             ))}
@@ -127,15 +133,16 @@ export function MobileProjectImageView(props: {
         {showSideBySide || tab === 'source' ? (
           <Pressable
             onPress={() => setLightboxOpen(true)}
-            style={[styles.imageCard, { backgroundColor: c.surfaceL2, borderColor: c.border, flex: showSideBySide ? 1 : undefined }]}
+            style={[
+              styles.imageCard,
+              { backgroundColor: c.surfaceL2, borderColor: c.border, flex: showSideBySide ? 1 : undefined },
+            ]}
             testID="projectImage.preview"
           >
             {file.dataUrl ? (
               <Image source={{ uri: file.dataUrl }} style={styles.previewImage} resizeMode="contain" />
             ) : null}
-            <Text style={[styles.zoomHint, { color: c.muted }]}>
-              {tMobile(language, 'mobile.projects.tapToZoom')}
-            </Text>
+            <Text style={[styles.zoomHint, { color: c.muted }]}>{tMobile(language, 'mobile.projects.tapToZoom')}</Text>
           </Pressable>
         ) : null}
 

@@ -44,9 +44,7 @@ export function MobileDocOutlineSheet(props: {
         <View style={[styles.card, { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder }]}>
           <View style={[styles.head, { borderBottomColor: c.border }]}>
             <View>
-              <Text style={[styles.title, { color: c.text }]}>
-                {tMobile(language, 'mobile.projects.outlineTitle')}
-              </Text>
+              <Text style={[styles.title, { color: c.text }]}>{tMobile(language, 'mobile.projects.outlineTitle')}</Text>
               <Text style={[styles.meta, { color: c.muted }]}>
                 {tMobile(language, 'mobile.projects.statsSummary', {
                   words: stats.words,
@@ -68,9 +66,7 @@ export function MobileDocOutlineSheet(props: {
               placeholderTextColor={c.muted}
               style={[styles.findInput, { color: c.text }]}
             />
-            {isFinding ? (
-              <Text style={[styles.meta, { color: c.muted }]}>{matches.length}</Text>
-            ) : null}
+            {isFinding ? <Text style={[styles.meta, { color: c.muted }]}>{matches.length}</Text> : null}
           </View>
 
           <ScrollView style={styles.list} contentContainerStyle={styles.listPad}>

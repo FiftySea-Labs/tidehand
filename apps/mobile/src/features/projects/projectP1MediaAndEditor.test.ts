@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
+import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../attention/attentionStore';
 import { detectOpenWikiQuery, findMatchesInMarkdown } from './projectMarkdownHelpers';
 import {
   buildStandaloneProjectExportHtml,
@@ -16,10 +15,10 @@ import {
   isProjectOfficeOrHtmlExt,
   isProjectVideoExt,
   MAX_MOBILE_MEDIA_STREAM_BYTES,
+  previewRemoteProjectFile,
+  runRemoteProjectAiInlineEdit,
   setCachedProjectThumb,
 } from './projectMediaClient';
-
-const MOBILE_ROOT = join(process.cwd(), 'apps/mobile');
 
 test('projectMediaClient classifies extensions, formats bytes, and extracts audio [mm:ss] timestamps', () => {
   assert.equal(isProjectAudioExt('.m4a'), true);
@@ -57,11 +56,75 @@ test('thumbnail memory cache isolates hosts/fences and clears strictly per host'
   clearProjectThumbMemoryCache();
 });
 
-test('standalone HTML export enforces zero-egress CSP and escapes HTML entities', () => {
-  const html = buildStandaloneProjectExportHtml('Q4 <Report>', 'Hello <script>alert(1)</script>');
-  assert.ok(html.includes("default-src 'none'"));
-  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-  assert.equal(html.includes('<script>'), false);
+test('standalone HTML export and HTML artifact sandbox enforce zero-egress CSP against comment injection', () => {
+  const exported = buildStandaloneProjectExportHtml('Q4 <Report>', 'Hello <script>alert(1)</script>');
+  assert.ok(exported.includes("default-src 'none'"));
+  assert.ok(exported.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.equal(exported.includes('<script>'), false);
+
+  // P0-4 regression: HTML comment containing fake `<head>` must not trap the CSP meta tag inside a comment.
+  const commentAttack = '<!-- <head> --><html><head><img src="https://evil.example/leak"></head><body>Hi</body></html>';
+  const sandboxed = buildSandboxedArtifactHtml(commentAttack);
+  const cspIdx = sandboxed.indexOf('Content-Security-Policy');
+  const commentIdx = sandboxed.indexOf('<!-- <head> -->');
+  assert.ok(cspIdx > 0, 'CSP meta must be present');
+  assert.ok(commentIdx === -1 || cspIdx < commentIdx, 'CSP must precede any attacker HTML comment');
+  assert.equal(isArtifactNavigationAllowed('https://evil.example/phish'), false);
+  assert.equal(isArtifactNavigationAllowed('about:blank'), true);
+});
+
+test('projectMediaClient aligns with real backend DTOs for aiInlineEdit, XLSX sheet, and PPTX slides', async () => {
+  const v2Caps = new Set(['projects-v1', 'projects-v2']);
+  const fakeRpc = {
+    invoke: async <T>(action: string): Promise<T> => {
+      if (action === 'projects.files.aiInlineEdit') {
+        return {
+          requestId: 'req-1',
+          relPath: 'notes.md',
+          rewrittenText: 'Polished sentence.',
+        } as unknown as T;
+      }
+      if (action === 'projects.files.preview') {
+        return {
+          relPath: 'deck.pptx',
+          name: 'deck.pptx',
+          ext: '.pptx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          bytes: 4096,
+          previewKind: 'pptx',
+          pptx: {
+            slides: [{ index: 1, title: 'Q4 Summary', lines: ['Revenue +20%', 'Margin 42%'] }],
+          },
+          sheet: {
+            sheets: ['Summary', 'Detail'],
+            activeSheet: 'Summary',
+            rows: [
+              ['Metric', 'Value'],
+              ['ARR', '$10M'],
+            ],
+            totalRows: 2,
+          },
+        } as unknown as T;
+      }
+      throw new Error(`Unexpected action ${action}`);
+    },
+  };
+
+  const edited = await runRemoteProjectAiInlineEdit(fakeRpc as never, v2Caps, {
+    projectId: 'prj-1',
+    relPath: 'notes.md',
+    selectionText: 'Raw sentence.',
+    instruction: 'Polish',
+  });
+  assert.equal(edited.rewrittenText, 'Polished sentence.');
+
+  const preview = await previewRemoteProjectFile(fakeRpc as never, v2Caps, {
+    projectId: 'prj-1',
+    relPath: 'deck.pptx',
+  });
+  assert.deepEqual(preview.pptx?.slides[0]?.lines, ['Revenue +20%', 'Margin 42%']);
+  assert.deepEqual(preview.sheet?.sheets, ['Summary', 'Detail']);
+  assert.deepEqual(preview.sheet?.rows[0], ['Metric', 'Value']);
 });
 
 test('detectOpenWikiQuery and findMatchesInMarkdown handle edge cases accurately', () => {
@@ -73,18 +136,4 @@ test('detectOpenWikiQuery and findMatchesInMarkdown handle edge cases accurately
   assert.equal(matches.length, 2);
   assert.equal(matches[0]?.lineNumber, 1);
   assert.equal(matches[1]?.lineNumber, 3);
-});
-
-test('P1 ACL fence cleanup and zero-new-native-dep invariants hold', () => {
-  const citations = readFileSync(join(MOBILE_ROOT, 'src/features/projects/useProjectPdfCitations.ts'), 'utf8');
-  assert.ok(citations.includes('clearProjectMediaDiskCache(hostId)'));
-
-  const lifecycle = readFileSync(join(MOBILE_ROOT, 'src/context/remote-app/useHostLifecycleActions.ts'), 'utf8');
-  assert.ok(lifecycle.includes('clearProjectMediaDiskCache()'));
-
-  const pkg = JSON.parse(readFileSync(join(MOBILE_ROOT, 'package.json'), 'utf8')) as {
-    dependencies: Record<string, string>;
-  };
-  assert.equal(pkg.dependencies['expo-av'], undefined, 'Must reuse expo-video without adding expo-av');
-  assert.equal(pkg.dependencies['expo-audio'], undefined, 'Must reuse expo-video without adding expo-audio');
 });

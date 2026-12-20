@@ -84,7 +84,8 @@ export function MobileMarkdownEditor(props: {
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void props.onSearchWikiTargets?.(wikiQuery.query)
+      void props
+        .onSearchWikiTargets?.(wikiQuery.query)
         .then((hits) => {
           if (!cancelled) setWikiHits(hits.slice(0, 8));
         })
@@ -183,7 +184,10 @@ export function MobileMarkdownEditor(props: {
   const handleTextChange = (nextText: string) => {
     props.onChange(nextText);
     if (props.isMarkdown && props.onSearchWikiTargets) {
-      const approxCursor = Math.min(selectionRef.current.end + (nextText.length - valueRef.current.length), nextText.length);
+      const approxCursor = Math.min(
+        selectionRef.current.end + (nextText.length - valueRef.current.length),
+        nextText.length,
+      );
       setWikiQuery(detectOpenWikiQuery(nextText, Math.max(0, approxCursor)));
     }
   };
@@ -313,9 +317,7 @@ export function MobileMarkdownEditor(props: {
               testID="projectEditor.aiInlineEdit"
             >
               <Reicon name="sparkles" color={c.onCtaNeutral} size={12} boxSize={14} />
-              <Text style={[styles.aiChipText, { color: c.onCtaNeutral }]}>
-                {t('mobile.projects.aiInlineTrigger')}
-              </Text>
+              <Text style={[styles.aiChipText, { color: c.onCtaNeutral }]}>{t('mobile.projects.aiInlineTrigger')}</Text>
             </Pressable>
           ) : null}
           {props.onAskAiSelection ? (

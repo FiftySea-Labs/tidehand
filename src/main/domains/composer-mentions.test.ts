@@ -858,7 +858,8 @@ test('composer.mentionCatalog and resolveContextMentions scope files to projectI
     assert.equal(unboundCatalog.hasWorkspace, false);
     assert.equal(unboundCatalog.items.filter((i) => i.kind === 'file').length, 0);
 
-    // 3. Remote collaborator with excludedSubdirs=['99-Secret'] sees 01-Public but never 99-Secret.
+    // 3. Remote collaborator with workspaceBrowseAndDiff=false (default for shared guests!) and excludedSubdirs=['99-Secret']
+    //    STILL sees 01-Public inside the authorized project but never sees 99-Secret (P1-2).
     const collab = h.aclStore.savePrincipal({
       displayName: 'Collab Guest',
       preset: 'family',
@@ -870,7 +871,7 @@ test('composer.mentionCatalog and resolveContextMentions scope files to projectI
         scopes: { [project.id]: { conversationMode: 'isolated', excludedSubdirs: ['99-Secret'] } },
       },
       capabilities: {
-        workspaceBrowseAndDiff: true,
+        workspaceBrowseAndDiff: false,
         workspaceApplyUndo: false,
         attachmentUpload: true,
         memoryAccess: 'none',

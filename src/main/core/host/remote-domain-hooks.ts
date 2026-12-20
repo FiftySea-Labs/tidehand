@@ -95,6 +95,29 @@ export function bindRemoteDomainHooks(
   };
 }
 
+export function createProjectHostDomainCallbacks(deps: {
+  remoteHooks: RemoteDomainHooks;
+  onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
+  onChange: (hint?: { scopes?: readonly string[] }) => void;
+}) {
+  return {
+    onProjectFsChanged: (event: ProjectFsDeltaEvent) => {
+      deps.onProjectFsChanged?.(event);
+      deps.remoteHooks.projectFsChanged?.(event);
+      deps.onChange({
+        scopes:
+          event.manifestChanged || event.automationsChanged || event.memoryChanged
+            ? ['projects', 'schedules', 'project_files']
+            : ['project_files'],
+      });
+    },
+    onAclChanged: (principalId: string) => {
+      deps.remoteHooks.aclChanged?.(principalId);
+      deps.onChange({ scopes: ['remote'] });
+    },
+  };
+}
+
 export function createScheduleAutoPauseHandler(deps: {
   notifyInbox: () => void;
   onChange: () => void;

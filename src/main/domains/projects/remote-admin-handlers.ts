@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
   BotGrantMode,
   GroupGrantMode,
@@ -12,22 +12,29 @@ import { HostError, type Data, type Handlers, type Store } from '../../../shared
 import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isProjectMetadataRelPath, normalizeProjectRelPath } from '../../policy/project-scope';
+import {
+  isSensitiveCredentialPath,
+  SENSITIVE_HOME_CREDENTIAL_DIRS,
+  SENSITIVE_WORKSPACE_DIR_SEGMENTS,
+} from '../../policy/sensitive-paths';
 import { OWNER_PRINCIPAL_ID, type RemoteAclStore, type SavePrincipalInput } from '../../remote/acl';
 import { optionalText, text } from '../common';
+import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 
-const SENSITIVE_HOST_DIR_NAMES = new Set([
-  '.ssh',
-  '.gnupg',
-  '.aws',
-  '.kube',
-  '.docker',
+const SENSITIVE_HOST_DIR_SEGMENTS_LOWER: ReadonlySet<string> = new Set([
+  ...[...SENSITIVE_WORKSPACE_DIR_SEGMENTS].map((s) => s.toLowerCase()),
   '.npm',
   '.config',
-  '.Trash',
-  'Keychains',
+  '.trash',
+  'keychains',
 ]);
 
-const SENSITIVE_RELATIVE_PREFIXES = ['library/keychains', 'library/application support', 'library/cookies'];
+const SENSITIVE_RELATIVE_PREFIXES_LOWER: readonly string[] = [
+  ...SENSITIVE_HOME_CREDENTIAL_DIRS.map((d) => d.replace(/\\/g, '/').toLowerCase()),
+  'library/keychains',
+  'library/application support',
+  'library/cookies',
+];
 
 const MAX_HOST_DIR_ENTRIES = 200;
 const MAX_EXCLUDED_SUBDIRS = 64;
@@ -52,34 +59,52 @@ export interface ProjectSharingMemberView {
   missingBoundExecutorsCount: number;
 }
 
-function isPathInsideOrEqual(candidate: string, ancestor: string): boolean {
-  const normCand = resolve(candidate);
-  const normAnc = resolve(ancestor);
-  if (normCand === normAnc) return true;
-  const rel = relative(normAnc, normCand);
-  return Boolean(rel && !rel.startsWith('..') && !rel.startsWith(`..${sep}`) && rel !== '..');
+function normalizePathForCompare(p: string): string {
+  const resolved = resolve(p);
+  return process.platform === 'darwin' || process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function isForbiddenBindRoot(realPath: string, homeReal: string, dataRootReal?: string): boolean {
-  const norm = resolve(realPath);
-  if (norm === '/' || norm === dirname(norm)) return true;
-  if (norm === homeReal) return true;
-  if (dataRootReal && isPathInsideOrEqual(norm, dataRootReal)) return true;
-  return false;
+function isPathInsideOrEqual(candidate: string, ancestor: string): boolean {
+  const normCand = normalizePathForCompare(candidate);
+  const normAnc = normalizePathForCompare(ancestor);
+  if (normCand === normAnc) return true;
+  const rel = relative(normAnc, normCand);
+  return Boolean(rel && !isAbsolute(rel) && !rel.startsWith('..') && !rel.startsWith(`..${sep}`) && rel !== '..');
 }
 
 function isSensitiveHostDir(realPath: string, homeReal: string, dataRootReal?: string): boolean {
-  const norm = resolve(realPath);
-  if (dataRootReal && isPathInsideOrEqual(norm, dataRootReal)) return true;
-  const base = basename(norm);
-  if (SENSITIVE_HOST_DIR_NAMES.has(base)) return true;
-  if (isPathInsideOrEqual(norm, homeReal)) {
-    const rel = relative(homeReal, norm).replace(/\\/g, '/').toLowerCase();
-    for (const prefix of SENSITIVE_RELATIVE_PREFIXES) {
-      if (rel === prefix || rel.startsWith(`${prefix}/`)) return true;
-    }
+  if (dataRootReal && isPathInsideOrEqual(realPath, dataRootReal)) return true;
+  if (isSensitiveCredentialPath(realPath)) return true;
+
+  // Check every path segment relative to homeReal (or full path if outside home) case-insensitively
+  // so nested subdirectories like `~/.ssh/config.d` or `~/.config/gh` can never bypass basename checks.
+  const relPosix = isPathInsideOrEqual(realPath, homeReal)
+    ? relative(homeReal, realPath).replace(/\\/g, '/')
+    : resolve(realPath).replace(/\\/g, '/');
+  const relLower = relPosix.toLowerCase();
+
+  for (const prefix of SENSITIVE_RELATIVE_PREFIXES_LOWER) {
+    if (relLower === prefix || relLower.startsWith(`${prefix}/`)) return true;
+  }
+  for (const seg of relLower.split('/').filter(Boolean)) {
+    if (SENSITIVE_HOST_DIR_SEGMENTS_LOWER.has(seg)) return true;
   }
   return false;
+}
+
+function canBindHostDir(realPath: string, homeReal: string, dataRoot?: string, dataRootReal?: string): boolean {
+  if (normalizePathForCompare(realPath) === normalizePathForCompare(homeReal)) return false;
+  if (isSensitiveHostDir(realPath, homeReal, dataRootReal)) return false;
+  try {
+    assertSafeDirectoryRootSync(realPath, {
+      dataRoot,
+      rejectRootAndHomeDirs: true,
+      field: 'rootPath',
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function normalizeExcludedSubdirs(raw: unknown): string[] {
@@ -99,22 +124,32 @@ function normalizeExcludedSubdirs(raw: unknown): string[] {
   return out;
 }
 
+function executorGrantRank(grant: string | undefined): number {
+  if (!grant || grant === 'none') return 0;
+  if (grant === 'read_only') return 1;
+  if (grant === 'chat_isolated') return 2;
+  return 3; // chat_shared | dedicated
+}
+
+function requiredExecutorRank(mode: ProjectGrantMode): { rank: number; minMode: 'read_only' | 'chat_isolated' } {
+  return mode === 'view_only' ? { rank: 1, minMode: 'read_only' } : { rank: 2, minMode: 'chat_isolated' };
+}
+
 function countMissingBoundExecutors(
   principal: ReturnType<RemoteAclStore['listPrincipals']>[number],
   project: ProjectRecord,
   mode: ProjectGrantMode,
 ): number {
   if (mode === 'none') return 0;
+  const { rank: minRank } = requiredExecutorRank(mode);
   const boundBots = [...new Set([project.leadBotId, ...(project.memberBotIds ?? [])].filter(Boolean))];
   const boundGroups = project.groupChatIds ?? [];
   let missing = 0;
   for (const botId of boundBots) {
-    const grant = principal.bots.grants[botId];
-    if (!grant || grant === 'none') missing += 1;
+    if (executorGrantRank(principal.bots.grants[botId]) < minRank) missing += 1;
   }
   for (const groupId of boundGroups) {
-    const grant = principal.groups?.grants?.[groupId];
-    if (!grant || grant === 'none') missing += 1;
+    if (executorGrantRank(principal.groups?.grants?.[groupId]) < minRank) missing += 1;
   }
   return missing;
 }
@@ -200,9 +235,9 @@ export function createProjectRemoteAdminHandlers(deps: {
     for (const proj of store.list<ProjectRecord>(STORE_TABLES.projects)) {
       if (proj.archived || !proj.rootPath) continue;
       try {
-        map.set(realpathSync(proj.rootPath), proj.id);
+        map.set(normalizePathForCompare(realpathSync(proj.rootPath)), proj.id);
       } catch {
-        map.set(resolve(proj.rootPath), proj.id);
+        map.set(normalizePathForCompare(proj.rootPath), proj.id);
       }
     }
     return map;
@@ -215,9 +250,7 @@ export function createProjectRemoteAdminHandlers(deps: {
       const dataRootReal = resolveDataRootReal();
       const showHidden = input.showHidden === true;
       const requestedPath = optionalText(input.path, 'path', 1024);
-      const currentPath = requestedPath
-        ? assertAllowedHostBrowsePath(requestedPath, homeReal, dataRootReal)
-        : homeReal;
+      const currentPath = requestedPath ? assertAllowedHostBrowsePath(requestedPath, homeReal, dataRootReal) : homeReal;
 
       const boundMap = boundProjectsByRealRoot();
       const allowedRoots = getAllowedBrowseRoots(homeReal);
@@ -240,7 +273,7 @@ export function createProjectRemoteAdminHandlers(deps: {
       for (const dirent of rawEntries) {
         if (entries.length >= MAX_HOST_DIR_ENTRIES) break;
         if (!showHidden && dirent.name.startsWith('.')) continue;
-        if (SENSITIVE_HOST_DIR_NAMES.has(dirent.name)) continue;
+        if (SENSITIVE_HOST_DIR_SEGMENTS_LOWER.has(dirent.name.toLowerCase())) continue;
         const full = join(currentPath, dirent.name);
         let realChild: string;
         try {
@@ -252,8 +285,8 @@ export function createProjectRemoteAdminHandlers(deps: {
         if (isSensitiveHostDir(realChild, homeReal, dataRootReal)) continue;
         if (!allowedRoots.some((root) => isPathInsideOrEqual(realChild, root))) continue;
 
-        const alreadyBoundProjectId = boundMap.get(realChild);
-        const canBind = !alreadyBoundProjectId && !isForbiddenBindRoot(realChild, homeReal, dataRootReal);
+        const alreadyBoundProjectId = boundMap.get(normalizePathForCompare(realChild));
+        const canBind = !alreadyBoundProjectId && canBindHostDir(realChild, homeReal, deps.dataRoot, dataRootReal);
         entries.push({
           name: dirent.name,
           path: realChild,
@@ -274,7 +307,9 @@ export function createProjectRemoteAdminHandlers(deps: {
       return {
         currentPath,
         parentPath,
-        canBindCurrent: !boundMap.has(currentPath) && !isForbiddenBindRoot(currentPath, homeReal, dataRootReal),
+        canBindCurrent:
+          !boundMap.has(normalizePathForCompare(currentPath)) &&
+          canBindHostDir(currentPath, homeReal, deps.dataRoot, dataRootReal),
         roots: quickRoots,
         entries,
       };
@@ -294,11 +329,14 @@ export function createProjectRemoteAdminHandlers(deps: {
         dirName.includes('\\') ||
         dirName.includes('..') ||
         dirName.includes('\0') ||
-        SENSITIVE_HOST_DIR_NAMES.has(dirName)
+        SENSITIVE_HOST_DIR_SEGMENTS_LOWER.has(dirName.toLowerCase())
       ) {
         throw new HostError('INVALID_FIELD', { field: 'name', reason: 'Invalid folder name.' });
       }
       const target = join(parentReal, dirName);
+      if (isSensitiveHostDir(target, homeReal, dataRootReal)) {
+        throw new HostError('FORBIDDEN', { reason: 'Cannot create directory inside sensitive path.' });
+      }
       if (existsSync(target)) {
         throw new HostError('ALREADY_EXISTS', { field: 'name', path: target });
       }
@@ -309,7 +347,7 @@ export function createProjectRemoteAdminHandlers(deps: {
         path: createdReal,
         hasGit: false,
         isObsidian: false,
-        canBind: !isForbiddenBindRoot(createdReal, homeReal, dataRootReal),
+        canBind: canBindHostDir(createdReal, homeReal, deps.dataRoot, dataRootReal),
       };
       return { entry };
     },
@@ -352,11 +390,21 @@ export function createProjectRemoteAdminHandlers(deps: {
         });
       }
       const mode: ProjectGrantMode = rawMode;
-      const conversationMode: ProjectConversationMode =
-        input.conversationMode === 'shared' ? 'shared' : 'isolated';
+      const conversationMode: ProjectConversationMode = input.conversationMode === 'shared' ? 'shared' : 'isolated';
       const excludedSubdirs = normalizeExcludedSubdirs(input.excludedSubdirs);
       const syncBaseExecutors = input.syncBaseExecutors === true;
-      const expectedVersion = typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined;
+      const isRemoteOrigin =
+        input.origin && typeof input.origin === 'object' && (input.origin as Data).kind === 'remote';
+      const expectedVersion =
+        typeof input.expectedVersion === 'number' && Number.isInteger(input.expectedVersion)
+          ? input.expectedVersion
+          : undefined;
+      if (isRemoteOrigin && expectedVersion === undefined) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'expectedVersion',
+          reason: 'Remote sharing updates require expectedVersion for optimistic concurrency.',
+        });
+      }
 
       const existing = aclStore.listPrincipals().find((p) => p.id === principalId);
       if (!existing) {
@@ -386,15 +434,15 @@ export function createProjectRemoteAdminHandlers(deps: {
       const nextBotGrants: Record<string, BotGrantMode> = { ...existing.bots.grants };
       const nextGroupGrants: Record<string, GroupGrantMode> = { ...(existing.groups?.grants ?? {}) };
       if (mode !== 'none' && syncBaseExecutors) {
-        const minMode = mode === 'view_only' ? 'read_only' : 'chat_isolated';
+        const { rank: minRank, minMode } = requiredExecutorRank(mode);
         const boundBots = [...new Set([project.leadBotId, ...(project.memberBotIds ?? [])].filter(Boolean))];
         for (const botId of boundBots) {
-          if (!nextBotGrants[botId] || nextBotGrants[botId] === 'none') {
+          if (executorGrantRank(nextBotGrants[botId]) < minRank) {
             nextBotGrants[botId] = minMode;
           }
         }
         for (const groupId of project.groupChatIds ?? []) {
-          if (!nextGroupGrants[groupId] || nextGroupGrants[groupId] === 'none') {
+          if (executorGrantRank(nextGroupGrants[groupId]) < minRank) {
             nextGroupGrants[groupId] = minMode;
           }
         }
@@ -402,7 +450,7 @@ export function createProjectRemoteAdminHandlers(deps: {
 
       const payload: SavePrincipalInput = {
         id: existing.id,
-        ...(expectedVersion !== undefined ? { expectedVersion } : { expectedVersion: existing.version }),
+        expectedVersion: expectedVersion ?? existing.version,
         displayName: existing.displayName,
         preset: existing.preset,
         bots: { grants: nextBotGrants },
@@ -425,19 +473,16 @@ export function createProjectRemoteAdminHandlers(deps: {
       notify();
 
       const updatedScope = saved.projects?.scopes?.[project.id];
+      const savedMode = saved.projects?.grants?.[project.id] ?? 'none';
       const member: ProjectSharingMemberView = {
         principalId: saved.id,
         displayName: saved.displayName,
         preset: saved.preset,
         version: saved.version,
-        mode: saved.projects?.grants?.[project.id] ?? 'none',
+        mode: savedMode,
         conversationMode: updatedScope?.conversationMode === 'shared' ? 'shared' : 'isolated',
         excludedSubdirs: Array.isArray(updatedScope?.excludedSubdirs) ? [...updatedScope.excludedSubdirs] : [],
-        missingBoundExecutorsCount: countMissingBoundExecutors(
-          saved,
-          project,
-          saved.projects?.grants?.[project.id] ?? 'none',
-        ),
+        missingBoundExecutorsCount: countMissingBoundExecutors(saved, project, savedMode),
       };
       return { member };
     },

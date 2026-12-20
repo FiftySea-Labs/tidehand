@@ -152,10 +152,10 @@ export interface MobileProjectRichPreviewResult {
   dataUrl?: string;
   text?: string;
   sheet?: {
-    sheetNames: string[];
+    sheets: string[];
     activeSheet: string;
-    headers: string[];
     rows: string[][];
+    totalRows?: number;
     truncated?: boolean;
   };
   docx?: {
@@ -163,7 +163,7 @@ export interface MobileProjectRichPreviewResult {
     truncated?: boolean;
   };
   pptx?: {
-    slides: Array<{ index: number; title?: string; texts: string[] }>;
+    slides: Array<{ index: number; title?: string; lines: string[] }>;
     truncated?: boolean;
   };
   reason?: string;
@@ -171,7 +171,8 @@ export interface MobileProjectRichPreviewResult {
 
 export interface MobileProjectAiInlineEditResult {
   requestId: string;
-  replacement: string;
+  relPath?: string;
+  rewrittenText: string;
   model?: string;
 }
 
@@ -376,7 +377,25 @@ export async function runRemoteProjectAiInlineEdit(
   },
 ): Promise<MobileProjectAiInlineEditResult> {
   const active = assertProjectsV2Supported(rpc, hostCapabilities);
-  return active.invoke('projects.files.aiInlineEdit', params);
+  const res = await active.invoke<{
+    requestId?: string;
+    relPath?: string;
+    rewrittenText?: string;
+    replacement?: string;
+    model?: string;
+  }>('projects.files.aiInlineEdit', params);
+  const rewrittenText =
+    typeof res?.rewrittenText === 'string'
+      ? res.rewrittenText
+      : typeof res?.replacement === 'string'
+        ? res.replacement
+        : '';
+  return {
+    requestId: res?.requestId ?? params.requestId ?? '',
+    relPath: res?.relPath ?? params.relPath,
+    rewrittenText,
+    ...(res?.model ? { model: res.model } : {}),
+  };
 }
 
 export async function cancelRemoteProjectAiInlineEdit(

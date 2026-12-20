@@ -30,23 +30,24 @@
 
 **Goals**: Eliminate all 13 verified defects/stubs and align baseline Phone/iPad & mention behavior.
 
-| # | Scope | Expected Behavior & Contract |
-| :-: | :--- | :--- |
-| P0-1 | Quick Actions (`useProjectQuickActions.ts`) | Support all 6 `ProjectActionKind` values: `prompt_bot`, `capture_modal`, `run_automation`, `run_flow` (opens `FlowRunInputSheet` when flow has inputs, otherwise starts directly via `startFlow`), `dispatch_group` (switches active entity to target group and sends/prefills prompt under `projectId`), and `a2ui_form` (prefills/triggers structured form request with Lead BOT). |
-| P0-2 | Incoming Share (`incoming-share.tsx`) | When sharing text/URL with "Ask Lead BOT" enabled, pass `{ projectId: selectedProject.id }` into `createBotConversation` so the resulting session belongs to the project. |
-| P0-3 | Phone Conversation History (`MobileProjectConversationsSheet.tsx`) | Add a quiet History icon button in `MobileProjectDetailHeader` on compact (`!isPadWide`) layouts opening a bottom sheet listing all project conversations (`allConvs`) with entity badges, timestamps, rollover tags, tap-to-switch, and "New chat". |
-| P0-4 | Search Conversation Hits | Retain and render `res.conversations` returned by `projects.search` in a dedicated "Conversations" result section alongside "Files"; tapping switches directly to the conversation. |
-| P0-5 | Clickable `[[wiki-link]]` Preview | Convert `[[target]]` / `[[target\|label]]` / `[[target#heading]]` into interceptable `tidehand-wiki://` links in `formatProjectWikiLinksForPreview` (preserving fenced/inline code); tapping resolves target file inside the project and opens it. |
-| P0-6 | Destructive Trash Confirmation | Prompt with a native confirmation dialog before invoking `trashProjectEntry` (explaining files are moved to the host OS Trash). |
-| P0-7 | Read-Mode Checkbox Offset | Strip leading YAML frontmatter via `splitProjectFrontmatter` before applying `toggleMarkdownTaskCheckboxAt` to the Markdown body, then re-join frontmatter losslessly via `joinProjectFrontmatter`. |
-| P0-8 | Folder Table i18n & v2 Parity | Localize the `"Name"` header column via `tMobile(...)`; use `updateProjectFrontmatter` when `supportsV2` is true (falling back to `patchProjectFrontmatter` on v1 hosts). |
-| P0-9 | Conflict Copy Extension Preservation | Preserve the original extension (`.txt`, `.json`, `.py`, etc.) when saving conflict copies instead of coercing non-CSV files to `.md`. |
-| P0-10 | AI Diff Truncation Expansion | Replace silent `hunk.lines.slice(0, 60)` truncation with a collapsible "Show remaining N lines" toggle per hunk. |
-| P0-11 | Flow & Schedule Offline/ACL Gates | Disable Flow `Run` and Schedule `Run now` buttons when `!isOnline || !canChat`, preventing futile offline/read-only triggers. |
-| P0-12 | Companion Notes Viewer Wiring | Wire the previously unused `onOpenCompanionNotes` callback in `MobileProjectFileViewer` to open sibling `*.notes.md` files for images/audio/PDFs. |
-| P0-13 | Project-Scoped `@` File Mentions | Accept optional `projectId` in `composer.mentionCatalog` (and `listMentionEntries`/`readMentionTarget`), validating project read ACL & entity binding, scoping file suggestions to `project.rootPath`, and strictly filtering `excludedSubdirs`. Forward `projectId` from both Mobile and Desktop embedded project chats. |
+|   #   | Scope                                                              | Expected Behavior & Contract                                                                                                                                                                                                                                                                                                                                                         |
+| :---: | :----------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P0-1  | Quick Actions (`useProjectQuickActions.ts`)                        | Support all 6 `ProjectActionKind` values: `prompt_bot`, `capture_modal`, `run_automation`, `run_flow` (opens `FlowRunInputSheet` when flow has inputs, otherwise starts directly via `startFlow`), `dispatch_group` (switches active entity to target group and sends/prefills prompt under `projectId`), and `a2ui_form` (prefills/triggers structured form request with Lead BOT). |
+| P0-2  | Incoming Share (`incoming-share.tsx`)                              | When sharing text/URL with "Ask Lead BOT" enabled, pass `{ projectId: selectedProject.id }` into `createBotConversation` so the resulting session belongs to the project.                                                                                                                                                                                                            |
+| P0-3  | Phone Conversation History (`MobileProjectConversationsSheet.tsx`) | Add a quiet History icon button in `MobileProjectDetailHeader` on compact (`!isPadWide`) layouts opening a bottom sheet listing all project conversations (`allConvs`) with entity badges, timestamps, rollover tags, tap-to-switch, and "New chat".                                                                                                                                 |
+| P0-4  | Search Conversation Hits                                           | Retain and render `res.conversations` returned by `projects.search` in a dedicated "Conversations" result section alongside "Files"; tapping switches directly to the conversation.                                                                                                                                                                                                  |
+| P0-5  | Clickable `[[wiki-link]]` Preview                                  | Convert `[[target]]` / `[[target\|label]]` / `[[target#heading]]` into interceptable `tidehand-wiki://` links in `formatProjectWikiLinksForPreview` (preserving fenced/inline code); tapping resolves target file inside the project and opens it.                                                                                                                                   |
+| P0-6  | Destructive Trash Confirmation                                     | Prompt with a native confirmation dialog before invoking `trashProjectEntry` (explaining files are moved to the host OS Trash).                                                                                                                                                                                                                                                      |
+| P0-7  | Read-Mode Checkbox Offset                                          | Strip leading YAML frontmatter via `splitProjectFrontmatter` before applying `toggleMarkdownTaskCheckboxAt` to the Markdown body, then re-join frontmatter losslessly via `joinProjectFrontmatter`.                                                                                                                                                                                  |
+| P0-8  | Folder Table i18n & v2 Parity                                      | Localize the `"Name"` header column via `tMobile(...)`; use `updateProjectFrontmatter` when `supportsV2` is true (falling back to `patchProjectFrontmatter` on v1 hosts).                                                                                                                                                                                                            |
+| P0-9  | Conflict Copy Extension Preservation                               | Preserve the original extension (`.txt`, `.json`, `.py`, etc.) when saving conflict copies instead of coercing non-CSV files to `.md`.                                                                                                                                                                                                                                               |
+| P0-10 | AI Diff Truncation Expansion                                       | Replace silent `hunk.lines.slice(0, 60)` truncation with a collapsible "Show remaining N lines" toggle per hunk.                                                                                                                                                                                                                                                                     |
+| P0-11 | Flow & Schedule Offline/ACL Gates                                  | Disable Flow `Run` and Schedule `Run now` buttons when `!isOnline                                                                                                                                                                                                                                                                                                                    |     | !canChat`, preventing futile offline/read-only triggers. |
+| P0-12 | Companion Notes Viewer Wiring                                      | Wire the previously unused `onOpenCompanionNotes` callback in `MobileProjectFileViewer` to open sibling `*.notes.md` files for images/audio/PDFs.                                                                                                                                                                                                                                    |
+| P0-13 | Project-Scoped `@` File Mentions                                   | Accept optional `projectId` in `composer.mentionCatalog` (and `listMentionEntries`/`readMentionTarget`), validating project read ACL & entity binding, scoping file suggestions to `project.rootPath`, and strictly filtering `excludedSubdirs`. Forward `projectId` from both Mobile and Desktop embedded project chats.                                                            |
 
 **Acceptance Criteria (P0)**:
+
 - All 6 Quick Action types execute end-to-end without silent no-ops; `incoming-share` text/URL sessions appear in the project's conversation list.
 - Phone users can open any past project conversation from the header History sheet; Project Search displays both file and conversation hits.
 - Tapping `[[note]]` or `[[dir/note|Alias]]` in Markdown Read view opens the matching project file; deleting a file requires confirmation; read-mode checkboxes toggle the exact line even with multi-line YAML frontmatter containing `---` or `- [ ]`-like strings.
@@ -85,6 +86,7 @@
 8. **Per-Hunk Diff Revert (`MobileProjectDiffModal.tsx`)**: Add per-hunk "Revert hunk" (`projects.changes.revertHunk`) plus direct "Open file" and "Jump to conversation" actions.
 
 **Acceptance Criteria (P1)**:
+
 - Gallery, Image OCR, Audio (`≤ 30 MiB` play + `> 30 MiB` transcribe-only fallback), Video (`≤ 30 MiB`), XLSX/DOCX/PPTX/HTML previews, PDF Outline/Fullscreen/AI table extract, AI Inline Edit Diff, Outline TOC, Wiki-link completion, and per-hunk revert all work end-to-end and degrade cleanly on `projects-v1` hosts.
 - All newly introduced media/thumbnail caches are purged instantaneously on `acl.updated` or host unpair.
 
@@ -116,9 +118,11 @@
 **Goals**: Complete full lifecycle parity by enabling Owner-only remote project creation and scoped per-project member sharing from Mobile (and Remote Desktop), plus iPad keyboard shortcuts.
 
 #### 3.1 Negotiated Capability `projects-v3`
+
 Add `'projects-v3'` to `packages/remote-protocol`, `src/main/remote/gateway-capabilities.ts`, `src/main/remote-client/capabilities.ts`, and `apps/mobile/src/transport/connectHost.ts`.
 
 #### 3.2 Owner-Only Remote Host Directory Browser & Project Creation
+
 - **RPC Contracts (`owner_only` + `assertOwnerDirectOrigin`)**:
   - `projects.hostDirs.list`: `{ path?: string; showHidden?: boolean }`
     - Default `path` returns curated root entrypoints (`homedir()`, `Desktop`, `Documents`, `Downloads`, plus parent directories of existing projects) or lists immediate subdirectories of `path`.
@@ -133,6 +137,7 @@ Add `'projects-v3'` to `packages/remote-protocol`, `src/main/remote/gateway-capa
   - Step/Form flow: Pick or create host folder (using `projects.hostDirs.list` / `create`) → choose Starter Template (`projects.templates.list`: `blank` / `investing-v1`) → name, 12×8 identity, and Lead BOT → submit `projects.create` → navigate directly into the new Project Studio.
 
 #### 3.3 Least-Privilege Scoped Project Sharing (`projects.sharing.list` / `projects.sharing.update`)
+
 - **Why Scoped RPCs Instead of Exposing `remote.savePrincipal`**:
   - `remote.savePrincipal` mutates host-wide capabilities, quotas, bots, and flows and intentionally remains in `LOCAL_ONLY_ACTIONS`.
   - Project-scoped RPCs enforce principle of least privilege while unlocking sharing on both **Mobile Owner** and **Remote Desktop Owner**:
@@ -149,13 +154,15 @@ Add `'projects-v3'` to `packages/remote-protocol`, `src/main/remote/gateway-capa
   - Mirrors Desktop `ProjectSharingSection.tsx`: per-member role picker (`None | View only | Collaborate`), `Isolated | Shared` conversation toggle, visual `excludedSubdirs` multi-select using `MobileProjectDirectoryPickerSheet`, `syncBaseExecutors` checkbox when missing executors exist, and Save with optimistic conflict retry.
 
 #### 3.4 iPad Hardware Keyboard Shortcuts
-- Wire `Cmd+P` / `Cmd+Shift+F` (Project Search), `Cmd+B` (Toggle Left Rail), `Cmd+S` (Save open document), and `Cmd+.` (Toggle Split Chat) in Project Studio on iPad.
+
+- Wire OTA-safe iPad Project Studio hardware key commands (`search`, `newSession`, `escape`) via `useKeyCommand` without hijacking global `toggleSidebar` (`Cmd+\`) or requiring native module fingerprint changes.
 
 ---
 
 ## 3. Verification & Governance Sync
 
 Every batch PR MUST pass:
+
 - `pnpm typecheck`
 - Relevant backend & mobile `vitest` test suites
 - `pnpm check:i18n`

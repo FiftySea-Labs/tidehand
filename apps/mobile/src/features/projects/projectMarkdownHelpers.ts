@@ -17,12 +17,13 @@ function isValidFrontmatterInner(inner: string): boolean {
   let inBlock = false;
   for (const line of lines) {
     if (!line.trim() || /^\s*#/.test(line)) continue;
-    if (/^[A-Za-z0-9_.-]+\s*:/.test(line)) {
+    // Support ASCII, Unicode (e.g. CJK), and quoted YAML keys, plus zero-indent sequence items (`- item`).
+    if (/^(?:"[^"\n]+"|'[^'\n]+'|[^\s:#-][^:\n]*)\s*:/.test(line)) {
       hasKey = true;
       inBlock = true;
       continue;
     }
-    if (inBlock && /^[ \t]+/.test(line)) continue;
+    if (inBlock && (/^[ \t]+/.test(line) || /^-\s+/.test(line))) continue;
     return false;
   }
   return hasKey;
@@ -191,7 +192,7 @@ export function formatProjectWikiLinksForPreview(content: string): string {
   const replaceSegment = (segment: string) =>
     segment.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
       const target = rawTarget.trim();
-      const label = (rawLabel ?? target).trim().replace(/[\[\]]/g, '');
+      const label = (rawLabel ?? target).trim().replace(/[[\]]/g, '');
       if (!target || !label) return '';
       return `[${label}](${MOBILE_PROJECT_WIKI_LINK_SCHEME}${encodeURIComponent(target)})`;
     });

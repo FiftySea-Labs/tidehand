@@ -80,6 +80,7 @@ import {
   bindRemoteDomainHooks,
   createBriefingDeliveredHandler,
   createHostRetentionPruner,
+  createProjectHostDomainCallbacks,
   createScheduleAutoPauseHandler,
   shouldEmitBotSessionsChangedForRunEvent,
   shouldEmitGroupSessionsChangedForRunEvent,
@@ -363,19 +364,7 @@ export function createCoreHost(
     },
     onSkillsHotReload: (skillId) => remoteHooks.skillsHotReload?.(skillId),
     onWorkspaceFilesChanged: () => onChange({ scopes: ['workspace_files'] }),
-    onProjectFsChanged: (event) => {
-      adapters.onProjectFsChanged?.(event);
-      remoteHooks.projectFsChanged?.(event);
-      if (event.manifestChanged || event.automationsChanged || event.memoryChanged) {
-        onChange({ scopes: ['projects', 'schedules', 'project_files'] });
-      } else {
-        onChange({ scopes: ['project_files'] });
-      }
-    },
-    onAclChanged: (principalId) => {
-      remoteHooks.aclChanged?.(principalId);
-      onChange({ scopes: ['remote'] });
-    },
+    ...createProjectHostDomainCallbacks({ remoteHooks, onProjectFsChanged: adapters.onProjectFsChanged, onChange }),
     registerProjectProposalRejectUndo: (proposalId, principalId) =>
       unifiedInbox?.registerProjectProposalRejectUndo?.(proposalId, principalId) ?? '',
     trashItem: platform.trashItem,
@@ -642,9 +631,7 @@ export function createCoreHost(
       hostLog.info('Skill hot-reloaded from disk', { skillId });
       onChange({ scopes: ['skills', 'skill_optouts', 'capability_refs', 'skill_learning_suggestions'] });
     },
-    onAclChanged: (principalId) => {
-      remoteGateway.notifyAclChanged(principalId);
-    },
+    onAclChanged: (principalId) => remoteGateway.notifyAclChanged(principalId),
   });
 
   const desktopTestBuild = isDesktopTestBuild({

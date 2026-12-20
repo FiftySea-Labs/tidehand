@@ -185,8 +185,7 @@ export function createComposerMentions(
     const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
     if (!project || project.archived) return undefined;
     if (policy && !isProjectReadable(getProjectGrantMode(policy, project.id))) return undefined;
-    const boundToBot =
-      Boolean(botId) && (project.leadBotId === botId || (project.memberBotIds ?? []).includes(botId!));
+    const boundToBot = Boolean(botId) && (project.leadBotId === botId || (project.memberBotIds ?? []).includes(botId!));
     const boundToGroup = Boolean(groupChatId) && (project.groupChatIds ?? []).includes(groupChatId!);
     if (!boundToBot && !boundToGroup) return undefined;
     return project;
@@ -236,47 +235,45 @@ export function createComposerMentions(
       }
 
       // 2. Workspace files & directories (sandboxed relative paths only).
-      const allowWorkspace = !policy || policy.capabilities.workspaceBrowseAndDiff;
-      if (workspaceBotId && allowWorkspace) {
+      // Authorized project-scoped chats may browse their project root even when global workspaceBrowseAndDiff is false.
+      const allowGlobalWorkspace = !policy || policy.capabilities.workspaceBrowseAndDiff;
+      if (workspaceBotId) {
         const canReadBot = !policy || isBotReadable(getBotGrantMode(policy, workspaceBotId));
-        if (canReadBot) {
-          const explicitProject = projectId
-            ? resolveAuthorizedProject(projectId, policy, workspaceBotId, groupChatId)
-            : undefined;
-          // Fail closed when an explicit projectId was requested but is unreadable or unbound.
-          if (!projectId || explicitProject) {
-            const linkedProject =
-              explicitProject ??
-              (groupChatId ? findProjectForExecutor(store, 'group', groupChatId) : undefined) ??
-              findProjectForExecutor(store, 'bot', workspaceBotId);
-            const excludedSubdirs = policy && linkedProject ? getProjectExcludedSubdirs(policy, linkedProject.id) : [];
-            const ws = await deps.workspaceFiles.listMentionEntries(
-              workspaceBotId,
-              query,
-              fileLimit,
-              principalId,
-              explicitProject ? { projectId: explicitProject.id, rootPath: explicitProject.rootPath } : undefined,
-            );
-            hasWorkspace = ws.hasWorkspace;
-            truncatedFiles = ws.truncated;
-            for (const entry of ws.items) {
-              if (explicitProject && isProjectMetadataRelPath(entry.relPath)) continue;
-              if (
-                linkedProject &&
-                excludedSubdirs.length > 0 &&
-                isPathInExcludedSubdir(linkedProject.rootPath, entry.relPath, excludedSubdirs)
-              ) {
-                continue;
-              }
-              items.push({
-                kind: entry.kind,
-                id: entry.relPath,
-                label: entry.kind === 'dir' ? `${entry.name}/` : entry.name,
-                subtitle: entry.relPath,
-                relPath: entry.relPath,
-                ...(entry.size !== undefined ? { size: entry.size } : {}),
-              });
+        const explicitProject = projectId
+          ? resolveAuthorizedProject(projectId, policy, workspaceBotId, groupChatId)
+          : undefined;
+        if (canReadBot && (explicitProject || (!projectId && allowGlobalWorkspace))) {
+          const linkedProject =
+            explicitProject ??
+            (groupChatId ? findProjectForExecutor(store, 'group', groupChatId) : undefined) ??
+            findProjectForExecutor(store, 'bot', workspaceBotId);
+          const excludedSubdirs = policy && linkedProject ? getProjectExcludedSubdirs(policy, linkedProject.id) : [];
+          const ws = await deps.workspaceFiles.listMentionEntries(
+            workspaceBotId,
+            query,
+            fileLimit,
+            principalId,
+            explicitProject ? { projectId: explicitProject.id, rootPath: explicitProject.rootPath } : undefined,
+          );
+          hasWorkspace = ws.hasWorkspace;
+          truncatedFiles = ws.truncated;
+          for (const entry of ws.items) {
+            if (explicitProject && isProjectMetadataRelPath(entry.relPath)) continue;
+            if (
+              linkedProject &&
+              excludedSubdirs.length > 0 &&
+              isPathInExcludedSubdir(linkedProject.rootPath, entry.relPath, excludedSubdirs)
+            ) {
+              continue;
             }
+            items.push({
+              kind: entry.kind,
+              id: entry.relPath,
+              label: entry.kind === 'dir' ? `${entry.name}/` : entry.name,
+              subtitle: entry.relPath,
+              relPath: entry.relPath,
+              ...(entry.size !== undefined ? { size: entry.size } : {}),
+            });
           }
         }
       }
@@ -464,11 +461,12 @@ export function createComposerMentions(
       if (remainingBudget <= 200) break;
 
       if (ref.kind === 'file' || ref.kind === 'dir') {
-        if (!allowWorkspace || !canReadFileSourceBot) continue;
+        if (blockAllHostPrivateContext || params.isExternalGroupChannel || !canReadFileSourceBot) continue;
         const explicitProject = params.projectId
           ? resolveAuthorizedProject(params.projectId, policy, fileSourceBotId, params.groupChatId)
           : undefined;
         if (params.projectId && !explicitProject) continue;
+        if (!explicitProject && !allowWorkspace) continue;
         const linkedProject =
           explicitProject ??
           (params.groupChatId ? findProjectForExecutor(store, 'group', params.groupChatId) : undefined) ??
