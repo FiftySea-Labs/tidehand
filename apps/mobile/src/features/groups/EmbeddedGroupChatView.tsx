@@ -73,6 +73,7 @@ import { sendGroupMessageWithRollback } from '../../features/groups/groupSendHel
 import { useAutoMarkSessionRead } from '../../features/inbox/useAutoMarkSessionRead';
 import { createInitialBottomScrollTracker } from '../../features/bots/initialScrollBottom';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../features/bots/sessionSwitchGuard';
+import { useGuardedGroupSessionCreate } from './useGuardedGroupSessionCreate';
 import { createModalTransitionController } from '../../features/ui/modalTransition';
 import { useMobileChatNavigation } from '../../features/bots/useMobileChatNavigation';
 import { tMobile, translateMobile } from '../../i18n';
@@ -343,22 +344,27 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     [],
   );
 
+  const createFreshGroupSessionGuarded = useGuardedGroupSessionCreate({
+    groupId: decodedId,
+    projectId,
+    activeSessionId,
+    activeSession,
+    hasActiveRun: Boolean(liveGroupRunSignature || activeRoundId),
+    language,
+    sessionGuardRef,
+    createGroupSession,
+    setSessionId,
+    onSessionResolved,
+    flashNotice,
+  });
+
   function handleSelectSlashCommand(cmd: SlashCommandSpec, options?: { preserveDraft?: boolean }) {
     const keepDraft = Boolean(options?.preserveDraft) && cmd.id !== 'new';
     if (cmd.id === 'new') {
       voiceCtrlRef.current?.stop();
       setDraft('');
       composerKit.clearComposerState();
-      if (decodedId) {
-        void createGroupSession(decodedId, undefined, projectId ? { projectId } : undefined)
-          .then((created) => {
-            if (created) {
-              setSessionId(created.id);
-              onSessionResolved?.(created.id);
-            }
-          })
-          .catch((err) => flashNotice(formatRemoteErrorMessage(err, language), 'error'));
-      }
+      void createFreshGroupSessionGuarded();
       return;
     }
     if (cmd.id === 'help') {
@@ -914,18 +920,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     'newSession',
     () => {
       if (!isFocused || anyModalOpen || !writable || !decodedId) return false;
-      const guard = sessionGuardRef.current!;
-      const seq = guard.beginManualSwitch();
-      void createGroupSession(decodedId, undefined, projectId ? { projectId } : undefined)
-        .then((created) => {
-          if (!guard.isCurrent(seq) || !created) return;
-          setSessionId(created.id);
-          onSessionResolved?.(created.id);
-        })
-        .catch((err) => {
-          if (!guard.isCurrent(seq)) return;
-          flashNotice(formatRemoteErrorMessage(err, language));
-        });
+      void createFreshGroupSessionGuarded();
       return true;
     },
     isFocused && !anyModalOpen && writable,
@@ -1146,17 +1141,8 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             });
         }}
         onCreateSession={async () => {
-          const guard = sessionGuardRef.current!;
-          const seq = guard.beginManualSwitch();
-          try {
-            const created = await createGroupSession(decodedId, undefined, projectId ? { projectId } : undefined);
-            if (!guard.isCurrent(seq) || !created) return;
-            setSessionId(created.id);
-            onSessionResolved?.(created.id);
-            setShowInspector(false);
-          } catch (err) {
-            if (guard.isCurrent(seq)) flashNotice(formatRemoteErrorMessage(err, language), 'error');
-          }
+          setShowInspector(false);
+          await createFreshGroupSessionGuarded();
         }}
         onRenameSession={(sid, title) => renameGroupSession(decodedId, sid, title)}
         onTogglePinSession={(sid, nextPinned) => setGroupSessionPinned(decodedId, sid, nextPinned)}

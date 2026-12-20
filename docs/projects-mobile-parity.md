@@ -159,6 +159,40 @@ Add `'projects-v3'` to `packages/remote-protocol`, `src/main/remote/gateway-capa
 
 ---
 
+### Post-P3 Polish — Empty-Conversation Creation Guard & Unified Project Conversation List
+
+**Goals**:
+
+1. **Prevent Duplicate Empty Conversations**: Eliminates silent multi-tap creation of empty conversations when a user taps `+` / `New conversation` / `/new` / `Cmd+N` while the active conversation is already empty (e.g., displaying `No conversations yet` / `当前没有对话` with zero messages and no active run).
+2. **Project Conversations List Parity with BOT `SessionSwitcherModal`**: Aligns the Project conversation popup (`MobileProjectConversationsSheet`) and iPad/Desktop project conversation rails with the BOT conversation list grammar — supporting text search, 4-way status filter pills (`All | Running | Needs you | Archived`), collapsible `Automation & source records (N)` folding for non-chat system sessions (`schedule`, `call`, `channel`), inline row actions (Stop, Pin/Unpin, Rename, Compact, Export, Archive/Restore, Delete), and zero nested box-in-box cards.
+
+**Contracts & Expected Behavior**:
+
+- **Backend (`projects.conversations.list`)**:
+  - Accepts optional `includeArchived?: boolean` (defaults to `false` for backward compatibility).
+  - Enriches each `ProjectConversationSummary` with optional backward-compatible fields: `purpose?: 'chat' | 'schedule' | 'call' | 'channel'`, `archived?: boolean`, `pinned?: boolean`, and principal-scoped `runtimeSummary?: ConversationRuntimeSummary` (matching `conversations.list` and `groupChats.sessions.list` so non-owner read cursors remain isolated).
+  - Existing ACL result filters (`filterProjectConversations`) continue enforcing per-session access and `excludedSubdirs` redaction.
+- **Empty-Conversation Creation Guard**:
+  - When triggering new conversation creation (header `+`, conversation list `+ New conversation`, `/new`, or `newSession` shortcut) while the active session is either absent (`undefined`) or a non-archived normal `chat` session with 0 messages and no active/queued run:
+    - Do **not** invoke `conversations.create` / `groupChats.sessions.create`.
+    - Switch to the Chat pane/tab if currently viewing Files/Flows/Tasks, and show a deduplicated toast (`common.session.alreadyEmptyHint`: `"Already in an empty conversation — start typing directly"` / `"当前已是空对话，可直接开始输入"`).
+  - Active archived sessions or automation/system sessions (`purpose !== 'chat'`) never block creating a fresh user conversation.
+  - Guard concurrent double-taps with an in-flight ref so rapid taps when leaving a non-empty conversation create at most one new session.
+  - Default active session resolution in a Project ignores archived and non-chat (`purpose !== 'chat'`) sessions so opening a project never auto-lands inside an automation log.
+- **Project Conversation List UI & Legacy Host Fallback**:
+  - Mobile merges local `useChatStore` / `useRunStreamStore` metadata into project conversation rows so older Hosts without the enriched fields still reflect local `purpose`, `pinned`, `archived`, and live `running` state gracefully.
+  - Non-chat (`purpose !== 'chat'`) sessions are folded by default under `Automation & source records ({count})` in the `All` tab (matching `SessionSwitcherModal`), while still discoverable via search or tapping to expand.
+  - Multi-member projects additionally expose optional member filter chips alongside the 4 status filter pills; single-member projects keep the exact clean 4-pill layout of BOT `SessionSwitcherModal`.
+
+**Acceptance Criteria**:
+
+- Repeatedly tapping `+` (or `+ New conversation` / `/new` / `Cmd+N`) while on an empty Project, BOT, or Group conversation creates 0 duplicate sessions and displays the deduplicated toast hint.
+- Tapping `+` while on a non-empty conversation (or viewing an archived/automation session) creates exactly one fresh session even under rapid double-tap.
+- Mobile Project conversation sheet (and iPad/Desktop history rails) render search, `All | Running | Needs you | Archived` filter pills with counts, folded `Automation & source records (N)` toggle, status dots, active checkmark, and inline row actions matching BOT `SessionSwitcherModal`.
+- `projects.conversations.list` returns `purpose`, `archived`, `pinned`, and principal-scoped `runtimeSummary` with `includeArchived: true`, while keeping default `includeArchived: false` backward-compatible.
+
+---
+
 ## 3. Verification & Governance Sync
 
 Every batch PR MUST pass:

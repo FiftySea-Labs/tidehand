@@ -30,7 +30,6 @@ import {
 
 export function useBotChatSlashAndSend(params: {
   botId: string;
-  projectId?: string;
   bot: MobileBotSummary | undefined;
   draft?: string;
   resolvedSessionId: string | undefined;
@@ -53,9 +52,10 @@ export function useBotChatSlashAndSend(params: {
   postSendGuard?: PostSendClearGuard;
   stopVoiceDictation?: () => void;
   ensureActiveSessionId: () => Promise<string | undefined>;
+  handleCreateSession: () => Promise<void>;
   handleOpenModelPicker: () => Promise<void>;
   handleInspectRun: (runId: string) => Promise<void>;
-  flashNotice: (msg: string) => void;
+  flashNotice: (msg: string, tone?: 'neutral' | 'info' | 'success' | 'warning' | 'error') => void;
   setDraft: (value: string) => void;
   setSessionId: (id: string | undefined) => void;
   setAttachments: React.Dispatch<React.SetStateAction<ComposerAttachmentItem[]>>;
@@ -65,7 +65,6 @@ export function useBotChatSlashAndSend(params: {
   setSideQuestionAnchor: (v: MobileChatMessage | null) => void;
   setSideQuestionInput: (v: string) => void;
   setSideQuestionAnswer: (v: string | null) => void;
-  createBotConversation: RemoteAppActionsValue['createBotConversation'];
   compactConversation: RemoteAppActionsValue['compactConversation'];
   setConversationPlanMode: RemoteAppActionsValue['setConversationPlanMode'];
   exportConversationMarkdown: RemoteAppActionsValue['exportConversationMarkdown'];
@@ -82,7 +81,6 @@ export function useBotChatSlashAndSend(params: {
 }) {
   const {
     botId,
-    projectId,
     bot,
     draft,
     resolvedSessionId,
@@ -105,6 +103,7 @@ export function useBotChatSlashAndSend(params: {
     postSendGuard: externalPostSendGuard,
     stopVoiceDictation,
     ensureActiveSessionId,
+    handleCreateSession,
     handleOpenModelPicker,
     handleInspectRun,
     flashNotice,
@@ -117,7 +116,6 @@ export function useBotChatSlashAndSend(params: {
     setSideQuestionAnchor,
     setSideQuestionInput,
     setSideQuestionAnswer,
-    createBotConversation,
     compactConversation,
     setConversationPlanMode,
     exportConversationMarkdown,
@@ -173,13 +171,7 @@ export function useBotChatSlashAndSend(params: {
       stopVoiceDictation?.();
       setDraft('');
       composerKit.clearComposerState();
-      const created = await createBotConversation(botId, undefined, projectId ? { projectId } : undefined).catch(
-        () => undefined,
-      );
-      if (created?.id) {
-        setSessionId(created.id);
-        onSessionResolved?.(created.id);
-      }
+      await handleCreateSession();
       return;
     }
     if (cmdId === 'model') {

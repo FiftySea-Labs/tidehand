@@ -297,13 +297,14 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const draftKey = useMemo(() => (botId ? makeBotDraftKey(botId, resolvedSessionId) : ''), [botId, resolvedSessionId]);
   const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
   const activeConversation = useMemo(
-    () => conversations.find((c) => c.id === resolvedSessionId),
-    [conversations, resolvedSessionId],
+    () =>
+      conversations.find((c) => c.id === resolvedSessionId) ??
+      archivedConversations.find((c) => c.id === resolvedSessionId),
+    [archivedConversations, conversations, resolvedSessionId],
   );
   const messages = useSessionMessages(resolvedSessionId);
   const hasMore = useSessionHasMore(resolvedSessionId);
-  // Subscribe only to active run ID + status here so per-token text deltas
-  // stay isolated inside BotLiveStreamFooter and never re-render BotChatScreen.
+  // Subscribe only to active run ID + status so per-token text deltas never re-render BotChatScreen.
   const activeStreamMeta = useRunStreamStore(
     useShallow((s) => {
       const stream = resolvedSessionId ? s.activeRunsBySession[resolvedSessionId] : undefined;
@@ -655,6 +656,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     initialSessionParam,
     sessionId,
     resolvedSessionId,
+    activeConversation,
     embedded,
     projectId,
     isFocused,
@@ -689,7 +691,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setActiveDelegations,
     onSessionResolved,
   });
-
   const handlePickStarterPrompt = useCallback(
     (prompt: string) => {
       setDraft(prompt);
@@ -732,7 +733,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     handleDismissFailedRun,
   } = useBotChatSlashAndSend({
     botId: botId ?? '',
-    projectId,
     bot,
     draft,
     resolvedSessionId,
@@ -772,6 +772,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
       }
       return created?.id;
     },
+    handleCreateSession,
     handleOpenModelPicker,
     handleInspectRun,
     flashNotice,
@@ -784,7 +785,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setSideQuestionAnchor,
     setSideQuestionInput,
     setSideQuestionAnswer,
-    createBotConversation,
     compactConversation,
     setConversationPlanMode,
     exportConversationMarkdown,

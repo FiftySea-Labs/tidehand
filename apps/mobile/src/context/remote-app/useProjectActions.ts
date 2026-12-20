@@ -430,6 +430,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       entityId?: string;
       query?: string;
       limit?: number;
+      includeArchived?: boolean;
     }): Promise<MobileProjectConversationSummary[]> => {
       return listRemoteProjectConversations(getActiveRpc(), caps(), params);
     },

@@ -73,6 +73,7 @@ export function ProjectChatPane(props: {
   const [dropActive, setDropActive] = createSignal(false);
   let draftSetter: ((value: string) => void) | undefined;
   let promptSender: ((value: string) => void) | undefined;
+  let emptyStateChecker: (() => boolean) | undefined;
   let handledPromptSeq = 0;
   let handledInsertNonce = 0;
   let stopDragListeners: (() => void) | undefined;
@@ -261,17 +262,19 @@ export function ProjectChatPane(props: {
   let creatingSession = false;
 
   async function createFreshSession(): Promise<string | undefined> {
-    if (props.onCreateFreshSession) {
-      props.onCreateFreshSession();
-      return undefined;
-    }
     if (creatingSession) return undefined;
     const currentId = effectiveSessionId();
     const meta = currentConvMeta();
-    const isEmpty = !currentId || (meta !== undefined && isProjectSessionEmptyForCreation(meta));
+    const isEmpty = emptyStateChecker
+      ? emptyStateChecker()
+      : !currentId || (meta !== undefined && isProjectSessionEmptyForCreation(meta));
     if (isEmpty) {
       toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
       return currentId;
+    }
+    if (props.onCreateFreshSession) {
+      props.onCreateFreshSession();
+      return undefined;
     }
     creatingSession = true;
     try {
@@ -297,6 +300,9 @@ export function ProjectChatPane(props: {
         projectConversations.refresh();
       }
       return id;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      return undefined;
     } finally {
       creatingSession = false;
     }
@@ -718,6 +724,9 @@ export function ProjectChatPane(props: {
                   onRegisterDraftSetter={(setter) => {
                     draftSetter = setter;
                   }}
+                  onRegisterEmptyStateCheck={(checker) => {
+                    emptyStateChecker = checker;
+                  }}
                 />
               )}
             </Show>
@@ -744,6 +753,9 @@ export function ProjectChatPane(props: {
               }}
               onRegisterPromptSender={(sender) => {
                 promptSender = sender;
+              }}
+              onRegisterEmptyStateCheck={(checker) => {
+                emptyStateChecker = checker;
               }}
             />
           )}

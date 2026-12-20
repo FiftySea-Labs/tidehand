@@ -2,13 +2,16 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
+import { mobileToast } from '../../components/toast';
 import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
-import type { MobileLanguage } from '../../i18n';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { useChatStore } from '../../stores/remoteStores';
 import { useMobileScrollToBottom } from '../chat/useMobileScrollToBottom';
 import { shouldSettleRouteInit } from '../../context/remote-app/activeRunSyncHelpers';
 import { useKeyCommand } from '../keyboard/useKeyCommand';
+import { isSessionEmptyForCreation } from '../projects/projectConversationHelpers';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
-import type { MobileAsyncBotTask, MobileChatMessage, MobileModelCatalog } from './botChatStore';
+import type { MobileAsyncBotTask, MobileChatMessage, MobileConversationItem, MobileModelCatalog } from './botChatStore';
 import { createInitialBottomScrollTracker } from './initialScrollBottom';
 import type { SessionSwitchGuard } from './sessionSwitchGuard';
 import { useMobileChatNavigation } from './useMobileChatNavigation';
@@ -18,6 +21,7 @@ export function useEmbeddedBotChatNavigation(params: {
   initialSessionParam: string | undefined;
   sessionId: string | undefined;
   resolvedSessionId: string | undefined;
+  activeConversation?: MobileConversationItem;
   embedded: boolean;
   projectId?: string;
   onSessionResolved?: (sessionId: string) => void;
@@ -44,7 +48,7 @@ export function useEmbeddedBotChatNavigation(params: {
   setShowModels: (v: boolean) => void;
   setModelCatalog: (v: MobileModelCatalog | null) => void;
   setDraftModelOverride: (v: undefined) => void;
-  flashNotice: (msg: string) => void;
+  flashNotice: (msg: string, tone?: 'neutral' | 'info' | 'success' | 'warning' | 'error') => void;
   loadBotConversation: RemoteAppActionsValue['loadBotConversation'];
   createBotConversation: RemoteAppActionsValue['createBotConversation'];
   listModels: RemoteAppActionsValue['listModels'];
@@ -57,6 +61,7 @@ export function useEmbeddedBotChatNavigation(params: {
     initialSessionParam,
     sessionId,
     resolvedSessionId,
+    activeConversation,
     embedded,
     projectId,
     onSessionResolved,
@@ -384,9 +389,28 @@ export function useEmbeddedBotChatNavigation(params: {
     [botId, flashNotice, language, loadBotConversation, nearBottomRef, sessionGuardRef, setSessionId, setShowSessions],
   );
 
+  const creatingSessionRef = useRef(false);
+
   const handleCreateSession = useCallback(async () => {
     setShowSessions(false);
-    if (!botId) return;
+    if (!botId || creatingSessionRef.current) return;
+    const chatState = useChatStore.getState();
+    const loadedMessages = resolvedSessionId ? chatState.messagesBySession[resolvedSessionId] : undefined;
+    const queuedCount = resolvedSessionId ? (chatState.queuedBySession[resolvedSessionId]?.length ?? 0) : 0;
+    const isEmpty = isSessionEmptyForCreation({
+      sessionId: resolvedSessionId,
+      archived: activeConversation?.archived,
+      purpose: activeConversation?.purpose,
+      sessionMetaMissing: Boolean(resolvedSessionId && !activeConversation),
+      loadedMessageCount: loadedMessages?.length,
+      hasActiveRun: isStreaming,
+      queuedCount,
+    });
+    if (isEmpty) {
+      mobileToast.info(tMobile(language, 'common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+      return;
+    }
+    creatingSessionRef.current = true;
     const guard = sessionGuardRef.current!;
     const seq = guard.beginManualSwitch();
     try {
@@ -400,16 +424,21 @@ export function useEmbeddedBotChatNavigation(params: {
       }
     } catch (err) {
       if (!guard.isCurrent(seq)) return;
-      flashNotice(formatRemoteErrorMessage(err, language));
+      flashNotice(formatRemoteErrorMessage(err, language), 'error');
+    } finally {
+      creatingSessionRef.current = false;
     }
   }, [
+    activeConversation,
     botId,
     createBotConversation,
     flashNotice,
+    isStreaming,
     language,
     nearBottomRef,
     onSessionResolved,
     projectId,
+    resolvedSessionId,
     sessionGuardRef,
     setDraftModelOverride,
     setSessionId,

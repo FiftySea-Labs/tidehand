@@ -1,3 +1,4 @@
+import type { ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import {
   RemoteProtocolError,
   type EffectiveAclView,
@@ -171,6 +172,10 @@ export interface MobileProjectConversationSummary {
   referencedRelPaths: string[];
   rolloverFromSessionId?: string;
   hasHandoffSummary: boolean;
+  purpose?: 'chat' | 'schedule' | 'call' | 'channel';
+  archived?: boolean;
+  pinned?: boolean;
+  runtimeSummary?: ConversationRuntimeSummary;
 }
 
 export interface MobileProjectCrossTopicNudge {
@@ -526,7 +531,14 @@ export async function writeRemoteProjectMemory(
 export async function listRemoteProjectConversations(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
-  params: { projectId: string; relPath?: string; entityId?: string; query?: string; limit?: number },
+  params: {
+    projectId: string;
+    relPath?: string;
+    entityId?: string;
+    query?: string;
+    limit?: number;
+    includeArchived?: boolean;
+  },
 ): Promise<MobileProjectConversationSummary[]> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   const res = await active.invoke<{ conversations?: MobileProjectConversationSummary[] }>(

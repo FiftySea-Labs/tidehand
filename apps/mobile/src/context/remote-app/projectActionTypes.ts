@@ -82,6 +82,7 @@ export interface ProjectRemoteAppActions {
     entityId?: string;
     query?: string;
     limit?: number;
+    includeArchived?: boolean;
   }) => Promise<MobileProjectConversationSummary[]>;
   listProjectSchedules: (projectId: string) => Promise<MobileProjectSchedulesSummary>;
   listProjectChanges: (projectId: string, limit?: number) => Promise<MobileProjectChangeSummary[]>;

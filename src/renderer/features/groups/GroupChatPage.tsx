@@ -471,6 +471,16 @@ export function GroupChatPage(props: {
   }
 
   function createSession() {
+    const currentId = selectedSessionId();
+    const currentSess = (sessions.data() ?? []).find((s) => s.id === currentId);
+    const isEmpty =
+      !currentSess?.archived &&
+      activeRuns().length === 0 &&
+      (!currentId || (Boolean(currentSess) && messages.data() !== undefined && transcript().length === 0));
+    if (isEmpty) {
+      toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
+      return;
+    }
     void action.execute(
       () => invoke<GroupSession>('groupChats.sessions.create', { groupChatId: props.groupChat.id }),
       (sess) => {
