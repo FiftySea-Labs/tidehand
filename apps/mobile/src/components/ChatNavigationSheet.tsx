@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { OutlineEntry, TurnNavEntry } from '@tidehand/composer-kit';
 import type { MobileChatNavController } from '../features/bots/useMobileChatNavigation';
 import { tMobile, type MobileLanguage } from '../i18n';
@@ -7,6 +7,7 @@ import { CENTERED_MODAL_MIN_WIDTH } from '../theme/adaptiveLayout';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { useReliableWindowDimensions } from './ResponsiveLayout';
 
 function formatTurnTime(timestamp: number | undefined, language: MobileLanguage): string {
   if (!timestamp || !Number.isFinite(timestamp)) return '';
@@ -38,7 +39,7 @@ export const ChatNavigationSheet = React.memo(function ChatNavigationSheet(props
 }) {
   const { controller, language, hasMore = false, loadingOlder = false, onLoadOlder } = props;
   const { theme } = useMobileTheme();
-  const { width } = useWindowDimensions();
+  const { width } = useReliableWindowDimensions();
   const isCenteredCard = width >= CENTERED_MODAL_MIN_WIDTH;
 
   const sheetState = useSyncExternalStore(controller.subscribe, controller.getSheetState, controller.getSheetState);

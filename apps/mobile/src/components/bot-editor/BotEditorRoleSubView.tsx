@@ -1,9 +1,10 @@
-import { Platform, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { CENTERED_MODAL_MIN_WIDTH } from '../../theme/adaptiveLayout';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { useKeyboardHeight } from '../KeyboardAwareBottomSheet';
+import { useReliableWindowDimensions } from '../ResponsiveLayout';
 
 /**
  * Full-height distraction-free Role & Instructions writing subview rendered inside `BotEditorModal`,
@@ -21,7 +22,7 @@ export function BotEditorRoleSubView(props: {
 }) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth } = useReliableWindowDimensions();
   const isPhone = windowWidth < CENTERED_MODAL_MIN_WIDTH;
   const keyboardHeight = useKeyboardHeight(isPhone);
   // On phones, `AdaptiveSheetModal`'s `SafeAreaView` already applies `insets.bottom`, so subtract

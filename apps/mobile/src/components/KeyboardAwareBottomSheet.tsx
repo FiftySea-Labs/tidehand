@@ -7,7 +7,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  useWindowDimensions,
   View,
   type KeyboardEvent,
   type StyleProp,
@@ -26,6 +25,7 @@ import { MOBILE_EASE_OUT, MOBILE_MOTION, MOBILE_SPRING_SHEET } from '../theme/mo
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useMeasuredViewport } from './useMeasuredViewport';
+import { useReliableWindowDimensions } from './ResponsiveLayout';
 import { SafeModal } from './SafeModal';
 
 /**
@@ -35,7 +35,7 @@ import { SafeModal } from './SafeModal';
  */
 export function useKeyboardHeight(enabled = true, viewport?: { width: number; height: number }): number {
   const [keyboardHeight, setKeyboardHeight] = useState(0);
-  const window = useWindowDimensions();
+  const window = useReliableWindowDimensions();
   const { width: windowWidth, height: windowHeight } = viewport ?? window;
   const insets = useSafeAreaInsets();
   const trackedRef = useRef({ fullHeight: windowHeight, width: windowWidth });

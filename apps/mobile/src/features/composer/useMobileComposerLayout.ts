@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Platform,
-  useWindowDimensions,
   type LayoutChangeEvent,
   type NativeSyntheticEvent,
   type TextInputContentSizeChangeEventData,
   type TextLayoutEventData,
 } from 'react-native';
+import { useReliableWindowDimensions } from '../../components/ResponsiveLayout';
 import {
   COMPOSER_MAX_FONT_SCALE,
   resolveComposerInputMetrics,
@@ -64,7 +64,7 @@ export function useMobileComposerLayout(params: UseMobileComposerLayoutParams): 
     composerFocused = false,
     onCardHeightChange,
   } = params;
-  const { width: windowWidth, height: windowHeight, fontScale } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight, fontScale } = useReliableWindowDimensions();
 
   const estimatedCardWidth = Math.max(240, maxWidth ? Math.min(maxWidth, windowWidth - 32) : windowWidth - 32);
   const [measuredCardWidth, setMeasuredCardWidth] = useState(0);

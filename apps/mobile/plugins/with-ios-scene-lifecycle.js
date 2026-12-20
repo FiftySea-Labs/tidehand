@@ -252,30 +252,117 @@ const RCT_APP_STATE_HANDLER_PATCHED = `  if ([notification.name isEqualToString:
     newState = @"background";`;
 
 const RCT_DEVICE_INFO_MARKER = '[tidehand:uiscene-deviceinfo]';
+const RCT_DEVICE_INFO_ORIENTATION_GUARD_MARKER = '[tidehand:uiscene-deviceinfo-orientation-guard]';
+const RCT_DEVICE_INFO_ZERO_GUARD_MARKER = '[tidehand:uiscene-deviceinfo-zero-guard]';
 const RCT_DEVICE_INFO_ADD_ANCHOR = `  [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(interfaceFrameDidChange)
                                                name:UIApplicationDidBecomeActiveNotification
                                              object:nil];`;
-const RCT_DEVICE_INFO_ADD_PATCHED = `  [[NSNotificationCenter defaultCenter] addObserver:self
+const RCT_DEVICE_INFO_V1_ADD_TAIL = `  [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(interfaceFrameDidChange)
-                                               name:UIApplicationDidBecomeActiveNotification
-                                             object:nil];
-  // ${RCT_DEVICE_INFO_MARKER} Re-sync dimensions and keyWindow observation on UIScene activation.
+                                               name:UISceneDidActivateNotification
+                                             object:nil];`;
+const RCT_DEVICE_INFO_WINDOW_FRAME_ADD = `  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(interfaceFrameDidChange)
+                                               name:RCTWindowFrameDidChangeNotification
+                                             object:nil];`;
+const RCT_DEVICE_INFO_ADD_PATCHED = `${RCT_DEVICE_INFO_ADD_ANCHOR}
+  // ${RCT_DEVICE_INFO_MARKER} Re-sync dimensions and keyWindow observation on UIScene activation and window frame changes.
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(interfaceOrientationDidChange)
                                                name:UISceneDidActivateNotification
                                              object:nil];
-  [[NSNotificationCenter defaultCenter] addObserver:self
-                                           selector:@selector(interfaceFrameDidChange)
-                                               name:UISceneDidActivateNotification
-                                             object:nil];`;
+${RCT_DEVICE_INFO_V1_ADD_TAIL}
+${RCT_DEVICE_INFO_WINDOW_FRAME_ADD}`;
 
 const RCT_DEVICE_INFO_REMOVE_ANCHOR =
   '  [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];';
-const RCT_DEVICE_INFO_REMOVE_PATCHED = `  [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
-  [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];`;
+const RCT_DEVICE_INFO_V1_REMOVE_TAIL =
+  '  [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];';
+const RCT_DEVICE_INFO_WINDOW_FRAME_REMOVE =
+  '  [[NSNotificationCenter defaultCenter] removeObserver:self name:RCTWindowFrameDidChangeNotification object:nil];';
+const RCT_DEVICE_INFO_REMOVE_PATCHED = `${RCT_DEVICE_INFO_REMOVE_ANCHOR}
+${RCT_DEVICE_INFO_V1_REMOVE_TAIL}
+${RCT_DEVICE_INFO_WINDOW_FRAME_REMOVE}`;
+
+const RCT_DEVICE_INFO_EXPORTED_ANCHOR = `  // We fallback to screen size if a key window is not found.
+  CGSize windowSize = [RCTKeyWindowValuesProxy sharedInstance].windowSize;`;
+const RCT_DEVICE_INFO_EXPORTED_PATCHED = `  // We fallback to screen size if a key window is not found.
+  CGSize windowSize = [RCTKeyWindowValuesProxy sharedInstance].windowSize;
+  if (windowSize.width <= 0 || windowSize.height <= 0) {
+    windowSize = screenSize;
+  }`;
+
+const RCT_DEVICE_INFO_ORIENTATION_ANCHOR = `  UIWindow *keyWindow = RCTKeyWindow();
+  UIInterfaceOrientation nextOrientation = keyWindow.windowScene.interfaceOrientation;
+
+  BOOL isRunningInFullScreen = CGRectEqualToRect(keyWindow.frame, keyWindow.screen.bounds);
+  // We are catching here two situations for multitasking view:
+  // a) The app is in Split View and the container gets resized -> !isRunningInFullScreen
+  // b) The app changes to/from fullscreen example: App runs in slide over mode and goes into fullscreen->
+  // isRunningInFullScreen != _isFullscreen The above two cases a || b can be shortened to !isRunningInFullScreen ||
+  // !_isFullscreen;
+  BOOL isResizingOrChangingToFullscreen = !isRunningInFullScreen || !_isFullscreen;
+  BOOL isOrientationChanging = (UIInterfaceOrientationIsPortrait(_currentInterfaceOrientation) &&
+                                !UIInterfaceOrientationIsPortrait(nextOrientation)) ||
+      (UIInterfaceOrientationIsLandscape(_currentInterfaceOrientation) &&
+       !UIInterfaceOrientationIsLandscape(nextOrientation));
+
+  // Update when we go from portrait to landscape, or landscape to portrait
+  // Also update when the fullscreen state changes (multitasking) and only when the app is in active state.
+  if ((isOrientationChanging || isResizingOrChangingToFullscreen) && RCTIsAppActive()) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [[_moduleRegistry moduleForName:"EventDispatcher"] sendDeviceEventWithName:@"didUpdateDimensions"
+                                                                          body:[self _exportedDimensions]];`;
+const RCT_DEVICE_INFO_ORIENTATION_PATCHED = `  // ${RCT_DEVICE_INFO_ORIENTATION_GUARD_MARKER} Ignore nil keyWindow / unknown orientation and never broadcast non-positive dimensions.
+  UIWindow *keyWindow = RCTKeyWindow();
+  UIInterfaceOrientation nextOrientation = keyWindow.windowScene.interfaceOrientation;
+  if (keyWindow == nil || nextOrientation == UIInterfaceOrientationUnknown) {
+    return;
+  }
+
+  BOOL isRunningInFullScreen = CGRectEqualToRect(keyWindow.frame, keyWindow.screen.bounds);
+  // We are catching here two situations for multitasking view:
+  // a) The app is in Split View and the container gets resized -> !isRunningInFullScreen
+  // b) The app changes to/from fullscreen example: App runs in slide over mode and goes into fullscreen->
+  // isRunningInFullScreen != _isFullscreen The above two cases a || b can be shortened to !isRunningInFullScreen ||
+  // !_isFullscreen;
+  BOOL isResizingOrChangingToFullscreen = !isRunningInFullScreen || !_isFullscreen;
+  BOOL isOrientationChanging = (UIInterfaceOrientationIsPortrait(_currentInterfaceOrientation) &&
+                                !UIInterfaceOrientationIsPortrait(nextOrientation)) ||
+      (UIInterfaceOrientationIsLandscape(_currentInterfaceOrientation) &&
+       !UIInterfaceOrientationIsLandscape(nextOrientation));
+
+  // Update when we go from portrait to landscape, or landscape to portrait
+  // Also update when the fullscreen state changes (multitasking) and only when the app is in active state.
+  if ((isOrientationChanging || isResizingOrChangingToFullscreen) && RCTIsAppActive()) {
+    NSDictionary *nextInterfaceDimensions = [self _exportedDimensions];
+    NSDictionary *nextWindow = nextInterfaceDimensions[@"window"];
+    if ([nextWindow[@"width"] doubleValue] <= 0 || [nextWindow[@"height"] doubleValue] <= 0) {
+      return;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [[_moduleRegistry moduleForName:"EventDispatcher"] sendDeviceEventWithName:@"didUpdateDimensions"
+                                                                          body:nextInterfaceDimensions];`;
+
+const RCT_DEVICE_INFO_BROADCAST_ANCHOR = `  NSDictionary *nextInterfaceDimensions = [self _exportedDimensions];
+
+  // update and publish the even only when the app is in active state
+  if (!([nextInterfaceDimensions isEqual:_currentInterfaceDimensions]) && RCTIsAppActive()) {`;
+const RCT_DEVICE_INFO_BROADCAST_PATCHED = `  // ${RCT_DEVICE_INFO_ZERO_GUARD_MARKER} Never emit zero or negative window dimensions to JS.
+  NSDictionary *nextInterfaceDimensions = [self _exportedDimensions];
+  NSDictionary *nextWindow = nextInterfaceDimensions[@"window"];
+  if ([nextWindow[@"width"] doubleValue] <= 0 || [nextWindow[@"height"] doubleValue] <= 0) {
+    return;
+  }
+
+  // update and publish the even only when the app is in active state
+  if (!([nextInterfaceDimensions isEqual:_currentInterfaceDimensions]) && RCTIsAppActive()) {`;
 
 const RCT_KEY_WINDOW_MARKER = '[tidehand:uiscene-keywindow-kvo]';
+const RCT_KEY_WINDOW_SIZE_GUARD_MARKER = '[tidehand:uiscene-window-size-guard]';
 const RCT_KEY_WINDOW_IVAR_ANCHOR = '  BOOL _isObserving;';
 const RCT_KEY_WINDOW_IVAR_PATCHED = `  BOOL _isObserving;
   __weak UIWindow *_observedWindow;`;
@@ -299,8 +386,90 @@ const RCT_KEY_WINDOW_START_PATCHED = `  // ${RCT_KEY_WINDOW_MARKER} Attach frame
                                                name:UISceneDidActivateNotification
                                              object:nil];`;
 
-const RCT_KEY_WINDOW_METHOD_ANCHOR = '- (void)_interfaceOrientationDidChange';
-const RCT_KEY_WINDOW_METHOD_PATCHED = `- (void)_reattachKeyWindowObserverIfNeeded
+const RCT_KEY_WINDOW_OBSERVE_ANCHOR = `- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context
+{
+  if ([keyPath isEqualToString:kFrameKeyPath]) {
+    [[NSNotificationCenter defaultCenter] postNotificationName:RCTWindowFrameDidChangeNotification object:self];
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      _currentWindowSize = RCTKeyWindow().bounds.size;
+    }
+  }
+}`;
+const RCT_KEY_WINDOW_OBSERVE_PATCHED = `- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context
+{
+  if ([keyPath isEqualToString:kFrameKeyPath]) {
+    // ${RCT_KEY_WINDOW_SIZE_GUARD_MARKER} Prefer the observed UIWindow and never poison cached dimensions with {0, 0}.
+    UIWindow *observedWindow = _observedWindow;
+    UIWindow *observed = [object isKindOfClass:[UIWindow class]] ? (UIWindow *)object : nil;
+    if (observed != nil && observedWindow != nil && observed != observedWindow) {
+      return;
+    }
+    UIWindow *sourceWindow = observed ?: RCTKeyWindow();
+    CGSize nextSize = sourceWindow ? sourceWindow.bounds.size : CGSizeZero;
+    if (nextSize.width <= 0 || nextSize.height <= 0) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      _currentWindowSize = nextSize;
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:RCTWindowFrameDidChangeNotification object:self];
+  }
+}`;
+
+const RCT_KEY_WINDOW_SIZE_ANCHOR = `- (CGSize)windowSize
+{
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_isObserving) {
+      return _currentWindowSize;
+    }
+  }
+
+  __block CGSize size;
+  RCTUnsafeExecuteOnMainQueueSync(^{
+    size = RCTKeyWindow().bounds.size;
+  });
+  return size;
+}`;
+const RCT_KEY_WINDOW_SIZE_PATCHED = `- (CGSize)windowSize
+{
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_isObserving && _currentWindowSize.width > 0 && _currentWindowSize.height > 0) {
+      return _currentWindowSize;
+    }
+  }
+
+  __block CGSize size = CGSizeZero;
+  RCTUnsafeExecuteOnMainQueueSync(^{
+    UIWindow *observedWindow = _observedWindow;
+    UIWindow *win = RCTKeyWindow() ?: observedWindow;
+    size = win ? win.bounds.size : CGSizeZero;
+    if (size.width <= 0 || size.height <= 0) {
+      size = UIScreen.mainScreen.bounds.size;
+    }
+  });
+  if (size.width > 0 && size.height > 0) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _currentWindowSize = size;
+  }
+  return size;
+}`;
+
+const RCT_KEY_WINDOW_METHOD_ANCHOR = `- (void)_interfaceOrientationDidChange
+{
+  std::lock_guard<std::mutex> lock(_mutex);
+  _currentInterfaceOrientation = RCTKeyWindow().windowScene.interfaceOrientation;
+}`;
+const RCT_KEY_WINDOW_V1_METHOD_ANCHOR = `- (void)_reattachKeyWindowObserverIfNeeded
 {
   RCTUnsafeExecuteOnMainQueueSync(^{
     UIWindow *keyWindow = RCTKeyWindow();
@@ -326,7 +495,61 @@ const RCT_KEY_WINDOW_METHOD_PATCHED = `- (void)_reattachKeyWindowObserverIfNeede
   [self _interfaceOrientationDidChange];
 }
 
-- (void)_interfaceOrientationDidChange`;
+- (void)_interfaceOrientationDidChange
+{
+  std::lock_guard<std::mutex> lock(_mutex);
+  _currentInterfaceOrientation = RCTKeyWindow().windowScene.interfaceOrientation;
+}`;
+const RCT_KEY_WINDOW_METHOD_PATCHED = `- (void)_reattachKeyWindowObserverIfNeeded
+{
+  RCTUnsafeExecuteOnMainQueueSync(^{
+    UIWindow *keyWindow = RCTKeyWindow();
+    if (keyWindow == nil) {
+      return;
+    }
+    UIWindow *observedWindow = _observedWindow;
+    BOOL didChangeWindow = (keyWindow != observedWindow);
+    if (didChangeWindow) {
+      if (observedWindow != nil) {
+        @try { [observedWindow removeObserver:self forKeyPath:kFrameKeyPath]; } @catch (NSException *ignored) {}
+      }
+      _observedWindow = keyWindow;
+      [keyWindow addObserver:self forKeyPath:kFrameKeyPath options:NSKeyValueObservingOptionNew context:nil];
+    }
+    CGSize nextSize = keyWindow.bounds.size;
+    UIInterfaceOrientation nextOrientation = keyWindow.windowScene.interfaceOrientation;
+    BOOL didUpdateSize = NO;
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      if (nextSize.width > 0 && nextSize.height > 0) {
+        didUpdateSize = !CGSizeEqualToSize(_currentWindowSize, nextSize);
+        _currentWindowSize = nextSize;
+      }
+      if (nextOrientation != UIInterfaceOrientationUnknown) {
+        _currentInterfaceOrientation = nextOrientation;
+      }
+    }
+    if (didChangeWindow || didUpdateSize) {
+      [[NSNotificationCenter defaultCenter] postNotificationName:RCTWindowFrameDidChangeNotification object:self];
+    }
+  });
+}
+
+- (void)_handleSceneOrAppActive
+{
+  [self _reattachKeyWindowObserverIfNeeded];
+  [self _interfaceOrientationDidChange];
+}
+
+- (void)_interfaceOrientationDidChange
+{
+  UIInterfaceOrientation nextOrientation = RCTKeyWindow().windowScene.interfaceOrientation;
+  if (nextOrientation == UIInterfaceOrientationUnknown) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(_mutex);
+  _currentInterfaceOrientation = nextOrientation;
+}`;
 
 function replaceOnceRequired(source, anchor, replacement, label) {
   const firstIdx = source.indexOf(anchor);
@@ -369,42 +592,119 @@ function applyRctAppStatePatch(source) {
 }
 
 function applyRctDeviceInfoPatch(source) {
-  if (source.includes(RCT_DEVICE_INFO_MARKER)) return source;
-  let next = replaceOnceRequired(
-    source,
-    RCT_DEVICE_INFO_ADD_ANCHOR,
-    RCT_DEVICE_INFO_ADD_PATCHED,
-    'RCTDeviceInfo.mm addObserver',
-  );
-  next = replaceOnceRequired(
-    next,
-    RCT_DEVICE_INFO_REMOVE_ANCHOR,
-    RCT_DEVICE_INFO_REMOVE_PATCHED,
-    'RCTDeviceInfo.mm removeObserver',
-  );
+  let next = source;
+  if (!next.includes(RCT_DEVICE_INFO_MARKER)) {
+    next = replaceOnceRequired(
+      next,
+      RCT_DEVICE_INFO_ADD_ANCHOR,
+      RCT_DEVICE_INFO_ADD_PATCHED,
+      'RCTDeviceInfo.mm addObserver',
+    );
+  } else if (!next.includes('name:RCTWindowFrameDidChangeNotification')) {
+    next = replaceOnceRequired(
+      next,
+      RCT_DEVICE_INFO_V1_ADD_TAIL,
+      `${RCT_DEVICE_INFO_V1_ADD_TAIL}\n${RCT_DEVICE_INFO_WINDOW_FRAME_ADD}`,
+      'RCTDeviceInfo.mm v1 upgrade addObserver',
+    );
+  }
+
+  if (!next.includes(RCT_DEVICE_INFO_V1_REMOVE_TAIL)) {
+    next = replaceOnceRequired(
+      next,
+      RCT_DEVICE_INFO_REMOVE_ANCHOR,
+      RCT_DEVICE_INFO_REMOVE_PATCHED,
+      'RCTDeviceInfo.mm removeObserver',
+    );
+  } else if (!next.includes(RCT_DEVICE_INFO_WINDOW_FRAME_REMOVE)) {
+    next = replaceOnceRequired(
+      next,
+      RCT_DEVICE_INFO_V1_REMOVE_TAIL,
+      `${RCT_DEVICE_INFO_V1_REMOVE_TAIL}\n${RCT_DEVICE_INFO_WINDOW_FRAME_REMOVE}`,
+      'RCTDeviceInfo.mm v1 upgrade removeObserver',
+    );
+  }
+
+  if (!next.includes('if (windowSize.width <= 0 || windowSize.height <= 0)')) {
+    next = replaceOnceRequired(
+      next,
+      RCT_DEVICE_INFO_EXPORTED_ANCHOR,
+      RCT_DEVICE_INFO_EXPORTED_PATCHED,
+      'RCTDeviceInfo.mm RCTExportedDimensions',
+    );
+  }
+
+  if (!next.includes(RCT_DEVICE_INFO_ORIENTATION_GUARD_MARKER)) {
+    next = replaceOnceRequired(
+      next,
+      RCT_DEVICE_INFO_ORIENTATION_ANCHOR,
+      RCT_DEVICE_INFO_ORIENTATION_PATCHED,
+      'RCTDeviceInfo.mm interfaceOrientationDidChange',
+    );
+  }
+
+  if (!next.includes(RCT_DEVICE_INFO_ZERO_GUARD_MARKER)) {
+    next = replaceOnceRequired(
+      next,
+      RCT_DEVICE_INFO_BROADCAST_ANCHOR,
+      RCT_DEVICE_INFO_BROADCAST_PATCHED,
+      'RCTDeviceInfo.mm _interfaceFrameDidChange',
+    );
+  }
   return next;
 }
 
 function applyRctKeyWindowProxyPatch(source) {
-  if (source.includes(RCT_KEY_WINDOW_MARKER)) return source;
-  let next = replaceOnceRequired(
-    source,
-    RCT_KEY_WINDOW_IVAR_ANCHOR,
-    RCT_KEY_WINDOW_IVAR_PATCHED,
-    'RCTKeyWindowValuesProxy.mm ivar',
-  );
-  next = replaceOnceRequired(
-    next,
-    RCT_KEY_WINDOW_START_ANCHOR,
-    RCT_KEY_WINDOW_START_PATCHED,
-    'RCTKeyWindowValuesProxy.mm startObservingWindowSizeIfNecessary',
-  );
-  next = replaceOnceRequired(
-    next,
-    RCT_KEY_WINDOW_METHOD_ANCHOR,
-    RCT_KEY_WINDOW_METHOD_PATCHED,
-    'RCTKeyWindowValuesProxy.mm _interfaceOrientationDidChange',
-  );
+  let next = source;
+  if (!next.includes('__weak UIWindow *_observedWindow;')) {
+    next = replaceOnceRequired(
+      next,
+      RCT_KEY_WINDOW_IVAR_ANCHOR,
+      RCT_KEY_WINDOW_IVAR_PATCHED,
+      'RCTKeyWindowValuesProxy.mm ivar',
+    );
+  }
+  if (!next.includes(RCT_KEY_WINDOW_MARKER)) {
+    next = replaceOnceRequired(
+      next,
+      RCT_KEY_WINDOW_START_ANCHOR,
+      RCT_KEY_WINDOW_START_PATCHED,
+      'RCTKeyWindowValuesProxy.mm startObservingWindowSizeIfNecessary',
+    );
+  }
+  if (!next.includes(RCT_KEY_WINDOW_SIZE_GUARD_MARKER)) {
+    next = replaceOnceRequired(
+      next,
+      RCT_KEY_WINDOW_OBSERVE_ANCHOR,
+      RCT_KEY_WINDOW_OBSERVE_PATCHED,
+      'RCTKeyWindowValuesProxy.mm observeValueForKeyPath',
+    );
+  }
+  if (!next.includes('if (_isObserving && _currentWindowSize.width > 0 && _currentWindowSize.height > 0)')) {
+    next = replaceOnceRequired(
+      next,
+      RCT_KEY_WINDOW_SIZE_ANCHOR,
+      RCT_KEY_WINDOW_SIZE_PATCHED,
+      'RCTKeyWindowValuesProxy.mm windowSize',
+    );
+  }
+  if (!next.includes('BOOL didChangeWindow = (keyWindow != observedWindow);')) {
+    if (next.includes(RCT_KEY_WINDOW_V1_METHOD_ANCHOR)) {
+      next = replaceOnceRequired(
+        next,
+        RCT_KEY_WINDOW_V1_METHOD_ANCHOR,
+        RCT_KEY_WINDOW_METHOD_PATCHED,
+        'RCTKeyWindowValuesProxy.mm v1 upgrade _reattachKeyWindowObserverIfNeeded',
+      );
+    } else {
+      next = replaceOnceRequired(
+        next,
+        RCT_KEY_WINDOW_METHOD_ANCHOR,
+        RCT_KEY_WINDOW_METHOD_PATCHED,
+        'RCTKeyWindowValuesProxy.mm _interfaceOrientationDidChange',
+      );
+    }
+  }
   return next;
 }
 

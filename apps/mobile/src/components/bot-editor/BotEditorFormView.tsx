@@ -1,6 +1,6 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MobileBotGroup } from '../../features/groups/groupChatStore';
 import type { MobileBotTemplate } from '../../features/onboarding/onboardingTypes';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -8,6 +8,7 @@ import { CENTERED_MODAL_MIN_WIDTH } from '../../theme/adaptiveLayout';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { MobileBotAvatar } from '../EntityAvatar';
 import { useKeyboardHeight } from '../KeyboardAwareBottomSheet';
+import { useReliableWindowDimensions } from '../ResponsiveLayout';
 import {
   confirmMobileTrustedMode,
   getMobilePermissionPolicyLabel,
@@ -69,7 +70,7 @@ export function BotEditorFormView(props: {
   onRequestArchive?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth } = useReliableWindowDimensions();
   // Android tablets (`width >= 600`) are already lifted by `AdaptiveSheetModal`; only pad Android fullScreen phones.
   const isAndroidPhoneFullScreen = Platform.OS === 'android' && windowWidth < CENTERED_MODAL_MIN_WIDTH;
   const androidKeyboardLift = useKeyboardHeight(isAndroidPhoneFullScreen);

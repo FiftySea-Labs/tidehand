@@ -11,17 +11,7 @@ import {
 } from '@tidehand/avatar-kit';
 import { PresetGrid } from './avatar/PresetGrid';
 import { useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { pickMobileAvatarPhoto } from '../features/media/avatarCache';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { CENTERED_MODAL_MIN_WIDTH } from '../theme/adaptiveLayout';
@@ -29,6 +19,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileEntityAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet, useKeyboardHeight } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { useReliableWindowDimensions } from './ResponsiveLayout';
 
 type SheetTab = 'presets' | 'emoji' | 'photo';
 
@@ -101,7 +92,7 @@ export interface AvatarPickerContentProps {
  */
 export function AvatarPickerContent(props: AvatarPickerContentProps) {
   const { theme } = useMobileTheme();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth } = useReliableWindowDimensions();
   const isAndroidPhoneFullScreen =
     Boolean(props.fillHeight) && Platform.OS === 'android' && windowWidth < CENTERED_MODAL_MIN_WIDTH;
   const androidKeyboardLift = useKeyboardHeight(isAndroidPhoneFullScreen);

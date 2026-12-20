@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
+import { usePaneWidth } from '../../components/ResponsiveLayout';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectFileEntry } from './projectClient';
@@ -19,7 +20,7 @@ export function MobileProjectGalleryView(props: {
 }) {
   const { theme, language, projectId, fenceKey, entries, onLoadThumb, onSelectFile } = props;
   const c = theme.colors;
-  const { width } = useWindowDimensions();
+  const width = usePaneWidth();
   const columns = width >= 900 ? 5 : 3;
   const images = entries.filter((e) => e.kind === 'file' && isProjectImageExt(e.ext));
 
