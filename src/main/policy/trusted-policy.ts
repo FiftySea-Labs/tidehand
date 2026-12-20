@@ -32,7 +32,7 @@ export function isNativeGroupChatRun(run: Run): boolean {
   return (
     run.request.trigger === 'group_message' ||
     run.request.origin?.isGroupChat === true ||
-    Boolean(run.request.target.groupChatId)
+    Boolean(run.request.target?.groupChatId)
   );
 }
 

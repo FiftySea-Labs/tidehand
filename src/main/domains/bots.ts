@@ -21,6 +21,7 @@ import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
 import { mirrorChannelScheduledPushRecord, type MirrorChannelScheduledPushParams } from './bot-channel-mirror';
 import { setEphemeralRunClientContext } from './device-location-tool';
+import { inspectBotConversationContext } from './bots/context-inspect';
 import * as messageLocation from './bots/message-location';
 import {
   countUnreadForBotPrincipal,
@@ -29,7 +30,6 @@ import {
   resolveSessionReadCursor,
 } from './entity-list-enrichment';
 import {
-  canAccessBotMemory,
   canCallerMutateBotMemory,
   getBotGrantMode,
   isOwnerPolicy,
@@ -68,7 +68,7 @@ import {
   text,
   version,
 } from './common';
-import { inspectSessionContext, invalidateCompactions, type CompactionSummarizer } from './context';
+import { invalidateCompactions, type CompactionSummarizer } from './context';
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
@@ -384,7 +384,15 @@ export function createBots(
         return formatConversationSendResponse(previous);
       }
       const activeBot = active(botId);
-      const linkedProject = projectRollover.resolveLinkedProjectForCaller(store, 'bot', botId, callerPolicy);
+      const createScope = !requestedSession
+        ? projectRollover.resolveBotSessionCreateScope(
+            store,
+            botId,
+            optionalText(input.projectId, 'projectId', 200),
+            requestedVisibility,
+            callerPolicy,
+          )
+        : undefined;
       const nextSessionTitle =
         optionalText(input.sessionTitle, 'sessionTitle', 120) ??
         heading(messageLocation.resolveSessionHeadingSource(messageText, headingLocation), 'New conversation');
@@ -392,9 +400,9 @@ export function createBots(
         ? getSession(botId, requestedSession, true)
         : createSession(botId, nextSessionTitle, 'chat', undefined, {
             ownerPrincipalId: callerPrincipalId,
-            visibility: requestedVisibility,
+            visibility: createScope?.visibility ?? requestedVisibility,
             modelOverride: sessionModelOverride,
-            ...(linkedProject ? { projectId: linkedProject.id } : {}),
+            ...(createScope?.projectId ? { projectId: createScope.projectId } : {}),
           });
       const oldMessageId = retry?.request.input?.messageId;
       const existingSessionMsgs = retry ? sessionMessages(botId, session.id) : [];
@@ -1119,46 +1127,17 @@ export function createBots(
       ),
     'conversations.deleteMessage': (input) => deleteBotConversationMessage(conversationOpsDeps, input),
     'conversations.editAndResend': (input) => editAndResendBotConversation(conversationOpsDeps, input),
-    'conversations.context': (input) => {
-      const botId = text(input.botId, 'botId', 200);
-      const bot = get(botId);
-      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
-      const session = sessionId ? getSession(botId, sessionId) : undefined;
-      const messages = sessionId ? sessionMessages(botId, sessionId) : [];
-      const { principalId: callerPrincipalId, policy: callerPolicy } = resolveCallerOriginAndPolicy(
+    'conversations.context': (input) =>
+      inspectBotConversationContext({
+        store,
         input,
-        extras?.aclStore,
-      );
-      const nonOwner = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
-      const memoryAllowed = !nonOwner || (callerPolicy ? canAccessBotMemory(callerPolicy, botId) : false);
-      const workspaceAllowed = !nonOwner || callerPolicy?.capabilities.workspaceBrowseAndDiff === true;
-      const allowHostMcpAndCua = !nonOwner || callerPolicy?.capabilities.allowHostMcpAndCua === true;
-      const remembered = memoryAllowed ? memory(botId) : { items: [], essentialItems: [], searchableCount: 0 };
-      const restrictedNonOwner = nonOwner && !(memoryAllowed && workspaceAllowed && allowHostMcpAndCua);
-      const reportedContext = sessionId
-        ? latestSessionReportedContext(botId, sessionId, {
-            restrictedNonOwner,
-            principalId: callerPrincipalId,
-          })
-        : undefined;
-      return inspectSessionContext(store, {
-        botId,
-        sessionId,
-        botName: bot.name,
-        botRole: bot.role,
-        workspacePath: workspaceAllowed ? bot.workspacePath : undefined,
-        selection: session?.modelOverride ?? bot.selection,
-        memories: memoryAllowed ? (remembered.essentialItems ?? remembered.items) : [],
-        messages,
-        lastReportedContextTokens: reportedContext?.tokens,
-        liveReported: reportedContext?.live === true,
-        planMode: session?.planMode === true,
-        searchableMemoryCount: memoryAllowed ? (remembered.searchableCount ?? 0) : 0,
-        nonOwner,
-        memoryAllowed,
-        allowHostMcpAndCua,
-      });
-    },
+        aclStore: extras?.aclStore,
+        getBot: get,
+        getSession,
+        sessionMessages,
+        memory,
+        latestSessionReportedContext,
+      }),
     'conversations.compact': async (input) => {
       const botId = text(input.botId, 'botId', 200);
       const sessionId = text(input.sessionId, 'sessionId', 200);

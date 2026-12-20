@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Run, type Store } from '../../../shared/host';
 import type { ProjectRecord, ProjectSearchKind } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { findProjectForExecutor } from '../../policy/project-scope';
+import { findAllProjectsForExecutor } from '../../policy/project-scope';
+import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import {
   getProjectExcludedSubdirs,
   getProjectGrantMode,
@@ -11,7 +12,7 @@ import {
 } from '../../remote/acl';
 import type { ToolExecutionContext } from '../../tools/types';
 import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun } from '../trusted-policy';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import type { ProjectIndexer } from './indexer';
 
 export const projectSearchToolSchema = z.strictObject({
@@ -21,6 +22,13 @@ export const projectSearchToolSchema = z.strictObject({
     .min(1)
     .max(200)
     .describe('Full-text search query (supports English, code identifiers, and 1-2+ char CJK phrases).'),
+  projectId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Optional target project ID when searching a specific linked project from an unscoped BOT conversation.'),
   kinds: z
     .array(z.enum(['all', 'md', 'pdf', 'media', 'sheet', 'code']))
     .max(6)
@@ -39,7 +47,7 @@ export const PROJECT_SEARCH_SPEC = defineBuiltinTool({
   name: 'project_search',
   domain: 'workspace',
   description:
-    'Search across indexed files in the active Project (Markdown, text, CSV, code, companion notes, OCR/audio transcripts, and parsed PDF pages) using host-local FTS5 full-text search.',
+    'Search across indexed files in the active Project (or linked Projects in an owner 1:1 BOT conversation) using host-local FTS5 full-text search (Markdown, text, CSV, code, companion notes, OCR/audio transcripts, and parsed PDF pages).',
   searchAlias: 'project_search project search fulltext find documents pdf notes',
   schema: projectSearchToolSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -49,6 +57,8 @@ export const PROJECT_SEARCH_SPEC = defineBuiltinTool({
 
 export interface ProjectSearchRunAccess {
   project: ProjectRecord;
+  boundProjects: ProjectRecord[];
+  isUnscopedBotSession?: boolean;
   excludedSubdirs: string[];
 }
 
@@ -62,27 +72,43 @@ export function resolveProjectSearchRunAccess(
   if (isExternalGroupChannel(run)) return undefined;
 
   const botId = run.request.executor.id;
-  const groupChatId =
-    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
-      ? run.request.origin.groupChatId.trim()
-      : undefined;
+  const isNonOwner = isNonOwnerRun(run, policy);
+  const isGroupChatRun = isNativeGroupChatRun(run) || run.request.trigger === 'group_message';
+  const isEphemeralSubagent = run.request.origin?.ephemeralSubagent === true;
 
-  const project =
-    (preparedProjectId ? store.get<ProjectRecord>(STORE_TABLES.projects, preparedProjectId) : undefined) ??
-    (groupChatId ? findProjectForExecutor(store, 'group', groupChatId) : undefined) ??
-    findProjectForExecutor(store, 'bot', botId);
-  if (!project || project.archived) return undefined;
+  const explicitPrepared = preparedProjectId
+    ? store.get<ProjectRecord>(STORE_TABLES.projects, preparedProjectId)
+    : undefined;
+  const activeProject =
+    explicitPrepared && !explicitPrepared.archived ? explicitPrepared : resolveActiveProjectForRun(store, run);
 
-  if (isNonOwnerRun(run, policy)) {
-    if (!policy) return undefined;
-    if (!isProjectReadable(getProjectGrantMode(policy, project.id))) return undefined;
-    return {
-      project,
-      excludedSubdirs: getProjectExcludedSubdirs(policy, project.id),
-    };
+  if (activeProject && !activeProject.archived) {
+    if (isNonOwner) {
+      if (!policy) return undefined;
+      if (!isProjectReadable(getProjectGrantMode(policy, activeProject.id))) return undefined;
+      return {
+        project: activeProject,
+        boundProjects: [activeProject],
+        excludedSubdirs: getProjectExcludedSubdirs(policy, activeProject.id),
+      };
+    }
+    return { project: activeProject, boundProjects: [activeProject], excludedSubdirs: [] };
   }
 
-  return { project, excludedSubdirs: [] };
+  // Unscoped Owner 1:1 BOT conversation: allow on-demand FTS5 search across all bound active projects.
+  if (!isNonOwner && !isGroupChatRun && !isEphemeralSubagent) {
+    const boundProjects = findAllProjectsForExecutor(store, 'bot', botId);
+    if (boundProjects.length > 0) {
+      return {
+        project: boundProjects[0]!,
+        boundProjects,
+        isUnscopedBotSession: true,
+        excludedSubdirs: [],
+      };
+    }
+  }
+
+  return undefined;
 }
 
 export async function executeProjectSearchTool(params: {
@@ -106,19 +132,74 @@ export async function executeProjectSearchTool(params: {
     input,
     PROJECT_SEARCH_SPEC.inputSchema,
   );
+  const limit = parsed.limit ?? 20;
+
+  if (parsed.projectId) {
+    const targetProject = access.boundProjects.find((p) => p.id === parsed.projectId);
+    if (!targetProject) {
+      throw new HostError('PROJECT_NOT_FOUND', { projectId: parsed.projectId });
+    }
+    intent();
+    const res = await indexer.search({
+      project: targetProject,
+      query: parsed.query,
+      kinds: parsed.kinds as ProjectSearchKind[] | undefined,
+      limit,
+      excludedSubdirs: access.excludedSubdirs,
+    });
+    return {
+      projectId: targetProject.id,
+      projectName: targetProject.name,
+      query: parsed.query,
+      indexedCount: res.indexedCount,
+      hits: res.hits,
+    };
+  }
+
+  if (!access.isUnscopedBotSession || access.boundProjects.length === 1) {
+    intent();
+    const res = await indexer.search({
+      project: access.project,
+      query: parsed.query,
+      kinds: parsed.kinds as ProjectSearchKind[] | undefined,
+      limit,
+      excludedSubdirs: access.excludedSubdirs,
+    });
+    return {
+      projectId: access.project.id,
+      projectName: access.project.name,
+      query: parsed.query,
+      indexedCount: res.indexedCount,
+      hits: res.hits,
+    };
+  }
+
+  // Unscoped Owner 1:1 BOT bound to multiple projects without explicit `projectId`: search across all bound projects.
   intent();
-  const res = await indexer.search({
-    project: access.project,
-    query: parsed.query,
-    kinds: parsed.kinds as ProjectSearchKind[] | undefined,
-    limit: parsed.limit ?? 20,
-    excludedSubdirs: access.excludedSubdirs,
-  });
+  let totalIndexed = 0;
+  const mergedHits: Array<Record<string, unknown> & { score?: number }> = [];
+  for (const prj of access.boundProjects) {
+    const res = await indexer.search({
+      project: prj,
+      query: parsed.query,
+      kinds: parsed.kinds as ProjectSearchKind[] | undefined,
+      limit,
+      excludedSubdirs: [],
+    });
+    totalIndexed += res.indexedCount;
+    for (const hit of res.hits) {
+      mergedHits.push({
+        ...(hit as unknown as Record<string, unknown>),
+        projectId: prj.id,
+        projectName: prj.name,
+      });
+    }
+  }
+  mergedHits.sort((a, b) => (typeof b.score === 'number' ? b.score : 0) - (typeof a.score === 'number' ? a.score : 0));
   return {
-    projectId: access.project.id,
-    projectName: access.project.name,
+    projects: access.boundProjects.map((p) => ({ projectId: p.id, projectName: p.name })),
     query: parsed.query,
-    indexedCount: res.indexedCount,
-    hits: res.hits,
+    indexedCount: totalIndexed,
+    hits: mergedHits.slice(0, limit),
   };
 }

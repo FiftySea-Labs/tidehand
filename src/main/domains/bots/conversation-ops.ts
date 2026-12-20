@@ -1,4 +1,6 @@
 import { STORE_TABLES } from '../../../shared/store-tables';
+import type { ProjectRecord } from '../../../shared/projects';
+import { isExecutorBoundToProject } from '../../policy/project-scope';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import {
@@ -237,10 +239,18 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       }
     }
 
+    const inheritedProjectId = (() => {
+      if (!source.projectId) return undefined;
+      const prj = store.get<ProjectRecord>(STORE_TABLES.projects, source.projectId);
+      if (!prj || prj.archived || !isExecutorBoundToProject(prj, 'bot', botId)) return undefined;
+      return prj.id;
+    })();
+
     return store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
       version: 1,
       botId,
+      ...(inheritedProjectId ? { projectId: inheritedProjectId } : {}),
       title,
       purpose: 'chat',
       ownerPrincipalId: forkOwner,

@@ -311,14 +311,30 @@ export function createWatchersDomain(
     }
 
     const omitted = Math.max(0, files.length - listed.length);
+    const watcherProjectId =
+      typeof watcherMeta.projectId === 'string' && watcherMeta.projectId.trim()
+        ? watcherMeta.projectId.trim()
+        : undefined;
     const sessionId =
       watcher.sessionId && store.get<Session>('bot_sessions', watcher.sessionId)
         ? watcher.sessionId
         : (store
             .list<Session>('bot_sessions')
-            .filter((s) => s.botId === watcher.botId && !s.archived && s.purpose === 'chat')
+            .filter(
+              (s) =>
+                s.botId === watcher.botId &&
+                !s.archived &&
+                s.purpose === 'chat' &&
+                (s.projectId ?? undefined) === watcherProjectId,
+            )
             .sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ??
-          (bots.handlers['conversations.create']({ botId: watcher.botId, title: 'New conversation' }) as Session).id);
+          (
+            bots.handlers['conversations.create']({
+              botId: watcher.botId,
+              title: 'New conversation',
+              ...(watcherProjectId ? { projectId: watcherProjectId } : {}),
+            }) as Session
+          ).id);
 
     const instruction = [
       `[Workspace Event · ${watcher.name} (${watcher.kind})]`,
@@ -351,6 +367,7 @@ export function createWatchersDomain(
         sourceKey: `watcher:${watcher.id}`,
         unattended: true,
         sourceLabel: watcher.name,
+        ...(watcherProjectId ? { projectId: watcherProjectId } : {}),
       },
     });
 

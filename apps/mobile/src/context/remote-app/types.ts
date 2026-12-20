@@ -348,6 +348,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     replyToMessageId?: string,
     contextRefs?: StructuredContextRef[],
     cardAction?: MessageCardActionMeta,
+    projectId?: string,
   ) => Promise<
     | {
         groupSessionId?: string;

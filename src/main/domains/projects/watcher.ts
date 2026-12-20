@@ -15,7 +15,7 @@ import { isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/pr
 import { getProjectExcludedSubdirs, isOwnerPolicy, type PrincipalAclPolicy } from '../../remote/acl';
 import { sanitizeContextRefsInput } from '../bots/types';
 import { resolveInstructionsFileName } from './manifest';
-import { buildProjectTopicShiftTurnContext, resolveLinkedProjectForCaller } from './rollover';
+import { buildProjectTopicShiftTurnContext, resolveSessionProjectForCaller } from './rollover';
 
 const WATCH_IGNORED_SEGMENTS = new Set([
   '.git',
@@ -406,6 +406,7 @@ export function buildProjectExternalEditsTurnContext(params: {
 export function buildBotProjectExternalEditsTurnContext(params: {
   store: Store;
   botId: string;
+  sessionProjectId?: string;
   sinceMs: number;
   rawContextRefs: unknown;
   isGroupChannel: boolean;
@@ -414,10 +415,11 @@ export function buildBotProjectExternalEditsTurnContext(params: {
   getProjectRecentExternalEditsSince?: (projectId: string, sinceMs: number) => string[];
 }): TurnContextSection | undefined {
   if (!params.getProjectRecentExternalEditsSince || params.isGroupChannel) return undefined;
-  const project = resolveLinkedProjectForCaller(
+  const project = resolveSessionProjectForCaller(
     params.store,
     'bot',
     params.botId,
+    params.sessionProjectId,
     params.nonOwnerRun ? params.callerPolicy : undefined,
   );
   if (!project) return undefined;
@@ -451,6 +453,7 @@ export function collectBotProjectTurnContextSections(
   const externalEdits = buildBotProjectExternalEditsTurnContext({
     store: params.store,
     botId: params.botId,
+    sessionProjectId: params.session.projectId,
     sinceMs: params.sinceMs,
     rawContextRefs: params.rawContextRefs,
     isGroupChannel: params.isGroupChannel,

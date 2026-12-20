@@ -312,6 +312,7 @@ export function isZeroFloorProtectedPath(
   dataRoot?: string,
   workspacePath?: string,
   allowedReadFiles?: readonly string[],
+  allowedDataRootDirs?: readonly string[],
 ): boolean {
   let resolved: string;
   try {
@@ -346,6 +347,25 @@ export function isZeroFloorProtectedPath(
 
   const inOwnWorkspace = workspacePath ? isWithinWorkspace(resolved, workspacePath) : false;
   if (dataRoot && isWithinWorkspace(resolved, dataRoot) && !inOwnWorkspace) {
+    if (allowedDataRootDirs?.length) {
+      let resolvedDataRoot: string | undefined;
+      try {
+        resolvedDataRoot = resolveRealOrParentStrict(dataRoot);
+      } catch {
+        resolvedDataRoot = undefined;
+      }
+      for (const dir of allowedDataRootDirs) {
+        if (!dir) continue;
+        try {
+          const resolvedDir = resolveRealOrParentStrict(dir);
+          // Never allow `dataRoot` itself or any ancestor of `dataRoot` (e.g. `/` or `$HOME`) as an exemption.
+          if (resolvedDataRoot && isWithinWorkspace(resolvedDataRoot, resolvedDir)) continue;
+          if (isWithinWorkspace(resolved, resolvedDir)) return false;
+        } catch {
+          // Ignore invalid or unresolvable allowlist directory.
+        }
+      }
+    }
     return true;
   }
 
@@ -367,9 +387,9 @@ export function isSensitivePath(
   dataRoot?: string,
   workspacePath?: string,
   allowedReadFiles?: readonly string[],
-  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean },
+  options?: { allowSafeSshConfig?: boolean; trustedOwnerBypass?: boolean; allowedDataRootDirs?: readonly string[] },
 ): boolean {
-  if (isZeroFloorProtectedPath(targetPath, dataRoot, workspacePath, allowedReadFiles)) {
+  if (isZeroFloorProtectedPath(targetPath, dataRoot, workspacePath, allowedReadFiles, options?.allowedDataRootDirs)) {
     return true;
   }
   if (options?.trustedOwnerBypass === true) {

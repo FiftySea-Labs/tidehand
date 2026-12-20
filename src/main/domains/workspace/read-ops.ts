@@ -429,6 +429,7 @@ export async function executeReadFile(
       !isCodexSystemSkillRead &&
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
         trustedOwnerBypass,
+        ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
       })))
   ) {
     throwSensitivePathBlocked(realPath);
@@ -620,6 +621,7 @@ export async function executeReadImage(
       (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, directAllowedFiles, execution.signal, {
         trustedOwnerBypass,
+        ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
       }))
     ) {
       throwSensitivePathBlocked(realPath);

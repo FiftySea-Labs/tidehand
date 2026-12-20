@@ -1,6 +1,5 @@
 import { SKILL_OWNER_RPC_ACTIONS } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
-import { findProjectForExecutor } from '../../policy/project-scope';
 import {
   canAccessBotMemory,
   canApproveAttention,
@@ -9,7 +8,6 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   getGroupGrantMode,
-  getProjectConversationMode,
   getProjectGrantMode,
   isBotReadable,
   isBotWritable,
@@ -31,6 +29,7 @@ import {
   evalConversationDeletePolicy,
   evalConversationEditAndResendPolicy,
   evalConversationMarkUnreadPolicy,
+  evalConversationSendPolicy,
   evalGroupSendPolicy,
   evalGroupSessionCreatePolicy,
   evalGroupSessionDeletePolicy,
@@ -908,42 +907,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         return ctx.checkQuota(policy);
       },
     },
-    'conversations.send': {
-      kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        const botId = ctx.readBotId(input);
-        const mode = getBotGrantMode(policy, botId);
-        if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
-        if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-        if (
-          ((Object.hasOwn(input, 'modelOverride') && input.modelOverride !== undefined) ||
-            (Object.hasOwn(input, 'sessionModelOverride') &&
-              input.sessionModelOverride !== undefined &&
-              input.sessionModelOverride !== null)) &&
-          !policy.capabilities.canSelectBotModel
-        ) {
-          return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
-        }
-        if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
-          const check = ctx.checkSessionAccess(policy, botId, input.sessionId.trim(), true);
-          if (!check.allowed) return check;
-        } else if (input.visibility === 'shared') {
-          const explicitProjectId =
-            typeof input.projectId === 'string' && input.projectId.trim() ? input.projectId.trim() : '';
-          const projectId = explicitProjectId || findProjectForExecutor(ctx.store, 'bot', botId)?.id;
-          if (projectId) {
-            if (getProjectConversationMode(policy, projectId) !== 'shared') {
-              return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
-            }
-          } else if (mode !== 'chat_shared') {
-            return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
-          }
-        }
-        const attachCheck = ctx.checkAttachmentsOwnership(policy, botId, input.attachmentIds);
-        if (!attachCheck.allowed) return attachCheck;
-        return ctx.checkQuota(policy);
-      },
-    },
+    'conversations.send': { kind: 'custom', evaluate: evalConversationSendPolicy },
     'conversations.retry': {
       kind: 'custom',
       evaluate: (ctx, policy, input) => {

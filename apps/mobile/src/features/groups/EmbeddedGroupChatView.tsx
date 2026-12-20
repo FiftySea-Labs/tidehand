@@ -516,6 +516,8 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
               wire,
               replyId,
               mergedRefs.length ? mergedRefs : undefined,
+              undefined,
+              projectId,
             );
             const nextSid = sent?.groupSessionId ?? sent?.sessionId ?? sessionIdAtSend;
             if (nextSid && nextSid !== sessionIdAtSend) {

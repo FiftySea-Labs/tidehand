@@ -9,13 +9,13 @@
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, extname } from 'node:path';
 import { strFromU8, strToU8, zipSync } from 'fflate';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
-import { assertNotExcludedProjectPath, resolveSafeOfficeWriteTarget } from './office-docs-path';
+import { resolveReadableDocPath, resolveSafeOfficeWriteTarget } from './office-docs-path';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import {
@@ -28,22 +28,14 @@ import type { RenderPdfPagesOptions, RenderPdfPagesResult } from './pdf-page-ren
 import { docsInspectPdfSchema, runDocsInspectPdf } from './office-docs-pdf';
 
 export { docsInspectPdfSchema };
-import { within } from './skills';
 import {
   defineBuiltinTool,
   MAX_LIFECYCLE_INPUT_CHARS,
   parseToolArguments,
   type BuiltinToolSpec,
 } from './tool-registry';
-import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
-import {
-  getRunReadFilePaths,
-  resolveAuthorizedReadRoots,
-  resolveExecutorWorkspace,
-  resolveRunReadFileTarget,
-  resolveTrustedExternalReadTarget,
-  type ReadGrantRow,
-} from './workspace-tools';
+import type { TurnChanges } from './turn-changes';
+import { resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
 
 const MAX_READ_DOC_BYTES = 16 * 1024 * 1024;
 const MAX_SHEET_ROWS_RETURNED = 200;
@@ -787,111 +779,6 @@ export const OFFICE_DOCS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
 ];
 
 export const OFFICE_DOCS_TOOL_NAMES = new Set(OFFICE_DOCS_TOOL_SPECS.map((spec) => spec.name));
-
-async function resolveReadableDocPath(
-  store: Store,
-  execution: Execution,
-  activeGrants: readonly ReadGrantRow[],
-  rawPath: string,
-  principalPolicy?: PrincipalAclPolicy,
-  dataRoot?: string,
-  maxBytes: number = MAX_READ_DOC_BYTES,
-): Promise<{ realPath: string; relPath: string; size: number; projectId?: string }> {
-  const runOutputDir =
-    typeof execution.prepared.metadata?.runOutputDir === 'string'
-      ? execution.prepared.metadata.runOutputDir
-      : undefined;
-  const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
-  const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? (execution.prepared.metadata.runDirectoryPaths as string[])
-    : [];
-  const runReadFilePaths = getRunReadFilePaths(execution);
-  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
-
-  let candidate: string;
-  if (isAbsolute(rawPath)) {
-    candidate = resolve(rawPath);
-  } else {
-    const baseRoot = ws.workspacePath ?? roots[0]?.root;
-    if (!baseRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    const realBase = await withFsTimeout(() => realpath(baseRoot), {
-      targetPath: baseRoot,
-      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
-      signal: execution.signal,
-    });
-    candidate = resolve(realBase, rawPath);
-    if (!within(realBase, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-  }
-
-  let realPath: string;
-  try {
-    realPath = await withFsTimeout(() => realpath(candidate), {
-      targetPath: candidate,
-      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
-      signal: execution.signal,
-    });
-  } catch (err) {
-    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
-      throw err;
-    }
-    throw new HostError('RESOURCE_UNREADABLE');
-  }
-  let matchedRoot = roots.find((r) => within(r.root, realPath));
-  let isAttachmentRead = false;
-  if (!matchedRoot && isAbsolute(rawPath)) {
-    const attachmentTarget = await resolveRunReadFileTarget(rawPath, runReadFilePaths, execution.signal);
-    if (attachmentTarget) {
-      matchedRoot = attachmentTarget.matchedRoot;
-      isAttachmentRead = true;
-    } else {
-      const trustedTarget = await resolveTrustedExternalReadTarget(
-        rawPath,
-        ws,
-        execution.run,
-        principalPolicy,
-        dataRoot,
-        runReadFilePaths,
-        execution.signal,
-      );
-      if (trustedTarget) {
-        matchedRoot = trustedTarget.matchedRoot;
-      }
-    }
-  }
-  if (!matchedRoot) {
-    if (!isAbsolute(rawPath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    throw new HostError('TOOL_PERMISSION_REQUIRED', {
-      reason: 'Reading a document outside the bound workspace requires Trusted mode or an authorized read-only folder.',
-      requiredState: { permissionPolicy: 'trusted', alternative: 'authorize folder or place file inside workspace' },
-      next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) to guide the user.',
-      suggestedLink: {
-        scope: 'executor_inspector',
-        section: 'permissions',
-        reason: 'Adjust permission policy or authorized folders in the inspector.',
-      },
-    });
-  }
-  const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-  assertNotExcludedProjectPath({
-    projectRootPath: ws.projectRootPath ?? ws.workspacePath,
-    candidatePath: realPath,
-    excludedSubdirs: ws.excludedSubdirs,
-    displayPath: relPath || rawPath,
-  });
-  if (!relPath || relPath.startsWith('..') || (!isAttachmentRead && isSensitiveWorkspacePath(relPath))) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED');
-  }
-  const info = await withFsTimeout(() => stat(realPath), {
-    targetPath: realPath,
-    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
-    signal: execution.signal,
-  });
-  if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
-  if (info.size > maxBytes) {
-    throw new HostError('FILE_TOO_LARGE', { maxBytes });
-  }
-  return { realPath, relPath, size: info.size, projectId: ws.projectId };
-}
 
 async function writeScopedDocument(deps: {
   store: Store;

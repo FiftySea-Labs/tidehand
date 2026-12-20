@@ -304,13 +304,13 @@ test('Project ACL enforces default-deny, confused-deputy single-BOT guard, diges
     assert.equal(wsMemberNoGrant.workspacePath, undefined);
     assert.equal(wsMemberNoGrant.projectId, undefined);
 
-    // Owner run DOES inherit project rootPath
+    // Owner project-scoped run DOES inherit project rootPath
     const ownerRun = {
       id: 'run-owner-1',
       status: 'running',
       request: {
         executor: { kind: 'bot', id: 'bot-shared' },
-        origin: { source: 'local', principalId: OWNER_PRINCIPAL_ID },
+        origin: { source: 'local', principalId: OWNER_PRINCIPAL_ID, projectId },
       },
     } as unknown as Run;
     const wsOwner = resolveExecutorWorkspace(store, ownerRun, aclStore.resolvePolicy(OWNER_PRINCIPAL_ID), dataDir);
@@ -822,7 +822,7 @@ test('CR P0-3, P0-5, P1-1 & P1-3: view_only ACL filters leak zero owner data, ga
       status: 'running',
       request: {
         executor: { kind: 'bot', id: 'bot-private' },
-        origin: { source: 'remote', principalId: viewer.id },
+        origin: { source: 'remote', principalId: viewer.id, projectId },
       },
     } as unknown as Run;
     const wsViewer = resolveExecutorWorkspace(store, viewerRun, viewer, dataDir);
@@ -834,7 +834,7 @@ test('CR P0-3, P0-5, P1-1 & P1-3: view_only ACL filters leak zero owner data, ga
       status: 'running',
       request: {
         executor: { kind: 'bot', id: 'bot-private' },
-        origin: { source: 'remote', principalId: collab.id },
+        origin: { source: 'remote', principalId: collab.id, projectId },
       },
     } as unknown as Run;
     const wsCollab = resolveExecutorWorkspace(store, collabRun, collab, dataDir);
@@ -1238,7 +1238,7 @@ test('V1-PR2: excludedSubdirs validation, EffectiveAclView anti-oracle, and 5-su
         trigger: 'bot_message',
         executor: { kind: 'bot', id: 'bot-lead' },
         target: { sessionId: 'sess-member' },
-        origin: { source: 'remote', principalId: member.id },
+        origin: { source: 'remote', principalId: member.id, projectId },
       },
     } as unknown as Run;
     const wsMember = resolveExecutorWorkspace(store, memberRun, member, dataDir);
@@ -1633,12 +1633,17 @@ test('V1-PR2: conversationMode isolated acts as strict ceiling while shared enab
       false,
     );
     assert.equal(
-      enforcer.authorizeRpc(memberIsolated, 'conversations.create', { botId: 'bot-prj', visibility: 'shared' }).allowed,
+      enforcer.authorizeRpc(memberIsolated, 'conversations.create', {
+        botId: 'bot-prj',
+        projectId,
+        visibility: 'shared',
+      }).allowed,
       false,
     );
     assert.equal(
       enforcer.authorizeRpc(memberIsolated, 'conversations.send', {
         botId: 'bot-prj',
+        projectId,
         text: 'hi',
         visibility: 'shared',
       }).allowed,
@@ -1647,6 +1652,7 @@ test('V1-PR2: conversationMode isolated acts as strict ceiling while shared enab
     assert.equal(
       enforcer.authorizeRpc(memberIsolated, 'groupChats.sessions.create', {
         groupChatId: 'grp-prj',
+        projectId,
         visibility: 'shared',
       }).allowed,
       false,
@@ -1654,6 +1660,7 @@ test('V1-PR2: conversationMode isolated acts as strict ceiling while shared enab
     assert.equal(
       enforcer.authorizeRpc(memberIsolated, 'groupChats.send', {
         groupChatId: 'grp-prj',
+        projectId,
         text: 'hi',
         visibility: 'shared',
       }).allowed,
@@ -1703,12 +1710,17 @@ test('V1-PR2: conversationMode isolated acts as strict ceiling while shared enab
       true,
     );
     assert.equal(
-      enforcer.authorizeRpc(memberShared, 'conversations.create', { botId: 'bot-prj', visibility: 'shared' }).allowed,
+      enforcer.authorizeRpc(memberShared, 'conversations.create', {
+        botId: 'bot-prj',
+        projectId,
+        visibility: 'shared',
+      }).allowed,
       true,
     );
     assert.equal(
       enforcer.authorizeRpc(memberShared, 'groupChats.sessions.create', {
         groupChatId: 'grp-prj',
+        projectId,
         visibility: 'shared',
       }).allowed,
       true,

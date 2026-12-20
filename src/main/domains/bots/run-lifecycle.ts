@@ -31,6 +31,7 @@ import {
 } from '../trusted-policy';
 import { resolveEffectiveExecutorPolicy } from '../../policy/trusted-policy';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
+import { resolveExecutorWorkspace } from '../../policy/workspace-scope';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
 import { text } from '../common';
 import {
@@ -246,8 +247,12 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ensureDefaultBotWorkspace(dataRoot, bot.id);
     }
 
-    const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
     const callerPolicy = resolveEffectiveRunPolicy(aclStore, run);
+    const effectiveWs = resolveExecutorWorkspace(store, run, callerPolicy, dataRoot);
+    const effectiveWorkspacePath = effectiveWs.workspacePath ?? bot.workspacePath;
+    // In a Project-scoped session, `decorateProjectRun` loads the Project's `PROJECT.md`/`AGENTS.md`;
+    // skip loading the BOT sandbox's own `AGENTS.md` as primary workspace instructions to avoid conflict.
+    const liveWorkspaceDoc = effectiveWs.projectId ? undefined : readWorkspaceInstructions(effectiveWorkspacePath);
     const memoryAllowed = isRunMemoryAllowed(run, callerPolicy);
     const nonOwnerRun = isNonOwnerRun(run, callerPolicy);
     const isGroupChannel = isExternalGroupChannel(run);
@@ -431,7 +436,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           botId: bot.id,
           sessionId: session.id,
           compactionKey: snapshotAnchorKey,
-          workspacePath: bot.workspacePath,
+          workspacePath: effectiveWorkspacePath,
           sessionMode,
           hasWatermark: sameCompactionSegmentForDoc,
           watermarkDigest: watermark?.workspaceDocDigest,
@@ -466,9 +471,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       trigger: run.request.trigger,
       planMode: session.planMode === true,
       snapshot: capabilitySnapshot,
-      workspacePath: suppressWorkspacePromptDetails ? undefined : bot.workspacePath,
+      workspacePath: suppressWorkspacePromptDetails ? undefined : effectiveWorkspacePath,
       isGroupChannel,
-      hasRestrictedWorkspace: suppressWorkspacePromptDetails && Boolean(bot.workspacePath),
+      hasRestrictedWorkspace: suppressWorkspacePromptDetails && Boolean(effectiveWorkspacePath),
       authorizedReadDirs: uniqueReadGrantDirs,
       workspaceDoc,
       runtimeEnvLines,
@@ -800,7 +805,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         syncSnapshot,
         ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
         ...(session.planMode === true ? { planMode: true } : {}),
-        ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        ...(effectiveWorkspacePath ? { workspacePath: effectiveWorkspacePath } : {}),
         ...(workspaceDoc
           ? {
               workspaceDocMeta: {

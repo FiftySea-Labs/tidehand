@@ -32,6 +32,7 @@ export function routingReasonLabel(reason: GroupRoutingReason | undefined, t: De
 export async function dispatchGroupA2uiAction(params: {
   groupChatId: string;
   groupSessionId?: string;
+  projectId?: string;
   messageId: string;
   runId?: string;
   act: A2uiUserAction;
@@ -49,6 +50,7 @@ export async function dispatchGroupA2uiAction(params: {
   const res = await params.invoke<{ groupSessionId: string }>('groupChats.send', {
     groupChatId: params.groupChatId,
     groupSessionId: params.groupSessionId,
+    ...(!params.groupSessionId && params.projectId ? { projectId: params.projectId } : {}),
     requestId: params.requestId,
     text: payloadText,
     cardAction: effectiveCardAction,

@@ -16,6 +16,7 @@ import {
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { savedDefaultSelection } from '../models/settings';
+import { resolveExecutorWorkspace } from '../policy/workspace-scope';
 import {
   filterAuthorizedGroupMembers,
   getGroupGrantMode,
@@ -301,10 +302,11 @@ export function createGroupChats(
     groupChatId: string,
     principalId: string,
     groupMode: string,
+    projectId?: string,
   ): GroupSession | undefined {
     const sessions = store
       .list<GroupSession>(GROUP_SESSIONS_TABLE)
-      .filter((s) => s.groupChatId === groupChatId && !s.archived)
+      .filter((s) => s.groupChatId === groupChatId && !s.archived && (s.projectId ?? undefined) === projectId)
       .sort((a, b) => b.updatedAt - a.updatedAt);
     if (principalId === OWNER_PRINCIPAL_ID) return sessions[0];
     return sessions.find((s) => {
@@ -409,13 +411,16 @@ export function createGroupChats(
     };
 
     const groupProbes = extras?.getCapabilityProbes?.();
+    const effectiveWs = resolveExecutorWorkspace(store, run, callerPolicy, groupProbes?.dataRoot);
+    const effectiveWorkspacePath = effectiveWs.workspacePath ?? bot.workspacePath;
     const groupCapabilitySnapshot = evaluateRunCapabilities({
       store,
       run,
       principalPolicy: callerPolicy,
       probes: groupProbes,
     });
-    const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    // In a Project-scoped Group Chat, `decorateProjectRun` injects Project instructions; skip BOT's own AGENTS.md.
+    const liveWorkspaceDoc = effectiveWs.projectId ? undefined : readWorkspaceInstructions(effectiveWorkspacePath);
     const nowMs = run.createdAt || Date.now();
     // Memory isolation: only owner runs may read this BOT's own essential memory.
     const localToday = localDateString(nowMs);
@@ -439,7 +444,7 @@ export function createGroupChats(
         botId: bot.id,
         groupSessionId,
         cursor: targetCursor,
-        workspacePath: bot.workspacePath,
+        workspacePath: effectiveWorkspacePath,
         liveWorkspaceDoc,
         memoryAllowed,
         memoryEpoch: remembered.epoch,
@@ -467,7 +472,7 @@ export function createGroupChats(
         groupInstructionsXml: groupChat.instructions
           ? `<group_instructions readonly="true">\n${neutralizeGroupFence(groupChat.instructions)}\n</group_instructions>`
           : undefined,
-        workspacePath: bot.workspacePath,
+        workspacePath: effectiveWorkspacePath,
         workspaceDoc,
         frozenMemoryBlock: frozenGroupMemory?.snapshot.renderedBlock,
         compactionSummary,
@@ -1418,9 +1423,22 @@ export function createGroupChats(
         const defaultVisibility: 'private' | 'shared' =
           principalId === OWNER_PRINCIPAL_ID || groupMode === 'chat_shared' ? 'shared' : 'private';
         const nextTitle = heading(renderMentionDisplayText(rawText), groupChat.name);
+        const explicitProjectId = optionalText(input.projectId, 'projectId', 200);
         const existingSession = requestedSessionId
           ? getGroupSession(groupChatId, requestedSessionId, true)
-          : latestActiveSessionForPrincipal(groupChatId, principalId, groupMode);
+          : latestActiveSessionForPrincipal(groupChatId, principalId, groupMode, explicitProjectId);
+        const resolvedCreateProject =
+          !existingSession && explicitProjectId
+            ? validateExplicitProjectSessionCreate({
+                store,
+                projectId: explicitProjectId,
+                targetKind: 'group',
+                targetId: groupChatId,
+                callerPolicy,
+                defaultCanCreateShared: defaultVisibility === 'shared',
+              })
+            : undefined;
+        const createProjectId = resolvedCreateProject?.projectId;
         const initialSession =
           existingSession ??
           createSessionRecord(
@@ -1428,7 +1446,7 @@ export function createGroupChats(
             nextTitle,
             principalId,
             defaultVisibility,
-            linkedProject ? { projectId: linkedProject.id } : undefined,
+            createProjectId ? { projectId: createProjectId } : undefined,
           );
         const rollover = maybeAutoRolloverGroupSession({
           store,

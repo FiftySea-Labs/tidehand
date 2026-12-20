@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Run, type Store } from '../../../shared/host';
 import { PROJECT_MEMORY_INDEX_FILE, type ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { findProjectForExecutor } from '../../policy/project-scope';
+import { findAllProjectsForExecutor } from '../../policy/project-scope';
+import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import { getProjectGrantMode, isProjectReadable, type PrincipalAclPolicy } from '../../remote/acl';
 import type { ToolExecutionContext } from '../../tools/types';
 import type { ControlActions } from '../control-actions';
@@ -19,6 +20,13 @@ export const projectMemoryReadSchema = z.strictObject({
     .max(120)
     .optional()
     .describe('Memory markdown file to read (defaults to "MEMORY.md").'),
+  projectId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Optional target project ID when reading a linked project memory from an unscoped BOT conversation.'),
 });
 
 export const projectMemoryWriteSchema = z.strictObject({
@@ -104,6 +112,8 @@ export const PROJECT_MEMORY_TOOL_NAMES = new Set([
 
 export interface ProjectMemoryRunPrivilege {
   project: ProjectRecord;
+  boundProjects?: ProjectRecord[];
+  isUnscopedBotSession?: boolean;
   canRead: boolean;
   canDirectWrite: boolean;
   canPropose: boolean;
@@ -112,8 +122,9 @@ export interface ProjectMemoryRunPrivilege {
 /**
  * Resolves project shared-memory tool eligibility for any BOT, Group Chat, or subagent run.
  * - Stripped in external IM group channels and non-owner sessions lacking project read / full memory access.
- * - Direct writes are strictly Single-Writer: Owner 1:1 or approved-schedule runs on `project.leadBotId`.
- * - Specialist BOTs, Group Chats, and subagents receive `project_memory_propose` instead of direct write.
+ * - Direct writes are strictly Single-Writer: Owner 1:1 or approved-schedule runs inside a Project session on `project.leadBotId`.
+ * - Specialist BOTs, Group Chats, and subagents inside a Project session receive `project_memory_propose` instead of direct write.
+ * - Unscoped Owner 1:1 BOT conversations bound to one or more Projects receive read-only `project_memory_read` access.
  */
 export function resolveProjectMemoryRunPrivilege(
   store: Store,
@@ -127,27 +138,41 @@ export function resolveProjectMemoryRunPrivilege(
   if (isExternalGroup) return undefined;
 
   const isNonOwner = isNonOwnerRun(run, policy);
-  const groupChatId =
-    typeof run.request.origin?.groupChatId === 'string' && run.request.origin.groupChatId.trim()
-      ? run.request.origin.groupChatId.trim()
-      : undefined;
+  const isGroupChatRun = isNativeGroupChatRun(run) || run.request.trigger === 'group_message';
+  const isEphemeralSubagent = run.request.origin?.ephemeralSubagent === true;
 
+  const explicitPrepared = preparedProjectId
+    ? store.get<ProjectRecord>(STORE_TABLES.projects, preparedProjectId)
+    : undefined;
   const project =
-    (preparedProjectId ? store.get<ProjectRecord>(STORE_TABLES.projects, preparedProjectId) : undefined) ??
-    (groupChatId ? findProjectForExecutor(store, 'group', groupChatId) : undefined) ??
-    findProjectForExecutor(store, 'bot', botId);
-  if (!project || project.archived) return undefined;
+    explicitPrepared && !explicitPrepared.archived ? explicitPrepared : resolveActiveProjectForRun(store, run);
+
+  if (!project || project.archived) {
+    // Unscoped Owner 1:1 BOT conversation: expose read-only `project_memory_read` across bound active projects.
+    if (!isNonOwner && !isGroupChatRun && !isEphemeralSubagent) {
+      const boundProjects = findAllProjectsForExecutor(store, 'bot', botId);
+      if (boundProjects.length > 0) {
+        return {
+          project: boundProjects[0]!,
+          boundProjects,
+          isUnscopedBotSession: true,
+          canRead: true,
+          canDirectWrite: false,
+          canPropose: false,
+        };
+      }
+    }
+    return undefined;
+  }
 
   if (isNonOwner) {
     if (!policy) return undefined;
     if (!isProjectReadable(getProjectGrantMode(policy, project.id))) return undefined;
     if (policy.capabilities.memoryAccess !== 'full') return undefined;
     // Non-owners with full memory read access can still only read; never write or propose owner memory.
-    return { project, canRead: true, canDirectWrite: false, canPropose: false };
+    return { project, boundProjects: [project], canRead: true, canDirectWrite: false, canPropose: false };
   }
 
-  const isGroupChatRun = isNativeGroupChatRun(run) || run.request.trigger === 'group_message';
-  const isEphemeralSubagent = run.request.origin?.ephemeralSubagent === true;
   const isReadOnly = run.request.origin?.readOnlyOnly === true;
   const isLeadBot = botId === project.leadBotId;
   const isAllowedLeadTrigger =
@@ -160,6 +185,7 @@ export function resolveProjectMemoryRunPrivilege(
 
   return {
     project,
+    boundProjects: [project],
     canRead: true,
     canDirectWrite,
     canPropose,
@@ -193,17 +219,34 @@ export function executeProjectMemoryTool(params: ExecuteProjectMemoryToolParams)
 
   if (name === PROJECT_MEMORY_READ_SPEC.name) {
     const parsed = parseToolArguments(name, projectMemoryReadSchema, input, PROJECT_MEMORY_READ_SPEC.inputSchema);
+    const availableProjects = priv.boundProjects ?? [project];
+    let targetProject: ProjectRecord | undefined;
+    if (parsed.projectId) {
+      targetProject = availableProjects.find((p) => p.id === parsed.projectId);
+      if (!targetProject) {
+        throw new HostError('PROJECT_NOT_FOUND', { projectId: parsed.projectId });
+      }
+    } else if (priv.isUnscopedBotSession && availableProjects.length > 1) {
+      intent();
+      return {
+        needsProjectId: true,
+        reason: 'This BOT is linked to multiple projects. Specify projectId to read a specific project memory.',
+        boundProjects: availableProjects.map((p) => ({ projectId: p.id, projectName: p.name })),
+      };
+    } else {
+      targetProject = project;
+    }
     intent();
-    const target = readProjectMemoryFile(project.rootPath, parsed.fileName);
-    const files = listProjectMemoryFiles(project.rootPath).map((entry) => ({
+    const target = readProjectMemoryFile(targetProject.rootPath, parsed.fileName);
+    const files = listProjectMemoryFiles(targetProject.rootPath).map((entry) => ({
       fileName: entry.fileName,
       bytes: entry.bytes,
       updatedAt: entry.updatedAt,
       isIndex: entry.isIndex,
     }));
     return {
-      projectId: project.id,
-      projectName: project.name,
+      projectId: targetProject.id,
+      projectName: targetProject.name,
       fileName: target.fileName,
       exists: target.exists,
       content: target.content,
@@ -212,6 +255,13 @@ export function executeProjectMemoryTool(params: ExecuteProjectMemoryToolParams)
       writable: priv.canDirectWrite,
       files,
     };
+  }
+
+  if (priv.isUnscopedBotSession) {
+    throw new HostError('TOOL_NOT_AVAILABLE', {
+      toolName: name,
+      reason: 'Project memory updates are only available inside a Project conversation.',
+    });
   }
 
   if (name === PROJECT_MEMORY_WRITE_SPEC.name) {

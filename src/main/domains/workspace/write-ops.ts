@@ -4,6 +4,8 @@ import type { FileDiffPreview } from '@tidehand/remote-protocol';
 import { structuredPatch } from 'diff';
 import type { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import type { ProjectRecord } from '../../../shared/projects';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
 import { isWorkspaceSkillConfigPath } from '../skill-files';
@@ -11,7 +13,12 @@ import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
-import { isPathInExcludedSubdir, isPathInImmutableDir, isProjectMetadataRelPath } from '../../policy/project-scope';
+import {
+  isPathInExcludedSubdir,
+  isPathInImmutableDir,
+  isProjectMetadataRelPath,
+  readProjectImmutableDirsSync,
+} from '../../policy/project-scope';
 import { recordProjectToolFileReference } from '../projects/lifecycle';
 import { isProtectedExternalPath, pathExists, resolveExecutorWorkspace } from './path-policy';
 import {
@@ -123,6 +130,46 @@ export async function executeWorkspaceWrite(
     }
   }
 
+  const caseFold = process.platform === 'darwin' || process.platform === 'win32';
+  const isWithinFolded = (root: string, target: string) =>
+    within(root, target) || (caseFold && within(root.toLowerCase(), target.toLowerCase()));
+
+  // Enforce `.tidehand/` metadata and `immutableDirs` across ALL active projects in the store
+  // (covers primary projects, secondary linked projects, custom BOT workspaces that are projects,
+  // and external absolute writes under `trusted` mode).
+  const assertNotInProtectedProjectPath = async (targetAbsPath: string) => {
+    const activeProjects = store.list<ProjectRecord>(STORE_TABLES.projects).filter((p) => !p.archived && p.rootPath);
+    for (const prj of activeProjects) {
+      let realPrjRoot: string;
+      try {
+        realPrjRoot = await withFsTimeout(() => realpath(prj.rootPath), {
+          targetPath: prj.rootPath,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal: execution.signal,
+        });
+      } catch {
+        realPrjRoot = resolve(prj.rootPath);
+      }
+      if (!isWithinFolded(realPrjRoot, targetAbsPath)) continue;
+      const prjRel = relative(realPrjRoot, targetAbsPath).replace(/\\/g, '/');
+      if (isProjectMetadataRelPath(prjRel)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
+      const prjImmutable = readProjectImmutableDirsSync(realPrjRoot);
+      if (prjImmutable.length > 0) {
+        const immutable = isPathInImmutableDir(realPrjRoot, targetAbsPath, prjImmutable);
+        if (immutable.blocked) {
+          throw new HostError('IMMUTABLE_SOURCE_DIR', {
+            path: prjRel,
+            dir: immutable.matchedDir,
+            reason: `Directory "${immutable.matchedDir}" is protected as AI read-only source material.`,
+            hint: 'Do not overwrite original source files here; create or update a companion *.notes.md file instead.',
+          });
+        }
+      }
+    }
+  };
+
   const resolveWriteTarget = async () => {
     // Reject dangling symlinks at candidate (prevents writing through an unresolved symlink into `.tidehand` or outside).
     try {
@@ -160,12 +207,10 @@ export async function executeWorkspaceWrite(
     }
     const resolvedTail = relative(probe, candidate);
     const resolvedCandidate = resolvedTail ? resolve(realProbe, resolvedTail) : realProbe;
-    const caseFold = process.platform === 'darwin' || process.platform === 'win32';
-    const isWithinFolded = (root: string, target: string) =>
-      within(root, target) || (caseFold && within(root.toLowerCase(), target.toLowerCase()));
     const isInsideWorkspace =
       isWithinFolded(realWorkspace, resolvedCandidate) && isWithinFolded(realWorkspace, realProbe);
 
+    const allowedDataRootDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
     if (!isInsideWorkspace) {
       if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || (ws.isEphemeralOutput && !trustedOwnerBypass)) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
@@ -173,10 +218,12 @@ export async function executeWorkspaceWrite(
       if (
         await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal, {
           trustedOwnerBypass,
+          ...(allowedDataRootDirs ? { allowedDataRootDirs } : {}),
         })
       ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED');
       }
+      await assertNotInProtectedProjectPath(resolvedCandidate);
     }
 
     const displayPath = isInsideWorkspace
@@ -259,9 +306,14 @@ export async function executeWorkspaceWrite(
       }
       const ancestorTail = relative(ancestorProbe, candidate);
       const lexicalResolved = ancestorTail ? resolve(realAncestor, ancestorTail) : realAncestor;
-      if (await isProtectedExternalPath(lexicalResolved, dataRoot, realWorkspace, [], execution.signal)) {
+      if (
+        await isProtectedExternalPath(lexicalResolved, dataRoot, realWorkspace, [], execution.signal, {
+          ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+        })
+      ) {
         throw new HostError('SENSITIVE_PATH_BLOCKED');
       }
+      await assertNotInProtectedProjectPath(lexicalResolved);
     }
 
     if (name === 'write_file') {
@@ -289,6 +341,7 @@ export async function executeWorkspaceWrite(
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal: execution.signal,
       });
+      recordProjectToolFileReference(store, execution.run, ws.projectId, candidate);
       return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
     }
 
@@ -322,6 +375,7 @@ export async function executeWorkspaceWrite(
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal: execution.signal,
     });
+    recordProjectToolFileReference(store, execution.run, ws.projectId, candidate);
     return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
   }
 

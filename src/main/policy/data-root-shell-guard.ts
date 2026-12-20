@@ -118,7 +118,7 @@ export function shellReferencesDataRoot(
   command: string,
   dataRoot: string | undefined,
   cwd: string,
-  ownWorkspacePath?: string,
+  ownWorkspacePath?: string | readonly string[],
   allowedDataRootFiles?: readonly string[],
   allowedDataRootReadDirs?: readonly string[],
   depth = 0,
@@ -130,7 +130,16 @@ export function shellReferencesDataRoot(
   if (!dataRoot) return false;
 
   const realDataRoot = resolveRealOrParent(dataRoot);
-  const realOwnWorkspace = ownWorkspacePath ? resolveRealOrParent(ownWorkspacePath) : undefined;
+  const rawOwnWorkspaces = Array.isArray(ownWorkspacePath)
+    ? ownWorkspacePath
+    : ownWorkspacePath
+      ? [ownWorkspacePath]
+      : [];
+  const realOwnWorkspaces = rawOwnWorkspaces
+    .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+    .map((entry) => resolveRealOrParent(entry))
+    // Never allow `dataRoot` itself or any ancestor of `dataRoot` as an own-workspace exemption.
+    .filter((entry) => !isWithinDir(realDataRoot, entry));
   const realAllowedFiles =
     allowedDataRootFiles && allowedDataRootFiles.length > 0
       ? new Set(
@@ -141,7 +150,10 @@ export function shellReferencesDataRoot(
       : undefined;
   const realAllowedReadDirs =
     allowedDataRootReadDirs && allowedDataRootReadDirs.length > 0
-      ? allowedDataRootReadDirs.filter(Boolean).map((dirPath) => resolveRealOrParent(dirPath))
+      ? allowedDataRootReadDirs
+          .filter(Boolean)
+          .map((dirPath) => resolveRealOrParent(dirPath))
+          .filter((entry) => !isWithinDir(realDataRoot, entry))
       : undefined;
   const home = homedir();
 
@@ -164,7 +176,7 @@ export function shellReferencesDataRoot(
     const resolved = resolveRealOrParent(absCandidate);
     if (TIDEHAND_DB_RE.test(resolved)) return 'forbidden';
     if (!isWithinDir(resolved, realDataRoot)) return 'outside';
-    if (realOwnWorkspace && isWithinDir(resolved, realOwnWorkspace)) return 'own_workspace';
+    if (realOwnWorkspaces.some((dir) => isWithinDir(resolved, dir))) return 'own_workspace';
     if (isAllowedReadOnlyPath(resolved)) return 'allowed_readonly';
     return 'forbidden';
   };
@@ -553,6 +565,7 @@ export function shellReferencesDataRoot(
     }
 
     let touchedAllowedReadOnly = false;
+    let touchedOwnWorkspaceInDataRoot = false;
     let skippedVerifiedScript = false;
     for (const tok of segmentWords) {
       const rawWord = tok.value;
@@ -569,10 +582,19 @@ export function shellReferencesDataRoot(
       const expanded = expandHomeAndVars(rawWord, home, shellVars);
       const cls = classifyWordAsPath(expanded, baseDir);
       if (cls === 'forbidden') return true;
+      if (cls === 'own_workspace') {
+        touchedOwnWorkspaceInDataRoot = true;
+      }
       if (cls === 'allowed_readonly') {
         touchedAllowedReadOnly = true;
         anySegmentTouchedAllowedReadOnly = true;
       }
+    }
+
+    // Block `ln` creating symlinks inside `dataRoot` (even in own_workspace) so relative links like
+    // `ln -s ../.. <ownBotSandbox>/r` cannot pivot into sibling BOT sandboxes, Vault, or host SQLite.
+    if (bin === 'ln' && (touchedOwnWorkspaceInDataRoot || touchedAllowedReadOnly)) {
+      return true;
     }
 
     if (touchedAllowedReadOnly && !isSafeConsumerForAllowedReadOnly(bin, expandedArgs, baseDir)) {
@@ -646,7 +668,8 @@ export function shellReferencesDataRoot(
     dataRootBase.length >= 4 &&
     compareCommand.includes(normalizePathForCompare(dataRootBase)) &&
     /\b(?:vault|bots|schedules|attention_requests)\b/i.test(command) &&
-    (!realOwnWorkspace || !compareCommand.includes(normalizePathForCompare(realOwnWorkspace)))
+    !realOwnWorkspaces.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) &&
+    !(realAllowedReadDirs?.some((dir) => compareCommand.includes(normalizePathForCompare(dir))) ?? false)
   ) {
     return true;
   }

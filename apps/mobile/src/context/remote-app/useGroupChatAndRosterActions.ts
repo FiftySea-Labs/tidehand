@@ -362,6 +362,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       replyToMessageId?: string,
       contextRefs?: StructuredContextRef[],
       cardAction?: MessageCardActionMeta,
+      projectId?: string,
     ) => {
       const rpc = requireOnlineHandle(getActiveRpc());
       const reqId = `mob_grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -377,6 +378,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         groupSessionId: sessionId,
         requestId: reqId,
         text,
+        ...(!sessionId && projectId ? { projectId } : {}),
         ...(replyToMessageId ? { replyToMessageId } : {}),
         ...(contextRefs?.length ? { contextRefs } : {}),
         ...(cardAction ? { cardAction } : {}),

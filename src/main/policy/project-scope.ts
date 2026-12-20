@@ -380,6 +380,39 @@ export function readProjectImmutableDirsSync(rootPath?: string): string[] {
 }
 
 /**
+ * Returns true if the given BOT, Group Chat, or Flow is bound to `project`.
+ */
+export function isExecutorBoundToProject(
+  project: Pick<ProjectRecord, 'leadBotId' | 'memberBotIds' | 'groupChatIds' | 'flowIds'>,
+  kind: ProjectEntityKind,
+  entityId: string,
+): boolean {
+  if (!entityId) return false;
+  if (kind === 'bot') {
+    return project.leadBotId === entityId || Boolean(project.memberBotIds?.includes(entityId));
+  }
+  if (kind === 'group') {
+    return Boolean(project.groupChatIds?.includes(entityId));
+  }
+  if (kind === 'flow') {
+    return Boolean(project.flowIds?.includes(entityId));
+  }
+  return false;
+}
+
+/**
+ * Returns all active (non-archived) projects bound to a BOT, Group Chat, or Flow,
+ * sorted deterministically by most recent activity then project name.
+ */
+export function findAllProjectsForExecutor(store: Store, kind: ProjectEntityKind, entityId: string): ProjectRecord[] {
+  if (!entityId) return [];
+  return store
+    .list<ProjectRecord>(STORE_TABLES.projects)
+    .filter((project) => !project.archived && isExecutorBoundToProject(project, kind, entityId))
+    .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.name.localeCompare(b.name));
+}
+
+/**
  * Finds the active project associated with a BOT, Group Chat, or Flow.
  */
 export function findProjectForExecutor(
@@ -391,13 +424,7 @@ export function findProjectForExecutor(
   const rows = store.list<ProjectRecord>(STORE_TABLES.projects);
   for (const project of rows) {
     if (project.archived) continue;
-    if (kind === 'bot') {
-      if (project.leadBotId === entityId || project.memberBotIds?.includes(entityId)) return project;
-    } else if (kind === 'group') {
-      if (project.groupChatIds?.includes(entityId)) return project;
-    } else if (kind === 'flow') {
-      if (project.flowIds?.includes(entityId)) return project;
-    }
+    if (isExecutorBoundToProject(project, kind, entityId)) return project;
   }
   return undefined;
 }

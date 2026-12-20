@@ -122,7 +122,8 @@ export async function executeListFiles(
         isPathInExcludedSubdir(exclusionRoot, targetPath, ws.excludedSubdirs),
     );
 
-  let scanRoots = allRoots;
+  const primaryScanRoots = allRoots.filter((r) => !r.secondary);
+  let scanRoots: Array<{ root: string; label: string }> = primaryScanRoots.length > 0 ? primaryScanRoots : allRoots;
   if (input.directory) {
     let resolvedDir: { realPath: string; matchedRoot: { root: string; label: string } };
     try {
@@ -241,6 +242,7 @@ export async function executeListFiles(
         (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
         (await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
           trustedOwnerBypass,
+          ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
         }))
       ) {
         continue;
@@ -514,7 +516,9 @@ export async function executeSearchFiles(
     }
     targets.push({ root: matchedRoot.root, label: matchedRoot.label, startPath: realPath });
   } else {
-    for (const root of allRoots) {
+    const primarySearchRoots = allRoots.filter((r) => !r.secondary);
+    const defaultRoots = primarySearchRoots.length > 0 ? primarySearchRoots : allRoots;
+    for (const root of defaultRoots) {
       targets.push({ root: root.root, label: root.label, startPath: root.root });
     }
   }
@@ -629,6 +633,7 @@ export async function executeSearchFiles(
           (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
           (await isProtectedExternalPath(realHit, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
             trustedOwnerBypass,
+            ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
           }))
         ) {
           continue;
@@ -675,6 +680,7 @@ export async function executeSearchFiles(
       (!trustedOwnerBypass && isSensitiveWorkspacePath(rel)) ||
       (await isProtectedExternalPath(realFile, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
         trustedOwnerBypass,
+        ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
       }))
     ) {
       return;
@@ -808,6 +814,7 @@ export async function executeSearchFiles(
       if (
         await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
           trustedOwnerBypass,
+          ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
         })
       ) {
         continue;

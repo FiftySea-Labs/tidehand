@@ -3,7 +3,8 @@ import { HostError, type Data } from '../../../shared/host';
 import { createLogger } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
-import { isZeroFloorProtectedPath } from '../../policy/sensitive-paths';
+import { isPathInImmutableDir, isProjectMetadataRelPath } from '../../policy/project-scope';
+import { isWithinWorkspace, isZeroFloorProtectedPath } from '../../policy/sensitive-paths';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath, resolveTargetPathFailClosed } from '../acp-sandbox';
 import {
@@ -654,10 +655,27 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       !isExplicitReadOnlyKind;
     const trustedOwner = isTrustedOwnerExecutionProfile(options.executionProfile);
     const allowedReadFiles = !isWrite ? options.executionProfile?.allowedReadFiles : undefined;
+    const allowedDataRootDirs = options.executionProfile?.ownBotSandboxPath
+      ? [options.executionProfile.ownBotSandboxPath]
+      : undefined;
     for (const target of paths) {
       const resolvedTarget = resolveTargetPathFailClosed(target, options.cwd);
       if (!resolvedTarget) return false;
       if (isInsideProtectedRuntimeDir(resolvedTarget)) return false;
+      if (isWrite && options.executionProfile?.projectProtections?.length) {
+        for (const prj of options.executionProfile.projectProtections) {
+          const realPrjRoot = resolveTargetPathFailClosed(prj.rootPath, options.cwd);
+          if (!realPrjRoot || !isWithinWorkspace(resolvedTarget, realPrjRoot)) continue;
+          const rel = relative(realPrjRoot, resolvedTarget).replace(/\\/g, '/');
+          if (isProjectMetadataRelPath(rel)) return false;
+          if (
+            prj.immutableDirs?.length &&
+            isPathInImmutableDir(realPrjRoot, resolvedTarget, prj.immutableDirs).blocked
+          ) {
+            return false;
+          }
+        }
+      }
       if (trustedOwner) {
         // Genuine Owner `trusted` (Full access) runs allow non-Keychain host development paths
         // while hard-denying zero-floor protections (`dataRoot`, `Library/Keychains`, DB/token files)
@@ -665,8 +683,8 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
         const dataRoot = options.executionProfile?.dataRoot;
         const absTarget = isAbsolute(target) ? target : resolve(options.cwd, target);
         if (
-          isZeroFloorProtectedPath(absTarget, dataRoot, options.cwd, allowedReadFiles) ||
-          isZeroFloorProtectedPath(resolvedTarget, dataRoot, options.cwd, allowedReadFiles)
+          isZeroFloorProtectedPath(absTarget, dataRoot, options.cwd, allowedReadFiles, allowedDataRootDirs) ||
+          isZeroFloorProtectedPath(resolvedTarget, dataRoot, options.cwd, allowedReadFiles, allowedDataRootDirs)
         ) {
           return false;
         }

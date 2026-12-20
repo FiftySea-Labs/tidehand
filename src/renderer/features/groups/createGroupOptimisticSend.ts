@@ -18,6 +18,7 @@ export const GROUP_SEND_REFRESH_SCOPES = ['group_messages', 'group_sessions', 'g
 export interface CreateGroupOptimisticSendOptions {
   groupChatId: () => string;
   sessionId: () => string | undefined;
+  projectId?: () => string | undefined;
   displayName: () => string;
   language: () => 'en' | 'zh-CN';
   persistedTranscript: () => readonly GroupMessage[];
@@ -133,6 +134,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
     }
 
     try {
+      const scopedProjectId = options.projectId?.();
       const res = await invoke<{
         groupSessionId: string;
         sessionId?: string;
@@ -146,6 +148,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
         groupSessionId: effectiveSessionId,
         requestId: clientReqId,
         text: wireText,
+        ...(!effectiveSessionId && scopedProjectId ? { projectId: scopedProjectId } : {}),
         ...(mergedContextRefs.length ? { contextRefs: mergedContextRefs } : {}),
         ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
       });

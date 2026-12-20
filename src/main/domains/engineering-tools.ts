@@ -38,7 +38,14 @@ import { discoverLocalSshConfigHosts, type DiscoveredSshConfigHost } from './ssh
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
-import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
+import { isPathInExcludedSubdir } from '../policy/project-scope';
+import { isNonOwnerRun } from './trusted-policy';
+import {
+  isProtectedExternalPath,
+  resolveAuthorizedReadRoots,
+  resolveExecutorWorkspace,
+  type ReadGrantRow,
+} from './workspace-tools';
 
 const execFileAsync = promisify(execFile);
 
@@ -522,10 +529,14 @@ export async function executeEngineeringTool(deps: {
   if (name === CODE_OUTLINE_SPEC.name) {
     const parsed = parseToolArguments(name, codeOutlineSchema, input, CODE_OUTLINE_SPEC.inputSchema);
     const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
+    const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
       ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
-    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+      dataRoot,
+      nonOwner,
+    });
     const baseRoot = ws.workspacePath ?? roots[0]?.root;
     if (!baseRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     const candidate = isAbsolute(parsed.path)
@@ -554,7 +565,21 @@ export async function executeEngineeringTool(deps: {
     const matchedRoot = roots.find((r) => within(r.root, realPath));
     if (!matchedRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-    if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
+    if (
+      ws.excludedSubdirs?.length &&
+      (ws.projectRootPath || ws.workspacePath) &&
+      isPathInExcludedSubdir(ws.projectRootPath ?? ws.workspacePath!, realPath, ws.excludedSubdirs)
+    ) {
+      throw new HostError('FILE_NOT_FOUND', { path: relPath || parsed.path });
+    }
+    if (
+      !relPath ||
+      relPath.startsWith('..') ||
+      isSensitiveWorkspacePath(relPath) ||
+      (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, [], execution.signal, {
+        ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+      }))
+    ) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
     const info = await withFsTimeout(() => stat(realPath), {
@@ -578,11 +603,22 @@ export async function executeEngineeringTool(deps: {
   if (name === CODE_REFERENCES_SPEC.name) {
     const parsed = parseToolArguments(name, codeReferencesSchema, input, CODE_REFERENCES_SPEC.inputSchema);
     const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
+    const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
       ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
-    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+      dataRoot,
+      nonOwner,
+    });
     if (roots.length === 0) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    const exclusionRoot = ws.projectRootPath ?? ws.workspacePath;
+    const isExcluded = (targetPath: string): boolean =>
+      Boolean(
+        exclusionRoot &&
+          ws.excludedSubdirs?.length &&
+          isPathInExcludedSubdir(exclusionRoot, targetPath, ws.excludedSubdirs),
+      );
 
     const startTargets: Array<{ root: string; startPath: string }> = [];
     if (parsed.path) {
@@ -604,9 +640,13 @@ export async function executeEngineeringTool(deps: {
       });
       const matched = roots.find((r) => within(r.root, realStart));
       if (!matched) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      if (isExcluded(realStart)) throw new HostError('FILE_NOT_FOUND', { path: parsed.path });
       startTargets.push({ root: matched.root, startPath: realStart });
     } else {
-      for (const r of roots) startTargets.push({ root: r.root, startPath: r.root });
+      const primaryRoots = roots.filter((r) => !r.secondary);
+      for (const r of primaryRoots.length > 0 ? primaryRoots : roots) {
+        startTargets.push({ root: r.root, startPath: r.root });
+      }
     }
 
     intent();
@@ -639,8 +679,18 @@ export async function executeEngineeringTool(deps: {
       }
       if (info.isFile()) {
         if (!CODE_EXTENSIONS.has(extname(current).toLowerCase()) || info.size > MAX_CODE_FILE_BYTES) return;
+        if (isExcluded(current)) return;
         const rel = relative(root, current).replace(/\\/g, '/');
-        if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) return;
+        if (
+          !rel ||
+          rel.startsWith('..') ||
+          isSensitiveWorkspacePath(rel) ||
+          (await isProtectedExternalPath(current, dataRoot, ws.workspacePath, [], execution.signal, {
+            ...(ws.ownBotSandboxPath ? { allowedDataRootDirs: [ws.ownBotSandboxPath] } : {}),
+          }))
+        ) {
+          return;
+        }
         scanned++;
         if (scanned % 20 === 0) await yieldEventLoop();
         let content: string;
