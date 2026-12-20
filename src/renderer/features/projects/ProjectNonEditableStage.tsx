@@ -4,6 +4,7 @@ import { IMAGE_EXTS, isAudioFile } from './project-file-utils';
 import { ProjectAudioView } from './ProjectAudioView';
 import { ProjectImageOcrStage, ProjectPdfNotesStage } from './ProjectPdfAndImageStage';
 import { ProjectRichPreview, type ProjectRichPreviewPayload } from './ProjectRichPreview';
+import type { ProjectCompanionNotesController } from './useProjectCompanionNotes';
 
 export function ProjectNonEditableStage(props: {
   projectId: string;
@@ -23,18 +24,15 @@ export function ProjectNonEditableStage(props: {
   onSelectSheet: (sheet: string) => void;
   analyzingImage: boolean;
   onAnalyzeImage: () => void;
-  companionNotesRelPath?: string;
-  companionNotesContent?: string;
-  notesEditing: boolean;
-  notesDraft: string;
-  onStartNotesEdit: () => void;
-  onCancelNotesEdit: () => void;
-  onChangeNotesDraft: (val: string) => void;
-  onSaveCompanionNotes: () => void;
-  onClipToNotes: (params: { page: number; quote: string }) => void;
+  companionNotes: ProjectCompanionNotesController;
   onAskPdfPrompt?: (params: { prompt: string; sendImmediately?: boolean }) => void;
   onCompanionCitationClick: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onOpenLink: (target: string) => void;
+  onOpenStandaloneNotes?: (relPath: string) => void;
+  onAskAiSelection?: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
+  resolveLocalImageUrl?: (rawHref: string) => Promise<{ url: string; name: string } | null>;
+  onOpenImageLightbox?: (url: string, alt: string) => void;
+  onAssetSaved?: () => void;
   onAudioMutated: () => void;
 }) {
   return (
@@ -51,18 +49,28 @@ export function ProjectNonEditableStage(props: {
           pdfPageJumpSeq={props.pdfPageJumpSeq}
           pdfTotalPages={props.pdfTotalPages}
           onPageChange={props.onPdfPageChange}
-          companionNotesRelPath={props.companionNotesRelPath}
-          companionNotesContent={props.companionNotesContent}
-          notesEditing={props.notesEditing}
-          notesDraft={props.notesDraft}
-          onStartNotesEdit={props.onStartNotesEdit}
-          onCancelNotesEdit={props.onCancelNotesEdit}
-          onChangeNotesDraft={props.onChangeNotesDraft}
-          onSaveCompanionNotes={props.onSaveCompanionNotes}
-          onClipToNotes={props.onClipToNotes}
+          companionNotesRelPath={props.companionNotes.relPath()}
+          companionNotesExists={props.companionNotes.exists()}
+          companionNotesContent={props.companionNotes.content()}
+          notesEditing={props.companionNotes.editing()}
+          notesMode={props.companionNotes.mode()}
+          notesDirty={props.companionNotes.dirty()}
+          notesDraft={props.companionNotes.draft()}
+          onStartNotesEdit={(mode) => props.companionNotes.startEdit(mode)}
+          onFinishNotesEdit={() => void props.companionNotes.finishEdit()}
+          onCancelNotesEdit={props.companionNotes.cancelEdit}
+          onChangeNotesDraft={props.companionNotes.changeDraft}
+          onSaveCompanionNotes={(exitEdit) => void props.companionNotes.save({ exitEdit })}
+          onToggleNotesCheckbox={(idx) => props.companionNotes.toggleCheckboxAt(idx)}
+          onClipToNotes={(params) => void props.companionNotes.clipPdfQuote(params)}
           onAskPdfPrompt={props.onAskPdfPrompt}
           onCompanionCitationClick={props.onCompanionCitationClick}
           onOpenLink={props.onOpenLink}
+          onOpenStandaloneNotes={props.onOpenStandaloneNotes}
+          onAskAiSelection={props.onAskAiSelection}
+          resolveLocalImageUrl={props.resolveLocalImageUrl}
+          onOpenImageLightbox={props.onOpenImageLightbox}
+          onAssetSaved={props.onAssetSaved}
         />
       </Match>
 
@@ -82,8 +90,8 @@ export function ProjectNonEditableStage(props: {
           canWrite={props.canWrite}
           analyzingImage={props.analyzingImage}
           onAnalyzeImage={props.onAnalyzeImage}
-          companionNotesRelPath={props.companionNotesRelPath}
-          companionNotesContent={props.companionNotesContent}
+          companionNotesRelPath={props.companionNotes.relPath()}
+          companionNotesContent={props.companionNotes.content()}
         />
       </Match>
 
@@ -101,14 +109,14 @@ export function ProjectNonEditableStage(props: {
           richPreview={props.richPreview}
           selectedSheet={props.selectedSheet}
           onSelectSheet={props.onSelectSheet}
-          companionNotesRelPath={props.companionNotesRelPath}
-          companionNotesContent={props.companionNotesContent}
-          notesEditing={props.notesEditing}
-          notesDraft={props.notesDraft}
-          onStartNotesEdit={props.onStartNotesEdit}
-          onCancelNotesEdit={props.onCancelNotesEdit}
-          onChangeNotesDraft={props.onChangeNotesDraft}
-          onSaveCompanionNotes={props.onSaveCompanionNotes}
+          companionNotesRelPath={props.companionNotes.relPath()}
+          companionNotesContent={props.companionNotes.content()}
+          notesEditing={props.companionNotes.editing()}
+          notesDraft={props.companionNotes.draft()}
+          onStartNotesEdit={() => props.companionNotes.startEdit()}
+          onCancelNotesEdit={props.companionNotes.cancelEdit}
+          onChangeNotesDraft={props.companionNotes.changeDraft}
+          onSaveCompanionNotes={() => void props.companionNotes.save({ exitEdit: true })}
           onOpenLink={props.onOpenLink}
         />
       </Match>

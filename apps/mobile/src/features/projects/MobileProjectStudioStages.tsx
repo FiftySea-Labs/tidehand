@@ -55,7 +55,11 @@ export function MobileProjectStudioViewerStage(props: {
   onOpenCompanionNotes: (relPath: string, exists: boolean) => void;
   onDownloadProjectPdf: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
   onReadCompanionNotes: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
-  onSaveCompanionNotes: (relPath: string, content: string, expectedSha256?: string) => Promise<boolean>;
+  onSaveCompanionNotes: (
+    relPath: string,
+    content: string,
+    expectedSha256?: string,
+  ) => Promise<boolean | { ok: boolean; sha256?: string; content?: string }>;
   onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onOpenWikiLink: (target: string) => void;
   onAskAiPrompt: (prompt: string) => void;
@@ -175,6 +179,7 @@ export function MobileProjectStudioViewerStage(props: {
             }
           : undefined
       }
+      onAskPdfPrompt={props.canChatInProject ? onAskAiPrompt : undefined}
       onAnalyzeImage={
         projectId
           ? async (rel) => {

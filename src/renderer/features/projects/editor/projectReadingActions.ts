@@ -181,31 +181,58 @@ export async function handleProjectReadingClick(params: {
 }
 
 /**
+ * Builds the formatted Markdown block for a clipped PDF quote with `[p.N]` page anchor.
+ */
+export function formatClippedPdfQuoteMarkdown(params: {
+  fileName: string;
+  headingSuffix?: string;
+  existingContent?: string;
+  page: number;
+  quote: string;
+}): string {
+  const stem = params.fileName.replace(/\.[^/.]+$/, '') || params.fileName;
+  const suffix = params.headingSuffix?.trim() || 'Notes';
+  const base = params.existingContent?.trimEnd()
+    ? `${params.existingContent.trimEnd()}\n\n`
+    : `# ${stem} ${suffix}\n\n`;
+  const quoteLines = params.quote
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join('\n');
+  return `${base}${quoteLines}\n> — [p.${params.page}]\n`;
+}
+
+/**
  * Appends a clipped PDF quote with `[p.N]` page anchor into the companion `*.notes.md` file.
  */
 export async function appendClippedPdfQuoteToNotes(params: {
   projectId: string;
   fileName: string;
+  headingSuffix?: string;
   notesRelPath: string;
   existingContent?: string;
   existingSha256?: string;
   page: number;
   quote: string;
-}): Promise<void> {
-  const base = params.existingContent?.trimEnd()
-    ? `${params.existingContent.trimEnd()}\n\n`
-    : `# ${params.fileName} Notes\n\n`;
-  const quoteLines = params.quote
-    .split(/\r?\n/)
-    .map((line) => `> ${line}`)
-    .join('\n');
-  const nextContent = `${base}${quoteLines}\n> — [p.${params.page}]\n`;
-  await invoke('projects.files.write', {
+}): Promise<{ content: string; sha256?: string }> {
+  const nextContent = formatClippedPdfQuoteMarkdown({
+    fileName: params.fileName,
+    headingSuffix: params.headingSuffix,
+    existingContent: params.existingContent,
+    page: params.page,
+    quote: params.quote,
+  });
+  const res = await invoke<{ content?: string; sha256?: string }>('projects.files.write', {
     projectId: params.projectId,
     relPath: params.notesRelPath,
     content: nextContent,
     expectedSha256: params.existingSha256 ?? '',
+    autoTouchFrontmatter: true,
   });
+  return {
+    content: typeof res?.content === 'string' ? res.content : nextContent,
+    sha256: res?.sha256,
+  };
 }
 
 /**

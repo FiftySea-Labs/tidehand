@@ -152,15 +152,28 @@ export function useProjectPdfCitations(params: {
   );
 
   const handleSaveCompanionNotes = useCallback(
-    async (relPath: string, content: string, expectedSha256?: string): Promise<boolean> => {
-      if (!projectId) return false;
+    async (
+      relPath: string,
+      content: string,
+      expectedSha256?: string,
+    ): Promise<{ ok: boolean; sha256?: string; content?: string }> => {
+      if (!projectId) return { ok: false };
       try {
-        await writeProjectFile({ projectId, relPath, content, expectedSha256: expectedSha256 ?? '' });
+        const rawRes = (await writeProjectFile({
+          projectId,
+          relPath,
+          content,
+          expectedSha256: expectedSha256 ?? '',
+        })) as { sha256?: string; content?: string } | undefined;
         await refreshDir();
-        return true;
+        return {
+          ok: true,
+          sha256: typeof rawRes?.sha256 === 'string' ? rawRes.sha256 : undefined,
+          content: typeof rawRes?.content === 'string' ? rawRes.content : content,
+        };
       } catch (err) {
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-        return false;
+        return { ok: false };
       }
     },
     [language, projectId, refreshDir, writeProjectFile],

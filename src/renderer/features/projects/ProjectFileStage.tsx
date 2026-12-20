@@ -57,7 +57,7 @@ import {
   type DocStageMode,
   type OutlineHeading,
 } from './project-file-utils';
-import { useProjectCompanionNotes } from './useProjectCompanionNotes';
+import { useProjectCompanionNotes, useProjectPdfViewState } from './useProjectCompanionNotes';
 import { useProjectHtmlPreview } from './useProjectHtmlPreview';
 import { ProjectCsvEditor } from './ProjectCsvEditor';
 import { ProjectExternalConflictBanner, ProjectHtmlStageView, ProjectOutlineRail } from './ProjectFileStagePanels';
@@ -99,10 +99,6 @@ export function ProjectFileStage(props: {
   const [csvRows, setCsvRows] = createSignal<string[][]>([]);
   const [csvDirty, setCsvDirty] = createSignal(false);
   const [folderModePickedFor, setFolderModePickedFor] = createSignal<string>();
-  const [pdfView, setPdfView] = createSignal<'source' | 'split' | 'notes'>('split');
-  const [pdfPageAnchor, setPdfPageAnchor] = createSignal<number>(1);
-  const [pdfPageJumpSeq, setPdfPageJumpSeq] = createSignal<number>(0);
-  const [pdfTotalPages, setPdfTotalPages] = createSignal<number>(0);
   const [videoStreamUrl, setVideoStreamUrl] = createSignal<string>();
   const [selectedSheet, setSelectedSheet] = createSignal<string>();
   const [relatedOpen, setRelatedOpen] = createSignal(false);
@@ -193,14 +189,20 @@ export function ProjectFileStage(props: {
     false,
   );
 
+  const pdfState = useProjectPdfViewState({
+    selectionKey: () => `${props.selection.kind}:${props.selection.relPath}`,
+    file: () => fileQuery.data(),
+    targetPage: () => props.pdfTargetPage,
+    targetPageSeq: () => props.pdfTargetPageSeq,
+    onOpenExternalCitation: props.onOpenPdfCitation,
+  });
+
   const companionNotes = useProjectCompanionNotes({
     projectId: () => props.project.id,
     file: () => fileQuery.data(),
     canWrite: () => props.canWrite,
-    pdfPageAnchor,
-    onEnsurePdfSplit: () => {
-      if (pdfView() === 'source') setPdfView('split');
-    },
+    pdfPageAnchor: pdfState.pageAnchor,
+    onEnsurePdfSplit: pdfState.ensureSplit,
     onSavingChange: setSaving,
     onFileMutated: props.onFileMutated,
     onRefreshParentFile: () => fileQuery.refresh(),
@@ -224,9 +226,6 @@ export function ProjectFileStage(props: {
       setRelatedOpen(false);
       setOutlineOpen(false);
       setBacklinksOpen(false);
-      setPdfPageAnchor(1);
-      setPdfPageJumpSeq(0);
-      setPdfTotalPages(0);
       setVideoStreamUrl(undefined);
       setSelectedSheet(undefined);
       setExternalConflict(undefined);
@@ -236,17 +235,6 @@ export function ProjectFileStage(props: {
       htmlPreview.resetForSelection();
       setScrollLine(props.selection.lineNumber);
       setScrollLineSeq((v) => v + 1);
-    },
-  );
-
-  // Synchronize external `[p.N]` citation jumps from ProjectPage into the active PDF reader.
-  createEffect(
-    () => ({ page: props.pdfTargetPage, seq: props.pdfTargetPageSeq }),
-    ({ page, seq }) => {
-      if (!page || !seq) return;
-      setPdfPageAnchor(page);
-      setPdfPageJumpSeq((v) => v + 1);
-      if (pdfView() === 'notes') setPdfView('split');
     },
   );
 
@@ -300,6 +288,9 @@ export function ProjectFileStage(props: {
       const notesTouched = Boolean(notesRel && (ev.fullRefresh || ev.relPaths.includes(notesRel)));
       if (notesTouched && !companionNotes.editing()) {
         companionNotes.refresh();
+        // Refresh parent file metadata too so newly created or externally deleted `.notes.md`
+        // updates `file.capability.companionNotesRelPath` and immediately exits/enters empty state.
+        fileQuery.refresh();
       }
       if (!fileTouched) {
         if (!dirty() && htmlPreview.shouldRefreshForDelta(ev.relPaths)) {
@@ -392,6 +383,8 @@ export function ProjectFileStage(props: {
       setCsvRows((preview.rows ?? []).map((r) => [...r]));
     },
   );
+
+  const isPdfFile = createMemo(() => fileQuery.data()?.ext.toLowerCase() === '.pdf');
 
   const isMarkdownFile = createMemo(() => {
     const ext = fileQuery.data()?.ext.toLowerCase() ?? '';
@@ -743,17 +736,6 @@ export function ProjectFileStage(props: {
     }
   }
 
-  function handleCompanionCitationClick(cite: { fileName?: string; page: number; endPage?: number }) {
-    const f = fileQuery.data();
-    if (!cite.fileName || (f && cite.fileName.toLowerCase() === f.name.toLowerCase())) {
-      if (pdfView() === 'notes') setPdfView('split');
-      setPdfPageAnchor(cite.page);
-      setPdfPageJumpSeq((v) => v + 1);
-      return;
-    }
-    props.onOpenPdfCitation?.(cite);
-  }
-
   async function handleAnalyzeOpenImage() {
     const f = fileQuery.data();
     if (!f || analyzingImage()) return;
@@ -827,10 +809,7 @@ export function ProjectFileStage(props: {
       projectId: props.project.id,
       currentFile: fileQuery.data(),
       outlineHeadings: outlineHeadings(),
-      onJumpPdfPage: (page) => {
-        setPdfPageAnchor(page);
-        setPdfPageJumpSeq((v) => v + 1);
-      },
+      onJumpPdfPage: pdfState.jumpToPage,
       onJumpHeading: jumpToHeading,
       onSetPendingAnchor: setPendingAnchor,
       onNavigate: requestNavigation,
@@ -923,7 +902,7 @@ export function ProjectFileStage(props: {
         )}
       </Show>
 
-      <div class="project-file-body">
+      <div class={['project-file-body', { 'is-pdf-stage': isPdfFile() }]}>
         <Show
           when={props.selection.kind === 'file'}
           fallback={
@@ -944,10 +923,15 @@ export function ProjectFileStage(props: {
           <Show when={fileQuery.data()}>
             {(f) => {
               const wideCsv = () => Boolean(f().csvPreview && !rawCsvMode());
-              const wideStage = () => wideCsv() || htmlPreview.isHtmlFile();
+              const wideStage = () => wideCsv() || htmlPreview.isHtmlFile() || isPdfFile();
               return (
-                <div class="project-doc-layout">
-                  <div class={['project-doc-measure', { 'is-split': docMode() === 'split', 'is-wide': wideStage() }]}>
+                <div class={['project-doc-layout', { 'is-pdf-stage': isPdfFile() }]}>
+                  <div
+                    class={[
+                      'project-doc-measure',
+                      { 'is-split': docMode() === 'split', 'is-wide': wideStage(), 'is-pdf-stage': isPdfFile() },
+                    ]}
+                  >
                     <Switch>
                       <Match when={wideCsv()}>
                         <ProjectCsvEditor
@@ -1094,34 +1078,28 @@ export function ProjectFileStage(props: {
                           file={f()}
                           canWrite={props.canWrite}
                           saving={saving()}
-                          pdfView={pdfView()}
-                          onChangePdfView={setPdfView}
-                          pdfPageAnchor={pdfPageAnchor()}
-                          pdfPageJumpSeq={pdfPageJumpSeq()}
-                          pdfTotalPages={pdfTotalPages()}
-                          onPdfPageChange={(page, total) => {
-                            setPdfPageAnchor(page);
-                            if (total > 0) setPdfTotalPages(total);
-                          }}
-                          onChangePdfPageDirect={setPdfPageAnchor}
+                          pdfView={pdfState.view()}
+                          onChangePdfView={pdfState.setView}
+                          pdfPageAnchor={pdfState.pageAnchor()}
+                          pdfPageJumpSeq={pdfState.pageJumpSeq()}
+                          pdfTotalPages={pdfState.totalPages()}
+                          onPdfPageChange={pdfState.setPageProgress}
+                          onChangePdfPageDirect={pdfState.setPageAnchor}
                           videoStreamUrl={videoStreamUrl()}
                           richPreview={richPreviewQuery.data()}
                           selectedSheet={selectedSheet()}
                           onSelectSheet={setSelectedSheet}
                           analyzingImage={analyzingImage()}
                           onAnalyzeImage={() => void handleAnalyzeOpenImage()}
-                          companionNotesRelPath={companionNotes.relPath()}
-                          companionNotesContent={companionNotes.content()}
-                          notesEditing={companionNotes.editing()}
-                          notesDraft={companionNotes.draft()}
-                          onStartNotesEdit={companionNotes.startEdit}
-                          onCancelNotesEdit={companionNotes.cancelEdit}
-                          onChangeNotesDraft={companionNotes.changeDraft}
-                          onSaveCompanionNotes={() => void companionNotes.save()}
-                          onClipToNotes={(params) => void companionNotes.clipPdfQuote(params)}
+                          companionNotes={companionNotes}
                           onAskPdfPrompt={props.onAskPdfPrompt}
-                          onCompanionCitationClick={handleCompanionCitationClick}
+                          onCompanionCitationClick={pdfState.handleCitationClick}
                           onOpenLink={(target) => void openProjectLinkTarget(target)}
+                          onOpenStandaloneNotes={(relPath) => requestNavigation({ kind: 'file', relPath })}
+                          onAskAiSelection={props.onAskAiSelection}
+                          resolveLocalImageUrl={resolveProjectImageForMarkdown}
+                          onOpenImageLightbox={(url, alt) => setLightboxImage({ url, alt })}
+                          onAssetSaved={() => props.onFileMutated()}
                           onAudioMutated={() => {
                             fileQuery.refresh();
                             props.onFileMutated();
@@ -1176,7 +1154,7 @@ export function ProjectFileStage(props: {
           const target = pendingNav();
           setPendingNav(undefined);
           const saveAction = companionNotes.dirty()
-            ? companionNotes.save().then(() => !companionNotes.dirty())
+            ? companionNotes.save({ exitEdit: true }).then(() => !companionNotes.dirty())
             : csvDirty() && !rawCsvMode()
               ? saveCsvEdit()
               : saveTextEdit(undefined, true);
