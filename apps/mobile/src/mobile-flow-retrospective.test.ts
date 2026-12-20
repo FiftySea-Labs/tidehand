@@ -88,7 +88,7 @@ test('Mobile Phase 3: RemoteAppContext, Inbox, FlowSuggestionReviewSheet, Flow D
   const remoteCtx = readFileSync(join(root, 'src/context/remote-app/useGovernanceAndInboxActions.ts'), 'utf8');
   const triageCard = readFileSync(join(root, 'src/components/MobileInboxTriageCard.tsx'), 'utf8');
   const reviewSheet = readFileSync(join(root, 'src/components/FlowSuggestionReviewSheet.tsx'), 'utf8');
-  const inboxScreen = readFileSync(join(root, 'app/(tabs)/inbox.tsx'), 'utf8');
+  const inboxScreen = readFileSync(join(root, 'app/inbox/index.tsx'), 'utf8');
   const flowDetail = readFileSync(join(root, 'app/flows/[flowId]/index.tsx'), 'utf8');
   const flowDefModal = readFileSync(join(root, 'src/components/FlowStructuredResult.tsx'), 'utf8');
 

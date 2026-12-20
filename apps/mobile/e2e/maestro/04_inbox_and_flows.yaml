@@ -1,13 +1,25 @@
 appId: ${APP_ID:-app.tidehand.mobile}
 ---
 - tapOn:
-    id: "tab.inbox"
+    id: "tab.bots"
+- extendedWaitUntil:
+    visible:
+      id: "bots.screen"
+    timeout: 10000
+- tapOn:
+    id: "bots.headerInboxButton"
 - extendedWaitUntil:
     visible:
       id: "inbox.screen"
     timeout: 10000
 - takeScreenshot:
     path: visual-inbox-overview
+- tapOn:
+    id: "inbox.headerBackButton"
+- extendedWaitUntil:
+    visible:
+      id: "bots.screen"
+    timeout: 10000
 - tapOn:
     id: "tab.flows"
 - extendedWaitUntil:

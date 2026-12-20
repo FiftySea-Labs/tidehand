@@ -86,7 +86,7 @@ export default function SettingsCapabilitiesScreen() {
           onGetSkillLearningSettings={getSkillLearningSettings}
           onGetPendingSkillSuggestionsCount={getPendingSkillSuggestionsCount}
           onSaveSkillLearningSettings={saveSkillLearningSettings}
-          onOpenInbox={() => router.navigate('/(tabs)/inbox' as never)}
+          onOpenInbox={() => router.push('/inbox' as never)}
         />
       ) : (
         <SettingsSection>

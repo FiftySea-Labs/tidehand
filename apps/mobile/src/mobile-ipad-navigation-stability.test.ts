@@ -18,7 +18,8 @@ const mobileRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname),
 
 test('iPad stability (AC-1): resolveTabletDomainNavigationPlan handles tabSwitch, dismissToTab, cold-start replace, and 2-deep sub-detail safely', () => {
   const botsRoot = resolveTabletRouteContext('/(tabs)/bots');
-  const inboxRoot = resolveTabletRouteContext('/(tabs)/inbox');
+  const projectsRoot = resolveTabletRouteContext('/(tabs)/projects');
+  const inboxRoute = resolveTabletRouteContext('/inbox');
   const botDetail = resolveTabletRouteContext('/bots/bot-1');
   const flowDetail = resolveTabletRouteContext('/flows/flow-1');
   const runSubDetail = resolveTabletRouteContext('/flows/flow-1/runs/run-1');
@@ -26,29 +27,43 @@ test('iPad stability (AC-1): resolveTabletDomainNavigationPlan handles tabSwitch
   const pairRoute = resolveTabletRouteContext('/pair');
 
   assert.equal(isTabletTabRoot(botsRoot), true);
-  assert.equal(isTabletTabRoot(inboxRoot), true);
+  assert.equal(isTabletTabRoot(projectsRoot), true);
+  assert.equal(isTabletTabRoot(inboxRoute), false);
   assert.equal(isTabletTabRoot(botDetail), false);
   assert.equal(isTabletTabRoot(libraryRoute), false);
   assert.equal(isTabletTabRoot(pairRoute), false);
 
   // Switching between peer tabs while on `(tabs)` root MUST ALWAYS stay inside TabRouter (`tabSwitch`),
   // even if `canDismiss` is true (e.g., stale route underneath `(tabs)`), because TabRouter drops `POP_TO`.
-  assert.deepEqual(resolveTabletDomainNavigationPlan(botsRoot, 'inbox', { canDismiss: false }), {
+  assert.deepEqual(resolveTabletDomainNavigationPlan(botsRoot, 'projects', { canDismiss: false }), {
     kind: 'tabSwitch',
-    href: '/(tabs)/inbox',
+    href: '/(tabs)/projects',
   });
-  assert.deepEqual(resolveTabletDomainNavigationPlan(inboxRoot, 'settings', { canDismiss: false }), {
+  assert.deepEqual(resolveTabletDomainNavigationPlan(projectsRoot, 'settings', { canDismiss: false }), {
     kind: 'tabSwitch',
     href: '/(tabs)/settings',
   });
-  assert.deepEqual(resolveTabletDomainNavigationPlan(inboxRoot, 'bots', { canDismiss: true }), {
+  assert.deepEqual(resolveTabletDomainNavigationPlan(projectsRoot, 'bots', { canDismiss: true }), {
     kind: 'tabSwitch',
     href: '/(tabs)/bots',
   });
 
-  // Returning to any tab from a pushed detail screen, sub-detail, or `/library` MUST unwind via dismissTo (`POP_TO`).
-  for (const pushed of [botDetail, flowDetail, runSubDetail, libraryRoute]) {
-    for (const tabDomain of ['bots', 'flows', 'inbox', 'settings'] as const) {
+  // Entering standalone `/inbox` from a tab root pushes onto the root stack cleanly, and replaces from pushed routes.
+  assert.deepEqual(resolveTabletDomainNavigationPlan(botsRoot, 'inbox', { rootStackDepth: 1 }), {
+    kind: 'push',
+    href: '/inbox',
+  });
+  assert.deepEqual(resolveTabletDomainNavigationPlan(botDetail, 'inbox', { rootStackDepth: 2 }), {
+    kind: 'replace',
+    href: '/inbox',
+  });
+  assert.deepEqual(resolveTabletDomainNavigationPlan(inboxRoute, 'inbox'), {
+    kind: 'noop',
+  });
+
+  // Returning to any tab from a pushed detail screen, sub-detail, `/inbox`, or `/library` MUST unwind via dismissTo (`POP_TO`).
+  for (const pushed of [botDetail, flowDetail, runSubDetail, inboxRoute, libraryRoute]) {
+    for (const tabDomain of ['bots', 'flows', 'projects', 'settings'] as const) {
       assert.deepEqual(resolveTabletDomainNavigationPlan(pushed, tabDomain, { canDismiss: true }), {
         kind: 'dismissToTab',
         href: `/(tabs)/${tabDomain}`,
@@ -104,16 +119,19 @@ test('iPad stability (AC-1): resolveTabletDomainNavigationPlan handles tabSwitch
 
 test('iPad stability (AC-1b): tab-return helper and root-stack depth reader prevent duplicate `(tabs)` stacking', () => {
   // Tab href classification.
-  assert.equal(isTabRouteHref('/(tabs)/inbox?attentionId=att-1'), true);
+  assert.equal(isTabRouteHref('/(tabs)/projects'), true);
   assert.equal(isTabRouteHref('/(tabs)/bots'), true);
   assert.equal(isTabRouteHref('/settings'), true);
+  assert.equal(isTabRouteHref('/projects'), true);
+  assert.equal(isTabRouteHref('/inbox?attentionId=att-1'), false);
   assert.equal(isTabRouteHref('/bots/bot-1'), false);
   assert.equal(isTabRouteHref('/library'), false);
   assert.equal(isTabRouteHref('/pair'), false);
 
   // On a tab root, ALWAYS use `navigate` even if `canDismiss` is true.
   assert.equal(resolveTabReturnAction('/(tabs)/bots', false), 'navigate');
-  assert.equal(resolveTabReturnAction('/(tabs)/inbox', true), 'navigate');
+  assert.equal(resolveTabReturnAction('/(tabs)/projects', true), 'navigate');
+  assert.equal(resolveTabReturnAction('/inbox', true), 'dismissTo');
 
   // From `/pair`: first-time cold-start (`canDismiss: false`) uses `replace`; adding a second host (`canDismiss: true`) uses `dismissTo`.
   assert.equal(resolveTabReturnAction('/pair', false), 'replace');

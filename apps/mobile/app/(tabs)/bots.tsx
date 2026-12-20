@@ -16,10 +16,9 @@ import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import { deriveEntityAttentionMap, resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { deriveEntityAttentionMap } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
-import { ConnectionDot } from '../../src/components/ConnectionDot';
 import { MobileGroupFilterBar } from '../../src/components/MobileGroupFilterBar';
 import { MobilePinnedDock } from '../../src/components/MobilePinnedDock';
 import {
@@ -33,8 +32,8 @@ import {
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { GroupCreateModal } from '../../src/components/GroupChatModals';
-import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
-import { MobileWorkspaceToolsButton, MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
+import { formatMobileHostDisplayName, MobileRootTabHeader } from '../../src/components/MobileRootTabHeader';
+import { MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
@@ -88,17 +87,6 @@ import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 type RosterEntry = MobileRosterEntry;
 
-function displayHostName(raw?: string): string {
-  const trimmed = raw?.trim();
-  if (!trimmed) return 'Mac';
-  if (trimmed.includes('·')) {
-    const first = trimmed.split('·')[0]?.trim();
-    if (first && !/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(first)) return first;
-  }
-  if (/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(trimmed)) return 'Mac';
-  return trimmed;
-}
-
 const flatRowKeyExtractor = (row: PhoneRosterFlatRow) => row.key;
 
 export default function BotsTab() {
@@ -107,18 +95,16 @@ export default function BotsTab() {
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
-  const { language, connectionState, hydrationState, activeHost, effectiveAcl, hostCapabilities, hostPoolEntries } =
-    useHostSessionStore(
-      useShallow((s) => ({
-        language: s.language,
-        connectionState: s.connectionState,
-        hydrationState: s.hydrationState,
-        activeHost: s.activeHost,
-        effectiveAcl: s.effectiveAcl,
-        hostCapabilities: s.hostCapabilities,
-        hostPoolEntries: s.hostPoolEntries,
-      })),
-    );
+  const { language, connectionState, hydrationState, activeHost, effectiveAcl, hostCapabilities } = useHostSessionStore(
+    useShallow((s) => ({
+      language: s.language,
+      connectionState: s.connectionState,
+      hydrationState: s.hydrationState,
+      activeHost: s.activeHost,
+      effectiveAcl: s.effectiveAcl,
+      hostCapabilities: s.hostCapabilities,
+    })),
+  );
   const { bots, botGroups, sidebarPrefs, groupChats } = useRosterStore(
     useShallow((s) => ({
       bots: s.bots,
@@ -133,17 +119,13 @@ export default function BotsTab() {
       activeEntityRuns: s.activeEntityRuns,
     })),
   );
-  const { attentions, unifiedInbox, unifiedInboxByHost } = useAttentionStore(
+  const { attentions, unifiedInbox } = useAttentionStore(
     useShallow((s) => ({
       attentions: s.attentions,
       unifiedInbox: s.unifiedInbox,
-      unifiedInboxByHost: s.unifiedInboxByHost,
     })),
   );
   const {
-    switchHost,
-    renameHost,
-    removeHost,
     refreshWorkspace,
     toggleSidebarPin,
     assignBotGroup,
@@ -170,7 +152,6 @@ export default function BotsTab() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [activeGroupFilter, setActiveGroupFilter] = useState<string | null>(null);
-  const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const collapsedGroups = useRosterPrefsStore((s) => s.collapsedBotGroupIds);
   const toggleGroupCollapsed = useRosterPrefsStore((s) => s.toggleBotGroupCollapsed);
 
@@ -288,15 +269,6 @@ export default function BotsTab() {
       controller.cancel();
     };
   }, []);
-  const otherHostPending = useMemo(
-    () =>
-      hostPoolEntries.some(
-        (entry) =>
-          entry.profile.hostId !== activeHost?.hostId &&
-          (unifiedInboxByHost[entry.profile.hostId]?.counts.actionable ?? entry.pendingAttentionCount) > 0,
-      ),
-    [activeHost?.hostId, hostPoolEntries, unifiedInboxByHost],
-  );
 
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const pinSet = useMemo(() => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)), [sidebarPrefs]);
@@ -678,7 +650,7 @@ export default function BotsTab() {
           readiness={modelReadiness}
           language={language}
           ownerAccess={ownerAccess}
-          hostName={displayHostName(activeHost?.hostName)}
+          hostName={formatMobileHostDisplayName(activeHost?.hostName)}
           onStartFree={async () => {
             await connectHostFreeOpenCode();
             const next = await fetchModelReadiness();
@@ -785,7 +757,7 @@ export default function BotsTab() {
         <TabletEmptyDetailStage
           domain="bots"
           language={language}
-          hostLabel={displayHostName(activeHost?.hostName)}
+          hostLabel={formatMobileHostDisplayName(activeHost?.hostName)}
           isOnline={isOnline}
           connectionState={connectionState}
           showSidebarToggle={!shell.geometry.showDockedMaster}
@@ -796,105 +768,32 @@ export default function BotsTab() {
         />
       ) : (
         <>
-          {/* Static header outside FlatList: uses crisp surface pills instead of scrolling UIVisualEffectViews. */}
-          <View
-            style={[
-              styles.topBarShell,
-              {
-                paddingHorizontal: adaptive.horizontalPadding,
-                maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
+          <MobileRootTabHeader
+            title={translateMobile(language, 'tabBots')}
+            language={language}
+            horizontalPadding={adaptive.horizontalPadding}
+            maxContentWidth={adaptive.isWide ? adaptive.maxContentWidth : undefined}
+            showRail={shell.geometry.showRail}
+            testIDPrefix="bots"
+            onOpenWorkspaceTools={() => setShowWorkspaceTools(true)}
+            showSearch={allowGlobalSearch}
+            onOpenSearch={() => setShowGlobalSearch(true)}
+            primaryAction={{
+              icon: showPlusHeaderAction ? 'plus' : 'sliders',
+              iconSize: showPlusHeaderAction ? 17 : 16,
+              accessibilityLabel: showPlusHeaderAction
+                ? tMobile(language, 'mobile.bots.createBotGroupChatOr')
+                : tMobile(language, 'mobile.bots.sortOptions'),
+              testID: 'bots.headerActionButton',
+              onPress: () => {
+                if (showPlusHeaderAction) {
+                  setShowCreateSheet(true);
+                } else {
+                  setShowManageGroups(true);
+                }
               },
-            ]}
-          >
-            <View style={styles.topRow}>
-              <Text style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7 }}>
-                {translateMobile(language, 'tabBots')}
-              </Text>
-
-              <View style={styles.topRightActions}>
-                <Pressable
-                  onPress={() => {
-                    if (Platform.OS === 'ios') {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    }
-                    setShowHostSwitcher(true);
-                  }}
-                  style={[styles.hostPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-                >
-                  <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={8} />
-                  <Text
-                    style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', maxWidth: 112 }}
-                    numberOfLines={1}
-                  >
-                    {displayHostName(activeHost?.hostName)}
-                  </Text>
-                  {otherHostPending ? <View style={[styles.dot, { backgroundColor: theme.colors.action }]} /> : null}
-                  <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
-                </Pressable>
-
-                {!shell.geometry.showRail ? (
-                  <MobileWorkspaceToolsButton
-                    language={language}
-                    testID="bots.headerWorkspaceButton"
-                    onPress={() => setShowWorkspaceTools(true)}
-                  />
-                ) : null}
-
-                {allowGlobalSearch ? (
-                  <Pressable
-                    onPress={() => {
-                      if (Platform.OS === 'ios') {
-                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                      }
-                      setShowGlobalSearch(true);
-                    }}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
-                    testID="bots.headerSearchButton"
-                    style={[
-                      styles.iconActionPill,
-                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                    ]}
-                  >
-                    <Reicon name="search" color={theme.colors.text} size={16} boxSize={20} />
-                  </Pressable>
-                ) : null}
-
-                <Pressable
-                  onPress={() => {
-                    if (Platform.OS === 'ios') {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    }
-                    if (showPlusHeaderAction) {
-                      setShowCreateSheet(true);
-                    } else {
-                      setShowManageGroups(true);
-                    }
-                  }}
-                  hitSlop={6}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    showPlusHeaderAction
-                      ? tMobile(language, 'mobile.bots.createBotGroupChatOr')
-                      : tMobile(language, 'mobile.bots.sortOptions')
-                  }
-                  testID="bots.headerActionButton"
-                  style={[
-                    styles.iconActionPill,
-                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Reicon
-                    name={showPlusHeaderAction ? 'plus' : 'sliders'}
-                    color={theme.colors.text}
-                    size={17}
-                    boxSize={20}
-                  />
-                </Pressable>
-              </View>
-            </View>
-          </View>
+            }}
+          />
 
           <MobileGroupFilterBar
             groups={filterPillGroups}
@@ -932,25 +831,6 @@ export default function BotsTab() {
           />
         </>
       )}
-
-      <HostSwitcherModal
-        visible={showHostSwitcher}
-        language={language}
-        entries={hostPoolEntries}
-        activeHostId={activeHost?.hostId ?? null}
-        onSwitch={(hostId) => {
-          setShowHostSwitcher(false);
-          void switchHost(hostId);
-        }}
-        onRename={renameHost}
-        onRemove={async (hostId) => {
-          const empty = await removeHost(hostId);
-          setShowHostSwitcher(false);
-          if (empty) router.replace('/pair');
-        }}
-        onAddNew={() => router.push('/pair')}
-        onClose={() => setShowHostSwitcher(false)}
-      />
 
       <RosterRowActionSheet
         entry={actionEntry}
@@ -1066,41 +946,6 @@ export default function BotsTab() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  topBarShell: {
-    width: '100%',
-    alignSelf: 'center',
-    paddingTop: 12,
-    paddingBottom: 6,
-  },
-  topRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingVertical: 4,
-  },
-  topRightActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  hostPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  iconActionPill: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   bannerStack: {
     gap: 12,
     marginBottom: 8,

@@ -21,6 +21,7 @@ export type TideHandKeyCommandId =
   | 'toggleOutline'
   | 'tabBots'
   | 'tabFlows'
+  | 'tabProjects'
   | 'tabInbox'
   | 'tabSettings'
   | 'escape';
@@ -35,6 +36,7 @@ export const ALL_TIDEHAND_KEY_COMMANDS: readonly TideHandKeyCommandId[] = [
   'toggleOutline',
   'tabBots',
   'tabFlows',
+  'tabProjects',
   'tabInbox',
   'tabSettings',
   'escape',

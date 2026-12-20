@@ -10,29 +10,18 @@ import {
   View,
   type ListRenderItemInfo,
 } from 'react-native';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import {
-  buildLegacyInboxSnapshot,
-  computeUnifiedInboxPendingCount,
-  estimateTextLineOverflow,
-  formatLocalizedInboxTitle,
-  resolveInboxItemKindLabelKey,
-  type InboxBatchActionType,
-  type LegacyAttentionInput,
-  type ResolvedInboxItem,
-  type UnifiedInboxItem,
-  type UnifiedInboxSnapshot,
-  type UnreadConversationItem,
-} from '@tidehand/remote-protocol';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { computeUnifiedInboxPendingCount, type InboxBatchActionType } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { AttentionCard } from '../../src/components/AttentionCard';
-import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowSuggestionReviewSheet } from '../../src/components/FlowSuggestionReviewSheet';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
 import { MobileInboxFloatingDock } from '../../src/components/MobileInboxFloatingDock';
+import { MobileInboxHeader } from '../../src/components/MobileInboxHeader';
 import { MobileInboxMemoryGroupCard } from '../../src/components/MobileInboxMemoryGroupCard';
+import { MobileInboxResolvedRow } from '../../src/components/MobileInboxResolvedRow';
 import { mobileToast } from '../../src/components/toast';
 import { MobileInboxTriageCard } from '../../src/components/MobileInboxTriageCard';
 import { MobileInboxUnreadRow } from '../../src/components/MobileInboxUnreadRow';
@@ -41,6 +30,11 @@ import {
   type MobileInboxRow,
   type MobileInboxTab,
 } from '../../src/features/inbox/inboxListHelpers';
+import {
+  computeMobileInboxGroupCounts,
+  decorateItemHost,
+  mergeMobileInboxSnapshots,
+} from '../../src/features/inbox/inboxSnapshotMerge';
 import { buildMobileEntitySourceRoute } from '../../src/features/inbox/inboxSourceRoute';
 import { useMobileInboxItemActions } from '../../src/features/inbox/useMobileInboxItemActions';
 import { Reicon } from '../../src/components/Reicon';
@@ -49,22 +43,16 @@ import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileFlowOptimizationView } from '../../src/features/flows/flowRetrospective';
 import { DEMO_HOST_ID } from '../../src/features/demo/demoFixtures';
 import { formatRemoteErrorMessage } from '../../src/features/security/aclPermissions';
-import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
+import { tMobile, type MobileLanguage } from '../../src/i18n';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
-function decorateItemHost(item: UnifiedInboxItem, hostId: string, hostAlias?: string): UnifiedInboxItem {
-  return {
-    ...item,
-    entity: { ...item.entity, hostId, hostAlias },
-  };
-}
-
-export default function InboxTab() {
+export default function InboxScreen() {
   const router = useRouter();
   const isInboxFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
+  const insets = useSafeAreaInsets();
   const { attentionId: focusedAttentionId } = useLocalSearchParams<{
     attentionId?: string;
     quickAction?: string;
@@ -196,82 +184,35 @@ export default function InboxTab() {
   );
 
   // Merge active-host or multi-host snapshots; fall back cleanly to legacy attention projection on older hosts.
-  const effectiveSnapshot = useMemo<{
-    items: Array<{ item: UnifiedInboxItem; hostId: string; hostAlias?: string }>;
-    unread: Array<{ item: UnreadConversationItem; hostId: string }>;
-    resolved: Array<{ item: ResolvedInboxItem; hostId: string }>;
-  }>(() => {
-    const aliasByHost = new Map(hostPoolEntries.map((h) => [h.profile.hostId, h.profile.alias || h.profile.hostId]));
-    if (activeHostId) aliasByHost.set(activeHostId, activeHostAlias);
-
-    const buildFallbackForActive = (): UnifiedInboxSnapshot => {
-      const botNames = new Map(bots.map((b) => [b.id, b.name]));
-      const flowNames = new Map(flows.map((f) => [f.id, f.name]));
-      return buildLegacyInboxSnapshot({
-        attentions: attentions as unknown as LegacyAttentionInput[],
-        botNames,
-        flowNames,
-      });
-    };
-
-    if (scope === 'all' && multiHost) {
-      const items: Array<{ item: UnifiedInboxItem; hostId: string; hostAlias?: string }> = [];
-      const unread: Array<{ item: UnreadConversationItem; hostId: string }> = [];
-      const resolved: Array<{ item: ResolvedInboxItem; hostId: string }> = [];
-      const coveredHosts = new Set<string>();
-
-      for (const [hid, snap] of Object.entries(unifiedInboxByHost)) {
-        coveredHosts.add(hid);
-        const alias = aliasByHost.get(hid) ?? hid;
-        for (const it of snap.items)
-          items.push({ item: decorateItemHost(it, hid, alias), hostId: hid, hostAlias: alias });
-        for (const u of snap.unreadConversations)
-          unread.push({ item: { ...u, hostId: hid, hostAlias: alias }, hostId: hid });
-        for (const r of snap.resolved ?? [])
-          resolved.push({ item: { ...r, hostId: hid, hostAlias: alias }, hostId: hid });
-      }
-
-      // Include pending attentions from any legacy host not yet supporting `unified-inbox-v1`.
-      for (const att of allPendingAttentions) {
-        if (coveredHosts.has(att.hostId)) continue;
-        const legacy = buildLegacyInboxSnapshot({
-          attentions: [att as unknown as LegacyAttentionInput],
-        });
-        for (const it of legacy.items) {
-          items.push({
-            item: decorateItemHost(it, att.hostId, att.hostAlias),
-            hostId: att.hostId,
-            hostAlias: att.hostAlias,
-          });
-        }
-      }
-
-      return { items, unread, resolved };
-    }
-
-    const snap = unifiedInbox ?? buildFallbackForActive();
-    return {
-      items: snap.items.map((it) => ({
-        item: decorateItemHost(it, activeHostId, activeHostAlias),
-        hostId: activeHostId,
-        hostAlias: activeHostAlias,
-      })),
-      unread: snap.unreadConversations.map((u) => ({ item: u, hostId: activeHostId })),
-      resolved: (snap.resolved ?? []).map((r) => ({ item: r, hostId: activeHostId })),
-    };
-  }, [
-    activeHostAlias,
-    activeHostId,
-    allPendingAttentions,
-    attentions,
-    bots,
-    flows,
-    hostPoolEntries,
-    multiHost,
-    scope,
-    unifiedInbox,
-    unifiedInboxByHost,
-  ]);
+  const effectiveSnapshot = useMemo(
+    () =>
+      mergeMobileInboxSnapshots({
+        scope,
+        multiHost,
+        activeHostId,
+        activeHostAlias,
+        hostPoolEntries,
+        unifiedInbox,
+        unifiedInboxByHost,
+        attentions,
+        allPendingAttentions,
+        bots,
+        flows,
+      }),
+    [
+      activeHostAlias,
+      activeHostId,
+      allPendingAttentions,
+      attentions,
+      bots,
+      flows,
+      hostPoolEntries,
+      multiHost,
+      scope,
+      unifiedInbox,
+      unifiedInboxByHost,
+    ],
+  );
 
   // Switch to all-hosts scope if opened via push notification deep-link for a non-active host.
   useEffect(() => {
@@ -282,24 +223,7 @@ export default function InboxTab() {
     }
   }, [allPendingAttentions, effectiveSnapshot.items, focusedAttentionId, multiHost]);
 
-  const counts = useMemo(() => {
-    let decide = 0;
-    let fix = 0;
-    let suggest = 0;
-    for (const { item } of effectiveSnapshot.items) {
-      if (item.group === 'decide') decide += 1;
-      else if (item.group === 'fix') fix += 1;
-      else suggest += 1;
-    }
-    return {
-      decide,
-      fix,
-      suggest,
-      actionable: decide + fix,
-      totalPending: decide + fix + suggest,
-      unread: effectiveSnapshot.unread.length,
-    };
-  }, [effectiveSnapshot]);
+  const counts = useMemo(() => computeMobileInboxGroupCounts(effectiveSnapshot), [effectiveSnapshot]);
 
   const toggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -847,189 +771,98 @@ export default function InboxTab() {
       }
 
       const h = row.item;
-      const handledTitle = formatLocalizedInboxTitle(h, tInbox);
-      const handledSummary = h.summary && h.summary.trim() !== handledTitle.trim() ? h.summary.trim() : '';
-      const handledExpanded = expandedHandledKeys.has(row.key);
-      const handledCanExpand =
-        handledExpanded || Boolean(handledSummary) || estimateTextLineOverflow(handledTitle, 1, 44);
       return (
-        <View
-          style={[
-            styles.resolvedRow,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              borderLeftWidth: StyleSheet.hairlineWidth,
-              borderRightWidth: StyleSheet.hairlineWidth,
-              borderTopWidth: StyleSheet.hairlineWidth,
-              borderBottomWidth: row.isLast ? StyleSheet.hairlineWidth : 0,
-              borderTopLeftRadius: row.isFirst ? 16 : 0,
-              borderTopRightRadius: row.isFirst ? 16 : 0,
-              borderBottomLeftRadius: row.isLast ? 16 : 0,
-              borderBottomRightRadius: row.isLast ? 16 : 0,
-              borderCurve: 'continuous',
-            },
-          ]}
-        >
-          <Pressable
-            disabled={!handledCanExpand || handledExpanded}
-            onPress={() => toggleHandledExpand(row.key)}
-            accessibilityRole={!handledExpanded && handledCanExpand ? 'button' : undefined}
-            accessibilityState={!handledExpanded && handledCanExpand ? { expanded: false } : undefined}
-            style={{ flex: 1, gap: 3 }}
-          >
-            <Text
-              style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 19 }}
-              numberOfLines={handledExpanded ? undefined : 1}
-              selectable={handledExpanded}
-            >
-              {handledTitle}
-            </Text>
-            {handledExpanded && handledSummary ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }} selectable>
-                {handledSummary}
-              </Text>
-            ) : null}
-            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-              {h.entity.name} · {tInbox(resolveInboxItemKindLabelKey(h))}
-            </Text>
-            {handledExpanded ? (
-              <Pressable
-                hitSlop={10}
-                onPress={() => toggleHandledExpand(row.key)}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: true }}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 2, alignSelf: 'flex-start' }}
-              >
-                <Reicon name="chevronUp" size={12} boxSize={14} color={theme.colors.muted} />
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-                  {tInbox('inbox.action.showLess')}
-                </Text>
-              </Pressable>
-            ) : null}
-          </Pressable>
-          {h.kind === 'flow_optimization' && h.status === 'applied' ? (
-            <Pressable
-              disabled={busy}
-              onPress={async () => {
-                setBusy(true);
-                try {
-                  const res = await rollbackFlowOptimization({ suggestionId: h.ref }, row.hostId);
-                  showUndo(
-                    tInbox('inbox.flowOpt.rolledBackToast', {
-                      name: h.entity.name,
-                      version: res.flow?.version ?? '',
-                    }),
-                    undefined,
-                    row.hostId,
-                  );
-                } catch (err) {
-                  const code = (err as { code?: string } | undefined)?.code;
-                  if (code === 'FLOW_MODIFIED_SINCE_APPLY') {
-                    Alert.alert(tInbox('inbox.flowOpt.rollback'), tInbox('inbox.flowOpt.forceRollbackConfirm'), [
-                      { text: tInbox('common.action.cancel'), style: 'cancel' },
-                      {
-                        text: tInbox('inbox.flowOpt.rollback'),
-                        style: 'destructive',
-                        onPress: () => {
-                          void (async () => {
-                            setBusy(true);
-                            try {
-                              const forced = await rollbackFlowOptimization(
-                                { suggestionId: h.ref, force: true },
-                                row.hostId,
-                              );
-                              showUndo(
-                                tInbox('inbox.flowOpt.rolledBackToast', {
-                                  name: h.entity.name,
-                                  version: forced.flow?.version ?? '',
-                                }),
-                                undefined,
-                                row.hostId,
-                              );
-                            } catch (forceErr) {
-                              Alert.alert(
-                                tInbox('inbox.flowOpt.rollback'),
-                                formatRemoteErrorMessage(forceErr, language),
-                              );
-                            } finally {
-                              setBusy(false);
-                            }
-                          })();
-                        },
+        <MobileInboxResolvedRow
+          item={h}
+          language={language}
+          expanded={expandedHandledKeys.has(row.key)}
+          busy={busy}
+          isFirst={row.isFirst}
+          isLast={row.isLast}
+          onToggleExpand={() => toggleHandledExpand(row.key)}
+          onRollbackFlow={() => {
+            void (async () => {
+              setBusy(true);
+              try {
+                const res = await rollbackFlowOptimization({ suggestionId: h.ref }, row.hostId);
+                showUndo(
+                  tInbox('inbox.flowOpt.rolledBackToast', {
+                    name: h.entity.name,
+                    version: res.flow?.version ?? '',
+                  }),
+                  undefined,
+                  row.hostId,
+                );
+              } catch (err) {
+                const code = (err as { code?: string } | undefined)?.code;
+                if (code === 'FLOW_MODIFIED_SINCE_APPLY') {
+                  Alert.alert(tInbox('inbox.flowOpt.rollback'), tInbox('inbox.flowOpt.forceRollbackConfirm'), [
+                    { text: tInbox('common.action.cancel'), style: 'cancel' },
+                    {
+                      text: tInbox('inbox.flowOpt.rollback'),
+                      style: 'destructive',
+                      onPress: () => {
+                        void (async () => {
+                          setBusy(true);
+                          try {
+                            const forced = await rollbackFlowOptimization(
+                              { suggestionId: h.ref, force: true },
+                              row.hostId,
+                            );
+                            showUndo(
+                              tInbox('inbox.flowOpt.rolledBackToast', {
+                                name: h.entity.name,
+                                version: forced.flow?.version ?? '',
+                              }),
+                              undefined,
+                              row.hostId,
+                            );
+                          } catch (forceErr) {
+                            Alert.alert(tInbox('inbox.flowOpt.rollback'), formatRemoteErrorMessage(forceErr, language));
+                          } finally {
+                            setBusy(false);
+                          }
+                        })();
                       },
-                    ]);
-                  } else {
-                    Alert.alert(tInbox('inbox.flowOpt.rollback'), formatRemoteErrorMessage(err, language));
-                  }
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                {tInbox('inbox.flowOpt.rollback')}
-              </Text>
-            </Pressable>
-          ) : h.kind === 'skill_learning_suggestion' && h.status === 'applied' && h.rollbackActionId ? (
-            <Pressable
-              disabled={busy}
-              onPress={async () => {
-                if (!h.rollbackActionId) return;
-                setBusy(true);
-                try {
-                  await undoInboxControlAction(h.rollbackActionId, row.hostId);
-                  showUndo(
-                    tInbox('inbox.skillLearning.rolledBackToast', {
-                      name: h.summary || h.title,
-                    }),
-                  );
-                } catch (err) {
+                    },
+                  ]);
+                } else {
                   Alert.alert(tInbox('inbox.flowOpt.rollback'), formatRemoteErrorMessage(err, language));
-                } finally {
-                  setBusy(false);
                 }
-              }}
-              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                {tInbox('inbox.flowOpt.rollback')}
-              </Text>
-            </Pressable>
-          ) : h.restorable ? (
-            <Pressable
-              disabled={busy}
-              onPress={async () => {
-                setBusy(true);
-                try {
-                  await undismissInboxItems([h.id], row.hostId);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                {tInbox('inbox.action.restore')}
-              </Text>
-            </Pressable>
-          ) : (
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-              {h.status === 'applied'
-                ? tInbox('inbox.flowOpt.status.applied')
-                : h.status === 'rolled_back'
-                  ? tInbox('inbox.flowOpt.status.rolled_back')
-                  : h.status === 'handed_off'
-                    ? tInbox('inbox.flowOpt.status.handed_off')
-                    : h.status === 'dismissed'
-                      ? tInbox('inbox.flowOpt.status.dismissed')
-                      : h.status === 'stale'
-                        ? tInbox('inbox.status.stale')
-                        : h.status}
-            </Text>
-          )}
-        </View>
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+          onRollbackSkill={() => {
+            void (async () => {
+              if (!h.rollbackActionId) return;
+              setBusy(true);
+              try {
+                await undoInboxControlAction(h.rollbackActionId, row.hostId);
+                showUndo(
+                  tInbox('inbox.skillLearning.rolledBackToast', {
+                    name: h.summary || h.title,
+                  }),
+                );
+              } catch (err) {
+                Alert.alert(tInbox('inbox.flowOpt.rollback'), formatRemoteErrorMessage(err, language));
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+          onRestore={() => {
+            void (async () => {
+              setBusy(true);
+              try {
+                await undismissInboxItems([h.id], row.hostId);
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+        />
       );
     },
     [
@@ -1059,105 +892,43 @@ export default function InboxTab() {
   );
 
   const pendingTabCount = computeUnifiedInboxPendingCount(counts);
+  const handleBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/bots' as Href);
+    }
+  }, [router]);
 
   const listHeader = useMemo(
     () => (
-      <View style={{ gap: 12, marginBottom: 14 }}>
-        <View style={styles.topRow}>
-          <Text style={{ color: theme.colors.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.6 }}>
-            {translateMobile(language, 'tabInbox')}
-          </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            {tab === 'pending' && hasBatchEligible && hasAnyUnifiedCap ? (
-              <Pressable
-                onPress={() => {
-                  if (selectMode) clearSelection();
-                  else setSelectMode(true);
-                }}
-                style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                  {tInbox(selectMode ? 'inbox.action.doneSelecting' : 'inbox.action.selectMode')}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-
-        <View style={[styles.scopeBar, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
-          {(
-            [
-              [
-                'pending',
-                pendingTabCount > 0 ? `${tInbox('inbox.tab.pending')} ${pendingTabCount}` : tInbox('inbox.tab.pending'),
-              ],
-              ['handled', tInbox('inbox.tab.handled')],
-            ] as const
-          ).map(([key, label]) => {
-            const selected = tab === key;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => {
-                  setTab(key);
-                  clearSelection();
-                }}
-                style={[
-                  styles.scopeBtn,
-                  { backgroundColor: selected ? theme.colors.surface : 'transparent', borderRadius: theme.radius.pill },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: selected ? theme.colors.text : theme.colors.muted,
-                    fontSize: 13,
-                    fontWeight: selected ? '600' : '500',
-                  }}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {multiHost ? (
-          <View style={[styles.scopeBar, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
-            {(['active', 'all'] as const).map((key) => {
-              const selected = scope === key;
-              return (
-                <Pressable
-                  key={key}
-                  onPress={() => {
-                    setScope(key);
-                    clearSelection();
-                  }}
-                  style={[
-                    styles.scopeBtn,
-                    {
-                      backgroundColor: selected ? theme.colors.surface : 'transparent',
-                      borderRadius: theme.radius.pill,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: selected ? theme.colors.text : theme.colors.muted,
-                      fontSize: 12.5,
-                      fontWeight: selected ? '600' : '500',
-                    }}
-                  >
-                    {tInbox(key === 'active' ? 'inbox.hostScope.active' : 'inbox.hostScope.all')}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
-      </View>
+      <MobileInboxHeader
+        language={language}
+        showBackButton={!shell.geometry.showRail}
+        tab={tab}
+        scope={scope}
+        multiHost={multiHost}
+        pendingTabCount={pendingTabCount}
+        showSelectToggle={tab === 'pending' && hasBatchEligible && hasAnyUnifiedCap}
+        selectMode={selectMode}
+        onBack={handleBack}
+        onToggleSelectMode={() => {
+          if (selectMode) clearSelection();
+          else setSelectMode(true);
+        }}
+        onChangeTab={(nextTab) => {
+          setTab(nextTab);
+          clearSelection();
+        }}
+        onChangeScope={(nextScope) => {
+          setScope(nextScope);
+          clearSelection();
+        }}
+      />
     ),
     [
       clearSelection,
+      handleBack,
       hasAnyUnifiedCap,
       hasBatchEligible,
       language,
@@ -1165,9 +936,8 @@ export default function InboxTab() {
       pendingTabCount,
       scope,
       selectMode,
+      shell.geometry.showRail,
       tab,
-      theme,
-      tInbox,
     ],
   );
 
@@ -1180,10 +950,12 @@ export default function InboxTab() {
   ).length;
   const selectedRetryCount = selectedItemsList.filter((e) => e.item.batchActions.includes('retry_run')).length;
 
+  const dockBottomOffset = Math.max(insets.bottom, 16) + 10;
+
   return (
     <SafeAreaView
       testID="inbox.screen"
-      edges={shell.geometry.showRail ? ['top', 'right', 'bottom'] : ['top']}
+      edges={shell.geometry.showRail ? ['top', 'right'] : ['top']}
       style={[styles.safe, { backgroundColor: theme.colors.background }]}
     >
       <FlatList
@@ -1195,8 +967,9 @@ export default function InboxTab() {
           paddingHorizontal: adaptive.horizontalPadding,
           paddingTop: theme.space.lg,
           paddingBottom:
-            (shell.geometry.showRail ? 32 : FLOATING_TAB_BAR_CLEARANCE) +
-            (selectMode && totalSelectedCount > 0 ? 72 : 0) +
+            Math.max(insets.bottom, 24) +
+            16 +
+            (selectMode && totalSelectedCount > 0 ? 78 : 0) +
             (keyboardHeight > 0 ? keyboardHeight + 16 : 0),
           ...(adaptive.isWide ? { maxWidth: 720, width: '100%', alignSelf: 'center' as const } : null),
         }}
@@ -1208,7 +981,7 @@ export default function InboxTab() {
       />
 
       <MobileInboxFloatingDock
-        bottomOffset={(shell.geometry.showRail ? 24 : FLOATING_TAB_BAR_CLEARANCE) + 10}
+        bottomOffset={dockBottomOffset}
         toastClearanceActive={isInboxFocused}
         language={language}
         busy={busy}
@@ -1311,9 +1084,6 @@ export default function InboxTab() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  scopeBar: { flexDirection: 'row', padding: 3, gap: 4 },
-  scopeBtn: { flex: 1, minHeight: 34, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
   groupHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1333,20 +1103,4 @@ const styles = StyleSheet.create({
   },
   groupDot: { width: 7, height: 7, borderRadius: 999 },
   emptyWrap: { alignItems: 'center', justifyContent: 'center', paddingVertical: 72 },
-  resolvedRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  chipBtn: {
-    minHeight: 32,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
 });

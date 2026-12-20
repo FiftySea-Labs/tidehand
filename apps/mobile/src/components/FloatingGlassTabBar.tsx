@@ -4,6 +4,7 @@ import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import * as Haptics from 'expo-haptics';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { shouldReserveFloatingTabBarToastClearance } from '../features/navigation/tabletShell';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useTabletShell } from './AdaptiveTabletShell';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
@@ -13,7 +14,7 @@ import { useMobileToastClearance } from './toast';
 const ROUTE_ICONS: Record<string, ReiconName> = {
   bots: 'bots',
   flows: 'flows',
-  inbox: 'inbox',
+  projects: 'folder',
   settings: 'settings',
 };
 
@@ -58,7 +59,8 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
 
   const bottomOffset = Math.max(insets.bottom - 4, 12);
   const { activePillBg, tabBorder, badgeCutout } = theme.glass;
-  useMobileToastClearance('tab-bar', shell.geometry.showRail ? 0 : FLOATING_TAB_BAR_CLEARANCE);
+  const reserveTabBarClearance = shouldReserveFloatingTabBarToastClearance(shell.geometry.showRail, shell.routeContext);
+  useMobileToastClearance('tab-bar', reserveTabBarClearance ? FLOATING_TAB_BAR_CLEARANCE : 0);
 
   // Hide the bottom floating capsule whenever the left Navigation Rail is active (`width >= 700`).
   if (shell.geometry.showRail) {

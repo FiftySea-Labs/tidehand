@@ -29,7 +29,8 @@ import {
   MobileCollapsibleChevron,
   PhoneFlowListRow,
 } from '../../src/components/MobileRosterRows';
-import { MobileWorkspaceToolsButton, MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
+import { MobileRootTabHeader } from '../../src/components/MobileRootTabHeader';
+import { MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import {
@@ -773,93 +774,37 @@ export default function FlowsTab() {
         />
       ) : (
         <>
-          <View
-            style={[
-              styles.topRow,
-              {
-                paddingHorizontal: adaptive.horizontalPadding,
-                paddingTop: 12,
-                paddingBottom: 10,
-                width: '100%',
-                maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
-                alignSelf: 'center',
-              },
-            ]}
-          >
-            <Text
-              style={{
-                color: theme.colors.text,
-                fontSize: 32,
-                fontWeight: '700',
-                letterSpacing: -0.7,
-                paddingVertical: 4,
-              }}
-            >
-              {translateMobile(language, 'tabFlows')}
-            </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              {!shell.geometry.showRail ? (
-                <MobileWorkspaceToolsButton
-                  language={language}
-                  testID="flows.headerWorkspaceButton"
-                  onPress={() => setShowWorkspaceTools(true)}
-                />
-              ) : null}
-              {allowGlobalSearch ? (
-                <Pressable
-                  onPress={() => setShowGlobalSearch(true)}
-                  hitSlop={6}
-                  accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
-                  testID="flows.headerSearchButton"
-                  style={({ pressed }) => [
-                    styles.iconActionBtn,
-                    {
-                      backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-                      borderColor: theme.colors.border,
+          <MobileRootTabHeader
+            title={translateMobile(language, 'tabFlows')}
+            language={language}
+            horizontalPadding={adaptive.horizontalPadding}
+            maxContentWidth={adaptive.isWide ? adaptive.maxContentWidth : undefined}
+            showRail={shell.geometry.showRail}
+            testIDPrefix="flows"
+            onOpenWorkspaceTools={() => setShowWorkspaceTools(true)}
+            showSearch={allowGlobalSearch}
+            onOpenSearch={() => setShowGlobalSearch(true)}
+            primaryAction={
+              allowCreateFlow || pinnedFlowItems.length > 1
+                ? {
+                    icon: allowCreateFlow ? 'plus' : 'sliders',
+                    iconSize: allowCreateFlow ? 17 : 16,
+                    accessibilityLabel: tMobile(
+                      language,
+                      allowCreateFlow ? 'mobile.flows.newFlow' : 'mobile.bots.pinnedOrder',
+                    ),
+                    testID: 'flows.headerCreateButton',
+                    onPress: () => {
+                      if (allowCreateFlow) {
+                        setShowCreateMenu(true);
+                      } else {
+                        setShowManageFlowGroups(true);
+                      }
                     },
-                  ]}
-                >
-                  <Reicon name="search" color={theme.colors.text} size={16} boxSize={20} />
-                </Pressable>
-              ) : null}
-              {allowCreateFlow || pinnedFlowItems.length > 1 ? (
-                <Pressable
-                  onPress={() => {
-                    if (Platform.OS === 'ios') {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
-                        // Best-effort haptic feedback
-                      });
-                    }
-                    if (allowCreateFlow) {
-                      setShowCreateMenu(true);
-                    } else {
-                      setShowManageFlowGroups(true);
-                    }
-                  }}
-                  hitSlop={6}
-                  accessibilityLabel={tMobile(
-                    language,
-                    allowCreateFlow ? 'mobile.flows.newFlow' : 'mobile.bots.pinnedOrder',
-                  )}
-                  testID="flows.headerCreateButton"
-                  style={({ pressed }) => [
-                    styles.iconActionBtn,
-                    {
-                      backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-                      borderColor: theme.colors.border,
-                    },
-                  ]}
-                >
-                  <Reicon
-                    name={allowCreateFlow ? 'plus' : 'sliders'}
-                    color={theme.colors.text}
-                    size={allowCreateFlow ? 17 : 16}
-                    boxSize={20}
-                  />
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
+                  }
+                : undefined
+            }
+          />
 
           <MobileGroupFilterBar
             groups={filterPillGroups}
@@ -1028,20 +973,6 @@ export default function FlowsTab() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  topRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  iconActionBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   toast: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   emptyWrap: { alignItems: 'center', paddingVertical: 56 },
   sectionLabelRow: { paddingHorizontal: 6, paddingTop: 12, paddingBottom: 6 },

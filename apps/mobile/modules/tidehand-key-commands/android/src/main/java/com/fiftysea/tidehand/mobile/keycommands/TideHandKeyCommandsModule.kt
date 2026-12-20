@@ -54,6 +54,9 @@ internal fun resolveHardwareKeyCommand(event: KeyEvent, modalOnly: Boolean): Str
     if (hasPrimaryModifier && event.isShiftPressed && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_O) {
       return "toggleOutline"
     }
+    if (hasPrimaryModifier && event.isShiftPressed && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_I) {
+      return "tabInbox"
+    }
   }
   if (event.isShiftPressed || event.isAltPressed) {
     return null
@@ -71,7 +74,7 @@ internal fun resolveHardwareKeyCommand(event: KeyEvent, modalOnly: Boolean): Str
     KeyEvent.KEYCODE_N -> "newSession"
     KeyEvent.KEYCODE_1 -> "tabBots"
     KeyEvent.KEYCODE_2 -> "tabFlows"
-    KeyEvent.KEYCODE_3 -> "tabInbox"
+    KeyEvent.KEYCODE_3 -> "tabProjects"
     KeyEvent.KEYCODE_4 -> "tabSettings"
     else -> null
   }

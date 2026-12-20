@@ -383,9 +383,13 @@ test('Schedules IA (AC-8): top-bar parity, pure Flows tab, zero sidebar modals, 
   const flowScheduleActionsSrc = readMobileSource('src/context/remote-app/useFlowAndScheduleActions.ts');
   const flowStructuredSrc = readMobileSource('src/components/FlowStructuredResult.tsx');
 
-  // Symmetric phone header Workspace Tools button on both BOTs and Flows tabs (hidden when tablet Rail is visible)
-  assert.match(botsSrc, /!shell\.geometry\.showRail[\s\S]{0,120}bots\.headerWorkspaceButton/);
-  assert.match(flowsSrc, /!shell\.geometry\.showRail[\s\S]{0,120}flows\.headerWorkspaceButton/);
+  // Symmetric phone header Workspace Tools button across BOTs, Flows, and Projects tabs (hidden when tablet Rail is visible)
+  const rootHeaderSrc = readMobileSource('src/components/MobileRootTabHeader.tsx');
+  const projectsSrc = readMobileSource('app/(tabs)/projects.tsx');
+  assert.match(rootHeaderSrc, /!props\.showRail[\s\S]{0,200}\$\{props\.testIDPrefix\}\.headerWorkspaceButton/);
+  assert.match(botsSrc, /<MobileRootTabHeader[\s\S]{0,400}testIDPrefix="bots"/);
+  assert.match(flowsSrc, /<MobileRootTabHeader[\s\S]{0,400}testIDPrefix="flows"/);
+  assert.match(projectsSrc, /<MobileRootTabHeader[\s\S]{0,400}testIDPrefix="projects"/);
   assert.doesNotMatch(flowsSrc, /flowsSegmentSchedules/);
 
   // Legacy deep link pushes `/schedules` after clearing `segment` without replacing `(tabs)`
