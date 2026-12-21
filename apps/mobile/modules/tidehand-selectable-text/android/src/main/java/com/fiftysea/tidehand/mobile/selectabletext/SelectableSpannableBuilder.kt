@@ -2,6 +2,7 @@ package com.fiftysea.tidehand.mobile.selectabletext
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -11,6 +12,7 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.LeadingMarginSpan
+import android.text.style.LineHeightSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
@@ -53,6 +55,25 @@ data class SelectableThemePalette(
         quoteBorder = parseColor(map?.get("quoteBorder") as? String) ?: Color.parseColor("#D6D2CA"),
         selectionTint = parseColor(map?.get("selectionTint") as? String) ?: Color.parseColor("#C94630"),
       )
+    }
+  }
+}
+
+private class ParagraphTopSpacingSpan(
+  private val extraTopPx: Int,
+  private val targetLineStart: Int,
+) : LineHeightSpan {
+  override fun chooseHeight(
+    text: CharSequence,
+    start: Int,
+    end: Int,
+    spanstartv: Int,
+    lineHeight: Int,
+    fm: Paint.FontMetricsInt,
+  ) {
+    if (start == targetLineStart && extraTopPx > 0) {
+      fm.ascent -= extraTopPx
+      fm.top -= extraTopPx
     }
   }
 }
@@ -143,6 +164,13 @@ fun colorWithAlpha(color: Int, alphaFraction: Float): Int {
   return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
 }
 
+private data class SegmentRangeMeta(
+  val start: Int,
+  val end: Int,
+  val indentDp: Float,
+  val spacingBeforeDp: Float,
+)
+
 fun buildSelectableSpannable(
   context: Context,
   segments: List<SelectableSegmentInput>,
@@ -151,17 +179,26 @@ fun buildSelectableSpannable(
   onLinkPress: ((String) -> Unit)? = null,
 ): SpannableStringBuilder {
   val dm = context.resources.displayMetrics
+  val clampedFontScale = context.resources.configuration.fontScale.coerceIn(0.85f, 1.35f)
   val clampedBase = baseFontSizeDp.coerceIn(11f, 32f)
   val builder = SpannableStringBuilder()
+  val rangeMetas = ArrayList<SegmentRangeMeta>(segments.size)
 
   fun dpToPx(dp: Float): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, dm).toInt()
+
+  fun scaledTextPx(dp: Float): Int =
+    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp * clampedFontScale, dm).toInt()
 
   for (seg in segments) {
     val start = builder.length
     builder.append(seg.text)
     val end = builder.length
     if (end <= start) continue
+
+    if (seg.indentDp > 0f || seg.paragraphSpacingBeforeDp > 0f) {
+      rangeMetas.add(SegmentRangeMeta(start, end, seg.indentDp, seg.paragraphSpacingBeforeDp))
+    }
 
     var sizeDp = clampedBase
     var fgColor = palette.text
@@ -220,7 +257,7 @@ fun buildSelectableSpannable(
       }
     }
 
-    builder.setSpan(AbsoluteSizeSpan(dpToPx(sizeDp), false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    builder.setSpan(AbsoluteSizeSpan(scaledTextPx(sizeDp), false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     builder.setSpan(ForegroundColorSpan(fgColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     if (styleFlag != Typeface.NORMAL) {
       builder.setSpan(StyleSpan(styleFlag), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -236,10 +273,6 @@ fun buildSelectableSpannable(
     }
     if (underline) {
       builder.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-    }
-    if (seg.indentDp > 0f) {
-      val indentPx = dpToPx(seg.indentDp)
-      builder.setSpan(LeadingMarginSpan.Standard(indentPx, indentPx), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
     if (!seg.linkUrl.isNullOrEmpty() && onLinkPress != null) {
       val url = seg.linkUrl
@@ -258,6 +291,43 @@ fun buildSelectableSpannable(
         end,
         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
       )
+    }
+  }
+
+  // Apply exactly ONE LeadingMarginSpan and ONE ParagraphTopSpacingSpan per '\n'-delimited
+  // paragraph so Android's Layout.getParagraphLeadingMargin never sums multiple inline spans.
+  if (rangeMetas.isNotEmpty() && builder.isNotEmpty()) {
+    val fullLen = builder.length
+    var paraStart = 0
+    while (paraStart < fullLen) {
+      val newlineIdx = builder.indexOf('\n', paraStart)
+      val paraEnd = if (newlineIdx >= 0) newlineIdx + 1 else fullLen
+      var maxIndentDp = 0f
+      var maxSpacingDp = 0f
+      for (meta in rangeMetas) {
+        if (meta.end <= paraStart || meta.start >= paraEnd) continue
+        if (meta.indentDp > maxIndentDp) maxIndentDp = meta.indentDp
+        if (meta.spacingBeforeDp > maxSpacingDp) maxSpacingDp = meta.spacingBeforeDp
+      }
+      if (maxIndentDp > 0f) {
+        val indentPx = dpToPx(maxIndentDp)
+        builder.setSpan(
+          LeadingMarginSpan.Standard(indentPx, indentPx),
+          paraStart,
+          paraEnd,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+      }
+      if (maxSpacingDp > 0f && paraStart > 0) {
+        val spacingPx = dpToPx(maxSpacingDp)
+        builder.setSpan(
+          ParagraphTopSpacingSpan(spacingPx, paraStart),
+          paraStart,
+          paraEnd,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+      }
+      paraStart = paraEnd
     }
   }
 

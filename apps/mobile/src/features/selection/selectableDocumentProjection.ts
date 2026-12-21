@@ -105,7 +105,7 @@ function appendInlineSpans(
         pushSegment(out, span.text, 'strike', segExtra);
         break;
       case 'code':
-        pushSegment(out, ` ${span.text} `, 'inline_code', segExtra);
+        pushSegment(out, span.text, 'inline_code', segExtra);
         break;
       case 'math':
         pushSegment(out, span.text, 'inline_code', segExtra);
@@ -166,13 +166,17 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
     return;
   }
 
+  if (block.kind === 'a2ui') {
+    // Never expose raw A2UI protocol JSON inside text selection or Copy All output.
+    return;
+  }
+
   if (
     block.kind === 'code' ||
     block.kind === 'mermaid' ||
     block.kind === 'chart' ||
     block.kind === 'svg' ||
-    block.kind === 'html' ||
-    block.kind === 'a2ui'
+    block.kind === 'html'
   ) {
     pushGap();
     const langLabel = block.kind === 'code' ? block.language || 'code' : block.kind;

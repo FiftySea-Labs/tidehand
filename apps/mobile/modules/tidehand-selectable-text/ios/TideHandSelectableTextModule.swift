@@ -241,16 +241,18 @@ public final class TideHandSelectableDocumentView: ExpoView, UITextViewDelegate 
     var children: [UIMenuElement] = []
     for item in menuActions {
       let actionId = item.id
+      let capturedRange = range
       let action = UIAction(title: item.title) { [weak self] _ in
         guard let self = self else { return }
         let liveRange = self.textView.selectedRange
-        let selected = safeSliceUtf16(self.textView.text ?? "", range: liveRange)
+        let effectiveRange = liveRange.length > 0 ? liveRange : capturedRange
+        let selected = safeSliceUtf16(self.textView.text ?? "", range: effectiveRange)
         if !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
           self.onMenuAction([
             "actionId": actionId,
             "selectedText": selected,
-            "start": liveRange.location == NSNotFound ? 0 : liveRange.location,
-            "end": liveRange.location == NSNotFound ? 0 : liveRange.location + liveRange.length,
+            "start": effectiveRange.location == NSNotFound ? 0 : effectiveRange.location,
+            "end": effectiveRange.location == NSNotFound ? 0 : effectiveRange.location + effectiveRange.length,
           ])
         }
         DispatchQueue.main.async {
@@ -313,6 +315,38 @@ public final class TideHandInlineSelectableTextModule: Module {
   }
 }
 
+private final class WeakDisplayLinkProxy: NSObject {
+  weak var target: TideHandInlineSelectableTextView?
+
+  init(target: TideHandInlineSelectableTextView) {
+    self.target = target
+  }
+
+  @objc func tick(_ link: CADisplayLink) {
+    guard let target = target else {
+      link.invalidate()
+      return
+    }
+    target.edgeAutoScrollTick()
+  }
+}
+
+private func isTouchInsideEditMenuOrSelectionChrome(_ touch: UITouch) -> Bool {
+  var cursor = touch.view
+  while let view = cursor {
+    let name = NSStringFromClass(type(of: view))
+    if name.contains("EditMenu") ||
+      name.contains("CalloutBar") ||
+      name.contains("ContextMenu") ||
+      name.contains("SelectionGrabber") ||
+      name.contains("TextSelection") {
+      return true
+    }
+    cursor = view.superview
+  }
+  return false
+}
+
 public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegate, UIGestureRecognizerDelegate {
   let onContentHeightChange = EventDispatcher()
   let onMenuAction = EventDispatcher()
@@ -326,6 +360,7 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
   private var lineHeightOverride: CGFloat?
   private var menuActions: [SelectableMenuActionInput] = []
   private var lastContentSignature: String = ""
+  private var lastPlainText: String = ""
   private var lastMeasuredWidth: CGFloat = 0
   private var lastReportedHeight: CGFloat = 0
   private var suppressSelectionSync = false
@@ -458,9 +493,13 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
       baseFontSize: baseFontSize,
       lineHeightOverride: lineHeightOverride
     )
+    let samePlainText = built.string == lastPlainText
+    lastPlainText = built.string
     textView.attributedText = built
-    if let saved = savedRange, NSMaxRange(saved) <= built.length {
+    if samePlainText, let saved = savedRange, NSMaxRange(saved) <= built.length {
       textView.selectedRange = saved
+    } else {
+      textView.selectedTextRange = nil
     }
     suppressSelectionSync = false
     syncOutsideTapRecognizer()
@@ -491,6 +530,24 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
     targetWindow?.addGestureRecognizer(tap)
   }
 
+  public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    if gestureRecognizer === outsideTapRecognizer {
+      guard touch.window === self.window, hasActiveSelection() else {
+        return false
+      }
+      if let hitView = touch.view, hitView.isDescendant(of: self) {
+        return false
+      }
+      if bounds.contains(touch.location(in: self)) {
+        return false
+      }
+      if isTouchInsideEditMenuOrSelectionChrome(touch) {
+        return false
+      }
+    }
+    return true
+  }
+
   @objc private func handleOutsideTap(_ gesture: UITapGestureRecognizer) {
     guard hasActiveSelection() else {
       syncOutsideTapRecognizer()
@@ -498,9 +555,14 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
     }
     let pt = gesture.location(in: self)
     if !bounds.contains(pt) {
-      textView.selectedTextRange = nil
-      syncOutsideTapRecognizer()
-      stopEdgeAutoScroll()
+      // Defer clearing past the current run-loop turn so any in-flight UIEditMenuInteraction
+      // UIAction or system Copy reads the live selectedRange before selection clears.
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self, self.hasActiveSelection() else { return }
+        self.textView.selectedTextRange = nil
+        self.syncOutsideTapRecognizer()
+        self.stopEdgeAutoScroll()
+      }
     }
   }
 
@@ -538,7 +600,8 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
 
   private func startEdgeAutoScroll() {
     guard displayLink == nil else { return }
-    let link = CADisplayLink(target: self, selector: #selector(edgeAutoScrollTick))
+    let proxy = WeakDisplayLinkProxy(target: self)
+    let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.tick(_:)))
     link.add(to: .main, forMode: .common)
     displayLink = link
   }
@@ -550,7 +613,7 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
     edgeDragActive = false
   }
 
-  @objc private func edgeAutoScrollTick() {
+  fileprivate func edgeAutoScrollTick() {
     guard edgeDragActive, hasActiveSelection(), let scroll = activeScrollView, let win = window else {
       stopEdgeAutoScroll()
       return
@@ -601,16 +664,18 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
     var children: [UIMenuElement] = []
     for item in menuActions {
       let actionId = item.id
+      let capturedRange = range
       let action = UIAction(title: item.title) { [weak self] _ in
         guard let self = self else { return }
         let liveRange = self.textView.selectedRange
-        let selected = safeSliceUtf16(self.textView.text ?? "", range: liveRange)
+        let effectiveRange = liveRange.length > 0 ? liveRange : capturedRange
+        let selected = safeSliceUtf16(self.textView.text ?? "", range: effectiveRange)
         if !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
           self.onMenuAction([
             "actionId": actionId,
             "selectedText": selected,
-            "start": liveRange.location == NSNotFound ? 0 : liveRange.location,
-            "end": liveRange.location == NSNotFound ? 0 : liveRange.location + liveRange.length,
+            "start": effectiveRange.location == NSNotFound ? 0 : effectiveRange.location,
+            "end": effectiveRange.location == NSNotFound ? 0 : effectiveRange.location + effectiveRange.length,
           ])
         }
         DispatchQueue.main.async {

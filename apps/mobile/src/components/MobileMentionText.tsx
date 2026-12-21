@@ -1,7 +1,6 @@
 import { AvatarReference } from './avatar/AvatarReference';
 import React, { useMemo } from 'react';
 import {
-  Platform,
   StyleSheet,
   Text,
   View,
@@ -9,13 +8,11 @@ import {
   type TextLayoutEventData,
   type TextStyle,
 } from 'react-native';
-import { isNativeInlineSelectableTextAvailable } from 'tidehand-selectable-text';
 import { getFileVisualKind, splitMentionSegments, type MentionKind } from '@tidehand/composer-kit';
-import { MAX_INLINE_NATIVE_RUN_CHARS } from '../features/selection/selectableDocumentProjection';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
 import { Reicon } from './Reicon';
-import { AndroidSelectionMenuText, InlineNativeSelectableRun } from './selection/InlineSelectableTextBlock';
+import { AndroidSelectionMenuText } from './selection/InlineSelectableTextBlock';
 import { fileVisualMobileColor, mentionKindToMobileIcon } from './WebBrandIcon';
 
 function chipToneForKind(
@@ -80,33 +77,10 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
     [props.text, props.highlightAllBroadcast],
   );
   const baseFontSize = typeof props.style?.fontSize === 'number' ? props.style.fontSize : theme.typography.base;
-  const baseLineHeight = typeof props.style?.lineHeight === 'number' ? props.style.lineHeight : baseFontSize + 7;
-  const hasMentionPill = useMemo(() => segments.some((s) => s.kind === 'mention'), [segments]);
-  const useIosNativePlain =
-    Platform.OS === 'ios' &&
-    Boolean(props.selectable) &&
-    !props.numberOfLines &&
-    !hasMentionPill &&
-    !props.onTextLayout &&
-    isNativeInlineSelectableTextAvailable() &&
-    props.text.length > 0 &&
-    props.text.length <= MAX_INLINE_NATIVE_RUN_CHARS;
-  const nativePlainSegments = useMemo(
-    () => (useIosNativePlain ? [{ text: props.text, style: 'body' as const }] : []),
-    [props.text, useIosNativePlain],
-  );
 
-  if (useIosNativePlain) {
-    return (
-      <InlineNativeSelectableRun
-        segments={nativePlainSegments}
-        baseFontSize={baseFontSize}
-        lineHeight={baseLineHeight}
-        selectable={Boolean(props.selectable)}
-      />
-    );
-  }
-
+  // Keep intrinsic Yoga width inside auto-sized right-aligned user bubbles (avoiding 0px
+  // collapse from percentage-width native views). Android attaches native ActionMode menus
+  // directly onto this TextView; iOS users can also open `More ⋯ -> Select text` for partial copy.
   return (
     <AndroidSelectionMenuText
       selectable={props.selectable}

@@ -164,6 +164,14 @@ export function UnifiedDiffModal(props: {
     return parseUnifiedDiff(props.detail.unifiedDiff ?? '');
   }, [props.detail]);
 
+  useEffect(() => {
+    setSelectedText('');
+    if (selectMode) {
+      selectionCommandSeqRef.current += 1;
+      setSelectionCommand({ seq: selectionCommandSeqRef.current, kind: 'clear' });
+    }
+  }, [activeFileIdx, selectMode]);
+
   const currentFile = parsedFiles[activeFileIdx] ?? parsedFiles[0];
   const currentDiffRawText = useMemo(() => {
     if (!currentFile) return '';

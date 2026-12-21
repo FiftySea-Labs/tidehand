@@ -1,4 +1,4 @@
-# 2026-12-21-a — Mobile Partial Text Selection, Copy, and Extended Actions
+# 2026-12-21-b — Mobile Partial Text Selection, Copy, and Extended Actions
 
 - Documented the two-layer native mobile text selection architecture in `docs/mobile-text-selection-and-actions.md` and updated `AGENTS.md`.
 - Added local Expo Native Module `apps/mobile/modules/tidehand-selectable-text` (iOS Swift `UITextView` + `editMenuForTextInRange` and Android Kotlin `AppCompatTextView` + `ActionMode.Callback2`), providing:

@@ -210,7 +210,7 @@ func buildSelectableAttributedString(
       font = resolveFont(size: sz, weight: .regular, mono: true)
       color = palette.codeText
       bgColor = palette.codeBg
-      lineHeight = sz + 6
+      lineHeight = lineHeightOverride ?? (sz + 6)
     case "quote":
       font = resolveFont(size: clampedBase, weight: .regular)
       color = palette.textSecondary
@@ -257,8 +257,13 @@ func buildSelectableAttributedString(
     if strike {
       attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
     }
-    if let urlStr = seg.linkUrl, !urlStr.isEmpty, let encoded = urlStr.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed), let url = URL(string: encoded) ?? URL(string: urlStr) {
-      attrs[.link] = url
+    if let urlStr = seg.linkUrl, !urlStr.isEmpty {
+      if let directUrl = URL(string: urlStr) {
+        attrs[.link] = directUrl
+      } else if let encoded = urlStr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                let encodedUrl = URL(string: encoded) {
+        attrs[.link] = encodedUrl
+      }
     }
 
     result.append(NSAttributedString(string: seg.text, attributes: attrs))

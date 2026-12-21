@@ -5,14 +5,11 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
-<<<<<<< HEAD
 import { SafeModal } from '../../components/SafeModal';
-=======
 import {
   MobileTextSelectionSheet,
   type MobileTextSelectionRequest,
 } from '../../components/selection/MobileTextSelectionSheet';
->>>>>>> 8f7a41a2 (feat(mobile): add native partial text selection, copy, and extended actions)
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
@@ -169,11 +166,8 @@ export function MobileProjectFileViewer(props: {
   const bundledHtmlRef = useRef<string | null>(null);
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
-<<<<<<< HEAD
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
-=======
   const [selectionSheetRequest, setSelectionSheetRequest] = useState<MobileTextSelectionRequest | null>(null);
->>>>>>> 8f7a41a2 (feat(mobile): add native partial text selection, copy, and extended actions)
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [jumpToOffset, setJumpToOffset] = useState<{ offset: number; length?: number; seq: number } | null>(null);
   const [aiSelection, setAiSelection] = useState<MobileEditorSelectionSnapshot | null>(null);
@@ -208,6 +202,7 @@ export function MobileProjectFileViewer(props: {
       moreModalTransitionRef.current?.cancel();
       setMoreSheetOpen(false);
       setOutlineOpen(false);
+      setSelectionSheetRequest(null);
     }
   }, [props.isFocused]);
 
@@ -233,6 +228,7 @@ export function MobileProjectFileViewer(props: {
       moreModalTransitionRef.current?.cancel();
       setMoreSheetOpen(false);
       setOutlineOpen(false);
+      setSelectionSheetRequest(null);
     } else if (!editing || draft === prevContent) {
       setDraft(file.content ?? '');
     }
@@ -432,60 +428,7 @@ export function MobileProjectFileViewer(props: {
           </Text>
         </Pressable>
         <View style={styles.inlineActions}>
-<<<<<<< HEAD
           {!editing && props.isWide && props.onToggleSplit && props.splitToggleLabel ? (
-=======
-          {!editing &&
-          (isMarkdown || isCode || (file.capability.tier === 'editable' && !file.csvPreview && !isHtml)) &&
-          displayProse.trim().length > 0 ? (
-            <ViewerGhostBtn
-              theme={theme}
-              label={t('mobile.bots.selectText')}
-              onPress={() =>
-                setSelectionSheetRequest({
-                  text: isCode ? (file.content ?? displayProse) : displayProse,
-                  title: file.name,
-                  mode: isCode ? 'code' : isMarkdown ? 'markdown' : 'plain',
-                  surface: 'project_file',
-                  canAskAi: Boolean(props.onAskAiSelection && isOnline),
-                })
-              }
-            />
-          ) : null}
-          {isMarkdown ? (
-            <ViewerGhostBtn
-              theme={theme}
-              label={t('mobile.projects.pdfOutline')}
-              onPress={() => setOutlineOpen(true)}
-            />
-          ) : null}
-          {!editing && isMarkdown ? (
-            <ViewerGhostBtn theme={theme} label={t('mobile.projects.exportShare')} onPress={handleExportMarkdownDoc} />
-          ) : null}
-          {!editing && isHtml ? (
-            <>
-              <ViewerGhostBtn
-                theme={theme}
-                label={t(htmlSourceMode ? 'mobile.inbox.preview' : 'mobile.inbox.source')}
-                onPress={() => setHtmlSourceMode((v) => !v)}
-              />
-              <ViewerGhostBtn theme={theme} label={t('mobile.projects.exportShare')} onPress={handleShareHtmlDoc} />
-            </>
-          ) : null}
-          {!editing &&
-          !isPdf &&
-          !isImage &&
-          !isAudio &&
-          file.capability.companionNotesRelPath &&
-          props.onOpenCompanionNotes ? (
-            <ViewerGhostBtn
-              theme={theme}
-              label={t('mobile.projects.companionNotes')}
-              onPress={() => props.onOpenCompanionNotes?.(file.capability.companionNotesRelPath!, true)}
-            />
-          ) : null}
-          {!editing && props.onToggleSplit && props.splitToggleLabel ? (
->>>>>>> 8f7a41a2 (feat(mobile): add native partial text selection, copy, and extended actions)
             <ViewerGhostBtn theme={theme} label={props.splitToggleLabel} onPress={props.onToggleSplit} />
           ) : null}
           {editable ? (
@@ -871,7 +814,6 @@ export function MobileProjectFileViewer(props: {
           onClose={() => setAiSelection(null)}
         />
       ) : null}
-<<<<<<< HEAD
       <SafeModal
         visible={moreSheetOpen}
         transparent
@@ -902,6 +844,27 @@ export function MobileProjectFileViewer(props: {
               </Pressable>
             </View>
             <View style={styles.viewerSheetBody}>
+              {(isMarkdown || isCode || (file.capability.tier === 'editable' && !file.csvPreview && !isHtml)) &&
+              displayProse.trim().length > 0 ? (
+                <Pressable
+                  onPress={() =>
+                    runAfterMoreSheetDismiss(() =>
+                      setSelectionSheetRequest({
+                        text: isCode ? (file.content ?? displayProse) : displayProse,
+                        title: file.name,
+                        mode: isCode ? 'code' : isMarkdown ? 'markdown' : 'plain',
+                        surface: 'project_file',
+                        canAskAi: Boolean(props.onAskAiSelection && isOnline),
+                      }),
+                    )
+                  }
+                  style={styles.viewerSheetRow}
+                  testID="projectViewer.more.selectText"
+                >
+                  <Reicon name="textCursor" color={c.textSecondary} size={16} boxSize={20} />
+                  <Text style={[styles.viewerSheetRowText, { color: c.text }]}>{t('mobile.bots.selectText')}</Text>
+                </Pressable>
+              ) : null}
               {isMarkdown ? (
                 <>
                   <Pressable
@@ -1012,14 +975,13 @@ export function MobileProjectFileViewer(props: {
           </View>
         </View>
       </SafeModal>
-=======
       <MobileTextSelectionSheet
         request={selectionSheetRequest}
         language={language}
         onClose={() => setSelectionSheetRequest(null)}
+        onDismiss={() => moreModalTransitionRef.current?.notifyDismissed()}
         onAskAiSelection={props.onAskAiSelection ? (selectedText) => props.onAskAiSelection?.(selectedText) : undefined}
       />
->>>>>>> 8f7a41a2 (feat(mobile): add native partial text selection, copy, and extended actions)
     </View>
   );
 }

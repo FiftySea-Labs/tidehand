@@ -169,6 +169,10 @@ class TideHandSelectableDocumentView(
   context: Context,
   appContext: AppContext,
 ) : ExpoView(context, appContext) {
+  // Enable native Android measure/layout propagation so async segment & padding updates
+  // inside Fabric trigger real NestedScrollView / TextView re-layout.
+  override val shouldUseAndroidLayout: Boolean = true
+
   private val onSelectionChange by EventDispatcher()
   private val onMenuAction by EventDispatcher()
   private val onLinkPress by EventDispatcher()
@@ -226,6 +230,7 @@ class TideHandSelectableDocumentView(
     val top = dpToPx(16f)
     val bottom = dpToPx(bottomInsetDp.coerceAtLeast(16f))
     textView.setPadding(h, top, h, bottom)
+    requestLayout()
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -298,5 +303,6 @@ class TideHandSelectableDocumentView(
       onLinkPress = { url -> onLinkPress(mapOf("url" to url)) },
     )
     textView.setText(built, TextView.BufferType.SPANNABLE)
+    requestLayout()
   }
 }

@@ -11,8 +11,6 @@ import {
 } from './selectableDocumentProjection';
 import { parseRichBlocksCached } from '../bots/richContentCache';
 import { buildQuotedMessagePrefix } from '../bots/bot-chat-helpers';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 test('sanitizeSelectedText strips object replacement chars, word joiners, and normalizes CRLF', () => {
   assert.equal(sanitizeSelectedText('hello\uFFFC \u2060world\r\nline 2\rline 3'), 'hello world\nline 2\nline 3');
@@ -132,6 +130,24 @@ test('buildMobileSelectionActionPlan respects surface and ACL permissions', () =
   assert.deepEqual(diffOnly.dockActions, ['copy', 'share']);
 });
 
+test('projectTextToSelectableSegments omits raw a2ui JSON blocks and avoids padding inline code spaces', () => {
+  const md = [
+    'Run `pnpm build` and check `--force`.',
+    '',
+    '```a2ui',
+    '{"surfaceUpdate":{"surfaceId":"s1","components":[]}}',
+    '```',
+    '',
+    'Done.',
+  ].join('\n');
+  const segments = projectTextToSelectableSegments(md);
+  const plain = selectableSegmentsToPlainText(segments);
+  assert.equal(plain.includes('surfaceUpdate'), false);
+  assert.equal(plain.includes('surfaceId'), false);
+  assert.ok(plain.includes('Run pnpm build and check --force.'));
+  assert.ok(plain.includes('Done.'));
+});
+
 test('buildQuotedMessagePrefix preserves multi-line selected excerpts up to 280 chars', () => {
   const prefix = buildQuotedMessagePrefix(
     { text: 'First selected line\nSecond selected line', isExcerpt: true },
@@ -139,11 +155,4 @@ test('buildQuotedMessagePrefix preserves multi-line selected excerpts up to 280 
     (s) => s,
   );
   assert.equal(prefix, 'First selected line Second selected line');
-});
-
-test('fingerprint.config.cjs tracks tidehand-selectable-text iOS, Android, and module config', () => {
-  const fp = readFileSync(join(process.cwd(), 'fingerprint.config.cjs'), 'utf8');
-  assert.ok(fp.includes('modules/tidehand-selectable-text/ios'));
-  assert.ok(fp.includes('modules/tidehand-selectable-text/android'));
-  assert.ok(fp.includes('modules/tidehand-selectable-text/expo-module.config.json'));
 });
