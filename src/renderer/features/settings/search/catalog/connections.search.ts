@@ -39,6 +39,16 @@ const entries = defineSettingsSearch([
     isVisible: (ctx) => ctx.isDesktop,
   },
   {
+    id: 'remote.outboundMcp',
+    placeId: 'remote',
+    anchorId: 'remote.outboundMcp',
+    fallbackAnchorId: 'remote.access',
+    titleKey: 'desktop.base.mcp',
+    sectionKey: 'desktop.base.remote',
+    synonymKeys: ['desktop.search.synonyms.remote'],
+    isVisible: (ctx) => ctx.isDesktop,
+  },
+  {
     id: 'remote.audit',
     placeId: 'remote',
     anchorId: 'remote.audit',

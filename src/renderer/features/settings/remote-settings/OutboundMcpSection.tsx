@@ -103,7 +103,7 @@ export function OutboundMcpSection(props: {
   return (
     <Show when={props.desktop && state()}>
       {(current) => (
-        <section id="mcp_server" class="settings-section" data-settings-anchor="remote.outboundMcp">
+        <section id="mcp_server" class="settings-section" data-setting-target="remote.outboundMcp">
           <div class="settings-section-head">
             <div>
               <h3>Outbound MCP Server</h3>
