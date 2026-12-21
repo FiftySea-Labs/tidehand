@@ -216,6 +216,7 @@ export interface StoreTableRecordMap {
   run_attempts: Item & { runId?: string };
   run_requests: Item & { runId?: string };
   runs: Run;
+  schedule_digests: Item & { scheduleId?: string; updatedAt?: number };
   schedule_occurrences: Item & { ruleId?: string; nominalLocal?: string; runId?: string };
   schedule_open_item_stage: Item & { sessionId?: string };
   schedule_open_items: Item & { sessionId?: string };
@@ -329,6 +330,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'run_attempts',
   'run_requests',
   'runs',
+  'schedule_digests',
   'schedule_occurrences',
   'schedule_open_item_stage',
   'schedule_open_items',

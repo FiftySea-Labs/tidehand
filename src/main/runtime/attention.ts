@@ -283,6 +283,12 @@ export function createAttention(
       if (answer.length > 16000 || (decision === 'allow' && record.kind === 'input' && !answer && !allowEmptyAnswer)) {
         throw new HostError('INVALID_INPUT');
       }
+      const rememberForRun =
+        record.kind === 'approval' &&
+        decision === 'allow' &&
+        input.rememberForRun === true &&
+        record.details.runApprovalEligible === true &&
+        record.details.destructive !== true;
       const rememberForSession =
         record.kind === 'approval' && decision === 'allow' && input.rememberForSession === true;
       const rememberRule =
@@ -293,6 +299,7 @@ export function createAttention(
         record.details.destructive !== true;
       const value = {
         decision,
+        ...(rememberForRun ? { rememberForRun: true } : {}),
         ...(rememberForSession ? { rememberForSession: true } : {}),
         ...(rememberRule ? { rememberRule: true } : {}),
         ...(record.kind === 'input' && decision === 'allow' ? { answer } : {}),
@@ -300,12 +307,12 @@ export function createAttention(
       const sessionScopeKey =
         record.kind === 'approval' &&
         decision === 'allow' &&
-        (rememberForSession || rememberRule) &&
-        record.details.sessionApprovalEligible === true &&
+        (rememberForRun || rememberForSession || rememberRule) &&
+        (record.details.sessionApprovalEligible === true || record.details.runApprovalEligible === true) &&
         record.details.destructive !== true &&
-        typeof record.details.sessionScopeKey === 'string' &&
-        record.details.sessionScopeKey.trim().length > 0
-          ? record.details.sessionScopeKey.trim()
+        typeof (record.details.runScopeKey ?? record.details.sessionScopeKey) === 'string' &&
+        String(record.details.runScopeKey ?? record.details.sessionScopeKey).trim().length > 0
+          ? String(record.details.runScopeKey ?? record.details.sessionScopeKey).trim()
           : undefined;
       const autoApprovedSiblings: AttentionRecord[] = [];
       let settledRecord: AttentionRecord | undefined;
@@ -319,6 +326,7 @@ export function createAttention(
           id: requestId,
           attentionId: record.id,
           intent: input.decision,
+          ...(rememberForRun ? { rememberForRun: true } : {}),
           ...(rememberForSession ? { rememberForSession: true } : {}),
           ...(rememberRule ? { rememberRule: true } : {}),
           ...(record.kind === 'input' ? (shouldRedactAnswer ? { redacted: true } : { answer: input.answer }) : {}),

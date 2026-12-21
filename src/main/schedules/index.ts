@@ -35,7 +35,19 @@ import {
   resolveOriginPrincipalId,
   resolveRunPrincipalId,
 } from '../remote/acl';
-import { formatNominalLocal, nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
+import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
+import {
+  cleanupExpiredSchedules,
+  collapseOfflineMissedSlots,
+  deactivateExpiredScheduleRule,
+  hasScheduleReachedEnd,
+  resolveValidatedScheduleEndAt,
+  STARTUP_MISFIRE_GRACE_MS,
+  type ExpiredScheduleCleanupResult,
+  type ScheduleEndedReason,
+} from './end-time-and-cleanup';
+
+export { collapseOfflineMissedSlots, STARTUP_MISFIRE_GRACE_MS };
 import {
   buildManualScheduleOccurrence,
   isScheduleRuleVisibleToPrincipal,
@@ -67,6 +79,10 @@ type Rule = Item &
     modelOverride?: ModelSelection;
     nextAt?: number;
     point?: TimePoint;
+    endAt?: number;
+    endedAt?: number;
+    endedReason?: ScheduleEndedReason;
+    endNoticePostedAt?: number;
     consecutiveUnattendedBlocks?: number;
     autoPausedAt?: number;
     autoPausedReason?: string;
@@ -75,7 +91,6 @@ type Rule = Item &
 type Occurrence = ScheduleOccurrence;
 
 const tolerance = 90_000;
-export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;
 const UNATTENDED_BLOCK_AUTO_PAUSE_THRESHOLD = 2;
 const oneDay = 86_400_000;
 const object = (value: unknown): Data | undefined =>
@@ -101,91 +116,6 @@ function detectUnattendedBlockReason(run: Run): string | undefined {
     return run.error;
   }
   return undefined;
-}
-
-export function collapseOfflineMissedSlots(
-  rule: Timing,
-  firstPoint: TimePoint,
-  timestamp: number,
-  cold: boolean,
-): { missedCount: number; lastMissedPoint: TimePoint; nextValidPoint: TimePoint | undefined } {
-  const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
-  const missBefore = cold ? timestamp - coldGraceWindow : timestamp - tolerance;
-
-  // Fixed UTC millisecond stepping is strictly valid for `interval` rules only.
-  // Calendar frequencies (`hourly`, `daily`, `weekly`, etc.) must step via timezone-aware
-  // `nextPoint` so spring/fall DST transitions never fabricate ghost slots or drift.
-  if (rule.frequency === 'interval') {
-    const fixedStepMs = (rule.intervalMinutes ?? 60) * 60_000;
-    if (missBefore > firstPoint.at) {
-      const steps = Math.max(0, Math.floor((missBefore - 1 - firstPoint.at) / fixedStepMs));
-      const missedCount = steps + 1;
-      const lastMissedAt = firstPoint.at + steps * fixedStepMs;
-      const lastMissedPoint: TimePoint =
-        steps === 0
-          ? firstPoint
-          : {
-              at: lastMissedAt,
-              scheduledForUtc: lastMissedAt,
-              nominalLocal: formatNominalLocal(lastMissedAt, rule.timeZone),
-            };
-      const nextValidPoint = nextPoint(rule, lastMissedAt);
-      return { missedCount, lastMissedPoint, nextValidPoint };
-    }
-    return {
-      missedCount: 1,
-      lastMissedPoint: firstPoint,
-      nextValidPoint: nextPoint(rule, firstPoint.at),
-    };
-  }
-
-  // Timezone- and DST-aware walk for all calendar frequencies (`hourly`, `daily`,
-  // `weekdays`, `weekly`, `monthly`, `cron`) with a bounded real-slot tail jump.
-  let missedCount = 1;
-  let lastMissedPoint = firstPoint;
-  let cursor = nextPoint(rule, firstPoint.at);
-  const MAX_COUNT_STEPS = 512;
-  let walked = 0;
-  while (cursor && cursor.at < missBefore && walked < MAX_COUNT_STEPS) {
-    if (cursor.scheduledForUtc !== undefined) {
-      lastMissedPoint = cursor;
-      missedCount += 1;
-    }
-    walked += 1;
-    cursor = nextPoint(rule, cursor.at);
-  }
-  if (cursor && cursor.at < missBefore) {
-    const lookbackMs =
-      rule.frequency === 'hourly'
-        ? 3 * 60 * 60_000
-        : rule.frequency === 'daily'
-          ? 3 * oneDay
-          : rule.frequency === 'weekdays'
-            ? 5 * oneDay
-            : rule.frequency === 'weekly'
-              ? 10 * oneDay
-              : rule.frequency === 'monthly'
-                ? 35 * oneDay
-                : 3 * oneDay;
-    const probeAfter = Math.max(lastMissedPoint.at, missBefore - lookbackMs);
-    let tailCursor = nextPoint(rule, probeAfter);
-    let tailLastMissed = lastMissedPoint;
-    let tailWalked = 0;
-    while (tailCursor && tailCursor.at < missBefore && tailWalked < MAX_COUNT_STEPS) {
-      if (tailCursor.scheduledForUtc !== undefined) {
-        tailLastMissed = tailCursor;
-      }
-      tailWalked += 1;
-      tailCursor = nextPoint(rule, tailCursor.at);
-    }
-    const nextValidPoint = tailCursor && tailCursor.at >= missBefore ? tailCursor : nextPoint(rule, missBefore - 1);
-    return {
-      missedCount,
-      lastMissedPoint: tailLastMissed,
-      nextValidPoint,
-    };
-  }
-  return { missedCount, lastMissedPoint, nextValidPoint: cursor };
 }
 
 function identifier(value: unknown) {
@@ -221,6 +151,13 @@ export function createScheduler(
   const inFlightCheckScripts = new Set<string>();
   const pendingCheckTasks = new Set<Promise<void>>();
   const activeCheckControllers = new Set<AbortController>();
+  let cleanupBarrierActive = false;
+  function assertNotInCleanupBarrier() {
+    if (cleanupBarrierActive) throw new HostError('RESOURCE_BUSY', { reason: 'SCHEDULE_CLEANUP_IN_PROGRESS' });
+  }
+  function deactivateExpiredRule(rule: Rule, timestamp: number): Rule {
+    return deactivateExpiredScheduleRule(store, (id) => runtime.invalidateSchedule(id), rule, timestamp);
+  }
   function requireObject(ref: ObjectRef) {
     const resource = store.get(ref.kind === 'bot' ? 'bots' : 'flows', ref.id);
     if (!resource || resource.archived === true) throw new HostError('SCHEDULE_TARGET_UNAVAILABLE');
@@ -356,6 +293,13 @@ export function createScheduler(
       channelDelivery = validIds.length > 0 ? { mode: 'selected', channelIds: validIds } : { mode: 'none' };
     }
     const enabled = input.enabled !== false;
+    const endAt = resolveValidatedScheduleEndAt({
+      rawEndAt: input.endAt,
+      frequency: timing.frequency,
+      previous,
+      isAgentCaller: false,
+      nowMs: now(),
+    });
     const projectId =
       typeof input.projectId === 'string' && input.projectId.trim()
         ? input.projectId.trim().slice(0, 128)
@@ -408,6 +352,14 @@ export function createScheduler(
       ...(silentByDefault ? { silentByDefault: true } : {}),
       ...(urgent ? { urgent: true } : {}),
       ...(channelDelivery ? { channelDelivery } : {}),
+      ...(endAt !== undefined ? { endAt } : {}),
+      ...(!enabled && previous?.endedAt !== undefined
+        ? {
+            endedAt: previous.endedAt,
+            ...(previous.endedReason ? { endedReason: previous.endedReason } : {}),
+            ...(previous.endNoticePostedAt !== undefined ? { endNoticePostedAt: previous.endNoticePostedAt } : {}),
+          }
+        : {}),
       modelOverride: selection,
       ...timing,
     };
@@ -562,6 +514,15 @@ export function createScheduler(
           });
           return;
         }
+        if (hasScheduleReachedEnd(latestRule, now())) {
+          deactivateExpiredRule(latestRule, now());
+          store.put(STORE_TABLES.schedule_occurrences, {
+            ...occurrence,
+            status: 'skipped',
+            reason: 'SCHEDULE_ENDED',
+          });
+          return;
+        }
         if (!result.shouldRun) {
           store.put(STORE_TABLES.schedule_occurrences, {
             ...occurrence,
@@ -622,7 +583,16 @@ export function createScheduler(
     const pendingCheck = store.transaction((): PendingCheckScriptClaim | undefined => {
       const rule = store.get<Rule>('schedules', ruleId);
       const point = rule?.point;
-      if (!rule?.enabled || rule.deleted || !point || point.at > timestamp) return undefined;
+      if (!rule?.enabled || rule.deleted) return undefined;
+      if (hasScheduleReachedEnd(rule, timestamp)) {
+        deactivateExpiredRule(rule, timestamp);
+        return undefined;
+      }
+      if (!point || point.at > timestamp) return undefined;
+      if (typeof rule.endAt === 'number' && point.at >= rule.endAt) {
+        deactivateExpiredRule(rule, timestamp);
+        return undefined;
+      }
       const late = timestamp - point.at;
       const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
       const optInOnceCatchUp = rule.frequency === 'once' && rule.catchUp === true;
@@ -631,9 +601,17 @@ export function createScheduler(
       const catchUp = missed && optInOnceCatchUp && late <= oneDay;
 
       if (point.scheduledForUtc !== undefined && missed && !catchUp && rule.frequency !== 'once') {
-        const collapsed = collapseOfflineMissedSlots(rule, point, timestamp, cold);
-        savePoint(rule, collapsed.nextValidPoint);
+        const effectiveCutoff = typeof rule.endAt === 'number' ? Math.min(timestamp, rule.endAt) : timestamp;
+        const collapsed = collapseOfflineMissedSlots(rule, point, effectiveCutoff, cold);
+        const boundedNext =
+          typeof rule.endAt === 'number' && collapsed.nextValidPoint && collapsed.nextValidPoint.at >= rule.endAt
+            ? undefined
+            : collapsed.nextValidPoint;
+        savePoint(rule, boundedNext);
         const collapsedPoint = collapsed.lastMissedPoint;
+        if (typeof rule.endAt === 'number' && collapsedPoint.at >= rule.endAt) {
+          return undefined;
+        }
         const collapsedKey =
           collapsedPoint.scheduledForUtc === undefined
             ? `${rule.timeZone}:${collapsedPoint.nominalLocal}`
@@ -659,7 +637,9 @@ export function createScheduler(
         return undefined;
       }
 
-      savePoint(rule, nextPoint(rule, point.at));
+      const rawNext = nextPoint(rule, point.at);
+      const boundedNext = typeof rule.endAt === 'number' && rawNext && rawNext.at >= rule.endAt ? undefined : rawNext;
+      savePoint(rule, boundedNext);
       const key =
         point.scheduledForUtc === undefined ? `${rule.timeZone}:${point.nominalLocal}` : String(point.scheduledForUtc);
       const id = `${rule.id}:${key}`;
@@ -791,6 +771,10 @@ export function createScheduler(
   function reconcile(cold = false) {
     const timestamp = now();
     for (const rule of store.list<Rule>('schedules')) {
+      if (rule.enabled && !rule.deleted && hasScheduleReachedEnd(rule, timestamp)) {
+        deactivateExpiredRule(rule, timestamp);
+        continue;
+      }
       for (let count = 0; count < 64; count++) {
         const currentRule = store.get<Rule>('schedules', rule.id);
         if (!currentRule?.enabled || currentRule.deleted || !currentRule.point || currentRule.point.at > timestamp)
@@ -809,7 +793,7 @@ export function createScheduler(
       ...store
         .list<Rule>('schedules')
         .filter((rule) => rule.enabled && !rule.deleted)
-        .map((rule) => rule.nextAt ?? Infinity),
+        .map((rule) => Math.min(rule.nextAt ?? Infinity, rule.endAt ?? Infinity)),
     );
     const delay = Math.max(100, Math.min(Number.isFinite(next) ? next - now() : 30_000, 30_000));
     timer = setTimeout(() => {
@@ -879,10 +863,12 @@ export function createScheduler(
       return evaluateScheduleReadiness(store, target);
     },
     'schedules.save': (input) => {
+      assertNotInCleanupBarrier();
       const { value, hadPrevious } = store.transaction(() => {
         const previous = input.id ? current(input) : undefined;
         const rule = draft(input, previous?.id ?? randomUUID(), (previous?.version ?? 0) + 1, previous);
-        const next = rule.enabled ? nextPoint(rule, now()) : undefined;
+        const rawNext = rule.enabled ? nextPoint(rule, now()) : undefined;
+        const next = typeof rule.endAt === 'number' && rawNext && rawNext.at >= rule.endAt ? undefined : rawNext;
         if (rule.enabled && rule.frequency === 'once' && !next) throw new HostError('SCHEDULE_DATE_PASSED');
         let finalRule = rule;
         if (rule.mode === 'bot' && !rule.sessionId && input.autoCreateSession === true) {
@@ -896,9 +882,13 @@ export function createScheduler(
       return value;
     },
     'schedules.setEnabled': (input) => {
+      assertNotInCleanupBarrier();
       const rule = current(input);
       if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
       if (rule.enabled === input.enabled) return rule;
+      if (input.enabled && typeof rule.endAt === 'number' && rule.endAt <= now()) {
+        throw new HostError('SCHEDULE_END_TIME_PAST', { endAt: rule.endAt });
+      }
       const nextRule: Rule = {
         ...rule,
         enabled: input.enabled,
@@ -908,15 +898,22 @@ export function createScheduler(
               consecutiveUnattendedBlocks: undefined,
               autoPausedAt: undefined,
               autoPausedReason: undefined,
+              endedAt: undefined,
+              endedReason: undefined,
+              endNoticePostedAt: undefined,
             }
           : {}),
       };
-      const value = savePoint(nextRule, nextRule.enabled ? nextPoint(nextRule, now()) : undefined);
+      const rawNext = nextRule.enabled ? nextPoint(nextRule, now()) : undefined;
+      const boundedNext =
+        typeof nextRule.endAt === 'number' && rawNext && rawNext.at >= nextRule.endAt ? undefined : rawNext;
+      const value = savePoint(nextRule, boundedNext);
       runtime.invalidateSchedule(rule.id);
       plan();
       return value;
     },
     'schedules.delete': (input) => {
+      assertNotInCleanupBarrier();
       const rule = current(input);
       const value = savePoint({ ...rule, enabled: false, deleted: true, version: rule.version + 1 }, undefined);
       runtime.invalidateSchedule(rule.id);
@@ -924,6 +921,7 @@ export function createScheduler(
       return value;
     },
     'schedules.runNow': (input) => {
+      assertNotInCleanupBarrier();
       const scheduleId = identifier(input.id);
       const reqId = identifier(input.requestId);
       const callerOrigin = object(input.origin);
@@ -979,14 +977,16 @@ export function createScheduler(
     },
   };
   function onRunSettled(run: Run): void {
-    if (run.request.trigger !== 'schedule') return;
+    const isTrial = run.request.trigger === 'schedule_trial';
+    if (run.request.trigger !== 'schedule' && !isTrial) return;
     const scheduleId =
       typeof run.request.origin?.scheduleId === 'string' && run.request.origin.scheduleId.trim()
         ? run.request.origin.scheduleId.trim()
         : undefined;
     if (!scheduleId) return;
 
-    const blockReason = detectUnattendedBlockReason(run);
+    const blockReason = isTrial ? undefined : detectUnattendedBlockReason(run);
+    let recovered = false;
     let autoPausedEvent:
       | {
           scheduleId: string;
@@ -1032,6 +1032,7 @@ export function createScheduler(
           });
         }
       } else if (run.status === 'succeeded' || run.status === 'partial') {
+        recovered = true;
         if (
           rule.consecutiveUnattendedBlocks !== undefined ||
           rule.autoPausedAt !== undefined ||
@@ -1046,6 +1047,11 @@ export function createScheduler(
         }
       }
     });
+
+    if (recovered) {
+      store.emitScopeChange?.('schedules', false);
+      store.emitScopeChange?.('schedule_occurrences', false);
+    }
 
     if (autoPausedEvent) {
       runtime.invalidateSchedule(autoPausedEvent.scheduleId);
@@ -1080,6 +1086,18 @@ export function createScheduler(
     resume() {
       enabled = true;
       plan();
+    },
+    runExpiredCleanup(retentionMs?: number): ExpiredScheduleCleanupResult {
+      cleanupBarrierActive = true;
+      try {
+        return cleanupExpiredSchedules(store, {
+          nowMs: now(),
+          retentionMs,
+          inFlightCheckScripts,
+        });
+      } finally {
+        cleanupBarrierActive = false;
+      }
     },
     async flushPendingChecks(): Promise<void> {
       while (pendingCheckTasks.size > 0) {

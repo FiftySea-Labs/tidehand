@@ -20,6 +20,12 @@ export const ATTACHMENT_PREVIEW_CAPABILITY = 'attachment-preview-v1';
 /** Capability advertised when host & client support on-demand video poster thumbnails and H.264 MP4 transcoding (`variant: 'playable_mp4'`). */
 export const VIDEO_PREVIEW_CAPABILITY = 'video-preview-v1';
 
+/** Capability advertised when host & client support temporary schedule `endAt` expiration & completion. */
+export const SCHEDULE_END_TIME_CAPABILITY = 'schedule-end-time-v1';
+
+/** Capability advertised when host & client support run-scoped approvals (`rememberForRun`). */
+export const APPROVAL_RUN_SCOPE_CAPABILITY = 'approval-run-scope-v1';
+
 export type RelayEndpointMode = 'default' | 'custom' | 'lan_only';
 
 /**

@@ -237,3 +237,74 @@ export function formatCompactTurnTime(timestampMs: number | undefined, nowMs = D
   if (sameDay) return hhmm;
   return `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${hhmm}`;
 }
+
+export interface AutomatedMessageGroupCandidate {
+  id: string;
+  role: string;
+  kind?: string;
+  trigger?: MessageTriggerMeta;
+  createdAt?: number;
+  pending?: boolean;
+  error?: string;
+  hasPendingAttention?: boolean;
+}
+
+export type GroupedAutomatedMessageEntry<T> =
+  | { kind: 'message'; message: T }
+  | {
+      kind: 'automated_collapsed_group';
+      groupId: string;
+      messages: T[];
+      firstAt?: number;
+      lastAt?: number;
+    };
+
+function isCollapsibleAutomatedAssistantMessage(msg: AutomatedMessageGroupCandidate): boolean {
+  if (msg.role !== 'assistant') return false;
+  if (!msg.trigger) return false;
+  if (msg.pending || msg.error || msg.hasPendingAttention) return false;
+  if (msg.kind === 'compaction' || msg.kind === 'handoff' || msg.kind === 'delegation_result') return false;
+  return true;
+}
+
+/**
+ * Collapses streaks of >= 2 consecutive settled, error-free automated assistant messages
+ * (with no intervening user prompt or pending approval) into a single quiet L1 rail
+ * covering the earlier `N - 1` messages while keeping the latest automated message fully visible.
+ */
+export function groupConsecutiveAutomatedMessages<T extends AutomatedMessageGroupCandidate>(
+  messages: readonly T[],
+): Array<GroupedAutomatedMessageEntry<T>> {
+  const out: Array<GroupedAutomatedMessageEntry<T>> = [];
+  let streak: T[] = [];
+
+  const flushStreak = () => {
+    if (streak.length === 0) return;
+    if (streak.length >= 2) {
+      const earlier = streak.slice(0, -1);
+      const latest = streak[streak.length - 1]!;
+      out.push({
+        kind: 'automated_collapsed_group',
+        groupId: `auto-group:${earlier[0]!.id}:${earlier[earlier.length - 1]!.id}`,
+        messages: earlier,
+        firstAt: earlier[0]?.createdAt,
+        lastAt: earlier[earlier.length - 1]?.createdAt,
+      });
+      out.push({ kind: 'message', message: latest });
+    } else {
+      out.push({ kind: 'message', message: streak[0]! });
+    }
+    streak = [];
+  };
+
+  for (const msg of messages) {
+    if (isCollapsibleAutomatedAssistantMessage(msg)) {
+      streak.push(msg);
+    } else {
+      flushStreak();
+      out.push({ kind: 'message', message: msg });
+    }
+  }
+  flushStreak();
+  return out;
+}

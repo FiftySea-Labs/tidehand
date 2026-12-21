@@ -27,7 +27,7 @@ import {
   isOwnerPolicy,
   type PrincipalAclPolicy,
 } from '../remote/acl';
-import { nextPoint, type TimePoint, type Timing } from '../schedules/calendar';
+import { type Frequency, nextPoint, readTiming, type TimePoint, type Timing } from '../schedules/calendar';
 import type { ScheduleOccurrence } from '../schedules/occurrence-history';
 import { isRunVisibleToPrincipal } from './bot-observability';
 import { type FlowPreRunGuard, normalizePreRunGuard } from './flow-guard';
@@ -63,6 +63,10 @@ export type ScheduleRuleRecord = Item &
     modelOverride?: ModelSelection;
     nextAt?: number;
     point?: TimePoint;
+    endAt?: number;
+    endedAt?: number;
+    endedReason?: 'end_time_reached' | 'completed_by_agent';
+    endNoticePostedAt?: number;
   };
 
 export type ScheduleOccurrenceRecord = ScheduleOccurrence;
@@ -73,6 +77,25 @@ export function localTimeZone(): string {
   } catch {
     return 'UTC';
   }
+}
+
+export function resolveTimingWithDefaults(
+  raw: Partial<Timing> & { frequency: Frequency },
+  fallbackZone: string,
+): Timing {
+  return readTiming({ ...raw, timeZone: raw.timeZone ?? fallbackZone });
+}
+
+export function stripStaleTimingFields(existing: ScheduleRuleRecord, nextFrequency: Frequency): Data {
+  if (existing.frequency === nextFrequency) {
+    return {
+      frequency: existing.frequency,
+      time: existing.time,
+      timeZone: existing.timeZone,
+      ...optionalTimingFields(existing),
+    };
+  }
+  return { frequency: nextFrequency, time: existing.time, timeZone: existing.timeZone };
 }
 
 export function previewNextRuns(

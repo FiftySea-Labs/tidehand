@@ -1102,6 +1102,7 @@ export function createTools(
   }
 
   function settle(run: Run) {
+    approvalService.clearRunApprovals(run.id);
     terminalManager.disposeForRun(run.id);
     preparedIndicesByRunId.delete(run.id);
     toolResultCache.clearRun(run.id);

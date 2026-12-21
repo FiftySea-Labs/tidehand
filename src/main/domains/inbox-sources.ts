@@ -10,6 +10,7 @@ import {
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run } from '../../shared/host';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
+import { collectUnrecoveredBadScheduleOccurrences } from '../schedules/end-time-and-cleanup';
 import {
   HOST_SECURITY_ALERT_TTL_MS,
   HOST_SECURITY_ALERTS_TABLE,
@@ -22,7 +23,6 @@ import {
   queryOpenFollowUps,
   queryPendingAttentionRecords,
   queryPendingMemoryCandidates,
-  queryRecentBadScheduleOccurrences,
 } from '../storage/indexed-queries';
 import type { FlowOptimizationSuggestion } from './flow-retrospective-model';
 import {
@@ -670,13 +670,8 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     const scheduleMap = new Map(ctx.store.list<ScheduleRow>('schedules').map((s) => [s.id, s]));
     items.push(...collectAutoPausedScheduleItems(ctx, scheduleMap.values()));
 
-    const latestBadOcc = new Map<string, ScheduleOccurrenceRow>();
     const cutoff = ctx.nowMs - 24 * 60 * 60_000;
-    for (const occ of queryRecentBadScheduleOccurrences<ScheduleOccurrenceRow>(ctx.store, cutoff)) {
-      if (occ.trigger === 'schedule_trial') continue;
-      const prev = latestBadOcc.get(occ.scheduleId);
-      if (!prev || (occ.scheduledForUtc ?? 0) > (prev.scheduledForUtc ?? 0)) latestBadOcc.set(occ.scheduleId, occ);
-    }
+    const latestBadOcc = collectUnrecoveredBadScheduleOccurrences(ctx.store, cutoff);
     for (const [scheduleId, occ] of latestBadOcc) {
       const sched = scheduleMap.get(scheduleId);
       if (!sched?.enabled) continue;
