@@ -114,6 +114,7 @@ export function MobileProjectPdfView(props: {
 
   const prevRelPathRef = useRef(file.relPath);
   const modeInitializedForRef = useRef<string | null>(null);
+  const userPickedModeRef = useRef(false);
 
   useEffect(() => {
     props.onNotesDirtyChange?.(notesDirty);
@@ -129,6 +130,7 @@ export function MobileProjectPdfView(props: {
     if (prevRelPathRef.current !== file.relPath) {
       prevRelPathRef.current = file.relPath;
       modeInitializedForRef.current = null;
+      userPickedModeRef.current = false;
       setActivePdfPage(1);
       setPdfJumpSeq(0);
     }
@@ -153,17 +155,24 @@ export function MobileProjectPdfView(props: {
 
   // Smart default mode once container width is measured for each opened PDF:
   // iPad with existing notes -> PDF-first asymmetric split; otherwise clean full-width PDF.
+  // Also auto-upgrade to Split if the iPad container later widens >= 720pt (e.g., tapping
+  // "Full document" or rotating to landscape) unless the user manually picked a mode.
   useEffect(() => {
     if (containerWidth <= 0) return;
-    if (modeInitializedForRef.current === file.relPath) return;
-    modeInitializedForRef.current = file.relPath;
-    setPdfMode(
-      resolveInitialMobilePdfMode({
-        canSplit: metrics.canSplit,
-        hasCompanionNotes: Boolean(file.capability.companionNotesRelPath),
-      }),
-    );
-  }, [containerWidth, file.capability.companionNotesRelPath, file.relPath, metrics.canSplit]);
+    if (modeInitializedForRef.current !== file.relPath) {
+      modeInitializedForRef.current = file.relPath;
+      setPdfMode(
+        resolveInitialMobilePdfMode({
+          canSplit: metrics.canSplit,
+          hasCompanionNotes: notesExists,
+        }),
+      );
+      return;
+    }
+    if (!userPickedModeRef.current && metrics.canSplit && notesExists) {
+      setPdfMode((cur) => (cur === 'source' ? 'split' : cur));
+    }
+  }, [containerWidth, file.relPath, metrics.canSplit, notesExists]);
 
   useEffect(() => {
     if (!onLoadPdfInfo) return;
@@ -425,6 +434,11 @@ export function MobileProjectPdfView(props: {
     props.onAskPdfPrompt?.(`Regarding [${file.name} p.${page}]:\n> ${clipped.replace(/\n/g, '\n> ')}\n\n`);
   };
 
+  const handleCloseFullscreen = () => {
+    setFullscreenOpen(false);
+    setPdfJumpSeq((v) => v + 1);
+  };
+
   const handleCopyNotes = () => {
     const text = activeNotesMarkdown.trim();
     if (!text) return;
@@ -466,13 +480,16 @@ export function MobileProjectPdfView(props: {
       ];
 
   const notesIsFull = effectiveMode === 'notes';
+  const inlinePdfVisible = effectiveMode !== 'notes' && !fullscreenOpen;
+  const flushPhonePdf = !metrics.canSplit;
 
   return (
     <View
       style={[
         styles.pdfWrap,
         {
-          paddingHorizontal: metrics.horizontalPadding,
+          paddingHorizontal: flushPhonePdf ? 0 : metrics.horizontalPadding,
+          paddingBottom: flushPhonePdf ? 0 : 8,
         },
       ]}
       onLayout={(e) => {
@@ -480,7 +497,7 @@ export function MobileProjectPdfView(props: {
         if (w > 0 && Math.abs(w - containerWidth) > 8) setContainerWidth(w);
       }}
     >
-      <View style={styles.pdfActionRow}>
+      <View style={[styles.pdfActionRow, flushPhonePdf && styles.pdfActionRowPhone]}>
         <View
           style={[
             styles.pdfSegWrap,
@@ -496,7 +513,10 @@ export function MobileProjectPdfView(props: {
             return (
               <Pressable
                 key={tab}
-                onPress={() => setPdfMode(tab)}
+                onPress={() => {
+                  userPickedModeRef.current = true;
+                  setPdfMode(tab);
+                }}
                 style={[
                   styles.pdfSegBtn,
                   metrics.canSplit ? styles.pdfSegBtnWide : undefined,
@@ -545,39 +565,50 @@ export function MobileProjectPdfView(props: {
       </View>
 
       <View style={[styles.pdfBody, effectiveMode === 'split' ? styles.pdfWideRow : styles.pdfSingleCol]}>
-        {effectiveMode !== 'notes' ? (
-          <View
-            style={[styles.pdfCanvasBox, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
-          >
-            {pdfDownloading ? (
-              <View style={styles.pdfCenterState}>
-                <ActivityIndicator color={theme.colors.accent} />
-                <Text style={[styles.metaText, { color: theme.colors.muted, marginTop: 8 }]}>
-                  {tMobile(language, 'mobile.projects.pdfDownloading', { percent: pdfDownloadPct })}
-                </Text>
-              </View>
-            ) : pdfLocalUri && !fullscreenOpen ? (
-              <MobilePdfPreview
-                localUri={pdfLocalUri}
-                name={file.name}
-                language={language}
-                targetPage={activePdfPage}
-                targetPageSeq={pdfJumpSeq}
-                onPageChange={(pg) => setActivePdfPage(pg)}
-                onExpandFullscreen={() => setFullscreenOpen(true)}
-                onClipSelection={props.canEdit && props.onSaveCompanionNotes ? handleClipPdfSelection : undefined}
-                onAskSelection={props.onAskPdfPrompt ? handleAskPdfSelection : undefined}
-              />
-            ) : (
-              <View style={styles.pdfCenterState}>
-                <Text style={[styles.fileName, { color: theme.colors.text }]}>{file.name}</Text>
-                <Text style={[styles.metaText, { color: theme.colors.muted, marginTop: 6, textAlign: 'center' }]}>
-                  {pdfDownloadError ?? tMobile(language, 'mobile.projects.readOnlyHint')}
-                </Text>
-              </View>
-            )}
-          </View>
-        ) : null}
+        <View
+          pointerEvents={inlinePdfVisible ? 'auto' : 'none'}
+          accessibilityElementsHidden={!inlinePdfVisible}
+          importantForAccessibility={inlinePdfVisible ? 'auto' : 'no-hide-descendants'}
+          style={[
+            styles.pdfCanvasBox,
+            flushPhonePdf
+              ? [
+                  styles.pdfCanvasFlush,
+                  { borderTopColor: theme.colors.border, backgroundColor: theme.colors.background },
+                ]
+              : { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+            !inlinePdfVisible && styles.pdfCanvasHidden,
+          ]}
+        >
+          {pdfDownloading ? (
+            <View style={styles.pdfCenterState}>
+              <ActivityIndicator color={theme.colors.accent} />
+              <Text style={[styles.metaText, { color: theme.colors.muted, marginTop: 8 }]}>
+                {tMobile(language, 'mobile.projects.pdfDownloading', { percent: pdfDownloadPct })}
+              </Text>
+            </View>
+          ) : pdfLocalUri ? (
+            <MobilePdfPreview
+              localUri={pdfLocalUri}
+              name={file.name}
+              language={language}
+              active={inlinePdfVisible}
+              targetPage={activePdfPage}
+              targetPageSeq={pdfJumpSeq}
+              onPageChange={(pg) => setActivePdfPage(pg)}
+              onExpandFullscreen={() => setFullscreenOpen(true)}
+              onClipSelection={props.canEdit && props.onSaveCompanionNotes ? handleClipPdfSelection : undefined}
+              onAskSelection={props.onAskPdfPrompt ? handleAskPdfSelection : undefined}
+            />
+          ) : (
+            <View style={styles.pdfCenterState}>
+              <Text style={[styles.fileName, { color: theme.colors.text }]}>{file.name}</Text>
+              <Text style={[styles.metaText, { color: theme.colors.muted, marginTop: 6, textAlign: 'center' }]}>
+                {pdfDownloadError ?? tMobile(language, 'mobile.projects.readOnlyHint')}
+              </Text>
+            </View>
+          )}
+        </View>
 
         {effectiveMode !== 'source' ? (
           <View
@@ -586,7 +617,11 @@ export function MobileProjectPdfView(props: {
               notesIsFull
                 ? [
                     styles.notesPaneFull,
-                    { borderTopColor: theme.colors.border, backgroundColor: theme.colors.background },
+                    {
+                      borderTopColor: theme.colors.border,
+                      backgroundColor: theme.colors.background,
+                      paddingHorizontal: flushPhonePdf ? 10 : 0,
+                    },
                   ]
                 : [
                     styles.notesPaneSplit,
@@ -732,6 +767,8 @@ export function MobileProjectPdfView(props: {
                   return (
                     <Pressable
                       key={pg}
+                      accessibilityRole="button"
+                      accessibilityLabel={`p.${pg}`}
                       onPress={() => handleCompanionNoteCitation({ page: pg })}
                       style={[
                         styles.citedChip,
@@ -748,17 +785,15 @@ export function MobileProjectPdfView(props: {
               </ScrollView>
             ) : null}
 
-            <ScrollView
-              style={styles.notesScroll}
-              contentContainerStyle={[styles.notesScrollContent, { paddingHorizontal: notesIsFull ? 6 : 12 }]}
-              keyboardShouldPersistTaps="handled"
-            >
-              {notesEditing ? (
+            {notesEditing ? (
+              <View style={[styles.notesEditorWrap, { paddingHorizontal: notesIsFull ? 4 : 12 }]}>
                 <MobileMarkdownEditor
                   theme={theme}
                   language={language}
                   value={notesDraft}
                   isMarkdown
+                  fillHeight
+                  frameless
                   insertSnippet={insertSnippet}
                   onInsertSnippetConsumed={(seq) => setInsertSnippet((cur) => (cur?.seq === seq ? null : cur))}
                   onChange={setNotesDraft}
@@ -773,49 +808,57 @@ export function MobileProjectPdfView(props: {
                       : undefined
                   }
                 />
-              ) : hasNotesContent ? (
-                <RichMessageContent
-                  text={formatProjectWikiLinksForPreview(stripProjectFrontmatter(companionNotes?.content ?? ''))}
-                  language={language}
-                  selectable={true}
-                  onOpenPdfCitation={handleCompanionNoteCitation}
-                  onOpenWikiLink={props.onOpenWikiLink}
-                  onToggleTaskCheckbox={props.canEdit ? handleToggleNotesCheckbox : undefined}
-                />
-              ) : (
-                <View style={styles.emptyNotesBox}>
-                  <Reicon name="fileText" color={theme.colors.muted} size={24} boxSize={32} />
-                  <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>
-                    {tMobile(language, 'mobile.projects.pdfNotesEmptyTitle')}
-                  </Text>
-                  <Text style={[styles.metaText, { color: theme.colors.muted, textAlign: 'center' }]}>
-                    {tMobile(language, 'mobile.projects.pdfNotesEmptyDesc')}
-                  </Text>
-                  <View style={styles.emptyActions}>
-                    {props.canEdit && props.onSaveCompanionNotes ? (
-                      <Pressable
-                        onPress={handleBeginEdit}
-                        style={[styles.neutralCta, { backgroundColor: theme.colors.ctaNeutral }]}
-                      >
-                        <Text style={[styles.neutralCtaText, { color: theme.colors.onCtaNeutral }]}>
-                          {tMobile(language, 'mobile.projects.pdfNotesStartWriting')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                    {props.onAskPdfPrompt ? (
-                      <Pressable
-                        onPress={handleSummarizeOrRefine}
-                        style={[styles.ghostBtn, { borderColor: theme.colors.border }]}
-                      >
-                        <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
-                          {tMobile(language, 'mobile.projects.pdfNotesSummarize')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
+              </View>
+            ) : (
+              <ScrollView
+                style={styles.notesScroll}
+                contentContainerStyle={[styles.notesScrollContent, { paddingHorizontal: notesIsFull ? 6 : 12 }]}
+                keyboardShouldPersistTaps="handled"
+              >
+                {hasNotesContent ? (
+                  <RichMessageContent
+                    text={formatProjectWikiLinksForPreview(stripProjectFrontmatter(companionNotes?.content ?? ''))}
+                    language={language}
+                    selectable={true}
+                    onOpenPdfCitation={handleCompanionNoteCitation}
+                    onOpenWikiLink={props.onOpenWikiLink}
+                    onToggleTaskCheckbox={props.canEdit ? handleToggleNotesCheckbox : undefined}
+                  />
+                ) : (
+                  <View style={styles.emptyNotesBox}>
+                    <Reicon name="fileText" color={theme.colors.muted} size={24} boxSize={32} />
+                    <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>
+                      {tMobile(language, 'mobile.projects.pdfNotesEmptyTitle')}
+                    </Text>
+                    <Text style={[styles.metaText, { color: theme.colors.muted, textAlign: 'center' }]}>
+                      {tMobile(language, 'mobile.projects.pdfNotesEmptyDesc')}
+                    </Text>
+                    <View style={styles.emptyActions}>
+                      {props.canEdit && props.onSaveCompanionNotes ? (
+                        <Pressable
+                          onPress={handleBeginEdit}
+                          style={[styles.neutralCta, { backgroundColor: theme.colors.ctaNeutral }]}
+                        >
+                          <Text style={[styles.neutralCtaText, { color: theme.colors.onCtaNeutral }]}>
+                            {tMobile(language, 'mobile.projects.pdfNotesStartWriting')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {props.onAskPdfPrompt ? (
+                        <Pressable
+                          onPress={handleSummarizeOrRefine}
+                          style={[styles.ghostBtn, { borderColor: theme.colors.border }]}
+                        >
+                          <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                            {tMobile(language, 'mobile.projects.pdfNotesSummarize')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   </View>
-                </View>
-              )}
-            </ScrollView>
+                )}
+              </ScrollView>
+            )}
           </View>
         ) : null}
       </View>
@@ -885,7 +928,7 @@ export function MobileProjectPdfView(props: {
         visible={fullscreenOpen && Boolean(pdfLocalUri)}
         transparent={false}
         animationType="fade"
-        onRequestClose={() => setFullscreenOpen(false)}
+        onRequestClose={handleCloseFullscreen}
       >
         <View
           style={[
@@ -897,7 +940,12 @@ export function MobileProjectPdfView(props: {
             <Text style={[styles.fileName, { color: theme.colors.text, flex: 1 }]} numberOfLines={1}>
               {file.name}
             </Text>
-            <Pressable onPress={() => setFullscreenOpen(false)} hitSlop={8}>
+            <Pressable
+              onPress={handleCloseFullscreen}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.action.close')}
+            >
               <Reicon name="x" color={theme.colors.text} size={18} boxSize={22} />
             </Pressable>
           </View>
@@ -907,6 +955,7 @@ export function MobileProjectPdfView(props: {
                 localUri={pdfLocalUri}
                 name={file.name}
                 language={language}
+                bottomInset={insets.bottom}
                 targetPage={activePdfPage}
                 targetPageSeq={pdfJumpSeq}
                 onPageChange={(pg) => setActivePdfPage(pg)}
@@ -929,18 +978,41 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  pdfBody: { flex: 1, minHeight: 0 },
+  pdfActionRowPhone: {
+    paddingHorizontal: 10,
+  },
+  pdfBody: { flex: 1, minHeight: 0, position: 'relative' },
   pdfSingleCol: { flexDirection: 'column' },
   pdfWideRow: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
   pdfCanvasBox: {
     flex: 1,
     minWidth: 0,
     minHeight: 0,
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
-  notesPaneRoot: { flexDirection: 'column', minHeight: 0, overflow: 'hidden' },
+  pdfCanvasFlush: {
+    borderRadius: 0,
+    borderWidth: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  pdfCanvasHidden: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0,
+    zIndex: -1,
+  },
+  notesEditorWrap: {
+    flex: 1,
+    minHeight: 0,
+    paddingTop: 8,
+    paddingBottom: 10,
+  },
+  notesPaneRoot: { flexDirection: 'column', minHeight: 0, overflow: 'hidden', zIndex: 1 },
   notesPaneSplit: {
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,

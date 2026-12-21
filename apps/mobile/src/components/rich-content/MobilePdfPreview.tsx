@@ -18,6 +18,26 @@ import { mobileToast } from '../toast';
 import { SandboxedWebView, type SandboxedWebViewHandle, type WebViewMessageEvent } from './SandboxedWebView';
 
 const MAX_WEBVIEW_CRASH_RECOVERIES = 2;
+const MAX_CACHED_PDF_BASE64_ENTRIES = 2;
+const pdfBase64MemoryCache = new Map<string, string>();
+
+function readCachedPdfBase64(uri: string): string | null {
+  const hit = pdfBase64MemoryCache.get(uri);
+  if (!hit) return null;
+  pdfBase64MemoryCache.delete(uri);
+  pdfBase64MemoryCache.set(uri, hit);
+  return hit;
+}
+
+function writeCachedPdfBase64(uri: string, base64: string): void {
+  if (pdfBase64MemoryCache.has(uri)) pdfBase64MemoryCache.delete(uri);
+  pdfBase64MemoryCache.set(uri, base64);
+  while (pdfBase64MemoryCache.size > MAX_CACHED_PDF_BASE64_ENTRIES) {
+    const oldest = pdfBase64MemoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    pdfBase64MemoryCache.delete(oldest);
+  }
+}
 
 /**
  * Cross-platform (Android + iOS) zero-egress PDF document viewer powered by the bundled
@@ -28,6 +48,8 @@ export function MobilePdfPreview(props: {
   name: string;
   language: MobileLanguage;
   compact?: boolean;
+  active?: boolean;
+  bottomInset?: number;
   targetPage?: number;
   targetPageSeq?: number;
   onPageChange?: (page: number, totalPages: number) => void;
@@ -40,6 +62,8 @@ export function MobilePdfPreview(props: {
     name,
     language,
     compact = false,
+    active = true,
+    bottomInset = 0,
     targetPage,
     targetPageSeq,
     onPageChange,
@@ -119,6 +143,14 @@ export function MobilePdfPreview(props: {
     setTotalPages(0);
     setPage(1);
     try {
+      const cachedB64 = readCachedPdfBase64(localUri);
+      if (cachedB64) {
+        const loadedRuntime = await loadPdfWebViewRuntime();
+        if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+        setRuntime(loadedRuntime);
+        setPdfBase64(cachedB64);
+        return;
+      }
       const info = await FileSystem.getInfoAsync(localUri);
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       if (!info.exists || info.isDirectory) {
@@ -134,6 +166,7 @@ export function MobilePdfPreview(props: {
         FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 }),
       ]);
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+      writeCachedPdfBase64(localUri, base64);
       setRuntime(loadedRuntime);
       setPdfBase64(base64);
     } catch {
@@ -204,8 +237,16 @@ export function MobilePdfPreview(props: {
     sendCommand({ type: 'loadPdfCommit', transferId });
   }, [localUri, pdfBase64, readyTick, sendCommand, webViewInstanceKey]);
 
+  // Clear any active WebView text selection whenever the viewer becomes hidden (e.g., switching to Notes).
+  useEffect(() => {
+    if (active) return;
+    setSelectedQuote(null);
+    sendCommand({ type: 'clearSelection' });
+  }, [active, sendCommand]);
+
   // React ONLY to explicit programmatic jumps (`targetPageSeq`), never scroll-driven `targetPage` feedback.
   useEffect(() => {
+    if (!active) return;
     if (typeof targetPageSeq !== 'number' || targetPageSeq <= 0) return;
     if (targetPageSeq === lastHandledJumpSeqRef.current) return;
     if (totalPages <= 0) return;
@@ -216,7 +257,7 @@ export function MobilePdfPreview(props: {
     pendingJumpRef.current = null;
     pendingTargetPageRef.current = null;
     sendCommand({ type: 'goToPage', page: clamped });
-  }, [sendCommand, targetPageSeq, totalPages]);
+  }, [active, sendCommand, targetPageSeq, totalPages]);
 
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {
@@ -230,12 +271,17 @@ export function MobilePdfPreview(props: {
         setPage(msg.page);
         setTotalPages(msg.pages);
         setPasswordReason(null);
-        onPageChangeRef.current?.(msg.page, msg.pages);
+        const hasPendingJump = Boolean(pendingJumpRef.current || pendingTargetPageRef.current);
+        if (!hasPendingJump) {
+          onPageChangeRef.current?.(msg.page, msg.pages);
+        }
         if (pendingTargetPageRef.current && msg.pages > 0) {
           const desired = Math.max(1, Math.min(msg.pages, pendingTargetPageRef.current));
           pendingTargetPageRef.current = null;
           if (desired !== msg.page) {
             sendCommand({ type: 'goToPage', page: desired });
+          } else {
+            onPageChangeRef.current?.(msg.page, msg.pages);
           }
         }
         return;
@@ -500,8 +546,11 @@ export function MobilePdfPreview(props: {
           style={{ flex: 1, backgroundColor: theme.colors.background }}
         />
 
-        {loading ? (
-          <View style={[StyleSheet.absoluteFill, styles.centerState, { backgroundColor: theme.colors.background }]}>
+        {loading || (totalPages === 0 && !passwordReason) ? (
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, styles.centerState, { backgroundColor: theme.colors.background }]}
+          >
             <ActivityIndicator size="small" color={theme.colors.accent} />
             <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 10 }}>
               {tMobile(language, 'mobile.media.pdfLoading')}
@@ -603,7 +652,11 @@ export function MobilePdfPreview(props: {
         <View
           style={[
             styles.bottomToolbar,
-            { backgroundColor: theme.colors.surfaceL2, borderTopColor: theme.colors.border },
+            {
+              backgroundColor: theme.colors.surfaceL2,
+              borderTopColor: theme.colors.border,
+              paddingBottom: Math.max(8, bottomInset),
+            },
           ]}
         >
           <View style={styles.navGroup}>

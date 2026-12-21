@@ -40,6 +40,8 @@ export function MobileMarkdownEditor(props: {
   canInsertImage?: boolean;
   canAiInlineEdit?: boolean;
   uploadingImage?: boolean;
+  fillHeight?: boolean;
+  frameless?: boolean;
   jumpToOffset?: { offset: number; length?: number; seq: number } | null;
   insertSnippet?: { seq: number; text: string } | null;
   onInsertSnippetConsumed?: (seq: number) => void;
@@ -329,7 +331,7 @@ export function MobileMarkdownEditor(props: {
   ];
 
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, props.fillHeight && styles.rootFill]}>
       {props.isMarkdown && hasSelection && (props.canAiInlineEdit || props.onAskAiSelection) ? (
         <View style={styles.selectionAiBar}>
           {props.canAiInlineEdit && props.onRequestAiInlineEdit ? (
@@ -385,6 +387,7 @@ export function MobileMarkdownEditor(props: {
           horizontal
           showsHorizontalScrollIndicator={false}
           keyboardShouldPersistTaps="always"
+          style={props.fillHeight ? styles.toolbarScroll : undefined}
           contentContainerStyle={styles.toolbar}
         >
           {props.canInsertImage && props.onPickInsertImage ? (
@@ -417,12 +420,19 @@ export function MobileMarkdownEditor(props: {
 
       <TextInput
         multiline
+        scrollEnabled
         value={props.value}
         selection={pendingSelection}
         onChangeText={handleTextChange}
         onSelectionChange={handleSelectionChange}
         textAlignVertical="top"
-        style={[styles.input, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
+        style={[
+          styles.input,
+          props.fillHeight && styles.inputFill,
+          props.frameless
+            ? [styles.inputFrameless, { borderTopColor: c.border, color: c.text }]
+            : { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text },
+        ]}
       />
 
       {stats ? (
@@ -442,6 +452,13 @@ export function MobileMarkdownEditor(props: {
 const styles = StyleSheet.create({
   root: {
     gap: 8,
+  },
+  rootFill: {
+    flex: 1,
+    minHeight: 0,
+  },
+  toolbarScroll: {
+    flexGrow: 0,
   },
   toolbar: {
     gap: 6,
@@ -467,6 +484,19 @@ const styles = StyleSheet.create({
     padding: 12,
     fontSize: 14,
     lineHeight: 22,
+  },
+  inputFill: {
+    flex: 1,
+    minHeight: 180,
+  },
+  inputFrameless: {
+    borderWidth: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderRadius: 0,
+    paddingHorizontal: 2,
+    paddingTop: 10,
+    paddingBottom: 14,
+    backgroundColor: 'transparent',
   },
   statsBar: {
     flexDirection: 'row',
