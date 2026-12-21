@@ -28,6 +28,7 @@ export interface DurableOutboxEntry {
   location?: MobileLocationSnapshot;
   contextRefs?: StructuredContextRef[];
   cardAction?: MessageCardActionMeta;
+  voiceDictation?: true;
   createdAt: number;
   seq: number;
   status: DurableOutboxStatus;
@@ -51,6 +52,7 @@ export interface EnqueueOutboxInput {
   location?: MobileLocationSnapshot;
   contextRefs?: StructuredContextRef[];
   cardAction?: MessageCardActionMeta;
+  voiceDictation?: true;
   clientRequestId?: string;
   createdAt?: number;
 }
@@ -352,6 +354,8 @@ function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtl
       else delete recoveredEntry.location;
       if (normalizedCardAction) recoveredEntry.cardAction = normalizedCardAction;
       else delete recoveredEntry.cardAction;
+      if (item.voiceDictation === true) recoveredEntry.voiceDictation = true;
+      else delete recoveredEntry.voiceDictation;
       entries.push(recoveredEntry);
     }
     entries.sort((a, b) => a.seq - b.seq);
@@ -532,6 +536,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
       ...(normalizedLocation ? { location: normalizedLocation } : {}),
       ...(input.contextRefs?.length ? { contextRefs: [...input.contextRefs] } : {}),
       ...(normalizedCardAction ? { cardAction: normalizedCardAction } : {}),
+      ...(input.voiceDictation === true ? { voiceDictation: true as const } : {}),
       createdAt: input.createdAt ?? now(),
       seq: state.nextSeq,
       status: 'queued_offline',

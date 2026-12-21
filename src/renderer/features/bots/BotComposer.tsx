@@ -133,6 +133,7 @@ export function BotComposer(props: BotComposerProps) {
         setSyntheticSlashOpen(false);
       }
       if (val !== lastDraftSeen) {
+        setVoiceDictated(false);
         if (val && trackedMentions().length > 0) {
           setTrackedMentions((prev) => reconcileTrackedDraftEdit(lastDraftSeen, val, prev));
         }
@@ -810,7 +811,9 @@ export function BotComposer(props: BotComposerProps) {
     // Mid-turn steer does not carry structured contextRefs; queue via onSend when contextRefs are present.
     const fallback = combined || 'Please inspect the referenced context.';
     if (props.onSteer && contextRefs.length === 0) {
-      finalizeSteerSubmit(props.onSteer(combined, attachmentIds));
+      finalizeSteerSubmit(
+        props.onSteer(combined, attachmentIds, voiceDictated() ? { voiceDictation: true } : undefined),
+      );
     } else {
       dispatchSend(fallback, attachmentIds, contextRefs);
     }
@@ -939,6 +942,7 @@ export function BotComposer(props: BotComposerProps) {
           setSavedTrackedBeforeHistory(trackedMentions());
         }
         setHistoryIndex(nextIndex);
+        setVoiceDictated(false);
         const validAttachmentIds = new Set(props.stagedAttachments.map((item) => item.id));
         const hydrated = hydrateWireToDraft(props.userHistory[nextIndex] ?? '', { validAttachmentIds });
         applyDraftWithCaret(hydrated.text, hydrated.tracked, hydrated.text.length);
@@ -950,6 +954,7 @@ export function BotComposer(props: BotComposerProps) {
         event.preventDefault();
         const nextIndex = historyIndex() - 1;
         setHistoryIndex(nextIndex);
+        setVoiceDictated(false);
         if (nextIndex < 0) {
           const restoredText = savedDraftBeforeHistory();
           applyDraftWithCaret(restoredText, savedTrackedBeforeHistory(), restoredText.length);

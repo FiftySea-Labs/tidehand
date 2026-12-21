@@ -587,7 +587,11 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
     );
   }
 
-  async function steer(messageText: string, attachmentIds: string[]): Promise<boolean> {
+  async function steer(
+    messageText: string,
+    attachmentIds: string[],
+    options?: { voiceDictation?: true },
+  ): Promise<boolean> {
     const sid = resolvedSessionId();
     if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return false;
     let succeeded = false;
@@ -599,6 +603,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
           sessionId: sid,
           text: messageText,
           ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+          ...(options?.voiceDictation === true ? { voiceDictation: true } : {}),
         });
       },
       (res) => {

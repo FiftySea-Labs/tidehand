@@ -706,7 +706,11 @@ export function BotPage(props: BotPageProps) {
   const send = optimisticSend.send;
 
   const steerOutbox = new Map<string, string>();
-  async function steer(messageText: string, attachmentIds: string[]): Promise<boolean> {
+  async function steer(
+    messageText: string,
+    attachmentIds: string[],
+    options?: { voiceDictation?: true },
+  ): Promise<boolean> {
     const sid = selected();
     if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return false;
     const steerKey = `${props.bot.id}:${sid}:${messageText}:${attachmentIds.join(',')}`;
@@ -731,6 +735,7 @@ export function BotPage(props: BotPageProps) {
           requestId: reqId,
           text: messageText,
           ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+          ...(options?.voiceDictation === true ? { voiceDictation: true } : {}),
         }).catch((err) => {
           if (!isUncertainSteerError(err)) steerOutbox.delete(steerKey);
           throw err;
@@ -744,13 +749,10 @@ export function BotPage(props: BotPageProps) {
         setStagedAnnotations({});
         setReplyTo(undefined);
         refreshHostScopes(BOT_SEND_REFRESH_SCOPES);
-        if (result.delivery === 'steered') {
-          showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
-        } else if (result.delivery === 'queued' && result.reason === 'STEER_UNSUPPORTED') {
+        if (result.delivery === 'steered') showNotice(t('desktop.bots.steeredActiveTurn2'), undefined, 'success');
+        else if (result.delivery === 'queued' && result.reason === 'STEER_UNSUPPORTED')
           showNotice(t('desktop.bots.engineDoesNotSupportMid'), undefined, 'warning');
-        } else if (result.delivery === 'queued') {
-          showNotice(t('desktop.bots.queuedFirstForNextTurn'));
-        }
+        else if (result.delivery === 'queued') showNotice(t('desktop.bots.queuedFirstForNextTurn'));
       },
       { refreshScopes: false },
     );
@@ -769,12 +771,7 @@ export function BotPage(props: BotPageProps) {
     if (inProgress() || props.bot.archived || session()?.archived) return;
     setDismissedFailedRunId(null);
     void action.execute(
-      () =>
-        invoke('conversations.retry', {
-          botId: props.bot.id,
-          runId,
-          requestId: requestId(),
-        }),
+      () => invoke('conversations.retry', { botId: props.bot.id, runId, requestId: requestId() }),
       refreshHostViews,
     );
   }

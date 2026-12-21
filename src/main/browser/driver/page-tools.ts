@@ -494,7 +494,12 @@ export async function executeBrowserScreenshot(
         // Headless fallback (when nativeImage encoder is unavailable) or still-oversized capture.
         for (const quality of [82, 65]) {
           const jpegTry = await page
-            .screenshot({ type: 'jpeg', quality, fullPage: !fullPageFallback && fullPage })
+            .screenshot({
+              type: 'jpeg',
+              quality,
+              fullPage: !fullPageFallback && fullPage,
+              timeout: SCREENSHOT_FALLBACK_TIMEOUT_MS,
+            })
             .catch(() => null);
           if (jpegTry && jpegTry.byteLength <= TARGET_BROWSER_SCREENSHOT_BYTES) {
             finalBytes = jpegTry;

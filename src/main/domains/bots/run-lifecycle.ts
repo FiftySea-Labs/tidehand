@@ -834,8 +834,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           ? { explicitRouteSwitchEligible: true }
           : {}),
         ...(hasTrailingUnansweredTurns ? { hasTrailingUnansweredTurns: true } : {}),
-        ...(hasImages ? { hasImages: true } : {}),
-        ...(currentTurnHasImages ? { currentTurnHasImages: true } : {}),
+        ...(hasImages || currentTurnHasImages ? { hasImages: true, currentTurnHasImages } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
       },
     };

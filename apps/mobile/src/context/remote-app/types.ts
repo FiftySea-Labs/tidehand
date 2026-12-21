@@ -289,6 +289,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     location?: MobileLocationSnapshot,
     contextRefs?: StructuredContextRef[],
     cardAction?: MessageCardActionMeta,
+    options?: { voiceDictation?: true },
   ) => Promise<
     | {
         sessionId?: string;
@@ -312,6 +313,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     sessionId: string,
     runId: string | undefined,
     text: string,
+    options?: { voiceDictation?: true },
   ) => Promise<{
     delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
     runId?: string;

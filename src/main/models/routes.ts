@@ -358,7 +358,8 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
     )
       candidate.reason = 'MODEL_CONCURRENCY_LIMIT';
     else if (options.tools && !modelSupportsTools(connection, model)) candidate.reason = 'MODEL_TOOLS_UNVERIFIED';
-    else if (options.images && modelExplicitlyRejectsImages(model)) candidate.reason = 'MODEL_IMAGES_UNSUPPORTED';
+    else if (options.images && modelExplicitlyRejectsImages(model, connection, options.dataRoot))
+      candidate.reason = 'MODEL_IMAGES_UNSUPPORTED';
     else {
       const effectiveReserve =
         selection.kind === 'direct' ? 0 : Math.max(effective?.reservePercent ?? 0, accountPool?.reservePercent ?? 0);
@@ -396,7 +397,8 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
   );
   if (effective?.preferImages && options.images) {
     const vision = available.filter(
-      (candidate) => (candidate.model?.overrides?.images ?? candidate.model?.images) === true,
+      (candidate) =>
+        resolveEffectiveModelVisionSupport(candidate.model, candidate.connection, options.dataRoot) === true,
     );
     if (vision.length) available = vision;
   }

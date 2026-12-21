@@ -523,6 +523,13 @@ export function tokenizeShell(command: string): {
             j += 2 + hex.length;
             continue;
           }
+          if (esc === 'U' && /^[0-9a-fA-F]{1,8}/.test(command.slice(j + 2, j + 10))) {
+            const hex = /^[0-9a-fA-F]{1,8}/.exec(command.slice(j + 2, j + 10))![0]!;
+            const cp = Number.parseInt(hex, 16);
+            if (cp <= 0x10ffff) current += String.fromCodePoint(cp);
+            j += 2 + hex.length;
+            continue;
+          }
           if (esc === 'n') {
             current += '\n';
             j += 2;
@@ -556,6 +563,13 @@ export function tokenizeShell(command: string): {
         break;
       }
       i = j;
+      continue;
+    }
+    // Bash localized double-quoted strings `$"..."` evaluate equivalently to `"..."`.
+    if (ch === '$' && next === '"') {
+      quote = '"';
+      currentHasWord = true;
+      i += 2;
       continue;
     }
     if (ch === '\\' && next !== undefined) {
@@ -754,4 +768,49 @@ export function unwrapCommand(words: string[]): { bin: string; args: string[]; i
     args: words.slice(idx + 1),
     isEnvOnly: false,
   };
+}
+
+export function extractPosixOperands(args: readonly string[]): string[] {
+  const operands: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) continue;
+    operands.push(arg);
+  }
+  return operands;
+}
+
+export function extractWindowsDeleteOperands(args: readonly string[]): string[] {
+  const operands: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    // Windows & MSYS2 style switches: `/s`, `/q`, `//s`, `//q`, `-f`
+    if (!afterDoubleDash && (/^\/\/?[A-Za-z](?::|$)/.test(arg) || arg.startsWith('-'))) {
+      continue;
+    }
+    operands.push(arg);
+  }
+  return operands;
+}
+
+export function extractCmdNestedCommand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (/^\/\/?[ckr]$/i.test(arg)) {
+      const rest = args
+        .slice(i + 1)
+        .join(' ')
+        .trim();
+      return rest || undefined;
+    }
+  }
+  return undefined;
 }

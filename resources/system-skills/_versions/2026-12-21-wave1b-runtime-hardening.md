@@ -1,6 +1,7 @@
 # 2026-12-21 — Wave 1B Runtime, Voice, Browser & Shell Guard Hardening
 
 ## Changes
+
 - **Built-in Browser (`tidehand-browser-automation`)**:
   - Added optional `format` (`png` | `jpeg`) and `quality` (`40`–`95`) parameters to `browser_screenshot`.
   - Automatically compresses screenshots exceeding `4.5 MiB` into JPEG (`<= 4.5 MiB`) using the desktop native image encoder or Playwright JPEG fallback, throwing `BROWSER_SCREENSHOT_TOO_LARGE` when raw captures exceed `24 MiB` and cannot be compressed.

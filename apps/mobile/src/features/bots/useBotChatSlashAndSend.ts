@@ -51,6 +51,7 @@ export function useBotChatSlashAndSend(params: {
   inputRef: React.RefObject<TextInput | null>;
   postSendGuard?: PostSendClearGuard;
   stopVoiceDictation?: () => void;
+  voiceDictatedRef?: { current: boolean };
   ensureActiveSessionId: () => Promise<string | undefined>;
   handleCreateSession: () => Promise<void>;
   handleOpenModelPicker: () => Promise<void>;
@@ -102,6 +103,7 @@ export function useBotChatSlashAndSend(params: {
     inputRef,
     postSendGuard: externalPostSendGuard,
     stopVoiceDictation,
+    voiceDictatedRef,
     ensureActiveSessionId,
     handleCreateSession,
     handleOpenModelPicker,
@@ -131,6 +133,12 @@ export function useBotChatSlashAndSend(params: {
 
   const draftRef = useRef(draft ?? '');
   draftRef.current = draft ?? '';
+  useEffect(() => {
+    if (!draft?.trim() && voiceDictatedRef) voiceDictatedRef.current = false;
+  }, [draft, voiceDictatedRef]);
+  useEffect(() => {
+    if (voiceDictatedRef) voiceDictatedRef.current = false;
+  }, [botId, resolvedSessionId, voiceDictatedRef]);
   const [sendCommitState, setSendCommitState] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
   const internalPostSendGuardRef = useRef<PostSendClearGuard | null>(null);
   if (!externalPostSendGuard && !internalPostSendGuardRef.current) {
@@ -330,6 +338,7 @@ export function useBotChatSlashAndSend(params: {
         return;
       }
       const locationToSend = attachedLocation ?? undefined;
+      const wasVoiceDictated = voiceDictatedRef?.current === true;
       const rollbackSnapshot = {
         draft: draft ?? rawText,
         trackedMentions: [...composerKit.trackedMentions],
@@ -338,6 +347,7 @@ export function useBotChatSlashAndSend(params: {
         location: attachedLocation,
         quote: quotedMessage,
         editingId: editTargetId,
+        voiceDictated: wasVoiceDictated,
       };
       const committedDraftText = rollbackSnapshot.draft.trim();
       const hasPayloadExtras = Boolean(
@@ -375,6 +385,7 @@ export function useBotChatSlashAndSend(params: {
 
       setDraft('');
       draftRef.current = '';
+      if (voiceDictatedRef) voiceDictatedRef.current = false;
       composerKit.clearComposerState();
       setAttachments([]);
       setAttachedLocation(null);
@@ -397,7 +408,13 @@ export function useBotChatSlashAndSend(params: {
         }
 
         if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
-          const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
+          const res = await steerOrQueueBotMessage(
+            botId,
+            targetSessionId,
+            activeStreamRunId,
+            text,
+            wasVoiceDictated ? { voiceDictation: true } : undefined,
+          );
           if (res.delivery === 'queued_offline') {
             flashNotice(tMobile(language, 'mobile.bots.outboxWaitingForConnection'));
           } else if (res.delivery !== 'answered_input') {
@@ -423,6 +440,8 @@ export function useBotChatSlashAndSend(params: {
           attachmentPreviews.length ? attachmentPreviews : undefined,
           locationToSend,
           mergedContextRefs.length ? mergedContextRefs : undefined,
+          undefined,
+          wasVoiceDictated ? { voiceDictation: true } : undefined,
         );
         const resolvedNextSessionId = sendResult?.sessionId ?? targetSessionId;
         if (resolvedNextSessionId && resolvedNextSessionId !== targetSessionId) {
@@ -463,6 +482,7 @@ export function useBotChatSlashAndSend(params: {
           setAttachedLocation(rollbackSnapshot.location);
           setQuotedMessage(rollbackSnapshot.quote);
           setEditingMessageId(rollbackSnapshot.editingId);
+          if (voiceDictatedRef && rollbackSnapshot.voiceDictated) voiceDictatedRef.current = true;
         }
         throw sendErr;
       }
@@ -500,6 +520,7 @@ export function useBotChatSlashAndSend(params: {
     (target: MobileChatMessage) => {
       if (target.role !== 'user' || (!target.text.trim() && !target.location)) return;
       setEditingMessageId(target.id);
+      if (voiceDictatedRef) voiceDictatedRef.current = false;
       composerKit.clearComposerState();
       setDraft(target.text);
       composerKit.onChangeText(target.text);

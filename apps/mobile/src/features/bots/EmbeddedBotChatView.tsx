@@ -383,6 +383,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     removeAttachment,
     handleVoiceToggle,
     stopVoiceDictation,
+    voiceDictatedRef,
   } = useBotAttachmentMedia({
     botId,
     projectId,
@@ -753,6 +754,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     onUserSend: scrollToBottom.onUserSend,
     inputRef,
     stopVoiceDictation,
+    voiceDictatedRef,
     ensureActiveSessionId: async () => {
       if (resolvedSessionId || !botId) return resolvedSessionId;
       const guard = sessionGuardRef.current!;
@@ -800,6 +802,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   useEffect(() => {
     if (!onRegisterDraftSetter) return;
     onRegisterDraftSetter((next: string) => {
+      voiceDictatedRef.current = false;
       setDraft(next);
       composerKit.onChangeText(next);
       setTimeout(() => inputRef.current?.focus(), 40);
@@ -829,11 +832,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   });
 
   const handleHeaderBackOrToggleSidebar = useCallback(() => {
-    if (shell.geometry.showRail) {
-      shell.toggleSidebar();
-    } else {
-      router.back();
-    }
+    if (shell.geometry.showRail) shell.toggleSidebar();
+    else router.back();
   }, [router, shell]);
   const handleOpenSessions = useCallback(() => setShowSessions(true), []);
   const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);

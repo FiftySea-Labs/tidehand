@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { HostError, type PreparedRun, type PromptMessage } from '../../shared/host';
+import { HostError, type Item, type PreparedRun, type PromptMessage, type Store } from '../../shared/host';
 import { executeBrowserScreenshot, TARGET_BROWSER_SCREENSHOT_BYTES } from '../browser/driver/page-tools';
 import {
   buildVoiceDictationTurnContextSection,
@@ -12,8 +12,37 @@ import {
 } from '../context/turn-context';
 import { assertSteerVisionCapability, assertVisionCapabilityBeforeSend } from '../models/dispatch-handoff';
 import { resolveModelMetadata } from '../models/metadata-catalog';
-import { modelExplicitlyRejectsImages, resolveEffectiveModelVisionSupport } from '../models/routes';
+import {
+  modelExplicitlyRejectsImages,
+  resolve as resolveModelRoute,
+  resolveEffectiveModelVisionSupport,
+  TABLE as MODEL_TABLE,
+} from '../models/routes';
 import type { Connection, Model } from '../models/types';
+
+function createMemoryStore(): Store {
+  const tables = new Map<string, Map<string, Item>>();
+  const table = (name: string) => {
+    let map = tables.get(name);
+    if (!map) {
+      map = new Map<string, Item>();
+      tables.set(name, map);
+    }
+    return map;
+  };
+  return {
+    list: <T extends Item>(name: string) => [...table(name).values()] as T[],
+    get: <T extends Item>(name: string, id: string) => table(name).get(id) as T | undefined,
+    put: <T extends Item>(name: string, item: T) => {
+      table(name).set(item.id, item);
+      return item;
+    },
+    remove: (name: string, id: string) => {
+      table(name).delete(id);
+    },
+    transaction: <T>(fn: () => T) => fn(),
+  } as Store;
+}
 import { registerImageEncoder } from '../platform/image-encoder';
 import { assessShellCommand } from '../policy/shell-guard';
 import { parseSherpaResult } from './dictation/local-worker';
@@ -136,6 +165,18 @@ describe('Wave 1B: vision pre-send guard', () => {
     assert.doesNotThrow(() =>
       assertSteerVisionCapability({ role: 'user', content: 'text steer' }, deepseekConn, persistedTextOnly),
     );
+
+    // Route resolution must also reject persisted text-only models (model.images === undefined)
+    // via catalog lookup when options.images === true, and allow them when options.images === false.
+    const store = createMemoryStore();
+    store.put(MODEL_TABLE.connection, deepseekConn);
+    store.put(MODEL_TABLE.model, persistedTextOnly);
+    const directSel = { kind: 'direct' as const, connectionId: deepseekConn.id, modelId: persistedTextOnly.modelId };
+    const blockedRoute = resolveModelRoute(store, directSel, { images: true });
+    assert.equal(blockedRoute.picked, undefined);
+    assert.equal(blockedRoute.candidates[0]?.reason, 'MODEL_IMAGES_UNSUPPORTED');
+    const allowedRoute = resolveModelRoute(store, directSel, { images: false });
+    assert.ok(allowedRoute.picked, 'text-only follow-up must remain eligible on persisted text-only model');
   });
 });
 
@@ -184,8 +225,15 @@ describe('Wave 1B: browser screenshot auto-compression', () => {
     try {
       const bigPng = Buffer.alloc(TARGET_BROWSER_SCREENSHOT_BYTES + 250_000, 7);
       const smallJpeg = Buffer.alloc(180_000, 3);
+      const seenJpegTimeouts: Array<number | undefined> = [];
       const fakePage = {
-        screenshot: async (opts: { type?: string; fullPage?: boolean }) => (opts.type === 'jpeg' ? smallJpeg : bigPng),
+        screenshot: async (opts: { type?: string; fullPage?: boolean; timeout?: number }) => {
+          if (opts.type === 'jpeg') {
+            seenJpegTimeouts.push(opts.timeout);
+            return smallJpeg;
+          }
+          return bigPng;
+        },
         title: async () => 'Big Dashboard',
         url: () => 'https://example.com/report',
       };
@@ -211,6 +259,7 @@ describe('Wave 1B: browser screenshot auto-compression', () => {
       assert.equal(resHeadless.compressed, true);
       assert.equal(resHeadless.bytes, smallJpeg.byteLength);
       assert.ok(String(resHeadless.path).endsWith('.jpg'));
+      assert.ok(seenJpegTimeouts.length > 0 && seenJpegTimeouts.every((t) => typeof t === 'number' && t > 0));
     } finally {
       registerImageEncoder(null);
       rmSync(tempDir, { recursive: true, force: true });
@@ -233,8 +282,16 @@ describe('Wave 1B: shell deletion guard hardening', () => {
       'cmd.exe /c "del /s /q C:\\\\*.*"',
       "rm -rf $'/'",
       "rm -rf $'\\x2f'",
+      "rm -rf $'\\U0000002f'",
+      'rm -rf $"/"',
+      'rm -rf /**/*',
+      'cd / && bash -c "rm -rf *"',
+      'cd / && find . -delete',
+      'cd / && exec rm -rf *',
+      'cd / && eval "rm -rf *"',
       'bash -c "bash -c \\"rm -rf \'/\'\\""',
       'bash -c "python3 -c \'import shutil; shutil.rmtree(\\"/\\")\'"',
+      'python3 -c "import subprocess; subprocess.run(\'cmd /c rd /s /q C:\\\\\')"',
     ];
     for (const cmd of catastrophicCases) {
       const res = assessShellCommand(cmd, '/tmp/workspace');
