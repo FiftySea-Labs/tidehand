@@ -16,7 +16,7 @@ export type LocalRunner = (params: {
   language: DictationLanguage;
   wavPath: string;
   signal?: AbortSignal;
-}) => Promise<string>;
+}) => Promise<string | SherpaParsedResult>;
 
 function defaultThreads(): number {
   const cpus = typeof availableParallelism === 'function' ? availableParallelism() : 4;
@@ -67,20 +67,34 @@ export function buildSherpaCliArgs(params: {
   return args;
 }
 
+export interface SherpaParsedResult {
+  text: string;
+  tokens?: number;
+}
+
 /**
- * Extracts recognized transcript text from `sherpa-onnx-offline` output.
- * Depending on build version, sherpa-onnx emits the JSON result line (`{"text":"..."}`) to `stderr` or `stdout`.
+ * Extracts recognized transcript text and optional token count from `sherpa-onnx-offline` output.
+ * Depending on build version, sherpa-onnx emits the JSON result line (`{"text":"...","tokens":[...]}`)
+ * to `stderr` or `stdout`.
  */
-export function parseSherpaOutput(stdout: string, stderr: string): string {
+export function parseSherpaResult(stdout: string, stderr: string): SherpaParsedResult {
   const combinedLines = [...stdout.split(/\r?\n/), ...stderr.split(/\r?\n/)].map((line) => line.trim()).filter(Boolean);
 
   for (let i = combinedLines.length - 1; i >= 0; i--) {
     const line = combinedLines[i]!;
     if (!line.startsWith('{') || !line.endsWith('}')) continue;
     try {
-      const parsed = JSON.parse(line) as { text?: unknown };
+      const parsed = JSON.parse(line) as { text?: unknown; tokens?: unknown };
       if (typeof parsed.text === 'string') {
-        return parsed.text.trim();
+        const tokenCount = Array.isArray(parsed.tokens)
+          ? parsed.tokens.length
+          : typeof parsed.tokens === 'number' && Number.isFinite(parsed.tokens)
+            ? parsed.tokens
+            : undefined;
+        return {
+          text: parsed.text.trim(),
+          ...(tokenCount !== undefined ? { tokens: tokenCount } : {}),
+        };
       }
     } catch {
       // Continue scanning earlier JSON lines.
@@ -92,7 +106,14 @@ export function parseSherpaOutput(stdout: string, stderr: string): string {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  return stdoutLines[stdoutLines.length - 1] ?? '';
+  return { text: stdoutLines[stdoutLines.length - 1] ?? '' };
+}
+
+/**
+ * Extracts recognized transcript text from `sherpa-onnx-offline` output.
+ */
+export function parseSherpaOutput(stdout: string, stderr: string): string {
+  return parseSherpaResult(stdout, stderr).text;
 }
 
 function defaultSherpaRunner(params: {
@@ -101,7 +122,7 @@ function defaultSherpaRunner(params: {
   language: DictationLanguage;
   wavPath: string;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<SherpaParsedResult> {
   const { paths, modelId, language, wavPath, signal } = params;
   if (!existsSync(paths.runtimeBin)) {
     return Promise.reject(new HostError('DICTATION_LOCAL_BINARY_MISSING'));
@@ -133,7 +154,7 @@ function defaultSherpaRunner(params: {
           reject(new HostError('DICTATION_LOCAL_INFERENCE_FAILED', { detail: errTail || 'exit-error' }));
           return;
         }
-        resolve(parseSherpaOutput(stdout, stderr));
+        resolve(parseSherpaResult(stdout, stderr));
       },
     );
     if (signal) {
@@ -189,7 +210,7 @@ export function createLocalDictationWorker(options?: {
     modelId: DictationLocalModelId;
     language: DictationLanguage;
     signal?: AbortSignal;
-  }): Promise<{ text: string }> {
+  }): Promise<SherpaParsedResult> {
     const tempDir = mkdtempSync(join(tmpdir(), 'tidehand-dictation-'));
     const wavPath = join(tempDir, 'input.wav');
     try {
@@ -198,7 +219,7 @@ export function createLocalDictationWorker(options?: {
         warm = true;
         options?.onStateChange?.();
       }
-      const text = await runner({
+      const rawResult = await runner({
         paths: params.paths,
         modelId: params.modelId,
         language: params.language,
@@ -206,7 +227,14 @@ export function createLocalDictationWorker(options?: {
         signal: params.signal,
       });
       scheduleIdleUnload();
-      return { text: text.trim() };
+      const parsed: SherpaParsedResult =
+        typeof rawResult === 'string'
+          ? { text: rawResult.trim() }
+          : {
+              text: rawResult.text.trim(),
+              ...(rawResult.tokens !== undefined ? { tokens: rawResult.tokens } : {}),
+            };
+      return parsed;
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

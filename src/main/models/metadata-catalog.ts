@@ -323,7 +323,8 @@ function getPiSpecsIndex(): MetadataIndex {
       const meta: ResolvedModelMetadata = {
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(maxOutput !== undefined ? { maxOutput } : {}),
-        ...(spec.i === 1 ? { images: true } : {}),
+        // `pi-model-specs.json` omits `i` for text-only models (only `i: 1` is serialized for vision models).
+        images: spec.i === 1,
         ...(spec.r === 1 ? { reasoning: true } : {}),
         ...(spec.a === 1 ? { forceAdaptiveThinking: true } : {}),
         source: 'pi_ai_bundled',

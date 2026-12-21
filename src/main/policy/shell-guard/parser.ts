@@ -496,6 +496,82 @@ export function tokenizeShell(command: string): {
     }
 
     // Unquoted mode
+    // Decode ANSI-C quoted strings `$'...'` so obfuscated targets like `rm -rf $'/'` or `$'\x2f'`
+    // cannot evade catastrophic path checks.
+    if (ch === '$' && next === "'") {
+      currentHasWord = true;
+      let j = i + 2;
+      let closed = false;
+      while (j < command.length) {
+        const c = command[j]!;
+        if (c === "'") {
+          closed = true;
+          j += 1;
+          break;
+        }
+        if (c === '\\' && j + 1 < command.length) {
+          const esc = command[j + 1]!;
+          if (esc === 'x' && /^[0-9a-fA-F]{1,2}/.test(command.slice(j + 2, j + 4))) {
+            const hex = /^[0-9a-fA-F]{1,2}/.exec(command.slice(j + 2, j + 4))![0]!;
+            current += String.fromCharCode(Number.parseInt(hex, 16));
+            j += 2 + hex.length;
+            continue;
+          }
+          if (esc === 'u' && /^[0-9a-fA-F]{1,4}/.test(command.slice(j + 2, j + 6))) {
+            const hex = /^[0-9a-fA-F]{1,4}/.exec(command.slice(j + 2, j + 6))![0]!;
+            current += String.fromCharCode(Number.parseInt(hex, 16));
+            j += 2 + hex.length;
+            continue;
+          }
+          if (esc === 'U' && /^[0-9a-fA-F]{1,8}/.test(command.slice(j + 2, j + 10))) {
+            const hex = /^[0-9a-fA-F]{1,8}/.exec(command.slice(j + 2, j + 10))![0]!;
+            const cp = Number.parseInt(hex, 16);
+            if (cp <= 0x10ffff) current += String.fromCodePoint(cp);
+            j += 2 + hex.length;
+            continue;
+          }
+          if (esc === 'n') {
+            current += '\n';
+            j += 2;
+            continue;
+          }
+          if (esc === 'r') {
+            current += '\r';
+            j += 2;
+            continue;
+          }
+          if (esc === 't') {
+            current += '\t';
+            j += 2;
+            continue;
+          }
+          if (/^[0-7]{1,3}/.test(command.slice(j + 1, j + 4))) {
+            const oct = /^[0-7]{1,3}/.exec(command.slice(j + 1, j + 4))![0]!;
+            current += String.fromCharCode(Number.parseInt(oct, 8) & 0xff);
+            j += 1 + oct.length;
+            continue;
+          }
+          current += esc;
+          j += 2;
+          continue;
+        }
+        current += c;
+        j += 1;
+      }
+      if (!closed) {
+        quote = "'";
+        break;
+      }
+      i = j;
+      continue;
+    }
+    // Bash localized double-quoted strings `$"..."` evaluate equivalently to `"..."`.
+    if (ch === '$' && next === '"') {
+      quote = '"';
+      currentHasWord = true;
+      i += 2;
+      continue;
+    }
     if (ch === '\\' && next !== undefined) {
       if (next !== '\n') {
         current += next;
@@ -633,7 +709,8 @@ export function isSegmentSeparator(op: string): boolean {
 
 export function basenameOf(word: string): string {
   const idx = Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\'));
-  return (idx >= 0 ? word.slice(idx + 1) : word).toLowerCase();
+  const base = (idx >= 0 ? word.slice(idx + 1) : word).toLowerCase();
+  return base.replace(/\.(?:exe|cmd|bat)$/i, '');
 }
 
 export function unwrapCommand(words: string[]): { bin: string; args: string[]; isEnvOnly: boolean } {
@@ -691,4 +768,49 @@ export function unwrapCommand(words: string[]): { bin: string; args: string[]; i
     args: words.slice(idx + 1),
     isEnvOnly: false,
   };
+}
+
+export function extractPosixOperands(args: readonly string[]): string[] {
+  const operands: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) continue;
+    operands.push(arg);
+  }
+  return operands;
+}
+
+export function extractWindowsDeleteOperands(args: readonly string[]): string[] {
+  const operands: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    // Windows & MSYS2 style switches: `/s`, `/q`, `//s`, `//q`, `-f`
+    if (!afterDoubleDash && (/^\/\/?[A-Za-z](?::|$)/.test(arg) || arg.startsWith('-'))) {
+      continue;
+    }
+    operands.push(arg);
+  }
+  return operands;
+}
+
+export function extractCmdNestedCommand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (/^\/\/?[ckr]$/i.test(arg)) {
+      const rest = args
+        .slice(i + 1)
+        .join(' ')
+        .trim();
+      return rest || undefined;
+    }
+  }
+  return undefined;
 }

@@ -35,7 +35,7 @@ export interface BotComposerProps {
     sessionModelOverride?: ModelSelection,
     composerControl?: BotComposerSendControl,
   ) => ComposerSubmitResult;
-  onSteer?: (text: string, attachmentIds: string[]) => ComposerSubmitResult;
+  onSteer?: (text: string, attachmentIds: string[], options?: { voiceDictation?: true }) => ComposerSubmitResult;
   onStop: () => void;
   onNewConversation: () => void;
   onCompact?: (focus?: string) => void;

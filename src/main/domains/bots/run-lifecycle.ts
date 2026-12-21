@@ -43,7 +43,7 @@ import {
   selectHistoryWithinBudget,
 } from '../context';
 import { clearEphemeralRunClientContext, getEphemeralRunClientContext } from '../device-location-tool';
-import { buildMobileTurnContextSection, resolveRunTurnInstruction } from './message-location';
+import { buildTurnInputContextSections, resolveRunTurnInstruction } from './message-location';
 import { formatCheckScriptPromptBlock, recordGuardBaseline } from '../flow-guard';
 import { buildScheduleReportedFailurePatch, consumeScheduleFailureStage } from '../tools/flow-runtime-tools';
 import { localDateString, type Memory } from '../memory-model';
@@ -566,12 +566,15 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ],
       });
     }
-    const mobileContextSection = buildMobileTurnContextSection({
-      session,
-      ephemeralClientContext: getEphemeralRunClientContext(run.id),
-      ownMessage,
-    });
-    if (mobileContextSection) turnContextSections.push(mobileContextSection);
+    turnContextSections.push(
+      ...buildTurnInputContextSections({
+        session,
+        ephemeralClientContext: getEphemeralRunClientContext(run.id),
+        ownMessage,
+        inputVoiceDictation: input.voiceDictation,
+        userText: current,
+      }),
+    );
     turnContextSections.push(
       ...collectBotProjectTurnContextSections({
         store,
@@ -695,11 +698,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       current,
       currentParts,
     }));
-    const hasImages =
-      resolvedAttachments.hasImages ||
-      resolvedPriorRunImages.length > 0 ||
-      resolvedTrailingSteerImages.length > 0 ||
-      historyHasImages;
+    const currentTurnHasImages =
+      resolvedAttachments.hasImages || resolvedPriorRunImages.length > 0 || resolvedTrailingSteerImages.length > 0;
+    const hasImages = currentTurnHasImages || historyHasImages;
 
     const memoryReadsAllowed = memoryAllowed && !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
     const promptMemoryReads: MemoryReadReceipt[] = (() => {
@@ -833,7 +834,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           ? { explicitRouteSwitchEligible: true }
           : {}),
         ...(hasTrailingUnansweredTurns ? { hasTrailingUnansweredTurns: true } : {}),
-        ...(hasImages ? { hasImages: true } : {}),
+        ...(hasImages || currentTurnHasImages ? { hasImages: true, currentTurnHasImages } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
       },
     };
