@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform, Text, View, type ViewStyle } from 'react-native';
+import { Platform, Pressable, Text, type ViewStyle } from 'react-native';
 import { parsePdfPageCitations } from '@tidehand/composer-kit';
 import { resolveInlineChipTextLayout } from '../../features/bots/inlineTextLayout';
 import type { MobileTheme } from '../../theme/tokens';
@@ -30,24 +30,29 @@ export function renderTextWithPdfCitations(params: {
     if (cite.start > cursor) {
       pieces.push(<React.Fragment key={`${keyPrefix}-t-${cIdx}`}>{text.slice(cursor, cite.start)}</React.Fragment>);
     }
+    let lastFiredAt = 0;
+    const handlePress = () => {
+      const now = Date.now();
+      if (now - lastFiredAt < 250) return;
+      lastFiredAt = now;
+      onOpenPdfCitation({
+        ...(cite.fileName ? { fileName: cite.fileName } : {}),
+        page: cite.page,
+        ...(cite.endPage !== undefined ? { endPage: cite.endPage } : {}),
+      });
+    };
     pieces.push(
-      <Text
-        key={`${keyPrefix}-c-${cIdx}`}
-        onPress={() =>
-          onOpenPdfCitation({
-            ...(cite.fileName ? { fileName: cite.fileName } : {}),
-            page: cite.page,
-            ...(cite.endPage !== undefined ? { endPage: cite.endPage } : {}),
-          })
-        }
-      >
-        <View
-          pointerEvents="none"
+      <Text key={`${keyPrefix}-c-${cIdx}`} onPress={handlePress}>
+        <Pressable
+          onPress={handlePress}
+          accessibilityRole="button"
+          accessibilityLabel={cite.label}
           style={[
             chipStyle,
             {
               backgroundColor: theme.colors.surfaceL2,
               borderColor: theme.colors.border,
+              transform: [{ translateY: Platform.OS === 'ios' ? 4 : 2.5 }],
             },
           ]}
         >
@@ -64,7 +69,7 @@ export function renderTextWithPdfCitations(params: {
           >
             {cite.label}
           </Text>
-        </View>
+        </Pressable>
       </Text>,
     );
     cursor = cite.end;

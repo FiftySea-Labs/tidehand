@@ -474,6 +474,7 @@ describe('pdfWebViewHtml', () => {
     assert.ok(html.includes('color:transparent'));
     assert.ok(html.includes('ResizeObserver'));
     assert.ok(html.includes('clearSelection'));
+    assert.ok(html.includes('programmaticScrollUntil'));
   });
 
   it('inflates the real bundled pdf.cgz artifact cleanly', () => {

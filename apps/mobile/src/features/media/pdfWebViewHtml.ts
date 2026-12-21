@@ -196,6 +196,8 @@ export function buildPdfWebViewHtml(params: {
   var resizeTimer = 0;
   var selTimer = 0;
   var lastSelKey = "";
+  var programmaticScrollUntil = 0;
+  var pendingGoToPage = 0;
   var cjkSpaceRe = /([\\u3000-\\u303f\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef])[ \\t]+([\\u3000-\\u303f\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef])/g;
 
   function normalizeSelection(raw){
@@ -205,7 +207,7 @@ export function buildPdfWebViewHtml(params: {
   }
 
   function getAvailWidth(){
-    return Math.max(220, (viewportEl.clientWidth || window.innerWidth || 360) - 12);
+    return Math.max(220, (viewportEl.clientWidth || window.innerWidth || 360) - 8);
   }
 
   function applyFindHighlightToSlot(slot){
@@ -404,6 +406,7 @@ export function buildPdfWebViewHtml(params: {
 
   function updateCurrentPageFromScroll(){
     if (totalPages <= 0) return;
+    if (Date.now() < programmaticScrollUntil) return;
     var mid = viewportEl.scrollTop + viewportEl.clientHeight * 0.35;
     var best = currentPage;
     for (var p = 1; p <= totalPages; p++) {
@@ -592,6 +595,7 @@ export function buildPdfWebViewHtml(params: {
         var estH = Math.max(160, Math.floor(defaultH * fitScale));
 
         observer = new IntersectionObserver(function(entries){
+          if ((viewportEl.clientWidth || 0) <= 0 || (viewportEl.clientHeight || 0) <= 0) return;
           for (var i = 0; i < entries.length; i++) {
             var entry = entries[i];
             var pNum = Number(entry.target.getAttribute("data-page"));
@@ -697,10 +701,38 @@ export function buildPdfWebViewHtml(params: {
     });
   }
 
+  function jumpToPageNow(pageNum){
+    if (totalPages <= 0) return;
+    var target = Math.max(1, Math.min(totalPages, Math.floor(pageNum)));
+    var slot = pageSlots[target];
+    if (!slot) return;
+    if ((viewportEl.clientWidth || 0) <= 0 || (slot.offsetHeight || 0) <= 0) {
+      pendingGoToPage = target;
+      return;
+    }
+    pendingGoToPage = 0;
+    programmaticScrollUntil = Date.now() + 360;
+    var nextTop = Math.max(0, (typeof slot.offsetTop === "number" ? slot.offsetTop : 0) - 6);
+    if (typeof viewportEl.scrollTop === "number") {
+      viewportEl.scrollTop = nextTop;
+    } else if (typeof slot.scrollIntoView === "function") {
+      slot.scrollIntoView({ behavior: "auto", block: "start" });
+    }
+    currentPage = target;
+    renderPage(target);
+    emitStatus();
+  }
+
   function scheduleViewportReflow(){
     if (totalPages <= 0) return;
     var w = viewportEl.clientWidth || window.innerWidth || 0;
-    if (w <= 0 || Math.abs(w - lastViewportW) <= 2) return;
+    if (w <= 0) return;
+    if (pendingGoToPage > 0) {
+      var queued = pendingGoToPage;
+      pendingGoToPage = 0;
+      requestAnimationFrame(function(){ jumpToPageNow(queued); });
+    }
+    if (Math.abs(w - lastViewportW) <= 2) return;
     lastViewportW = w;
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function(){
@@ -819,13 +851,7 @@ export function buildPdfWebViewHtml(params: {
       return;
     }
     if (cmd.type === "goToPage" && typeof cmd.page === "number") {
-      var target = Math.max(1, Math.min(totalPages, Math.floor(cmd.page)));
-      var slot = pageSlots[target];
-      if (slot) {
-        slot.scrollIntoView({ behavior: "smooth", block: "start" });
-        currentPage = target;
-        emitStatus();
-      }
+      jumpToPageNow(cmd.page);
       return;
     }
     if (cmd.type === "clearSelection") {
@@ -862,7 +888,7 @@ export function buildPdfWebViewHtml(params: {
 <style>
 :root{--bg:${bg};--fg:${fg};--muted:${muted};--accent:${accent};}
 ${params.runtime.css}
-#pages{padding:8px 6px 80px;}
+#pages{padding:6px 4px 72px;}
 .pdf-text-layer{color-scheme:only light;position:absolute;inset:0;overflow:clip;opacity:1;line-height:1;letter-spacing:normal;word-spacing:normal;-webkit-text-size-adjust:none;text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;caret-color:transparent;text-align:initial;-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;z-index:2;--user-unit:1;--total-scale-factor:calc(var(--scale-factor,1) * var(--user-unit));--scale-round-x:1px;--scale-round-y:1px;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size));}
 .pdf-text-layer[data-main-rotation="90"]{transform:rotate(90deg) translateY(-100%);}
 .pdf-text-layer[data-main-rotation="180"]{transform:rotate(180deg) translate(-100%,-100%);}
