@@ -56,12 +56,20 @@ function bindAndroidBackgroundLifecycle(): void {
  *   before page scripts when `domStorageEnabled={false}` so interactive HTML
  *   previews never crash with `SecurityError`.
  */
+function fnv1aHash32(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
+}
+
 function resolveWebViewSourceKey(source: WebViewProps['source']): string {
   if (!source || typeof source !== 'object') return '';
   if ('uri' in source && typeof source.uri === 'string') return `uri:${source.uri}`;
   if ('html' in source && typeof source.html === 'string') {
-    const html = source.html;
-    return `html:${html.length}:${html.slice(0, 64)}:${html.slice(-64)}`;
+    return `html:${source.html.length}:${fnv1aHash32(source.html)}`;
   }
   return '';
 }

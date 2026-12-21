@@ -11,7 +11,7 @@ export interface PdfCMapBundle {
   entries: Record<string, string>;
 }
 
-const SAFE_CMAP_FILENAME_RE = /^[A-Za-z0-9._-]{1,80}\.bcmap$/;
+const SAFE_CMAP_FILENAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\.bcmap$/;
 
 let cachedRuntime: PdfWebViewRuntime | null = null;
 let inflightLoad: Promise<PdfWebViewRuntime> | null = null;
@@ -107,7 +107,7 @@ export async function loadPdfWebViewRuntime(): Promise<PdfWebViewRuntime> {
  * Validates that a requested PDF.js CMap filename is a safe `.bcmap` basename.
  */
 export function isSafePdfCMapFilename(filename: string): boolean {
-  return typeof filename === 'string' && SAFE_CMAP_FILENAME_RE.test(filename);
+  return typeof filename === 'string' && !filename.includes('..') && SAFE_CMAP_FILENAME_RE.test(filename);
 }
 
 /**
@@ -175,7 +175,7 @@ export async function loadPdfCMapBundle(): Promise<PdfCMapBundle> {
 export async function loadPdfCMapBase64(filename: string): Promise<string | null> {
   if (!isSafePdfCMapFilename(filename)) return null;
   const bundle = await loadPdfCMapBundle();
-  return bundle.entries[filename] ?? null;
+  return Object.hasOwn(bundle.entries, filename) ? (bundle.entries[filename] ?? null) : null;
 }
 
 /**

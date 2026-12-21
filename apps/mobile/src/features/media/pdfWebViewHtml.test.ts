@@ -502,6 +502,7 @@ describe('pdfWebViewHtml', () => {
     assert.ok(typeof cmapBundle.entries['UniKS-UCS2-H.bcmap'] === 'string');
     assert.equal(isSafePdfCMapFilename('UniGB-UCS2-H.bcmap'), true);
     assert.equal(isSafePdfCMapFilename('../secret.bcmap'), false);
+    assert.equal(isSafePdfCMapFilename('a..b.bcmap'), false);
     assert.equal(isSafePdfCMapFilename('UniGB-UCS2-H.txt'), false);
 
     setPdfCMapBundleForTest(cmapBundle);
@@ -602,5 +603,74 @@ describe('pdfWebViewHtml', () => {
     const cached = await factory.fetch({ kind: 'cMapUrl', filename: 'UniGB-UCS2-H.bcmap' });
     assert.deepEqual([...cached], [1, 2, 3, 4]);
     assert.equal(posted.filter((m) => m.type === 'cmapRequest').length, prevCount);
+  });
+
+  it('decodes a synthetic UniGB-UCS2-H CJK PDF with real pdfjs-dist using bundled pdf-cmaps.cgz via BinaryDataFactory', async () => {
+    const cmapsPath = path.resolve(process.cwd(), 'assets/webview-runtimes/pdf-cmaps.cgz');
+    const cmapBundle = inflatePdfCMapBytes(new Uint8Array(fs.readFileSync(cmapsPath)));
+    const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as {
+      getDocument: (opts: Record<string, unknown>) => {
+        promise: Promise<{
+          numPages: number;
+          getPage: (n: number) => Promise<{
+            getTextContent: () => Promise<{ items: Array<{ str?: string }> }>;
+          }>;
+          destroy?: () => Promise<void>;
+        }>;
+      };
+    };
+
+    // Build a valid minimal PDF with a Type0 CID font using /UniGB-UCS2-H encoding "中文" (<4E2D6587>).
+    const streamBody = 'BT /F1 12 Tf 72 720 Td <4E2D6587> Tj ET';
+    const objects = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+      '4 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [5 0 R] >>\nendobj\n',
+      '5 0 obj\n<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >>\nendobj\n',
+      `6 0 obj\n<< /Length ${Buffer.byteLength(streamBody, 'ascii')} >>\nstream\n${streamBody}\nendstream\nendobj\n`,
+    ];
+    let pdfText = '%PDF-1.7\n';
+    const offsets: number[] = [0];
+    for (const obj of objects) {
+      offsets.push(Buffer.byteLength(pdfText, 'ascii'));
+      pdfText += obj;
+    }
+    const xrefOffset = Buffer.byteLength(pdfText, 'ascii');
+    pdfText += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i <= objects.length; i += 1) {
+      pdfText += `${String(offsets[i]!).padStart(10, '0')} 00000 n \n`;
+    }
+    pdfText += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+    const fetchedCMaps: string[] = [];
+    class BundleBinaryDataFactory {
+      async fetch({ kind, filename }: { kind: string; filename: string }): Promise<Uint8Array> {
+        if (kind !== 'cMapUrl' || !isSafePdfCMapFilename(filename) || !Object.hasOwn(cmapBundle.entries, filename)) {
+          throw new Error(`Unsupported binary fetch: ${kind}/${filename}`);
+        }
+        fetchedCMaps.push(filename);
+        return new Uint8Array(Buffer.from(cmapBundle.entries[filename]!, 'base64'));
+      }
+    }
+
+    const doc = await pdfjs.getDocument({
+      data: new Uint8Array(Buffer.from(pdfText, 'ascii')),
+      cMapPacked: true,
+      useSystemFonts: true,
+      useWorkerFetch: false,
+      isEvalSupported: false,
+      BinaryDataFactory: BundleBinaryDataFactory,
+    }).promise;
+    try {
+      assert.equal(doc.numPages, 1);
+      const page = await doc.getPage(1);
+      const textContent = await page.getTextContent();
+      const extracted = textContent.items.map((item) => item.str ?? '').join('');
+      assert.equal(extracted, '中文');
+      assert.ok(fetchedCMaps.includes('UniGB-UCS2-H.bcmap'));
+    } finally {
+      await doc.destroy?.();
+    }
   });
 });

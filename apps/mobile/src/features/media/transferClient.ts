@@ -16,6 +16,7 @@ export const MOBILE_BULK_WINDOW_SIZE = MOBILE_DIRECT_BULK_WINDOW_SIZE;
 export const MOBILE_MAX_ATTACHMENTS_PER_MESSAGE = 10;
 export const MOBILE_UPLOAD_IDLE_TIMEOUT_MS = 60_000;
 export const MOBILE_UPLOAD_MAX_RETRIES = 3;
+export const MOBILE_UPLOAD_RETRY_BASE_DELAY_MS = 500;
 
 const NON_RETRYABLE_UPLOAD_ERROR_CODES = new Set([
   'ATTACHMENT_EMPTY',
@@ -54,10 +55,33 @@ export interface MobileUploadLifecycleHooks {
   idleTimeoutMs?: number;
   /** Maximum consecutive failed retry attempts without forward chunk progress (defaults to 3). */
   maxRetries?: number;
+  /** Optional base retry backoff in ms (defaults to `MOBILE_UPLOAD_RETRY_BASE_DELAY_MS = 500`; pass 0 in tests). */
+  retryDelayMs?: number;
+  /** Optional live RPC client resolver so retries after a socket drop pick up a reconnected client. */
+  getClient?: () => RemoteRpcClient | null;
   /** Optional AppState reader override for deterministic unit tests. */
   getAppState?: () => EffectiveAppState;
   /** Optional AppState subscription override for deterministic unit tests. */
   subscribeAppState?: (listener: (next: EffectiveAppState) => void) => () => void;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new RemoteProtocolError('TRANSFER_CANCELLED'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new RemoteProtocolError('TRANSFER_CANCELLED'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function resolveMobileTransferConcurrency(transport?: TransportMode | string): number {
@@ -194,9 +218,9 @@ async function streamTransferChunks(
         if (aborted) return;
         aborted = true;
         clearStallTimer();
-        void cancelOnHost().finally(() => {
-          finish(new RemoteProtocolError('UPLOAD_TIMEOUT', { transferId, ackedCount, totalChunks }));
-        });
+        // Do NOT cancel the host staging session on stall timeout so bounded `resumeTransferId`
+        // retries can resume from the last acknowledged chunk instead of restarting from byte 0.
+        finish(new RemoteProtocolError('UPLOAD_TIMEOUT', { transferId, ackedCount, totalChunks }));
       }, idleTimeoutMs);
     };
 
@@ -316,6 +340,7 @@ export async function uploadAttachmentChunked(
 
   const fileSha256 = await computeSha256Hex(params.bytes);
   const maxRetries = Math.max(0, params.maxRetries ?? MOBILE_UPLOAD_MAX_RETRIES);
+  const retryDelayMs = params.retryDelayMs ?? MOBILE_UPLOAD_RETRY_BASE_DELAY_MS;
   let activeResumeTransferId = params.resumeTransferId;
   let consecutiveFailuresWithoutProgress = 0;
   let highestAckedCount = 0;
@@ -323,6 +348,18 @@ export async function uploadAttachmentChunked(
   while (true) {
     if (params.signal?.aborted) {
       throw new RemoteProtocolError('TRANSFER_CANCELLED');
+    }
+    const activeClient = params.getClient ? params.getClient() : client;
+    if (!activeClient) {
+      consecutiveFailuresWithoutProgress += 1;
+      if (consecutiveFailuresWithoutProgress >= maxRetries) {
+        throw new RemoteProtocolError('UPLOAD_RETRY_EXHAUSTED', {
+          attempts: consecutiveFailuresWithoutProgress,
+          cause: 'HOST_OFFLINE',
+        });
+      }
+      await sleepAbortable(retryDelayMs * consecutiveFailuresWithoutProgress, params.signal);
+      continue;
     }
 
     let initRes: {
@@ -342,7 +379,7 @@ export async function uploadAttachmentChunked(
     };
 
     try {
-      initRes = await client.invoke(
+      initRes = await activeClient.invoke(
         'remote.transferInit',
         activeResumeTransferId
           ? { transferId: activeResumeTransferId }
@@ -358,10 +395,14 @@ export async function uploadAttachmentChunked(
       );
     } catch (err) {
       if (params.signal?.aborted) throw new RemoteProtocolError('TRANSFER_CANCELLED');
-      if (activeResumeTransferId && err instanceof RemoteProtocolError && err.code === 'TRANSFER_NOT_FOUND') {
+      const expiredResume =
+        Boolean(activeResumeTransferId) && err instanceof RemoteProtocolError && err.code === 'TRANSFER_NOT_FOUND';
+      if (expiredResume) {
+        // Host evicted the expired staging session: clear stale transferId and start a fresh
+        // transfer within the bounded retry budget rather than throwing immediately.
         activeResumeTransferId = undefined;
       }
-      if (!isRetryableUploadError(err)) throw err;
+      if (!expiredResume && !isRetryableUploadError(err)) throw err;
       consecutiveFailuresWithoutProgress += 1;
       if (consecutiveFailuresWithoutProgress >= maxRetries) {
         throw new RemoteProtocolError('UPLOAD_RETRY_EXHAUSTED', {
@@ -369,6 +410,7 @@ export async function uploadAttachmentChunked(
           cause: err instanceof RemoteProtocolError ? err.code : undefined,
         });
       }
+      await sleepAbortable(retryDelayMs * consecutiveFailuresWithoutProgress, params.signal);
       continue;
     }
 
@@ -386,7 +428,7 @@ export async function uploadAttachmentChunked(
     const maxInFlight = Math.max(1, params.maxInFlight ?? resolveMobileTransferConcurrency(params.transport));
     let lastAttemptAcked = initRes.resumeFromIndex;
     try {
-      await streamTransferChunks(client, {
+      await streamTransferChunks(activeClient, {
         transferId: initRes.transferId,
         bytes: params.bytes,
         chunkSize: initRes.chunkSize,
@@ -402,7 +444,7 @@ export async function uploadAttachmentChunked(
           params.onProgress?.(progress);
         },
       });
-      return await client.invoke('remote.transferCommit', { transferId: initRes.transferId });
+      return await activeClient.invoke('remote.transferCommit', { transferId: initRes.transferId });
     } catch (err) {
       if (params.signal?.aborted) throw new RemoteProtocolError('TRANSFER_CANCELLED');
       if (lastAttemptAcked > highestAckedCount) {
@@ -417,6 +459,7 @@ export async function uploadAttachmentChunked(
           cause: err instanceof RemoteProtocolError ? err.code : undefined,
         });
       }
+      await sleepAbortable(retryDelayMs * consecutiveFailuresWithoutProgress, params.signal);
     }
   }
 }
@@ -439,6 +482,7 @@ export async function uploadProjectFileChunked(
 
   const fileSha256 = await computeSha256Hex(params.bytes);
   const maxRetries = Math.max(0, params.maxRetries ?? MOBILE_UPLOAD_MAX_RETRIES);
+  const retryDelayMs = params.retryDelayMs ?? MOBILE_UPLOAD_RETRY_BASE_DELAY_MS;
   let activeResumeTransferId: string | undefined;
   let consecutiveFailuresWithoutProgress = 0;
   let highestAckedCount = 0;
@@ -446,6 +490,18 @@ export async function uploadProjectFileChunked(
   while (true) {
     if (params.signal?.aborted) {
       throw new RemoteProtocolError('TRANSFER_CANCELLED');
+    }
+    const activeClient = params.getClient ? params.getClient() : client;
+    if (!activeClient) {
+      consecutiveFailuresWithoutProgress += 1;
+      if (consecutiveFailuresWithoutProgress >= maxRetries) {
+        throw new RemoteProtocolError('UPLOAD_RETRY_EXHAUSTED', {
+          attempts: consecutiveFailuresWithoutProgress,
+          cause: 'HOST_OFFLINE',
+        });
+      }
+      await sleepAbortable(retryDelayMs * consecutiveFailuresWithoutProgress, params.signal);
+      continue;
     }
 
     let initRes: {
@@ -455,7 +511,7 @@ export async function uploadProjectFileChunked(
       resumeFromIndex: number;
     };
     try {
-      initRes = await client.invoke(
+      initRes = await activeClient.invoke(
         'remote.transferInit',
         activeResumeTransferId
           ? { transferId: activeResumeTransferId }
@@ -471,10 +527,12 @@ export async function uploadProjectFileChunked(
       );
     } catch (err) {
       if (params.signal?.aborted) throw new RemoteProtocolError('TRANSFER_CANCELLED');
-      if (activeResumeTransferId && err instanceof RemoteProtocolError && err.code === 'TRANSFER_NOT_FOUND') {
+      const expiredResume =
+        Boolean(activeResumeTransferId) && err instanceof RemoteProtocolError && err.code === 'TRANSFER_NOT_FOUND';
+      if (expiredResume) {
         activeResumeTransferId = undefined;
       }
-      if (!isRetryableUploadError(err)) throw err;
+      if (!expiredResume && !isRetryableUploadError(err)) throw err;
       consecutiveFailuresWithoutProgress += 1;
       if (consecutiveFailuresWithoutProgress >= maxRetries) {
         throw new RemoteProtocolError('UPLOAD_RETRY_EXHAUSTED', {
@@ -482,6 +540,7 @@ export async function uploadProjectFileChunked(
           cause: err instanceof RemoteProtocolError ? err.code : undefined,
         });
       }
+      await sleepAbortable(retryDelayMs * consecutiveFailuresWithoutProgress, params.signal);
       continue;
     }
 
@@ -494,7 +553,7 @@ export async function uploadProjectFileChunked(
     const maxInFlight = Math.max(1, params.maxInFlight ?? resolveMobileTransferConcurrency(params.transport));
     let lastAttemptAcked = initRes.resumeFromIndex;
     try {
-      await streamTransferChunks(client, {
+      await streamTransferChunks(activeClient, {
         transferId: initRes.transferId,
         bytes: params.bytes,
         chunkSize: initRes.chunkSize,
@@ -511,7 +570,7 @@ export async function uploadProjectFileChunked(
         },
       });
 
-      return await client.invoke<MobileProjectFileUploadResult>('projects.files.commitUpload', {
+      return await activeClient.invoke<MobileProjectFileUploadResult>('projects.files.commitUpload', {
         projectId: params.projectId,
         transferId: initRes.transferId,
         fileName: params.name,
@@ -533,6 +592,7 @@ export async function uploadProjectFileChunked(
           cause: err instanceof RemoteProtocolError ? err.code : undefined,
         });
       }
+      await sleepAbortable(retryDelayMs * consecutiveFailuresWithoutProgress, params.signal);
     }
   }
 }

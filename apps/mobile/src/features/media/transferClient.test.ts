@@ -129,6 +129,7 @@ describe('weak-network mobile upload & rpc-client teardown hardening', () => {
       chunkSize: 16,
       idleTimeoutMs: 45,
       maxRetries: 1,
+      retryDelayMs: 0,
       getAppState: () => appState,
       subscribeAppState: (fn) => {
         listeners.add(fn);
@@ -142,13 +143,14 @@ describe('weak-network mobile upload & rpc-client teardown hardening', () => {
     await new Promise((r) => setTimeout(r, 90));
     assert.equal(cancelled, false, 'upload must NOT time out while app is backgrounded');
 
-    // Return to foreground -> fresh 45ms timer fires and exhausts retry=1 cleanly.
+    // Return to foreground -> fresh 45ms timer fires and exhausts retry=1 cleanly,
+    // without cancelling the host staging session so resumeTransferId remains usable on retry.
     setAppState('active');
     await assert.rejects(
       uploadPromise,
       (err: unknown) => err instanceof RemoteProtocolError && err.code === 'UPLOAD_RETRY_EXHAUSTED',
     );
-    assert.equal(cancelled, true);
+    assert.equal(cancelled, false);
   });
 
   it('resumes via resumeTransferId across transient drops and stops after 3 failures without progress', async () => {
@@ -194,6 +196,7 @@ describe('weak-network mobile upload & rpc-client teardown hardening', () => {
       chunkSize: 10,
       maxInFlight: 1,
       idleTimeoutMs: 500,
+      retryDelayMs: 0,
       getAppState: () => 'active',
       subscribeAppState: () => () => {},
     });
@@ -235,6 +238,62 @@ describe('weak-network mobile upload & rpc-client teardown hardening', () => {
       (err: unknown) => err instanceof RemoteProtocolError && err.code === 'UPLOAD_RETRY_EXHAUSTED',
     );
     assert.equal(failInits, 3);
+  });
+
+  it('recovers from expired resume TRANSFER_NOT_FOUND and switches to a reconnected RPC client via getClient', async () => {
+    const initArgs: Array<Record<string, unknown>> = [];
+    let attempt = 0;
+
+    const firstClient = createMockRpcClient({
+      onInit: async (params) => {
+        initArgs.push(params);
+        attempt += 1;
+        return { transferId: 'tx-stale', chunkSize: 10, totalChunks: 2, resumeFromIndex: 0 };
+      },
+      onChunk: (chunk, onAck) => {
+        onAck({
+          kind: 'bulk.ack',
+          transferId: chunk.transferId,
+          receivedIndex: -1,
+          ok: false,
+          errorCode: 'TRANSPORT_CLOSED',
+        });
+      },
+    });
+
+    const reconnectedClient = createMockRpcClient({
+      onInit: async (params) => {
+        initArgs.push(params);
+        attempt += 1;
+        if (params.transferId === 'tx-stale') {
+          throw new RemoteProtocolError('TRANSFER_NOT_FOUND');
+        }
+        return { transferId: 'tx-fresh', chunkSize: 10, totalChunks: 2, resumeFromIndex: 0 };
+      },
+      onChunk: (chunk, onAck) => {
+        onAck({ kind: 'bulk.ack', transferId: chunk.transferId, receivedIndex: chunk.index, ok: true });
+      },
+    });
+
+    const result = await uploadAttachmentChunked(firstClient, {
+      owner: { kind: 'bot', id: 'bot-1' },
+      name: 'report.pdf',
+      mimeType: 'application/pdf',
+      bytes: new Uint8Array(18),
+      chunkSize: 10,
+      maxInFlight: 1,
+      idleTimeoutMs: 500,
+      retryDelayMs: 0,
+      getClient: () => (attempt === 0 ? firstClient : reconnectedClient),
+      getAppState: () => 'active',
+      subscribeAppState: () => () => {},
+    });
+
+    assert.equal(result.id, 'att-1');
+    assert.equal(initArgs.length, 3);
+    assert.equal(initArgs[0]?.transferId, undefined);
+    assert.equal(initArgs[1]?.transferId, 'tx-stale');
+    assert.equal(initArgs[2]?.transferId, undefined);
   });
 
   it('caps durableOutbox transient retries for attachment-bearing entries at 3 and resets attempts on manual retry', async () => {

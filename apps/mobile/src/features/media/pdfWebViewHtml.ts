@@ -39,7 +39,7 @@ export type PdfWebViewInboundMessage =
   | { type: 'cmapRequest'; reqId: number; filename: string }
   | { type: 'error'; message: string };
 
-const SAFE_CMAP_REQUEST_FILENAME_RE = /^[A-Za-z0-9._-]{1,80}\.bcmap$/;
+const SAFE_CMAP_REQUEST_FILENAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\.bcmap$/;
 
 export function escapePdfHtmlText(input: string): string {
   return input
@@ -127,6 +127,7 @@ export function parsePdfWebViewMessage(raw: string): PdfWebViewInboundMessage | 
       Number.isInteger(parsed.reqId) &&
       parsed.reqId > 0 &&
       typeof parsed.filename === 'string' &&
+      !parsed.filename.includes('..') &&
       SAFE_CMAP_REQUEST_FILENAME_RE.test(parsed.filename)
     ) {
       return {
@@ -197,13 +198,13 @@ export function buildPdfWebViewHtml(params: {
   var nextCMapReqId = 1;
   var pendingCMapRequests = {};
   var cmapCache = {};
-  var safeCMapNameRe = /^[A-Za-z0-9._-]{1,80}\\.bcmap$/;
+  var safeCMapNameRe = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\\.bcmap$/;
 
   function TideHandBinaryDataFactory() {}
   TideHandBinaryDataFactory.prototype.fetch = function(req) {
     var kind = req && req.kind;
     var filename = req && req.filename;
-    if (kind !== "cMapUrl" || typeof filename !== "string" || !safeCMapNameRe.test(filename)) {
+    if (kind !== "cMapUrl" || typeof filename !== "string" || filename.indexOf("..") !== -1 || !safeCMapNameRe.test(filename)) {
       return Promise.reject(new Error("Unsupported binary asset request"));
     }
     if (cmapCache[filename]) {

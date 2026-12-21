@@ -123,3 +123,22 @@ export function subscribeEffectiveAppState(listener: (nextState: EffectiveAppSta
 export function notifyForegroundInteraction(): boolean {
   return getSharedAppForegroundController().notifyForegroundInteraction();
 }
+
+/**
+ * Subscribes to OS low-memory warnings (`AppState` `'memoryWarning'`) through the
+ * centralized `appForegroundState` facade so direct `AppState.addEventListener` calls
+ * stay confined to this module.
+ */
+export function subscribeMemoryWarning(listener: () => void): () => void {
+  try {
+    const rn = require('react-native') as {
+      AppState?: {
+        addEventListener?: (type: string, fn: () => void) => { remove?: () => void };
+      };
+    };
+    const sub = rn?.AppState?.addEventListener?.('memoryWarning', listener);
+    return () => sub?.remove?.();
+  } catch {
+    return () => {};
+  }
+}
