@@ -11,7 +11,7 @@ function readRepoFile(relPath: string): string {
 
 test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unavailable WidgetBundleBuilder branches, enforces anti-blank archiving invariants, and never exposes lock-screen L1 approval actions', () => {
   const widgetSwift = readRepoFile('apps/mobile/plugins/live-activity-widget/TideHandLiveActivityWidget.swift');
-  const widgetCode = widgetSwift.replace(/\/\/.*$/gm, '');
+  const widgetCode = widgetSwift.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   assert.match(widgetSwift, /\.privacySensitive\(\)/);
   assert.match(widgetSwift, /\.widgetURL\(/);
   assert.doesNotMatch(widgetSwift, /quickAction|AllowOnceIntent|ApproveIntent/);
@@ -28,6 +28,17 @@ test('iOS Live Activity WidgetKit extension masks lock-screen copy, avoids unava
   assert.doesNotMatch(widgetCode, /UIColor\s*\{/);
   assert.doesNotMatch(widgetCode, /\bGeometryReader\b/);
   assert.doesNotMatch(widgetCode, /Date\.distantFuture/);
+  // Live-updating `Text(timerInterval:)` reports `+infinity` ideal width under `.fixedSize` in WidgetKit archiving,
+  // poisoning awake Lock Screen layouts with `NaN`. Keep the sole `Text(timerInterval:)` isolated inside
+  // `TideHandBoundedElapsedTimerView`'s `.overlay(alignment: .trailing)` over a static monospaced placeholder.
+  assert.match(widgetCode, /private struct TideHandBoundedElapsedTimerView:\s*View/);
+  assert.equal((widgetCode.match(/Text\s*\(\s*timerInterval\s*:/g) ?? []).length, 1);
+  assert.doesNotMatch(widgetCode, /Text\s*\([^)]*\bstyle\s*:\s*\.(?:timer|relative|offset)\b/);
+  assert.match(
+    widgetCode,
+    /private struct TideHandBoundedElapsedTimerView:\s*View[\s\S]*?\.hidden\(\)[\s\S]*?\.overlay\(alignment:\s*\.trailing\)\s*\{\s*Text\s*\(\s*timerInterval\s*:/,
+  );
+  assert.ok((widgetCode.match(/TideHandBoundedElapsedTimerView\s*\(/g) ?? []).length >= 2);
   assert.match(widgetSwift, /@Environment\(\\\.colorScheme\)/);
   assert.match(widgetSwift, /NSCache<NSString,\s*UIImage>/);
   assert.match(widgetSwift, /public init\(from decoder: Decoder\) throws/);

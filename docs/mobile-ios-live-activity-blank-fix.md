@@ -53,3 +53,23 @@ End-to-end audit across the Swift WidgetKit extension, ActivityKit native module
 - `TideHandLiveActivityModule.swift` coalesces bursty `startOrUpdate` calls to latest-wins, uses `staleDate: nil` on terminal `performEnd`, and writes App Group avatars with `.completeFileProtectionUntilFirstUserAuthentication`.
 - `LIVE_ACTIVITY_RUNNING_THROTTLE_MS === 1500` with unit test coverage for coalescing and immediate priority flushes.
 - Swift typecheck passes against the local Xcode iOS SDK for `TideHandLiveActivityWidget.swift`, `TideHandLiveActivityAttributes.swift`, and `TideHandLiveActivityModule.swift`; mobile typecheck, unit tests, and local Xcode build verification pass.
+
+## Follow-up Root Cause & Fix (2026-12-21): Awake Blank / AOD Visible (`Text(timerInterval:)` + `.fixedSize` NaN Poisoning)
+
+### Observed Symptom & Binary Archive Forensics
+
+After the initial 2026-12-17 hardening, real-device testing on iOS 26 revealed a deterministic split: during `running` states the Lock Screen platter was **completely blank when awake** (`isLuminanceReduced == false`), yet **immediately rendered full content once the screen dimmed into Always-On Display** (`isLuminanceReduced == true`).
+
+Inspecting the actual `.activity-archive` binary produced by `chronod` / `_ArchivedViewHost` for `TideHandLiveActivityWidget.swift` isolated the exact cause:
+
+- In `LockScreenTrailingStatus`, `Text(timerInterval: timerRange, countsDown: false)` was rendered inside `if !isLuminanceReduced` under an `HStack` modified with `.fixedSize(horizontal: true, vertical: false)`.
+- During WidgetKit's off-process archive pass, `Text(timerInterval:countsDown:)` reports an unbounded `+infinity` ideal width for `ProposedViewSize(width: nil)`. Applying `.fixedSize(horizontal: true, vertical: false)` propagated `+Inf` into the parent `HStack(alignment: .firstTextBaseline)` layout, where remaining-width subtraction produced **`NaN`**.
+- The resulting awake Lock Screen archive entries (`isLuminanceReduced == false`) had root metadata **`size: [nan, 64.0]`** and **11–16 `NaN` + 4 `+Inf`** float64 entries in the archived DisplayList, causing SpringBoard / RenderBox to drop all drawing and display an empty 64pt Liquid Glass shell.
+- In Always-On Display (`isLuminanceReduced == true`), `if !isLuminanceReduced` skipped `Text(timerInterval:)` entirely, producing a clean `[374.0, 64.0]` archive with zero `NaN`/`+Inf` values — explaining both why AOD rendered cleanly and why non-running states (`attention`, `completed`, `failed`, `stale`) were unaffected.
+- `DynamicIslandExpandedRegion(.trailing)` had the same `Text(timerInterval:)` + `.fixedSize(horizontal: true, vertical: false)` pattern, producing 4 `+Inf` values in every expanded Dynamic Island archive attachment.
+
+### Contract & Acceptance Criteria
+
+- Encapsulate live-updating elapsed timers in `TideHandBoundedElapsedTimerView`: size the layout footprint via an invisible, single-line, VoiceOver-hidden static monospaced placeholder (`Text("00:00").monospacedDigit().lineLimit(1).hidden().accessibilityHidden(true)`, widening to `"0:00:00"` at `>= 45 min` and `"00:00:00"` at `>= 9h45m` to cover the 15-minute `running` `staleDate` window) and host `Text(timerInterval: timerRange, countsDown: false)` strictly inside `.overlay(alignment: .trailing)` with `.multilineTextAlignment(.trailing)`, `.lineLimit(1)`, and `.minimumScaleFactor(0.7)`.
+- Use `TideHandBoundedElapsedTimerView` in both `LockScreenTrailingStatus` and `DynamicIslandExpandedRegion(.trailing)`; forbid bare `Text(timerInterval:)` outside `TideHandBoundedElapsedTimerView` via `tests/guards/mobile-native-contracts.test.ts`.
+- Verified against the local iOS Simulator `chronod` `.activity-archive` binary for both BOT `running` (`[374.0, 64.0]`) and Flow `determinate` (`[374.0, 87.33]`) states: **0 `NaN` and 0 `+Inf`** values across all archived Lock Screen and Dynamic Island attachments.
