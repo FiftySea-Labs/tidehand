@@ -19,9 +19,11 @@ import {
 } from '../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../integrations/computer-use';
 import { clearSessionHandoffApprovals } from '../models/dispatch';
+import { isOutboundMcpToolBlocked } from '../policy/run-origin';
 import { isReadOnlySafeMcpTool } from '../policy/tool-risk';
 import { resolveEffectiveRunPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { canDirectApplyControlAction, createApprovalService } from '../tools/approval-service';
+import { recordSessionFileHistory } from './session-file-history';
 import { executeControlledBrowserTool } from './tools/browser-runner';
 import { executeComputerUseTool } from './tools/computer-runner';
 import { executeCrossObjectTool } from './tools/cross-object-runner';
@@ -433,6 +435,10 @@ export function createTools(
       }
     }
 
+    if (isOutboundMcpToolBlocked(execution.run.request.origin, name)) {
+      throw new HostError('FORBIDDEN_OUTBOUND_MCP_TOOL', { toolName: name });
+    }
+
     // Ephemeral dynamic subagent runtime tool policy & soft/hard step budget circuit breaker
     const subagentPolicy = readSubagentRuntimePolicy(execution.run.request.origin);
     if (subagentPolicy) {
@@ -476,6 +482,8 @@ export function createTools(
     const { principalPolicy: runPolicy, nonOwnerRun, allowHostMcpAndCua } = ctx;
     const effectiveReadGrants = nonOwnerRun || ctx.isGroupChannel ? [] : grants(execution.run);
 
+    const effectiveVault = execution.run.request.origin?.kind === 'outbound_mcp' ? undefined : extras?.vault;
+
     // Foundational read-only web access tools
     if (name === WEB_SEARCH_SPEC.name) {
       if (!extras?.webSearch) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
@@ -492,7 +500,7 @@ export function createTools(
         execution,
         rawInput: input,
         intent,
-        vault: extras?.vault,
+        vault: effectiveVault,
         principalPolicy: runPolicy,
         dataRoot: extras?.dataRoot,
         approveRequest: async (req) => {
@@ -561,12 +569,39 @@ export function createTools(
       });
     }
 
+    const recordBotSessionFileTouch = (filePath?: string, folderPath?: string) => {
+      if (execution.run.request.executor.kind !== 'bot') return;
+      const sessionId =
+        typeof execution.run.request.target.sessionId === 'string'
+          ? execution.run.request.target.sessionId
+          : typeof execution.prepared.metadata?.sessionId === 'string'
+            ? execution.prepared.metadata.sessionId
+            : '';
+      if (!sessionId) return;
+      const files = filePath && !filePath.startsWith('/') ? [filePath] : [];
+      const folders = folderPath && !folderPath.startsWith('/') ? [folderPath] : [];
+      if (files.length === 0 && folders.length === 0) return;
+      try {
+        recordSessionFileHistory(store, {
+          sessionId,
+          ownerKind: 'bot',
+          ownerId: execution.run.request.executor.id,
+          ...(files.length > 0 ? { filePaths: files } : {}),
+          ...(folders.length > 0 ? { folderPaths: folders } : {}),
+        });
+      } catch {
+        // Best-effort link resolution history; never block tool execution.
+      }
+    };
+
     // Workspace read tools
     if (name === READ_FILE_SPEC.name) {
-      return executeReadFile(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot, {
+      const res = await executeReadFile(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot, {
         approveRead: approveExternalGroupRead,
         onIntent: intent,
       });
+      if (typeof input.path === 'string') recordBotSessionFileTouch(input.path);
+      return res;
     }
     if (name === READ_IMAGE_SPEC.name) {
       const allowBrowser = !nonOwnerRun || runPolicy?.capabilities.allowHostMcpAndCua === true;
@@ -576,7 +611,7 @@ export function createTools(
         runHasBrowserAccess && Array.isArray(execution.prepared.metadata?.browserScreenshotPaths)
           ? (execution.prepared.metadata.browserScreenshotPaths as string[])
           : [];
-      return executeReadImage(
+      const res = await executeReadImage(
         store,
         execution,
         effectiveReadGrants,
@@ -589,18 +624,24 @@ export function createTools(
           onIntent: intent,
         },
       );
+      if (typeof input.path === 'string') recordBotSessionFileTouch(input.path);
+      return res;
     }
     if (name === LIST_FILES_SPEC.name) {
-      return executeListFiles(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot, {
+      const res = await executeListFiles(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot, {
         approveRead: approveExternalGroupRead,
         onIntent: intent,
       });
+      if (typeof input.path === 'string') recordBotSessionFileTouch(undefined, input.path);
+      return res;
     }
     if (name === SEARCH_FILES_SPEC.name) {
-      return executeSearchFiles(store, execution, effectiveReadGrants, input, extras?.dataRoot, runPolicy, {
+      const res = await executeSearchFiles(store, execution, effectiveReadGrants, input, extras?.dataRoot, runPolicy, {
         approveRead: approveExternalGroupRead,
         onIntent: intent,
       });
+      if (typeof input.path === 'string') recordBotSessionFileTouch(undefined, input.path);
+      return res;
     }
 
     // Controlled workspace shell & managed background terminal execution
@@ -680,7 +721,7 @@ export function createTools(
           approveShell,
           principalPolicy: runPolicy,
           dataRoot: extras?.dataRoot,
-          vault: extras?.vault,
+          vault: effectiveVault,
           options: {
             ...shellExecOptions,
             runSignal: effectiveRunSignal,
@@ -695,14 +736,14 @@ export function createTools(
         approveShell,
         runPolicy,
         extras?.dataRoot,
-        extras?.vault,
+        effectiveVault,
         shellExecOptions,
       );
     }
 
     // Workspace write tools
     if (workspaceWriteTools.has(name)) {
-      return executeWorkspaceWrite(
+      const written = await executeWorkspaceWrite(
         store,
         execution,
         name as 'write_file' | 'edit_file',
@@ -774,6 +815,8 @@ export function createTools(
         runPolicy,
         extras?.dataRoot,
       );
+      if (typeof input.path === 'string') recordBotSessionFileTouch(input.path);
+      return written;
     }
 
     const domainResult = await dispatchDomainBuiltinTool({
@@ -816,7 +859,7 @@ export function createTools(
         enforceLive,
         effectiveReadGrants,
         dataRoot: extras?.dataRoot,
-        vault: extras?.vault,
+        vault: effectiveVault,
         stageRunAttachment: extras?.stageRunAttachment,
         primedBrowserRuns,
         deferredSpecs: getPreparedToolIndex(execution)?.deferred,

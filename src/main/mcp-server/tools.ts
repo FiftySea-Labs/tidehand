@@ -1,6 +1,11 @@
+import { extname } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { HostError, type Data, type Item, type Run, type Runs, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { searchEffectiveBotMemories } from '../domains/memory-retrieval';
+import { countActiveOutboundMcpRuns } from '../storage/indexed-queries';
+import { queryPrincipalUsage } from '../usage/ledger';
 import type { OutboundMcpGrantRecord, OutboundMcpScope } from './types';
 
 export interface OutboundMcpToolSpec {
@@ -206,25 +211,77 @@ function isFlowAuthorized(grant: OutboundMcpGrantRecord, flowId: string): boolea
 }
 
 function countActiveGrantRuns(store: Store, grantId: string): number {
-  return store
-    .list<Run>(STORE_TABLES.runs)
-    .filter(
-      (r) =>
-        r.request.origin?.kind === 'outbound_mcp' &&
-        r.request.origin?.grantId === grantId &&
-        ACTIVE_RUN_STATUSES.has(r.status),
-    ).length;
+  return countActiveOutboundMcpRuns(store, grantId);
+}
+
+function assertGrantQuotaWithinBounds(store: Store, grant: OutboundMcpGrantRecord): void {
+  if (grant.dailyTokenLimit === undefined && grant.monthlyUsdCap === undefined) return;
+  const db = (store as Store & { readonly db?: DatabaseSync }).db;
+  if (!db) return;
+  const principalId = `outbound_mcp:${grant.id}`;
+  const usage = queryPrincipalUsage(db, principalId);
+  if (grant.dailyTokenLimit !== undefined && usage.dailyTokens >= grant.dailyTokenLimit) {
+    throw new HostError('QUOTA_EXCEEDED', {
+      quota: 'dailyTokenLimit',
+      used: usage.dailyTokens,
+      limit: grant.dailyTokenLimit,
+    });
+  }
+  if (grant.monthlyUsdCap !== undefined && usage.monthlyUsd >= grant.monthlyUsdCap) {
+    throw new HostError('QUOTA_EXCEEDED', {
+      quota: 'monthlyUsdCap',
+      used: usage.monthlyUsd,
+      limit: grant.monthlyUsdCap,
+    });
+  }
 }
 
 function isExcludedRelPath(relPath: string, excludedSubdirs: readonly string[] | undefined): boolean {
   if (!excludedSubdirs || excludedSubdirs.length === 0) return false;
-  const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
   for (const raw of excludedSubdirs) {
-    const sub = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
+    const sub = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
     if (!sub) continue;
     if (clean === sub || clean.startsWith(`${sub}/`)) return true;
   }
   return false;
+}
+
+function inferProjectFileKindFromPath(relPath: string): string {
+  const ext = extname(relPath).toLowerCase();
+  if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 'md';
+  if (ext === '.pdf') return 'pdf';
+  if (ext === '.csv' || ext === '.tsv' || ext === '.xlsx' || ext === '.xls') return 'sheet';
+  if (
+    ext === '.png' ||
+    ext === '.jpg' ||
+    ext === '.jpeg' ||
+    ext === '.webp' ||
+    ext === '.gif' ||
+    ext === '.mp4' ||
+    ext === '.mp3' ||
+    ext === '.wav' ||
+    ext === '.m4a'
+  ) {
+    return 'media';
+  }
+  return 'code';
+}
+
+function normalizeSearchKindAlias(raw: string): string {
+  const k = raw.trim().toLowerCase();
+  if (k === 'markdown') return 'md';
+  if (k === 'spreadsheet') return 'sheet';
+  if (k === 'image' || k === 'audio' || k === 'video') return 'media';
+  return k;
+}
+
+function matchesRequestedKinds(hit: { relPath: string; kind?: string }, kinds: readonly string[] | undefined): boolean {
+  if (!kinds || kinds.length === 0) return true;
+  const normalized = new Set(kinds.map(normalizeSearchKindAlias).filter(Boolean));
+  if (normalized.size === 0 || normalized.has('all')) return true;
+  const effectiveKind = normalizeSearchKindAlias(hit.kind ?? inferProjectFileKindFromPath(hit.relPath));
+  return normalized.has(effectiveKind);
 }
 
 async function waitForRunCompletion(params: {
@@ -325,8 +382,11 @@ export async function executeOutboundMcpTool(params: {
 
     const reqId = `mcp:${grant.id}:${parsed.requestId ?? `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
     const existingReq = store.get<Item & { runId?: string }>(STORE_TABLES.run_requests, reqId);
-    if (!existingReq && countActiveGrantRuns(store, grant.id) >= grant.maxConcurrentRuns) {
-      throw new HostError('CONCURRENCY_LIMIT', { maxConcurrentRuns: grant.maxConcurrentRuns });
+    if (!existingReq) {
+      assertGrantQuotaWithinBounds(store, grant);
+      if (countActiveGrantRuns(store, grant.id) >= grant.maxConcurrentRuns) {
+        throw new HostError('CONCURRENCY_LIMIT', { maxConcurrentRuns: grant.maxConcurrentRuns });
+      }
     }
 
     const sessionKey = `mcp:${grant.id}:${parsed.sessionKey ?? 'default'}`;
@@ -338,8 +398,10 @@ export async function executeOutboundMcpTool(params: {
       text: parsed.prompt,
       origin: {
         kind: 'outbound_mcp',
+        principalId: `outbound_mcp:${grant.id}`,
         grantId: grant.id,
         grantName: grant.name,
+        allowMemoryRead: grant.scopes.includes('memory:read'),
         unattended: true,
         disableScheduleCreate: true,
         disableExternalChannels: true,
@@ -380,33 +442,13 @@ export async function executeOutboundMcpTool(params: {
       throw new HostError('FORBIDDEN', { botId: parsed.botId });
     }
     const limit = parsed.limit ?? 8;
-    const nowMs = Date.now();
-    const needle = parsed.query.toLowerCase();
-    const memories = store
-      .list<
-        Item & {
-          botId?: string;
-          text?: string;
-          summary?: string;
-          status?: string;
-          expiresAt?: number;
-          updatedAt?: number;
-        }
-      >(STORE_TABLES.memories)
-      .filter((m) => {
-        if (m.botId !== parsed.botId) return false;
-        if (m.status === 'retired' || m.status === 'archived') return false;
-        if (typeof m.expiresAt === 'number' && m.expiresAt <= nowMs) return false;
-        const body = `${m.text ?? ''} ${m.summary ?? ''}`.toLowerCase();
-        return body.includes(needle);
-      })
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    const { memories: effective } = searchEffectiveBotMemories(store, Date.now(), parsed.botId, parsed.query, limit);
 
     const results: Array<{ id: string; text: string; updatedAt: number }> = [];
     let bytes = 0;
-    for (const mem of memories) {
+    for (const mem of effective) {
       if (results.length >= limit) break;
-      const safeText = mask(String(mem.text ?? mem.summary ?? '')).slice(0, 1200);
+      const safeText = mask(String(mem.text ?? '')).slice(0, 1200);
       const nextBytes = Buffer.byteLength(safeText, 'utf8');
       if (bytes + nextBytes > 8_192 && results.length > 0) break;
       bytes += nextBytes;
@@ -436,28 +478,35 @@ export async function executeOutboundMcpTool(params: {
     if (!isProjectAuthorized(grant, parsed.projectId)) {
       throw new HostError('FORBIDDEN', { projectId: parsed.projectId });
     }
-    const project = store.get<Item & { archived?: boolean }>(STORE_TABLES.projects, parsed.projectId);
+    const project = store.get<Item & { archived?: boolean; excludedSubdirs?: string[] }>(
+      STORE_TABLES.projects,
+      parsed.projectId,
+    );
     if (!project || project.archived === true) throw new HostError('NOT_FOUND', { projectId: parsed.projectId });
 
-    const excluded = grant.projectExcludedSubdirs[parsed.projectId] ?? [];
+    const excluded = [
+      ...(Array.isArray(project.excludedSubdirs) ? project.excludedSubdirs : []),
+      ...(grant.projectExcludedSubdirs[parsed.projectId] ?? []),
+    ];
     const limit = parsed.limit ?? 15;
+    const fetchLimit = Math.min(200, Math.max(limit * 4, 60));
     let rawHits: Array<{ relPath: string; title?: string; snippet?: string; kind?: string }> = [];
     if (hooks.searchProject) {
       rawHits = hooks.searchProject({
         projectId: parsed.projectId,
         query: parsed.query,
         kinds: parsed.kinds,
-        limit: limit * 2,
+        limit: fetchLimit,
         excludedSubdirs: excluded,
       });
     } else if (typeof store.searchProjectFilesFts === 'function') {
       rawHits = store
-        .searchProjectFilesFts({ projectId: parsed.projectId, query: parsed.query, limit: limit * 2 })
+        .searchProjectFilesFts({ projectId: parsed.projectId, query: parsed.query, limit: fetchLimit })
         .map((h) => ({ relPath: h.relPath, title: h.title, snippet: h.snippet }));
     }
 
     const hits = rawHits
-      .filter((h) => !isExcludedRelPath(h.relPath, excluded))
+      .filter((h) => !isExcludedRelPath(h.relPath, excluded) && matchesRequestedKinds(h, parsed.kinds))
       .slice(0, limit)
       .map((h) => ({
         relPath: h.relPath,
@@ -501,8 +550,11 @@ export async function executeOutboundMcpTool(params: {
 
     const reqId = `mcp:${grant.id}:${parsed.requestId ?? `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
     const existingReq = store.get<Item & { runId?: string }>(STORE_TABLES.run_requests, reqId);
-    if (!existingReq && countActiveGrantRuns(store, grant.id) >= grant.maxConcurrentRuns) {
-      throw new HostError('CONCURRENCY_LIMIT', { maxConcurrentRuns: grant.maxConcurrentRuns });
+    if (!existingReq) {
+      assertGrantQuotaWithinBounds(store, grant);
+      if (countActiveGrantRuns(store, grant.id) >= grant.maxConcurrentRuns) {
+        throw new HostError('CONCURRENCY_LIMIT', { maxConcurrentRuns: grant.maxConcurrentRuns });
+      }
     }
 
     const started = hooks.startFlow(
@@ -513,8 +565,10 @@ export async function executeOutboundMcpTool(params: {
       },
       {
         kind: 'outbound_mcp',
+        principalId: `outbound_mcp:${grant.id}`,
         grantId: grant.id,
         grantName: grant.name,
+        allowMemoryRead: grant.scopes.includes('memory:read'),
         unattended: true,
         disableScheduleCreate: true,
         disableExternalChannels: true,

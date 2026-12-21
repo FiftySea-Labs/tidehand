@@ -721,6 +721,7 @@ export function createAttentionController(
       decision: 'allow' | 'deny';
       answer?: string;
       confirmedHighRisk?: boolean;
+      rememberForRun?: boolean;
       rememberForSession?: boolean;
       requestId?: string;
     }): Promise<{ settled: boolean; status: 'submitted' | 'already_settled'; errorCode?: string }> {
@@ -733,6 +734,12 @@ export function createAttentionController(
       if (params.decision === 'allow' && highRisk && params.confirmedHighRisk !== true) {
         throw new RemoteProtocolError('HIGH_RISK_CONFIRMATION_REQUIRED');
       }
+      const allowRememberRun =
+        params.decision === 'allow' &&
+        params.rememberForRun === true &&
+        !highRisk &&
+        record.details?.runApprovalEligible === true &&
+        record.details?.destructive !== true;
       const allowRemember =
         params.decision === 'allow' &&
         params.rememberForSession === true &&
@@ -747,6 +754,7 @@ export function createAttentionController(
           decision: params.decision,
           ...(params.answer !== undefined ? { answer: params.answer } : {}),
           ...(params.confirmedHighRisk ? { confirmedHighRisk: true } : {}),
+          ...(allowRememberRun ? { rememberForRun: true } : {}),
           ...(allowRemember ? { rememberForSession: true } : {}),
         });
         items.set(record.id, {

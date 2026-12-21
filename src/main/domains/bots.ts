@@ -15,6 +15,7 @@ import {
   type Runs,
   type Store,
 } from '../../shared/host';
+import { deleteSessionFileHistory } from './session-file-history';
 import { migrateEntityAvatars } from './entity-avatars';
 import type { Attachments } from './attachments';
 import { revokeExecutorRulesOnTightening } from './approval-rules';
@@ -1105,6 +1106,7 @@ export function createBots(
             store.remove('schedule_open_items', item.id);
         }
         removeSessionMemorySnapshots(store, row.id);
+        deleteSessionFileHistory(store, row.id);
         store.remove('bot_sessions', row.id);
         turnContextSessions.delete(row.id);
         extras?.onSessionDeleted?.(row.id);

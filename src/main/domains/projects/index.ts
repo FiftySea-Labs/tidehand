@@ -40,6 +40,7 @@ import {
   materializeApprovedAutomation as materializeApprovedAutomationHelper,
   pauseUnapprovedMaterializedAutomations as pauseUnapprovedMaterializedAutomationsHelper,
 } from './automations';
+import { deleteOwnerFileHistory } from '../session-file-history';
 import { optionalText, text, version } from '../common';
 import { resolveCallerPrincipalId } from '../entity-list-enrichment';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
@@ -623,6 +624,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     }
     projectWatcher.stopForProject(projectId);
     projectIndexer.removeProjectIndex(projectId);
+    deleteOwnerFileHistory(store, 'project', projectId);
     removeProjectMemoryProposalsForProject(store, projectId);
     store.remove(STORE_TABLES.projects, projectId);
     notify();

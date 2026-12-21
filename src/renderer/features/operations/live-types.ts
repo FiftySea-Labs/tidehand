@@ -23,6 +23,9 @@ export interface Schedule {
   cronExpr?: string;
   enabled: boolean;
   nextAt?: number;
+  endAt?: number;
+  endedAt?: number;
+  endedReason?: 'end_time_reached' | 'completed_by_agent';
   catchUp?: boolean;
   silentByDefault?: boolean;
   channelDelivery?: ScheduleChannelDelivery;

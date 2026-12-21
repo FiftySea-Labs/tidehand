@@ -67,7 +67,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onRespondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForRun?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
   onUpgradeTrusted?: (attentionId: string, targetBotId?: string) => Promise<void>;
   onLoadAttentionFullPayload?: (attentionId: string) => Promise<{

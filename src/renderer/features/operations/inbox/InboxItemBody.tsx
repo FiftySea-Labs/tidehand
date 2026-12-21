@@ -24,7 +24,7 @@ export interface InboxItemHandlers {
   onRespondAttention: (
     item: AttentionItem,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; rememberForSession?: boolean; rememberRule?: boolean },
+    options?: { answer?: string; rememberForRun?: boolean; rememberForSession?: boolean; rememberRule?: boolean },
   ) => void;
   onDismiss: (item: UnifiedInboxItem) => void;
   onRetryRun: (item: UnifiedInboxItem) => void;

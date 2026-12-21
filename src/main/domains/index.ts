@@ -1,4 +1,5 @@
 import type { createAttention } from '../runtime/attention';
+import type { ProjectRecord, ProjectSearchKind } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { TrackProcess } from '../runtime/process-registry';
 import {
@@ -152,6 +153,13 @@ export function createDomains(
   listPublicWebhookEndpoints?(): import('@tidehand/remote-protocol').WebhookEndpointSyncEntry[];
   dispatchWebhook?(input: Data): Promise<Data> | Data;
   wakeWait?(input: Data): Data;
+  searchProjectForMcp?(params: {
+    projectId: string;
+    query: string;
+    kinds?: string[];
+    limit: number;
+    excludedSubdirs?: string[];
+  }): Array<{ relPath: string; title?: string; snippet?: string; kind?: string }>;
   submitChannelMessage(params: {
     botId: string;
     sessionKey: string;
@@ -839,6 +847,40 @@ export function createDomains(
     },
     wakeWait(input) {
       return waits.handlers['waits.wake'](input) as Data;
+    },
+    searchProjectForMcp(params: {
+      projectId: string;
+      query: string;
+      kinds?: string[];
+      limit: number;
+      excludedSubdirs?: string[];
+    }) {
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, params.projectId);
+      if (!project || project.archived) return [];
+      const validKinds = params.kinds?.filter(
+        (k): k is ProjectSearchKind =>
+          k === 'all' || k === 'md' || k === 'pdf' || k === 'media' || k === 'sheet' || k === 'code',
+      );
+      const result = projects.indexer.search({
+        project,
+        query: params.query,
+        ...(validKinds && validKinds.length > 0 ? { kinds: validKinds } : {}),
+        limit: params.limit,
+        excludedSubdirs: params.excludedSubdirs,
+      });
+      return result.files.map((f) => ({
+        relPath: f.relPath,
+        title: f.title,
+        snippet: f.snippet,
+        kind:
+          f.ext === '.md' || f.ext === '.markdown' || f.ext === '.txt'
+            ? 'md'
+            : f.ext === '.pdf'
+              ? 'pdf'
+              : f.ext === '.csv' || f.ext === '.tsv' || f.ext === '.xlsx' || f.ext === '.xls'
+                ? 'sheet'
+                : 'code',
+      }));
     },
     ensureSession: bots.ensureSession,
     createChatSession: bots.createChatSession,

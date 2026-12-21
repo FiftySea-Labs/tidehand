@@ -87,9 +87,10 @@ export function InlineAttentionCard(props: {
   function respond(
     item: AttentionItem,
     decision: 'allow' | 'deny',
-    options?: { rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
+    options?: { rememberForRun?: boolean; rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
   ) {
     const isApproval = item.kind === 'approval';
+    const rememberForRun = options?.rememberForRun === true;
     const rememberForSession = options?.rememberForSession === true;
     const rememberRule = options?.rememberRule === true;
     void action
@@ -101,6 +102,7 @@ export function InlineAttentionCard(props: {
             requestId: requestId(),
             decision,
             ...(decision === 'allow' && isApproval ? { confirmedHighRisk: true } : {}),
+            ...(rememberForRun && isApproval && decision === 'allow' ? { rememberForRun: true } : {}),
             ...(rememberForSession && isApproval && decision === 'allow' ? { rememberForSession: true } : {}),
             ...(rememberRule && isApproval && decision === 'allow' ? { rememberRule: true } : {}),
             answer: decision === 'allow' && !isApproval ? options?.answer : undefined,

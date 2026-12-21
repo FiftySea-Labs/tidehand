@@ -355,7 +355,51 @@ export function buildExternalChannelGuestPolicy(run: Run): PrincipalAclPolicy {
   };
 }
 
+export const OUTBOUND_MCP_PRINCIPAL_PREFIX = 'outbound_mcp:';
+
+export function isOutboundMcpOrigin(origin?: Data): boolean {
+  return origin?.kind === 'outbound_mcp';
+}
+
+export function buildOutboundMcpPrincipalIdFromOrigin(origin?: Data): string {
+  const grantId = typeof origin?.grantId === 'string' && origin.grantId.trim() ? origin.grantId.trim() : 'anon';
+  return `${OUTBOUND_MCP_PRINCIPAL_PREFIX}${grantId}`;
+}
+
+export function buildOutboundMcpPolicy(run: Run): PrincipalAclPolicy {
+  const origin = run.request.origin;
+  const id = buildOutboundMcpPrincipalIdFromOrigin(origin);
+  const base = buildFailClosedPolicy(id);
+  const allowMemory = origin?.allowMemoryRead === true;
+  const botId = run.request.executor.kind === 'bot' ? run.request.executor.id : undefined;
+  const flowId = run.request.executor.kind === 'flow' ? run.request.executor.id : undefined;
+  return {
+    ...base,
+    displayName:
+      typeof origin?.grantName === 'string' && origin.grantName.trim()
+        ? `MCP · ${origin.grantName.trim()}`
+        : 'Outbound MCP',
+    bots: {
+      ...base.bots,
+      ...(botId ? { grants: { [botId]: 'chat_isolated' } } : {}),
+    },
+    flows: {
+      ...base.flows,
+      ...(flowId ? { grants: { [flowId]: 'run' } } : {}),
+    },
+    capabilities: {
+      ...base.capabilities,
+      approvalAuthority: 'none',
+      memoryAccess: allowMemory ? 'full' : 'none',
+      allowHostMcpAndCua: false,
+    },
+  };
+}
+
 export function resolveOriginPrincipalId(origin?: Data): string {
+  if (isOutboundMcpOrigin(origin)) {
+    return buildOutboundMcpPrincipalIdFromOrigin(origin);
+  }
   const fromOrigin = origin?.principalId;
   if (typeof fromOrigin === 'string' && fromOrigin.trim()) return fromOrigin.trim();
   if (isNonOwnerChannelOrigin(origin)) {
@@ -370,12 +414,15 @@ export function resolveRunPrincipalId(run: Run): string {
 
 /**
  * Single authoritative run policy resolver.
- * Never falls back to the host owner policy for non-owner external IM turns.
+ * Never falls back to the host owner policy for non-owner external IM or outbound MCP turns.
  */
 export function resolveEffectiveRunPolicy(
   aclStore: { resolvePolicy(principalId: string): PrincipalAclPolicy } | undefined,
   run: Run,
 ): PrincipalAclPolicy | undefined {
+  if (isOutboundMcpOrigin(run.request.origin)) {
+    return buildOutboundMcpPolicy(run);
+  }
   const fromOrigin = run.request.origin?.principalId;
   if (typeof fromOrigin === 'string' && fromOrigin.trim() && fromOrigin.trim() !== OWNER_PRINCIPAL_ID) {
     return aclStore ? aclStore.resolvePolicy(fromOrigin.trim()) : buildFailClosedPolicy(fromOrigin.trim());

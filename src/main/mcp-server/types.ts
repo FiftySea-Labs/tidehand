@@ -59,6 +59,7 @@ export interface OutboundMcpStateView {
   url?: string;
   preferredPort: number;
   discoveryPath: string;
+  shimPath: string;
   version: number;
   grants: OutboundMcpGrantPublic[];
 }

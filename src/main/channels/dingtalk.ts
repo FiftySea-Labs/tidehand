@@ -5,7 +5,10 @@ import type { DWClientDownStream } from 'dingtalk-stream';
 const DINGTALK_TOPIC_ROBOT = '/v1.0/im/bot/messages/get';
 let dingTalkSdkPromise: Promise<typeof import('dingtalk-stream')> | undefined;
 function loadDingTalkSdk(): Promise<typeof import('dingtalk-stream')> {
-  return (dingTalkSdkPromise ??= import('dingtalk-stream'));
+  return (dingTalkSdkPromise ??= import('dingtalk-stream').catch((err) => {
+    dingTalkSdkPromise = undefined;
+    throw err;
+  }));
 }
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';

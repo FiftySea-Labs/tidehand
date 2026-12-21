@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { HostError, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import {
+  queryActiveRuns,
+  queryLatestScheduleOccurrenceTs,
+  queryMaxSessionMessageSeq,
+  queryScheduleOccurrencesByStatusSince,
+} from '../storage/indexed-queries';
 import { formatNominalLocal, nextPoint, type TimePoint, type Timing } from './calendar';
 import type { ScheduleOccurrence } from './occurrence-history';
 
@@ -228,10 +234,7 @@ export function postScheduleEndNoticeIfNeeded(
   );
   if (!session || session.botId !== rule.targetId || session.archived || session.deleted) return false;
 
-  const existingMsgs = store
-    .list<Item & { sessionId?: string; seq?: number }>(STORE_TABLES.messages)
-    .filter((m) => m.sessionId === rule.sessionId);
-  const nextSeq = existingMsgs.reduce((max, m) => Math.max(max, typeof m.seq === 'number' ? m.seq : 0), 0) + 1;
+  const nextSeq = queryMaxSessionMessageSeq(store, rule.targetId, rule.sessionId) + 1;
 
   const text =
     summary?.trim() ||
@@ -265,7 +268,13 @@ export function collectUnrecoveredBadScheduleOccurrences(
   store: Store,
   cutoffMs: number,
 ): Map<string, ScheduleOccurrence> {
-  const allOccurrences = store.list<ScheduleOccurrence>(STORE_TABLES.schedule_occurrences);
+  // Query only recent occurrences since `cutoffMs` using `idx_records_schedule_occurrences_status_ts`
+  // instead of scanning the full `schedule_occurrences` table.
+  const recentOccurrences = queryScheduleOccurrencesByStatusSince<ScheduleOccurrence>(
+    store,
+    ['missed', 'blocked', 'claimed', 'skipped'],
+    cutoffMs,
+  );
   const latestBad = new Map<string, ScheduleOccurrence>();
   const latestHealthyTs = new Map<string, number>();
   const runStatusCache = new Map<string, string>();
@@ -279,7 +288,7 @@ export function collectUnrecoveredBadScheduleOccurrences(
     return status;
   };
 
-  for (const occ of allOccurrences) {
+  for (const occ of recentOccurrences) {
     const ts = occ.actualStartedAt ?? occ.scheduledForUtc ?? 0;
     if (ts <= 0) continue;
 
@@ -346,7 +355,7 @@ export function cleanupExpiredSchedules(
   const cutoff = nowMs - retentionMs;
 
   const activeRunScheduleIds = new Set<string>();
-  for (const run of store.list<Run>(STORE_TABLES.runs)) {
+  for (const run of queryActiveRuns(store)) {
     const sid = run.request.origin?.scheduleId;
     if (typeof sid === 'string' && ACTIVE_RUN_STATUSES.has(run.status)) {
       activeRunScheduleIds.add(sid);
@@ -367,11 +376,8 @@ export function cleanupExpiredSchedules(
     if (typeof rule.endedAt === 'number') {
       completedAt = rule.endedAt;
     } else if (rule.frequency === 'once' && rule.nextAt === undefined && rule.point === undefined) {
-      // Completed one-shot schedule: use its last occurrence timestamp if available.
-      const lastOcc = store
-        .list<ScheduleOccurrence>(STORE_TABLES.schedule_occurrences)
-        .filter((o) => o.scheduleId === rule.id)
-        .reduce((max, o) => Math.max(max, o.actualStartedAt ?? o.scheduledForUtc ?? 0), 0);
+      // Completed one-shot schedule: O(log N) lookup via idx_records_schedule_occurrences_sched_ts.
+      const lastOcc = queryLatestScheduleOccurrenceTs(store, rule.id);
       if (lastOcc > 0) completedAt = lastOcc;
     }
 

@@ -3,7 +3,10 @@ import { extname } from 'node:path';
 
 let larkSdkPromise: Promise<typeof import('@larksuiteoapi/node-sdk')> | undefined;
 function loadLarkSdk(): Promise<typeof import('@larksuiteoapi/node-sdk')> {
-  return (larkSdkPromise ??= import('@larksuiteoapi/node-sdk'));
+  return (larkSdkPromise ??= import('@larksuiteoapi/node-sdk').catch((err) => {
+    larkSdkPromise = undefined;
+    throw err;
+  }));
 }
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError, type Data, type Item, type Store } from '../../shared/host';

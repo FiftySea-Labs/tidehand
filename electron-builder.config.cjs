@@ -57,6 +57,7 @@ module.exports = {
     { from: 'build/icons/app-icons', to: 'app-icons' },
     { from: 'public/tidehand.png', to: 'tidehand.png' },
     { from: 'resources/system-skills', to: 'system-skills' },
+    { from: 'resources/cli/tidehand-mcp.mjs', to: 'cli/tidehand-mcp.mjs' },
   ],
   afterPack: './scripts/stage-mac-permission-locales.cjs',
   mac: {

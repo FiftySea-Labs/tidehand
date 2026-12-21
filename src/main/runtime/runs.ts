@@ -26,7 +26,7 @@ import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
 import type { ReplyMaskProvider } from '../policy/reply-mask';
-import { createRunReplyMaskController, resolveReplyMaskProvider } from './run-reply-mask-bridge';
+import * as replyMaskBridge from './run-reply-mask-bridge';
 import { buildRunErrorDetail, finalizePendingUiBlocks } from './run-error-detail';
 import { buildRunStepEventPayload, listAllRunSteps, parseListAllRunStepsArgs } from './run-steps-history';
 import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageReceipt } from '../usage/receipts';
@@ -107,7 +107,7 @@ export function createRuntime(
   parallelism = 4,
   options?: { replyMask?: ReplyMaskProvider },
 ) {
-  const replyMask = resolveReplyMaskProvider(options?.replyMask);
+  const replyMask = replyMaskBridge.resolveReplyMaskProvider(options?.replyMask);
   const active = new Map<string, ActiveRunSlot>();
   const liveRuns = new Map<
     string,
@@ -215,6 +215,7 @@ export function createRuntime(
         lastPersistedAt: now(),
       });
     }
+    if (replyMaskBridge.shouldHoldSilentAutomatedRunDelta(next, type)) return next;
     const enteredReasoning =
       type === 'reasoning_delta' && !previous.reasoning?.trim() && Boolean(next.reasoning?.trim());
     const enteredResponding = type === 'delta' && !previous.text?.trim() && Boolean(next.text?.trim());
@@ -497,7 +498,7 @@ export function createRuntime(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let sendIntentAt: number | undefined;
     let firstTokenAt: number | undefined;
-    const mask = createRunReplyMaskController(replyMask);
+    const mask = replyMaskBridge.createRunReplyMaskController(replyMask);
     const buildTiming = (runNow: Run, endedAt: number, usage?: Run['usage']) =>
       stepNotes.buildRunTiming({ run: runNow, endedAt, sendIntentAt, firstTokenAt, usage });
     function flush(final = false) {

@@ -10,6 +10,7 @@ import { resetCompactionGuard } from '../compaction-guard';
 import { isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from '../bot-workspace';
 import { terminal, text, version } from '../common';
 import { deleteGroupTurnContextStatesByBot } from '../group-chat-history';
+import { deleteOwnerFileHistory, deleteSessionFileHistory } from '../session-file-history';
 import { SCHEDULE_DIGESTS_TABLE } from './schedule-digests';
 import type { Bot, Message, Session } from './types';
 
@@ -173,9 +174,11 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
           store.remove(STORE_TABLES.turn_context_states, sess.id);
         }
         onSessionDeleted?.(sess.id);
+        deleteSessionFileHistory(store, sess.id);
         store.remove('bot_sessions', sess.id);
       }
     }
+    deleteOwnerFileHistory(store, 'bot', botId);
     deleteGroupTurnContextStatesByBot(store, undefined, botId);
     removeBotWorkspaceDocSnapshots(store, botId);
     for (const table of BOT_OWNED_TABLES) {

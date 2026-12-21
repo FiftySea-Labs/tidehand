@@ -13,7 +13,10 @@ import type {
 
 let weComSdkPromise: Promise<typeof import('@wecom/aibot-node-sdk')> | undefined;
 function loadWeComSdk(): Promise<typeof import('@wecom/aibot-node-sdk')> {
-  return (weComSdkPromise ??= import('@wecom/aibot-node-sdk'));
+  return (weComSdkPromise ??= import('@wecom/aibot-node-sdk').catch((err) => {
+    weComSdkPromise = undefined;
+    throw err;
+  }));
 }
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';

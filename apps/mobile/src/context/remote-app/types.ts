@@ -465,13 +465,13 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   respondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForRun?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
   respondHostAttention: (
     hostId: string,
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForRun?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
   getAttentionFullPayload: (
     attentionId: string,

@@ -18,7 +18,7 @@ import {
   type createControlledBrowser,
 } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../../integrations/computer-use';
-import { isBrowserHandoffUnavailable } from '../../policy/run-origin';
+import { isBrowserHandoffUnavailable, isOutboundMcpToolBlocked } from '../../policy/run-origin';
 import {
   isDestructiveMcpTool,
   isFlowTrustedReadOnlyMcpExempt,
@@ -293,6 +293,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
   };
 
   const registerSpec = (spec: BuiltinToolSpec, mcpTool?: { name: string; annotations?: ToolAnnotations }) => {
+    if (isOutboundMcpToolBlocked(run.request.origin, spec.name)) return;
     if (!isReadOnlySpecAllowed(spec)) return;
     if (
       subagentPolicy &&
@@ -860,8 +861,11 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
   }
   const deferredToolNames = deferredSpecs.map((spec) => spec.name);
   const runtimeComputerReady = capSnapshot.byId.computer_use.ready;
-  const computerUseEnabledForRun =
-    typeof prepared.metadata?.computerUseEnabled === 'boolean'
+  const outboundMcpBlocksCua =
+    run.request.origin?.kind === 'outbound_mcp' && run.request.origin?.disableComputerUse !== false;
+  const computerUseEnabledForRun = outboundMcpBlocksCua
+    ? false
+    : typeof prepared.metadata?.computerUseEnabled === 'boolean'
       ? prepared.metadata.computerUseEnabled && runtimeComputerReady
       : runtimeComputerReady;
   prepared.metadata = {

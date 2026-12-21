@@ -277,17 +277,19 @@ describe('Wave 2B: run-scoped approval (allow_for_run / rememberForRun)', () => 
           }) as unknown as Execution;
 
         const exec1 = makeExec('run-1');
-        // 1. First medium-risk call prompts with runApprovalEligible=true and host-issued key.
+        // 1. First medium-risk call with a host-issued scoped key prompts with runApprovalEligible=true.
         await service.approve(exec1, 'http_request', { url: 'https://example.com' }, undefined, {
           riskLevel: 'medium',
+          sessionScopeKey: 'http:example.com',
         });
         assert.equal(askCount, 1);
         assert.equal(lastPayload?.runApprovalEligible, true);
-        assert.equal(lastPayload?.runScopeKey, 'builtin:http_request');
+        assert.equal(lastPayload?.runScopeKey, 'http:example.com');
 
-        // 2. Second identical tool call in SAME run hits run cache (no prompt!).
+        // 2. Second identical scoped call in SAME run hits run cache (no prompt!).
         await service.approve(exec1, 'http_request', { url: 'https://example.com/2' }, undefined, {
           riskLevel: 'medium',
+          sessionScopeKey: 'http:example.com',
         });
         assert.equal(askCount, 1);
 
@@ -295,6 +297,7 @@ describe('Wave 2B: run-scoped approval (allow_for_run / rememberForRun)', () => 
         const exec2 = makeExec('run-2');
         await service.approve(exec2, 'http_request', { url: 'https://example.com' }, undefined, {
           riskLevel: 'medium',
+          sessionScopeKey: 'http:example.com',
         });
         assert.equal(askCount, 2);
 
@@ -302,6 +305,7 @@ describe('Wave 2B: run-scoped approval (allow_for_run / rememberForRun)', () => 
         assert.equal(service.clearRunApprovals('run-1').cleared, 1);
         await service.approve(exec1, 'http_request', { url: 'https://example.com' }, undefined, {
           riskLevel: 'medium',
+          sessionScopeKey: 'http:example.com',
         });
         assert.equal(askCount, 3);
 

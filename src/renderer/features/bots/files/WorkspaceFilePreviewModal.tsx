@@ -86,7 +86,7 @@ export function WorkspaceFilePreviewModal(props: {
     setPdfError(false);
     setVideoError(false);
     setAllowExternalAssets(false);
-    try {
+    const loadForPath = async (targetPath: string, relPath: string) => {
       if (remote.isRemote()) {
         const res = await invoke<{
           path: string;
@@ -97,8 +97,8 @@ export function WorkspaceFilePreviewModal(props: {
           writable: boolean;
         }>('workspace.readFile', {
           botId: props.botId,
-          path: props.entry.path || props.entry.displayPath,
-          relativePath: props.entry.displayPath,
+          path: targetPath,
+          relativePath: relPath,
         });
         if (epoch !== fetchEpoch) return;
         const isMd = /\.(md|markdown|mdx)$/i.test(res.name);
@@ -126,8 +126,8 @@ export function WorkspaceFilePreviewModal(props: {
 
       const res = await invoke<WorkspaceFilePreviewData>('workspace.previewFile', {
         botId: props.botId,
-        path: props.entry.path || props.entry.displayPath,
-        relativePath: props.entry.displayPath,
+        path: targetPath,
+        relativePath: relPath,
         ...(sheet ? { sheet } : {}),
       });
       if (epoch !== fetchEpoch) return;
@@ -140,8 +140,28 @@ export function WorkspaceFilePreviewModal(props: {
       } else {
         setViewMode('preview');
       }
+    };
+
+    try {
+      await loadForPath(props.entry.path || props.entry.displayPath, props.entry.displayPath);
     } catch (err) {
       if (epoch !== fetchEpoch) return;
+      const query = props.entry.displayPath || props.entry.path;
+      if (query) {
+        try {
+          const resolved = await invoke<{ found: boolean; path?: string; relativePath?: string }>(
+            'workspace.resolveSessionFile',
+            { botId: props.botId, query },
+          );
+          if (epoch !== fetchEpoch) return;
+          if (resolved.found && resolved.path) {
+            await loadForPath(resolved.path, resolved.relativePath ?? query);
+            return;
+          }
+        } catch {
+          // Fall through to original load error.
+        }
+      }
       setLoadError(err);
     } finally {
       if (epoch === fetchEpoch) setLoading(false);

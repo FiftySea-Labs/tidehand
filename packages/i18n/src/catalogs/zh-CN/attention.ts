@@ -154,6 +154,7 @@ export const zhCNAttention = {
   'attention.ui.loadingFullPayload': '加载中…',
   'attention.ui.loadFullFirst': '加载完整后可允许',
   'attention.ui.allowOnce': '仅本次允许',
+  'attention.ui.allowForRun': '本轮任务允许',
   'attention.ui.allowSessionScoped': '本会话允许：{scope}',
   'attention.ui.rememberRuleForBot': '为此助手记住规则：{scope}',
   'attention.ui.rememberRuleForFlow': '为此流程记住规则：{scope}',

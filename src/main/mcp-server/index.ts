@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { HostError, type Data, type Handlers, type Runs, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createLocalAgentApi, type LocalAgentApiHooks } from '../local-agent';
@@ -444,6 +444,17 @@ export function createOutboundMcpServer(
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 
+  function resolveOutboundMcpShimPath(): string {
+    const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+    if (typeof resourcesPath === 'string' && resourcesPath.trim()) {
+      const packaged = join(resourcesPath, 'cli', 'tidehand-mcp.mjs');
+      if (existsSync(packaged)) return packaged;
+    }
+    const devCandidate = resolve(process.cwd(), 'resources', 'cli', 'tidehand-mcp.mjs');
+    if (existsSync(devCandidate)) return devCandidate;
+    return resourcesPath ? join(resourcesPath, 'cli', 'tidehand-mcp.mjs') : devCandidate;
+  }
+
   function getState(): OutboundMcpStateView {
     const settings = readSettings();
     const grants = store
@@ -456,6 +467,7 @@ export function createOutboundMcpServer(
       ...(boundPort !== undefined ? { port: boundPort, url: `http://127.0.0.1:${boundPort}/mcp` } : {}),
       preferredPort: settings.preferredPort,
       discoveryPath,
+      shimPath: resolveOutboundMcpShimPath(),
       version: settings.version,
       grants,
     };
@@ -606,6 +618,7 @@ export function createHostLocalAndMcpServers(
     startFlowWithOrigin?: LocalAgentApiHooks['startFlow'];
     dispatchWebhook?: LocalAgentApiHooks['dispatchWebhook'];
     wakeWait?: LocalAgentApiHooks['wakeWait'];
+    searchProjectForMcp?: OutboundMcpServerHooks['searchProject'];
   },
   maskText: (s: string) => string,
   onChange: () => void,
@@ -638,6 +651,7 @@ export function createHostLocalAndMcpServers(
       if (!domains.startFlowWithOrigin) throw new HostError('ACTION_UNSUPPORTED');
       return domains.startFlowWithOrigin(input, origin);
     },
+    ...(domains.searchProjectForMcp ? { searchProject: domains.searchProjectForMcp } : {}),
     maskText,
     onChange,
   });

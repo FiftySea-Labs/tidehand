@@ -37,6 +37,8 @@ export function AttentionSecondaryApprovalPills(props: {
   language: MobileLanguage;
   disabled: boolean;
   errorText?: string | null;
+  runRememberLabel?: string;
+  onRememberForRun?: () => void;
   sessionRememberLabel?: string;
   onRememberForSession?: () => void;
   onUpgradeTrusted?: () => void;
@@ -44,6 +46,17 @@ export function AttentionSecondaryApprovalPills(props: {
   const { theme } = useMobileTheme();
   return (
     <>
+      {props.runRememberLabel && props.onRememberForRun ? (
+        <Pressable
+          disabled={props.disabled}
+          onPress={props.onRememberForRun}
+          style={[styles.button, { borderColor: theme.colors.fieldBorder, borderRadius: theme.radius.pill }]}
+        >
+          <Text style={[styles.label, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+            {props.runRememberLabel}
+          </Text>
+        </Pressable>
+      ) : null}
       {props.sessionRememberLabel && props.onRememberForSession ? (
         <Pressable
           disabled={props.disabled}

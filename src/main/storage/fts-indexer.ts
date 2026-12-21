@@ -343,10 +343,10 @@ export function startAsyncFtsIndexer(dbPath: string): AsyncFtsIndexerHandle {
       const w = worker;
       worker = null;
       if (w) {
-        // Wait briefly for the worker thread's `finally { db.close(); }` to finish
-        // before returning so WAL/SHM handles are cleanly released.
+        // Wait for the worker thread's `finally { db.close(); }` to finish
+        // before returning so in-flight FTS commits and WAL/SHM handles release cleanly.
         if (Atomics.load(ack, 0) === 0) {
-          Atomics.wait(ack, 0, 0, 500);
+          Atomics.wait(ack, 0, 0, 2_500);
         }
         void w.terminate().catch(() => {
           // Best-effort worker termination during synchronous close.

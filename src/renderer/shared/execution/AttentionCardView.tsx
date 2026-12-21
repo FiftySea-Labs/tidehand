@@ -82,7 +82,7 @@ export function AttentionCardView(props: {
   onRespond: (
     item: AttentionItem,
     decision: 'allow' | 'deny',
-    options?: { rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
+    options?: { rememberForRun?: boolean; rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
   ) => void;
   onUpgradeWorkspaceAuto?: (item: AttentionItem) => void;
   onUpgradeTrusted?: (item: AttentionItem) => void;
@@ -828,6 +828,23 @@ export function AttentionCardView(props: {
                 <kbd>Esc</kbd>
               </Show>
             </Action>
+            <Show
+              when={
+                isApproval() &&
+                !isHighRisk() &&
+                props.item.details?.runApprovalEligible === true &&
+                props.item.details?.destructive !== true
+              }
+            >
+              <button
+                type="button"
+                class="action"
+                disabled={props.actionPending || isTruncatedLocked()}
+                onClick={() => props.onRespond(props.item, 'allow', { rememberForRun: true })}
+              >
+                {translateAny('attention.ui.allowForRun')}
+              </button>
+            </Show>
             <Show when={presentation().capabilities.sessionScope}>
               {(scope) => (
                 <button

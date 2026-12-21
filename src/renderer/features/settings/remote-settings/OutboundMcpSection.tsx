@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke } from '../../../app/host';
+import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
 import { ErrorNotice } from '../../../ui/live';
 import type { AclBotOption, AclFlowOption, AclProjectOption } from '../PrincipalAclDrawer';
@@ -27,6 +28,7 @@ interface OutboundMcpState {
   url?: string;
   preferredPort: number;
   discoveryPath: string;
+  shimPath: string;
   version: number;
   grants: OutboundMcpGrantView[];
 }
@@ -39,6 +41,7 @@ export function OutboundMcpSection(props: {
   projects: readonly AclProjectOption[];
   flows: readonly AclFlowOption[];
 }) {
+  const { t } = usePreferences();
   const query = props.desktop ? createHostQuery<OutboundMcpState>('outboundMcp.getState', () => ({}), true) : undefined;
   const action = createHostAction();
   const [createOpen, setCreateOpen] = createSignal(false);
@@ -47,7 +50,9 @@ export function OutboundMcpSection(props: {
   const [allBots, setAllBots] = createSignal(true);
   const [selectedBotIds, setSelectedBotIds] = createSignal<string[]>([]);
   const [allProjects, setAllProjects] = createSignal(true);
+  const [selectedProjectIds, setSelectedProjectIds] = createSignal<string[]>([]);
   const [allFlows, setAllFlows] = createSignal(true);
+  const [selectedFlowIds, setSelectedFlowIds] = createSignal<string[]>([]);
   const [revealedToken, setRevealedToken] = createSignal<{ name: string; token: string; url: string } | undefined>();
   const [copiedKey, setCopiedKey] = createSignal<string | undefined>();
 
@@ -57,8 +62,14 @@ export function OutboundMcpSection(props: {
     setSelectedScopes((prev) => (prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]));
   }
 
-  function toggleBotId(id: string) {
-    setSelectedBotIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  function toggleId(setter: (fn: (prev: string[]) => string[]) => void, id: string) {
+    setter((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  }
+
+  function formatBotTier(policy?: AclBotOption['permissionPolicy']): string {
+    if (policy === 'trusted') return t('desktop.settingsRemote.outboundMcpTierTrusted');
+    if (policy === 'ask') return t('desktop.settingsRemote.outboundMcpTierAsk');
+    return t('desktop.settingsRemote.outboundMcpTierWorkspaceAuto');
   }
 
   function copySnippet(key: string, text: string) {
@@ -84,13 +95,13 @@ export function OutboundMcpSection(props: {
     );
   }
 
-  function buildStdioSnippet(discoveryPath: string, token: string): string {
+  function buildStdioSnippet(shimPath: string, discoveryPath: string, token: string): string {
     return JSON.stringify(
       {
         mcpServers: {
           tidehand: {
             command: 'node',
-            args: ['tidehand-mcp.mjs', '--discovery', discoveryPath],
+            args: [shimPath, '--discovery', discoveryPath],
             env: { TIDEHAND_MCP_TOKEN: token },
           },
         },
@@ -106,11 +117,8 @@ export function OutboundMcpSection(props: {
         <section id="mcp_server" class="settings-section" data-setting-target="remote.outboundMcp">
           <div class="settings-section-head">
             <div>
-              <h3>Outbound MCP Server</h3>
-              <p class="muted">
-                Expose authorized BOTs, memories, Projects, and Flows to local agents over 127.0.0.1 Streamable HTTP MCP
-                or stdio shim.
-              </p>
+              <h3>{t('desktop.settingsRemote.outboundMcpTitle')}</h3>
+              <p class="muted">{t('desktop.settingsRemote.outboundMcpDesc')}</p>
             </div>
             <Action
               primary={!current().enabled}
@@ -122,7 +130,9 @@ export function OutboundMcpSection(props: {
                 )
               }
             >
-              {current().enabled ? 'Disable' : 'Enable'}
+              {current().enabled
+                ? t('desktop.settingsRemote.outboundMcpDisable')
+                : t('desktop.settingsRemote.outboundMcpEnable')}
             </Action>
           </div>
 
@@ -131,10 +141,13 @@ export function OutboundMcpSection(props: {
           <Show when={current().enabled}>
             <div class="settings-row">
               <span class="muted">
-                Endpoint: <code>{current().url ?? `http://127.0.0.1:${current().preferredPort}/mcp`}</code>
+                {t('desktop.settingsRemote.outboundMcpEndpoint')}:{' '}
+                <code>{current().url ?? `http://127.0.0.1:${current().preferredPort}/mcp`}</code>
               </span>
               <Action primary disabled={action.pending()} onClick={() => setCreateOpen((v) => !v)}>
-                {createOpen() ? 'Close' : 'New connection'}
+                {createOpen()
+                  ? t('desktop.settingsRemote.outboundMcpClose')
+                  : t('desktop.settingsRemote.outboundMcpNewConnection')}
               </Action>
             </div>
           </Show>
@@ -143,19 +156,32 @@ export function OutboundMcpSection(props: {
             {(tok) => (
               <div class="settings-subsection">
                 <p>
-                  <strong>{tok().name}</strong> token (shown once): <code>{tok().token}</code>
+                  <strong>{tok().name}</strong> {t('desktop.settingsRemote.outboundMcpTokenOnce')}{' '}
+                  <code>{tok().token}</code>
                 </p>
                 <div class="row-actions">
                   <Action onClick={() => copySnippet('token', tok().token)}>
-                    {copiedKey() === 'token' ? 'Copied token' : 'Copy token'}
+                    {copiedKey() === 'token'
+                      ? t('desktop.settingsRemote.outboundMcpCopiedToken')
+                      : t('desktop.settingsRemote.outboundMcpCopyToken')}
                   </Action>
                   <Action onClick={() => copySnippet('http', buildHttpSnippet(tok().url, tok().token))}>
-                    {copiedKey() === 'http' ? 'Copied HTTP JSON' : 'Copy Streamable HTTP config'}
+                    {copiedKey() === 'http'
+                      ? t('desktop.settingsRemote.outboundMcpCopiedHttp')
+                      : t('desktop.settingsRemote.outboundMcpCopyHttp')}
                   </Action>
-                  <Action onClick={() => copySnippet('stdio', buildStdioSnippet(current().discoveryPath, tok().token))}>
-                    {copiedKey() === 'stdio' ? 'Copied Stdio JSON' : 'Copy Stdio config'}
+                  <Action
+                    onClick={() =>
+                      copySnippet('stdio', buildStdioSnippet(current().shimPath, current().discoveryPath, tok().token))
+                    }
+                  >
+                    {copiedKey() === 'stdio'
+                      ? t('desktop.settingsRemote.outboundMcpCopiedStdio')
+                      : t('desktop.settingsRemote.outboundMcpCopyStdio')}
                   </Action>
-                  <Action onClick={() => setRevealedToken(undefined)}>Dismiss</Action>
+                  <Action onClick={() => setRevealedToken(undefined)}>
+                    {t('desktop.settingsRemote.outboundMcpDismiss')}
+                  </Action>
                 </div>
               </div>
             )}
@@ -164,17 +190,17 @@ export function OutboundMcpSection(props: {
           <Show when={createOpen()}>
             <div class="settings-subsection">
               <label class="field">
-                <span>Connection name</span>
+                <span>{t('desktop.settingsRemote.outboundMcpConnectionName')}</span>
                 <input
                   type="text"
                   value={grantName()}
                   onInput={(e) => setGrantName(e.currentTarget.value)}
-                  placeholder="Claude Code / Cursor / Codex"
+                  placeholder={t('desktop.settingsRemote.outboundMcpConnectionPlaceholder')}
                 />
               </label>
 
               <div class="field">
-                <span>Scopes</span>
+                <span>{t('desktop.settingsRemote.outboundMcpScopes')}</span>
                 <div class="row-actions">
                   <For each={DEFAULT_SCOPES}>
                     {(scope) => (
@@ -194,7 +220,7 @@ export function OutboundMcpSection(props: {
               <div class="field">
                 <label class="checkbox-inline">
                   <input type="checkbox" checked={allBots()} onChange={(e) => setAllBots(e.currentTarget.checked)} />
-                  <span>All unarchived BOTs ({props.bots.length})</span>
+                  <span>{t('desktop.settingsRemote.outboundMcpAllBots', { count: props.bots.length })}</span>
                 </label>
                 <Show when={!allBots()}>
                   <div class="row-actions">
@@ -204,9 +230,11 @@ export function OutboundMcpSection(props: {
                           <input
                             type="checkbox"
                             checked={selectedBotIds().includes(bot.id)}
-                            onChange={() => toggleBotId(bot.id)}
+                            onChange={() => toggleId(setSelectedBotIds, bot.id)}
                           />
-                          <span>{bot.name}</span>
+                          <span>
+                            {bot.name} <span class="muted">· {formatBotTier(bot.permissionPolicy)}</span>
+                          </span>
                         </label>
                       )}
                     </For>
@@ -214,19 +242,54 @@ export function OutboundMcpSection(props: {
                 </Show>
               </div>
 
-              <div class="row-actions">
+              <div class="field">
                 <label class="checkbox-inline">
                   <input
                     type="checkbox"
                     checked={allProjects()}
                     onChange={(e) => setAllProjects(e.currentTarget.checked)}
                   />
-                  <span>All Projects ({props.projects.length})</span>
+                  <span>{t('desktop.settingsRemote.outboundMcpAllProjects', { count: props.projects.length })}</span>
                 </label>
+                <Show when={!allProjects()}>
+                  <div class="row-actions">
+                    <For each={props.projects}>
+                      {(project) => (
+                        <label class="checkbox-inline">
+                          <input
+                            type="checkbox"
+                            checked={selectedProjectIds().includes(project.id)}
+                            onChange={() => toggleId(setSelectedProjectIds, project.id)}
+                          />
+                          <span>{project.name}</span>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+
+              <div class="field">
                 <label class="checkbox-inline">
                   <input type="checkbox" checked={allFlows()} onChange={(e) => setAllFlows(e.currentTarget.checked)} />
-                  <span>All Flows ({props.flows.length})</span>
+                  <span>{t('desktop.settingsRemote.outboundMcpAllFlows', { count: props.flows.length })}</span>
                 </label>
+                <Show when={!allFlows()}>
+                  <div class="row-actions">
+                    <For each={props.flows}>
+                      {(flow) => (
+                        <label class="checkbox-inline">
+                          <input
+                            type="checkbox"
+                            checked={selectedFlowIds().includes(flow.id)}
+                            onChange={() => toggleId(setSelectedFlowIds, flow.id)}
+                          />
+                          <span>{flow.name}</span>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                </Show>
               </div>
 
               <Action
@@ -241,7 +304,9 @@ export function OutboundMcpSection(props: {
                         allBots: allBots(),
                         botIds: selectedBotIds(),
                         allProjects: allProjects(),
+                        projectIds: selectedProjectIds(),
                         allFlows: allFlows(),
+                        flowIds: selectedFlowIds(),
                       }),
                     (res) => {
                       setCreateOpen(false);
@@ -255,7 +320,7 @@ export function OutboundMcpSection(props: {
                   )
                 }
               >
-                Create token
+                {t('desktop.settingsRemote.outboundMcpCreateToken')}
               </Action>
             </div>
           </Show>
@@ -269,7 +334,7 @@ export function OutboundMcpSection(props: {
                       <strong>{grant.name}</strong>{' '}
                       <span class="muted">
                         · {grant.tokenPrefix}… · {grant.scopes.join(', ')}
-                        {grant.revoked ? ' · Revoked' : ''}
+                        {grant.revoked ? ` · ${t('desktop.settingsRemote.outboundMcpRevoked')}` : ''}
                       </span>
                     </div>
                     <div class="row-actions">
@@ -283,7 +348,7 @@ export function OutboundMcpSection(props: {
                             )
                           }
                         >
-                          Revoke
+                          {t('desktop.settingsRemote.outboundMcpRevoke')}
                         </Action>
                       </Show>
                       <Action
@@ -295,7 +360,7 @@ export function OutboundMcpSection(props: {
                           )
                         }
                       >
-                        Delete
+                        {t('desktop.settingsRemote.outboundMcpDelete')}
                       </Action>
                     </div>
                   </div>
