@@ -214,10 +214,9 @@ export async function dispatch(
   };
   const dataRoot =
     typeof prepared.metadata?.dataRoot === 'string' ? prepared.metadata.dataRoot.trim() || undefined : undefined;
+  const hasImages = prepared.metadata?.hasImages === true || messagesContainImageParts(prepared.messages);
   const currentTurnHasImages =
-    typeof prepared.metadata?.currentTurnHasImages === 'boolean'
-      ? prepared.metadata.currentTurnHasImages
-      : prepared.metadata?.hasImages === true || messagesContainImageParts(prepared.messages);
+    typeof prepared.metadata?.currentTurnHasImages === 'boolean' ? prepared.metadata.currentTurnHasImages : hasImages;
   const baseOptions = {
     previous,
     preferPrevious: !!preferred,
@@ -228,6 +227,7 @@ export async function dispatch(
     allowFreshRoute,
     reservations: true,
     images: currentTurnHasImages,
+    preferImages: hasImages,
     draft: hostedRole,
     ...(dataRoot ? { dataRoot } : {}),
   };

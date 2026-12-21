@@ -121,6 +121,8 @@ export type ResolveOptions = {
   preferredAccount?: string;
   matchConnection?: string;
   images?: boolean;
+  /** Soft vision preference when historical conversation turns carry images (without hard-blocking direct text-only follow-ups). */
+  preferImages?: boolean;
   reservations?: boolean;
   reservedDestination?: string;
   draft?: Route;
@@ -395,7 +397,7 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
       ) &&
       (!options.permitted || options.permitted.has(candidateIdentity(candidate))),
   );
-  if (effective?.preferImages && options.images) {
+  if (effective?.preferImages && (options.images || options.preferImages)) {
     const vision = available.filter(
       (candidate) =>
         resolveEffectiveModelVisionSupport(candidate.model, candidate.connection, options.dataRoot) === true,
