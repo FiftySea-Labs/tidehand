@@ -3,6 +3,7 @@ import { HostError, type Handlers, type Item, type Store } from '../../shared/ho
 import { id, optionalText, text } from './common';
 import type { DomainSecrets } from './mcp';
 import { isLocalHostname } from './net-guard';
+import type { SecretRedactionRegistry } from './vault-redaction-registry';
 
 export type VaultScope = 'global' | 'mcp' | 'webhook' | 'ssh' | 'custom';
 export type VaultExecutionPurpose = 'http' | 'shell' | 'browser';
@@ -191,7 +192,11 @@ function toPublicEntry(row: VaultEntryRecord): VaultPublicEntry {
  * Plaintext values are stored exclusively in the encrypted secret store and are NEVER
  * serialized to renderer IPC responses or remote clients.
  */
-export function createVault(store: Store, secrets: DomainSecrets | undefined) {
+export function createVault(
+  store: Store,
+  secrets: DomainSecrets | undefined,
+  redactionRegistry?: SecretRedactionRegistry,
+) {
   function findByName(name: string): VaultEntryRecord | undefined {
     return store.list<VaultEntryRecord>(VAULT_TABLE).find((row) => row.name === name);
   }
@@ -302,6 +307,7 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
     if (value === undefined) {
       throw new HostError('VAULT_ENTRY_NOT_FOUND', { name: row.name });
     }
+    redactionRegistry?.registerValue(row.secretRef, value);
     return { entry: toPublicEntry(row), value };
   }
 
@@ -343,6 +349,7 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
 
       const secretRef = existing?.secretRef ?? `vault:${id()}`;
       await secrets.set(secretRef, value);
+      redactionRegistry?.registerValue(secretRef, value);
 
       const now = Date.now();
       const saved = store.put<VaultEntryRecord>(VAULT_TABLE, {
@@ -406,6 +413,7 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
       const existing = store.get<VaultEntryRecord>(VAULT_TABLE, key) ?? findByName(key);
       if (!existing) throw new HostError('VAULT_ENTRY_NOT_FOUND');
       store.remove(VAULT_TABLE, existing.id);
+      redactionRegistry?.unregisterPrefix(existing.secretRef);
       if (secrets) {
         await secrets.remove(existing.secretRef).catch(() => {});
       }

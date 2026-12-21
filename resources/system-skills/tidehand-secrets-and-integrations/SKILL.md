@@ -16,6 +16,7 @@ Use this Skill whenever a task needs API keys, tokens, passwords, MCP server con
 4. **Consume secrets without echoing**:
    - For HTTPS REST APIs (works across all runtimes): use `http_request` with `vaultHeaders` (host injects the secret in memory).
    - For local CLI tools/scripts: use `run_shell` with `vaultEnv` (injected in memory, automatically redacted from stdout/stderr).
+   - **All-engine output redaction**: TideHand automatically masks registered Vault and MCP secret values (plus common API keys, Bearer tokens, and PEM private keys) as `[REDACTED]` across all engines (Pi, Claude, Codex, ACP, and Flows) during live streaming (`text`, `reasoning`), archived `stepNotes`, Flow `dag_steps`, persisted run results, and Desktop/Mobile sync.
 
 ## MCP Apps & External IM Channels
 

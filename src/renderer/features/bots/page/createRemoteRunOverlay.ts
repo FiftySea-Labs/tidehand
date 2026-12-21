@@ -24,10 +24,12 @@ export interface RemoteRunDeltaOverlay {
   textLastSeq?: number;
   textSegments?: RemoteRunDeltaSegment[];
   textReset?: boolean;
+  textReplacedSeq?: number;
   reasoning?: string;
   reasoningFromSeq?: number;
   reasoningLastSeq?: number;
   reasoningSegments?: RemoteRunDeltaSegment[];
+  reasoningReplacedSeq?: number;
   status?: Run['status'];
   steps?: RunStep[];
   stepNotes?: RunStepNote[];
@@ -45,12 +47,14 @@ const CLEAR_TEXT_STREAM = {
   textFromSeq: undefined,
   textLastSeq: undefined,
   textSegments: undefined,
+  textReplacedSeq: undefined,
 } as const;
 const CLEAR_REASONING_STREAM = {
   reasoning: undefined,
   reasoningFromSeq: undefined,
   reasoningLastSeq: undefined,
   reasoningSegments: undefined,
+  reasoningReplacedSeq: undefined,
 } as const;
 const CLEAR_CATCH_UP = { needsCatchUp: undefined, catchUpTargetSeq: undefined } as const;
 
@@ -403,10 +407,18 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
     !itemTerminal &&
     Boolean(overlay.textReset) &&
     (pendingUnmatchedReset || (!itemCaughtUpToReset && !itemCaughtUpToOverlay));
+  const useReplacedText =
+    !itemTerminal &&
+    overlay.textReplacedSeq !== undefined &&
+    (item.lastSeq === undefined || item.lastSeq < overlay.textReplacedSeq);
+  const useReplacedReasoning =
+    !itemTerminal &&
+    overlay.reasoningReplacedSeq !== undefined &&
+    (item.lastSeq === undefined || item.lastSeq < overlay.reasoningReplacedSeq);
 
   const mergedText = itemTerminal
     ? item.text
-    : preserveReset
+    : preserveReset || useReplacedText
       ? (overlay.text ?? '')
       : reconcileStreamText(
           item.text,
@@ -418,14 +430,16 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
         );
   const mergedReasoning = itemTerminal
     ? item.reasoning
-    : reconcileStreamText(
-        item.reasoning,
-        item.lastSeq,
-        overlay.reasoning,
-        overlay.reasoningFromSeq,
-        overlay.reasoningLastSeq ?? overlay.lastSeq,
-        overlay.reasoningSegments,
-      );
+    : useReplacedReasoning
+      ? (overlay.reasoning ?? '')
+      : reconcileStreamText(
+          item.reasoning,
+          item.lastSeq,
+          overlay.reasoning,
+          overlay.reasoningFromSeq,
+          overlay.reasoningLastSeq ?? overlay.lastSeq,
+          overlay.reasoningSegments,
+        );
   const mergedSteps = mergeSteps(item.steps, overlay.steps);
   const mergedUiBlocks = mergeUiBlocks(item.uiBlocks, overlay.uiBlocks);
   const mergedSteered = mergeSteeredInputs(item.steeredInputs, overlay.steeredInputs);
@@ -597,25 +611,31 @@ export function applyRemoteRunEventOverlay(
     }
 
     const isText = type === 'run.delta';
+    const isReplace = payload.replace === true;
     const prevLast = isText ? cur?.textLastSeq : cur?.reasoningLastSeq;
     const alreadyPersisted = authSeq !== undefined && prevLast !== undefined && authSeq >= prevLast;
-    const prevContent = alreadyPersisted ? '' : ((isText ? cur?.text : cur?.reasoning) ?? '');
-    const prevSegments = alreadyPersisted ? undefined : isText ? cur?.textSegments : cur?.reasoningSegments;
-    const nextFromSeq = (alreadyPersisted ? undefined : isText ? cur?.textFromSeq : cur?.reasoningFromSeq) ?? fromSeq;
+    const prevContent = isReplace || alreadyPersisted ? '' : ((isText ? cur?.text : cur?.reasoning) ?? '');
+    const prevSegments =
+      isReplace || alreadyPersisted ? undefined : isText ? cur?.textSegments : cur?.reasoningSegments;
+    const nextFromSeq =
+      (isReplace || alreadyPersisted ? undefined : isText ? cur?.textFromSeq : cur?.reasoningFromSeq) ?? fromSeq;
     const nextSegment =
       fromSeq !== undefined && seq !== undefined ? { fromSeq, toSeq: seq, text: payload.text } : undefined;
     const nextSegments = nextSegment ? [...(prevSegments ?? []), nextSegment] : prevSegments;
+    const replaceSeq = seq ?? (cur?.lastSeq ?? 0) + 1;
     const contentPatch =
-      payload.text.length > 0
+      isReplace || payload.text.length > 0
         ? isText
           ? {
-              text: prevContent + payload.text,
+              text: isReplace ? payload.text : prevContent + payload.text,
+              ...(isReplace ? { textReplacedSeq: replaceSeq } : {}),
               ...(nextFromSeq !== undefined ? { textFromSeq: nextFromSeq } : {}),
               ...(seq !== undefined ? { textLastSeq: seq } : {}),
               ...(nextSegments ? { textSegments: nextSegments } : {}),
             }
           : {
-              reasoning: prevContent + payload.text,
+              reasoning: isReplace ? payload.text : prevContent + payload.text,
+              ...(isReplace ? { reasoningReplacedSeq: replaceSeq } : {}),
               ...(nextFromSeq !== undefined ? { reasoningFromSeq: nextFromSeq } : {}),
               ...(seq !== undefined ? { reasoningLastSeq: seq } : {}),
               ...(nextSegments ? { reasoningSegments: nextSegments } : {}),
