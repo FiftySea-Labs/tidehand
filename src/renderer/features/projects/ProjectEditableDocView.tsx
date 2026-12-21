@@ -1,10 +1,14 @@
-import { Match, Show, Switch } from 'solid-js';
+import { createMemo, createSignal, Match, Show, Switch } from 'solid-js';
+import type { PluginCatalogItem } from '../../../shared/plugins';
 import type {
   ProjectBacklinkEntry,
   ProjectDirectoryPropertySchema,
   ProjectFrontmatterValue,
   ProjectPropertiesSummary,
 } from '../../../shared/projects';
+import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
+import { usePreferences } from '../../i18n/preferences';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { toast } from '../../ui/toast';
@@ -13,6 +17,12 @@ import type { ProjectFileReadResult } from './live-types';
 import { preprocessProjectReadingMarkdown, type DocStageMode } from './project-file-utils';
 import { ProjectBacklinksSection, ProjectHtmlStageView } from './ProjectFileStagePanels';
 import { ProjectFrontmatterPanel } from './ProjectFrontmatterPanel';
+
+function formatBytesCompact(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function ProjectEditableDocView(props: {
   projectId: string;
@@ -64,7 +74,53 @@ export function ProjectEditableDocView(props: {
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onAskAiSelection?: (action: ProjectEditorSelectionAction) => void;
   onAssetSaved: () => void;
+  onPluginChanged?: () => void;
 }) {
+  const { t } = usePreferences();
+  const remote = useRemoteContext();
+  const [installingViewer, setInstallingViewer] = createSignal(false);
+
+  const shouldProbeViewerCatalog = () =>
+    props.docMode === 'read' &&
+    !props.isMarkdownFile &&
+    !props.isHtmlFile &&
+    !props.file.capability.viewerPluginId &&
+    !remote.isRemote();
+
+  const viewerCatalogQuery = createHostQuery<{ plugins: PluginCatalogItem[] }>(
+    'plugins.catalog.list',
+    () => (shouldProbeViewerCatalog() ? {} : undefined),
+    false,
+  );
+
+  const matchingInstallableViewer = createMemo(() => {
+    if (!shouldProbeViewerCatalog()) return undefined;
+    const ext = props.file.ext.toLowerCase();
+    return (viewerCatalogQuery.data()?.plugins ?? []).find(
+      (item) => item.kind === 'viewer' && item.extensions.includes(ext) && (!item.installed || !item.enabled),
+    );
+  });
+
+  async function installOrEnableViewer(item: PluginCatalogItem) {
+    if (installingViewer()) return;
+    setInstallingViewer(true);
+    try {
+      if (item.installed && !item.enabled) {
+        await invoke('plugins.toggle', { pluginId: item.id, enabled: true });
+      } else {
+        await invoke('plugins.install', { pluginId: item.id });
+      }
+      viewerCatalogQuery.refresh();
+      refreshHostViews();
+      props.onPluginChanged?.();
+      toast.success(t('desktop.projects.pluginInstalledToast', { name: item.name }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingViewer(false);
+    }
+  }
+
   return (
     <>
       <Show when={props.isMarkdownFile}>
@@ -138,7 +194,49 @@ export function ProjectEditableDocView(props: {
 
         <Match when={props.docMode === 'read'}>
           <div ref={props.setReadingContainerRef} onClick={(e) => props.onReadingInteraction(e)}>
-            <Show when={props.isMarkdownFile} fallback={<pre class="project-l2-card">{props.file.content ?? ''}</pre>}>
+            <Show
+              when={props.isMarkdownFile}
+              fallback={
+                <>
+                  <Show when={matchingInstallableViewer()}>
+                    {(item) => (
+                      <div class="project-l2-card project-editable-plugin-banner">
+                        <div class="project-editable-plugin-banner-copy">
+                          <strong>{item().name}</strong>
+                          <span class="project-conv-meta" style={{ 'white-space': 'normal' }}>
+                            {item().description}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          class="project-neutral-cta"
+                          disabled={installingViewer()}
+                          onClick={() => void installOrEnableViewer(item())}
+                        >
+                          {item().installed && !item().enabled
+                            ? t('desktop.projects.pluginEnableBtn')
+                            : t('desktop.projects.pluginInstallViewerCta', {
+                                name: item().name,
+                                size: formatBytesCompact(item().estimatedBytes),
+                              })}
+                        </button>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={props.file.sidecarSummary}>
+                    {(summary) => (
+                      <pre
+                        class="project-pack-preview-rail"
+                        style={{ 'white-space': 'pre-wrap', 'margin-bottom': '12px', 'font-family': 'inherit' }}
+                      >
+                        {summary()}
+                      </pre>
+                    )}
+                  </Show>
+                  <pre class="project-l2-card">{props.file.content ?? ''}</pre>
+                </>
+              }
+            >
               <MarkdownContent
                 text={preprocessProjectReadingMarkdown(props.file.content ?? '', props.file.relPath)}
                 scopeKey={`${props.projectId}:${props.file.relPath}`}

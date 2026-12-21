@@ -125,22 +125,60 @@ export function ProjectCreateModal(props: {
     if (pack.id === 'blank') return [];
     const parts: string[] = [];
     if (pack.directories.length > 0) {
-      parts.push(t('desktop.projects.packPreviewDirs', { count: pack.directories.length }));
+      parts.push(
+        t(
+          pack.directories.length === 1
+            ? 'desktop.projects.packPreviewDirSingular'
+            : 'desktop.projects.packPreviewDirs',
+          { count: pack.directories.length },
+        ),
+      );
     }
     if (pack.defaultImmutableDirs.length > 0) {
       parts.push(t('desktop.projects.packPreviewProtected', { count: pack.defaultImmutableDirs.length }));
     }
     if (pack.actions.length > 0) {
-      parts.push(t('desktop.projects.packPreviewActions', { count: pack.actions.length }));
+      parts.push(
+        t(
+          pack.actions.length === 1
+            ? 'desktop.projects.packPreviewActionSingular'
+            : 'desktop.projects.packPreviewActions',
+          { count: pack.actions.length },
+        ),
+      );
     }
     if (pack.automationsCount > 0) {
-      parts.push(t('desktop.projects.packPreviewAutomations', { count: pack.automationsCount }));
+      parts.push(
+        t(
+          pack.automationsCount === 1
+            ? 'desktop.projects.packPreviewAutomationSingular'
+            : 'desktop.projects.packPreviewAutomations',
+          { count: pack.automationsCount },
+        ),
+      );
     }
     if (pack.recommendedPlugins.length > 0) {
-      parts.push(t('desktop.projects.packPreviewPlugins', { count: pack.recommendedPlugins.length }));
+      parts.push(
+        t(
+          pack.recommendedPlugins.length === 1
+            ? 'desktop.projects.packPreviewPluginSingular'
+            : 'desktop.projects.packPreviewPlugins',
+          { count: pack.recommendedPlugins.length },
+        ),
+      );
     }
     return parts;
   });
+
+  function selectCategory(cat: 'all' | Exclude<ScenarioPackCategory, 'general'>) {
+    setCategoryFilter(cat);
+    if (cat === 'all') return;
+    const filtered = allPacks().filter((p) => p.id === 'blank' || p.category === cat);
+    if (!filtered.some((p) => p.id === selectedPackId())) {
+      const nextPack = filtered.find((p) => p.category === cat) ?? filtered[0];
+      if (nextPack) choosePack(nextPack);
+    }
+  }
 
   function choosePack(pack: ScenarioPackSummary) {
     setSelectedPackId(pack.id);
@@ -292,7 +330,7 @@ export function ProjectCreateModal(props: {
                   role="tab"
                   aria-selected={categoryFilter() === cat.id ? 'true' : 'false'}
                   class={['project-pack-filter-pill', { 'is-active': categoryFilter() === cat.id }]}
-                  onClick={() => setCategoryFilter(cat.id)}
+                  onClick={() => selectCategory(cat.id)}
                 >
                   {t(cat.labelKey)}
                 </button>

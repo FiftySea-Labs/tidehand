@@ -655,14 +655,24 @@ export function ScheduleEditor(props: {
           label={t('desktop.operations.scheduleEndAt')}
           type="datetime-local"
           value={endAtLocal()}
-          onInput={(value) => setEndAtLocal(value)}
+          onInput={(value) => {
+            setEndAtLocal(value);
+            setPreview(undefined);
+          }}
         />
       </Show>
       <Action
         disabled={previewAction.pending() || !timeZone().trim()}
         onClick={() =>
           void previewAction.execute(
-            () => invoke<{ nextAt?: number; next: number[] }>('schedules.preview', timeData()),
+            () => {
+              const parsedEndAt =
+                frequency() !== 'once' && endAtLocal().trim() ? Date.parse(endAtLocal().trim()) : undefined;
+              return invoke<{ nextAt?: number; next: number[] }>('schedules.preview', {
+                ...timeData(),
+                ...(typeof parsedEndAt === 'number' && Number.isFinite(parsedEndAt) ? { endAt: parsedEndAt } : {}),
+              });
+            },
             (item) => setPreview(item.next ?? (item.nextAt ? [item.nextAt] : [])),
           )
         }

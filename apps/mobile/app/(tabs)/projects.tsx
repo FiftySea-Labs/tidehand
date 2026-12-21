@@ -82,6 +82,12 @@ export default function ProjectsTab() {
   }, [activeHost?.hostId]);
 
   useEffect(() => {
+    if (!isFocused) {
+      setCreateOpen(false);
+    }
+  }, [isFocused]);
+
+  useEffect(() => {
     if (createParam === '1' && canCreateRemoteProject) {
       setCreateOpen(true);
     }

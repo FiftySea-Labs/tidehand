@@ -63,6 +63,7 @@ import { ProjectCsvEditor } from './ProjectCsvEditor';
 import { ProjectExternalConflictBanner, ProjectHtmlStageView, ProjectOutlineRail } from './ProjectFileStagePanels';
 import { ProjectFileToolbar } from './ProjectFileToolbar';
 import { ProjectNonEditableStage } from './ProjectNonEditableStage';
+import { ProjectPluginViewerStage } from './ProjectPluginViewerStage';
 import type { ProjectRichPreviewPayload } from './ProjectRichPreview';
 import { ProjectFolderStageBody, ProjectStageDialogs } from './ProjectStageDialogs';
 
@@ -952,6 +953,24 @@ export function ProjectFileStage(props: {
                         />
                       </Match>
 
+                      <Match
+                        when={
+                          f().capability.tier === 'editable' &&
+                          docMode() === 'read' &&
+                          Boolean(f().capability.viewerPluginId) &&
+                          !remote.isRemote()
+                        }
+                      >
+                        <ProjectPluginViewerStage
+                          projectId={props.project.id}
+                          file={f()}
+                          onPluginChanged={() => {
+                            fileQuery.refresh();
+                            props.onFileMutated();
+                          }}
+                        />
+                      </Match>
+
                       <Match when={f().capability.tier === 'editable'}>
                         <ProjectEditableDocView
                           projectId={props.project.id}
@@ -1043,6 +1062,10 @@ export function ProjectFileStage(props: {
                               : undefined
                           }
                           onAssetSaved={() => props.onFileMutated()}
+                          onPluginChanged={() => {
+                            fileQuery.refresh();
+                            props.onFileMutated();
+                          }}
                         />
                       </Match>
 

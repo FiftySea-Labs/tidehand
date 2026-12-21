@@ -860,6 +860,15 @@ export function MobileProjectFileViewer(props: {
           <View
             style={[
               styles.viewerSheetCard,
+              props.isWide
+                ? {
+                    width: '100%',
+                    maxWidth: 520,
+                    alignSelf: 'center',
+                    borderRadius: 20,
+                    marginBottom: Math.max(20, insets.bottom + 8),
+                  }
+                : null,
               {
                 backgroundColor: c.surfaceL3,
                 borderColor: c.fieldBorder,
@@ -873,7 +882,12 @@ export function MobileProjectFileViewer(props: {
               <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
                 {file.name}
               </Text>
-              <Pressable onPress={() => setMoreSheetOpen(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => setMoreSheetOpen(false)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.projects.close')}
+              >
                 <Reicon name="x" color={c.muted} size={16} boxSize={20} />
               </Pressable>
             </View>
