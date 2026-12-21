@@ -1,3 +1,4 @@
+import { enSharedCatalog, normalizeLocale, translateForShared, type SharedStaticKey } from '@tidehand/i18n';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -324,23 +325,52 @@ export function MobileProjectCreateSheet(props: {
                 {tMobile(language, 'mobile.projects.templateLabel')}
               </Text>
               <View style={styles.chipWrap}>
-                {(templates.length > 0 ? templates : [{ id: 'blank', name: 'Blank' }]).map((tpl) => (
-                  <Pressable
-                    key={tpl.id}
-                    onPress={() => {
-                      setTemplateId(tpl.id);
-                      if (tpl.icon) setIcon(tpl.icon);
-                      if (tpl.color) setColor(tpl.color);
-                    }}
-                    style={[
-                      styles.chip,
-                      { backgroundColor: templateId === tpl.id ? c.selected : c.surfaceL2, borderColor: c.border },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: c.text }]}>{tpl.name}</Text>
-                  </Pressable>
-                ))}
+                {(templates.length > 0 ? templates : [{ id: 'blank', name: 'Blank' }]).map((tpl) => {
+                  const displayName =
+                    tpl.nameKey && Object.hasOwn(enSharedCatalog, tpl.nameKey)
+                      ? translateForShared(normalizeLocale(language))(tpl.nameKey as SharedStaticKey)
+                      : tpl.name;
+                  return (
+                    <Pressable
+                      key={tpl.id}
+                      onPress={() => {
+                        setTemplateId(tpl.id);
+                        if (tpl.icon) setIcon(tpl.icon);
+                        if (tpl.color) setColor(tpl.color);
+                      }}
+                      style={[
+                        styles.chip,
+                        { backgroundColor: templateId === tpl.id ? c.selected : c.surfaceL2, borderColor: c.border },
+                      ]}
+                    >
+                      <Text style={[styles.chipText, { color: c.text }]}>{displayName}</Text>
+                    </Pressable>
+                  );
+                })}
               </View>
+              {(() => {
+                const activeTpl = templates.find((item) => item.id === templateId);
+                const desc =
+                  activeTpl && activeTpl.id !== 'blank'
+                    ? activeTpl.descriptionKey && Object.hasOwn(enSharedCatalog, activeTpl.descriptionKey)
+                      ? translateForShared(normalizeLocale(language))(activeTpl.descriptionKey as SharedStaticKey)
+                      : activeTpl.description
+                    : undefined;
+                if (!desc) return null;
+                return (
+                  <View
+                    style={{
+                      borderLeftWidth: 1.5,
+                      borderLeftColor: c.fieldBorder,
+                      paddingLeft: 10,
+                      marginTop: -2,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <Text style={[styles.meta, { color: c.muted }]}>{desc}</Text>
+                  </View>
+                );
+              })()}
 
               <Text style={[styles.label, { color: c.muted }]}>
                 {tMobile(language, 'mobile.projects.identityColor')}

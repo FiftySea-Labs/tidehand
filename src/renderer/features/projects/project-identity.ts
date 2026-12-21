@@ -45,9 +45,18 @@ export function resolveProjectTone(color: string | undefined, seed: string): Pro
   return PROJECT_TONES[hashString(seed) % PROJECT_TONES.length];
 }
 
+const TEMPLATE_DEFAULT_ICONS: Readonly<Record<string, ProjectIconName>> = {
+  'investing-v1': 'chart',
+  'maker-hardware-v1': 'cpu',
+  'software-engineering-v1': 'layers',
+  'academic-research-v1': 'library',
+  'content-studio-v1': 'feather',
+  'personal-ops-v1': 'compass',
+};
+
 export function resolveProjectIcon(icon: string | undefined, templateId?: string): ProjectIconName {
   if (icon && ICON_SET.has(icon)) return icon as ProjectIconName;
-  if (templateId === 'investing-v1') return 'chart';
+  if (templateId && TEMPLATE_DEFAULT_ICONS[templateId]) return TEMPLATE_DEFAULT_ICONS[templateId]!;
   return 'folder';
 }
 

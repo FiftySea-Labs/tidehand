@@ -3,6 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { HostError } from '../../shared/host';
+import type { TrustedLanEndpoint } from '../../shared/trusted-lan';
 import { getRegisteredProxyResolver } from '../models/proxy-env';
 import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
 import { getRegisteredRuntimeFetch, getRegisteredRuntimeFetchKind } from '../platform/runtime-fetch';
@@ -217,6 +218,8 @@ export function isLocalHostname(hostname: string): boolean {
 export interface AssertPublicUrlOptions {
   /** Allow loopback hosts (e.g. local SearXNG on 127.0.0.1 / localhost). Cloud metadata is always blocked. */
   allowLoopback?: boolean;
+  /** Optional owner-approved exact local-network endpoint allowlist match (scheme + host + port + path prefix). */
+  trustedLanEndpoint?: TrustedLanEndpoint;
   /** Allow plain http:// scheme (default: true for public URLs, can require HTTPS). */
   requireHttps?: boolean;
   /** Allow DNS-resolved public hostnames mapped into local proxy Fake-IP space (198.18.0.0/15). Never applies to literal IP URLs. */
@@ -274,20 +277,50 @@ export async function resolvePublicUrl(
     throw new HostError('WEB_URL_INVALID');
   }
 
+  const effectivePort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+  const parsedScheme = parsed.protocol === 'https:' ? 'https' : 'http';
+  const rawPathname = parsed.pathname || '/';
+  const safeLanPathMatch = (prefixes: readonly string[] | undefined): boolean => {
+    if (!prefixes || prefixes.length === 0) return true;
+    if (/(?:%2f|%5c|%2e|\\|\/\.\.(?:\/|$)|^\.\.(?:\/|$))/i.test(rawPathname)) return false;
+    let decoded = rawPathname;
+    try {
+      decoded = decodeURIComponent(rawPathname);
+    } catch {
+      return false;
+    }
+    if (decoded.includes('\\') || decoded.split('/').some((seg) => seg === '..')) return false;
+    return prefixes.some((prefix) =>
+      prefix === '/'
+        ? true
+        : prefix.endsWith('/')
+          ? rawPathname.startsWith(prefix)
+          : rawPathname === prefix || rawPathname.startsWith(`${prefix}/`),
+    );
+  };
+  const matchedTrustedLan =
+    options.trustedLanEndpoint?.enabled &&
+    options.trustedLanEndpoint.scheme === parsedScheme &&
+    options.trustedLanEndpoint.host === host.replace(/\.$/u, '') &&
+    options.trustedLanEndpoint.port === effectivePort &&
+    safeLanPathMatch(options.trustedLanEndpoint.allowedPathPrefixes)
+      ? options.trustedLanEndpoint
+      : undefined;
+
   const allowLoopback = options.allowLoopback === true;
   const ipFamily = isIP(host);
   if (ipFamily) {
     if (isCloudMetadataIp(host)) {
       throw new HostError('WEB_SSRF_BLOCKED', { reason: 'CLOUD_METADATA_IP', host });
     }
-    if (isPrivateOrReservedIp(host) && !(allowLoopback && isLoopbackIp(host))) {
+    if (isPrivateOrReservedIp(host) && !(allowLoopback && isLoopbackIp(host)) && !matchedTrustedLan) {
       throw new HostError('WEB_SSRF_BLOCKED', { reason: 'PRIVATE_IP', host });
     }
     return { url: parsed, addresses: [{ address: host, family: ipFamily }] };
   }
 
   if (isLocalHostname(host)) {
-    if (!(allowLoopback && (host === 'localhost' || host.endsWith('.localhost')))) {
+    if (!(allowLoopback && (host === 'localhost' || host.endsWith('.localhost'))) && !matchedTrustedLan) {
       throw new HostError('WEB_SSRF_BLOCKED', { reason: 'LOCAL_HOSTNAME', host });
     }
   }
@@ -297,7 +330,7 @@ export async function resolvePublicUrl(
   try {
     records = await resolveDns(host);
   } catch {
-    if (options.proxyResolver) {
+    if (!matchedTrustedLan && options.proxyResolver) {
       const directive = await options.proxyResolver(parsed.href).catch(() => '');
       if (hasActiveProxyDirective(directive)) {
         return { url: parsed, addresses: [] };
@@ -306,7 +339,7 @@ export async function resolvePublicUrl(
     throw new HostError('WEB_DNS_FAILED', { host });
   }
   if (!records.length) {
-    if (options.proxyResolver) {
+    if (!matchedTrustedLan && options.proxyResolver) {
       const directive = await options.proxyResolver(parsed.href).catch(() => '');
       if (hasActiveProxyDirective(directive)) {
         return { url: parsed, addresses: [] };
@@ -322,7 +355,7 @@ export async function resolvePublicUrl(
     if (isPrivateOrReservedIp(record.address)) {
       const permittedLoopback = allowLoopback && isLoopbackIp(record.address);
       const permittedFakeIp = options.allowProxyFakeIp === true && isProxyFakeIp(record.address);
-      if (!permittedLoopback && !permittedFakeIp) {
+      if (!permittedLoopback && !permittedFakeIp && !matchedTrustedLan) {
         throw new HostError('WEB_SSRF_BLOCKED', { reason: 'PRIVATE_IP', host });
       }
     }
@@ -382,6 +415,7 @@ export interface GuardedFetchOptions {
   timeoutMs?: number;
   maxRedirects?: number;
   allowLoopback?: boolean;
+  trustedLanEndpoint?: TrustedLanEndpoint;
   requireHttps?: boolean;
   allowProxyFakeIp?: boolean;
   proxyResolver?: (url: string) => Promise<string>;
@@ -640,6 +674,7 @@ export async function guardedFetch(
 
     const validated = await resolvePublicUrl(currentUrl, {
       allowLoopback: options.allowLoopback,
+      trustedLanEndpoint: options.trustedLanEndpoint,
       requireHttps: options.requireHttps,
       allowProxyFakeIp,
       proxyResolver,
@@ -698,6 +733,13 @@ export async function guardedFetch(
         throw new HostError('WEB_TOO_MANY_REDIRECTS', { maxRedirects });
       }
       const nextUrl = new URL(location, href);
+      if (options.trustedLanEndpoint && nextUrl.origin !== validated.url.origin) {
+        throw new HostError('WEB_SSRF_BLOCKED', {
+          reason: 'TRUSTED_LAN_CROSS_ORIGIN_REDIRECT',
+          from: validated.url.origin,
+          to: nextUrl.origin,
+        });
+      }
       if (nextUrl.origin !== validated.url.origin) {
         headers = stripSensitiveHeaders(headers, extraSensitive);
       }

@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -38,6 +38,7 @@ import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 export default function ProjectsTab() {
   const router = useRouter();
+  const { create: createParam } = useLocalSearchParams<{ create?: string }>();
   const isFocused = useIsFocused();
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
@@ -79,6 +80,12 @@ export default function ProjectsTab() {
   useEffect(() => {
     setQuery('');
   }, [activeHost?.hostId]);
+
+  useEffect(() => {
+    if (createParam === '1' && canCreateRemoteProject) {
+      setCreateOpen(true);
+    }
+  }, [createParam, canCreateRemoteProject]);
 
   useEffect(() => {
     setItems(cachedProjects);

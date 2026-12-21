@@ -382,7 +382,7 @@ test('B4: renderer permission gate enforces default-deny and CSP locks down main
   ok(prodCsp.includes("frame-ancestors 'none'"));
   ok(prodCsp.includes("img-src 'self' data: blob: https: tidehand-preview:"));
   ok(!prodCsp.includes('img-src http:'));
-  ok(prodCsp.includes('frame-src tidehand-mcp-app: tidehand-artifact: tidehand-preview:'));
+  ok(prodCsp.includes('frame-src tidehand-mcp-app: tidehand-artifact: tidehand-preview: tidehand-viewer:'));
   ok(!prodCsp.includes('frame-src data:'));
 
   // Verify packaged index.html <meta http-equiv="Content-Security-Policy"> stays aligned with prod CSP
@@ -395,7 +395,7 @@ test('B4: renderer permission gate enforces default-deny and CSP locks down main
     "media-src 'self' blob: tidehand-preview:",
     "connect-src 'self' blob: tidehand-preview:",
     "img-src 'self' data: blob: https: tidehand-preview:",
-    'frame-src tidehand-mcp-app: tidehand-artifact: tidehand-preview:',
+    'frame-src tidehand-mcp-app: tidehand-artifact: tidehand-preview: tidehand-viewer:',
   ]) {
     ok(metaCsp.includes(requiredDirective), `index.html CSP must include "${requiredDirective}"`);
   }

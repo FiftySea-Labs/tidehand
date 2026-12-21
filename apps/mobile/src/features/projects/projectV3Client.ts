@@ -46,10 +46,16 @@ export interface MobileHostDirListResult {
 
 export interface MobileProjectTemplateItem {
   id: string;
+  category?: string;
   name: string;
+  nameKey?: string;
   description?: string;
+  descriptionKey?: string;
   icon?: string;
   color?: string;
+  directories?: string[];
+  defaultImmutableDirs?: string[];
+  automationsCount?: number;
 }
 
 export interface MobileProjectSharingMember {

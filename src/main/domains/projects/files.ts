@@ -49,6 +49,7 @@ import {
   writeFileAtomicChecked,
   writeProjectManifest,
 } from './manifest';
+import { getOrExtractFileSidecar } from './sidecar-extractors';
 
 export { parseMarkdownFrontmatter } from './frontmatter';
 
@@ -530,7 +531,7 @@ export function listProjectDir(
 export function readProjectFile(
   project: ProjectRecord,
   rawRelPath: string,
-  options: { isRemote?: boolean; canWrite?: boolean; excludedSubdirs?: readonly string[] } = {},
+  options: { isRemote?: boolean; canWrite?: boolean; excludedSubdirs?: readonly string[]; dataRoot?: string } = {},
 ): ProjectFileReadResult {
   if (
     options.excludedSubdirs &&
@@ -568,6 +569,13 @@ export function readProjectFile(
     const frontmatter = ext === '.md' || ext === '.markdown' ? parseMarkdownFrontmatter(content) : undefined;
     const csvPreview =
       ext === '.csv' || ext === '.tsv' ? parseDelimitedPreview(content, ext === '.tsv' ? '\t' : ',') : undefined;
+    const sidecar = options.dataRoot
+      ? getOrExtractFileSidecar({
+          dataRoot: options.dataRoot,
+          projectId: project.id,
+          filePath: absPath,
+        })
+      : undefined;
     return {
       relPath,
       name,
@@ -579,6 +587,7 @@ export function readProjectFile(
       ...(truncated ? { truncated: true } : {}),
       ...(frontmatter ? { frontmatter } : {}),
       ...(csvPreview ? { csvPreview } : {}),
+      ...(sidecar?.summaryMarkdown ? { sidecarSummary: sidecar.summaryMarkdown } : {}),
       capability,
     };
   }
@@ -599,6 +608,14 @@ export function readProjectFile(
     };
   }
 
+  const sidecar = options.dataRoot
+    ? getOrExtractFileSidecar({
+        dataRoot: options.dataRoot,
+        projectId: project.id,
+        filePath: absPath,
+      })
+    : undefined;
+
   return {
     relPath,
     name,
@@ -607,6 +624,7 @@ export function readProjectFile(
     mtimeMs: st.mtimeMs,
     binary: true,
     ...(ext === '.pdf' ? { mimeType: 'application/pdf' } : {}),
+    ...(sidecar?.summaryMarkdown ? { sidecarSummary: sidecar.summaryMarkdown } : {}),
     capability,
   };
 }

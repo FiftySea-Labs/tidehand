@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import type { TrustedLanEndpoint } from '../../shared/trusted-lan';
 import { redactInlineSecrets } from '../policy/redact';
+import { listTrustedLanEndpoints, matchTrustedLanEndpoint } from './trusted-lan';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
 import {
@@ -160,6 +162,7 @@ export interface ExecuteHttpRequestDeps {
   vault?: Vault;
   principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
+  trustedLanEndpoints?: readonly TrustedLanEndpoint[];
   fetchImpl?: typeof fetch;
   lookupImpl?: DnsLookupFn;
 }
@@ -241,15 +244,22 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
   if (parsedUrl.username || parsedUrl.password) {
     throw new HostError('WEB_URL_BLOCKED', { reason: 'CREDENTIALS_IN_URL' });
   }
-  if (usesVault && parsedUrl.protocol !== 'https:') {
-    throw new HostError('WEB_URL_BLOCKED', {
-      reason: 'HTTPS_REQUIRED_FOR_VAULT',
-      message: 'Vault credentials can only be injected over HTTPS URLs.',
-    });
-  }
-
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
+  const lanAllowlist = deps.trustedLanEndpoints ?? listTrustedLanEndpoints(store);
+  const matchedTrustedLan = matchTrustedLanEndpoint(parsedUrl, lanAllowlist, {
+    nonOwner,
+    isGroupChannel,
+    executorId: execution.run.request.executor.id,
+  });
+
+  if (usesVault && parsedUrl.protocol !== 'https:' && !matchedTrustedLan?.allowVaultHeaders) {
+    throw new HostError('WEB_URL_BLOCKED', {
+      reason: 'HTTPS_REQUIRED_FOR_VAULT',
+      message:
+        'Vault credentials can only be injected over HTTPS URLs (or an owner-approved trusted LAN endpoint with allowVaultHeaders enabled).',
+    });
+  }
 
   if (usesVault) {
     if (nonOwner || isGroupChannel) {
@@ -433,7 +443,8 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
       signal: execution.signal,
       timeoutMs,
       maxRedirects: 5,
-      requireHttps: usesVault,
+      trustedLanEndpoint: matchedTrustedLan,
+      requireHttps: usesVault && !matchedTrustedLan?.allowVaultHeaders,
       extraSensitiveHeaders: vaultHeaderNames,
       fetchImpl: deps.fetchImpl,
       lookupImpl: deps.lookupImpl,

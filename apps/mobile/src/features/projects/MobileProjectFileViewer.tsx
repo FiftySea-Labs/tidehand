@@ -689,9 +689,43 @@ export function MobileProjectFileViewer(props: {
             ) : isCode ? (
               <MobileProjectCodeView theme={theme} file={file} />
             ) : (
-              <Text selectable style={[styles.proseText, { color: c.text }]}>
-                {displayProse}
-              </Text>
+              <View style={{ gap: 12 }}>
+                {file.sidecarSummary ? (
+                  <View
+                    style={{
+                      borderLeftWidth: 1.5,
+                      borderLeftColor: c.fieldBorder,
+                      paddingLeft: 10,
+                    }}
+                  >
+                    <Text selectable style={[styles.proseText, { color: c.text }]}>
+                      {file.sidecarSummary}
+                    </Text>
+                  </View>
+                ) : null}
+                {(() => {
+                  const MAX_INLINE_LINES = 300;
+                  const MAX_INLINE_CHARS = 32_000;
+                  const lines = displayProse.split('\n');
+                  const clippedByLines = lines.length > MAX_INLINE_LINES;
+                  const joined = clippedByLines ? lines.slice(0, MAX_INLINE_LINES).join('\n') : displayProse;
+                  const clippedText =
+                    joined.length > MAX_INLINE_CHARS ? `${joined.slice(0, MAX_INLINE_CHARS)}…` : joined;
+                  const wasClipped = clippedByLines || joined.length > MAX_INLINE_CHARS || Boolean(file.truncated);
+                  return (
+                    <>
+                      <Text selectable style={[styles.proseText, { color: c.text }]}>
+                        {clippedText}
+                      </Text>
+                      {wasClipped ? (
+                        <Text style={[styles.metaText, { color: c.muted }]}>
+                          {`… ${Math.min(lines.length, MAX_INLINE_LINES)} / ${lines.length}`}
+                        </Text>
+                      ) : null}
+                    </>
+                  );
+                })()}
+              </View>
             )
           ) : isImage && file.dataUrl ? (
             <MobileProjectImageView

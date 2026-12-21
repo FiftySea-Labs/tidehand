@@ -1,0 +1,142 @@
+/**
+ * Declarative Scenario Pack contracts shared across Host, Desktop, Mobile, and Remote protocols.
+ *
+ * A Scenario Pack bundles pure declarative workspace scaffolding (directories, immutableDirs,
+ * Frontmatter propertySchemas, Quick Actions, pending_consent automations, seed files,
+ * recommended BOT profile, and optional heavyweight plugin recommendations) without executing
+ * arbitrary code inside TideHand Core.
+ */
+
+import {
+  enSharedCatalog,
+  normalizeLocale,
+  translateForShared,
+  type SharedStaticKey,
+  type SupportedLocale,
+} from '@tidehand/i18n';
+import type { Item } from './host';
+import type { ProjectAutomationsManifestV1, ProjectDirectoryPropertySchema, ProjectQuickAction } from './projects';
+
+export const SCENARIO_PACK_SCHEMA_VERSION = 1;
+
+export type ScenarioPackCategory =
+  | 'general'
+  | 'investing'
+  | 'hardware'
+  | 'software'
+  | 'research'
+  | 'content'
+  | 'personal';
+
+export interface ScenarioPackRecommendedBot {
+  readonly botTemplateId?: string;
+  readonly name: string;
+  readonly nameKey?: SharedStaticKey;
+  readonly role: string;
+  readonly roleKey?: SharedStaticKey;
+  readonly avatarPresetId?: string;
+  readonly allowShell?: boolean;
+  readonly allowWebSearch?: boolean;
+}
+
+export interface ScenarioPackPluginRecommendation {
+  readonly id: string;
+  readonly kind: 'viewer' | 'extractor' | 'mcp';
+  readonly name: string;
+  readonly reason: string;
+  readonly optional: boolean;
+}
+
+export interface ScenarioPackSeedFile {
+  /** Project-relative POSIX path (e.g. `05-Journal/trades.csv`). Never overwrites existing files. */
+  readonly relPath: string;
+  readonly content: string;
+}
+
+export interface ScenarioPackScaffold {
+  readonly directories: readonly string[];
+  readonly immutableDirs: readonly string[];
+  readonly inboxDir?: string;
+  readonly assetsDir?: string;
+  readonly instructionsMarkdown?: string;
+  readonly seedFiles?: readonly ScenarioPackSeedFile[];
+  readonly propertySchemas?: Readonly<Record<string, ProjectDirectoryPropertySchema>>;
+  readonly actions: readonly ProjectQuickAction[];
+}
+
+export interface ScenarioPackManifestV1 {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly version: number;
+  readonly category: ScenarioPackCategory;
+  readonly name: string;
+  readonly nameKey?: SharedStaticKey;
+  readonly description: string;
+  readonly descriptionKey?: SharedStaticKey;
+  readonly icon: string;
+  readonly color: string;
+  readonly scaffold: ScenarioPackScaffold;
+  readonly automations?: ProjectAutomationsManifestV1;
+  readonly recommendedBot?: ScenarioPackRecommendedBot;
+  readonly recommendedPlugins?: readonly ScenarioPackPluginRecommendation[];
+  readonly requiresLanGuidance?: boolean;
+  readonly source?: 'builtin' | 'installed';
+}
+
+/**
+ * Compact wire summary returned by `projects.templates.list`.
+ * Strictly backward compatible with legacy `ProjectTemplateSummary` consumers.
+ */
+export interface ScenarioPackSummary {
+  id: string;
+  version: number;
+  category: ScenarioPackCategory;
+  name: string;
+  nameKey?: SharedStaticKey;
+  description: string;
+  descriptionKey?: SharedStaticKey;
+  icon: string;
+  color: string;
+  directories: string[];
+  defaultImmutableDirs: string[];
+  defaultInboxDir?: string;
+  actions: ProjectQuickAction[];
+  automationsCount: number;
+  recommendedBot?: ScenarioPackRecommendedBot;
+  recommendedPlugins: ScenarioPackPluginRecommendation[];
+  requiresLanGuidance?: boolean;
+  source: 'builtin' | 'installed';
+}
+
+/**
+ * Privacy-sanitized shareable pack exported from an existing Project.
+ * Never includes business documents, chat transcripts, local absolute paths, or credentials.
+ */
+export interface ScenarioPackExportBundleV1 {
+  schemaVersion: 1;
+  exportedAt: number;
+  sourceTemplateId?: string;
+  pack: Omit<ScenarioPackManifestV1, 'source'>;
+}
+
+export interface InstalledScenarioPackRecord extends Item {
+  id: string;
+  pack: ScenarioPackManifestV1;
+  importedAt: number;
+  updatedAt: number;
+}
+
+/**
+ * Resolves a built-in Scenario Pack's i18n key through `@tidehand/i18n` when present,
+ * falling back cleanly to the plain manifest string for user-imported / community packs.
+ */
+export function resolveScenarioPackLabel(
+  locale: SupportedLocale | string,
+  key: string | undefined,
+  fallback: string,
+): string {
+  if (key && Object.hasOwn(enSharedCatalog, key)) {
+    return translateForShared(normalizeLocale(locale))(key as SharedStaticKey);
+  }
+  return fallback;
+}

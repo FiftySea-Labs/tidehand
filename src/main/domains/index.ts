@@ -23,6 +23,7 @@ import { createAvatars } from './avatars';
 import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
 import { createFlowGroups } from './flow-groups';
+import { createPluginAndLanHandlers, createPluginManager } from './plugins';
 import { createProjectsDomain } from './projects';
 import { createControlActions } from './control-actions';
 import type { CompactionSummarizer } from './context';
@@ -193,6 +194,8 @@ export function createDomains(
   const options: CreateDomainsOptions =
     typeof optionsOrRoot === 'string' ? { root: optionsOrRoot } : (optionsOrRoot ?? {});
   const root = options.root ?? options.browserProfileRoot;
+  const pluginManager = root ? createPluginManager({ store, dataRoot: root, now: options.now }) : undefined;
+  pluginManager?.hydrateInstalled();
   const aclStore = options.aclStore ?? createRemoteAclStore(store);
   const bridges: {
     getGlobalQuietHours?: () => QuietHoursConfig;
@@ -807,6 +810,18 @@ export function createDomains(
           ...summary,
         };
       },
+      ...createPluginAndLanHandlers({
+        store,
+        dataRoot: root,
+        pluginManager,
+        projects,
+        aclStore,
+        saveMcpServer: (payload) => Promise.resolve(mcp.handlers['tools.save']!(payload) as Data),
+        deleteMcpServer: (payload) => Promise.resolve(mcp.handlers['tools.delete']!(payload) as Data),
+        setTrustReadOnlyHint: (payload) =>
+          Promise.resolve(mcp.handlers['tools.setTrustReadOnlyHint']!(payload) as Data),
+        testMcpConnection: (payload) => Promise.resolve(mcp.handlers['tools.testConnection']!(payload) as Data),
+      }),
     },
     bindRuntimePorts(ports) {
       if (ports.scheduleChangeHook) bridges.scheduleChange = ports.scheduleChangeHook;

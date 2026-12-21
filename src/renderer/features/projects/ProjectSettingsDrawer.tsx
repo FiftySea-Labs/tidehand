@@ -1,6 +1,7 @@
 import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import type { ProjectMemoryProposalRecord } from '../../../shared/projects';
+import { resolveScenarioPackLabel, type ScenarioPackSummary } from '../../../shared/scenario-packs';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
@@ -25,6 +26,7 @@ import {
   type ProjectTone,
 } from './project-identity';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
+import { ProjectPluginsAndLanSection } from './ProjectPluginsAndLanSection';
 import { ProjectSharingSection } from './ProjectSharingSection';
 import { ProjectMarkdownEditor } from './editor/ProjectMarkdownEditor';
 
@@ -37,7 +39,7 @@ export function ProjectSettingsDrawer(props: {
   onOpenProjectRules?: (relPath: string) => void;
   onClose: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const [memoryDraft, setMemoryDraft] = createSignal('');
   const [memoryDirty, setMemoryDirty] = createSignal(false);
@@ -65,6 +67,23 @@ export function ProjectSettingsDrawer(props: {
   const [importModalOpen, setImportModalOpen] = createSignal(false);
   const [importJsonText, setImportJsonText] = createSignal('');
   const [deleteConfirmStep, setDeleteConfirmStep] = createSignal(false);
+  const [selectedApplyPackId, setSelectedApplyPackId] = createSignal('');
+  const [applyingPack, setApplyingPack] = createSignal(false);
+
+  const scenarioPacksQuery = createHostQuery<{ templates: ScenarioPackSummary[] }>(
+    'projects.templates.list',
+    () => (props.canManage ? {} : undefined),
+    false,
+  );
+  const applicablePacks = createMemo(() =>
+    (scenarioPacksQuery.data()?.templates ?? []).filter((p) => p.id !== 'blank'),
+  );
+  const packOptions = createMemo(() =>
+    applicablePacks().map((p) => ({
+      value: p.id,
+      label: resolveScenarioPackLabel(language(), p.nameKey, p.name),
+    })),
+  );
 
   const currentInboxDir = () => props.detail?.manifest?.inboxDir ?? '';
 
@@ -304,6 +323,38 @@ export function ProjectSettingsDrawer(props: {
       });
       await navigator.clipboard?.writeText(JSON.stringify(res.bundle, null, 2));
       toast.success(t('common.action.copied'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function applySelectedPack() {
+    const packId = selectedApplyPackId() || applicablePacks()[0]?.id;
+    if (!packId || !props.canManage || applyingPack()) return;
+    setApplyingPack(true);
+    try {
+      await invoke('projects.templates.apply', {
+        projectId: props.project.id,
+        templateId: packId,
+      });
+      const pack = applicablePacks().find((p) => p.id === packId);
+      const label = pack ? resolveScenarioPackLabel(language(), pack.nameKey, pack.name) : packId;
+      refreshHostViews();
+      toast.success(t('desktop.projects.packAppliedToast', { name: label }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplyingPack(false);
+    }
+  }
+
+  async function exportScenarioPack() {
+    try {
+      const res = await invoke<{ bundle: unknown }>('projects.templates.exportPack', {
+        projectId: props.project.id,
+      });
+      await navigator.clipboard?.writeText(JSON.stringify(res.bundle, null, 2));
+      toast.success(t('desktop.projects.packExportCopiedToast'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -917,10 +968,14 @@ export function ProjectSettingsDrawer(props: {
               </div>
               <Show when={props.canManage}>
                 <div style={{ display: 'flex', 'justify-content': 'space-between', 'margin-top': '10px', gap: '8px' }}>
-                  <div style={{ display: 'flex', gap: '6px' }}>
+                  <div style={{ display: 'flex', gap: '6px', 'flex-wrap': 'wrap' }}>
                     <button type="button" class="project-ghost-btn" onClick={() => void exportSnapshot()}>
                       <Icon name="copy" size="xs" />
                       <span>{t('desktop.projects.settingsExportBundle')}</span>
+                    </button>
+                    <button type="button" class="project-ghost-btn" onClick={() => void exportScenarioPack()}>
+                      <Icon name="layers" size="xs" />
+                      <span>{t('desktop.projects.packExportButton')}</span>
                     </button>
                     <button type="button" class="project-ghost-btn" onClick={() => setImportModalOpen(true)}>
                       <Icon name="plus" size="xs" />
@@ -936,8 +991,39 @@ export function ProjectSettingsDrawer(props: {
                     {savingMem() ? t('desktop.projects.saving') : t('desktop.projects.saveMemory')}
                   </button>
                 </div>
+                <Show when={packOptions().length > 0}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      'align-items': 'center',
+                      gap: '8px',
+                      'margin-top': '12px',
+                      'padding-top': '12px',
+                      'border-top': '1px solid var(--line)',
+                    }}
+                  >
+                    <div style={{ flex: 1, 'min-width': 0 }}>
+                      <SelectMenu
+                        value={selectedApplyPackId() || applicablePacks()[0]?.id || ''}
+                        options={packOptions()}
+                        onChange={setSelectedApplyPackId}
+                        ariaLabel={t('desktop.projects.packSettingsSection')}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      class="project-ghost-btn"
+                      disabled={applyingPack()}
+                      onClick={() => void applySelectedPack()}
+                    >
+                      <Icon name="sparkles" size="xs" />
+                      <span>{t('desktop.projects.packApplyButton')}</span>
+                    </button>
+                  </div>
+                </Show>
               </Show>
             </div>
+            <ProjectPluginsAndLanSection canManage={props.canManage} />
           </div>
 
           {/* Import Config Snapshot Modal */}

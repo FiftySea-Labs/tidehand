@@ -1,6 +1,24 @@
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  DEFAULT_FILE_FORMAT_REGISTRY,
+  DEFAULT_LARGE_TEXT_READONLY_BYTES,
+  isBinaryProbeBuffer,
+  NON_TEXT_FALLBACK_EXTS,
+  SAFE_TEXT_PROBE_BYTES,
+  type FileFormatRegistry,
+} from '../../shared/file-formats';
 import type { Store } from '../../shared/host';
 import {
   MAX_PROJECT_REMOTE_EDIT_BYTES,
@@ -15,80 +33,32 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { readBoundedFile } from '../platform/safe-fs';
 import { resolveRealOrParentStrict } from './sensitive-paths';
 
-const EDITABLE_TEXT_EXTS = new Set([
-  '.md',
-  '.markdown',
-  '.txt',
-  '.csv',
-  '.tsv',
-  '.json',
-  '.jsonc',
-  '.yaml',
-  '.yml',
-  '.toml',
-  '.ini',
-  '.cfg',
-  '.html',
-  '.htm',
-  '.svg',
-  '.xml',
-  '.css',
-  '.scss',
-  '.less',
-  '.js',
-  '.mjs',
-  '.cjs',
-  '.ts',
-  '.tsx',
-  '.jsx',
-  '.py',
-  '.rb',
-  '.go',
-  '.rs',
-  '.java',
-  '.kt',
-  '.swift',
-  '.c',
-  '.cc',
-  '.cpp',
-  '.h',
-  '.hpp',
-  '.sql',
-  '.sh',
-  '.bash',
-  '.zsh',
-  '.mmd',
-  '.mermaid',
-]);
-
-const VIEW_ONLY_EXTS = new Set([
-  '.pdf',
-  '.docx',
-  '.doc',
-  '.pptx',
-  '.ppt',
-  '.xlsx',
-  '.xls',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.webp',
-  '.gif',
-  '.avif',
-  '.heic',
-  '.mp4',
-  '.mov',
-  '.webm',
-  '.m4v',
-  '.mp3',
-  '.wav',
-  '.m4a',
-  '.ogg',
-  '.flac',
-]);
-
 const COMPANION_NOTES_SUFFIX = '.notes.md';
 const MAX_MANIFEST_READ_BYTES = 128 * 1024;
+
+function probeFileIsSafeUtf8Text(absPath: string, sizeBytes: number): boolean {
+  let fd: number | undefined;
+  try {
+    const lst = lstatSync(absPath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return false;
+    if (sizeBytes <= 0) return true;
+    fd = openSync(absPath, 'r');
+    const len = Math.min(sizeBytes, SAFE_TEXT_PROBE_BYTES);
+    const buf = Buffer.allocUnsafe(len);
+    const bytesRead = readSync(fd, buf, 0, len, 0);
+    return !isBinaryProbeBuffer(buf.subarray(0, bytesRead));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+}
 
 export function normalizeProjectRelPath(raw: string): string {
   return raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
@@ -474,22 +444,43 @@ export function classifyProjectFileCapability(params: {
   isRemote?: boolean;
   canWrite?: boolean;
   maxEditBytes?: number;
+  registry?: FileFormatRegistry;
+  probeTextFallback?: boolean;
 }): ProjectFileCapabilityInfo {
   const relPath = normalizeProjectRelPath(params.relPath);
   const ext = extname(relPath).toLowerCase();
-  const maxEdit = params.maxEditBytes ?? (params.isRemote ? MAX_PROJECT_REMOTE_EDIT_BYTES : 2 * 1024 * 1024);
+  const registry = params.registry ?? DEFAULT_FILE_FORMAT_REGISTRY;
+  const descriptor = registry.resolve(ext);
+  const baseMaxEdit = params.maxEditBytes ?? (params.isRemote ? MAX_PROJECT_REMOTE_EDIT_BYTES : 2 * 1024 * 1024);
   const immutableCheck = isPathInImmutableDir(params.rootPath, relPath, params.immutableDirs);
 
+  const isViewOnly = Boolean(
+    descriptor && (descriptor.viewerPluginId || (!descriptor.editable && descriptor.strategy !== 'external_only')),
+  );
   let companionNotesRelPath: string | undefined;
-  if (!isCompanionNotesPath(relPath) && VIEW_ONLY_EXTS.has(ext)) {
+  if (!isCompanionNotesPath(relPath) && isViewOnly) {
     const candidateNotes = companionNotesRelPathFor(relPath);
     if (existsSync(join(params.rootPath, candidateNotes))) {
       companionNotesRelPath = candidateNotes;
     }
   }
 
-  if (EDITABLE_TEXT_EXTS.has(ext)) {
-    const withinLimit = params.sizeBytes <= maxEdit;
+  // Registered Viewer Plugins take precedence over raw text or external fallback.
+  if (descriptor?.viewerPluginId) {
+    return {
+      relPath,
+      tier: 'view_only',
+      editable: false,
+      aiReadOnly: immutableCheck.blocked,
+      viewerPluginId: descriptor.viewerPluginId,
+      ...(companionNotesRelPath ? { companionNotesRelPath } : {}),
+    };
+  }
+
+  if (descriptor?.editable) {
+    const effectiveMaxEdit =
+      descriptor.maxEditBytes !== undefined ? Math.min(baseMaxEdit, descriptor.maxEditBytes) : baseMaxEdit;
+    const withinLimit = params.sizeBytes <= effectiveMaxEdit;
     const editable = Boolean((params.canWrite ?? true) && withinLimit);
     return {
       relPath,
@@ -497,12 +488,12 @@ export function classifyProjectFileCapability(params: {
       editable,
       aiReadOnly: immutableCheck.blocked,
       ...(!withinLimit
-        ? { reason: `File exceeds the ${Math.round(maxEdit / 1024)} KiB light-edit limit; opened read-only.` }
+        ? { reason: `File exceeds the ${Math.round(effectiveMaxEdit / 1024)} KiB light-edit limit; opened read-only.` }
         : {}),
     };
   }
 
-  if (VIEW_ONLY_EXTS.has(ext)) {
+  if (isViewOnly) {
     return {
       relPath,
       tier: 'view_only',
@@ -510,6 +501,28 @@ export function classifyProjectFileCapability(params: {
       aiReadOnly: immutableCheck.blocked,
       ...(companionNotesRelPath ? { companionNotesRelPath } : {}),
     };
+  }
+
+  // Safe UTF-8 text-fallback probe for unregistered engineering/domain text extensions
+  // (e.g. custom DSLs, logs, config formats) while excluding known binary/archive/executable extensions.
+  if (params.probeTextFallback !== false && !NON_TEXT_FALLBACK_EXTS.has(ext) && params.sizeBytes <= baseMaxEdit) {
+    const absCandidate = join(params.rootPath, relPath);
+    if (existsSync(absCandidate) && probeFileIsSafeUtf8Text(absCandidate, params.sizeBytes)) {
+      const fallbackEditCap = Math.min(baseMaxEdit, DEFAULT_LARGE_TEXT_READONLY_BYTES);
+      const withinLimit = params.sizeBytes <= fallbackEditCap;
+      return {
+        relPath,
+        tier: 'editable',
+        editable: Boolean((params.canWrite ?? true) && withinLimit),
+        aiReadOnly: immutableCheck.blocked,
+        detectedByTextFallback: true,
+        ...(!withinLimit
+          ? {
+              reason: `File exceeds the ${Math.round(fallbackEditCap / 1024)} KiB light-edit limit; opened read-only.`,
+            }
+          : {}),
+      };
+    }
   }
 
   return {

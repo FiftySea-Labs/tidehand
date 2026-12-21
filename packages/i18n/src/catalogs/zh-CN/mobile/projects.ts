@@ -286,6 +286,8 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.sharingVersionConflictToast': '成员权限已在别处更新，已自动刷新列表。',
   'mobile.projects.scheduleEnabledOn': '已启用',
   'mobile.projects.scheduleEnabledOff': '已暂停',
+  'mobile.projects.desktopPluginPreviewHint':
+    '此专业格式的交互式插件预览仅支持在宿主机桌面端查看，可在下方下载或分享原文件。',
   'mobile.projects.copyMarkdown': '复制 Markdown',
   'mobile.projects.copiedMarkdownToast': '已复制 Markdown',
   'mobile.projects.docMoreTitle': '文档操作',

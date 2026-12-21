@@ -148,4 +148,38 @@ export const zhCNPresets = defineTranslation(enPresets, {
     '追踪关注主题的最新实质进展，输出带观点的结构化摘要，无实质更新时静默跳过。',
   'presets.cua.screenRecording': '屏幕录制（用于截取桌面画面）',
   'presets.cua.accessibility': '辅助功能（用于读取界面树与模拟键鼠操作）',
+  'presets.scenarioPack.blank.name': '零侵入空白目录',
+  'presets.scenarioPack.blank.description': '保持现有文件夹结构原封不动，仅在 .tidehand/ 下写入轻量配置。',
+  'presets.scenarioPack.investing.name': '投资研究',
+  'presets.scenarioPack.investing.description':
+    '含标的跟踪台账、04-Research 研报只读保护、交易日志 CSV、快捷动作与待审批盘前巡检。',
+  'presets.scenarioPack.investing.botName': '投研分析师',
+  'presets.scenarioPack.investing.botRole':
+    '严谨的投资研究助手。严格区分已核实财报事实（附 [p.N] 页码引用）与主观假设，持续维护 02-Targets 标的笔记，绝不修改 04-Research 原始研报。',
+  'presets.scenarioPack.makerHardware.name': '创客硬件与 3D 打印',
+  'presets.scenarioPack.makerHardware.description':
+    '面向电路绘制、固件开发与 3D 打印：含只读芯片手册库、BOM 清单、打印调参台账与工作台拍照收集目录。',
+  'presets.scenarioPack.makerHardware.botName': '硬件创客搭档',
+  'presets.scenarioPack.makerHardware.botRole':
+    '务实的电子电路、PCB、嵌入式固件与 3D 打印工程师助手。引用芯片引脚和极限参数时附 [p.N] 页码，关注电压域与 FDM 公差配合，擅长 OpenSCAD/CadQuery 参数化建模与固件排障。',
+  'presets.scenarioPack.softwareEngineering.name': '软件研发与工程',
+  'presets.scenarioPack.softwareEngineering.description':
+    '非侵入挂载现有 Git 代码仓库，内置设计文档沉淀、架构审查与研发快捷动作。',
+  'presets.scenarioPack.softwareEngineering.botName': '研发工程搭档',
+  'presets.scenarioPack.softwareEngineering.botRole':
+    '注重模块封装、根因排查、安全边界与自动化测试验证的资深研发搭档。',
+  'presets.scenarioPack.academicResearch.name': '学术科研与文献',
+  'presets.scenarioPack.academicResearch.description':
+    '含 01-Papers 论文只读库、文献引用台账、实验记录与 LaTeX/文稿协作目录。',
+  'presets.scenarioPack.academicResearch.botName': '科研文献助手',
+  'presets.scenarioPack.academicResearch.botRole':
+    '严谨的学术科研助手，擅长论文精读、LaTeX/公式推演、实验记录整理与基于出处的文献综述。',
+  'presets.scenarioPack.contentStudio.name': '内容创作与交付',
+  'presets.scenarioPack.contentStudio.description': '含素材收集目录、选题排期台账、成稿编辑室与多格式交付归档目录。',
+  'presets.scenarioPack.contentStudio.botName': '内容编辑搭档',
+  'presets.scenarioPack.contentStudio.botRole': '擅长梳理提纲、提炼访谈转写素材与打磨清晰克制文风的内容编辑搭档。',
+  'presets.scenarioPack.personalOps.name': '个人事务与学习',
+  'presets.scenarioPack.personalOps.description': '轻量速记目录、周计划清单、长期知识库与周期复盘空间。',
+  'presets.scenarioPack.personalOps.botName': '个人效率搭档',
+  'presets.scenarioPack.personalOps.botRole': '沉稳有条理的个人规划与学习搭档，协助整理日常速记、推进计划并定期复盘。',
 });

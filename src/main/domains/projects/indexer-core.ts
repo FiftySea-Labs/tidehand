@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
+import {
+  DEFAULT_FILE_FORMAT_REGISTRY,
+  isBinaryProbeBuffer,
+  NON_TEXT_FALLBACK_EXTS,
+} from '../../../shared/file-formats';
 import type { Store } from '../../../shared/host';
 import {
   PROJECT_METADATA_DIR,
@@ -25,6 +30,7 @@ import {
   parseMarkdownFrontmatter,
   parseMarkdownFrontmatterYaml,
 } from './frontmatter';
+import { DEFAULT_SIDECAR_EXTRACTOR_REGISTRY, getOrExtractFileSidecar } from './sidecar-extractors';
 
 const MAX_TEXT_INDEX_BYTES = 512 * 1024;
 const MAX_PDF_SIDECAR_SOURCE_BYTES = 30 * 1024 * 1024;
@@ -50,41 +56,11 @@ const IGNORED_SCAN_DIRS = new Set([
   'coverage',
 ]);
 
-const CODE_TEXT_EXTS = new Set([
-  '.ts',
-  '.tsx',
-  '.js',
-  '.jsx',
-  '.mjs',
-  '.cjs',
-  '.py',
-  '.go',
-  '.rs',
-  '.java',
-  '.kt',
-  '.swift',
-  '.c',
-  '.cpp',
-  '.h',
-  '.hpp',
-  '.cs',
-  '.rb',
-  '.php',
-  '.sh',
-  '.bash',
-  '.zsh',
-  '.sql',
-  '.json',
-  '.yaml',
-  '.yml',
-  '.toml',
-  '.xml',
-  '.html',
-  '.css',
-  '.scss',
-  '.ini',
-  '.conf',
-]);
+function isIndexableCodeExt(ext: string): boolean {
+  const desc = DEFAULT_FILE_FORMAT_REGISTRY.resolve(ext);
+  if (!desc) return false;
+  return desc.indexableText && (desc.strategy === 'code_text' || desc.strategy === 'html');
+}
 
 const MEDIA_EXTS = new Set([
   '.png',
@@ -206,7 +182,7 @@ export function matchesSearchKinds(ext: string, kinds?: readonly ProjectSearchKi
     if (kind === 'pdf' && lower === '.pdf') return true;
     if (kind === 'media' && MEDIA_EXTS.has(lower)) return true;
     if (kind === 'sheet' && SHEET_EXTS.has(lower)) return true;
-    if (kind === 'code' && CODE_TEXT_EXTS.has(lower)) return true;
+    if (kind === 'code' && isIndexableCodeExt(lower)) return true;
   }
   return false;
 }
@@ -326,9 +302,20 @@ export function prepareIndexPayload(
   const isMd = ext === '.md' || ext === '.markdown';
   const isTxt = ext === '.txt';
   const isCsv = ext === '.csv' || ext === '.tsv';
-  const isCode = CODE_TEXT_EXTS.has(ext);
+  const isCode = isIndexableCodeExt(ext);
   const isPdf = ext === '.pdf';
   const isMedia = MEDIA_EXTS.has(ext);
+  const canProbeFallbackText =
+    !isMd &&
+    !isTxt &&
+    !isCsv &&
+    !isCode &&
+    !isPdf &&
+    !isMedia &&
+    !SHEET_EXTS.has(ext) &&
+    !DEFAULT_FILE_FORMAT_REGISTRY.isViewOnlyExt(ext) &&
+    !NON_TEXT_FALLBACK_EXTS.has(ext) &&
+    st.size <= MAX_TEXT_INDEX_BYTES;
 
   let companionRel: string | undefined;
   let companionAbs: string | undefined;
@@ -350,46 +337,66 @@ export function prepareIndexPayload(
     }
   }
 
-  if (isMd || isTxt || isCsv || isCode) {
+  const hasSidecarExtractor = Boolean(options.dataRoot && DEFAULT_SIDECAR_EXTRACTOR_REGISTRY.findForExt(ext));
+  if (isMd || isTxt || isCsv || isCode || canProbeFallbackText) {
     if (st.size > MAX_TEXT_INDEX_BYTES) {
-      return { action: 'delete' };
-    }
-    if (!options.force && existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
-      return { action: 'skip' };
-    }
-    const rawBuf = readFileSync(realFile);
-    const sha256 = sha256Buffer(rawBuf);
-    const rawText = rawBuf.toString('utf8');
-    const fm = isMd ? (parseMarkdownFrontmatterYaml(rawText) ?? parseMarkdownFrontmatter(rawText)) : undefined;
-    const title = isMd ? extractTitle(rawText, fm, name) : name;
-    const fmTokens = flattenFrontmatterTokens(fm) || undefined;
-    const fmFtsText = flattenFrontmatterForFts(fm);
-    const outboundLinks = isMd ? extractMarkdownLinks(rawText) : [];
-    const bodyRaw = isMd ? extractFrontmatterSlices(rawText).body : isCsv ? sliceCsvHead(rawText) : rawText;
-    const ftsBody = bodyRaw.length > MAX_FTS_BODY_CHARS ? bodyRaw.slice(0, MAX_FTS_BODY_CHARS) : bodyRaw;
-    const recordBody = bodyRaw.length > MAX_RECORD_BODY_CHARS ? bodyRaw.slice(0, MAX_RECORD_BODY_CHARS) : bodyRaw;
+      // Large engineering text files (e.g. >512 KiB .gcode / .kicad_pcb) fall through to Sidecar extraction when available.
+      if (!hasSidecarExtractor) {
+        return { action: 'delete' };
+      }
+    } else {
+      if (!options.force && existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
+        return { action: 'skip' };
+      }
+      const rawBuf = readFileSync(realFile);
+      if (canProbeFallbackText && isBinaryProbeBuffer(rawBuf)) {
+        return { action: 'delete' };
+      }
+      const sha256 = sha256Buffer(rawBuf);
+      const rawText = rawBuf.toString('utf8');
+      const fm = isMd ? (parseMarkdownFrontmatterYaml(rawText) ?? parseMarkdownFrontmatter(rawText)) : undefined;
+      const title = isMd ? extractTitle(rawText, fm, name) : name;
+      const fmTokens = flattenFrontmatterTokens(fm) || undefined;
+      const fmFtsText = flattenFrontmatterForFts(fm);
+      const outboundLinks = isMd ? extractMarkdownLinks(rawText) : [];
+      const extractedSidecar =
+        hasSidecarExtractor && options.dataRoot
+          ? getOrExtractFileSidecar({
+              dataRoot: options.dataRoot,
+              projectId: project.id,
+              filePath: realFile,
+              nowMs: options.nowMs,
+            })
+          : undefined;
+      const baseBody = isMd ? extractFrontmatterSlices(rawText).body : isCsv ? sliceCsvHead(rawText) : rawText;
+      const bodyRaw = extractedSidecar?.summaryMarkdown
+        ? `${extractedSidecar.summaryMarkdown}\n\n${baseBody}`
+        : baseBody;
+      const ftsBody = bodyRaw.length > MAX_FTS_BODY_CHARS ? bodyRaw.slice(0, MAX_FTS_BODY_CHARS) : bodyRaw;
+      const recordBody = bodyRaw.length > MAX_RECORD_BODY_CHARS ? bodyRaw.slice(0, MAX_RECORD_BODY_CHARS) : bodyRaw;
 
-    const record: ProjectFileIndexRecord = {
-      id: indexRecordId(project.id, cleanRel),
-      projectId: project.id,
-      relPath: cleanRel,
-      name,
-      mtimeMs: st.mtimeMs,
-      size: st.size,
-      sha256,
-      ext,
-      title,
-      ...(fm ? { frontmatter: fm } : {}),
-      ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
-      ...(outboundLinks.length > 0 ? { outboundLinks } : {}),
-      ...(recordBody ? { bodyText: recordBody } : {}),
-      updatedAt: options.nowMs,
-    };
-    return {
-      action: 'upsert',
-      record,
-      fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: fmFtsText, body: ftsBody },
-    };
+      const record: ProjectFileIndexRecord = {
+        id: indexRecordId(project.id, cleanRel),
+        projectId: project.id,
+        relPath: cleanRel,
+        name,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        sha256,
+        ext,
+        title,
+        ...(fm ? { frontmatter: fm } : {}),
+        ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
+        ...(outboundLinks.length > 0 ? { outboundLinks } : {}),
+        ...(recordBody ? { bodyText: recordBody } : {}),
+        updatedAt: options.nowMs,
+      };
+      return {
+        action: 'upsert',
+        record,
+        fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: fmFtsText, body: ftsBody },
+      };
+    }
   }
 
   if (isPdf || isMedia) {
@@ -470,6 +477,15 @@ export function prepareIndexPayload(
     return { action: 'skip' };
   }
   const title = name.replace(/\.[^.]+$/, '') || name;
+  const extractedSidecar = options.dataRoot
+    ? getOrExtractFileSidecar({
+        dataRoot: options.dataRoot,
+        projectId: project.id,
+        filePath: realFile,
+        nowMs: options.nowMs,
+      })
+    : undefined;
+  const sidecarBody = extractedSidecar?.summaryMarkdown;
   const record: ProjectFileIndexRecord = {
     id: indexRecordId(project.id, cleanRel),
     projectId: project.id,
@@ -477,14 +493,22 @@ export function prepareIndexPayload(
     name,
     mtimeMs: st.mtimeMs,
     size: st.size,
+    ...(extractedSidecar?.fileSha256 ? { sha256: extractedSidecar.fileSha256 } : {}),
     ext,
     title,
+    ...(sidecarBody ? { bodyText: sidecarBody.slice(0, MAX_RECORD_BODY_CHARS) } : {}),
     updatedAt: options.nowMs,
   };
   return {
     action: 'upsert',
     record,
-    fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: '', body: '' },
+    fts: {
+      projectId: project.id,
+      relPath: cleanRel,
+      title,
+      frontmatterText: '',
+      body: sidecarBody ? sidecarBody.slice(0, MAX_FTS_BODY_CHARS) : '',
+    },
   };
 }
 

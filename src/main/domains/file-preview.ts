@@ -1,6 +1,7 @@
 import { extname } from 'node:path';
 import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
 import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
+import { DEFAULT_FILE_FORMAT_REGISTRY, isBinaryProbeBuffer } from '../../shared/file-formats';
 import {
   classifyLibraryCategory,
   type LibraryCategory,
@@ -38,35 +39,13 @@ export const MAX_LOCAL_PDF_PREVIEW_BYTES = 30 * 1024 * 1024;
 export const MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES = 450 * 1024;
 export const MAX_OFFICE_PREVIEW_BYTES = 16 * 1024 * 1024;
 
-export const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = {
-  '.ts': 'ts',
-  '.tsx': 'ts',
-  '.js': 'js',
-  '.jsx': 'js',
-  '.mjs': 'js',
-  '.cjs': 'js',
-  '.json': 'json',
-  '.jsonl': 'json',
-  '.yaml': 'yaml',
-  '.yml': 'yaml',
-  '.toml': 'toml',
-  '.py': 'py',
-  '.rb': 'rb',
-  '.go': 'go',
-  '.rs': 'rs',
-  '.java': 'java',
-  '.kt': 'kt',
-  '.swift': 'swift',
-  '.sql': 'sql',
-  '.sh': 'bash',
-  '.zsh': 'bash',
-  '.bash': 'bash',
-  '.css': 'css',
-  '.scss': 'css',
-  '.xml': 'xml',
-  '.diff': 'diff',
-  '.patch': 'diff',
-};
+export const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = Object.freeze(
+  Object.fromEntries(
+    DEFAULT_FILE_FORMAT_REGISTRY.list()
+      .filter((desc): desc is typeof desc & { highlightLang: string } => Boolean(desc.highlightLang))
+      .map((desc) => [desc.ext, desc.highlightLang]),
+  ),
+);
 
 export type UnifiedFilePreviewKind =
   | 'image'
@@ -96,14 +75,7 @@ export interface UnifiedFilePreviewBody {
 }
 
 export function isBinaryPreviewBuffer(bytes: Buffer): boolean {
-  const probe = Math.min(bytes.byteLength, 8192);
-  let suspicious = 0;
-  for (let i = 0; i < probe; i++) {
-    const b = bytes[i]!;
-    if (b === 0) return true;
-    if (b < 7 || (b > 14 && b < 32)) suspicious++;
-  }
-  return probe > 0 && suspicious / probe > 0.15;
+  return isBinaryProbeBuffer(bytes);
 }
 
 /**
@@ -278,7 +250,7 @@ export function buildUnifiedFilePreview(
     return {
       previewKind: 'text',
       text: bytes.subarray(0, maxTextBytes).toString('utf8'),
-      language: CODE_LANG_BY_EXT[ext],
+      language: DEFAULT_FILE_FORMAT_REGISTRY.getHighlightLanguage(ext),
       truncated,
     };
   }

@@ -1,5 +1,11 @@
+import { presetAvatar } from '@tidehand/avatar-kit';
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
-import { invoke, refreshHostViews } from '../../app/host';
+import {
+  resolveScenarioPackLabel,
+  type ScenarioPackCategory,
+  type ScenarioPackSummary,
+} from '../../../shared/scenario-packs';
+import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -11,36 +17,139 @@ import {
   PROJECT_ICON_CHOICES,
   PROJECT_TONES,
   projectToneCssVars,
+  resolveProjectIcon,
+  resolveProjectTone,
   type ProjectIconName,
   type ProjectTone,
 } from './project-identity';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
+
+const CREATE_RECOMMENDED_BOT_VALUE = '__create_recommended_bot__';
+
+const PACK_CATEGORY_FILTERS: ReadonlyArray<{
+  id: 'all' | Exclude<ScenarioPackCategory, 'general'>;
+  labelKey:
+    | 'desktop.projects.packCatAll'
+    | 'desktop.projects.packCatInvesting'
+    | 'desktop.projects.packCatHardware'
+    | 'desktop.projects.packCatSoftware'
+    | 'desktop.projects.packCatResearch'
+    | 'desktop.projects.packCatContent'
+    | 'desktop.projects.packCatPersonal';
+}> = [
+  { id: 'all', labelKey: 'desktop.projects.packCatAll' },
+  { id: 'investing', labelKey: 'desktop.projects.packCatInvesting' },
+  { id: 'hardware', labelKey: 'desktop.projects.packCatHardware' },
+  { id: 'software', labelKey: 'desktop.projects.packCatSoftware' },
+  { id: 'research', labelKey: 'desktop.projects.packCatResearch' },
+  { id: 'content', labelKey: 'desktop.projects.packCatContent' },
+  { id: 'personal', labelKey: 'desktop.projects.packCatPersonal' },
+];
+
+const FALLBACK_BLANK_PACK: ScenarioPackSummary = {
+  id: 'blank',
+  version: 1,
+  category: 'general',
+  name: 'Blank folder',
+  nameKey: 'presets.scenarioPack.blank.name',
+  description: 'Keep your existing folder structure untouched. Only creates .tidehand/ metadata.',
+  descriptionKey: 'presets.scenarioPack.blank.description',
+  icon: 'folder',
+  color: 'coral',
+  directories: [],
+  defaultImmutableDirs: [],
+  actions: [],
+  automationsCount: 0,
+  recommendedPlugins: [],
+  source: 'builtin',
+};
 
 export function ProjectCreateModal(props: {
   bots: readonly Bot[];
   onCancel: () => void;
   onCreated: (project: ProjectRecord) => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
   const [rootPath, setRootPath] = createSignal('');
   const [name, setName] = createSignal('');
   const [leadBotId, setLeadBotId] = createSignal(untrack(() => activeBots()[0]?.id ?? ''));
-  const [starter, setStarter] = createSignal<'blank' | 'investing'>('blank');
+  const [selectedPackId, setSelectedPackId] = createSignal<string>('blank');
+  const [categoryFilter, setCategoryFilter] = createSignal<'all' | Exclude<ScenarioPackCategory, 'general'>>('all');
   const [tone, setTone] = createSignal<ProjectTone>('coral');
   const [icon, setIcon] = createSignal<ProjectIconName>('folder');
+  const [userCustomizedIdentity, setUserCustomizedIdentity] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
 
-  const botOptions = createMemo(() => activeBots().map((b) => ({ value: b.id, label: b.name })));
+  const templatesQuery = createHostQuery<{ templates: ScenarioPackSummary[] }>(
+    'projects.templates.list',
+    () => ({}),
+    false,
+  );
 
-  function chooseStarter(next: 'blank' | 'investing') {
-    setStarter(next);
-    if (next === 'investing' && icon() === 'folder') {
-      setIcon('chart');
-      setTone('sage');
-    } else if (next === 'blank' && icon() === 'chart') {
-      setIcon('folder');
+  const allPacks = createMemo<readonly ScenarioPackSummary[]>(() => {
+    const list = templatesQuery.data()?.templates;
+    return list && list.length > 0 ? list : [FALLBACK_BLANK_PACK];
+  });
+
+  const visiblePacks = createMemo(() => {
+    const cat = categoryFilter();
+    if (cat === 'all') return allPacks();
+    return allPacks().filter((p) => p.id === 'blank' || p.category === cat);
+  });
+
+  const selectedPack = createMemo(
+    () => allPacks().find((p) => p.id === selectedPackId()) ?? allPacks()[0] ?? FALLBACK_BLANK_PACK,
+  );
+
+  const packTitle = (pack: ScenarioPackSummary) => resolveScenarioPackLabel(language(), pack.nameKey, pack.name);
+  const packDesc = (pack: ScenarioPackSummary) =>
+    resolveScenarioPackLabel(language(), pack.descriptionKey, pack.description);
+
+  const botOptions = createMemo(() => {
+    const options = activeBots().map((b) => ({ value: b.id, label: b.name }));
+    const rec = selectedPack().recommendedBot;
+    if (rec) {
+      const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
+      options.unshift({
+        value: CREATE_RECOMMENDED_BOT_VALUE,
+        label: t('desktop.projects.packCreateRecommendedBot', { name: recName }),
+      });
+    }
+    return options;
+  });
+
+  const packPreviewParts = createMemo(() => {
+    const pack = selectedPack();
+    if (pack.id === 'blank') return [];
+    const parts: string[] = [];
+    if (pack.directories.length > 0) {
+      parts.push(t('desktop.projects.packPreviewDirs', { count: pack.directories.length }));
+    }
+    if (pack.defaultImmutableDirs.length > 0) {
+      parts.push(t('desktop.projects.packPreviewProtected', { count: pack.defaultImmutableDirs.length }));
+    }
+    if (pack.actions.length > 0) {
+      parts.push(t('desktop.projects.packPreviewActions', { count: pack.actions.length }));
+    }
+    if (pack.automationsCount > 0) {
+      parts.push(t('desktop.projects.packPreviewAutomations', { count: pack.automationsCount }));
+    }
+    if (pack.recommendedPlugins.length > 0) {
+      parts.push(t('desktop.projects.packPreviewPlugins', { count: pack.recommendedPlugins.length }));
+    }
+    return parts;
+  });
+
+  function choosePack(pack: ScenarioPackSummary) {
+    setSelectedPackId(pack.id);
+    if (!userCustomizedIdentity()) {
+      setIcon(resolveProjectIcon(pack.icon, pack.id));
+      setTone(resolveProjectTone(pack.color, pack.id));
+    }
+    if (!pack.recommendedBot && leadBotId() === CREATE_RECOMMENDED_BOT_VALUE) {
+      setLeadBotId(activeBots()[0]?.id ?? '');
     }
   }
 
@@ -63,23 +172,37 @@ export function ProjectCreateModal(props: {
     e.preventDefault();
     const folder = rootPath().trim();
     const projectName = name().trim();
-    const botId = leadBotId() || activeBots()[0]?.id;
-    if (!folder || !projectName || !botId) {
+    const pack = selectedPack();
+    let botId = leadBotId() || activeBots()[0]?.id || '';
+    if (!folder || !projectName || (!botId && !pack.recommendedBot)) {
       setError(t('desktop.projects.createValidationError'));
       return;
     }
     setSaving(true);
     setError(undefined);
     try {
-      const immutableDirs = starter() === 'investing' ? ['04-Research'] : undefined;
+      if (botId === CREATE_RECOMMENDED_BOT_VALUE && pack.recommendedBot) {
+        const rec = pack.recommendedBot;
+        const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
+        const recRole = resolveScenarioPackLabel(language(), rec.roleKey, rec.role);
+        const createdBot = await invoke<Bot>('bots.save', {
+          name: recName,
+          role: recRole,
+          ...(rec.avatarPresetId ? { avatar: presetAvatar(rec.avatarPresetId) } : {}),
+          permissionPolicy: 'workspace_auto',
+          allowShell: rec.allowShell !== false,
+          ...(rec.allowWebSearch ? { allowWebSearch: true } : {}),
+        });
+        botId = createdBot.id;
+      }
       const res = await invoke<{ project: ProjectRecord }>('projects.create', {
         name: projectName,
         rootPath: folder,
         leadBotId: botId,
         icon: icon(),
         color: tone(),
-        templateId: starter() === 'investing' ? 'investing-v1' : undefined,
-        immutableDirs,
+        templateId: pack.id !== 'blank' ? pack.id : undefined,
+        ...(pack.defaultImmutableDirs.length > 0 ? { immutableDirs: pack.defaultImmutableDirs } : {}),
       });
       refreshHostViews();
       toast.success(projectName);
@@ -97,7 +220,7 @@ export function ProjectCreateModal(props: {
         <Field
           label={t('desktop.projects.createFolderLabel')}
           value={rootPath()}
-          placeholder="/Users/you/Documents/Investing"
+          placeholder="/Users/you/Documents/Project"
           onInput={setRootPath}
           required
         />
@@ -130,7 +253,10 @@ export function ProjectCreateModal(props: {
                   aria-label={item}
                   class={['project-tone-swatch', { 'is-selected': tone() === item }]}
                   style={{ '--swatch-color': `var(--tone-${item}-swatch)` }}
-                  onClick={() => setTone(item)}
+                  onClick={() => {
+                    setTone(item);
+                    setUserCustomizedIdentity(true);
+                  }}
                 />
               )}
             </For>
@@ -142,7 +268,10 @@ export function ProjectCreateModal(props: {
                   type="button"
                   aria-label={iconName}
                   class={['project-icon-choice', { 'is-selected': icon() === iconName }]}
-                  onClick={() => setIcon(iconName)}
+                  onClick={() => {
+                    setIcon(iconName);
+                    setUserCustomizedIdentity(true);
+                  }}
                 >
                   <Icon name={iconName} size="sm" />
                 </button>
@@ -153,6 +282,49 @@ export function ProjectCreateModal(props: {
       </div>
 
       <div class="field">
+        <span class="field-label">{t('desktop.projects.createStarterLabel')}</span>
+        <Show when={allPacks().length > 2}>
+          <div class="project-pack-filter-row" role="tablist">
+            <For each={PACK_CATEGORY_FILTERS}>
+              {(cat) => (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={categoryFilter() === cat.id ? 'true' : 'false'}
+                  class={['project-pack-filter-pill', { 'is-active': categoryFilter() === cat.id }]}
+                  onClick={() => setCategoryFilter(cat.id)}
+                >
+                  {t(cat.labelKey)}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+        <div class="project-starter-grid" role="radiogroup" aria-label={t('desktop.projects.createStarterLabel')}>
+          <For each={visiblePacks()}>
+            {(pack) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedPackId() === pack.id ? 'true' : 'false'}
+                class={['project-starter-card', { 'is-selected': selectedPackId() === pack.id }]}
+                onClick={() => choosePack(pack)}
+              >
+                <span class="project-starter-head">
+                  <Icon name={resolveProjectIcon(pack.icon, pack.id)} size="sm" />
+                  <span>{packTitle(pack)}</span>
+                </span>
+                <span class="project-starter-desc">{packDesc(pack)}</span>
+              </button>
+            )}
+          </For>
+        </div>
+        <Show when={packPreviewParts().length > 0}>
+          <div class="project-pack-preview-rail">{packPreviewParts().join(' · ')}</div>
+        </Show>
+      </div>
+
+      <div class="field">
         <span class="field-label">{t('desktop.projects.createLeadBotLabel')}</span>
         <SelectMenu
           value={leadBotId() || activeBots()[0]?.id || ''}
@@ -160,38 +332,6 @@ export function ProjectCreateModal(props: {
           onChange={setLeadBotId}
           ariaLabel={t('desktop.projects.createLeadBotLabel')}
         />
-      </div>
-
-      <div class="field">
-        <span class="field-label">{t('desktop.projects.createStarterLabel')}</span>
-        <div class="project-starter-grid" role="radiogroup" aria-label={t('desktop.projects.createStarterLabel')}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={starter() === 'blank' ? 'true' : 'false'}
-            class={['project-starter-card', { 'is-selected': starter() === 'blank' }]}
-            onClick={() => chooseStarter('blank')}
-          >
-            <span class="project-starter-head">
-              <Icon name="folder" size="sm" />
-              <span>{t('desktop.projects.createStarterBlank')}</span>
-            </span>
-            <span class="project-starter-desc">{t('desktop.projects.createStarterBlankDesc')}</span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={starter() === 'investing' ? 'true' : 'false'}
-            class={['project-starter-card', { 'is-selected': starter() === 'investing' }]}
-            onClick={() => chooseStarter('investing')}
-          >
-            <span class="project-starter-head">
-              <Icon name="chart" size="sm" />
-              <span>{t('desktop.projects.createStarterInvesting')}</span>
-            </span>
-            <span class="project-starter-desc">{t('desktop.projects.createStarterInvestingDesc')}</span>
-          </button>
-        </div>
       </div>
 
       <Show when={error()}>

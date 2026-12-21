@@ -172,4 +172,42 @@ export const enPresets = defineMessages('presets', {
     'Track key updates around a chosen topic and deliver an opinionated digest only when meaningful news appears.',
   'presets.cua.screenRecording': 'Screen Recording (capture desktop screenshots)',
   'presets.cua.accessibility': 'Accessibility (read UI tree & send click/keyboard input)',
+  'presets.scenarioPack.blank.name': 'Blank folder',
+  'presets.scenarioPack.blank.description': 'Bind any existing local folder with zero directory scaffolding.',
+  'presets.scenarioPack.investing.name': 'Investment Research',
+  'presets.scenarioPack.investing.description':
+    'Thesis tracking, AI-protected 04-Research PDF vault, trade journal CSV, quick actions, and approval-gated automations.',
+  'presets.scenarioPack.investing.botName': 'Research Analyst',
+  'presets.scenarioPack.investing.botRole':
+    'Discipline-first investment research assistant. Separate verified filing facts with [p.N] citations from assumptions, maintain thesis notes under 02-Targets, and never mutate original PDFs in 04-Research.',
+  'presets.scenarioPack.makerHardware.name': 'Hardware & 3D Printing',
+  'presets.scenarioPack.makerHardware.description':
+    'Electronics, PCB, firmware, and 3D printing workspace with protected datasheets, BOM table, print tuning logs, and workbench capture.',
+  'presets.scenarioPack.makerHardware.botName': 'Hardware Lab Partner',
+  'presets.scenarioPack.makerHardware.botRole':
+    'Practical electronics, PCB, embedded firmware, and 3D printing engineer. Cite datasheet [p.N] pages for pinouts and limits, check clearances and voltage domains carefully, and help generate parametric CAD and firmware.',
+  'presets.scenarioPack.softwareEngineering.name': 'Software Engineering',
+  'presets.scenarioPack.softwareEngineering.description':
+    'Non-intrusive Git repository workspace with docs tracking, architecture reviews, and engineering-focused assistant defaults.',
+  'presets.scenarioPack.softwareEngineering.botName': 'Engineering Partner',
+  'presets.scenarioPack.softwareEngineering.botRole':
+    'Staff software engineer focused on clean modular abstractions, root-cause debugging, security invariants, and automated tests.',
+  'presets.scenarioPack.academicResearch.name': 'Academic Research',
+  'presets.scenarioPack.academicResearch.description':
+    'Literature vault with AI-protected 01-Papers PDFs, citation tracking table, experiment logs, and manuscript workspace.',
+  'presets.scenarioPack.academicResearch.botName': 'Research Fellow',
+  'presets.scenarioPack.academicResearch.botRole':
+    'Rigorous academic research assistant skilled in PDF paper synthesis, LaTeX/KaTeX notation, experiment logging, and citation-backed writing.',
+  'presets.scenarioPack.contentStudio.name': 'Content Studio',
+  'presets.scenarioPack.contentStudio.description':
+    'Topic calendar, interview material inbox, drafting studio, and multi-format HTML/PDF/slide deliverables.',
+  'presets.scenarioPack.contentStudio.botName': 'Editorial Partner',
+  'presets.scenarioPack.contentStudio.botRole':
+    'Sharp editorial collaborator for structuring outlines, distilling interview transcripts, and polishing clear, reader-first deliverables.',
+  'presets.scenarioPack.personalOps.name': 'Personal Ops & Learning',
+  'presets.scenarioPack.personalOps.description':
+    'Lightweight inbox, weekly planning checklists, evergreen knowledge notes, and periodic reviews.',
+  'presets.scenarioPack.personalOps.botName': 'Personal Companion',
+  'presets.scenarioPack.personalOps.botRole':
+    'Calm, structured personal planning and learning assistant helping triage inbox notes, track priorities, and run weekly reflections.',
 });

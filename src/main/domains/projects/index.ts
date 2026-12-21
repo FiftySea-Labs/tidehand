@@ -54,7 +54,14 @@ import {
   recordSessionFileReference,
 } from './lifecycle';
 import { listProjectSchedules } from './schedules';
-import { listProjectTemplates, scaffoldProjectTemplate } from './templates';
+import type { InstalledScenarioPackRecord } from '../../../shared/scenario-packs';
+import { validateScenarioPackImportBundle } from './scenario-packs';
+import {
+  DEFAULT_SCENARIO_PACK_REGISTRY,
+  exportSanitizedScenarioPack,
+  listProjectTemplates,
+  scaffoldProjectTemplate,
+} from './templates';
 import {
   buildProjectConfigBundle,
   consentRecordId,
@@ -216,6 +223,17 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     debounceMs: options.indexerDebounceMs,
     now: nowFn,
   });
+
+  // Hydrate persisted user-imported Scenario Packs into the process registry.
+  for (const row of store.list<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs)) {
+    if (row?.pack?.id) {
+      try {
+        DEFAULT_SCENARIO_PACK_REGISTRY.register({ ...row.pack, source: 'installed' });
+      } catch {
+        // Ignore malformed legacy rows safely.
+      }
+    }
+  }
 
   const projectWatcher = createProjectWatcher({
     debounceMs: options.watcherDebounceMs,
@@ -401,7 +419,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
 
     const icon = optionalText(input.icon, 'icon', 64);
     const color = optionalText(input.color, 'color', 32);
-    const templateId = optionalText(input.templateId, 'templateId', 64);
+    const rawTemplateId = optionalText(input.templateId, 'templateId', 64);
+    const templateId = rawTemplateId && rawTemplateId !== 'blank' ? rawTemplateId : undefined;
     const now = nowFn();
     const syncEnvFlags = detectProjectSyncEnvironment(rootPath);
 
@@ -942,7 +961,105 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       nowFn,
       notify,
     }),
-    'projects.templates.list': () => ({ templates: listProjectTemplates() }),
+    'projects.templates.list': (input) => {
+      const category = optionalText(input?.category, 'category', 32);
+      return {
+        templates: listProjectTemplates(
+          category
+            ? {
+                category: category as Parameters<typeof listProjectTemplates>[0] extends infer O
+                  ? O extends { category?: infer C }
+                    ? C
+                    : never
+                  : never,
+              }
+            : undefined,
+        ),
+      };
+    },
+    'projects.templates.apply': (input) => {
+      assertOwnerDirectOrigin(input);
+      const projectId = text(input.projectId, 'projectId', 200);
+      const templateId = text(input.templateId, 'templateId', 64);
+      const pack = DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId);
+      if (!pack || pack.id === 'blank') {
+        throw new HostError('INVALID_FIELD', { field: 'templateId', reason: `Unknown scenario pack "${templateId}".` });
+      }
+      const project = get(projectId);
+      const result = scaffoldProjectTemplate({
+        rootPath: project.rootPath,
+        templateId: pack.id,
+        projectName: project.name,
+        icon: project.icon ?? pack.icon,
+        color: project.color ?? pack.color,
+      });
+      const nextTemplateId = !project.templateId || project.templateId === 'blank' ? pack.id : project.templateId;
+      const nextTemplateVersion =
+        !project.templateId || project.templateId === 'blank'
+          ? pack.version
+          : (project.templateVersion ?? pack.version);
+      const updated: ProjectRecord = {
+        ...project,
+        version: project.version + 1,
+        templateId: nextTemplateId,
+        templateVersion: nextTemplateVersion,
+        updatedAt: nowFn(),
+      };
+      store.put<ProjectRecord>(STORE_TABLES.projects, updated);
+      invalidateProjectIndexCache(updated.id);
+      const changedRelPaths = [...result.createdFiles, ...result.createdDirs].filter(
+        (p) => !p.startsWith('.tidehand/'),
+      );
+      projectIndexer.scheduleDelta(updated, changedRelPaths, true);
+      notify();
+      return {
+        project: updated,
+        appliedPackId: pack.id,
+        createdDirs: result.createdDirs,
+        createdFiles: result.createdFiles,
+        mergedManifest: Boolean(result.mergedManifest),
+      };
+    },
+    'projects.templates.exportPack': (input) => {
+      assertOwnerDirectOrigin(input);
+      const projectId = text(input.projectId, 'projectId', 200);
+      const project = get(projectId);
+      const includeInstructions = input.includeInstructions !== false;
+      const includeAutomations = input.includeAutomations !== false;
+      return {
+        bundle: exportSanitizedScenarioPack(project, {
+          includeInstructions,
+          includeAutomations,
+          nowMs: nowFn(),
+        }),
+      };
+    },
+    'projects.templates.importPack': (input) => {
+      assertOwnerDirectOrigin(input);
+      const pack = validateScenarioPackImportBundle(input.bundle ?? input.pack ?? input);
+      const now = nowFn();
+      const existing = store.get<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs, pack.id);
+      const record: InstalledScenarioPackRecord = {
+        id: pack.id,
+        pack,
+        importedAt: existing?.importedAt ?? now,
+        updatedAt: now,
+      };
+      store.put<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs, record);
+      DEFAULT_SCENARIO_PACK_REGISTRY.register(pack);
+      notify();
+      return { pack: DEFAULT_SCENARIO_PACK_REGISTRY.list().find((item) => item.id === pack.id) };
+    },
+    'projects.templates.deletePack': (input) => {
+      assertOwnerDirectOrigin(input);
+      const packId = text(input.templateId ?? input.id, 'templateId', 64);
+      const existing = store.get<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs, packId);
+      if (!existing) return { deleted: false };
+      store.remove(STORE_TABLES.installed_scenario_packs, packId);
+      DEFAULT_SCENARIO_PACK_REGISTRY.unregister(packId);
+      notify();
+      return { deleted: true, id: packId };
+    },
     'projects.config.exportBundle': (input) => {
       assertOwnerDirectOrigin(input);
       const projectId = text(input.projectId, 'projectId', 200);
