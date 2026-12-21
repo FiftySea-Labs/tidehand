@@ -133,8 +133,9 @@ const WORKER_SCRIPT = `
 const { workerData } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
 
-const { dbPath, controlBuffer } = workerData;
+const { dbPath, controlBuffer, ackBuffer } = workerData;
 const control = new Int32Array(controlBuffer);
+const ack = new Int32Array(ackBuffer);
 const STATE_IDLE = 0;
 const STATE_WAKE = 1;
 const STATE_STOP = 2;
@@ -186,11 +187,7 @@ try {
   const insertFts = db.prepare('INSERT INTO records_fts (scope, item_id, owner_id, content) VALUES (?, ?, ?, ?)');
   const deletePending = db.prepare('DELETE FROM records_fts_pending WHERE scope=? AND item_id=? AND seq<=?');
 
-  // Initial startup delay so cold-start critical path stays lock-free.
-  if (Atomics.load(control, 0) !== STATE_STOP) {
-    Atomics.wait(control, 0, STATE_IDLE, 250);
-  }
-
+  // Initial check: exit immediately if stop was requested before worker finished booting.
   while (Atomics.load(control, 0) !== STATE_STOP) {
     const t0 = performance.now();
     let processed = 0;
@@ -261,6 +258,8 @@ try {
   if (db) {
     try { db.close(); } catch {}
   }
+  Atomics.store(ack, 0, 1);
+  Atomics.notify(ack, 0, 1);
 }
 `;
 
@@ -272,39 +271,59 @@ export interface AsyncFtsIndexerHandle {
   readonly workerActive: boolean;
 }
 
+const WORKER_START_DELAY_MS = 250;
+
 /**
  * Starts the background `node:worker_threads` FTS5 indexer for a file-backed SQLite database.
- * Falls back gracefully to main-thread incremental batches if worker creation fails.
+ * Defers worker thread creation by 250ms so cold-start critical paths and short-lived handles
+ * incur zero thread startup overhead, and synchronizes `stopSync()` with worker `db.close()`
+ * so WAL/SHM files are fully released before callers remove temporary directories.
  */
 export function startAsyncFtsIndexer(dbPath: string): AsyncFtsIndexerHandle {
   const controlBuffer = new SharedArrayBuffer(4);
+  const ackBuffer = new SharedArrayBuffer(4);
   const control = new Int32Array(controlBuffer);
+  const ack = new Int32Array(ackBuffer);
   let worker: Worker | null = null;
   let stopped = false;
 
-  try {
-    worker = new Worker(WORKER_SCRIPT, {
-      eval: true,
-      workerData: { dbPath, controlBuffer },
-    });
-    // Never prevent Node / Electron shutdown or test exit if caller forgets to await stop().
-    worker.unref();
-    worker.on('error', () => {
+  const spawnWorker = () => {
+    if (stopped || worker) return;
+    try {
+      worker = new Worker(WORKER_SCRIPT, {
+        eval: true,
+        workerData: { dbPath, controlBuffer, ackBuffer },
+      });
+      worker.unref();
+      worker.on('error', () => {
+        Atomics.store(ack, 0, 1);
+        Atomics.notify(ack, 0, 1);
+        worker = null;
+      });
+      worker.on('exit', () => {
+        Atomics.store(ack, 0, 1);
+        Atomics.notify(ack, 0, 1);
+        worker = null;
+      });
+    } catch {
+      Atomics.store(ack, 0, 1);
       worker = null;
-    });
-    worker.on('exit', () => {
-      worker = null;
-    });
-  } catch {
-    worker = null;
-  }
+    }
+  };
+
+  let spawnTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+    spawnTimer = undefined;
+    spawnWorker();
+  }, WORKER_START_DELAY_MS);
+  spawnTimer.unref?.();
 
   return {
     get workerActive() {
       return worker !== null && !stopped;
     },
     notifyWrite() {
-      if (stopped || !worker) return;
+      if (stopped) return;
+      if (!worker) return;
       if (Atomics.compareExchange(control, 0, 0, 1) === 0) {
         Atomics.notify(control, 0, 1);
       }
@@ -315,11 +334,20 @@ export function startAsyncFtsIndexer(dbPath: string): AsyncFtsIndexerHandle {
     stopSync() {
       if (stopped) return;
       stopped = true;
+      if (spawnTimer !== undefined) {
+        clearTimeout(spawnTimer);
+        spawnTimer = undefined;
+      }
       Atomics.store(control, 0, 2);
       Atomics.notify(control, 0, 1);
-      if (worker) {
-        const w = worker;
-        worker = null;
+      const w = worker;
+      worker = null;
+      if (w) {
+        // Wait briefly for the worker thread's `finally { db.close(); }` to finish
+        // before returning so WAL/SHM handles are cleanly released.
+        if (Atomics.load(ack, 0) === 0) {
+          Atomics.wait(ack, 0, 0, 500);
+        }
         void w.terminate().catch(() => {
           // Best-effort worker termination during synchronous close.
         });
@@ -328,6 +356,10 @@ export function startAsyncFtsIndexer(dbPath: string): AsyncFtsIndexerHandle {
     async stop() {
       if (stopped) return;
       stopped = true;
+      if (spawnTimer !== undefined) {
+        clearTimeout(spawnTimer);
+        spawnTimer = undefined;
+      }
       Atomics.store(control, 0, 2);
       Atomics.notify(control, 0, 1);
       const w = worker;
