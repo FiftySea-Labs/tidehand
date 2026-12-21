@@ -379,7 +379,23 @@ export class RemoteRpcClient {
       entry.reject(new RemoteProtocolError('TRANSPORT_CLOSED', { id, code, reason }));
     }
     this.pendingRpc.clear();
+    // Notify any active bulk upload chunk listeners before clearing so callers fail fast
+    // with TRANSPORT_CLOSED instead of hanging indefinitely when a socket drops mid-upload.
+    const bulkListeners = [...this.bulkAckListeners.entries()];
     this.bulkAckListeners.clear();
+    for (const [transferId, onAck] of bulkListeners) {
+      try {
+        onAck({
+          kind: 'bulk.ack',
+          transferId,
+          receivedIndex: -1,
+          ok: false,
+          errorCode: 'TRANSPORT_CLOSED',
+        });
+      } catch {
+        // Isolate listener exceptions during socket teardown.
+      }
+    }
     this.options.onClosed?.(code, reason);
   }
 

@@ -36,7 +36,10 @@ export type PdfWebViewInboundMessage =
   | { type: 'password'; reason: 'needed' | 'incorrect' }
   | { type: 'searchResult'; query: string; matches: number; activeMatchIndex: number }
   | { type: 'selection'; text: string; page: number }
+  | { type: 'cmapRequest'; reqId: number; filename: string }
   | { type: 'error'; message: string };
+
+const SAFE_CMAP_REQUEST_FILENAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\.bcmap$/;
 
 export function escapePdfHtmlText(input: string): string {
   return input
@@ -118,6 +121,21 @@ export function parsePdfWebViewMessage(raw: string): PdfWebViewInboundMessage | 
         page: Math.max(0, Math.floor(parsed.page)),
       };
     }
+    if (
+      parsed.type === 'cmapRequest' &&
+      typeof parsed.reqId === 'number' &&
+      Number.isInteger(parsed.reqId) &&
+      parsed.reqId > 0 &&
+      typeof parsed.filename === 'string' &&
+      !parsed.filename.includes('..') &&
+      SAFE_CMAP_REQUEST_FILENAME_RE.test(parsed.filename)
+    ) {
+      return {
+        type: 'cmapRequest',
+        reqId: parsed.reqId,
+        filename: parsed.filename,
+      };
+    }
     if (parsed.type === 'error' && typeof parsed.message === 'string') {
       return { type: 'error', message: parsed.message };
     }
@@ -177,6 +195,40 @@ export function buildPdfWebViewHtml(params: {
   var rawPdfBytes = null;
   var incomingTransferId = null;
   var incomingChunks = [];
+  var nextCMapReqId = 1;
+  var pendingCMapRequests = {};
+  var cmapCache = {};
+  var safeCMapNameRe = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\\.bcmap$/;
+
+  function TideHandBinaryDataFactory() {}
+  TideHandBinaryDataFactory.prototype.fetch = function(req) {
+    var kind = req && req.kind;
+    var filename = req && req.filename;
+    if (kind !== "cMapUrl" || typeof filename !== "string" || filename.indexOf("..") !== -1 || !safeCMapNameRe.test(filename)) {
+      return Promise.reject(new Error("Unsupported binary asset request"));
+    }
+    if (cmapCache[filename]) {
+      return Promise.resolve(cmapCache[filename].slice(0));
+    }
+    return new Promise(function(resolve, reject) {
+      var reqId = nextCMapReqId++;
+      var timer = setTimeout(function() {
+        if (pendingCMapRequests[reqId]) {
+          delete pendingCMapRequests[reqId];
+          reject(new Error("CMap load timeout: " + filename));
+        }
+      }, 10000);
+      pendingCMapRequests[reqId] = {
+        timer: timer,
+        resolve: function(bytes) {
+          cmapCache[filename] = bytes;
+          resolve(bytes.slice(0));
+        },
+        reject: reject
+      };
+      post({ type: "cmapRequest", reqId: reqId, filename: filename });
+    });
+  };
   var totalPages = 0;
   var currentPage = 1;
   var zoomScale = 1;
@@ -529,7 +581,19 @@ export function buildPdfWebViewHtml(params: {
     lastTapAt = 0;
   }, { passive: true });
 
+  function rejectPendingCMapRequests(){
+    for (var reqKey in pendingCMapRequests) {
+      var pending = pendingCMapRequests[reqKey];
+      delete pendingCMapRequests[reqKey];
+      if (pending && pending.timer) clearTimeout(pending.timer);
+      if (pending && typeof pending.reject === "function") {
+        try { pending.reject(new Error("PDF document reset")); } catch(e) {}
+      }
+    }
+  }
+
   function resetDocument(){
+    rejectPendingCMapRequests();
     if (observer) {
       observer.disconnect();
       observer = null;
@@ -592,6 +656,9 @@ export function buildPdfWebViewHtml(params: {
       isEvalSupported: false,
       useWasm: false,
       enableXfa: false,
+      useSystemFonts: true,
+      cMapPacked: true,
+      BinaryDataFactory: TideHandBinaryDataFactory,
       canvasMaxAreaInBytes: 16000000
     };
     if (typeof password === "string" && password.length > 0) {
@@ -862,6 +929,23 @@ export function buildPdfWebViewHtml(params: {
         post({ type: "ready" });
       } else if (totalPages > 0) {
         emitStatus();
+      }
+      return;
+    }
+    if (cmd.type === "cmapResponse" && typeof cmd.reqId === "number") {
+      var pendingCMap = pendingCMapRequests[cmd.reqId];
+      if (pendingCMap) {
+        delete pendingCMapRequests[cmd.reqId];
+        if (pendingCMap.timer) clearTimeout(pendingCMap.timer);
+        if (typeof cmd.base64 === "string" && cmd.base64.length > 0) {
+          try {
+            pendingCMap.resolve(base64ToUint8(cmd.base64));
+          } catch(e) {
+            pendingCMap.reject(new Error("Failed to decode CMap data"));
+          }
+        } else {
+          pendingCMap.reject(new Error(typeof cmd.error === "string" ? cmd.error : "CMap not found"));
+        }
       }
       return;
     }

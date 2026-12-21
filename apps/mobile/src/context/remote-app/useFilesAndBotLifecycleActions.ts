@@ -74,6 +74,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
         transport,
         signal: options?.signal,
         onProgress: options?.onProgress,
+        getClient: getActiveRpc,
       });
       return {
         id: result.id,

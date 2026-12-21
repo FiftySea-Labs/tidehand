@@ -3,7 +3,14 @@ import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, type Vi
 import * as MediaLibrary from 'expo-media-library';
 import { Image as ExpoImage } from 'expo-image';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, {
+  runOnJS,
+  useAnimatedReaction,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   buildMobileArtifactThemeCss,
@@ -131,9 +138,24 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
     setSvgWebViewFailed(false);
   }, [resolvedUri, item.id]);
 
+  // Track active pinch/double-tap zoom locally so `<ExpoImage>` disables downscaling
+  // during zoom for crisp native-resolution detail while keeping resting/neighbor pages memory-safe.
+  const [pageZoomed, setPageZoomed] = useState(false);
+
+  useAnimatedReaction(
+    () => isActive && scale.value > 1.01,
+    (next, prev) => {
+      if (next !== prev) {
+        runOnJS(setPageZoomed)(next);
+      }
+    },
+    [isActive],
+  );
+
   // Reset zoom whenever the user swipes away from this page.
   useEffect(() => {
     if (!isActive) {
+      setPageZoomed(false);
       scale.value = 1;
       savedScale.value = 1;
       translateX.value = 0;
@@ -429,6 +451,8 @@ const ZoomableImagePage = React.memo(function ZoomableImagePage(props: ZoomableI
             style={{ width: viewportW, height: viewportH }}
             contentFit="contain"
             cachePolicy="memory-disk"
+            allowDownscaling={!pageZoomed}
+            transition={0}
             onLoad={(e) => {
               const w = e.source?.width;
               const h = e.source?.height;
