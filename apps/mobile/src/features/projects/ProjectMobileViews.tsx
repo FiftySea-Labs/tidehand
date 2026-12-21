@@ -1,8 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon, type ReiconName } from '../../components/Reicon';
+import { SafeModal, useRetainedModalValue } from '../../components/SafeModal';
+import type { MobileScheduleSummary } from '../flows/flowStore';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
-import type { MobileTheme } from '../../theme/tokens';
+import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
 import { MobileProjectDiffModal } from './MobileProjectDiffModal';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
 import { MobileProjectGalleryView } from './MobileProjectGalleryView';
@@ -13,9 +16,11 @@ import type {
   MobileProjectDirResponse,
   MobileProjectFileEntry,
   MobileProjectFrontmatterValue,
+  MobileProjectScheduleItem,
   MobileProjectSchedulesSummary,
   MobileProjectSearchFileHit,
 } from './projectClient';
+import { formatProjectAutomationCadence } from './projectConversationHelpers';
 import { isProjectImageExt } from './projectMediaClient';
 import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
 
@@ -36,12 +41,6 @@ const FILE_FILTERS = [
   ['pdf', 'mobile.projects.filterPdf'],
   ['media', 'mobile.projects.filterMedia'],
   ['sheet', 'mobile.projects.filterSheet'],
-] as const;
-
-const CAPTURE_SOURCES = [
-  ['camera', 'camera', 'mobile.projects.addFromCamera'],
-  ['photos', 'image', 'mobile.projects.addFromPhotos'],
-  ['files', 'fileText', 'mobile.projects.addFromFiles'],
 ] as const;
 
 function GhostBtn(p: {
@@ -128,6 +127,7 @@ export function MobileProjectFileBrowser(props: {
   const c = theme.colors;
   const t = translateForMobile(language);
   const [viewMode, setViewMode] = useState<'list' | 'table' | 'gallery'>('list');
+  const [searchFocused, setSearchFocused] = useState(false);
   const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
   const searchQuery = props.searchQuery ?? '';
   const isSearching = searchQuery.trim().length > 0;
@@ -152,6 +152,21 @@ export function MobileProjectFileBrowser(props: {
       : viewMode === 'gallery' && hasGalleryImages
         ? 'gallery'
         : 'list';
+  const availableModes = (
+    [
+      ['list', 'list', true],
+      ['table', 'table', hasFrontmatterTable],
+      ['gallery', 'grid', hasGalleryImages],
+    ] as const
+  ).filter(([, , enabled]) => enabled);
+  const cycleViewMode = () => {
+    if (availableModes.length <= 1) return;
+    const curIdx = availableModes.findIndex(([m]) => m === activeMode);
+    const next = availableModes[(curIdx + 1) % availableModes.length]![0];
+    setViewMode(next);
+  };
+  const activeModeIcon: ReiconName = activeMode === 'table' ? 'table' : activeMode === 'gallery' ? 'grid' : 'list';
+  const showPinnedSection = !props.relDir && (dirData?.pinnedEntries?.length ?? 0) > 0;
   const rowStyle = (relPath: string) => [
     styles.fileRow,
     { backgroundColor: props.selectedRelPath === relPath ? c.selected : c.surfaceL2, borderColor: c.border },
@@ -165,6 +180,8 @@ export function MobileProjectFileBrowser(props: {
           <TextInput
             value={searchQuery}
             onChangeText={props.onSearchChange}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
             placeholder={t('mobile.projects.searchPlaceholder')}
             placeholderTextColor={c.muted}
             style={[styles.searchInput, { color: c.text }]}
@@ -177,8 +194,16 @@ export function MobileProjectFileBrowser(props: {
         </View>
       ) : null}
 
-      {props.supportsSearch !== false && props.onSearchChange && (props.topTags?.length ?? 0) > 0 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterPills}>
+      {props.supportsSearch !== false &&
+      props.onSearchChange &&
+      (searchFocused || isSearching) &&
+      (props.topTags?.length ?? 0) > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.filterPills}
+        >
           {(props.topTags ?? []).slice(0, 8).map((item) => (
             <Pressable
               key={item.tag}
@@ -265,32 +290,6 @@ export function MobileProjectFileBrowser(props: {
         )
       ) : (
         <>
-          {(props.canAddFiles ?? props.canEdit) && props.onAddFiles ? (
-            <View style={styles.captureRow}>
-              {CAPTURE_SOURCES.map(([source, icon, labelKey]) => (
-                <Pressable
-                  key={source}
-                  disabled={Boolean(props.uploadingProgress)}
-                  onPress={() => props.onAddFiles?.(source)}
-                  style={({ pressed }) => [
-                    styles.captureTile,
-                    {
-                      backgroundColor: pressed ? c.selected : c.surfaceL2,
-                      borderColor: c.border,
-                      opacity: props.uploadingProgress ? 0.5 : 1,
-                    },
-                  ]}
-                  testID={`projectFiles.add.${source}`}
-                >
-                  <Reicon name={icon} color={c.textSecondary} size={15} boxSize={18} />
-                  <Text style={[styles.captureTileText, { color: c.text }]} numberOfLines={1}>
-                    {t(labelKey)}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
           {props.uploadingProgress ? (
             <View style={[styles.uploadRail, { borderLeftColor: c.accent }]}>
               <Text style={[styles.metaText, { color: c.textSecondary }]} numberOfLines={1}>
@@ -313,12 +312,16 @@ export function MobileProjectFileBrowser(props: {
             </View>
           ) : null}
 
-          {props.onFilterChange || props.onSortToggle || (canEdit && props.onOpenCreate) ? (
+          {props.onFilterChange ||
+          props.onSortToggle ||
+          availableModes.length > 1 ||
+          (canEdit && props.onOpenCreate) ? (
             <View style={styles.filterBarRow}>
               {props.onFilterChange ? (
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
                   style={styles.filterScroll}
                   contentContainerStyle={styles.filterPills}
                 >
@@ -341,6 +344,24 @@ export function MobileProjectFileBrowser(props: {
               ) : (
                 <View style={{ flex: 1 }} />
               )}
+              {availableModes.length > 1 ? (
+                <Pressable
+                  onPress={cycleViewMode}
+                  accessibilityLabel={t(
+                    activeMode === 'table'
+                      ? 'mobile.projects.viewTable'
+                      : activeMode === 'gallery'
+                        ? 'mobile.projects.viewGallery'
+                        : 'mobile.projects.viewList',
+                  )}
+                  style={[
+                    styles.compactIconBtn,
+                    { borderColor: c.border, backgroundColor: activeMode !== 'list' ? c.selected : undefined },
+                  ]}
+                >
+                  <Reicon name={activeModeIcon} color={c.textSecondary} size={14} boxSize={18} />
+                </Pressable>
+              ) : null}
               {props.onSortToggle ? (
                 <GhostBtn
                   theme={theme}
@@ -366,8 +387,8 @@ export function MobileProjectFileBrowser(props: {
             </Pressable>
           ) : null}
 
-          {!props.relDir && (dirData?.pinnedEntries?.length ?? 0) > 0 ? (
-            <View style={styles.sectionBlock}>
+          {showPinnedSection ? (
+            <View style={[styles.pinnedSection, { borderBottomColor: c.border }]}>
               <Text style={[styles.sectionLabel, { color: c.muted }]}>{t('mobile.projects.pinned')}</Text>
               {dirData?.pinnedEntries.map((entry) => (
                 <Pressable
@@ -379,36 +400,24 @@ export function MobileProjectFileBrowser(props: {
                   <Text style={[styles.rowFileName, { color: c.text, flex: 1, flexShrink: 1 }]} numberOfLines={1}>
                     {entry.name}
                   </Text>
+                  {canEdit && props.onEntryMenu && (props.isOwner || !entry.aiReadOnly) ? (
+                    <Pressable
+                      hitSlop={8}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        props.onEntryMenu?.(entry);
+                      }}
+                    >
+                      <Reicon name="moreHorizontal" color={c.muted} size={14} boxSize={18} />
+                    </Pressable>
+                  ) : null}
                 </Pressable>
               ))}
             </View>
           ) : null}
 
-          {hasFrontmatterTable || hasGalleryImages ? (
-            <View style={styles.tableModeRow}>
-              {(
-                [
-                  ['list', 'mobile.projects.viewList', true],
-                  ['table', 'mobile.projects.viewTable', hasFrontmatterTable],
-                  ['gallery', 'mobile.projects.viewGallery', hasGalleryImages],
-                ] as const
-              )
-                .filter(([, , enabled]) => enabled)
-                .map(([mode, labelKey]) => (
-                  <Pressable
-                    key={mode}
-                    onPress={() => setViewMode(mode)}
-                    style={[
-                      styles.tableModePill,
-                      { borderColor: c.border, backgroundColor: activeMode === mode ? c.selected : c.surfaceL2 },
-                    ]}
-                  >
-                    <Text style={[styles.pillText, { color: activeMode === mode ? c.text : c.muted }]}>
-                      {t(labelKey)}
-                    </Text>
-                  </Pressable>
-                ))}
-            </View>
+          {showPinnedSection && (dirData?.entries?.length ?? 0) > 0 ? (
+            <Text style={[styles.sectionLabel, { color: c.muted }]}>{t('mobile.projects.allFilesSection')}</Text>
           ) : null}
 
           {(dirData?.entries?.length ?? 0) === 0 ? (
@@ -549,7 +558,9 @@ export function MobileProjectTasksView(props: {
   language: MobileLanguage;
   summary: MobileProjectSchedulesSummary | null;
   changes?: MobileProjectChangeSummary[];
+  globalSchedules?: readonly MobileScheduleSummary[];
   isOwner: boolean;
+  isFocused?: boolean;
   canEdit?: boolean;
   canRun?: boolean;
   onApprove: (key: string, sha256: string) => Promise<void>;
@@ -567,6 +578,7 @@ export function MobileProjectTasksView(props: {
   const { theme, language, summary } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
+  const insets = useSafeAreaInsets();
   const canRun = props.canRun ?? true;
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [inspectingId, setInspectingId] = useState<string | null>(null);
@@ -574,6 +586,15 @@ export function MobileProjectTasksView(props: {
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [schedFilter, setSchedFilter] = useState<'all' | 'failed' | 'schedule' | 'watcher'>('all');
   const [expandedRuleKeys, setExpandedRuleKeys] = useState<Record<string, boolean>>({});
+  const [inspectSchedule, setInspectSchedule] = useState<MobileProjectScheduleItem | null>(null);
+  const [retainedInspectSchedule, onInspectScheduleDismiss] = useRetainedModalValue(inspectSchedule);
+
+  useEffect(() => {
+    if (props.isFocused === false) {
+      setInspectSchedule(null);
+      setInspectingId(null);
+    }
+  }, [props.isFocused]);
 
   const filteredScheduleItems = (summary?.items ?? []).filter((item) => {
     if (schedFilter === 'failed') return item.hasFailure;
@@ -713,65 +734,76 @@ export function MobileProjectTasksView(props: {
       {filteredScheduleItems.length === 0 ? (
         <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.noSchedules')}</Text>
       ) : (
-        filteredScheduleItems.map((item) => (
-          <View
-            key={item.id}
-            style={[styles.scheduleCardShell, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
-          >
-            {item.hasFailure ? <View style={[styles.accentRail, { backgroundColor: c.danger }]} /> : null}
-            <View style={styles.scheduleCardBody}>
-              <Pressable
-                disabled={item.kind !== 'schedule' || !props.onOpenScheduleDetail}
-                onPress={() => props.onOpenScheduleDetail?.(item.id)}
-                style={styles.flexGap2}
-              >
-                <Text style={[styles.fileName, { color: c.text }]}>{item.name}</Text>
-                <Text style={[styles.metaText, { color: c.muted }]}>
-                  {item.targetName} · {item.rhythmLabel}
-                </Text>
-                {item.lastSummary ? (
-                  <Text style={[styles.metaText, { color: c.muted }]} numberOfLines={2}>
-                    {item.lastSummary}
+        filteredScheduleItems.map((item) => {
+          const canOpenDetail = item.kind === 'schedule' && props.isOwner && Boolean(props.onOpenScheduleDetail);
+          const readableCadence = formatProjectAutomationCadence(item, props.globalSchedules, language);
+          return (
+            <View
+              key={item.id}
+              style={[styles.scheduleCardShell, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
+            >
+              {item.hasFailure ? <View style={[styles.accentRail, { backgroundColor: c.danger }]} /> : null}
+              <View style={styles.scheduleCardBody}>
+                <Pressable
+                  onPress={() => {
+                    if (canOpenDetail) props.onOpenScheduleDetail?.(item.id);
+                    else setInspectSchedule(item);
+                  }}
+                  style={styles.flexGap2}
+                >
+                  <View style={styles.scheduleTitleRow}>
+                    <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <Reicon name="chevronRight" color={c.muted} size={13} boxSize={16} />
+                  </View>
+                  <Text style={[styles.metaText, { color: c.muted }]} numberOfLines={1}>
+                    {item.targetName} · {readableCadence}
                   </Text>
-                ) : null}
-                <View style={styles.dotRow}>
-                  {item.recentDots.map((dot, idx) => (
-                    <View key={`${item.id}-d-${idx}`} style={[styles.healthDot, { backgroundColor: dotBg(dot) }]} />
-                  ))}
-                </View>
-              </Pressable>
-              {item.kind === 'schedule' ? (
-                <View style={styles.inlineActions}>
-                  {props.isOwner && props.onToggleScheduleEnabled ? (
+                  {item.lastSummary ? (
+                    <Text style={[styles.metaText, { color: c.muted }]} numberOfLines={2}>
+                      {item.lastSummary}
+                    </Text>
+                  ) : null}
+                  <View style={styles.dotRow}>
+                    {item.recentDots.map((dot, idx) => (
+                      <View key={`${item.id}-d-${idx}`} style={[styles.healthDot, { backgroundColor: dotBg(dot) }]} />
+                    ))}
+                  </View>
+                </Pressable>
+                {item.kind === 'schedule' ? (
+                  <View style={styles.inlineActions}>
+                    {props.isOwner && props.onToggleScheduleEnabled ? (
+                      <GhostBtn
+                        theme={theme}
+                        disabled={!canRun || busyKey === `toggle:${item.id}`}
+                        label={t(
+                          item.enabled ? 'mobile.projects.scheduleEnabledOn' : 'mobile.projects.scheduleEnabledOff',
+                        )}
+                        onPress={() => {
+                          setBusyKey(`toggle:${item.id}`);
+                          void props
+                            .onToggleScheduleEnabled?.(item.id, !item.enabled, item.version)
+                            .finally(() => setBusyKey(null));
+                        }}
+                      />
+                    ) : null}
                     <GhostBtn
                       theme={theme}
-                      disabled={!canRun || busyKey === `toggle:${item.id}`}
-                      label={t(
-                        item.enabled ? 'mobile.projects.scheduleEnabledOn' : 'mobile.projects.scheduleEnabledOff',
-                      )}
+                      primary
+                      disabled={!canRun || busyKey === item.id}
+                      label={t('mobile.projects.runNow')}
                       onPress={() => {
-                        setBusyKey(`toggle:${item.id}`);
-                        void props
-                          .onToggleScheduleEnabled?.(item.id, !item.enabled, item.version)
-                          .finally(() => setBusyKey(null));
+                        setBusyKey(item.id);
+                        void props.onRunNow(item.id, item.version).finally(() => setBusyKey(null));
                       }}
                     />
-                  ) : null}
-                  <GhostBtn
-                    theme={theme}
-                    primary
-                    disabled={!canRun || busyKey === item.id}
-                    label={t('mobile.projects.runNow')}
-                    onPress={() => {
-                      setBusyKey(item.id);
-                      void props.onRunNow(item.id, item.version).finally(() => setBusyKey(null));
-                    }}
-                  />
-                </View>
-              ) : null}
+                  </View>
+                ) : null}
+              </View>
             </View>
-          </View>
-        ))
+          );
+        })
       )}
 
       {props.changes ? (
@@ -822,6 +854,55 @@ export function MobileProjectTasksView(props: {
         onOpenConversation={props.onOpenChangeConversation}
         onClose={() => setInspectingId(null)}
       />
+
+      <SafeModal
+        visible={Boolean(inspectSchedule)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInspectSchedule(null)}
+        onDismiss={onInspectScheduleDismiss}
+      >
+        <View style={[styles.viewerSheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setInspectSchedule(null)} />
+          <View
+            style={[
+              styles.viewerSheetCard,
+              {
+                backgroundColor: c.surfaceL3,
+                borderColor: c.fieldBorder,
+                shadowColor: MOBILE_OVERLAY_COLORS.shadow,
+                paddingBottom: Math.max(24, insets.bottom + 12),
+              },
+            ]}
+          >
+            <View style={[styles.viewerSheetGrabber, { backgroundColor: c.fieldBorder }]} />
+            <View style={[styles.viewerSheetHead, { borderBottomColor: c.border }]}>
+              <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
+                {retainedInspectSchedule?.name ?? t('mobile.projects.scheduleInspectTitle')}
+              </Text>
+              <Pressable onPress={() => setInspectSchedule(null)} hitSlop={8}>
+                <Reicon name="x" color={c.muted} size={16} boxSize={20} />
+              </Pressable>
+            </View>
+            {retainedInspectSchedule ? (
+              <View style={{ padding: 16, gap: 8 }}>
+                <Text style={[styles.metaText, { color: c.muted }]}>
+                  {retainedInspectSchedule.targetName} ·{' '}
+                  {formatProjectAutomationCadence(retainedInspectSchedule, props.globalSchedules, language)} ·{' '}
+                  {t(
+                    retainedInspectSchedule.enabled
+                      ? 'mobile.projects.scheduleEnabledOn'
+                      : 'mobile.projects.scheduleEnabledOff',
+                  )}
+                </Text>
+                {retainedInspectSchedule.lastSummary ? (
+                  <Text style={[styles.proseText, { color: c.text }]}>{retainedInspectSchedule.lastSummary}</Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </SafeModal>
     </ScrollView>
   );
 }

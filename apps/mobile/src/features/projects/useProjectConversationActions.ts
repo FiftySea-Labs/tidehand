@@ -1,3 +1,4 @@
+import type { Href } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
 import { Alert, Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -5,11 +6,13 @@ import * as Haptics from 'expo-haptics';
 import { useShallow } from 'zustand/react/shallow';
 import { mobileToast } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
+import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useChatStore, useRunStreamStore } from '../../stores/remoteStores';
 import { ACTIVE_RUN_STATUSES } from '../runs/runHistoryStore';
 import type { MobileProjectConversationSummary } from './projectClient';
 import {
+  buildMobileProjectNoteFileName,
   enrichProjectConversationsFromLocalStores,
   isSessionEmptyForCreation,
   resolveDefaultProjectSessionId,
@@ -27,9 +30,14 @@ export function useProjectConversationActions(params: {
   allConvs: readonly MobileProjectConversationSummary[];
   activeEntity: { kind: 'bot' | 'group'; id: string } | null;
   activeSessionId?: string;
+  canEditFiles?: boolean;
+  inboxDir?: string;
   setActiveSessionId: (id: string | undefined) => void;
   onFocusChatView: () => void;
+  onOpenFile?: (relPath: string) => void;
+  onPushRoute?: (href: Href) => void;
   refreshMetadata: () => Promise<void>;
+  refreshDir?: () => Promise<void>;
 }) {
   const {
     projectId,
@@ -37,9 +45,14 @@ export function useProjectConversationActions(params: {
     allConvs,
     activeEntity,
     activeSessionId,
+    canEditFiles,
+    inboxDir,
     setActiveSessionId,
     onFocusChatView,
+    onOpenFile,
+    onPushRoute,
     refreshMetadata,
+    refreshDir,
   } = params;
 
   const {
@@ -54,11 +67,15 @@ export function useProjectConversationActions(params: {
     archiveBotConversation,
     restoreConversation,
     deleteConversation,
+    markConversationRead,
     setGroupSessionPinned,
     renameGroupSession,
     archiveGroupSession,
     restoreGroupSession,
     deleteGroupSession,
+    markGroupSessionRead,
+    createProjectEntry,
+    listProjectConversations,
   } = useRemoteActions();
 
   const { conversationsByBot, groupSessionsByChat, queuedBySession } = useChatStore(
@@ -245,10 +262,25 @@ export function useProjectConversationActions(params: {
     [exportConversationMarkdown, language],
   );
 
-  const handleArchiveConversation = useCallback(
-    async (conv: MobileProjectConversationSummary) => {
+  const handleRestoreConversation = useCallback(
+    async (conv: MobileProjectConversationSummary, options?: { suppressToast?: boolean }) => {
       if (conv.kind === 'bot') {
-        await archiveBotConversation(conv.entityId, conv.sessionId);
+        await restoreConversation(conv.entityId, conv.sessionId);
+      } else {
+        await restoreGroupSession(conv.entityId, conv.sessionId);
+      }
+      if (!options?.suppressToast) {
+        mobileToast.success(tMobile(language, 'mobile.projects.convRestoredToast'));
+      }
+      await refreshMetadata();
+    },
+    [language, refreshMetadata, restoreConversation, restoreGroupSession],
+  );
+
+  const handleArchiveConversation = useCallback(
+    async (conv: MobileProjectConversationSummary, options?: { suppressToast?: boolean }) => {
+      if (conv.kind === 'bot') {
+        await archiveBotConversation(conv.entityId, conv.sessionId, conv.version);
       } else {
         await archiveGroupSession(conv.entityId, conv.sessionId);
       }
@@ -256,27 +288,194 @@ export function useProjectConversationActions(params: {
         setActiveSessionId(resolveFallbackProjectSessionAfterRemoval(enrichedConvs, conv));
       }
       await refreshMetadata();
+      if (!options?.suppressToast) {
+        mobileToast.info(tMobile(language, 'mobile.projects.convArchivedToast'), {
+          id: `mobile-proj-archive:${conv.sessionId}`,
+          duration: 5000,
+          action: {
+            label: tMobile(language, 'common.action.undo'),
+            accent: true,
+            onPress: () => {
+              void handleRestoreConversation({ ...conv, archived: true }).catch((err) => {
+                mobileToast.error(formatRemoteErrorMessage(err, language));
+              });
+            },
+          },
+        });
+      }
     },
     [
       archiveBotConversation,
       archiveGroupSession,
       effectiveSessionId,
       enrichedConvs,
+      handleRestoreConversation,
+      language,
       refreshMetadata,
       setActiveSessionId,
     ],
   );
 
-  const handleRestoreConversation = useCallback(
+  const handleMarkConversationRead = useCallback(
     async (conv: MobileProjectConversationSummary) => {
       if (conv.kind === 'bot') {
-        await restoreConversation(conv.entityId, conv.sessionId);
+        await markConversationRead(conv.entityId, conv.sessionId);
       } else {
-        await restoreGroupSession(conv.entityId, conv.sessionId);
+        await markGroupSessionRead(conv.entityId, conv.sessionId);
       }
       await refreshMetadata();
     },
-    [refreshMetadata, restoreConversation, restoreGroupSession],
+    [markConversationRead, markGroupSessionRead, refreshMetadata],
+  );
+
+  const handleSaveConversationToNote = useCallback(
+    async (
+      conv: MobileProjectConversationSummary,
+      options?: { suppressToast?: boolean },
+    ): Promise<string | undefined> => {
+      if (conv.kind !== 'bot' || !projectId || !canEditFiles) return undefined;
+      const exported = await exportConversationMarkdown(conv.entityId, conv.sessionId);
+      if (!exported?.markdown) return undefined;
+      const now = new Date();
+      const baseName = buildMobileProjectNoteFileName(conv.title || conv.entityName, now);
+      const timeSuffix = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+      const targetDir = inboxDir ?? '';
+      const attempt = (parentRelDir: string, name: string) =>
+        createProjectEntry({
+          projectId,
+          parentRelDir,
+          name,
+          kind: 'md',
+          initialContent: exported.markdown,
+        });
+
+      let created: { relPath: string };
+      try {
+        created = await attempt(targetDir, baseName);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const code = (firstErr as { code?: string })?.code ?? '';
+        if (code === 'FILE_ALREADY_EXISTS' || msg.includes('FILE_ALREADY_EXISTS')) {
+          created = await attempt(
+            targetDir,
+            buildMobileProjectNoteFileName(conv.title || conv.entityName, now, timeSuffix),
+          );
+        } else if (targetDir && (code === 'FILE_NOT_FOUND' || msg.includes('FILE_NOT_FOUND'))) {
+          try {
+            created = await attempt('', baseName);
+          } catch (rootErr) {
+            const rootMsg = rootErr instanceof Error ? rootErr.message : String(rootErr);
+            const rootCode = (rootErr as { code?: string })?.code ?? '';
+            if (rootCode === 'FILE_ALREADY_EXISTS' || rootMsg.includes('FILE_ALREADY_EXISTS')) {
+              created = await attempt(
+                '',
+                buildMobileProjectNoteFileName(conv.title || conv.entityName, now, timeSuffix),
+              );
+            } else {
+              throw rootErr;
+            }
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+      await refreshDir?.();
+      if (!options?.suppressToast) {
+        mobileToast.success(tMobile(language, 'mobile.projects.convSavedToNote', { path: created.relPath }), {
+          duration: 4500,
+          action: onOpenFile
+            ? {
+                label: tMobile(language, 'common.action.open'),
+                accent: true,
+                onPress: () => onOpenFile(created.relPath),
+              }
+            : undefined,
+        });
+      }
+      return created.relPath;
+    },
+    [
+      canEditFiles,
+      createProjectEntry,
+      exportConversationMarkdown,
+      inboxDir,
+      language,
+      onOpenFile,
+      projectId,
+      refreshDir,
+    ],
+  );
+
+  const handleOpenInFullPage = useCallback(
+    (conv: MobileProjectConversationSummary) => {
+      if (!onPushRoute) return;
+      if (conv.kind === 'bot') {
+        onPushRoute(
+          `/bots/${encodeURIComponent(conv.entityId)}?sessionId=${encodeURIComponent(conv.sessionId)}` as Href,
+        );
+      } else {
+        onPushRoute(
+          `/groups/${encodeURIComponent(conv.entityId)}?sessionId=${encodeURIComponent(conv.sessionId)}` as Href,
+        );
+      }
+    },
+    [onPushRoute],
+  );
+
+  const handleCleanupEmptyConversations = useCallback(
+    async (targets: readonly MobileProjectConversationSummary[], options?: { suppressToast?: boolean }) => {
+      let removed = 0;
+      let failed = 0;
+      let firstError: unknown;
+      for (const conv of targets) {
+        try {
+          if (conv.kind === 'bot') {
+            await deleteConversation(conv.entityId, conv.sessionId);
+          } else {
+            await deleteGroupSession(conv.entityId, conv.sessionId);
+          }
+          removed += 1;
+        } catch (err) {
+          failed += 1;
+          if (firstError === undefined) firstError = err;
+        }
+      }
+      await refreshMetadata();
+      if (removed > 0) {
+        if (!options?.suppressToast) {
+          mobileToast.success(tMobile(language, 'mobile.projects.convCleanupEmptyDone', { count: removed }));
+        }
+        return { removed, failed };
+      }
+      if (failed > 0) {
+        if (!options?.suppressToast) {
+          mobileToast.error(formatRemoteErrorMessage(firstError, language));
+        }
+        throw firstError;
+      }
+      return { removed, failed };
+    },
+    [deleteConversation, deleteGroupSession, language, refreshMetadata],
+  );
+
+  const handleSearchProjectConversations = useCallback(
+    async (searchQuery: string): Promise<MobileProjectConversationSummary[]> => {
+      if (!projectId || !searchQuery.trim()) return [];
+      const rows = await listProjectConversations({
+        projectId,
+        query: searchQuery.trim(),
+        includeArchived: true,
+        limit: 120,
+      });
+      return enrichProjectConversationsFromLocalStores(rows, {
+        conversationsByBot: useChatStore.getState().conversationsByBot,
+        groupSessionsByChat: useChatStore.getState().groupSessionsByChat,
+        activeRunsBySession: useRunStreamStore.getState().activeRunsBySession,
+        activeRunsByGroupSession: useRunStreamStore.getState().activeRunsByGroupSession,
+        queuedBySession: useChatStore.getState().queuedBySession,
+      });
+    },
+    [listProjectConversations, projectId],
   );
 
   const handleDeleteConversation = useCallback(
@@ -307,5 +506,10 @@ export function useProjectConversationActions(params: {
     handleArchiveConversation,
     handleRestoreConversation,
     handleDeleteConversation,
+    handleMarkConversationRead,
+    handleSaveConversationToNote,
+    handleOpenInFullPage,
+    handleCleanupEmptyConversations,
+    handleSearchProjectConversations,
   };
 }

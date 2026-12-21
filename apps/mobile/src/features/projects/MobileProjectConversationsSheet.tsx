@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -18,7 +18,16 @@ import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import type { MobileProjectConversationSummary } from './projectClient';
-import { partitionAndFilterProjectConversations, resolveProjectConversationState } from './projectConversationHelpers';
+import { MobileProjectConvActionPanel } from './MobileProjectConvActionPanel';
+import { mobileProjectConversationsStyles as styles } from './mobileProjectConversationsStyles';
+import {
+  buildMobileConversationRows,
+  formatCompactMobileConvTime,
+  partitionAndFilterProjectConversations,
+  resolveProjectConversationState,
+  type MobileConversationBucketKey,
+  type MobileConversationListRow,
+} from './projectConversationHelpers';
 
 export interface MobileProjectConversationsListProps {
   theme: MobileTheme;
@@ -27,68 +36,193 @@ export interface MobileProjectConversationsListProps {
   boundMembers?: ReadonlyArray<{ kind: 'bot' | 'group'; id: string; name: string }>;
   activeSessionId?: string;
   draftSessionId?: string;
+  openedFileRelPath?: string;
   canManageSessions?: boolean;
   /** Read-only members can still export Markdown when online (matches BOT SessionSwitcherModal). */
   canExportSessions?: boolean;
+  canSaveToNote?: boolean;
   /** True when rendered inside the bottom sheet (caps FlatList height); false in iPad full-height rail. */
   inSheet?: boolean;
   /** Reset local search/filter/menu state when this value flips from true -> false. */
   active?: boolean;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
+  onSearchConversations?: (query: string) => Promise<MobileProjectConversationSummary[]>;
   onStop?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
   onTogglePin?: (conv: MobileProjectConversationSummary, nextPinned: boolean) => Promise<void> | void;
   onRename?: (conv: MobileProjectConversationSummary, title: string) => Promise<void> | void;
+  onMarkRead?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
   onCompact?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
   onExport?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onArchive?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onRestore?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onSaveToNote?: (
+    conv: MobileProjectConversationSummary,
+    options?: { suppressToast?: boolean },
+  ) => Promise<string | undefined> | void;
+  onOpenInFullPage?: (conv: MobileProjectConversationSummary) => void;
+  onOpenRefFile?: (relPath: string) => void;
+  onArchive?: (conv: MobileProjectConversationSummary, options?: { suppressToast?: boolean }) => Promise<void> | void;
+  onRestore?: (conv: MobileProjectConversationSummary, options?: { suppressToast?: boolean }) => Promise<void> | void;
   onDelete?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onCleanupEmpty?: (
+    targets: readonly MobileProjectConversationSummary[],
+    options?: { suppressToast?: boolean },
+  ) => Promise<{ removed: number; failed: number } | void> | void;
 }
 
 /**
- * Shared project conversation list body with 100% parity to BOT `SessionSwitcherModal`:
- * search bar, 4-way status filter pills (`All | Running | Needs you | Archived`),
- * optional member filter when a project has multiple bound members, collapsible
- * `Automation & source records (N)` folding, and inline row actions.
+ * Shared project conversation list body with full Desktop & BOT parity:
+ * debounced message-body search, 4-way status filter pills, multi-member & current-file
+ * filtering, Pinned + recency buckets, compact tabular timestamps, collapsible
+ * Automation & source records, Reicon action panel, and redundant empty-chat cleanup.
  */
 export function MobileProjectConversationsList(props: MobileProjectConversationsListProps) {
   const { theme, language } = props;
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [serverHits, setServerHits] = useState<{ query: string; rows: MobileProjectConversationSummary[] } | null>(
+    null,
+  );
   const [filterTab, setFilterTab] = useState<SessionFilterTab>('all');
   const [entityFilter, setEntityFilter] = useState<string>('all');
+  const [filterCurrentFile, setFilterCurrentFile] = useState(false);
   const [showSystem, setShowSystem] = useState(false);
   const [menuSessionId, setMenuSessionId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [cleaningEmpty, setCleaningEmpty] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [sheetNotice, setSheetNotice] = useState<{
+    id: string;
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
+  const [searchRefreshTick, setSearchRefreshTick] = useState(0);
+  const searchSeqRef = useRef(0);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSheetNotice = useCallback(() => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setSheetNotice(null);
+  }, []);
+
+  const showSheetNotice = useCallback(
+    (notice: { id: string; text: string; actionLabel?: string; onAction?: () => void }, durationMs = 5000) => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      setSheetNotice(notice);
+      noticeTimerRef.current = setTimeout(() => {
+        noticeTimerRef.current = null;
+        setSheetNotice(null);
+      }, durationMs);
+    },
+    [],
+  );
+
+  useEffect(() => () => clearSheetNotice(), [clearSheetNotice]);
 
   useEffect(() => {
     if (props.active === false) {
       setQuery('');
+      setDebouncedQuery('');
+      setServerHits(null);
       setFilterTab('all');
       setEntityFilter('all');
+      setFilterCurrentFile(false);
       setShowSystem(false);
       setMenuSessionId(null);
       setEditingId(null);
       setEditTitle('');
       setBusyId(null);
       setErrorText(null);
+      clearSheetNotice();
     }
-  }, [props.active]);
+  }, [clearSheetNotice, props.active]);
+
+  useEffect(() => {
+    if (!props.openedFileRelPath && filterCurrentFile) {
+      setFilterCurrentFile(false);
+    }
+  }, [filterCurrentFile, props.openedFileRelPath]);
+
+  // Debounced server-side message-body search with freshness guard.
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      setServerHits(null);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), 180);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    const q = debouncedQuery.trim();
+    if (!q || !props.onSearchConversations) return;
+    const seq = ++searchSeqRef.current;
+    let cancelled = false;
+    void props
+      .onSearchConversations(q)
+      .then((rows) => {
+        if (!cancelled && seq === searchSeqRef.current) {
+          setServerHits({ query: q, rows });
+        }
+      })
+      .catch(() => {
+        // Gracefully keep local title/member/file matches if host search fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedQuery, props.onSearchConversations, searchRefreshTick]);
 
   const showMemberFilters = (props.boundMembers?.length ?? 0) > 1;
+  const showScopeRow = showMemberFilters || Boolean(props.openedFileRelPath);
+  const trimmedQuery = query.trim();
+  const hasSearchQuery = trimmedQuery.length > 0;
+  const isServerFresh = Boolean(hasSearchQuery && serverHits && serverHits.query === trimmedQuery);
+
+  const sourceConversations = useMemo(
+    () => (isServerFresh && serverHits ? serverHits.rows : props.conversations),
+    [isServerFresh, props.conversations, serverHits],
+  );
 
   const partitioned = useMemo(
     () =>
       partitionAndFilterProjectConversations({
-        conversations: props.conversations,
+        conversations: sourceConversations,
         filterTab,
         query,
         entityFilter: showMemberFilters ? entityFilter : 'all',
+        fileRelPathFilter: filterCurrentFile ? props.openedFileRelPath : undefined,
+        activeSessionId: props.activeSessionId,
         draftSessionId: props.draftSessionId,
       }),
-    [entityFilter, filterTab, props.conversations, props.draftSessionId, query, showMemberFilters],
+    [
+      entityFilter,
+      filterCurrentFile,
+      filterTab,
+      props.activeSessionId,
+      props.draftSessionId,
+      props.openedFileRelPath,
+      query,
+      showMemberFilters,
+      sourceConversations,
+    ],
+  );
+
+  const globalRemovableEmpty = useMemo(
+    () =>
+      partitionAndFilterProjectConversations({
+        conversations: props.conversations,
+        filterTab: 'all',
+        query: '',
+        activeSessionId: props.activeSessionId,
+      }).removableEmptyConversations,
+    [props.activeSessionId, props.conversations],
   );
 
   const primaryList = useMemo(
@@ -96,7 +230,8 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
     [filterTab, partitioned.visibleArchivedConversations, partitioned.visibleChatConversations],
   );
 
-  const hasSearchQuery = query.trim().length > 0;
+  const listRows = useMemo(() => buildMobileConversationRows(primaryList, filterTab), [filterTab, primaryList]);
+
   const systemSectionExpanded = showSystem || (hasSearchQuery && partitioned.visibleSystemConversations.length > 0);
 
   const runRowTask = useCallback(
@@ -105,13 +240,16 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
       setErrorText(null);
       try {
         await task();
+        if (debouncedQuery.trim()) {
+          setSearchRefreshTick((n) => n + 1);
+        }
       } catch (err) {
         setErrorText(formatRemoteErrorMessage(err, language));
       } finally {
         setBusyId(null);
       }
     },
-    [language],
+    [debouncedQuery, language],
   );
 
   const commitRename = useCallback(
@@ -142,6 +280,23 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
 
   const canManage = props.canManageSessions !== false;
   const canExport = props.canExportSessions !== false;
+  const timeLabels = useMemo(
+    () => ({
+      justNow: tMobile(language, 'format.relative.justNow'),
+      yesterday: tMobile(language, 'common.time.yesterday'),
+    }),
+    [language],
+  );
+
+  const bucketLabel = useCallback(
+    (bucket: MobileConversationBucketKey): string => {
+      if (bucket === 'pinned') return tMobile(language, 'common.session.groupPinned');
+      if (bucket === 'today') return tMobile(language, 'mobile.projects.convGroupToday');
+      if (bucket === 'last7Days') return tMobile(language, 'mobile.projects.convGroupLast7Days');
+      return tMobile(language, 'mobile.projects.convGroupEarlier');
+    },
+    [language],
+  );
 
   const renderConversationRow = useCallback(
     (conv: MobileProjectConversationSummary, idx: number, forceTopBorder = false) => {
@@ -153,7 +308,6 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
       const st = resolveProjectConversationState(conv, props.draftSessionId);
       const dotColor = stateDotColor(st);
       const queuedCount = conv.runtimeSummary?.queuedCount ?? 0;
-      const ctxPct = conv.runtimeSummary?.contextPercent;
       const sourceTag =
         conv.purpose === 'schedule'
           ? tMobile(language, 'mobile.bots.schedule')
@@ -163,27 +317,21 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
               ? tMobile(language, 'mobile.bots.channel')
               : null;
 
+      const primaryRef = conv.referencedRelPaths[0]?.split('/').pop();
       const metaParts: string[] = [];
       if (showMemberFilters || conv.kind === 'group') {
         metaParts.push(conv.entityName);
       }
-      if (conv.hasHandoffSummary) {
+      if (conv.matchedSnippet) {
+        metaParts.push(conv.matchedSnippet);
+      } else if (primaryRef) {
+        metaParts.push(primaryRef);
+      } else if (conv.hasHandoffSummary) {
         metaParts.push(tMobile(language, 'mobile.projects.rolloverShort'));
       }
 
-      const showExportAction = canExport && conv.kind === 'bot' && Boolean(props.onExport);
-      const hasManageActions =
-        canManage &&
-        Boolean(
-          (st === 'running' && props.onStop) ||
-            (!isSystem && !conv.archived && props.onTogglePin) ||
-            (!isSystem && !conv.archived && props.onRename) ||
-            (!isSystem && !conv.archived && conv.kind === 'bot' && props.onCompact) ||
-            (conv.archived && props.onRestore) ||
-            (!conv.archived && props.onArchive) ||
-            props.onDelete,
-        );
-      const hasRowActions = showExportAction || hasManageActions;
+      const compactTime = formatCompactMobileConvTime(conv.updatedAt, Date.now(), timeLabels);
+      const hasRowActions = Boolean(canExport || canManage || props.onOpenInFullPage || props.onOpenRefFile);
 
       return (
         <View
@@ -260,30 +408,29 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
                 >
                   {dotColor ? <View style={[styles.stateDot, { backgroundColor: dotColor }]} /> : null}
                   <View style={styles.rowTitleCol}>
-                    <Text
-                      style={{
-                        color: theme.colors.text,
-                        fontSize: 14.5,
-                        fontWeight: active ? '600' : '400',
-                      }}
-                      numberOfLines={1}
-                    >
-                      {sourceTag ? `[${sourceTag}] ` : ''}
-                      {conv.title || conv.sessionId}
-                    </Text>
+                    <View style={styles.rowTitleTop}>
+                      <Text
+                        style={{
+                          flex: 1,
+                          color: theme.colors.text,
+                          fontSize: 14,
+                          fontWeight: active ? '600' : '400',
+                        }}
+                        numberOfLines={1}
+                      >
+                        {sourceTag ? `[${sourceTag}] ` : ''}
+                        {conv.title || conv.sessionId}
+                      </Text>
+                      {compactTime ? (
+                        <Text style={[styles.timeText, { color: theme.colors.muted }]}>{compactTime}</Text>
+                      ) : null}
+                    </View>
                     {metaParts.length > 0 ? (
                       <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
                         {metaParts.join(' · ')}
                       </Text>
                     ) : null}
                   </View>
-                  {conv.pinned && !conv.archived ? (
-                    <View style={[styles.metaPill, { backgroundColor: theme.colors.quiet }]}>
-                      <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '600' }}>
-                        {tMobile(language, 'common.session.groupPinned')}
-                      </Text>
-                    </View>
-                  ) : null}
                   {st === 'awaiting' ? (
                     <View style={[styles.metaPill, { backgroundColor: theme.colors.warningBg }]}>
                       <Text style={{ color: theme.colors.warningFg, fontSize: 10.5, fontWeight: '600' }}>
@@ -296,10 +443,8 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
                         +{queuedCount}
                       </Text>
                     </View>
-                  ) : typeof ctxPct === 'number' && ctxPct >= 60 ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 11 }}>{ctxPct}%</Text>
                   ) : null}
-                  {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
+                  {active ? <Reicon name="check" color={theme.colors.accent} size={14} boxSize={16} /> : null}
                 </Pressable>
 
                 {hasRowActions ? (
@@ -323,148 +468,110 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
           </View>
 
           {isMenuOpen && !isEditing && hasRowActions ? (
-            <View
-              style={[
-                styles.inlineActionTray,
-                { backgroundColor: theme.colors.quiet, borderTopColor: theme.colors.border },
-              ]}
-            >
-              {canManage && st === 'running' && props.onStop ? (
-                <Pressable
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    void runRowTask(conv.sessionId, () => props.onStop?.(conv));
-                  }}
-                  style={[styles.trayActionPill, { backgroundColor: theme.colors.dangerBg }]}
-                >
-                  <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>
-                    {tMobile(language, 'common.session.actionStop')}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {canManage && !isSystem && !conv.archived && props.onTogglePin ? (
-                <Pressable
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    void runRowTask(conv.sessionId, () => props.onTogglePin?.(conv, !conv.pinned));
-                  }}
-                  style={[
-                    styles.trayActionPill,
-                    { backgroundColor: theme.colors.raised, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                    {conv.pinned
-                      ? tMobile(language, 'common.session.actionUnpin')
-                      : tMobile(language, 'common.session.actionPin')}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {canManage && !isSystem && !conv.archived && props.onRename ? (
-                <Pressable
-                  testID={`projectHistory.rename.${conv.sessionId}`}
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    setErrorText(null);
-                    setEditingId(conv.sessionId);
-                    setEditTitle(conv.title || '');
-                  }}
-                  style={[
-                    styles.trayActionPill,
-                    { backgroundColor: theme.colors.raised, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                    {tMobile(language, 'common.session.actionRename')}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {canManage && !isSystem && !conv.archived && conv.kind === 'bot' && props.onCompact ? (
-                <Pressable
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    void runRowTask(conv.sessionId, () => props.onCompact?.(conv));
-                  }}
-                  style={[
-                    styles.trayActionPill,
-                    { backgroundColor: theme.colors.raised, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                    {tMobile(language, 'common.session.actionCompact')}
-                    {typeof ctxPct === 'number' ? ` (${ctxPct}%)` : ''}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {showExportAction ? (
-                <Pressable
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    void runRowTask(conv.sessionId, () => props.onExport?.(conv));
-                  }}
-                  style={[
-                    styles.trayActionPill,
-                    { backgroundColor: theme.colors.raised, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                    {tMobile(language, 'common.session.actionExport')}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {canManage && conv.archived && props.onRestore ? (
-                <Pressable
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    void runRowTask(conv.sessionId, () => props.onRestore?.(conv));
-                  }}
-                  style={[
-                    styles.trayActionPill,
-                    { backgroundColor: theme.colors.raised, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                    {tMobile(language, 'common.session.actionRestore')}
-                  </Text>
-                </Pressable>
-              ) : canManage && !conv.archived && props.onArchive ? (
-                <Pressable
-                  testID={`projectHistory.archive.${conv.sessionId}`}
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    void runRowTask(conv.sessionId, () => props.onArchive?.(conv));
-                  }}
-                  style={[
-                    styles.trayActionPill,
-                    { backgroundColor: theme.colors.raised, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                    {tMobile(language, 'common.session.actionArchive')}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {canManage && props.onDelete ? (
-                <Pressable
-                  onPress={() => {
-                    setMenuSessionId(null);
-                    Alert.alert(tMobile(language, 'common.session.actionDelete'), conv.title || conv.sessionId, [
-                      { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
-                      {
-                        text: tMobile(language, 'common.action.delete'),
-                        style: 'destructive',
-                        onPress: () => void runRowTask(conv.sessionId, () => props.onDelete?.(conv)),
-                      },
-                    ]);
-                  }}
-                  style={[styles.trayActionPill, { backgroundColor: theme.colors.dangerBg }]}
-                >
-                  <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>
-                    {tMobile(language, 'common.session.actionDelete')}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
+            <MobileProjectConvActionPanel
+              theme={theme}
+              language={language}
+              conv={conv}
+              runtimeState={st}
+              isSystem={isSystem}
+              canManage={canManage}
+              canExport={canExport}
+              canSaveToNote={Boolean(props.canSaveToNote)}
+              onCloseMenu={() => setMenuSessionId(null)}
+              onRunTask={(task) => void runRowTask(conv.sessionId, task)}
+              onStop={props.onStop ? () => props.onStop?.(conv) : undefined}
+              onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(conv, !conv.pinned) : undefined}
+              onStartRename={
+                props.onRename
+                  ? () => {
+                      setErrorText(null);
+                      setEditingId(conv.sessionId);
+                      setEditTitle(conv.title || '');
+                    }
+                  : undefined
+              }
+              onMarkRead={props.onMarkRead ? () => props.onMarkRead?.(conv) : undefined}
+              onCompact={props.onCompact ? () => props.onCompact?.(conv) : undefined}
+              onExport={props.onExport ? () => props.onExport?.(conv) : undefined}
+              onSaveToNote={
+                props.onSaveToNote
+                  ? async () => {
+                      const savedPath = await props.onSaveToNote?.(conv, { suppressToast: Boolean(props.inSheet) });
+                      if (props.inSheet && savedPath) {
+                        showSheetNotice(
+                          {
+                            id: `saved:${savedPath}`,
+                            text: tMobile(language, 'mobile.projects.convSavedToNote', { path: savedPath }),
+                            actionLabel: props.onOpenRefFile ? tMobile(language, 'common.action.open') : undefined,
+                            onAction: props.onOpenRefFile
+                              ? () => {
+                                  clearSheetNotice();
+                                  props.onOpenRefFile?.(savedPath);
+                                }
+                              : undefined,
+                          },
+                          4500,
+                        );
+                      }
+                    }
+                  : undefined
+              }
+              onOpenInFullPage={props.onOpenInFullPage ? () => props.onOpenInFullPage?.(conv) : undefined}
+              onOpenRefFile={
+                props.onOpenRefFile && conv.referencedRelPaths[0]
+                  ? () => props.onOpenRefFile?.(conv.referencedRelPaths[0]!)
+                  : undefined
+              }
+              onArchive={
+                props.onArchive
+                  ? async () => {
+                      await props.onArchive?.(conv, { suppressToast: Boolean(props.inSheet) });
+                      if (props.inSheet) {
+                        showSheetNotice(
+                          {
+                            id: `archive:${conv.sessionId}`,
+                            text: tMobile(language, 'mobile.projects.convArchivedToast'),
+                            actionLabel: props.onRestore ? tMobile(language, 'common.action.undo') : undefined,
+                            onAction: props.onRestore
+                              ? () => {
+                                  clearSheetNotice();
+                                  void runRowTask(conv.sessionId, async () => {
+                                    await props.onRestore?.({ ...conv, archived: true }, { suppressToast: true });
+                                    showSheetNotice(
+                                      {
+                                        id: `restored:${conv.sessionId}`,
+                                        text: tMobile(language, 'mobile.projects.convRestoredToast'),
+                                      },
+                                      2500,
+                                    );
+                                  });
+                                }
+                              : undefined,
+                          },
+                          5000,
+                        );
+                      }
+                    }
+                  : undefined
+              }
+              onRestore={
+                props.onRestore
+                  ? async () => {
+                      await props.onRestore?.(conv, { suppressToast: Boolean(props.inSheet) });
+                      if (props.inSheet) {
+                        showSheetNotice(
+                          {
+                            id: `restored:${conv.sessionId}`,
+                            text: tMobile(language, 'mobile.projects.convRestoredToast'),
+                          },
+                          2500,
+                        );
+                      }
+                    }
+                  : undefined
+              }
+              onDelete={props.onDelete ? () => props.onDelete?.(conv) : undefined}
+            />
           ) : null}
         </View>
       );
@@ -473,6 +580,7 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
       busyId,
       canExport,
       canManage,
+      clearSheetNotice,
       commitRename,
       editTitle,
       editingId,
@@ -481,17 +589,28 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
       props,
       runRowTask,
       showMemberFilters,
+      showSheetNotice,
       stateDotColor,
       theme,
+      timeLabels,
     ],
   );
 
   const renderFlatListItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<MobileProjectConversationSummary>) => renderConversationRow(item, index),
-    [renderConversationRow],
+    ({ item }: ListRenderItemInfo<MobileConversationListRow>) => {
+      if (item.kind === 'header') {
+        return (
+          <View style={styles.groupHeader}>
+            <Text style={[styles.groupHeaderText, { color: theme.colors.muted }]}>{bucketLabel(item.bucket)}</Text>
+          </View>
+        );
+      }
+      return renderConversationRow(item.conv, item.isFirstInGroup ? 0 : 1);
+    },
+    [bucketLabel, renderConversationRow, theme.colors.muted],
   );
 
-  const keyExtractor = useCallback((conv: MobileProjectConversationSummary) => conv.sessionId, []);
+  const keyExtractor = useCallback((row: MobileConversationListRow) => row.key, []);
 
   const filterTabs: Array<{ id: SessionFilterTab; label: string; count: number }> = [
     { id: 'all', label: tMobile(language, 'common.session.filterAll'), count: partitioned.counts.all },
@@ -509,6 +628,8 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
     : partitioned.totalSystemCount;
 
   const showSystemFooter = filterTab === 'all' && systemCountToDisplay > 0;
+  const showCleanupRow =
+    canManage && Boolean(props.onCleanupEmpty) && filterTab === 'all' && globalRemovableEmpty.length >= 2;
 
   return (
     <View style={props.inSheet ? undefined : styles.railContainer}>
@@ -518,7 +639,7 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder={tMobile(language, 'common.action.search')}
+            placeholder={tMobile(language, 'mobile.projects.convSearchPlaceholder')}
             placeholderTextColor={theme.colors.muted}
             style={{ flex: 1, color: theme.colors.text, fontSize: 13.5, paddingVertical: 6 }}
             testID="projectHistory.searchInput"
@@ -530,7 +651,12 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
           ) : null}
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterPillsRow}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.filterPillsRow}
+        >
           {filterTabs.map((tab) => {
             const active = filterTab === tab.id;
             return (
@@ -558,61 +684,102 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
           })}
         </ScrollView>
 
-        {showMemberFilters && props.boundMembers ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterPillsRow}>
-            <Pressable
-              onPress={() => {
-                void Haptics.selectionAsync().catch(() => {});
-                setEntityFilter('all');
-              }}
-              style={[
-                styles.memberChip,
-                {
-                  backgroundColor: entityFilter === 'all' ? theme.colors.selected : 'transparent',
-                  borderColor: entityFilter === 'all' ? theme.colors.fieldBorder : theme.colors.border,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: entityFilter === 'all' ? '600' : '500',
-                  color: entityFilter === 'all' ? theme.colors.text : theme.colors.muted,
-                }}
-              >
-                {tMobile(language, 'common.session.filterAll')}
-              </Text>
-            </Pressable>
-            {props.boundMembers.map((member) => {
-              const active = entityFilter === member.id;
-              return (
+        {showScopeRow ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.filterPillsRow}
+          >
+            {showMemberFilters && props.boundMembers ? (
+              <>
                 <Pressable
-                  key={`${member.kind}:${member.id}`}
                   onPress={() => {
                     void Haptics.selectionAsync().catch(() => {});
-                    setEntityFilter(member.id);
+                    setEntityFilter('all');
                   }}
                   style={[
                     styles.memberChip,
                     {
-                      backgroundColor: active ? theme.colors.selected : 'transparent',
-                      borderColor: active ? theme.colors.fieldBorder : theme.colors.border,
+                      backgroundColor: entityFilter === 'all' ? theme.colors.selected : 'transparent',
+                      borderColor: entityFilter === 'all' ? theme.colors.fieldBorder : theme.colors.border,
                     },
                   ]}
                 >
                   <Text
                     style={{
                       fontSize: 11.5,
-                      fontWeight: active ? '600' : '500',
-                      color: active ? theme.colors.text : theme.colors.muted,
+                      fontWeight: entityFilter === 'all' ? '600' : '500',
+                      color: entityFilter === 'all' ? theme.colors.text : theme.colors.muted,
                     }}
-                    numberOfLines={1}
                   >
-                    {member.name}
+                    {tMobile(language, 'mobile.projects.allMembers')}
                   </Text>
                 </Pressable>
-              );
-            })}
+                {props.boundMembers.map((member) => {
+                  const active = entityFilter === member.id;
+                  return (
+                    <Pressable
+                      key={`${member.kind}:${member.id}`}
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => {});
+                        setEntityFilter(member.id);
+                      }}
+                      style={[
+                        styles.memberChip,
+                        {
+                          backgroundColor: active ? theme.colors.selected : 'transparent',
+                          borderColor: active ? theme.colors.fieldBorder : theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: active ? '600' : '500',
+                          color: active ? theme.colors.text : theme.colors.muted,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {member.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </>
+            ) : null}
+            {props.openedFileRelPath ? (
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setFilterCurrentFile((v) => !v);
+                }}
+                style={[
+                  styles.memberChip,
+                  styles.fileFilterChip,
+                  {
+                    backgroundColor: filterCurrentFile ? theme.colors.selected : 'transparent',
+                    borderColor: filterCurrentFile ? theme.colors.accent : theme.colors.border,
+                  },
+                ]}
+              >
+                <Reicon
+                  name="file"
+                  color={filterCurrentFile ? theme.colors.text : theme.colors.muted}
+                  size={11}
+                  boxSize={14}
+                />
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: filterCurrentFile ? '600' : '500',
+                    color: filterCurrentFile ? theme.colors.text : theme.colors.muted,
+                  }}
+                >
+                  {tMobile(language, 'mobile.projects.convFilterCurrentFile')}
+                </Text>
+              </Pressable>
+            ) : null}
           </ScrollView>
         ) : null}
       </View>
@@ -628,9 +795,30 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
         </View>
       ) : null}
 
+      {sheetNotice ? (
+        <View
+          testID="projectHistory.sheetNotice"
+          style={[
+            styles.noticeBanner,
+            { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border },
+          ]}
+        >
+          <Text style={{ flex: 1, color: theme.colors.text, fontSize: 12.5 }} numberOfLines={2}>
+            {sheetNotice.text}
+          </Text>
+          {sheetNotice.actionLabel && sheetNotice.onAction ? (
+            <Pressable onPress={sheetNotice.onAction} hitSlop={8} testID="projectHistory.sheetNoticeAction">
+              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                {sheetNotice.actionLabel}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
       <FlatList
-        data={primaryList}
-        extraData={`${props.activeSessionId ?? ''}:${editingId ?? ''}:${busyId ?? ''}:${editTitle}:${menuSessionId ?? ''}:${filterTab}:${systemSectionExpanded}`}
+        data={listRows}
+        extraData={`${props.activeSessionId ?? ''}:${editingId ?? ''}:${busyId ?? ''}:${editTitle}:${menuSessionId ?? ''}:${filterTab}:${systemSectionExpanded}:${cleaningEmpty}`}
         keyExtractor={keyExtractor}
         renderItem={renderFlatListItem}
         style={props.inSheet ? styles.sheetList : styles.railList}
@@ -648,29 +836,88 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
           ) : null
         }
         ListFooterComponent={
-          showSystemFooter ? (
+          showSystemFooter || showCleanupRow ? (
             <View>
-              <Pressable
-                testID="projectHistory.systemToggle"
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  setShowSystem((prev) => !prev);
-                }}
-                style={[styles.systemToggleRow, { borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
-                  {tMobile(language, 'mobile.bots.automationSourceRecords', { count: systemCountToDisplay })}
-                </Text>
-                <Reicon
-                  name={systemSectionExpanded ? 'chevronDown' : 'chevronRight'}
-                  color={theme.colors.muted}
-                  size={14}
-                  boxSize={16}
-                />
-              </Pressable>
-              {systemSectionExpanded
-                ? partitioned.visibleSystemConversations.map((conv, idx) => renderConversationRow(conv, idx, true))
-                : null}
+              {showSystemFooter ? (
+                <>
+                  <Pressable
+                    testID="projectHistory.systemToggle"
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setShowSystem((prev) => !prev);
+                    }}
+                    style={[styles.systemToggleRow, { borderTopColor: theme.colors.border }]}
+                  >
+                    <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
+                      {tMobile(language, 'mobile.bots.automationSourceRecords', { count: systemCountToDisplay })}
+                    </Text>
+                    <Reicon
+                      name={systemSectionExpanded ? 'chevronDown' : 'chevronRight'}
+                      color={theme.colors.muted}
+                      size={14}
+                      boxSize={16}
+                    />
+                  </Pressable>
+                  {systemSectionExpanded
+                    ? partitioned.visibleSystemConversations.map((conv, idx) => renderConversationRow(conv, idx, true))
+                    : null}
+                </>
+              ) : null}
+              {showCleanupRow ? (
+                <Pressable
+                  disabled={cleaningEmpty}
+                  onPress={() => {
+                    const count = globalRemovableEmpty.length;
+                    Alert.alert(
+                      tMobile(language, 'mobile.projects.convCleanupEmptyTitle'),
+                      tMobile(language, 'mobile.projects.convCleanupEmptyDesc', { count }),
+                      [
+                        { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+                        {
+                          text: tMobile(language, 'common.action.delete'),
+                          style: 'destructive',
+                          onPress: () => {
+                            setCleaningEmpty(true);
+                            setErrorText(null);
+                            void Promise.resolve(
+                              props.onCleanupEmpty?.(globalRemovableEmpty, { suppressToast: Boolean(props.inSheet) }),
+                            )
+                              .then((res) => {
+                                if (debouncedQuery.trim()) setSearchRefreshTick((n) => n + 1);
+                                if (props.inSheet && res && res.removed > 0) {
+                                  showSheetNotice(
+                                    {
+                                      id: `cleanup:${res.removed}`,
+                                      text: tMobile(language, 'mobile.projects.convCleanupEmptyDone', {
+                                        count: res.removed,
+                                      }),
+                                    },
+                                    3000,
+                                  );
+                                }
+                              })
+                              .catch((err) => {
+                                setErrorText(formatRemoteErrorMessage(err, language));
+                              })
+                              .finally(() => setCleaningEmpty(false));
+                          },
+                        },
+                      ],
+                    );
+                  }}
+                  style={[
+                    styles.systemToggleRow,
+                    { borderTopColor: theme.colors.border, opacity: cleaningEmpty ? 0.5 : 1 },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Reicon name="trash" color={theme.colors.dangerFg} size={13} boxSize={16} />
+                    <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, fontWeight: '500' }}>
+                      {tMobile(language, 'mobile.projects.convCleanupEmpty', { count: globalRemovableEmpty.length })}
+                    </Text>
+                  </View>
+                </Pressable>
+              ) : null}
             </View>
           ) : null
         }
@@ -687,43 +934,69 @@ export function MobileProjectConversationsSheet(props: {
   boundMembers?: ReadonlyArray<{ kind: 'bot' | 'group'; id: string; name: string }>;
   activeSessionId?: string;
   draftSessionId?: string;
+  openedFileRelPath?: string;
   canCreateNewChat: boolean;
   canExportSessions?: boolean;
+  canSaveToNote?: boolean;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
   onCreateNewChat: () => void;
+  onSearchConversations?: (query: string) => Promise<MobileProjectConversationSummary[]>;
   onStop?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
   onTogglePin?: (conv: MobileProjectConversationSummary, nextPinned: boolean) => Promise<void> | void;
   onRename?: (conv: MobileProjectConversationSummary, title: string) => Promise<void> | void;
+  onMarkRead?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
   onCompact?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
   onExport?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onArchive?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onRestore?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onSaveToNote?: (
+    conv: MobileProjectConversationSummary,
+    options?: { suppressToast?: boolean },
+  ) => Promise<string | undefined> | void;
+  onOpenInFullPage?: (conv: MobileProjectConversationSummary) => void;
+  onOpenRefFile?: (relPath: string) => void;
+  onArchive?: (conv: MobileProjectConversationSummary, options?: { suppressToast?: boolean }) => Promise<void> | void;
+  onRestore?: (conv: MobileProjectConversationSummary, options?: { suppressToast?: boolean }) => Promise<void> | void;
   onDelete?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  onCleanupEmpty?: (
+    targets: readonly MobileProjectConversationSummary[],
+    options?: { suppressToast?: boolean },
+  ) => Promise<{ removed: number; failed: number } | void> | void;
   onClose: () => void;
 }) {
   const { theme, language } = props;
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} testID="projectHistory.sheet">
+      <View style={[styles.grabber, { backgroundColor: theme.colors.fieldBorder }]} />
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }}>
           {translateMobile(language, 'chatSessions')}
         </Text>
-        {props.canCreateNewChat ? (
+        <View style={styles.sheetHeadRight}>
+          {props.canCreateNewChat ? (
+            <Pressable
+              onPress={() => {
+                props.onClose();
+                props.onCreateNewChat();
+              }}
+              style={[styles.newPill, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
+              testID="projectHistory.newChat"
+            >
+              <Reicon name="plus" color={theme.colors.onAction} size={14} boxSize={16} />
+              <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
+                {translateMobile(language, 'chatNewSession')}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable
-            onPress={() => {
-              props.onClose();
-              props.onCreateNewChat();
-            }}
-            style={[styles.newPill, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
-            testID="projectHistory.newChat"
+            onPress={props.onClose}
+            hitSlop={8}
+            testID="projectHistory.close"
+            accessibilityLabel={tMobile(language, 'common.action.close')}
+            style={styles.closeBtn}
           >
-            <Reicon name="plus" color={theme.colors.onAction} size={14} boxSize={16} />
-            <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-              {translateMobile(language, 'chatNewSession')}
-            </Text>
+            <Reicon name="x" color={theme.colors.muted} size={16} boxSize={20} />
           </Pressable>
-        ) : null}
+        </View>
       </View>
 
       <MobileProjectConversationsList
@@ -733,166 +1006,45 @@ export function MobileProjectConversationsSheet(props: {
         boundMembers={props.boundMembers}
         activeSessionId={props.activeSessionId}
         draftSessionId={props.draftSessionId}
+        openedFileRelPath={props.openedFileRelPath}
         canManageSessions={props.canCreateNewChat}
         canExportSessions={props.canExportSessions}
+        canSaveToNote={props.canSaveToNote}
         inSheet
         active={props.visible}
         onSelectConversation={(conv) => {
           props.onSelectConversation(conv);
           props.onClose();
         }}
+        onSearchConversations={props.onSearchConversations}
         onStop={props.onStop}
         onTogglePin={props.onTogglePin}
         onRename={props.onRename}
+        onMarkRead={props.onMarkRead}
         onCompact={props.onCompact}
         onExport={props.onExport}
+        onSaveToNote={props.onSaveToNote}
+        onOpenInFullPage={
+          props.onOpenInFullPage
+            ? (conv) => {
+                props.onClose();
+                props.onOpenInFullPage?.(conv);
+              }
+            : undefined
+        }
+        onOpenRefFile={
+          props.onOpenRefFile
+            ? (relPath) => {
+                props.onClose();
+                props.onOpenRefFile?.(relPath);
+              }
+            : undefined
+        }
         onArchive={props.onArchive}
         onRestore={props.onRestore}
         onDelete={props.onDelete}
+        onCleanupEmpty={props.onCleanupEmpty}
       />
     </KeyboardAwareBottomSheet>
   );
 }
-
-const styles = StyleSheet.create({
-  railContainer: { flex: 1 },
-  sheetList: { maxHeight: 380 },
-  railList: { flex: 1 },
-  sheetHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  newPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  searchFilterWrap: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-  },
-  filterPillsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  filterPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  memberChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 140,
-  },
-  errorBanner: {
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    gap: 12,
-  },
-  sessionRowContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 48,
-  },
-  sessionRowMainPress: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    minHeight: 48,
-    paddingLeft: 18,
-    paddingRight: 10,
-    paddingVertical: 12,
-  },
-  rowTitleCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  sessionRowActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingRight: 12,
-  },
-  moreRowBtn: {
-    width: 36,
-    height: 44,
-    marginRight: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  renameInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    fontSize: 14,
-  },
-  stateDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  metaPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  inlineActionTray: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  trayActionPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'transparent',
-  },
-  emptyBox: {
-    paddingVertical: 32,
-    paddingHorizontal: 18,
-    alignItems: 'center',
-  },
-  systemToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-});

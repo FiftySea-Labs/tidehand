@@ -251,7 +251,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     options?: { modelOverride?: Record<string, unknown>; projectId?: string },
   ) => Promise<MobileConversationItem | undefined>;
   renameBotConversation: (botId: string, sessionId: string, title: string) => Promise<void>;
-  archiveBotConversation: (botId: string, sessionId: string) => Promise<void>;
+  archiveBotConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
   setConversationPinned: (botId: string, sessionId: string, pinned: boolean) => Promise<void>;
   markConversationRead: (botId: string, sessionId: string) => Promise<void>;
   setConversationPlanMode: (botId: string, sessionId: string, enabled: boolean) => Promise<void>;

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { SafeModal } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import { createModalTransitionController, type ModalTransitionController } from '../ui/modalTransition';
 import type { MobileProjectDirResponse, MobileProjectFileEntry, MobileProjectSummary } from './projectClient';
 import { MobileProjectDirectoryPickerContent } from './MobileProjectDirectoryPickerSheet';
 
@@ -42,6 +43,8 @@ export function MobileProjectModals(props: {
   entryDialog: MobileProjectEntryDialogState;
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
   onSubmitEntryDialog: () => void;
+  onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  uploadingFiles?: boolean;
   settingsOpen?: boolean;
   onCloseSettings?: () => void;
   settingsName?: string;
@@ -52,6 +55,29 @@ export function MobileProjectModals(props: {
 }) {
   const { theme, language } = props;
   const [browsingMoveDir, setBrowsingMoveDir] = useState(false);
+  const entryMenuTransitionRef = useRef<ModalTransitionController | null>(null);
+  if (!entryMenuTransitionRef.current) entryMenuTransitionRef.current = createModalTransitionController();
+  const entryDialogTransitionRef = useRef<ModalTransitionController | null>(null);
+  if (!entryDialogTransitionRef.current) entryDialogTransitionRef.current = createModalTransitionController();
+
+  useEffect(
+    () => () => {
+      entryMenuTransitionRef.current?.cancel();
+      entryDialogTransitionRef.current?.cancel();
+    },
+    [],
+  );
+
+  const runAfterEntryMenuDismiss = (action: () => void) => {
+    entryMenuTransitionRef.current?.scheduleAfterDismiss(action);
+    props.onCloseEntryMenu();
+  };
+
+  const runAfterEntryDialogDismiss = (action: () => void) => {
+    entryDialogTransitionRef.current?.scheduleAfterDismiss(action);
+    setBrowsingMoveDir(false);
+    props.onChangeEntryDialog(null);
+  };
 
   return (
     <>
@@ -172,6 +198,7 @@ export function MobileProjectModals(props: {
         transparent
         animationType="fade"
         onRequestClose={props.onCloseEntryMenu}
+        onDismiss={() => entryMenuTransitionRef.current?.notifyDismissed()}
       >
         <View style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={props.onCloseEntryMenu} />
@@ -208,8 +235,7 @@ export function MobileProjectModals(props: {
                 <Pressable
                   onPress={() => {
                     const target = props.entryMenuTarget!;
-                    props.onCloseEntryMenu();
-                    props.onStartRename(target);
+                    runAfterEntryMenuDismiss(() => props.onStartRename(target));
                   }}
                   style={styles.sheetRow}
                 >
@@ -222,8 +248,7 @@ export function MobileProjectModals(props: {
                   <Pressable
                     onPress={() => {
                       const target = props.entryMenuTarget!;
-                      props.onCloseEntryMenu();
-                      props.onStartMove(target);
+                      runAfterEntryMenuDismiss(() => props.onStartMove(target));
                     }}
                     style={styles.sheetRow}
                   >
@@ -236,8 +261,7 @@ export function MobileProjectModals(props: {
                 <Pressable
                   onPress={() => {
                     const target = props.entryMenuTarget!;
-                    props.onCloseEntryMenu();
-                    props.onDeleteEntry(target);
+                    runAfterEntryMenuDismiss(() => props.onDeleteEntry(target));
                   }}
                   style={styles.sheetRow}
                 >
@@ -261,6 +285,7 @@ export function MobileProjectModals(props: {
           setBrowsingMoveDir(false);
           props.onChangeEntryDialog(null);
         }}
+        onDismiss={() => entryDialogTransitionRef.current?.notifyDismissed()}
       >
         <KeyboardAvoidingView
           style={[styles.sheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}
@@ -307,41 +332,99 @@ export function MobileProjectModals(props: {
                       : tMobile(language, 'mobile.projects.rename')}
                 </Text>
                 {props.entryDialog?.mode === 'create' ? (
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-                    {(
-                      [
-                        ['md', 'mobile.projects.newMarkdown', 'note.md'],
-                        ['thesis', 'mobile.projects.newThesis', 'thesis.md'],
-                        ['csv', 'mobile.projects.newCsv', 'table.csv'],
-                        ['folder', 'mobile.projects.newFolder', 'New-Folder'],
-                      ] as const
-                    ).map(([k, labelKey, defaultName]) => (
-                      <Pressable
-                        key={k}
-                        onPress={() =>
-                          props.onChangeEntryDialog({
-                            mode: 'create',
-                            kind: k,
-                            value: defaultName,
-                          })
-                        }
-                        style={[
-                          styles.chipBtn,
-                          {
-                            borderColor: theme.colors.border,
-                            backgroundColor:
-                              props.entryDialog?.mode === 'create' && props.entryDialog.kind === k
-                                ? theme.colors.selected
-                                : theme.colors.surfaceL2,
-                          },
-                        ]}
+                  <>
+                    {props.onAddFiles ? (
+                      <View
+                        style={{
+                          gap: 8,
+                          paddingBottom: 12,
+                          marginBottom: 12,
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: theme.colors.border,
+                        }}
                       >
-                        <Text style={[styles.chipText, { color: theme.colors.text }]}>
-                          {tMobile(language, labelKey)}
+                        <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                          {tMobile(language, 'mobile.projects.importSection')}
                         </Text>
-                      </Pressable>
-                    ))}
-                  </View>
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          {(
+                            [
+                              ['camera', 'camera', 'mobile.projects.addFromCamera'],
+                              ['photos', 'image', 'mobile.projects.addFromPhotos'],
+                              ['files', 'fileText', 'mobile.projects.addFromFiles'],
+                            ] as const
+                          ).map(([source, icon, labelKey]) => (
+                            <Pressable
+                              key={source}
+                              disabled={Boolean(props.uploadingFiles)}
+                              testID={`projectFiles.add.${source}`}
+                              onPress={() => runAfterEntryDialogDismiss(() => props.onAddFiles?.(source))}
+                              style={{
+                                flex: 1,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 6,
+                                paddingVertical: 10,
+                                paddingHorizontal: 8,
+                                borderRadius: 12,
+                                borderWidth: StyleSheet.hairlineWidth,
+                                borderColor: theme.colors.border,
+                                backgroundColor: theme.colors.surfaceL2,
+                                opacity: props.uploadingFiles ? 0.5 : 1,
+                              }}
+                            >
+                              <Reicon name={icon} color={theme.colors.textSecondary} size={15} boxSize={18} />
+                              <Text
+                                style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}
+                                numberOfLines={1}
+                              >
+                                {tMobile(language, labelKey)}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      </View>
+                    ) : null}
+                    <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600', marginBottom: 6 }}>
+                      {tMobile(language, 'mobile.projects.createSection')}
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                      {(
+                        [
+                          ['md', 'mobile.projects.newMarkdown', 'note.md'],
+                          ['thesis', 'mobile.projects.newThesis', 'thesis.md'],
+                          ['csv', 'mobile.projects.newCsv', 'table.csv'],
+                          ['folder', 'mobile.projects.newFolder', 'New-Folder'],
+                        ] as const
+                      ).map(([k, labelKey, defaultName]) => (
+                        <Pressable
+                          key={k}
+                          onPress={() =>
+                            props.onChangeEntryDialog({
+                              mode: 'create',
+                              kind: k,
+                              value: defaultName,
+                            })
+                          }
+                          style={[
+                            styles.chipBtn,
+                            {
+                              borderColor: theme.colors.border,
+                              backgroundColor:
+                                props.entryDialog?.mode === 'create' && props.entryDialog.kind === k
+                                  ? theme.colors.selected
+                                  : theme.colors.surfaceL2,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: theme.colors.text }]}>
+                            {tMobile(language, labelKey)}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </>
                 ) : null}
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
                   <TextInput
