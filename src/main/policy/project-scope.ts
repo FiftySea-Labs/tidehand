@@ -37,9 +37,11 @@ const COMPANION_NOTES_SUFFIX = '.notes.md';
 const MAX_MANIFEST_READ_BYTES = 128 * 1024;
 
 function probeFileIsSafeUtf8Text(absPath: string, sizeBytes: number): boolean {
-  if (sizeBytes <= 0) return true;
   let fd: number | undefined;
   try {
+    const lst = lstatSync(absPath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return false;
+    if (sizeBytes <= 0) return true;
     fd = openSync(absPath, 'r');
     const len = Math.min(sizeBytes, SAFE_TEXT_PROBE_BYTES);
     const buf = Buffer.allocUnsafe(len);

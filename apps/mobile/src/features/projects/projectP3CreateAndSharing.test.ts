@@ -7,6 +7,7 @@ import {
   hostSupportsProjectsV3,
   listRemoteHostDirs,
   listRemoteProjectSharing,
+  listRemoteProjectTemplates,
   PROJECTS_V3_CAPABILITY,
   updateRemoteProjectSharing,
 } from './projectV3Client';
@@ -69,4 +70,36 @@ test('projectV3Client gates on projects-v3 capability and invokes v3 RPCs with e
     ],
   );
   assert.equal(calls[4]?.params.expectedVersion, 2);
+});
+
+test('listRemoteProjectTemplates preserves scenario pack metadata fields', async () => {
+  const fakeRpc = {
+    invoke: async () => ({
+      templates: [
+        { id: 'blank', name: 'Blank', nameKey: 'presets.scenarioPack.blank.name', category: 'general' },
+        {
+          id: 'maker-hardware-v1',
+          name: 'Hardware & 3D Printing',
+          nameKey: 'presets.scenarioPack.maker.name',
+          description: 'Maker workspace',
+          descriptionKey: 'presets.scenarioPack.maker.description',
+          category: 'maker',
+          icon: 'cpu',
+          color: 'amber',
+          automationsCount: 1,
+        },
+      ],
+    }),
+  };
+  const list = await listRemoteProjectTemplates(
+    fakeRpc as never,
+    new Set(['projects-v1', 'projects-v2', 'projects-v3']),
+  );
+  assert.equal(list.length, 2);
+  assert.equal(list[1]?.id, 'maker-hardware-v1');
+  assert.equal(list[1]?.nameKey, 'presets.scenarioPack.maker.name');
+  assert.equal(list[1]?.descriptionKey, 'presets.scenarioPack.maker.description');
+  assert.equal(list[1]?.icon, 'cpu');
+  assert.equal(list[1]?.color, 'amber');
+  assert.equal(list[1]?.automationsCount, 1);
 });

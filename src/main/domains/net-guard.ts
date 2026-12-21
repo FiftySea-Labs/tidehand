@@ -279,13 +279,31 @@ export async function resolvePublicUrl(
 
   const effectivePort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
   const parsedScheme = parsed.protocol === 'https:' ? 'https' : 'http';
+  const rawPathname = parsed.pathname || '/';
+  const safeLanPathMatch = (prefixes: readonly string[] | undefined): boolean => {
+    if (!prefixes || prefixes.length === 0) return true;
+    if (/(?:%2f|%5c|%2e|\\|\/\.\.(?:\/|$)|^\.\.(?:\/|$))/i.test(rawPathname)) return false;
+    let decoded = rawPathname;
+    try {
+      decoded = decodeURIComponent(rawPathname);
+    } catch {
+      return false;
+    }
+    if (decoded.includes('\\') || decoded.split('/').some((seg) => seg === '..')) return false;
+    return prefixes.some((prefix) =>
+      prefix === '/'
+        ? true
+        : prefix.endsWith('/')
+          ? rawPathname.startsWith(prefix)
+          : rawPathname === prefix || rawPathname.startsWith(`${prefix}/`),
+    );
+  };
   const matchedTrustedLan =
     options.trustedLanEndpoint?.enabled &&
     options.trustedLanEndpoint.scheme === parsedScheme &&
     options.trustedLanEndpoint.host === host.replace(/\.$/u, '') &&
     options.trustedLanEndpoint.port === effectivePort &&
-    (!options.trustedLanEndpoint.allowedPathPrefixes?.length ||
-      options.trustedLanEndpoint.allowedPathPrefixes.some((prefix) => (parsed.pathname || '/').startsWith(prefix)))
+    safeLanPathMatch(options.trustedLanEndpoint.allowedPathPrefixes)
       ? options.trustedLanEndpoint
       : undefined;
 
@@ -312,7 +330,7 @@ export async function resolvePublicUrl(
   try {
     records = await resolveDns(host);
   } catch {
-    if (options.proxyResolver) {
+    if (!matchedTrustedLan && options.proxyResolver) {
       const directive = await options.proxyResolver(parsed.href).catch(() => '');
       if (hasActiveProxyDirective(directive)) {
         return { url: parsed, addresses: [] };
@@ -321,7 +339,7 @@ export async function resolvePublicUrl(
     throw new HostError('WEB_DNS_FAILED', { host });
   }
   if (!records.length) {
-    if (options.proxyResolver) {
+    if (!matchedTrustedLan && options.proxyResolver) {
       const directive = await options.proxyResolver(parsed.href).catch(() => '');
       if (hasActiveProxyDirective(directive)) {
         return { url: parsed, addresses: [] };

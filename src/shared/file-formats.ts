@@ -285,11 +285,16 @@ export const BUILTIN_FILE_FORMAT_DESCRIPTORS: readonly FileFormatDescriptor[] = 
 export function createFileFormatRegistry(
   seed: readonly FileFormatDescriptor[] = BUILTIN_FILE_FORMAT_DESCRIPTORS,
 ): FileFormatRegistry {
-  const table = new Map<string, FileFormatDescriptor>();
+  const stacks = new Map<string, FileFormatDescriptor[]>();
   for (const desc of seed) {
     const ext = normalizeFileExt(desc.ext);
-    if (ext) table.set(ext, { ...desc, ext });
+    if (ext) stacks.set(ext, [{ ...desc, ext }]);
   }
+
+  const topOf = (ext: string): FileFormatDescriptor | undefined => {
+    const list = stacks.get(ext);
+    return list && list.length > 0 ? list[list.length - 1] : undefined;
+  };
 
   return {
     register(descriptor: FileFormatDescriptor): () => void {
@@ -302,20 +307,23 @@ export function createFileFormatRegistry(
         ext,
         source: descriptor.source ?? 'plugin',
       };
-      const previous = table.get(ext);
-      table.set(ext, normalized);
+      const stack = stacks.get(ext) ?? [];
+      stack.push(normalized);
+      stacks.set(ext, stack);
+      let disposed = false;
       return () => {
-        if (table.get(ext) !== normalized) return;
-        if (previous) {
-          table.set(ext, previous);
-        } else {
-          table.delete(ext);
-        }
+        if (disposed) return;
+        disposed = true;
+        const current = stacks.get(ext);
+        if (!current) return;
+        const idx = current.lastIndexOf(normalized);
+        if (idx >= 0) current.splice(idx, 1);
+        if (current.length === 0) stacks.delete(ext);
       };
     },
     resolve(extOrPath: string): FileFormatDescriptor | undefined {
       const ext = normalizeFileExt(extOrPath);
-      return ext ? table.get(ext) : undefined;
+      return ext ? topOf(ext) : undefined;
     },
     isEditableTextExt(extOrPath: string): boolean {
       const desc = this.resolve(extOrPath);
@@ -333,7 +341,11 @@ export function createFileFormatRegistry(
       return this.resolve(extOrPath)?.highlightLang;
     },
     list(): readonly FileFormatDescriptor[] {
-      return [...table.values()];
+      const out: FileFormatDescriptor[] = [];
+      for (const stack of stacks.values()) {
+        if (stack.length > 0) out.push(stack[stack.length - 1]!);
+      }
+      return out;
     },
   };
 }

@@ -61,6 +61,26 @@ describe('FileFormatRegistry and Project/Preview integration', () => {
     disposePcb();
     assert.equal(registry.resolve('main.kicad_pcb')?.editable, true);
     assert.equal(registry.resolve('main.kicad_pcb')?.viewerPluginId, undefined);
+
+    // Out-of-order disposal (dispose first override, then second) must NOT resurrect the first override.
+    const d1 = registry.register({
+      ext: '.stl',
+      strategy: 'plugin_viewer',
+      editable: false,
+      indexableText: false,
+      viewerPluginId: 'viewer-a',
+    });
+    const d2 = registry.register({
+      ext: '.stl',
+      strategy: 'plugin_viewer',
+      editable: false,
+      indexableText: false,
+      viewerPluginId: 'viewer-b',
+    });
+    d1();
+    assert.equal(registry.resolve('x.stl')?.viewerPluginId, 'viewer-b');
+    d2();
+    assert.equal(registry.resolve('x.stl'), undefined);
   });
 
   it('classifies maker text formats, large read-only engineering files, UTF-8 fallback, and binary blocks accurately', () => {

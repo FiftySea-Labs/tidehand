@@ -314,9 +314,13 @@ export function createPluginManager(options: PluginManagerOptions): PluginManage
       enabled,
       updatedAt: nowFn(),
     };
+    if (enabled) {
+      // Verify receipt & activate BEFORE persisting `enabled: true` so store never drifts on tampered files.
+      activate(updated);
+    } else {
+      deactivate(updated.id);
+    }
     store.put<InstalledPluginRecord>(STORE_TABLES.installed_plugins, updated);
-    if (enabled) activate(updated);
-    else deactivate(updated.id);
     return updated;
   }
 

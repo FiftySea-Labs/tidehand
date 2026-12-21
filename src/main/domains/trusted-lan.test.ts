@@ -190,5 +190,58 @@ describe('TrustedLanEndpoint policy and SSRF guardrails', () => {
         }),
       (err: unknown) => err instanceof HostError && err.code === 'WEB_SSRF_BLOCKED',
     );
+
+    // Segment boundary & encoded path traversal regressions (P0-4):
+    const apiEp = validateTrustedLanEndpointInput({
+      label: 'Octo API',
+      scheme: 'http',
+      host: '192.168.1.50',
+      port: 80,
+      allowedPathPrefixes: ['/api'],
+    });
+    assert.equal(
+      matchTrustedLanEndpoint(new URL('http://192.168.1.50/apiv2/admin'), [apiEp], {
+        nonOwner: false,
+        isGroupChannel: false,
+      }),
+      undefined,
+    );
+    assert.equal(
+      matchTrustedLanEndpoint(new URL('http://192.168.1.50/api/job'), [apiEp], {
+        nonOwner: false,
+        isGroupChannel: false,
+      })?.id,
+      apiEp.id,
+    );
+    assert.equal(
+      matchTrustedLanEndpoint(new URL('http://192.168.1.50:7125/printer/..%2fserver/restart'), [printer], {
+        nonOwner: false,
+        isGroupChannel: false,
+      }),
+      undefined,
+    );
+    assert.equal(
+      matchTrustedLanEndpoint(new URL('http://192.168.1.50:7125/printer/%2e%2e%2fserver/restart'), [printer], {
+        nonOwner: false,
+        isGroupChannel: false,
+      }),
+      undefined,
+    );
+
+    // Canonical IPv6 compression matches URL hostname cleanly.
+    const ipv6Ep = validateTrustedLanEndpointInput({
+      label: 'IPv6 Printer',
+      scheme: 'http',
+      host: 'fe80::0001',
+      port: 7125,
+    });
+    assert.equal(ipv6Ep.host, 'fe80::1');
+    assert.equal(
+      matchTrustedLanEndpoint(new URL('http://[fe80::1]:7125/printer/info'), [ipv6Ep], {
+        nonOwner: false,
+        isGroupChannel: false,
+      })?.id,
+      ipv6Ep.id,
+    );
   });
 });

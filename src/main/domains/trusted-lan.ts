@@ -43,6 +43,13 @@ export function normalizeTrustedLanHost(rawHost: string): string {
         reason: 'Trusted LAN endpoints only accept private/local IP addresses; public IPs do not require allowlisting.',
       });
     }
+    if (ipFamily === 6) {
+      try {
+        return new URL(`http://[${cleaned}]/`).hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+      } catch {
+        throw new HostError('INVALID_FIELD', { field: 'host', reason: 'Invalid IPv6 host address.' });
+      }
+    }
     return cleaned;
   }
   if (!SAFE_HOSTNAME_RE.test(cleaned) || !isLocalHostname(cleaned)) {
@@ -118,6 +125,31 @@ export function effectiveUrlPort(parsed: URL): number {
   return parsed.protocol === 'https:' ? 443 : 80;
 }
 
+export function matchesTrustedLanPathPrefix(
+  rawPathname: string,
+  allowedPathPrefixes: readonly string[] | undefined,
+): boolean {
+  if (!allowedPathPrefixes || allowedPathPrefixes.length === 0) return true;
+  const pathname = rawPathname || '/';
+  if (/(?:%2f|%5c|%2e|\\|\/\.\.(?:\/|$)|^\.\.(?:\/|$))/i.test(pathname)) {
+    return false;
+  }
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  if (decoded.includes('\\') || decoded.split('/').some((seg) => seg === '..')) {
+    return false;
+  }
+  return allowedPathPrefixes.some((prefix) => {
+    if (prefix === '/') return true;
+    if (prefix.endsWith('/')) return pathname.startsWith(prefix);
+    return pathname === prefix || pathname.startsWith(`${prefix}/`);
+  });
+}
+
 export function urlMatchesTrustedLanEndpoint(parsed: URL, endpoint: TrustedLanEndpoint): boolean {
   if (!endpoint.enabled) return false;
   const scheme = parsed.protocol === 'https:' ? 'https' : parsed.protocol === 'http:' ? 'http' : '';
@@ -131,13 +163,7 @@ export function urlMatchesTrustedLanEndpoint(parsed: URL, endpoint: TrustedLanEn
   }
   if (host !== endpoint.host) return false;
   if (effectiveUrlPort(parsed) !== endpoint.port) return false;
-  if (endpoint.allowedPathPrefixes && endpoint.allowedPathPrefixes.length > 0) {
-    const pathname = parsed.pathname || '/';
-    if (!endpoint.allowedPathPrefixes.some((prefix) => pathname.startsWith(prefix))) {
-      return false;
-    }
-  }
-  return true;
+  return matchesTrustedLanPathPrefix(parsed.pathname || '/', endpoint.allowedPathPrefixes);
 }
 
 export function matchTrustedLanEndpoint(

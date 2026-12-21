@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError, type Data, type Store } from '../../../shared/host';
 import type { ScenarioPackCategory } from '../../../shared/scenario-packs';
 import { STORE_TABLES } from '../../../shared/store-tables';
@@ -13,6 +13,8 @@ import type { McpServerRecord } from '../mcp';
 import { resolveExecutableBinary } from '../mcp-runtime';
 import { computeBundleSha256 } from './viewer-3d-mesh-bundle';
 
+const SAFE_TOOL_PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+
 export interface ToolPackSpec {
   readonly id: string;
   readonly version: string;
@@ -25,10 +27,36 @@ export interface ToolPackSpec {
   readonly serverScript: string;
 }
 
-/**
- * Minimal zero-dependency stdio JSON-RPC 2.0 MCP server scaffold shared across generated
- * local Tool/Device Runtime Pack bridges so every pack speaks authentic MCP cleanly.
- */
+function assertSafeRuntimeDir(dataRoot: string, rawPackId: string): { packId: string; runtimeDir: string } {
+  const packId = rawPackId.trim();
+  if (!SAFE_TOOL_PACK_ID_RE.test(packId) || packId.includes('..') || packId.includes('/') || packId.includes('\\')) {
+    throw new HostError('INVALID_FIELD', { field: 'packId', reason: `Unsafe tool pack ID "${rawPackId}".` });
+  }
+  const runtimesRoot = resolve(dataRoot, 'plugins', 'runtimes');
+  const runtimeDir = resolve(runtimesRoot, packId);
+  const rel = relative(runtimesRoot, runtimeDir);
+  if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'packId', packId });
+  }
+  return { packId, runtimeDir };
+}
+
+function resolveNodeRuntimeCommand(): string {
+  try {
+    const resolved = resolveExecutableBinary('node');
+    if (resolved?.command && existsSync(resolved.command)) return resolved.command;
+  } catch {
+    // Fall through to process.execPath check when running under Node CLI/tests.
+  }
+  if (!process.versions.electron && existsSync(process.execPath)) {
+    return process.execPath;
+  }
+  throw new HostError('MCP_COMMAND_NOT_FOUND', {
+    command: 'node',
+    reason: 'Node.js runtime binary is required on PATH to run local MCP Tool Packs.',
+  });
+}
+
 function buildStdioMcpRuntimeScript(bodyCode: string): string {
   return `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
@@ -95,6 +123,7 @@ rl.on('line', async (line) => {
 
 const PRINTER_3D_MCP_SCRIPT = buildStdioMcpRuntimeScript(`
 const SERVER_INFO = { name: 'tidehand-3d-printer-bridge', version: '1.0.0' };
+const CLOUD_META_HOSTS = new Set(['169.254.169.254', '169.254.0.23', '100.100.100.200', 'fd00:ec2::254', 'metadata.google.internal', 'metadata.goog']);
 const TOOLS = [
   {
     name: 'printer_status',
@@ -116,7 +145,7 @@ const TOOLS = [
   },
   {
     name: 'printer_set_temperature',
-    description: 'Set target nozzle (0..300 C) or heated bed (0..120 C) temperature on Moonraker.',
+    description: 'Set target nozzle (0..300 C) or heated bed (0..120 C) temperature on Moonraker or OctoPrint.',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     inputSchema: {
       type: 'object',
@@ -132,13 +161,34 @@ const TOOLS = [
 function resolvePrinterBase() {
   const raw = (process.env.PRINTER_BASE_URL || '').trim().replace(/\\/+$/, '');
   if (!raw) throw new Error('PRINTER_BASE_URL is not configured for this MCP server.');
-  return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('PRINTER_BASE_URL is not a valid URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('PRINTER_BASE_URL must use http:// or https://.');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\\[|\\]$/g, '');
+  if (CLOUD_META_HOSTS.has(host)) {
+    throw new Error('Cloud metadata hosts are forbidden for PRINTER_BASE_URL.');
+  }
+  return parsed.origin + parsed.pathname.replace(/\\/+$/, '');
 }
 
 function buildHeaders() {
   const headers = { Accept: 'application/json' };
   if (process.env.PRINTER_API_KEY) headers['X-Api-Key'] = process.env.PRINTER_API_KEY;
   return headers;
+}
+
+async function safePrinterFetch(url, init) {
+  const res = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(10000) });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error('Blocked unexpected HTTP redirect (' + res.status + ') from printer endpoint.');
+  }
+  return res;
 }
 
 async function handleToolCall(name, args) {
@@ -150,7 +200,7 @@ async function handleToolCall(name, args) {
       flavor === 'octoprint'
         ? base + '/api/job'
         : base + '/printer/objects/query?print_stats&heater_bed&extruder&display_status';
-    const res = await fetch(endpoint, { headers, signal: AbortSignal.timeout(10000) });
+    const res = await safePrinterFetch(endpoint, { headers });
     const body = await res.text();
     return { content: [{ type: 'text', text: JSON.stringify({ status: res.status, flavor, body: body.slice(0, 8000) }) }] };
   }
@@ -168,19 +218,33 @@ async function handleToolCall(name, args) {
             body: JSON.stringify(isPause ? { command: 'pause', action: 'pause' } : { command: 'cancel' }),
           }
         : { method: 'POST', headers };
-    const res = await fetch(endpoint, { ...init, signal: AbortSignal.timeout(10000) });
+    const res = await safePrinterFetch(endpoint, init);
     return { content: [{ type: 'text', text: JSON.stringify({ ok: res.ok, status: res.status }) }] };
   }
   if (name === 'printer_set_temperature') {
-    const heater = args.heater === 'heater_bed' ? 'heater_bed' : 'extruder';
+    if (args.heater !== 'extruder' && args.heater !== 'heater_bed') {
+      throw new Error('heater must be "extruder" or "heater_bed".');
+    }
+    const heater = args.heater;
     const targetC = Number(args.targetC);
     const maxC = heater === 'heater_bed' ? 120 : 300;
     if (!Number.isFinite(targetC) || targetC < 0 || targetC > maxC) {
       throw new Error('Target temperature out of safe bounds (0..' + maxC + ' C).');
     }
-    const gcode = (heater === 'heater_bed' ? 'M140 S' : 'M104 S') + Math.round(targetC);
+    const rounded = Math.round(targetC);
+    if (flavor === 'octoprint') {
+      const endpoint = base + (heater === 'heater_bed' ? '/api/printer/bed' : '/api/printer/tool');
+      const payload = heater === 'heater_bed' ? { command: 'target', target: rounded } : { command: 'target', targets: { tool0: rounded } };
+      const res = await safePrinterFetch(endpoint, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: res.ok, status: res.status, heater, targetC: rounded }) }] };
+    }
+    const gcode = (heater === 'heater_bed' ? 'M140 S' : 'M104 S') + rounded;
     const endpoint = base + '/printer/gcode/script?script=' + encodeURIComponent(gcode);
-    const res = await fetch(endpoint, { method: 'POST', headers, signal: AbortSignal.timeout(10000) });
+    const res = await safePrinterFetch(endpoint, { method: 'POST', headers });
     return { content: [{ type: 'text', text: JSON.stringify({ ok: res.ok, status: res.status, gcode }) }] };
   }
   throw new Error('Unknown tool: ' + name);
@@ -189,7 +253,8 @@ async function handleToolCall(name, args) {
 
 const HARDWARE_BENCH_MCP_SCRIPT = buildStdioMcpRuntimeScript(`
 import { execFile } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -209,7 +274,7 @@ const TOOLS = [
   },
   {
     name: 'openscad_render_preview',
-    description: 'Render an OpenSCAD .scad model into a PNG image preview using local openscad CLI (no shell interpolation).',
+    description: 'Render an OpenSCAD .scad model into a PNG image preview inside the allowed workspace directory.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     inputSchema: {
       type: 'object',
@@ -223,6 +288,26 @@ const TOOLS = [
     },
   },
 ];
+
+function assertSafeScopedFile(rawPath, ext, mustExist) {
+  const cleaned = String(rawPath || '').trim();
+  if (!cleaned || cleaned.startsWith('-') || !cleaned.toLowerCase().endsWith(ext)) {
+    throw new Error('Invalid file path; expected non-flag path ending in ' + ext);
+  }
+  const rootEnv = (process.env.BENCH_WORKSPACE_ROOT || '').trim();
+  const abs = rootEnv && !isAbsolute(cleaned) ? resolve(rootEnv, cleaned) : resolve(cleaned);
+  if (rootEnv) {
+    const realRoot = realpathSync(rootEnv);
+    const checkTarget = mustExist ? realpathSync(abs) : realpathSync(dirname(abs));
+    const rel = relative(realRoot, checkTarget);
+    if (rel.startsWith('..') || isAbsolute(rel)) {
+      throw new Error('Path escapes configured BENCH_WORKSPACE_ROOT.');
+    }
+  } else if (mustExist && !existsSync(abs)) {
+    throw new Error('Input file does not exist: ' + cleaned);
+  }
+  return abs;
+}
 
 async function handleToolCall(name, args) {
   if (name === 'list_serial_ports') {
@@ -239,11 +324,12 @@ async function handleToolCall(name, args) {
   }
   if (name === 'probe_hardware_toolchains') {
     const bins = ['kicad-cli', 'openscad', 'pio', 'esptool.py', 'python3'];
+    const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
     const found = {};
     for (const bin of bins) {
       try {
-        const { stdout } = await execFileAsync('which', [bin], { timeout: 3000 });
-        found[bin] = stdout.trim() || null;
+        const { stdout } = await execFileAsync(lookupCmd, [bin], { timeout: 3000 });
+        found[bin] = stdout.trim().split(/\\r?\\n/)[0] || null;
       } catch {
         found[bin] = null;
       }
@@ -251,15 +337,17 @@ async function handleToolCall(name, args) {
     return { content: [{ type: 'text', text: JSON.stringify({ toolchains: found }) }] };
   }
   if (name === 'openscad_render_preview') {
-    const scadPath = String(args.scadPath || '').trim();
-    const outputPngPath = String(args.outputPngPath || '').trim();
-    const w = Math.max(128, Math.min(2048, Number(args.width || 800)));
-    const h = Math.max(128, Math.min(2048, Number(args.height || 600)));
-    if (!scadPath.endsWith('.scad') || !outputPngPath.endsWith('.png')) {
-      throw new Error('Expected .scad input path and .png output path.');
+    const scadAbs = assertSafeScopedFile(args.scadPath, '.scad', true);
+    const pngAbs = assertSafeScopedFile(args.outputPngPath, '.png', false);
+    const rawW = args.width === undefined ? 800 : Number(args.width);
+    const rawH = args.height === undefined ? 600 : Number(args.height);
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH)) {
+      throw new Error('width and height must be finite numbers.');
     }
-    await execFileAsync('openscad', ['-o', outputPngPath, '--imgsize=' + w + ',' + h, scadPath], { timeout: 60000 });
-    return { content: [{ type: 'text', text: JSON.stringify({ ok: true, outputPngPath }) }] };
+    const w = Math.max(128, Math.min(2048, Math.round(rawW)));
+    const h = Math.max(128, Math.min(2048, Math.round(rawH)));
+    await execFileAsync('openscad', ['-o', pngAbs, '--imgsize=' + w + ',' + h, '--', scadAbs], { timeout: 60000 });
+    return { content: [{ type: 'text', text: JSON.stringify({ ok: true, outputPngPath: pngAbs }) }] };
   }
   throw new Error('Unknown tool: ' + name);
 }
@@ -328,7 +416,9 @@ export const BUILTIN_TOOL_PACKS: readonly ToolPackSpec[] = Object.freeze([
     name: 'Hardware Bench & Serial/CAD Bridge',
     description: 'Enumerate USB serial ports, probe CAD/EDA toolchains, and render OpenSCAD previews safely via MCP.',
     toolNames: ['list_serial_ports', 'probe_hardware_toolchains', 'openscad_render_preview'],
-    envFields: [],
+    envFields: [
+      { key: 'BENCH_WORKSPACE_ROOT', label: 'Allowed CAD Folder', placeholder: '/Users/you/HardwareProject' },
+    ],
     binaries: [
       { bin: 'node', label: 'Node.js runtime' },
       { bin: 'kicad-cli', label: 'KiCad CLI', optional: true },
@@ -354,7 +444,11 @@ export function probeToolPackBinaries(reqs: readonly ToolPackBinaryRequirement[]
   return reqs.map((req) => {
     let resolvedPath: string | undefined;
     if (req.bin === 'node') {
-      resolvedPath = process.execPath;
+      try {
+        resolvedPath = resolveNodeRuntimeCommand();
+      } catch {
+        resolvedPath = undefined;
+      }
     } else {
       try {
         resolvedPath = resolveExecutableBinary(req.bin)?.command;
@@ -373,17 +467,18 @@ export function probeToolPackBinaries(reqs: readonly ToolPackBinaryRequirement[]
   });
 }
 
+function findActiveMcpServerForCatalogId(store: Store, catalogId: string): McpServerRecord | undefined {
+  return store
+    .list<McpServerRecord>(STORE_TABLES.mcp_servers)
+    .find((s) => s.catalogId === catalogId && s.status !== 'removed');
+}
+
 export function listToolPacksCatalog(
   store: Store,
   catalog: readonly ToolPackSpec[] = BUILTIN_TOOL_PACKS,
 ): ToolPackCatalogItem[] {
-  const servers = store.list<McpServerRecord>(STORE_TABLES.mcp_servers);
-  const byCatalogId = new Map<string, McpServerRecord>();
-  for (const s of servers) {
-    if (s.catalogId) byCatalogId.set(s.catalogId, s);
-  }
   return catalog.map((spec) => {
-    const installedServer = byCatalogId.get(spec.id);
+    const installedServer = findActiveMcpServerForCatalogId(store, spec.id);
     return {
       id: spec.id,
       version: spec.version,
@@ -401,7 +496,7 @@ export function listToolPacksCatalog(
 
 /**
  * Materializes a verified local stdio MCP bridge script into `<dataRoot>/plugins/runtimes/<packId>/`
- * and registers it cleanly through TideHand's standard MCP `tools.save` handler.
+ * and registers it cleanly through TideHand's standard MCP handlers (`tools.save`, `tools.setTrustReadOnlyHint`, `tools.testConnection`).
  */
 export async function installToolPackMcp(deps: {
   store: Store;
@@ -410,14 +505,17 @@ export async function installToolPackMcp(deps: {
   env?: Record<string, string>;
   secrets?: Record<string, string>;
   saveMcpServer: (payload: Data) => Promise<Data>;
+  setTrustReadOnlyHint?: (payload: Data) => Promise<Data>;
+  testMcpConnection?: (payload: Data) => Promise<Data>;
   catalog?: readonly ToolPackSpec[];
 }): Promise<{ packId: string; scriptPath: string; packageSha256: string; server: Data }> {
   const catalog = deps.catalog ?? BUILTIN_TOOL_PACKS;
-  const spec = catalog.find((c) => c.id === deps.packId.trim());
+  const { packId, runtimeDir } = assertSafeRuntimeDir(deps.dataRoot, deps.packId);
+  const spec = catalog.find((c) => c.id === packId);
   if (!spec) {
-    throw new HostError('PLUGIN_NOT_FOUND', { pluginId: deps.packId });
+    throw new HostError('PLUGIN_NOT_FOUND', { pluginId: packId });
   }
-  const runtimeDir = join(deps.dataRoot, 'plugins', 'runtimes', spec.id);
+  const nodeCommand = resolveNodeRuntimeCommand();
   mkdirSync(runtimeDir, { recursive: true });
   const scriptPath = join(runtimeDir, 'server.mjs');
   writeFileSync(scriptPath, spec.serverScript, { encoding: 'utf8', mode: 0o700 });
@@ -432,23 +530,51 @@ export async function installToolPackMcp(deps: {
     'utf8',
   );
 
-  const existing = deps.store.list<McpServerRecord>(STORE_TABLES.mcp_servers).find((s) => s.catalogId === spec.id);
+  const existing = findActiveMcpServerForCatalogId(deps.store, spec.id);
 
-  const server = await deps.saveMcpServer({
+  const saved = await deps.saveMcpServer({
     ...(existing ? { id: existing.id, expectedVersion: existing.version } : {}),
     name: spec.name,
     catalogId: spec.id,
     transport: 'stdio',
-    command: process.execPath,
+    command: nodeCommand,
     args: [scriptPath],
     cwd: runtimeDir,
     ...(deps.env && Object.keys(deps.env).length > 0 ? { env: deps.env } : {}),
-    ...(deps.secrets && Object.keys(deps.secrets).length > 0 ? { secrets: deps.secrets } : {}),
+    ...(deps.secrets && Object.keys(deps.secrets).length > 0 ? { secretEnv: deps.secrets } : {}),
     enabled: true,
-    trustReadOnlyHint: true,
   });
 
-  return { packId: spec.id, scriptPath, packageSha256, server };
+  const savedId = typeof saved.id === 'string' ? saved.id : existing?.id;
+  let finalServer = saved;
+  if (savedId && deps.setTrustReadOnlyHint) {
+    const version = typeof finalServer.version === 'number' ? finalServer.version : undefined;
+    try {
+      finalServer = await deps.setTrustReadOnlyHint({
+        id: savedId,
+        ...(version !== undefined ? { expectedVersion: version } : {}),
+        trustReadOnlyHint: true,
+      });
+    } catch {
+      // Non-fatal if caller mock omits setTrustReadOnlyHint behavior.
+    }
+  }
+  if (savedId && deps.testMcpConnection) {
+    const version = typeof finalServer.version === 'number' ? finalServer.version : undefined;
+    try {
+      const tested = await deps.testMcpConnection({
+        id: savedId,
+        ...(version !== undefined ? { expectedVersion: version } : {}),
+      });
+      if (tested && typeof tested === 'object' && 'id' in tested) {
+        finalServer = tested;
+      }
+    } catch {
+      // Allow install to succeed even if external device (e.g. offline printer) is currently unreachable.
+    }
+  }
+
+  return { packId: spec.id, scriptPath, packageSha256, server: finalServer };
 }
 
 export async function uninstallToolPackMcp(deps: {
@@ -456,18 +582,20 @@ export async function uninstallToolPackMcp(deps: {
   dataRoot: string;
   packId: string;
   deleteMcpServer: (payload: Data) => Promise<Data>;
+  catalog?: readonly ToolPackSpec[];
 }): Promise<{ uninstalled: boolean }> {
-  const existing = deps.store
-    .list<McpServerRecord>(STORE_TABLES.mcp_servers)
-    .find((s) => s.catalogId === deps.packId.trim());
+  const catalog = deps.catalog ?? BUILTIN_TOOL_PACKS;
+  const { packId, runtimeDir } = assertSafeRuntimeDir(deps.dataRoot, deps.packId);
+  const existing = findActiveMcpServerForCatalogId(deps.store, packId);
+  if (!existing && !catalog.some((c) => c.id === packId)) {
+    throw new HostError('PLUGIN_NOT_FOUND', { pluginId: packId });
+  }
   if (existing) {
-    await deps.deleteMcpServer({ id: existing.id });
+    await deps.deleteMcpServer({ id: existing.id, expectedVersion: existing.version });
   }
-  const runtimeDir = join(deps.dataRoot, 'plugins', 'runtimes', deps.packId.trim());
-  try {
+  const existedBefore = existsSync(runtimeDir);
+  if (existedBefore) {
     rmSync(runtimeDir, { recursive: true, force: true });
-  } catch {
-    // Ignore if already removed.
   }
-  return { uninstalled: Boolean(existing) || existsSync(runtimeDir) };
+  return { uninstalled: Boolean(existing) || existedBefore };
 }

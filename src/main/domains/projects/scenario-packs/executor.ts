@@ -4,6 +4,8 @@ import { HostError } from '../../../../shared/host';
 import {
   PROJECT_DEFAULT_INSTRUCTIONS_FILE,
   PROJECT_MANIFEST_SCHEMA_VERSION,
+  type ProjectAutomationScheduleSpec,
+  type ProjectAutomationWatcherSpec,
   type ProjectDirectoryPropertySchema,
   type ProjectManifestV1,
   type ProjectQuickAction,
@@ -16,6 +18,8 @@ import {
   type ScenarioPackManifestV1,
   type ScenarioPackSeedFile,
 } from '../../../../shared/scenario-packs';
+import { redactInlineSecrets } from '../../../policy/redact';
+import { BUILTIN_SCENARIO_PACKS } from './builtins';
 import {
   readProjectAutomations,
   readProjectManifest,
@@ -163,12 +167,16 @@ export function scaffoldScenarioPack(params: {
     const nextInboxDir = cur.inboxDir ?? pack.scaffold.inboxDir;
     const nextAssetsDir = cur.assetsDir ?? pack.scaffold.assetsDir;
 
+    const nextTemplateId = !cur.templateId || cur.templateId === 'blank' ? pack.id : cur.templateId;
+    const nextTemplateVersion =
+      !cur.templateId || cur.templateId === 'blank' ? pack.version : (cur.templateVersion ?? pack.version);
+
     writeProjectManifest(
       params.rootPath,
       {
         ...cur,
-        templateId: cur.templateId ?? pack.id,
-        templateVersion: cur.templateVersion ?? pack.version,
+        templateId: nextTemplateId,
+        templateVersion: nextTemplateVersion,
         ...(nextInboxDir ? { inboxDir: nextInboxDir } : {}),
         ...(nextAssetsDir ? { assetsDir: nextAssetsDir } : {}),
         ...(nextSchemas ? { propertySchemas: nextSchemas } : {}),
@@ -232,16 +240,20 @@ export function exportSanitizedScenarioPack(
   if (options?.includeInstructions !== false) {
     const fileName = manifest?.instructionsFile || resolveInstructionsFileName(project.rootPath);
     if (fileName === PROJECT_DEFAULT_INSTRUCTIONS_FILE) {
-      const abs = join(project.rootPath, fileName);
-      if (existsSync(abs)) {
-        try {
-          const raw = readFileSync(abs);
-          if (raw.byteLength <= MAX_EXPORT_INSTRUCTIONS_BYTES) {
-            instructionsMarkdown = raw.toString('utf8');
-          }
-        } catch {
-          // Ignore unreadable instructions file.
+      try {
+        const safe = resolveSafeProjectPath(project.rootPath, fileName, { mustExist: true });
+        const raw = readFileSync(safe.absPath);
+        if (raw.byteLength <= MAX_EXPORT_INSTRUCTIONS_BYTES) {
+          const stripped = raw
+            .toString('utf8')
+            .replace(
+              /<!--\s*tidehand:user-rules-start\s*-->[\s\S]*?<!--\s*tidehand:user-rules-end\s*-->/gi,
+              '<!-- tidehand:user-rules-start -->\n## Your own rules\n<!-- tidehand:user-rules-end -->',
+            );
+          instructionsMarkdown = redactInlineSecrets(stripped);
         }
+      } catch {
+        // Ignore missing, unreadable, or symlink-escaping instructions file.
       }
     }
   }
@@ -313,9 +325,25 @@ function assertSafePackRelPath(raw: unknown, field: string): string {
   return normalized;
 }
 
+const BUILTIN_SCENARIO_PACK_IDS: ReadonlySet<string> = new Set(BUILTIN_SCENARIO_PACKS.map((p) => p.id));
+const VALID_QUICK_ACTION_KINDS: ReadonlySet<ProjectQuickAction['kind']> = new Set([
+  'capture_modal',
+  'a2ui_form',
+  'run_flow',
+  'dispatch_group',
+  'prompt_bot',
+  'run_automation',
+]);
+const VALID_WATCHER_KINDS: ReadonlySet<ProjectAutomationWatcherSpec['kind']> = new Set([
+  'file_added',
+  'file_changed',
+  'git_change',
+]);
+const MAX_IMPORT_AUTOMATIONS = 12;
+
 /**
  * Strictly validates an imported Scenario Pack bundle (or raw manifest) before persistence.
- * Rejects path traversal, `.tidehand`/`.git`/`.env` writes, oversized payloads, and unknown schemas.
+ * Rejects path traversal, `.tidehand`/`.git`/`.env` writes, built-in ID hijacking, oversized payloads, and unknown schemas.
  */
 export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackManifestV1 {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -334,8 +362,8 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
     });
   }
   const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
-  if (!SAFE_PACK_ID_RE.test(id) || id === 'blank') {
-    throw new HostError('INVALID_FIELD', { field: 'id', reason: 'Invalid or reserved scenario pack ID.' });
+  if (!SAFE_PACK_ID_RE.test(id) || BUILTIN_SCENARIO_PACK_IDS.has(id)) {
+    throw new HostError('INVALID_FIELD', { field: 'id', reason: 'Invalid or reserved built-in scenario pack ID.' });
   }
   const name = typeof candidate.name === 'string' ? candidate.name.trim().slice(0, 80) : '';
   if (!name) {
@@ -433,7 +461,14 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
       const a = item as Record<string, unknown>;
       const aid = typeof a.id === 'string' ? a.id.trim().slice(0, 64) : '';
       const label = typeof a.label === 'string' ? a.label.trim().slice(0, 64) : '';
-      const kind = typeof a.kind === 'string' ? a.kind : 'prompt_bot';
+      const rawKind = typeof a.kind === 'string' ? a.kind.trim() : 'prompt_bot';
+      if (!VALID_QUICK_ACTION_KINDS.has(rawKind as ProjectQuickAction['kind'])) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'scaffold.actions.kind',
+          reason: `Unsupported quick action kind "${rawKind}".`,
+        });
+      }
+      const kind = rawKind as ProjectQuickAction['kind'];
       if (!aid || !label) continue;
       const targetDir =
         typeof a.targetDir === 'string' && a.targetDir.trim()
@@ -442,7 +477,7 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
       actions.push({
         id: aid,
         label,
-        kind: kind as ProjectQuickAction['kind'],
+        kind,
         ...(typeof a.icon === 'string' ? { icon: a.icon.slice(0, 32) } : {}),
         ...(targetDir ? { targetDir } : {}),
         ...(typeof a.promptTemplate === 'string' ? { promptTemplate: a.promptTemplate.slice(0, 2000) } : {}),
@@ -450,20 +485,79 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
     }
   }
 
-  const automations =
-    candidate.automations && typeof candidate.automations === 'object' && !Array.isArray(candidate.automations)
-      ? {
-          schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
-          schedules: Array.isArray((candidate.automations as { schedules?: unknown }).schedules)
-            ? ((candidate.automations as { schedules: NonNullable<ScenarioPackManifestV1['automations']>['schedules'] })
-                .schedules ?? [])
-            : [],
-          watchers: Array.isArray((candidate.automations as { watchers?: unknown }).watchers)
-            ? ((candidate.automations as { watchers: NonNullable<ScenarioPackManifestV1['automations']>['watchers'] })
-                .watchers ?? [])
-            : [],
+  let automations: ScenarioPackManifestV1['automations'];
+  if (candidate.automations && typeof candidate.automations === 'object' && !Array.isArray(candidate.automations)) {
+    const rawAuto = candidate.automations as { schedules?: unknown; watchers?: unknown };
+    const schedules: ProjectAutomationScheduleSpec[] = [];
+    if (Array.isArray(rawAuto.schedules)) {
+      if (rawAuto.schedules.length > MAX_IMPORT_AUTOMATIONS) {
+        throw new HostError('INVALID_FIELD', { field: 'automations.schedules', reason: 'Too many schedules.' });
+      }
+      for (const item of rawAuto.schedules) {
+        if (!item || typeof item !== 'object') {
+          throw new HostError('INVALID_FIELD', { field: 'automations.schedules', reason: 'Invalid schedule entry.' });
         }
-      : undefined;
+        const s = item as Record<string, unknown>;
+        const key = typeof s.key === 'string' ? s.key.trim().slice(0, 64) : '';
+        const sName = typeof s.name === 'string' ? s.name.trim().slice(0, 80) : '';
+        const cron = typeof s.cron === 'string' ? s.cron.trim().slice(0, 64) : '';
+        const target = s.target === 'flow' ? 'flow' : 'lead_bot';
+        if (!key || !sName || !cron) {
+          throw new HostError('INVALID_FIELD', {
+            field: 'automations.schedules',
+            reason: 'Schedule requires key, name, and cron.',
+          });
+        }
+        schedules.push({
+          key,
+          name: sName,
+          cron,
+          target,
+          ...(s.silentByDefault === true ? { silentByDefault: true } : {}),
+          ...(typeof s.instruction === 'string' ? { instruction: s.instruction.slice(0, 2000) } : {}),
+        });
+      }
+    }
+
+    const watchers: ProjectAutomationWatcherSpec[] = [];
+    if (Array.isArray(rawAuto.watchers)) {
+      if (rawAuto.watchers.length > MAX_IMPORT_AUTOMATIONS) {
+        throw new HostError('INVALID_FIELD', { field: 'automations.watchers', reason: 'Too many watchers.' });
+      }
+      for (const item of rawAuto.watchers) {
+        if (!item || typeof item !== 'object') {
+          throw new HostError('INVALID_FIELD', { field: 'automations.watchers', reason: 'Invalid watcher entry.' });
+        }
+        const w = item as Record<string, unknown>;
+        const key = typeof w.key === 'string' ? w.key.trim().slice(0, 64) : '';
+        const wName = typeof w.name === 'string' ? w.name.trim().slice(0, 80) : '';
+        const wKind = typeof w.kind === 'string' ? w.kind.trim() : '';
+        const instruction = typeof w.instruction === 'string' ? w.instruction.trim().slice(0, 2000) : '';
+        if (!key || !wName || !instruction || !VALID_WATCHER_KINDS.has(wKind as ProjectAutomationWatcherSpec['kind'])) {
+          throw new HostError('INVALID_FIELD', { field: 'automations.watchers', reason: 'Invalid watcher fields.' });
+        }
+        const relativePath = assertSafePackRelPath(w.relativePath, 'automations.watchers.relativePath');
+        watchers.push({
+          key,
+          name: wName,
+          kind: wKind as ProjectAutomationWatcherSpec['kind'],
+          relativePath,
+          instruction,
+          ...(typeof w.glob === 'string' && w.glob.trim() ? { glob: w.glob.trim().slice(0, 128) } : {}),
+          ...(typeof w.cooldownSeconds === 'number' && Number.isFinite(w.cooldownSeconds)
+            ? { cooldownSeconds: Math.max(10, Math.min(86400, Math.trunc(w.cooldownSeconds))) }
+            : {}),
+          ...(typeof w.silentByDefault === 'boolean' ? { silentByDefault: w.silentByDefault } : {}),
+        });
+      }
+    }
+
+    automations = {
+      schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
+      schedules,
+      watchers,
+    };
+  }
 
   return {
     schemaVersion: SCENARIO_PACK_SCHEMA_VERSION,

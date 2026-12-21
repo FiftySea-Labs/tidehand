@@ -384,11 +384,19 @@ export function MobileProjectRichPreview(props: {
   }
 
   // Fallback for unknown binaries, plugin-backed desktop viewers, or offline rich files
+  const isDesktopPluginFormat =
+    Boolean(file.capability.viewerPluginId) ||
+    ['.stl', '.obj', '.3mf', '.kicad_pcb', '.kicad_sch', '.gbr'].includes(file.ext.toLowerCase());
   return (
     <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
       <Text style={[styles.title, { color: c.text }]}>{file.name}</Text>
       <Text style={[styles.meta, { color: c.muted }]}>
-        {formatProjectFileBytes(file.size)} · {error || tMobile(language, 'mobile.projects.readOnlyHint')}
+        {formatProjectFileBytes(file.size)} ·{' '}
+        {error ||
+          tMobile(
+            language,
+            isDesktopPluginFormat ? 'mobile.projects.desktopPluginPreviewHint' : 'mobile.projects.readOnlyHint',
+          )}
       </Text>
       {file.sidecarSummary ? (
         <View

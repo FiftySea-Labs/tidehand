@@ -94,39 +94,78 @@ const VIEWER_EDA_JS = `(function () {
     try { window.parent.postMessage(payload, '*'); } catch (_) {}
   }
 
+  function extractSexprBlocks(text, headToken) {
+    const blocks = [];
+    const marker = '(' + headToken;
+    let pos = 0;
+    while ((pos = text.indexOf(marker, pos)) !== -1) {
+      const nextCh = text[pos + marker.length];
+      if (nextCh && !/\\s/.test(nextCh)) { pos += marker.length; continue; }
+      let depth = 0, inStr = false, esc = false, end = pos;
+      for (let i = pos; i < text.length && i - pos < 16384; i++) {
+        const ch = text[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\\\') esc = true;
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"') {
+          inStr = true;
+        } else if (ch === '(') {
+          depth++;
+        } else if (ch === ')') {
+          depth--;
+          if (depth === 0) { end = i + 1; break; }
+        }
+      }
+      if (end > pos) {
+        blocks.push(text.slice(pos, end));
+        pos = end;
+      } else {
+        pos += marker.length;
+      }
+    }
+    return blocks;
+  }
+
   function parseKicadPcb(text) {
     const segs = [];
     const pts = [];
-    const segRe = /\\(segment\\s+\\(start\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)\\s+\\(end\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)[^)]*?(?:\\(layer\\s+"([^"]+)"\\))?/g;
-    let m;
-    while ((m = segRe.exec(text)) !== null) {
-      const layerName = m[5] || 'F.Cu';
-      const layer = layerName.includes('B.Cu') ? 'bcu' : 'fcu';
-      segs.push({ x1: +m[1], y1: +m[2], x2: +m[3], y2: +m[4], layer });
-    }
-    const lineRe = /\\(gr_line\\s+\\(start\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)\\s+\\(end\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)[^]*?\\(layer\\s+"([^"]+)"\\)/g;
-    while ((m = lineRe.exec(text)) !== null) {
-      if (m[5].includes('Edge.Cuts')) {
-        segs.push({ x1: +m[1], y1: +m[2], x2: +m[3], y2: +m[4], layer: 'edge' });
+    for (const blk of extractSexprBlocks(text, 'segment')) {
+      const st = /\\(start\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/.exec(blk);
+      const en = /\\(end\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/.exec(blk);
+      const ly = /\\(layer\\s+"([^"]+)"\\)/.exec(blk);
+      if (st && en) {
+        segs.push({ x1: +st[1], y1: +st[2], x2: +en[1], y2: +en[2], layer: ly && ly[1].includes('B.Cu') ? 'bcu' : 'fcu' });
       }
     }
-    const rectRe = /\\(gr_rect\\s+\\(start\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)\\s+\\(end\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)[^]*?\\(layer\\s+"([^"]+)"\\)/g;
-    while ((m = rectRe.exec(text)) !== null) {
-      if (m[5].includes('Edge.Cuts')) {
-        const x1 = +m[1], y1 = +m[2], x2 = +m[3], y2 = +m[4];
+    for (const blk of extractSexprBlocks(text, 'gr_line')) {
+      const ly = /\\(layer\\s+"([^"]+)"\\)/.exec(blk);
+      if (!ly || !ly[1].includes('Edge.Cuts')) continue;
+      const st = /\\(start\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/.exec(blk);
+      const en = /\\(end\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/.exec(blk);
+      if (st && en) segs.push({ x1: +st[1], y1: +st[2], x2: +en[1], y2: +en[2], layer: 'edge' });
+    }
+    for (const blk of extractSexprBlocks(text, 'gr_rect')) {
+      const ly = /\\(layer\\s+"([^"]+)"\\)/.exec(blk);
+      if (!ly || !ly[1].includes('Edge.Cuts')) continue;
+      const st = /\\(start\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/.exec(blk);
+      const en = /\\(end\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/.exec(blk);
+      if (st && en) {
+        const x1 = +st[1], y1 = +st[2], x2 = +en[1], y2 = +en[2];
         segs.push({ x1, y1, x2, y2: y1, layer: 'edge' });
         segs.push({ x1: x2, y1, x2, y2, layer: 'edge' });
         segs.push({ x1: x2, y1: y2, x2: x1, y2, layer: 'edge' });
         segs.push({ x1, y1: y2, x2: x1, y2: y1, layer: 'edge' });
       }
     }
-    const fpRe = /\\(footprint\\s+"([^"]+)"[^]*?\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)/g;
-    while ((m = fpRe.exec(text)) !== null) {
-      pts.push({ x: +m[2], y: +m[3], label: m[1].split(':').pop() || m[1], kind: 'fp' });
+    for (const blk of extractSexprBlocks(text, 'footprint')) {
+      const nm = /^\\(footprint\\s+"([^"]+)"/.exec(blk);
+      const at = /\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)/.exec(blk);
+      if (nm && at) pts.push({ x: +at[1], y: +at[2], label: nm[1].split(':').pop() || nm[1], kind: 'fp' });
     }
-    const viaRe = /\\(via\\s+\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/g;
-    while ((m = viaRe.exec(text)) !== null) {
-      pts.push({ x: +m[1], y: +m[2], label: '', kind: 'via' });
+    for (const blk of extractSexprBlocks(text, 'via')) {
+      const at = /\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)/.exec(blk);
+      if (at) pts.push({ x: +at[1], y: +at[2], label: '', kind: 'via' });
     }
     return { segs, pts, summaryPrefix: 'PCB' };
   }
@@ -134,18 +173,21 @@ const VIEWER_EDA_JS = `(function () {
   function parseKicadSch(text) {
     const segs = [];
     const pts = [];
-    const wireRe = /\\(wire\\s+\\(pts\\s+\\(xy\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)\\s+\\(xy\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/g;
-    let m;
-    while ((m = wireRe.exec(text)) !== null) {
-      segs.push({ x1: +m[1], y1: +m[2], x2: +m[3], y2: +m[4], layer: 'bcu' });
+    for (const blk of extractSexprBlocks(text, 'wire')) {
+      const xy = /\\(xy\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)\\s+\\(xy\\s+([-+0-9.]+)\\s+([-+0-9.]+)\\)/.exec(blk);
+      if (xy) segs.push({ x1: +xy[1], y1: +xy[2], x2: +xy[3], y2: +xy[4], layer: 'bcu' });
     }
-    const symRe = /\\(symbol\\s+\\(lib_id\\s+"([^"]+)"\\)[^]*?\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)/g;
-    while ((m = symRe.exec(text)) !== null) {
-      pts.push({ x: +m[2], y: +m[3], label: m[1].split(':').pop() || m[1], kind: 'sym' });
+    for (const blk of extractSexprBlocks(text, 'symbol')) {
+      const id = /\\(lib_id\\s+"([^"]+)"\\)/.exec(blk);
+      const at = /\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)/.exec(blk);
+      if (id && at) pts.push({ x: +at[1], y: +at[2], label: id[1].split(':').pop() || id[1], kind: 'sym' });
     }
-    const lblRe = /\\((?:global_label|label)\\s+"([^"]+)"[^]*?\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)/g;
-    while ((m = lblRe.exec(text)) !== null) {
-      pts.push({ x: +m[2], y: +m[3], label: m[1], kind: 'lbl' });
+    for (const head of ['global_label', 'label']) {
+      for (const blk of extractSexprBlocks(text, head)) {
+        const nm = new RegExp('^\\\\(' + head + '\\\\s+"([^"]+)"').exec(blk);
+        const at = /\\(at\\s+([-+0-9.]+)\\s+([-+0-9.]+)/.exec(blk);
+        if (nm && at) pts.push({ x: +at[1], y: +at[2], label: nm[1], kind: 'lbl' });
+      }
     }
     return { segs, pts, summaryPrefix: 'Schematic' };
   }

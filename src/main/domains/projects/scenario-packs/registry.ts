@@ -41,10 +41,15 @@ export function toScenarioPackSummary(pack: ScenarioPackManifestV1): ScenarioPac
 }
 
 export function createScenarioPackRegistry(seed: readonly ScenarioPackManifestV1[] = []): ScenarioPackRegistry {
-  const packs = new Map<string, ScenarioPackManifestV1>();
+  const stacks = new Map<string, ScenarioPackManifestV1[]>();
   for (const pack of seed) {
-    packs.set(pack.id, pack);
+    stacks.set(pack.id, [pack]);
   }
+
+  const topOf = (id: string): ScenarioPackManifestV1 | undefined => {
+    const list = stacks.get(id);
+    return list && list.length > 0 ? list[list.length - 1] : undefined;
+  };
 
   return {
     register(pack: ScenarioPackManifestV1): () => void {
@@ -57,25 +62,38 @@ export function createScenarioPackRegistry(seed: readonly ScenarioPackManifestV1
         id,
         source: pack.source ?? 'installed',
       };
-      const previous = packs.get(id);
-      packs.set(id, normalized);
+      const stack = stacks.get(id) ?? [];
+      stack.push(normalized);
+      stacks.set(id, stack);
+      let disposed = false;
       return () => {
-        if (packs.get(id) !== normalized) return;
-        if (previous) packs.set(id, previous);
-        else packs.delete(id);
+        if (disposed) return;
+        disposed = true;
+        const current = stacks.get(id);
+        if (!current) return;
+        const idx = current.lastIndexOf(normalized);
+        if (idx >= 0) current.splice(idx, 1);
+        if (current.length === 0) stacks.delete(id);
       };
     },
     unregister(id: string): boolean {
-      const target = packs.get(id.trim());
-      if (!target || target.source === 'builtin') return false;
-      return packs.delete(id.trim());
+      const cleanId = id.trim();
+      const current = stacks.get(cleanId);
+      if (!current || current.length === 0) return false;
+      const top = current[current.length - 1]!;
+      if (top.source === 'builtin') return false;
+      current.pop();
+      if (current.length === 0) stacks.delete(cleanId);
+      return true;
     },
     get(id: string): ScenarioPackManifestV1 | undefined {
-      return packs.get(id.trim());
+      return topOf(id.trim());
     },
     list(options?: { category?: ScenarioPackCategory }): ScenarioPackSummary[] {
       const out: ScenarioPackSummary[] = [];
-      for (const pack of packs.values()) {
+      for (const stack of stacks.values()) {
+        if (stack.length === 0) continue;
+        const pack = stack[stack.length - 1]!;
         if (options?.category && pack.category !== options.category) continue;
         out.push(toScenarioPackSummary(pack));
       }
@@ -83,7 +101,7 @@ export function createScenarioPackRegistry(seed: readonly ScenarioPackManifestV1
     },
     resolveDefaultIdentity(templateId?: string): { icon: string; color: string } | undefined {
       if (!templateId) return undefined;
-      const pack = packs.get(templateId.trim());
+      const pack = topOf(templateId.trim());
       if (!pack) return undefined;
       return { icon: pack.icon, color: pack.color };
     },

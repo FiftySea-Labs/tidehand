@@ -106,6 +106,19 @@ function parseStlMetrics(bytes: Buffer):
     cy: number,
     cz: number,
   ) => {
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(az) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(bz) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(cz)
+    ) {
+      return;
+    }
     minX = Math.min(minX, ax, bx, cx);
     maxX = Math.max(maxX, ax, bx, cx);
     minY = Math.min(minY, ay, by, cy);

@@ -18,7 +18,6 @@ export const VIEWER_STRICT_CSP = [
   "object-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
-  "webrtc 'block'",
 ].join('; ');
 
 export const VIEWER_WASM_CSP = [
@@ -33,7 +32,6 @@ export const VIEWER_WASM_CSP = [
   "object-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
-  "webrtc 'block'",
 ].join('; ');
 
 const ASSET_MIME_BY_EXT: Readonly<Record<string, string>> = {
@@ -216,8 +214,19 @@ export function handleViewerRequest(request: Request, nowMs = Date.now()): Respo
     }
 
     // 2. Plugin static asset route confined strictly inside `root.realInstallDir`
+    if (/%5c|\\/i.test(parsed.pathname)) {
+      return new Response('Forbidden', { status: 403 });
+    }
     const relPath = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
-    if (!relPath || relPath.includes('\0') || relPath.split('/').some((seg) => seg === '..' || seg === '.')) {
+    if (
+      !relPath ||
+      relPath.includes('\0') ||
+      relPath.includes('\\') ||
+      relPath.split('/').some((seg) => seg === '..' || seg === '.')
+    ) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (relPath === 'receipt.json') {
       return new Response('Forbidden', { status: 403 });
     }
     const candidate = resolve(root.realInstallDir, relPath);

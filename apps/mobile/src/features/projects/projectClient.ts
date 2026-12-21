@@ -120,6 +120,7 @@ export interface MobileProjectFileReadResult {
   mtimeMs: number;
   sha256?: string;
   content?: string;
+  truncated?: boolean;
   binary?: boolean;
   mimeType?: string;
   dataUrl?: string;

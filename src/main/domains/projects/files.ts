@@ -569,6 +569,13 @@ export function readProjectFile(
     const frontmatter = ext === '.md' || ext === '.markdown' ? parseMarkdownFrontmatter(content) : undefined;
     const csvPreview =
       ext === '.csv' || ext === '.tsv' ? parseDelimitedPreview(content, ext === '.tsv' ? '\t' : ',') : undefined;
+    const sidecar = options.dataRoot
+      ? getOrExtractFileSidecar({
+          dataRoot: options.dataRoot,
+          projectId: project.id,
+          filePath: absPath,
+        })
+      : undefined;
     return {
       relPath,
       name,
@@ -580,6 +587,7 @@ export function readProjectFile(
       ...(truncated ? { truncated: true } : {}),
       ...(frontmatter ? { frontmatter } : {}),
       ...(csvPreview ? { csvPreview } : {}),
+      ...(sidecar?.summaryMarkdown ? { sidecarSummary: sidecar.summaryMarkdown } : {}),
       capability,
     };
   }

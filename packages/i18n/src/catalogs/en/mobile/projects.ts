@@ -288,4 +288,6 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.sharingVersionConflictToast': 'Member permissions changed elsewhere. Refreshed list.',
   'mobile.projects.scheduleEnabledOn': 'On',
   'mobile.projects.scheduleEnabledOff': 'Off',
+  'mobile.projects.desktopPluginPreviewHint':
+    'Interactive plugin preview is available on the desktop host. Download or share the original file below.',
 });

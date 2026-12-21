@@ -104,7 +104,7 @@ export function buildMainWindowCsp(ctx: MainWindowCspContext): string {
     'img-src': ["'self'", 'data:', 'blob:', 'https:', 'tidehand-preview:'],
     'media-src': ["'self'", 'blob:', 'tidehand-preview:'],
     'connect-src': connectSrc,
-    'frame-src': ['tidehand-mcp-app:', 'tidehand-artifact:', 'tidehand-preview:'],
+    'frame-src': ['tidehand-mcp-app:', 'tidehand-artifact:', 'tidehand-preview:', 'tidehand-viewer:'],
     'frame-ancestors': ["'none'"],
     'object-src': ["'none'"],
     'base-uri': ["'none'"],

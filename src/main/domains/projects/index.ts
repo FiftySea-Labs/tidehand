@@ -419,7 +419,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
 
     const icon = optionalText(input.icon, 'icon', 64);
     const color = optionalText(input.color, 'color', 32);
-    const templateId = optionalText(input.templateId, 'templateId', 64);
+    const rawTemplateId = optionalText(input.templateId, 'templateId', 64);
+    const templateId = rawTemplateId && rawTemplateId !== 'blank' ? rawTemplateId : undefined;
     const now = nowFn();
     const syncEnvFlags = detectProjectSyncEnvironment(rootPath);
 
@@ -992,14 +993,24 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         icon: project.icon ?? pack.icon,
         color: project.color ?? pack.color,
       });
+      const nextTemplateId = !project.templateId || project.templateId === 'blank' ? pack.id : project.templateId;
+      const nextTemplateVersion =
+        !project.templateId || project.templateId === 'blank'
+          ? pack.version
+          : (project.templateVersion ?? pack.version);
       const updated: ProjectRecord = {
         ...project,
         version: project.version + 1,
-        templateId: project.templateId ?? pack.id,
-        templateVersion: project.templateVersion ?? pack.version,
+        templateId: nextTemplateId,
+        templateVersion: nextTemplateVersion,
         updatedAt: nowFn(),
       };
       store.put<ProjectRecord>(STORE_TABLES.projects, updated);
+      invalidateProjectIndexCache(updated.id);
+      const changedRelPaths = [...result.createdFiles, ...result.createdDirs].filter(
+        (p) => !p.startsWith('.tidehand/'),
+      );
+      projectIndexer.scheduleDelta(updated, changedRelPaths, true);
       notify();
       return {
         project: updated,

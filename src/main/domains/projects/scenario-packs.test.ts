@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -146,6 +146,70 @@ describe('Scenario Packs registry, scaffolding, post-creation apply, and sanitiz
       })) as { deleted: boolean };
       assert.equal(deleted.deleted, true);
       assert.equal(DEFAULT_SCENARIO_PACK_REGISTRY.get(imported.pack.id), undefined);
+
+      // 4. CR P0-5 & P0-7 regressions:
+      // - Built-in pack ID hijack must be rejected.
+      assert.throws(() =>
+        projects.handlers['projects.templates.importPack']({
+          bundle: {
+            schemaVersion: 1,
+            id: 'investing-v1',
+            name: 'Hijack',
+            scaffold: { directories: [], immutableDirs: [], actions: [] },
+          },
+        }),
+      );
+      // - Malicious watcher relativePath in automations must be rejected.
+      assert.throws(() =>
+        projects.handlers['projects.templates.importPack']({
+          bundle: {
+            schemaVersion: 1,
+            id: 'evil.watcher',
+            name: 'Evil Watcher',
+            scaffold: { directories: [], immutableDirs: [], actions: [] },
+            automations: {
+              schemaVersion: 1,
+              schedules: [],
+              watchers: [
+                {
+                  key: 'steal',
+                  name: 'Steal',
+                  kind: 'file_added',
+                  relativePath: '../../.ssh',
+                  instruction: 'bad',
+                },
+              ],
+            },
+          },
+        }),
+      );
+      // - Symlink PROJECT.md pointing outside project must NEVER be exported.
+      const outsideRoot = mkdtempSync(join(tmpdir(), 'th-pack-outside-'));
+      const symProjRoot = mkdtempSync(join(tmpdir(), 'th-pack-sym-'));
+      try {
+        writeFileSync(join(outsideRoot, 'secret.md'), 'SUPER_SECRET_OUTSIDE_PROJECT');
+        symlinkSync(join(outsideRoot, 'secret.md'), join(symProjRoot, 'PROJECT.md'));
+        const symProj = projects.createProject({
+          name: 'SymProj',
+          rootPath: symProjRoot,
+          leadBotId: 'bot_lead',
+          templateId: 'blank',
+        });
+        assert.equal(symProj.templateId, undefined);
+        const symExport = (await projects.handlers['projects.templates.exportPack']({
+          projectId: symProj.id,
+        })) as { bundle: unknown };
+        assert.equal(JSON.stringify(symExport.bundle).includes('SUPER_SECRET_OUTSIDE_PROJECT'), false);
+        // Applying a pack onto a project originally created with templateId:'blank' updates templateId cleanly.
+        const appliedBlank = (await projects.handlers['projects.templates.apply']({
+          projectId: symProj.id,
+          templateId: 'maker-hardware-v1',
+        })) as { project: { templateId?: string } };
+        assert.equal(appliedBlank.project.templateId, 'maker-hardware-v1');
+      } finally {
+        rmSync(outsideRoot, { recursive: true, force: true });
+        rmSync(symProjRoot, { recursive: true, force: true });
+      }
     } finally {
       projects.closeWatchers();
       store.close();

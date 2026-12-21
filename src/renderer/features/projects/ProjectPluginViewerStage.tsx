@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { PluginCatalogItem } from '../../../shared/plugins';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -84,6 +84,13 @@ export function ProjectPluginViewerStage(props: {
     () => ({ active: session(), scheme: effectiveColorScheme() }),
     ({ active, scheme }) => {
       if (!active) return;
+      let targetOrigin = '*';
+      try {
+        const parsedOrigin = new URL(active.entryUrl).origin;
+        if (parsedOrigin && parsedOrigin !== 'null') targetOrigin = parsedOrigin;
+      } catch {
+        targetOrigin = '*';
+      }
       const sendInit = () => {
         iframeRef?.contentWindow?.postMessage(
           {
@@ -92,11 +99,12 @@ export function ProjectPluginViewerStage(props: {
             fileName: active.fileName,
             colorScheme: scheme,
           },
-          '*',
+          targetOrigin,
         );
       };
       const onMessage = (event: MessageEvent) => {
         if (!iframeRef || event.source !== iframeRef.contentWindow) return;
+        if (targetOrigin !== '*' && event.origin !== targetOrigin) return;
         const data = event.data as { type?: string; summary?: string } | null;
         if (!data || typeof data !== 'object') return;
         if (data.type === 'viewer/ready') {
@@ -106,8 +114,8 @@ export function ProjectPluginViewerStage(props: {
         }
       };
       window.addEventListener('message', onMessage);
-      iframeRef?.contentWindow?.postMessage({ type: 'viewer/theme-changed', colorScheme: scheme }, '*');
-      onCleanup(() => window.removeEventListener('message', onMessage));
+      iframeRef?.contentWindow?.postMessage({ type: 'viewer/theme-changed', colorScheme: scheme }, targetOrigin);
+      return () => window.removeEventListener('message', onMessage);
     },
   );
 
@@ -133,10 +141,9 @@ export function ProjectPluginViewerStage(props: {
 
   async function openExternally() {
     try {
-      await invoke('workspace.revealOrOpen', {
+      await invoke('projects.files.openExternal', {
         projectId: props.projectId,
         relPath: props.file.relPath,
-        mode: 'open',
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -236,8 +243,24 @@ export function ProjectPluginViewerStage(props: {
               }}
               src={active().entryUrl}
               title={active().fileName}
-              sandbox="allow-scripts"
+              sandbox="allow-scripts allow-same-origin"
               class="project-plugin-viewer-frame"
+              onLoad={() => {
+                try {
+                  const targetOrigin = new URL(active().entryUrl).origin;
+                  iframeRef?.contentWindow?.postMessage(
+                    {
+                      type: 'viewer/init',
+                      fileUrl: active().fileUrl,
+                      fileName: active().fileName,
+                      colorScheme: effectiveColorScheme(),
+                    },
+                    targetOrigin,
+                  );
+                } catch {
+                  // Ignore invalid URL.
+                }
+              }}
             />
           )}
         </Show>

@@ -810,8 +810,12 @@ export function createDomains(
         dataRoot: root,
         pluginManager,
         projects,
+        aclStore,
         saveMcpServer: (payload) => Promise.resolve(mcp.handlers['tools.save']!(payload) as Data),
         deleteMcpServer: (payload) => Promise.resolve(mcp.handlers['tools.delete']!(payload) as Data),
+        setTrustReadOnlyHint: (payload) =>
+          Promise.resolve(mcp.handlers['tools.setTrustReadOnlyHint']!(payload) as Data),
+        testMcpConnection: (payload) => Promise.resolve(mcp.handlers['tools.testConnection']!(payload) as Data),
       }),
     },
     bindRuntimePorts(ports) {
