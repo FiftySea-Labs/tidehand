@@ -19,6 +19,7 @@ import {
   type WorkspaceFilePreviewPayload,
 } from './workspace-files-ops';
 import { createWorkspaceWatcher } from './workspace-watcher';
+import { resolveSessionFilePath } from './session-file-history';
 
 export { validateWorkspaceEntryName, type WorkspaceFilePreviewPayload };
 
@@ -818,6 +819,34 @@ export function createWorkspaceFiles(
     'workspace.watchStop': (input) => {
       const watchId = optionalText(input.watchId, 'watchId', 200) ?? '';
       return watcher.stop(watchId);
+    },
+
+    'workspace.resolveSessionFile': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const query = text(input.query, 'query', 1024);
+      const bot = getBot(botId);
+      const principalId = extractPrincipalId(input);
+      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
+      const effectiveWsPath = resolveEffectiveBotWorkspacePath(botId, principalId, bot.workspacePath, sessionId);
+      const roots = resolveApprovedRoots(store, botId, effectiveWsPath);
+      if (!roots.length) return { found: false };
+      const isExcluded = buildExclusionPredicate(principalId);
+      const resolved = resolveSessionFilePath(store, {
+        workspaceRoot: roots[0]!.root,
+        ownerKind: 'bot',
+        ownerId: botId,
+        sessionId,
+        query,
+      });
+      if (!resolved) return { found: false };
+      const fullAbs = join(roots[0]!.root, resolved.resolvedPath);
+      if (isExcluded?.(fullAbs)) return { found: false };
+      return {
+        found: true,
+        path: fullAbs,
+        relativePath: resolved.resolvedPath,
+        source: resolved.source,
+      };
     },
 
     'workspace.readFile': (input) => {

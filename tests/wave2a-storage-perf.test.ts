@@ -59,8 +59,8 @@ describe('Wave 2A: migration backup skip classifier (fail-closed)', () => {
 
       const upgraded = openWorkspace(dir);
       try {
-        assert.equal((upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 19);
-        assert.equal(existsSync(backupsDir), false, 'Additive-only v18 -> v19 must skip VACUUM INTO backup');
+        assert.equal((upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 20);
+        assert.equal(existsSync(backupsDir), false, 'Additive-only v18 -> v20 must skip VACUUM INTO backup');
       } finally {
         upgraded.close();
       }

@@ -39,6 +39,12 @@ export const scheduleCreateSchema = z.strictObject({
   preRunGuard: z.unknown().optional(),
   urgent: z.boolean().optional(),
   pushToChannelIds: z.array(scheduleIdString).max(10).optional(),
+  endAt: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Optional epoch ms expiration time for temporary recurring schedules.'),
   enabled: z.boolean().optional(),
 });
 
@@ -108,6 +114,23 @@ export const scheduleUpdateSchema = z.strictObject({
     .describe(
       'Replace external IM push channel IDs (from channel_list_targets). Pass [] to disable external IM pushes; omit to keep existing delivery setting.',
     ),
+  endAt: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Optional epoch ms expiration time; agents may only shorten an existing endAt.'),
+});
+
+export const scheduleCompleteSchema = z.strictObject({
+  scheduleId: scheduleIdString.describe('Schedule rule ID to mark complete and stop.'),
+  summary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(1000)
+    .optional()
+    .describe('Optional concise completion note posted to the bound session.'),
 });
 
 export const scheduleSetEnabledSchema = z.strictObject({
@@ -208,12 +231,24 @@ export const SCHEDULE_RUN_NOW_SPEC: BuiltinToolSpec = defineBuiltinTool({
   exposure: 'deferred',
 });
 
+export const SCHEDULE_COMPLETE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_complete',
+  domain: 'schedule',
+  description:
+    'Mark an active temporary or goal-oriented schedule complete, stop further runs immediately, and post a brief closure notice to its bound conversation.',
+  schema: scheduleCompleteSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
 export const ALL_SCHEDULE_SPECS: readonly BuiltinToolSpec[] = [
   SCHEDULE_CREATE_SPEC,
   SCHEDULE_LIST_SPEC,
   SCHEDULE_GET_SPEC,
   SCHEDULE_UPDATE_SPEC,
   SCHEDULE_SET_ENABLED_SPEC,
+  SCHEDULE_COMPLETE_SPEC,
   SCHEDULE_DELETE_SPEC,
   SCHEDULE_RUN_NOW_SPEC,
 ];

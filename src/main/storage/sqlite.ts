@@ -548,6 +548,17 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_schedule_occurrences_status_ts
     ON records(json_extract(body, '$.status'), json_extract(body, '$.scheduledForUtc'))
     WHERE scope = 'schedule_occurrences';`,
+  // Migration 20: Additive persistent session file history for cross-restart bare-filename link resolution.
+  `CREATE TABLE IF NOT EXISTS session_file_history (
+    session_id TEXT PRIMARY KEY,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    paths_json TEXT NOT NULL CHECK (json_valid(paths_json)),
+    folders_json TEXT NOT NULL CHECK (json_valid(folders_json)),
+    updated_at INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_session_file_history_owner
+    ON session_file_history(owner_kind, owner_id, updated_at DESC);`,
 ];
 
 export function openWorkspace(

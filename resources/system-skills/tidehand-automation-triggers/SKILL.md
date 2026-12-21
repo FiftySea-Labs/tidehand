@@ -10,7 +10,7 @@ Use this Skill when setting up recurring checks, reminders, event-driven trigger
 
 ## Choosing the Right Trigger
 
-1. **Time-based reminder, daily digest, or recurring check** → `schedule_create` (defaults to `mode="bot"` with `bindToCurrentSession=true`; pass `targetBotId` in owner 1:1 chat to schedule another BOT). Use `schedule_list` / `schedule_get` / `schedule_update` / `schedule_set_enabled` / `schedule_delete` / `schedule_run_now` to manage existing schedules in place.
+1. **Time-based reminder, daily digest, or recurring check** → `schedule_create` (defaults to `mode="bot"` with `bindToCurrentSession=true`; pass `targetBotId` in owner 1:1 chat to schedule another BOT; pass optional `endAt` epoch ms for temporary recurring checks that auto-deactivate on expiry). Use `schedule_list` / `schedule_get` / `schedule_update` (agents may shorten `endAt` but only human UI actions may extend/clear it) / `schedule_set_enabled` / `schedule_complete` (marks a finished temporary/goal-oriented schedule complete immediately with a zero-LLM closure notice) / `schedule_delete` / `schedule_run_now` to manage existing schedules in place. Expired and completed one-shot schedules auto-clean after 7 days while preserving conversations and messages, and failure alerts automatically clear once a newer healthy run or manual trial succeeds.
 2. **Pause until a future time or external event wakes this BOT** → `await_event` / `list_waits` / `close_wait`.
 3. **Monitor local file changes or periodic condition triggers** → `watcher_create` / `watcher_list` / `watcher_set_enabled`.
 4. **Receive HTTP POST callbacks from external services** → `webhook_create` / `webhook_list` / `webhook_set_enabled`.

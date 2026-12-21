@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { buildMirroredSchedulePushTurnContextLines, latestMirroredSchedulePushSeq } from '../bot-channel-mirror';
 import { collectSessionAttachmentIds } from '../delegation-artifacts';
-import { deriveMessageTriggerMeta, type MemoryReadReceipt } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta, isQuietNoUpdateText, type MemoryReadReceipt } from '@tidehand/remote-protocol';
 import type { Item, PreparedRun, PromptPart, Run, SystemSegments, ToolDefinition } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { evaluateRunCapabilities } from '../../capabilities/evaluate-run';
@@ -859,14 +859,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       patchRun(buildScheduleReportedFailurePatch(run, failureStage.reason));
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     const isManualTestRun = run.request.trigger === 'schedule_trial' || run.request.origin?.manualTest === true;
+    const trig = run.request.trigger;
+    const isAutomated = trig === 'schedule' || trig === 'proactive' || run.request.origin?.kind === 'webhook';
     const rawBareNoUpdate =
       run.status === 'succeeded' &&
       !isManualTestRun &&
       !run.uiBlocks?.length &&
       !stagedAttachments.length &&
-      /^(?:\s*\[\[no-update\]\]\s*)+$/i.test(run.text ?? '');
-    const trig = run.request.trigger;
-    const isAutomated = trig === 'schedule' || trig === 'proactive' || run.request.origin?.kind === 'webhook';
+      isQuietNoUpdateText(run.text, isAutomated && run.request.input?.silentByDefault === true);
     const quietTrailingLoop = !failureStage && isQuietTrailingToolLoop(run, Boolean(noUpdateStage));
     const rawNoUpdateSignal =
       (run.status === 'succeeded' &&

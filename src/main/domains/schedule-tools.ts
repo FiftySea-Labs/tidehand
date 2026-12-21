@@ -26,10 +26,12 @@ import {
   isOwnerPolicy,
   type PrincipalAclPolicy,
 } from '../remote/acl';
-import { type Frequency, nextPoint, readTiming, type Timing } from '../schedules/calendar';
+import { nextPoint } from '../schedules/calendar';
+import { resolveValidatedScheduleEndAt } from '../schedules/end-time-and-cleanup';
 import { listUnifiedScheduleOccurrences } from '../schedules/occurrence-history';
 import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
 import type { Flows } from './flows';
+import { executeScheduleComplete } from './schedule-complete-tool';
 import {
   assertWritableRule,
   formatOccurrenceWithRun,
@@ -44,25 +46,27 @@ import {
   resolveRequestedSchedulePreRunGuard,
   resolveScheduleRule,
   resolveTargetMeta,
+  resolveTimingWithDefaults,
+  stripStaleTimingFields,
   type ScheduleOccurrenceRecord,
   type ScheduleRuleRecord,
   summarizeRule,
 } from './schedule-tool-helpers';
 import {
   ALL_SCHEDULE_SPECS,
+  SCHEDULE_COMPLETE_SPEC,
   SCHEDULE_CREATE_SPEC,
   SCHEDULE_DELETE_SPEC,
   SCHEDULE_GET_SPEC,
   SCHEDULE_LIST_SPEC,
   SCHEDULE_RUN_NOW_SPEC,
   SCHEDULE_SET_ENABLED_SPEC,
-  SCHEDULE_TOOL_NAMES,
   SCHEDULE_UPDATE_SPEC,
+  scheduleCompleteSchema,
   scheduleCreateSchema,
   scheduleDeleteSchema,
   scheduleGetSchema,
   scheduleListSchema,
-  schedulePreRunGuardSchema,
   scheduleRunNowSchema,
   scheduleSetEnabledSchema,
   scheduleUpdateSchema,
@@ -77,26 +81,7 @@ import {
 } from './trusted-policy';
 
 export type { ScheduleRuleRecord };
-
-export {
-  ALL_SCHEDULE_SPECS,
-  SCHEDULE_CREATE_SPEC,
-  SCHEDULE_DELETE_SPEC,
-  SCHEDULE_GET_SPEC,
-  SCHEDULE_LIST_SPEC,
-  SCHEDULE_RUN_NOW_SPEC,
-  SCHEDULE_SET_ENABLED_SPEC,
-  SCHEDULE_TOOL_NAMES,
-  SCHEDULE_UPDATE_SPEC,
-  scheduleCreateSchema,
-  scheduleDeleteSchema,
-  scheduleGetSchema,
-  scheduleListSchema,
-  schedulePreRunGuardSchema,
-  scheduleRunNowSchema,
-  scheduleSetEnabledSchema,
-  scheduleUpdateSchema,
-};
+export * from './schedule-tool-specs';
 
 export interface ScheduleRunNowOptions {
   expectedVersion?: number;
@@ -160,31 +145,15 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     return [...ALL_SCHEDULE_SPECS];
   }
   if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
-    return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC, SCHEDULE_SET_ENABLED_SPEC, SCHEDULE_DELETE_SPEC];
+    return [
+      SCHEDULE_LIST_SPEC,
+      SCHEDULE_GET_SPEC,
+      SCHEDULE_SET_ENABLED_SPEC,
+      SCHEDULE_COMPLETE_SPEC,
+      SCHEDULE_DELETE_SPEC,
+    ];
   }
   return [];
-}
-
-// ---------------------------------------------------------------------------
-// Schedule Tool Execution
-// ---------------------------------------------------------------------------
-
-function resolveTimingWithDefaults(raw: Partial<Timing> & { frequency: Frequency }, fallbackZone: string): Timing {
-  return readTiming({ ...raw, timeZone: raw.timeZone ?? fallbackZone });
-}
-
-function stripStaleTimingFields(existing: ScheduleRuleRecord, nextFrequency: Frequency): Data {
-  if (existing.frequency === nextFrequency) {
-    return {
-      frequency: existing.frequency,
-      time: existing.time,
-      timeZone: existing.timeZone,
-      ...optionalTimingFields(existing),
-    };
-  }
-  // When frequency changes, retain only clock time and timeZone so incompatible
-  // fields (e.g. old weekday/cronExpr/date) do not leak across modes.
-  return { frequency: nextFrequency, time: existing.time, timeZone: existing.timeZone };
 }
 
 function evaluateHighRiskScheduleTarget(params: {
@@ -550,7 +519,14 @@ export async function executeScheduleTool(
     }
 
     const commitNow = Date.now();
-    const point = enabled ? nextPoint(timing, commitNow) : undefined;
+    const resolvedEndAt = resolveValidatedScheduleEndAt({
+      rawEndAt: input.endAt,
+      frequency: timing.frequency,
+      isAgentCaller: true,
+      nowMs: commitNow,
+    });
+    const rawPoint = enabled ? nextPoint(timing, commitNow) : undefined;
+    const point = typeof resolvedEndAt === 'number' && rawPoint && rawPoint.at >= resolvedEndAt ? undefined : rawPoint;
     if (enabled && timing.frequency === 'once' && !point) {
       throw new HostError('SCHEDULE_DATE_PASSED');
     }
@@ -574,6 +550,7 @@ export async function executeScheduleTool(
       ...(mode === 'bot' && input.silentByDefault === true ? { silentByDefault: true } : {}),
       ...(requestedGuard.preRunGuard ? { preRunGuard: requestedGuard.preRunGuard } : {}),
       ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
+      ...(resolvedEndAt !== undefined ? { endAt: resolvedEndAt } : {}),
       channelDelivery,
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...timing,
@@ -801,7 +778,15 @@ export async function executeScheduleTool(
     }
 
     const commitNow = Date.now();
-    const point = latest.enabled ? nextPoint(mergedTiming, commitNow) : undefined;
+    const nextEndAt = resolveValidatedScheduleEndAt({
+      rawEndAt: input.endAt,
+      frequency: mergedTiming.frequency,
+      previous: latest,
+      isAgentCaller: true,
+      nowMs: commitNow,
+    });
+    const rawPoint = latest.enabled ? nextPoint(mergedTiming, commitNow) : undefined;
+    const point = typeof nextEndAt === 'number' && rawPoint && rawPoint.at >= nextEndAt ? undefined : rawPoint;
     if (latest.enabled && mergedTiming.frequency === 'once' && !point) {
       throw new HostError('SCHEDULE_DATE_PASSED');
     }
@@ -828,6 +813,7 @@ export async function executeScheduleTool(
       ...(latest.urgent !== undefined ? { urgent: latest.urgent } : {}),
       ...(nextChannelDelivery ? { channelDelivery: nextChannelDelivery } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
+      ...(nextEndAt !== undefined ? { endAt: nextEndAt } : {}),
       ...mergedTiming,
       point,
       nextAt: point?.at,
@@ -981,6 +967,7 @@ export async function executeScheduleTool(
 
     const latest = getActiveRule(store, input.scheduleId);
     if (latest.version !== existing.version) throw new HostError('TOOL_TARGET_CHANGED');
+    if (input.enabled && latest.endedAt !== undefined) throw new HostError('SCHEDULE_ENDED_READONLY');
 
     const point = input.enabled ? nextPoint(latest, Date.now()) : undefined;
     if (input.enabled && latest.frequency === 'once' && !point) {
@@ -1187,6 +1174,19 @@ export async function executeScheduleTool(
       name: latest.name,
       runId: triggered.runId ?? triggered.id,
     };
+  }
+
+  if (name === SCHEDULE_COMPLETE_SPEC.name) {
+    const input = parseToolArguments(name, scheduleCompleteSchema, rawInput, SCHEDULE_COMPLETE_SPEC.inputSchema);
+    intent();
+    return executeScheduleComplete({
+      store,
+      run,
+      scheduleId: input.scheduleId,
+      summary: input.summary,
+      principalPolicy,
+      onScheduleChanged: hooks?.onScheduleChanged,
+    });
   }
 
   throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
