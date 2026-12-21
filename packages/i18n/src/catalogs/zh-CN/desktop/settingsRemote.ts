@@ -319,7 +319,7 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.projectExcludedAdd': '隐藏',
   'desktop.settingsRemote.outboundMcpTitle': '对外 MCP 服务',
   'desktop.settingsRemote.outboundMcpDesc':
-    '通过本机 127.0.0.1 Streamable HTTP MCP 或 Stdio 桥接，将已授权的 BOT、记忆、项目空间与工作流暴露给外部本地代理。',
+    '通过本机 127.0.0.1 Streamable HTTP MCP 或 Stdio 桥接，将已授权的 BOT、记忆、项目空间与流程暴露给外部本地代理。',
   'desktop.settingsRemote.outboundMcpEnable': '启用',
   'desktop.settingsRemote.outboundMcpDisable': '停用',
   'desktop.settingsRemote.outboundMcpEndpoint': '端点',
@@ -338,7 +338,7 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.outboundMcpScopes': '权限范围',
   'desktop.settingsRemote.outboundMcpAllBots': '全部未归档 BOT（{count}）',
   'desktop.settingsRemote.outboundMcpAllProjects': '全部项目空间（{count}）',
-  'desktop.settingsRemote.outboundMcpAllFlows': '全部工作流（{count}）',
+  'desktop.settingsRemote.outboundMcpAllFlows': '全部流程（{count}）',
   'desktop.settingsRemote.outboundMcpCreateToken': '生成令牌',
   'desktop.settingsRemote.outboundMcpRevoked': '已吊销',
   'desktop.settingsRemote.outboundMcpRevoke': '吊销',

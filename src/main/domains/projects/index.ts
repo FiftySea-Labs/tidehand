@@ -1000,6 +1000,40 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const project = get(projectId);
       return resolveSafeProjectPath(project.rootPath, relPath, { allowEmpty, mustExist: true });
     },
+    searchForMcp: (params: {
+      projectId: string;
+      query: string;
+      kinds?: string[];
+      limit: number;
+      excludedSubdirs?: string[];
+    }) => {
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, params.projectId);
+      if (!project || project.archived) return [];
+      const validKinds = params.kinds?.filter(
+        (k): k is import('../../../shared/projects').ProjectSearchKind =>
+          k === 'all' || k === 'md' || k === 'pdf' || k === 'media' || k === 'sheet' || k === 'code',
+      );
+      const result = projectIndexer.search({
+        project,
+        query: params.query,
+        ...(validKinds && validKinds.length > 0 ? { kinds: validKinds } : {}),
+        limit: params.limit,
+        excludedSubdirs: params.excludedSubdirs,
+      });
+      return result.files.map((f) => ({
+        relPath: f.relPath,
+        title: f.title,
+        snippet: f.snippet,
+        kind:
+          f.ext === '.md' || f.ext === '.markdown' || f.ext === '.txt'
+            ? 'md'
+            : f.ext === '.pdf'
+              ? 'pdf'
+              : f.ext === '.csv' || f.ext === '.tsv' || f.ext === '.xlsx' || f.ext === '.xls'
+                ? 'sheet'
+                : 'code',
+      }));
+    },
     handlers,
   };
 }
