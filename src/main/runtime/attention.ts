@@ -304,17 +304,28 @@ export function createAttention(
         ...(rememberRule ? { rememberRule: true } : {}),
         ...(record.kind === 'input' && decision === 'allow' ? { answer } : {}),
       };
-      const sessionScopeKey =
+      const siblingSessionScopeKey =
         record.kind === 'approval' &&
         decision === 'allow' &&
-        (rememberForRun || rememberForSession || rememberRule) &&
-        (record.details.sessionApprovalEligible === true || record.details.runApprovalEligible === true) &&
+        (rememberForSession || rememberRule) &&
+        record.details.sessionApprovalEligible === true &&
         record.details.destructive !== true &&
-        typeof (record.details.runScopeKey ?? record.details.sessionScopeKey) === 'string' &&
-        String(record.details.runScopeKey ?? record.details.sessionScopeKey).trim().length > 0
-          ? String(record.details.runScopeKey ?? record.details.sessionScopeKey).trim()
+        typeof record.details.sessionScopeKey === 'string' &&
+        record.details.sessionScopeKey.trim().length > 0
+          ? record.details.sessionScopeKey.trim()
           : undefined;
-      const autoApprovedSiblings: AttentionRecord[] = [];
+      const siblingRunScopeKey =
+        !siblingSessionScopeKey &&
+        record.kind === 'approval' &&
+        decision === 'allow' &&
+        rememberForRun &&
+        record.details.runApprovalEligible === true &&
+        record.details.destructive !== true &&
+        typeof record.details.runScopeKey === 'string' &&
+        record.details.runScopeKey.trim().length > 0
+          ? record.details.runScopeKey.trim()
+          : undefined;
+      const autoApprovedSiblings: Array<{ record: AttentionRecord; mode: 'session' | 'run' }> = [];
       let settledRecord: AttentionRecord | undefined;
       const settled = store.transaction(() => {
         const nextStatus = decision === 'allow' ? (isNonBlockingInput ? 'resolved' : 'approved') : 'denied';
@@ -332,28 +343,37 @@ export function createAttention(
           ...(record.kind === 'input' ? (shouldRedactAnswer ? { redacted: true } : { answer: input.answer }) : {}),
           responseVersion: result.version,
         });
-        // When the user grants a session or persistent rule scope on a non-destructive approval,
+        // When the user grants a run, session, or persistent rule scope on a non-destructive approval,
         // automatically settle matching concurrent sibling approvals on the same run so parallel
-        // tool calls don't force repetitive confirmations.
-        if (sessionScopeKey) {
+        // tool calls don't force repetitive confirmations — strictly matching scope tier.
+        if (siblingSessionScopeKey || siblingRunScopeKey) {
           for (const sibling of queryPendingAttentionRecords<AttentionRecord>(store)) {
             if (
               sibling.id === record.id ||
               sibling.runId !== record.runId ||
               sibling.kind !== 'approval' ||
               sibling.status !== 'pending' ||
-              !answers.has(sibling.id)
+              !answers.has(sibling.id) ||
+              sibling.details.destructive === true
             ) {
               continue;
             }
             if (
+              siblingSessionScopeKey &&
               sibling.details.sessionApprovalEligible === true &&
-              sibling.details.destructive !== true &&
               typeof sibling.details.sessionScopeKey === 'string' &&
-              sibling.details.sessionScopeKey.trim() === sessionScopeKey
+              sibling.details.sessionScopeKey.trim() === siblingSessionScopeKey
             ) {
               close(sibling, 'approved');
-              autoApprovedSiblings.push(sibling);
+              autoApprovedSiblings.push({ record: sibling, mode: 'session' });
+            } else if (
+              siblingRunScopeKey &&
+              sibling.details.runApprovalEligible === true &&
+              typeof sibling.details.runScopeKey === 'string' &&
+              sibling.details.runScopeKey.trim() === siblingRunScopeKey
+            ) {
+              close(sibling, 'approved');
+              autoApprovedSiblings.push({ record: sibling, mode: 'run' });
             }
           }
         }
@@ -381,7 +401,11 @@ export function createAttention(
       } else {
         answers.get(record.id)?.(value);
         for (const sibling of autoApprovedSiblings) {
-          answers.get(sibling.id)?.({ decision: 'allow', rememberForSession: true });
+          answers.get(sibling.record.id)?.(
+            sibling.mode === 'run'
+              ? { decision: 'allow', rememberForRun: true }
+              : { decision: 'allow', rememberForSession: true },
+          );
         }
       }
       return settled;

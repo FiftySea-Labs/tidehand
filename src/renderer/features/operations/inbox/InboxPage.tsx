@@ -347,6 +347,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
             requestId: requestId(),
             decision,
             ...(decision === 'allow' && isApproval ? { confirmedHighRisk: true } : {}),
+            ...(options?.rememberForRun && isApproval && decision === 'allow' ? { rememberForRun: true } : {}),
             ...(options?.rememberForSession && isApproval && decision === 'allow' ? { rememberForSession: true } : {}),
             ...(options?.rememberRule && isApproval && decision === 'allow' ? { rememberRule: true } : {}),
             answer: decision === 'allow' && !isApproval ? options?.answer : undefined,

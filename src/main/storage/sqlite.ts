@@ -570,7 +570,16 @@ export function openWorkspace(
   const db = new DatabaseSync(path);
   try {
     chmodSync(path, 0o600);
-    db.exec('PRAGMA busy_timeout=250; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+    db.exec('PRAGMA busy_timeout=250;');
+    const pageCount = Number(
+      (db.prepare('PRAGMA page_count').get() as { page_count?: number } | undefined)?.page_count ?? 0,
+    );
+    if (pageCount === 0) {
+      // Enable INCREMENTAL auto_vacuum on fresh workspaces BEFORE journal_mode=WAL writes page 1,
+      // so bounded `PRAGMA incremental_vacuum(N)` genuinely reclaims freelist pages without full VACUUM.
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+    }
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
     const current = Number(db.prepare('PRAGMA user_version').get()?.user_version);
     if (current > migrations.length) throw new HostError('STORAGE_NEWER_VERSION');
     const pendingMigrations = current < migrations.length ? migrations.slice(current) : [];
@@ -610,21 +619,25 @@ export function openWorkspace(
   const search = db.prepare(`SELECT records.id AS item_id, records.body FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts MATCH ? AND records_fts.scope=? AND owner_id=?
+      AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
     ORDER BY rank,item_id LIMIT 150`);
   const shortSearch = db.prepare(`SELECT records.id AS item_id, records.body FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts.scope=? AND owner_id=? AND instr(lower(content),lower(?))>0
+      AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
     ORDER BY item_id LIMIT 150`);
   const globalSearch = db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
     FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts MATCH ?
+      AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
     ORDER BY rank, records_fts.item_id LIMIT ?`);
   const globalShortSearch =
     db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
     FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE instr(lower(content),lower(?))>0
+      AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
     ORDER BY records_fts.item_id LIMIT ?`);
   const readPendingScoped = db.prepare(
     `SELECT p.item_id, p.op, r.body

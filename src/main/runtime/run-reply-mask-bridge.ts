@@ -1,4 +1,12 @@
+import { shouldHoldQuietStreamingStart } from '@tidehand/remote-protocol';
 import type { Run } from '../../shared/host';
+
+export function shouldHoldSilentAutomatedRunDelta(run: Run, type: 'delta' | 'reasoning_delta'): boolean {
+  if (type !== 'delta' || run.request.input?.silentByDefault !== true) return false;
+  const t = run.request.trigger;
+  if (t !== 'schedule' && t !== 'proactive' && run.request.origin?.kind !== 'webhook') return false;
+  return shouldHoldQuietStreamingStart(run.text ?? '');
+}
 import {
   buildSecretAutomaton,
   maskTextWithAutomaton,

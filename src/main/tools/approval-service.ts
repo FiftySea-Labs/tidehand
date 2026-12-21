@@ -57,7 +57,7 @@ export interface ApprovalRulesPort {
 export interface McpLookupPort {
   find(name: string):
     | {
-        server: { name: string };
+        server: { id?: string; name: string };
         tool: {
           name: string;
           description?: string;
@@ -756,9 +756,13 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     options?: ToolApprovalOptions & { signal?: AbortSignal },
   ) {
     const local = mcp.find(name);
+    // Security invariant: NEVER synthesize a coarse `builtin:<toolName>` run scope key
+    // for argument-sensitive built-in tools (such as `run_shell`, `terminal_start`, `http_request`,
+    // or file-write tools) when no explicit host-minted scoped key was provided.
+    // For MCP tools, key by stable `server.id` rather than mutable `server.name`.
     const hostRunScopeKey =
       options?.sessionScopeKey ??
-      (local ? `mcp:${local.server.name}:${local.tool.name}` : name ? `builtin:${name}` : undefined);
+      (local ? `mcp:${local.server.id ?? local.server.name}:${local.tool.name}` : undefined);
     const pre = evaluatePreApproval(execution, {
       toolName: name,
       signal: options?.signal,

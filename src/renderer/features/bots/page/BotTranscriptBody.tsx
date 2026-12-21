@@ -1,5 +1,10 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { hasVisibleRunActivity } from '@tidehand/composer-kit';
+import {
+  deriveMessageTriggerMeta,
+  groupConsecutiveAutomatedMessages,
+  normalizeMessageTriggerMeta,
+} from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
 import { go, href } from '../../../app/navigation';
@@ -366,62 +371,118 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     return next;
   });
 
-  const renderMessageItem = (item: () => UnifiedBotTranscriptItem) => (
-    <MessageItem
-      bot={props.bot}
-      botsById={props.botsById}
-      sessionId={props.sessionId}
-      message={item().message}
-      sessionA2uiBlocks={item().message.role === 'user' ? sessionA2uiBlocks() : undefined}
-      run={item().run}
-      streaming={item().streaming}
-      settledFromStream={item().settledFromStream}
-      settledFromOptimistic={
-        item().message.role === 'user' ? Boolean(props.isSettledOptimisticMessage?.(item().id)) : false
+  const [expandedAutomatedGroups, setExpandedAutomatedGroups] = createSignal<Set<string>>(new Set());
+  const automatedGrouping = createMemo(() => {
+    const candidates = unifiedItems().map((item) => ({
+      id: item.id,
+      role: item.message.role,
+      kind: item.message.kind,
+      trigger: normalizeMessageTriggerMeta(item.message.trigger) ?? deriveMessageTriggerMeta(item.run?.request),
+      pending: item.streaming,
+      error: item.run?.status === 'failed' ? item.run.error || 'failed' : undefined,
+      createdAt: item.message.createdAt,
+    }));
+    const grouped = groupConsecutiveAutomatedMessages(candidates);
+    const groupByHeadId = new Map<string, { groupId: string; count: number }>();
+    const hiddenMemberIds = new Set<string>();
+    const expanded = expandedAutomatedGroups();
+    for (const entry of grouped) {
+      if (entry.kind !== 'automated_collapsed_group') continue;
+      const head = entry.messages[0];
+      if (!head) continue;
+      groupByHeadId.set(head.id, { groupId: entry.groupId, count: entry.messages.length });
+      if (!expanded.has(entry.groupId)) {
+        for (const m of entry.messages) hiddenMemberIds.add(m.id);
       }
-      botLiveState={props.botLiveState}
-      isStepCommittedConnection={props.isStepCommittedConnection}
-      turnChangeSet={
-        !item().streaming && item().message.role === 'assistant' && item().message.runId
-          ? props.changeSetsByRunId.get(item().message.runId!)
-          : undefined
-      }
-      controlActions={
-        !item().streaming && item().message.role === 'assistant' && item().message.runId
-          ? props.controlActionsByRunId.get(item().message.runId!)
-          : undefined
-      }
-      isLastUser={item().id === props.lastUserMessageId}
-      isLatestAssistant={item().id === effectiveLastAssistantId()}
-      busy={props.inProgress}
-      archived={props.bot.archived || props.session?.archived}
-      searchHit={!item().streaming && props.findMatchSet.has(item().id)}
-      searchActive={!item().streaming && props.activeMatchId === item().id}
-      onReply={props.onReply}
-      onFork={props.onFork}
-      onRewind={props.onRewind}
-      onRetry={props.onRetryRun}
-      onEditResend={props.onEditResend}
-      onDelete={props.onDelete}
-      onPreviewAttachment={props.onPreviewAttachment}
-      onInspectDiff={props.onInspectDiff}
-      onSideQuestion={props.onSideQuestion}
-      onA2uiAction={props.onA2uiAction}
-      onMcpAppMessage={props.onSendMessage}
-      onReadyContinue={props.onSendMessage}
-      onOpenPdfCitation={props.onOpenPdfCitation}
-      onOpenMemoryPanel={props.onOpenMemoryPanel}
-      onInsertDraft={props.onInsertDraft}
-      onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
-      onNotice={props.onNotice}
-      shareSelectMode={props.share?.selectMode()}
-      shareSelected={props.share?.selectedSet().has(item().id)}
-      onToggleShareSelect={props.share?.toggleMessage}
-      onShareText={props.share?.shareText}
-      onStartShareImage={props.share?.startLongImage}
-      onStepsCollapse={props.onStepsCollapse}
-    />
-  );
+    }
+    return { groupByHeadId, hiddenMemberIds };
+  });
+
+  const toggleAutomatedGroup = (groupId: string) => {
+    setExpandedAutomatedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  };
+
+  const renderMessageItem = (item: () => UnifiedBotTranscriptItem) => {
+    const groupMeta = () => automatedGrouping().groupByHeadId.get(item().id);
+    const isHiddenInCollapsedGroup = () =>
+      automatedGrouping().hiddenMemberIds.has(item().id) && !props.findMatchSet.has(item().id);
+    return (
+      <>
+        <Show when={groupMeta()}>
+          {(meta) => (
+            <button
+              type="button"
+              class="text-link automated-group-rail"
+              onClick={() => toggleAutomatedGroup(meta().groupId)}
+            >
+              {t('desktop.operations.scheduleQuietGroupSummary', { count: meta().count })}
+            </button>
+          )}
+        </Show>
+        <Show when={!isHiddenInCollapsedGroup()}>
+          <MessageItem
+            bot={props.bot}
+            botsById={props.botsById}
+            sessionId={props.sessionId}
+            message={item().message}
+            sessionA2uiBlocks={item().message.role === 'user' ? sessionA2uiBlocks() : undefined}
+            run={item().run}
+            streaming={item().streaming}
+            settledFromStream={item().settledFromStream}
+            settledFromOptimistic={
+              item().message.role === 'user' ? Boolean(props.isSettledOptimisticMessage?.(item().id)) : false
+            }
+            botLiveState={props.botLiveState}
+            isStepCommittedConnection={props.isStepCommittedConnection}
+            turnChangeSet={
+              !item().streaming && item().message.role === 'assistant' && item().message.runId
+                ? props.changeSetsByRunId.get(item().message.runId!)
+                : undefined
+            }
+            controlActions={
+              !item().streaming && item().message.role === 'assistant' && item().message.runId
+                ? props.controlActionsByRunId.get(item().message.runId!)
+                : undefined
+            }
+            isLastUser={item().id === props.lastUserMessageId}
+            isLatestAssistant={item().id === effectiveLastAssistantId()}
+            busy={props.inProgress}
+            archived={props.bot.archived || props.session?.archived}
+            searchHit={!item().streaming && props.findMatchSet.has(item().id)}
+            searchActive={!item().streaming && props.activeMatchId === item().id}
+            onReply={props.onReply}
+            onFork={props.onFork}
+            onRewind={props.onRewind}
+            onRetry={props.onRetryRun}
+            onEditResend={props.onEditResend}
+            onDelete={props.onDelete}
+            onPreviewAttachment={props.onPreviewAttachment}
+            onInspectDiff={props.onInspectDiff}
+            onSideQuestion={props.onSideQuestion}
+            onA2uiAction={props.onA2uiAction}
+            onMcpAppMessage={props.onSendMessage}
+            onReadyContinue={props.onSendMessage}
+            onOpenPdfCitation={props.onOpenPdfCitation}
+            onOpenMemoryPanel={props.onOpenMemoryPanel}
+            onInsertDraft={props.onInsertDraft}
+            onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
+            onNotice={props.onNotice}
+            shareSelectMode={props.share?.selectMode()}
+            shareSelected={props.share?.selectedSet().has(item().id)}
+            onToggleShareSelect={props.share?.toggleMessage}
+            onShareText={props.share?.shareText}
+            onStartShareImage={props.share?.startLongImage}
+            onStepsCollapse={props.onStepsCollapse}
+          />
+        </Show>
+      </>
+    );
+  };
 
   createEffect(
     () => resetRetryAction.error(),

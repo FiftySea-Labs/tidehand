@@ -84,7 +84,7 @@ test('P0-1: SQLite retention pruner prunes old terminal run_events while preserv
         request: { executor: { kind: 'bot', id: 'b1' } },
         endedAt: oldTs + i * 1000,
       });
-      store.append({ runId: `r_old_${i}`, seq: 1, type: 'delta', payload: { text: `chunk ${i}` } });
+      store.append({ runId: `r_old_${i}`, seq: 1, type: 'step_note', payload: { text: `step ${i}` } });
     }
 
     const res = store.pruneRetention!({ now, retentionMs: 30 * 86_400_000, minRunsPerExecutor: 2 });

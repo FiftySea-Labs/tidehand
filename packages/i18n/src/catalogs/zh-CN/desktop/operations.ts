@@ -23,6 +23,8 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.calendar': '日历',
   'desktop.operations.catchUpWhenReadOnly': '只读时补跑',
   'desktop.operations.silentWhenNoUpdate': '无变化时保持静默',
+  'desktop.operations.scheduleEndAt': '到期自动停用时间（可选）',
+  'desktop.operations.scheduleQuietGroupSummary': '已折叠 {count} 条连续定时巡检更新',
   'desktop.operations.externalChannelPush': '外部消息渠道推送',
   'desktop.operations.externalChannelAppOnly': '仅留在搭把手（默认）',
   'desktop.operations.externalChannelBoundDm': '当前绑定的外部渠道私聊',

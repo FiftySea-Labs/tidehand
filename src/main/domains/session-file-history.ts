@@ -1,7 +1,9 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Store } from '../../shared/host';
+import type { Item, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 
 export const MAX_SESSION_HISTORY_FILES = 200;
 export const MAX_SESSION_HISTORY_FOLDERS = 50;
@@ -30,9 +32,9 @@ function normalizeRelPath(raw: string): string | undefined {
 
 function isExcludedPath(relPath: string, excludedSubdirs?: readonly string[]): boolean {
   if (!excludedSubdirs || excludedSubdirs.length === 0) return false;
-  const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
   for (const rawSub of excludedSubdirs) {
-    const sub = rawSub.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
+    const sub = rawSub.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
     if (!sub) continue;
     if (norm === sub || norm.startsWith(`${sub}/`)) return true;
   }
@@ -199,6 +201,7 @@ export function resolveSessionFilePath(
     sessionId?: string;
     query: string;
     excludedSubdirs?: readonly string[];
+    allowOwnerFallback?: boolean;
   },
 ): { resolvedPath: string; source: 'workspace_exact' | 'session_history' | 'session_folder' | 'owner_history' } | null {
   const cleanQuery = normalizeRelPath(params.query);
@@ -240,7 +243,8 @@ export function resolveSessionFilePath(
     }
   }
 
-  // 4. Fallback to recent 50 sessions of the same owner
+  // 4. Fallback to recent 50 sessions of the same owner (disabled for isolated non-owner principals)
+  if (params.allowOwnerFallback === false) return null;
   const db = getDb(store);
   if (!db) return null;
   const ownerRows = db
@@ -281,4 +285,56 @@ export function resolveSessionFilePath(
   }
 
   return null;
+}
+
+/**
+ * End-to-end handler helper for `workspace.resolveSessionFile`: enforces `chat_isolated`
+ * session ownership for non-owner principals, merges matching principal `excludedSubdirs`,
+ * and verifies resolved containment inside `primaryRoot`.
+ */
+export function resolveScopedBotSessionFile(
+  store: Store,
+  params: {
+    botId: string;
+    principalId: string;
+    sessionId?: string;
+    query: string;
+    primaryRoot: string;
+    exclusionSets: ReadonlyArray<{ rootPath: string; excludedSubdirs: string[] }>;
+    isExcluded?: (absPath: string) => boolean;
+  },
+): { found: false } | { found: true; path: string; relativePath: string; source: string } {
+  const isOwner = params.principalId === OWNER_PRINCIPAL_ID;
+  if (!isOwner && params.sessionId) {
+    const sess = store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: string }>(
+      STORE_TABLES.bot_sessions,
+      params.sessionId,
+    );
+    if (!sess || sess.botId !== params.botId) return { found: false };
+    const sessOwner = sess.ownerPrincipalId ?? OWNER_PRINCIPAL_ID;
+    if (sess.visibility !== 'shared' && sessOwner !== params.principalId) return { found: false };
+  }
+  const matchingExcludedSubdirs: string[] = [];
+  for (const entry of params.exclusionSets) {
+    try {
+      if (realpathSync(entry.rootPath) === params.primaryRoot) {
+        matchingExcludedSubdirs.push(...entry.excludedSubdirs);
+      }
+    } catch {
+      // Ignore unavailable exclusion roots.
+    }
+  }
+  const resolved = resolveSessionFilePath(store, {
+    workspaceRoot: params.primaryRoot,
+    ownerKind: 'bot',
+    ownerId: params.botId,
+    sessionId: params.sessionId,
+    query: params.query,
+    excludedSubdirs: matchingExcludedSubdirs,
+    allowOwnerFallback: isOwner,
+  });
+  if (!resolved) return { found: false };
+  const fullAbs = join(params.primaryRoot, resolved.resolvedPath);
+  if (params.isExcluded?.(fullAbs)) return { found: false };
+  return { found: true, path: fullAbs, relativePath: resolved.resolvedPath, source: resolved.source };
 }

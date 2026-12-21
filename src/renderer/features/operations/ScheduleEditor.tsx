@@ -81,6 +81,13 @@ export function ScheduleEditor(props: {
     props.existing?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
   const [enabled, setEnabled] = createSignal(props.existing?.enabled ?? true);
+  const formatLocalDateTimeInput = (ms?: number): string => {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const [endAtLocal, setEndAtLocal] = createSignal(formatLocalDateTimeInput(props.existing?.endAt));
   const [catchUp, setCatchUp] = createSignal(props.existing?.catchUp ?? false);
   const [silentByDefault, setSilentByDefault] = createSignal(props.existing?.silentByDefault === true);
   const initialChannelDelivery = normalizeScheduleChannelDelivery(props.existing?.channelDelivery);
@@ -387,6 +394,15 @@ export function ScheduleEditor(props: {
           instruction: mode() === 'bot' ? instruction().trim() : undefined,
           enabled: enabled(),
           ...timeData(),
+          ...(frequency() !== 'once'
+            ? {
+                endAt: endAtLocal().trim()
+                  ? Date.parse(endAtLocal().trim())
+                  : props.existing?.endAt !== undefined
+                    ? null
+                    : undefined,
+              }
+            : {}),
           input: mode() === 'flow' ? gatherInputs(selectedFlow()?.inputFields ?? [], values()) : undefined,
           catchUp: frequency() === 'once' && catchUp(),
           ...(mode() === 'bot' ? { silentByDefault: silentByDefault() } : {}),
@@ -634,6 +650,14 @@ export function ScheduleEditor(props: {
           setPreview(undefined);
         }}
       />
+      <Show when={frequency() !== 'once'}>
+        <Field
+          label={t('desktop.operations.scheduleEndAt')}
+          type="datetime-local"
+          value={endAtLocal()}
+          onInput={(value) => setEndAtLocal(value)}
+        />
+      </Show>
       <Action
         disabled={previewAction.pending() || !timeZone().trim()}
         onClick={() =>

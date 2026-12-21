@@ -23,6 +23,8 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.calendar': 'Calendar',
   'desktop.operations.catchUpWhenReadOnly': 'Catch up when read-only',
   'desktop.operations.silentWhenNoUpdate': 'Stay silent when nothing changed',
+  'desktop.operations.scheduleEndAt': 'Auto-stop at (optional)',
+  'desktop.operations.scheduleQuietGroupSummary': '{count} automated check-in updates',
   'desktop.operations.externalChannelPush': 'External IM push',
   'desktop.operations.externalChannelAppOnly': 'TideHand only (default)',
   'desktop.operations.externalChannelBoundDm': 'Bound channel conversation',

@@ -163,6 +163,7 @@ export const enAttention = {
   'attention.ui.loadingFullPayload': 'Loading…',
   'attention.ui.loadFullFirst': 'Load full details first',
   'attention.ui.allowOnce': 'Allow once',
+  'attention.ui.allowForRun': 'Allow for this run',
   'attention.ui.allowSessionScoped': 'Allow for session: {scope}',
   'attention.ui.rememberRuleForBot': 'Remember for this BOT: {scope}',
   'attention.ui.rememberRuleForFlow': 'Remember for this Flow: {scope}',

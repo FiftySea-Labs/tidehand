@@ -79,6 +79,8 @@ const DEMO_HOST_CAPABILITIES: ReadonlySet<string> = new Set([
   'settings-overview-v1',
   'flows',
   'schedules',
+  'schedule-end-time-v1',
+  'approval-run-scope-v1',
 ]);
 
 /**

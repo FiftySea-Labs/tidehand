@@ -202,6 +202,9 @@ export function createBriefingDeliveredHandler(deps: {
 
 export function createHostRetentionPruner(deps: {
   pruneRetention?: () => { prunedRuns: number; deletedEvents: number; prunedScheduleOccurrences?: number } | undefined;
+  runExpiredScheduleCleanup?: () =>
+    | { deletedSchedules: number; deletedOrphanOccurrences: number; deletedOrphanDigests: number }
+    | undefined;
   isClosed: () => boolean;
   onPruned: (res: { prunedRuns: number; deletedEvents: number; prunedScheduleOccurrences?: number }) => void;
   onError: (error: unknown) => void;
@@ -218,10 +221,16 @@ export function createHostRetentionPruner(deps: {
     } catch (error) {
       deps.onError(error);
     }
+    try {
+      deps.runExpiredScheduleCleanup?.();
+    } catch (error) {
+      deps.onError(error);
+    }
   };
   return {
     start() {
-      if (!deps.pruneRetention || deps.isClosed() || initTimer || intervalTimer) return;
+      if ((!deps.pruneRetention && !deps.runExpiredScheduleCleanup) || deps.isClosed() || initTimer || intervalTimer)
+        return;
       initTimer = setTimeout(() => {
         initTimer = undefined;
         runPrune();

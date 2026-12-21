@@ -1066,6 +1066,7 @@ export function createCoreHost(
 
   const retentionPruner = createHostRetentionPruner({
     pruneRetention: store.pruneRetention ? () => store.pruneRetention?.() : undefined,
+    runExpiredScheduleCleanup: () => scheduler.runExpiredCleanup(),
     isClosed: () => closed,
     onPruned: (res) => hostLog.info('Pruned expired retention batch', res),
     onError: (error) => hostLog.warn('Retention pruner pass failed', { error }),

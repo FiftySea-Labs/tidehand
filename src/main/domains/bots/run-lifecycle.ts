@@ -817,7 +817,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           : {}),
         permissionPolicy: resolveEffectiveExecutorPolicy('bot', bot.permissionPolicy, run.request.origin),
         allowShell: bot.allowShell !== false,
-        computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,
+        computerUseEnabled:
+          !(run.request.origin?.kind === 'outbound_mcp' && run.request.origin?.disableComputerUse !== false) &&
+          capabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: capabilitySnapshot.fingerprint,
         capabilitySnapshot,
         ...(nonOwnerRun ? { nonOwner: true } : {}),

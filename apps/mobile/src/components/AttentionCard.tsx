@@ -63,7 +63,12 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   onRespond: (
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+    options?: {
+      answer?: string;
+      confirmedHighRisk?: boolean;
+      rememberForRun?: boolean;
+      rememberForSession?: boolean;
+    },
   ) => Promise<void>;
   onRespondSwitchOffer?: (params: { runId: string; accept: boolean }) => Promise<void>;
   onLoadFullPayload?: (attentionId: string) => Promise<{
@@ -144,6 +149,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
 
   const sessionScope =
     !isInput && !isSwitchOffer && !delegatedToOwner && !highRisk ? presentation.capabilities.sessionScope : undefined;
+  const canRememberForRun =
+    !isInput &&
+    !isSwitchOffer &&
+    !delegatedToOwner &&
+    !highRisk &&
+    details.runApprovalEligible === true &&
+    details.destructive !== true;
   const canRememberForSession =
     Boolean(sessionScope) ||
     (!isInput && !isSwitchOffer && !delegatedToOwner && !highRisk && details.sessionApprovalEligible === true);
@@ -334,7 +346,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     details,
   });
 
-  async function handleApproval(decision: 'allow' | 'deny', rememberForSession = false) {
+  async function handleApproval(decision: 'allow' | 'deny', rememberForSession = false, rememberForRun = false) {
     if (submitting || (decision === 'allow' && isTruncatedLocked)) return;
     if (decision === 'allow' && highRisk && !armedHighRisk) {
       if (Platform.OS === 'ios')
@@ -347,6 +359,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
       setArmedHighRisk(false);
       await props.onRespond(item.id, decision, {
         confirmedHighRisk: decision === 'allow' && highRisk,
+        ...(rememberForRun && decision === 'allow' && canRememberForRun ? { rememberForRun: true } : {}),
         ...(rememberForSession && decision === 'allow' && canRememberForSession ? { rememberForSession: true } : {}),
       });
     });
@@ -1432,11 +1445,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               </Pressable>
             </View>
 
-            {!isTruncatedLocked && (canRememberForSession || canUpgradeTrusted || actionError) ? (
+            {!isTruncatedLocked && (canRememberForRun || canRememberForSession || canUpgradeTrusted || actionError) ? (
               <AttentionSecondaryApprovalPills
                 language={language}
                 disabled={submitting}
                 errorText={actionError}
+                runRememberLabel={canRememberForRun ? translateAny('attention.ui.allowForRun') : undefined}
+                onRememberForRun={canRememberForRun ? () => void handleApproval('allow', false, true) : undefined}
                 sessionRememberLabel={
                   canRememberForSession
                     ? sessionScope
@@ -1444,7 +1459,9 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                       : tMobile(language, 'mobile.inbox.forSession')
                     : undefined
                 }
-                onRememberForSession={canRememberForSession ? () => void handleApproval('allow', true) : undefined}
+                onRememberForSession={
+                  canRememberForSession ? () => void handleApproval('allow', true, false) : undefined
+                }
                 onUpgradeTrusted={
                   canUpgradeTrusted && props.onUpgradeTrusted
                     ? () => void runGuarded(() => props.onUpgradeTrusted!())

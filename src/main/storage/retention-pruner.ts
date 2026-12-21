@@ -207,50 +207,43 @@ function slimOldRunEvents(
   now: number,
   slimAfterMs: number,
   maxRunsPerPass: number,
-  protectedRunIds?: ReadonlySet<string>,
 ): { slimmedRuns: number; slimmedDeltaEvents: number; slimmedToolEvents: number } {
   const slimCutoff = now - slimAfterMs;
   const candidateRows = db
     .prepare(
-      `SELECT DISTINCT e.run_id
-       FROM run_events e
-       WHERE e.type IN ('delta', 'reasoning_delta')
-          OR (e.type = 'tool_end' AND length(e.payload) > ?)
+      `SELECT r.id AS run_id
+       FROM records r
+       WHERE r.scope = 'runs'
+         AND json_extract(r.body, '$.status') NOT IN (
+           'queued', 'preparing', 'dispatching', 'running', 'waiting_input', 'waiting_approval', 'cancelling'
+         )
+         AND COALESCE(
+           json_extract(r.body, '$.endedAt'),
+           json_extract(r.body, '$.updatedAt'),
+           json_extract(r.body, '$.createdAt'),
+           ?
+         ) < ?
+         AND EXISTS (
+           SELECT 1
+           FROM run_events e
+           WHERE e.run_id = r.id
+             AND (
+               e.type IN ('delta', 'reasoning_delta')
+               OR (e.type = 'tool_end' AND length(e.payload) > ?)
+             )
+         )
+       ORDER BY COALESCE(
+         json_extract(r.body, '$.endedAt'),
+         json_extract(r.body, '$.updatedAt'),
+         json_extract(r.body, '$.createdAt'),
+         0
+       ) ASC
        LIMIT ?`,
     )
-    .all(TOOL_END_SLIM_THRESHOLD_BYTES, maxRunsPerPass * 4) as Array<{ run_id?: string }>;
-  if (candidateRows.length === 0) {
-    return { slimmedRuns: 0, slimmedDeltaEvents: 0, slimmedToolEvents: 0 };
-  }
-
-  const readRunRecord = db.prepare("SELECT body FROM records WHERE scope='runs' AND id=?");
-  const eligibleRunIds: string[] = [];
-  for (const row of candidateRows) {
-    const runId = typeof row.run_id === 'string' ? row.run_id : '';
-    if (!runId || protectedRunIds?.has(runId)) continue;
-    const rec = readRunRecord.get(runId) as { body?: string } | undefined;
-    if (!rec?.body) continue;
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(rec.body) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    const status = typeof parsed.status === 'string' ? parsed.status : '';
-    if (ACTIVE_RUN_STATUSES.has(status)) continue;
-    const settledAt =
-      typeof parsed.endedAt === 'number'
-        ? parsed.endedAt
-        : typeof parsed.updatedAt === 'number'
-          ? parsed.updatedAt
-          : typeof parsed.createdAt === 'number'
-            ? parsed.createdAt
-            : now;
-    if (settledAt < slimCutoff) {
-      eligibleRunIds.push(runId);
-      if (eligibleRunIds.length >= maxRunsPerPass) break;
-    }
-  }
+    .all(now, slimCutoff, TOOL_END_SLIM_THRESHOLD_BYTES, maxRunsPerPass) as Array<{ run_id?: string }>;
+  const eligibleRunIds = candidateRows
+    .map((row) => (typeof row.run_id === 'string' ? row.run_id : ''))
+    .filter((id) => id.length > 0);
   if (eligibleRunIds.length === 0) {
     return { slimmedRuns: 0, slimmedDeltaEvents: 0, slimmedToolEvents: 0 };
   }
@@ -330,17 +323,32 @@ function maybeReclaimFreelist(db: DatabaseSync): boolean {
     const pageCount = Number(
       (db.prepare('PRAGMA page_count').get() as { page_count?: number } | undefined)?.page_count ?? 0,
     );
-    const freelistCount = Number(
+    const freelistBefore = Number(
       (db.prepare('PRAGMA freelist_count').get() as { freelist_count?: number } | undefined)?.freelist_count ?? 0,
     );
     const totalBytes = pageSize * pageCount;
-    const freelistBytes = pageSize * freelistCount;
+    const freelistBytes = pageSize * freelistBefore;
     if (freelistBytes <= Math.max(FREELIST_RECLAIM_MIN_BYTES, Math.floor(totalBytes * 0.25))) {
       return false;
     }
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    db.exec(`PRAGMA incremental_vacuum(${INCREMENTAL_VACUUM_PAGES});`);
-    return true;
+    const autoVacuum = Number(
+      (db.prepare('PRAGMA auto_vacuum').get() as { auto_vacuum?: number } | undefined)?.auto_vacuum ?? 0,
+    );
+    if (autoVacuum === 2) {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      db.exec(`PRAGMA incremental_vacuum(${INCREMENTAL_VACUUM_PAGES});`);
+    } else {
+      // Legacy workspace databases created with auto_vacuum=0 ignore incremental_vacuum.
+      // Perform a single guarded transition to INCREMENTAL + VACUUM only when freelist bloat
+      // exceeds the reclaim threshold so future passes can reclaim pages incrementally.
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+      db.exec('VACUUM;');
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    }
+    const freelistAfter = Number(
+      (db.prepare('PRAGMA freelist_count').get() as { freelist_count?: number } | undefined)?.freelist_count ?? 0,
+    );
+    return freelistAfter < freelistBefore;
   } catch {
     return false;
   }
@@ -416,7 +424,6 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
   }
 
   const candidates: Array<{ runId: string; settledAt: number }> = [];
-  const protectedRecentRunIds = new Set<string>();
   for (const runId of orphanRunIds) {
     candidates.push({ runId, settledAt: 0 });
   }
@@ -426,10 +433,7 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
     for (const item of list) {
       if (item.active) continue;
       keptTerminal += 1;
-      if (keptTerminal <= minRunsPerExecutor) {
-        if (options.minRunsPerExecutor !== undefined) protectedRecentRunIds.add(item.runId);
-        continue;
-      }
+      if (keptTerminal <= minRunsPerExecutor) continue;
       if (item.settledAt < cutoff) {
         candidates.push({ runId: item.runId, settledAt: item.settledAt });
       }
@@ -460,7 +464,7 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
     }
   }
 
-  const slimmed = slimOldRunEvents(db, now, slimAfterMs, maxSlimRunsPerPass, protectedRecentRunIds);
+  const slimmed = slimOldRunEvents(db, now, slimAfterMs, maxSlimRunsPerPass);
   const reclaimedFreelist = maybeReclaimFreelist(db);
 
   return {

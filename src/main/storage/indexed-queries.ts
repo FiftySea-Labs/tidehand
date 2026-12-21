@@ -967,3 +967,113 @@ export function hasActiveScheduleRun(store: Store, scheduleId: string): boolean 
         activeSet.has(run.status),
     );
 }
+
+/**
+ * Counts currently active runs belonging to a specific Outbound MCP grant using
+ * `idx_records_runs_status_created` rather than scanning the full `runs` table.
+ */
+export function countActiveOutboundMcpRuns(store: Store, grantId: string): number {
+  const db = getDb(store);
+  if (db) {
+    const statusList = ACTIVE_RUN_STATUS_LIST.map((s) => `'${s}'`).join(', ');
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.status') IN (${statusList})
+           AND json_extract(body, '$.request.origin.kind') = 'outbound_mcp'
+           AND json_extract(body, '$.request.origin.grantId') = ?`,
+      )
+      .get(grantId) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+  const activeSet = new Set<string>(ACTIVE_RUN_STATUS_LIST);
+  return store
+    .list<Run>(STORE_TABLES.runs)
+    .filter(
+      (r) =>
+        r.request.origin?.kind === 'outbound_mcp' && r.request.origin?.grantId === grantId && activeSet.has(r.status),
+    ).length;
+}
+
+/**
+ * Returns the maximum message `seq` for a BOT session in O(log N) using
+ * `idx_records_messages_session_seq` (avoiding full `messages` table scans).
+ */
+export function queryMaxSessionMessageSeq(store: Store, botId: string, sessionId: string): number {
+  const db = getDb(store);
+  if (db) {
+    const row = db
+      .prepare(
+        `SELECT COALESCE(MAX(json_extract(body, '$.seq')), 0) AS max_seq
+         FROM records
+         WHERE scope = 'messages'
+           AND json_extract(body, '$.botId') = ?
+           AND json_extract(body, '$.sessionId') = ?`,
+      )
+      .get(botId, sessionId) as { max_seq?: number } | undefined;
+    return Number(row?.max_seq ?? 0);
+  }
+  return store
+    .list<Item & { botId?: string; sessionId?: string; seq?: number }>(STORE_TABLES.messages)
+    .filter((m) => m.botId === botId && m.sessionId === sessionId)
+    .reduce((max, m) => Math.max(max, typeof m.seq === 'number' ? m.seq : 0), 0);
+}
+
+/**
+ * Queries recent `schedule_occurrences` rows matching `statuses` where
+ * `COALESCE(actualStartedAt, scheduledForUtc) >= sinceUtc`, using
+ * `idx_records_schedule_occurrences_status_ts` on SQLite.
+ */
+export function queryScheduleOccurrencesByStatusSince<
+  T extends Item & { status?: string; scheduledForUtc?: number; actualStartedAt?: number },
+>(store: Store, statuses: readonly string[], sinceUtc: number): T[] {
+  if (statuses.length === 0) return [];
+  const db = getDb(store);
+  if (db) {
+    const placeholders = statuses.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'schedule_occurrences'
+           AND json_extract(body, '$.status') IN (${placeholders})
+           AND (
+             json_extract(body, '$.scheduledForUtc') >= ?
+             OR json_extract(body, '$.actualStartedAt') >= ?
+           )
+         ORDER BY COALESCE(json_extract(body, '$.actualStartedAt'), json_extract(body, '$.scheduledForUtc'), 0) DESC`,
+      )
+      .all(...statuses, sinceUtc, sinceUtc) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store.list<T>(STORE_TABLES.schedule_occurrences).filter((occ) => {
+    if (typeof occ.status !== 'string' || !statuses.includes(occ.status)) return false;
+    const ts = Math.max(occ.actualStartedAt ?? 0, occ.scheduledForUtc ?? 0);
+    return ts >= sinceUtc;
+  });
+}
+
+/**
+ * Returns the latest occurrence timestamp for one schedule in O(log N) using
+ * `idx_records_schedule_occurrences_sched_ts`.
+ */
+export function queryLatestScheduleOccurrenceTs(store: Store, scheduleId: string): number {
+  const db = getDb(store);
+  if (db) {
+    const row = db
+      .prepare(
+        `SELECT COALESCE(MAX(COALESCE(json_extract(body, '$.actualStartedAt'), json_extract(body, '$.scheduledForUtc'), 0)), 0) AS max_ts
+         FROM records
+         WHERE scope = 'schedule_occurrences'
+           AND json_extract(body, '$.scheduleId') = ?`,
+      )
+      .get(scheduleId) as { max_ts?: number } | undefined;
+    return Number(row?.max_ts ?? 0);
+  }
+  return store
+    .list<Item & { scheduleId?: string; actualStartedAt?: number; scheduledForUtc?: number }>(
+      STORE_TABLES.schedule_occurrences,
+    )
+    .filter((o) => o.scheduleId === scheduleId)
+    .reduce((max, o) => Math.max(max, o.actualStartedAt ?? o.scheduledForUtc ?? 0), 0);
+}

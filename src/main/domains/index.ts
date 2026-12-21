@@ -153,6 +153,13 @@ export function createDomains(
   listPublicWebhookEndpoints?(): import('@tidehand/remote-protocol').WebhookEndpointSyncEntry[];
   dispatchWebhook?(input: Data): Promise<Data> | Data;
   wakeWait?(input: Data): Data;
+  searchProjectForMcp?(params: {
+    projectId: string;
+    query: string;
+    kinds?: string[];
+    limit: number;
+    excludedSubdirs?: string[];
+  }): Array<{ relPath: string; title?: string; snippet?: string; kind?: string }>;
   submitChannelMessage(params: {
     botId: string;
     sessionKey: string;
@@ -855,6 +862,7 @@ export function createDomains(
     wakeWait(input) {
       return waits.handlers['waits.wake'](input) as Data;
     },
+    searchProjectForMcp: projects.searchForMcp,
     ensureSession: bots.ensureSession,
     createChatSession: bots.createChatSession,
     submitChannelMessage: bots.submitChannelMessage,

@@ -722,7 +722,12 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       hostId: string,
       attentionId: string,
       decision: 'allow' | 'deny',
-      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+      options?: {
+        answer?: string;
+        confirmedHighRisk?: boolean;
+        rememberForRun?: boolean;
+        rememberForSession?: boolean;
+      },
     ) => {
       const attCtrl = attentionCtrlsByHostRef.current.get(hostId);
       if (!attCtrl) return;
@@ -732,6 +737,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         decision,
         answer: options?.answer,
         confirmedHighRisk: options?.confirmedHighRisk ?? false,
+        ...(options?.rememberForRun === true ? { rememberForRun: true } : {}),
         ...(options?.rememberForSession === true ? { rememberForSession: true } : {}),
       });
       const all = attCtrl.listAll();
@@ -823,7 +829,12 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     async (
       attentionId: string,
       decision: 'allow' | 'deny',
-      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+      options?: {
+        answer?: string;
+        confirmedHighRisk?: boolean;
+        rememberForRun?: boolean;
+        rememberForSession?: boolean;
+      },
     ) => {
       const hostId =
         activeHostRef.current?.hostId ?? (attentionCtrlsByHostRef.current.has(DEMO_HOST_ID) ? DEMO_HOST_ID : undefined);

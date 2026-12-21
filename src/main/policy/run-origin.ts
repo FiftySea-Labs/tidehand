@@ -67,3 +67,57 @@ export function isBrowserHandoffUnavailable(
 ): boolean {
   return shouldFailClosedOnApproval(run) || ctx.nonOwnerRun || ctx.isGroupChannel || ctx.isNativeGroupChat;
 }
+
+const OUTBOUND_MCP_ALWAYS_BLOCKED_TOOLS: ReadonlySet<string> = new Set([
+  'vault_list',
+  'request_secret_handoff',
+  'browser_fill_secret',
+  'capture_screen',
+  'open_settings_link',
+  'app_settings_update',
+  'app_settings_reset',
+  'request_mcp_setup',
+  'ssh_manage_host',
+  'watcher_create',
+  'watcher_set_enabled',
+  'webhook_create',
+  'webhook_set_enabled',
+  'create_bot',
+  'update_bot',
+  'archive_bot',
+  'manage_bot_group',
+  'manage_group_chat',
+  'create_flow',
+  'update_flow',
+  'delete_flow',
+  'propose_memory',
+  'forget_memory',
+]);
+
+const OUTBOUND_MCP_SCHEDULE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
+  'schedule_create',
+  'schedule_update',
+  'schedule_set_enabled',
+  'schedule_delete',
+  'schedule_run_now',
+  'schedule_complete',
+]);
+
+const OUTBOUND_MCP_EXTERNAL_CHANNEL_TOOLS: ReadonlySet<string> = new Set([
+  'channel_list_targets',
+  'channel_send_message',
+  'channel_send_file',
+]);
+
+/**
+ * Authoritative tool boundary for runs launched through the local Outbound MCP Server.
+ * Shared identically by `register-tools.ts` (schema filtering) and `tools.ts` (execution guard).
+ */
+export function isOutboundMcpToolBlocked(origin: Record<string, unknown> | undefined, toolName: string): boolean {
+  if (!origin || origin.kind !== 'outbound_mcp') return false;
+  if (OUTBOUND_MCP_ALWAYS_BLOCKED_TOOLS.has(toolName)) return true;
+  if (origin.disableScheduleCreate !== false && OUTBOUND_MCP_SCHEDULE_MUTATION_TOOLS.has(toolName)) return true;
+  if (origin.disableExternalChannels !== false && OUTBOUND_MCP_EXTERNAL_CHANNEL_TOOLS.has(toolName)) return true;
+  if (origin.disableComputerUse !== false && toolName.startsWith('computer_')) return true;
+  return false;
+}
