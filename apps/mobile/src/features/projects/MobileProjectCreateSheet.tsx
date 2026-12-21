@@ -10,10 +10,10 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { Reicon } from '../../components/Reicon';
+import { useAdaptiveLayout } from '../../components/ResponsiveLayout';
 import { SafeModal } from '../../components/SafeModal';
 import { mobileToast } from '../../components/toast';
 import type { MobileBotSummary } from '../bots/botChatStore';
@@ -43,7 +43,7 @@ export function MobileProjectCreateSheet(props: {
   onClose: () => void;
 }) {
   const { theme, language, bots } = props;
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth } = useAdaptiveLayout();
   const isWideSheet = windowWidth >= 700;
   const c = theme.colors;
   const activeBots = bots.filter((b) => !b.archived);
