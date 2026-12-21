@@ -43,6 +43,7 @@ import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
 import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
 import { clearProjectMediaDiskCache } from '../../features/projects/projectMediaClient';
+import { clearPdfBase64MemoryCache } from '../../components/rich-content/pdfBase64MemoryCache';
 import { clearProjectPdfDiskCache } from '../../features/projects/useProjectPdfCitations';
 import { stopMobileSpeechTts } from '../../features/media/mobileSpeechTts';
 import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
@@ -513,6 +514,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         durableOutbox.clearHost(hostId),
         durableReadQueue.clearHost(hostId),
       ]);
+      clearPdfBase64MemoryCache();
       const remaining = await hostManager.listHosts().catch(() => []);
       if (remaining.length === 0) {
         await Promise.all([
@@ -914,6 +916,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     clearMobileAvatarMemoryCache();
     clearAttachmentThumbnailCache();
     clearPinnedProjectFileCache();
+    clearPdfBase64MemoryCache();
     useAttentionStore.getState().clearAllUnifiedInbox();
     const activeId = activeHostRef.current?.hostId;
     if (activeId && connectionsByHostRef.current.has(activeId)) {

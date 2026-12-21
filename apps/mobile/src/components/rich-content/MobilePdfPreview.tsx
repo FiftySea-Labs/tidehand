@@ -15,29 +15,11 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
 import { mobileToast } from '../toast';
+import { deleteCachedPdfBase64, readCachedPdfBase64, writeCachedPdfBase64 } from './pdfBase64MemoryCache';
 import { SandboxedWebView, type SandboxedWebViewHandle, type WebViewMessageEvent } from './SandboxedWebView';
+import type { WebViewSlotPriority } from './webViewBudget';
 
 const MAX_WEBVIEW_CRASH_RECOVERIES = 2;
-const MAX_CACHED_PDF_BASE64_ENTRIES = 2;
-const pdfBase64MemoryCache = new Map<string, string>();
-
-function readCachedPdfBase64(uri: string): string | null {
-  const hit = pdfBase64MemoryCache.get(uri);
-  if (!hit) return null;
-  pdfBase64MemoryCache.delete(uri);
-  pdfBase64MemoryCache.set(uri, hit);
-  return hit;
-}
-
-function writeCachedPdfBase64(uri: string, base64: string): void {
-  if (pdfBase64MemoryCache.has(uri)) pdfBase64MemoryCache.delete(uri);
-  pdfBase64MemoryCache.set(uri, base64);
-  while (pdfBase64MemoryCache.size > MAX_CACHED_PDF_BASE64_ENTRIES) {
-    const oldest = pdfBase64MemoryCache.keys().next().value;
-    if (oldest === undefined) break;
-    pdfBase64MemoryCache.delete(oldest);
-  }
-}
 
 /**
  * Cross-platform (Android + iOS) zero-egress PDF document viewer powered by the bundled
@@ -50,6 +32,7 @@ export function MobilePdfPreview(props: {
   compact?: boolean;
   active?: boolean;
   bottomInset?: number;
+  slotPriority?: WebViewSlotPriority;
   targetPage?: number;
   targetPageSeq?: number;
   onPageChange?: (page: number, totalPages: number) => void;
@@ -64,6 +47,7 @@ export function MobilePdfPreview(props: {
     compact = false,
     active = true,
     bottomInset = 0,
+    slotPriority = 'modal',
     targetPage,
     targetPageSeq,
     onPageChange,
@@ -110,6 +94,8 @@ export function MobilePdfPreview(props: {
 
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(0);
+  const [hasStatus, setHasStatus] = useState(false);
+  const [slotAvailable, setSlotAvailable] = useState(true);
   const [passwordReason, setPasswordReason] = useState<'needed' | 'incorrect' | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
 
@@ -141,9 +127,26 @@ export function MobilePdfPreview(props: {
     setPasswordReason(null);
     setPdfBase64(null);
     setTotalPages(0);
+    setHasStatus(false);
     setPage(1);
     try {
-      const cachedB64 = readCachedPdfBase64(localUri);
+      const info = await FileSystem.getInfoAsync(localUri);
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
+      if (!info.exists || info.isDirectory) {
+        deleteCachedPdfBase64(localUri);
+        setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
+        return;
+      }
+      if (typeof info.size === 'number' && info.size > MAX_MOBILE_PDF_PREVIEW_BYTES) {
+        deleteCachedPdfBase64(localUri);
+        setOversized(true);
+        return;
+      }
+      const fileMeta = {
+        size: typeof info.size === 'number' ? info.size : undefined,
+        modificationTime: typeof info.modificationTime === 'number' ? info.modificationTime : undefined,
+      };
+      const cachedB64 = readCachedPdfBase64(localUri, fileMeta);
       if (cachedB64) {
         const loadedRuntime = await loadPdfWebViewRuntime();
         if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
@@ -151,22 +154,12 @@ export function MobilePdfPreview(props: {
         setPdfBase64(cachedB64);
         return;
       }
-      const info = await FileSystem.getInfoAsync(localUri);
-      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
-      if (!info.exists || info.isDirectory) {
-        setErrorMessage(tMobile(languageRef.current, 'mobile.media.pdfLoadFailed'));
-        return;
-      }
-      if (typeof info.size === 'number' && info.size > MAX_MOBILE_PDF_PREVIEW_BYTES) {
-        setOversized(true);
-        return;
-      }
       const [loadedRuntime, base64] = await Promise.all([
         loadPdfWebViewRuntime(),
         FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 }),
       ]);
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
-      writeCachedPdfBase64(localUri, base64);
+      writeCachedPdfBase64(localUri, base64, fileMeta);
       setRuntime(loadedRuntime);
       setPdfBase64(base64);
     } catch {
@@ -181,6 +174,9 @@ export function MobilePdfPreview(props: {
 
   useEffect(() => {
     lastHandledJumpSeqRef.current = 0;
+    pendingJumpRef.current = null;
+    pendingTargetPageRef.current =
+      !targetPageSeq && targetPageRef.current && targetPageRef.current > 1 ? Math.floor(targetPageRef.current) : null;
     setSearchOpen(false);
     setSearchQuery('');
     setSearchMatches(0);
@@ -237,17 +233,28 @@ export function MobilePdfPreview(props: {
     sendCommand({ type: 'loadPdfCommit', transferId });
   }, [localUri, pdfBase64, readyTick, sendCommand, webViewInstanceKey]);
 
-  // Clear any active WebView text selection whenever the viewer becomes hidden (e.g., switching to Notes).
+  // Sync visibility to WebView (pausing hidden ResizeObserver reflows) and clear active selection/search on hide.
   useEffect(() => {
+    if (readyTick > 0) {
+      sendCommand({ type: 'setVisible', visible: active });
+    }
     if (active) return;
     setSelectedQuote(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchMatches(0);
+    setActiveMatchIndex(-1);
     sendCommand({ type: 'clearSelection' });
-  }, [active, sendCommand]);
+    sendCommand({ type: 'search', query: '' });
+  }, [active, readyTick, sendCommand]);
 
   // React ONLY to explicit programmatic jumps (`targetPageSeq`), never scroll-driven `targetPage` feedback.
   useEffect(() => {
+    if (typeof targetPageSeq !== 'number' || targetPageSeq <= 0) {
+      pendingJumpRef.current = null;
+      return;
+    }
     if (!active) return;
-    if (typeof targetPageSeq !== 'number' || targetPageSeq <= 0) return;
     if (targetPageSeq === lastHandledJumpSeqRef.current) return;
     if (totalPages <= 0) return;
     const desired = pendingJumpRef.current?.seq === targetPageSeq ? pendingJumpRef.current.page : targetPageRef.current;
@@ -270,9 +277,10 @@ export function MobilePdfPreview(props: {
       if (msg.type === 'status') {
         setPage(msg.page);
         setTotalPages(msg.pages);
+        setHasStatus(true);
         setPasswordReason(null);
         const hasPendingJump = Boolean(pendingJumpRef.current || pendingTargetPageRef.current);
-        if (!hasPendingJump) {
+        if (!hasPendingJump || msg.pages <= 0) {
           onPageChangeRef.current?.(msg.page, msg.pages);
         }
         if (pendingTargetPageRef.current && msg.pages > 0) {
@@ -309,6 +317,7 @@ export function MobilePdfPreview(props: {
   const handleProcessTerminated = useCallback(() => {
     lastLoadedPayloadRef.current = null;
     setTotalPages(0);
+    setHasStatus(false);
     setReadyTick(0);
   }, []);
 
@@ -524,7 +533,7 @@ export function MobilePdfPreview(props: {
         <SandboxedWebView
           key={webViewInstanceKey}
           ref={webViewRef}
-          slotPriority="modal"
+          slotPriority={slotPriority}
           language={language}
           maxAutoRemounts={MAX_WEBVIEW_CRASH_RECOVERIES}
           originWhitelist={['about:blank', 'data:*']}
@@ -535,18 +544,20 @@ export function MobilePdfPreview(props: {
           allowFileAccess={false}
           onShouldStartLoadWithRequest={(req) => isPdfWebViewNavigationAllowed(req.url)}
           onLoadEnd={() => {
-            if (totalPages === 0) {
+            if (!hasStatus) {
               sendCommand({ type: 'ping' });
             }
           }}
           onMessage={handleMessage}
+          onSlotAvailabilityChange={setSlotAvailable}
+          onSlotReleased={handleProcessTerminated}
           onRenderProcessGone={handleProcessTerminated}
           onContentProcessDidTerminate={handleProcessTerminated}
           onCrashFallback={handleCrashFallback}
           style={{ flex: 1, backgroundColor: theme.colors.background }}
         />
 
-        {loading || (totalPages === 0 && !passwordReason) ? (
+        {loading || (slotAvailable && !hasStatus && !passwordReason) ? (
           <View
             pointerEvents="none"
             style={[StyleSheet.absoluteFill, styles.centerState, { backgroundColor: theme.colors.background }]}
