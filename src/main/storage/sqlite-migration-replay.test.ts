@@ -33,6 +33,9 @@ const EXPECTED_PARTIAL_INDEXES = [
   'idx_records_runs_switch_offer',
   'idx_records_runs_group_created',
   'idx_records_project_file_index_project',
+  'idx_records_fts_pending_key',
+  'idx_records_schedule_occurrences_sched_ts',
+  'idx_records_schedule_occurrences_status_ts',
 ];
 
 function getIndexNames(db: DatabaseSync): Set<string> {
@@ -119,7 +122,7 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
   const store = openWorkspace(dir);
   try {
     assert.ok(store.db, 'WorkspaceStore must expose DatabaseSync instance');
-    assert.equal(getUserVersion(store.db), 17);
+    assert.equal(getUserVersion(store.db), 19);
     const ftsRow = store.db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'project_files_fts'")
       .get() as { name?: string } | undefined;
@@ -174,7 +177,8 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
       .get() as { name?: string } | undefined;
     assert.equal(receiptsTable?.name, 'run_usage_receipts');
 
-    // Group chat FTS triggers (Migration 9) work on freshly inserted group records.
+    // Group chat async FTS triggers (Migration 18) provide 0ms search consistency immediately
+    // and materialize into records_fts upon flush.
     store.put('group_chats', { id: 'grp-1', name: 'Release Squad', instructions: 'Coordinate rollout' });
     store.put('group_messages', {
       id: 'gmsg-1',
@@ -183,6 +187,8 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
       seq: 1,
       text: 'Canary green on cluster',
     });
+    assert.equal(store.search('group_messages', 'grp-1', 'Canary green').length, 1);
+    store.flushFtsPending?.();
     const ftsGroupHit = store.db
       .prepare(
         "SELECT item_id FROM records_fts WHERE scope = 'group_messages' AND records_fts MATCH '\"Canary green\"'",
@@ -197,7 +203,7 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
   // 3. Reopen must be completely idempotent without creating duplicate backups.
   const reopened = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(reopened.db!), 17);
+    assert.equal(getUserVersion(reopened.db!), 19);
     assert.equal(readdirSync(join(dir, 'backups')).length, backupCountAfterUpgrade);
     assert.equal(reopened.get('flows', 'task-legacy-1')?.name, 'Nightly Ledger Audit');
     assert.equal(reopened.get('group_messages', 'gmsg-1')?.text, 'Canary green on cluster');
@@ -303,7 +309,7 @@ test('upgrades a legacy v3 usage_ledger without principal_id cleanly through mig
 
   const store = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(store.db!), 17);
+    assert.equal(getUserVersion(store.db!), 19);
     const row = store
       .db!.prepare('SELECT principal_id, executor_kind, trigger_kind, total_tokens FROM usage_ledger WHERE run_id = ?')
       .get('run-v3-1') as
@@ -337,6 +343,9 @@ test('migration 17 upgrades a v16 database, creates project_files_fts, and clear
     });
     const db = seeded.db!;
     db.exec('DROP TABLE IF EXISTS project_files_fts;');
+    db.prepare(
+      "INSERT INTO records_fts (scope, item_id, owner_id, content) VALUES ('project_file_index', 'prj-1::notes.md', 'prj-1', 'Stale v16 Note')",
+    ).run();
     db.exec('PRAGMA user_version = 16;');
     const beforeRecords = db
       .prepare("SELECT COUNT(*) AS cnt FROM records WHERE scope = 'project_file_index'")
@@ -350,11 +359,11 @@ test('migration 17 upgrades a v16 database, creates project_files_fts, and clear
     seeded.close();
   }
 
-  // Reopen to replay Migration 17.
+  // Reopen to replay Migrations 17..19.
   const upgraded = openWorkspace(dir);
   try {
     const db = upgraded.db!;
-    assert.equal(getUserVersion(db), 17);
+    assert.equal(getUserVersion(db), 19);
     const ftsTable = db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'project_files_fts'")
       .get() as { name?: string } | undefined;

@@ -26,6 +26,7 @@ import {
   type LogRecord,
   type PreviousExitReport,
   type TraceSummarySnapshot,
+  type WorkspaceDbStats,
 } from '../../shared/diagnostics';
 import type { Data, Item, Run, Store } from '../../shared/host';
 import { EXPORT_EXCLUDED_SUMMARY, isScopeExportAllowed } from './allowlist';
@@ -61,6 +62,7 @@ export interface BundleCollectorContext {
   crashDumps: Array<CrashDumpInfo & { fullPath: string }>;
   eventLoopDelayMs?: { p50: number; p95: number; max: number };
   traceSummary?: TraceSummarySnapshot;
+  dbStats?: WorkspaceDbStats;
   homeDir?: string;
   now?: () => number;
 }
@@ -590,6 +592,13 @@ export function buildDiagnosticBundle(
       'logs/trace-summary.json',
       `${JSON.stringify(context.traceSummary, null, 2)}\n`,
       `Aggregated startup, IPC, and run P50/P95 timing metrics (${context.traceSummary.totalSpans} spans, no user content)`,
+    );
+  }
+  if (context.dbStats) {
+    addTextFile(
+      'db-stats.json',
+      `${JSON.stringify(context.dbStats, null, 2)}\n`,
+      'Zero-PII SQLite page utilization, WAL size, and Top-10 dbstat table/index breakdown',
     );
   }
 

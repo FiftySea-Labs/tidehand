@@ -134,6 +134,27 @@ export interface CrashDumpInfo {
   bytes: number;
 }
 
+export interface WorkspaceDbObjectStat {
+  name: string;
+  pages: number;
+  totalBytes: number;
+  unusedBytes: number;
+}
+
+export interface WorkspaceDbStats {
+  pageSize: number;
+  pageCount: number;
+  freelistCount: number;
+  freelistBytes: number;
+  autoVacuum: number;
+  sqliteBytes: number;
+  walBytes: number;
+  shmBytes: number;
+  pendingFtsRows: number;
+  dbstatAvailable: boolean;
+  topObjects: WorkspaceDbObjectStat[];
+}
+
 export interface DiagnosticsState {
   config: DiagnosticsConfig;
   effectiveLevel: LogLevel;
@@ -149,6 +170,7 @@ export interface DiagnosticsState {
   gitCommit: string;
   platform: string;
   arch: string;
+  dbStats?: WorkspaceDbStats;
 }
 
 export interface TailLogsQuery {

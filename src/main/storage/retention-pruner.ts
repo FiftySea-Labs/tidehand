@@ -3,8 +3,10 @@ import type { DatabaseSync } from 'node:sqlite';
 export interface RetentionPruneOptions {
   now?: number;
   retentionMs?: number;
+  slimAfterMs?: number;
   minRunsPerExecutor?: number;
   maxRunsPerPass?: number;
+  maxSlimRunsPerPass?: number;
 }
 
 export interface RetentionPruneResult {
@@ -12,11 +14,21 @@ export interface RetentionPruneResult {
   deletedEvents: number;
   prunedSuggestions?: number;
   prunedScheduleOccurrences?: number;
+  slimmedRuns?: number;
+  slimmedDeltaEvents?: number;
+  slimmedToolEvents?: number;
+  reclaimedFreelist?: boolean;
 }
 
 const DEFAULT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_SLIM_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_MIN_RUNS_PER_EXECUTOR = 50;
 const DEFAULT_MAX_RUNS_PER_PASS = 200;
+const DEFAULT_MAX_SLIM_RUNS_PER_PASS = 100;
+const TOOL_END_SLIM_THRESHOLD_BYTES = 4_096;
+const TOOL_END_PREVIEW_CHARS = 512;
+const FREELIST_RECLAIM_MIN_BYTES = 32 * 1024 * 1024;
+const INCREMENTAL_VACUUM_PAGES = 256;
 const SCHEDULE_OCCURRENCE_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const SCHEDULE_OCCURRENCE_KEEP_LATEST = 50;
 const SCHEDULE_OCCURRENCE_DELETE_BATCH_SIZE = 256;
@@ -190,28 +202,177 @@ function pruneStaleScheduleOccurrences(db: DatabaseSync, now: number): number {
   return deleted;
 }
 
+function slimOldRunEvents(
+  db: DatabaseSync,
+  now: number,
+  slimAfterMs: number,
+  maxRunsPerPass: number,
+  protectedRunIds?: ReadonlySet<string>,
+): { slimmedRuns: number; slimmedDeltaEvents: number; slimmedToolEvents: number } {
+  const slimCutoff = now - slimAfterMs;
+  const candidateRows = db
+    .prepare(
+      `SELECT DISTINCT e.run_id
+       FROM run_events e
+       WHERE e.type IN ('delta', 'reasoning_delta')
+          OR (e.type = 'tool_end' AND length(e.payload) > ?)
+       LIMIT ?`,
+    )
+    .all(TOOL_END_SLIM_THRESHOLD_BYTES, maxRunsPerPass * 4) as Array<{ run_id?: string }>;
+  if (candidateRows.length === 0) {
+    return { slimmedRuns: 0, slimmedDeltaEvents: 0, slimmedToolEvents: 0 };
+  }
+
+  const readRunRecord = db.prepare("SELECT body FROM records WHERE scope='runs' AND id=?");
+  const eligibleRunIds: string[] = [];
+  for (const row of candidateRows) {
+    const runId = typeof row.run_id === 'string' ? row.run_id : '';
+    if (!runId || protectedRunIds?.has(runId)) continue;
+    const rec = readRunRecord.get(runId) as { body?: string } | undefined;
+    if (!rec?.body) continue;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rec.body) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const status = typeof parsed.status === 'string' ? parsed.status : '';
+    if (ACTIVE_RUN_STATUSES.has(status)) continue;
+    const settledAt =
+      typeof parsed.endedAt === 'number'
+        ? parsed.endedAt
+        : typeof parsed.updatedAt === 'number'
+          ? parsed.updatedAt
+          : typeof parsed.createdAt === 'number'
+            ? parsed.createdAt
+            : now;
+    if (settledAt < slimCutoff) {
+      eligibleRunIds.push(runId);
+      if (eligibleRunIds.length >= maxRunsPerPass) break;
+    }
+  }
+  if (eligibleRunIds.length === 0) {
+    return { slimmedRuns: 0, slimmedDeltaEvents: 0, slimmedToolEvents: 0 };
+  }
+
+  const delDeltas = db.prepare("DELETE FROM run_events WHERE run_id=? AND type IN ('delta', 'reasoning_delta')");
+  const selectLargeTools = db.prepare(
+    "SELECT seq, payload FROM run_events WHERE run_id=? AND type='tool_end' AND length(payload) > ?",
+  );
+  const updateToolPayload = db.prepare("UPDATE run_events SET payload=? WHERE run_id=? AND seq=? AND type='tool_end'");
+
+  let slimmedRuns = 0;
+  let slimmedDeltaEvents = 0;
+  let slimmedToolEvents = 0;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const runId of eligibleRunIds) {
+      let touched = false;
+      const dRes = delDeltas.run(runId);
+      const dChanges = Number(dRes.changes ?? 0);
+      if (dChanges > 0) {
+        slimmedDeltaEvents += dChanges;
+        touched = true;
+      }
+
+      const largeTools = selectLargeTools.all(runId, TOOL_END_SLIM_THRESHOLD_BYTES) as Array<{
+        seq?: number;
+        payload?: string;
+      }>;
+      for (const toolRow of largeTools) {
+        if (typeof toolRow.seq !== 'number' || typeof toolRow.payload !== 'string') continue;
+        const originalBytes = Buffer.byteLength(toolRow.payload, 'utf8');
+        if (originalBytes <= TOOL_END_SLIM_THRESHOLD_BYTES) continue;
+        let meta: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(toolRow.payload) as Record<string, unknown>;
+          if (parsed.slimmed === true) continue;
+          meta = {
+            ...(typeof parsed.stepId === 'string' ? { stepId: parsed.stepId } : {}),
+            ...(typeof parsed.id === 'string' ? { id: parsed.id } : {}),
+            ...(typeof parsed.name === 'string' ? { name: parsed.name } : {}),
+            ...(typeof parsed.label === 'string' ? { label: parsed.label } : {}),
+            ...(typeof parsed.status === 'string' ? { status: parsed.status } : {}),
+          };
+        } catch {
+          // Non-JSON fallback handled safely below.
+        }
+        const replacement = JSON.stringify({
+          ...meta,
+          slimmed: true,
+          originalBytes,
+          preview: toolRow.payload.slice(0, TOOL_END_PREVIEW_CHARS),
+        });
+        const uRes = updateToolPayload.run(replacement, runId, toolRow.seq);
+        if (Number(uRes.changes ?? 0) > 0) {
+          slimmedToolEvents += 1;
+          touched = true;
+        }
+      }
+
+      if (touched) slimmedRuns += 1;
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  return { slimmedRuns, slimmedDeltaEvents, slimmedToolEvents };
+}
+
+function maybeReclaimFreelist(db: DatabaseSync): boolean {
+  try {
+    const pageSize = Number(
+      (db.prepare('PRAGMA page_size').get() as { page_size?: number } | undefined)?.page_size ?? 0,
+    );
+    const pageCount = Number(
+      (db.prepare('PRAGMA page_count').get() as { page_count?: number } | undefined)?.page_count ?? 0,
+    );
+    const freelistCount = Number(
+      (db.prepare('PRAGMA freelist_count').get() as { freelist_count?: number } | undefined)?.freelist_count ?? 0,
+    );
+    const totalBytes = pageSize * pageCount;
+    const freelistBytes = pageSize * freelistCount;
+    if (freelistBytes <= Math.max(FREELIST_RECLAIM_MIN_BYTES, Math.floor(totalBytes * 0.25))) {
+      return false;
+    }
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    db.exec(`PRAGMA incremental_vacuum(${INCREMENTAL_VACUUM_PAGES});`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Bounded retention pruner for `run_events`, stale `schedule_occurrences`, and resolved `skill_learning_suggestions`.
  * Never deletes user chat history (`records` messages), active runs, or pending suggestions.
- * Preserves at least `minRunsPerExecutor` recent terminal runs per executor
+ * Preserves at least `minRunsPerExecutor` recent terminal runs per executor,
+ * losslessly slims >7d terminal run event payloads (`delta`/`reasoning_delta` + >4 KiB `tool_end`),
  * and deletes `run_events` only for older terminal runs past `retentionMs`.
  */
 export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPruneOptions = {}): RetentionPruneResult {
   const now = options.now ?? Date.now();
   const retentionMs = Math.max(0, options.retentionMs ?? DEFAULT_RETENTION_MS);
+  const slimAfterMs = Math.max(0, options.slimAfterMs ?? DEFAULT_SLIM_AFTER_MS);
   const minRunsPerExecutor = Math.max(1, options.minRunsPerExecutor ?? DEFAULT_MIN_RUNS_PER_EXECUTOR);
   const maxRunsPerPass = Math.max(1, options.maxRunsPerPass ?? DEFAULT_MAX_RUNS_PER_PASS);
+  const maxSlimRunsPerPass = Math.max(1, options.maxSlimRunsPerPass ?? DEFAULT_MAX_SLIM_RUNS_PER_PASS);
   const cutoff = now - retentionMs;
   const prunedSuggestions = pruneResolvedSkillLearningSuggestions(db, cutoff);
   const prunedScheduleOccurrences = pruneStaleScheduleOccurrences(db, now);
 
   const runsWithEvents = db.prepare('SELECT DISTINCT run_id FROM run_events').all() as Array<{ run_id?: string }>;
   if (runsWithEvents.length === 0) {
+    const reclaimedFreelist = maybeReclaimFreelist(db);
     return {
       prunedRuns: 0,
       deletedEvents: 0,
       ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
       ...(prunedScheduleOccurrences > 0 ? { prunedScheduleOccurrences } : {}),
+      ...(reclaimedFreelist ? { reclaimedFreelist: true } : {}),
     };
   }
 
@@ -255,6 +416,7 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
   }
 
   const candidates: Array<{ runId: string; settledAt: number }> = [];
+  const protectedRecentRunIds = new Set<string>();
   for (const runId of orphanRunIds) {
     candidates.push({ runId, settledAt: 0 });
   }
@@ -264,48 +426,49 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
     for (const item of list) {
       if (item.active) continue;
       keptTerminal += 1;
-      if (keptTerminal <= minRunsPerExecutor) continue;
+      if (keptTerminal <= minRunsPerExecutor) {
+        if (options.minRunsPerExecutor !== undefined) protectedRecentRunIds.add(item.runId);
+        continue;
+      }
       if (item.settledAt < cutoff) {
         candidates.push({ runId: item.runId, settledAt: item.settledAt });
       }
     }
   }
 
-  if (candidates.length === 0) {
-    return {
-      prunedRuns: 0,
-      deletedEvents: 0,
-      ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
-      ...(prunedScheduleOccurrences > 0 ? { prunedScheduleOccurrences } : {}),
-    };
-  }
-
-  candidates.sort((a, b) => a.settledAt - b.settledAt);
-  const batch = candidates.slice(0, maxRunsPerPass);
-  const deleteEvents = db.prepare('DELETE FROM run_events WHERE run_id=?');
   let deletedEvents = 0;
   let prunedRuns = 0;
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => a.settledAt - b.settledAt);
+    const batch = candidates.slice(0, maxRunsPerPass);
+    const deleteEvents = db.prepare('DELETE FROM run_events WHERE run_id=?');
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const target of batch) {
-      const res = deleteEvents.run(target.runId);
-      const changes = Number(res.changes ?? 0);
-      if (changes > 0) {
-        deletedEvents += changes;
-        prunedRuns += 1;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const target of batch) {
+        const res = deleteEvents.run(target.runId);
+        const changes = Number(res.changes ?? 0);
+        if (changes > 0) {
+          deletedEvents += changes;
+          prunedRuns += 1;
+        }
       }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
     }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
   }
+
+  const slimmed = slimOldRunEvents(db, now, slimAfterMs, maxSlimRunsPerPass, protectedRecentRunIds);
+  const reclaimedFreelist = maybeReclaimFreelist(db);
 
   return {
     prunedRuns,
     deletedEvents,
     ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
     ...(prunedScheduleOccurrences > 0 ? { prunedScheduleOccurrences } : {}),
+    ...(slimmed.slimmedRuns > 0 ? slimmed : {}),
+    ...(reclaimedFreelist ? { reclaimedFreelist: true } : {}),
   };
 }

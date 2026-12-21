@@ -1,7 +1,11 @@
 import { mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { WorkspaceDbStats } from '../../shared/diagnostics';
 import { snapshotBeforeMigration } from './backup';
+import { collectWorkspaceDbStats } from './db-stats';
+import { extractFtsFieldsFromRecord, FTS_INDEXED_SCOPES, startAsyncFtsIndexer } from './fts-indexer';
+import { classifyPendingMigrations } from './migration-backup-policy';
 import { migrateTaskToFlow } from './migrate-task-to-flow';
 import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPruneResult } from './retention-pruner';
 import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
@@ -11,6 +15,8 @@ export interface WorkspaceStore extends Store {
   events(runId: string, afterSeq: number, limit: number): RunEvent[];
   append(event: RunEvent): void;
   pruneRetention?(options?: RetentionPruneOptions): RetentionPruneResult;
+  flushFtsPending?(): number;
+  getDbStats?(): WorkspaceDbStats;
   close(): void;
 }
 
@@ -500,6 +506,48 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   );
   DELETE FROM records WHERE scope = 'project_file_index';
   DELETE FROM records_fts WHERE scope = 'project_file_index';`,
+  // Migration 18: Move records_fts updates off main-thread write transactions via lightweight records_fts_pending queue.
+  `CREATE TABLE IF NOT EXISTS records_fts_pending (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('upsert', 'delete'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_records_fts_pending_key ON records_fts_pending(scope, item_id);
+  DROP TRIGGER IF EXISTS records_search_insert;
+  DROP TRIGGER IF EXISTS records_search_update;
+  DROP TRIGGER IF EXISTS records_search_delete;
+  CREATE TRIGGER records_search_insert AFTER INSERT ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages','projects') BEGIN
+    INSERT INTO records_fts_pending (scope, item_id, op) VALUES (new.scope, new.id, 'upsert');
+  END;
+  CREATE TRIGGER records_search_update AFTER UPDATE ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages','projects')
+    AND (
+      coalesce(json_extract(old.body,'$.botId'), json_extract(old.body,'$.groupChatId'), old.id)
+        IS NOT coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      OR coalesce(json_extract(old.body,'$.text'), '') IS NOT coalesce(json_extract(new.body,'$.text'), '')
+      OR coalesce(json_extract(old.body,'$.title'), '') IS NOT coalesce(json_extract(new.body,'$.title'), '')
+      OR coalesce(json_extract(old.body,'$.name'), '') IS NOT coalesce(json_extract(new.body,'$.name'), '')
+      OR coalesce(json_extract(old.body,'$.role'), '') IS NOT coalesce(json_extract(new.body,'$.role'), '')
+      OR coalesce(json_extract(old.body,'$.goal'), '') IS NOT coalesce(json_extract(new.body,'$.goal'), '')
+      OR coalesce(json_extract(old.body,'$.summary'), '') IS NOT coalesce(json_extract(new.body,'$.summary'), '')
+      OR coalesce(json_extract(old.body,'$.instructions'), '') IS NOT coalesce(json_extract(new.body,'$.instructions'), '')
+    )
+  BEGIN
+    INSERT INTO records_fts_pending (scope, item_id, op) VALUES (new.scope, new.id, 'upsert');
+  END;
+  CREATE TRIGGER records_search_delete AFTER DELETE ON records
+  WHEN old.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages','projects') BEGIN
+    INSERT INTO records_fts_pending (scope, item_id, op) VALUES (old.scope, old.id, 'delete');
+  END;`,
+  // Migration 19: Additive partial expression indexes for O(log N) schedule occurrence status & alert queries.
+  `CREATE INDEX IF NOT EXISTS idx_records_schedule_occurrences_sched_ts
+    ON records(json_extract(body, '$.scheduleId'), json_extract(body, '$.scheduledForUtc'))
+    WHERE scope = 'schedule_occurrences';
+  CREATE INDEX IF NOT EXISTS idx_records_schedule_occurrences_status_ts
+    ON records(json_extract(body, '$.status'), json_extract(body, '$.scheduledForUtc'))
+    WHERE scope = 'schedule_occurrences';`,
 ];
 
 export function openWorkspace(
@@ -514,11 +562,15 @@ export function openWorkspace(
     db.exec('PRAGMA busy_timeout=250; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
     const current = Number(db.prepare('PRAGMA user_version').get()?.user_version);
     if (current > migrations.length) throw new HostError('STORAGE_NEWER_VERSION');
-    if (current && current < migrations.length) snapshotBeforeMigration(db, root, current);
-    if (current < migrations.length) {
+    const pendingMigrations = current < migrations.length ? migrations.slice(current) : [];
+    const backupPolicy = classifyPendingMigrations(pendingMigrations);
+    if (current && pendingMigrations.length > 0 && !backupPolicy.skipBackup) {
+      snapshotBeforeMigration(db, root, current);
+    }
+    if (pendingMigrations.length > 0) {
       db.exec('BEGIN IMMEDIATE');
       try {
-        for (const migration of migrations.slice(current)) {
+        for (const migration of pendingMigrations) {
           if (typeof migration === 'string') db.exec(migration);
           else migration(db);
         }
@@ -534,6 +586,8 @@ export function openWorkspace(
     throw error;
   }
 
+  const ftsIndexer = startAsyncFtsIndexer(path);
+
   const read = db.prepare('SELECT body FROM records WHERE scope=? AND id=?');
   const list = db.prepare('SELECT body FROM records WHERE scope=? ORDER BY id');
   const put = db.prepare(`INSERT INTO records (scope,id,body) VALUES (?,?,?)
@@ -542,11 +596,11 @@ export function openWorkspace(
   const redact = db.prepare("UPDATE run_events SET payload='{}' WHERE run_id=? AND type='delta'");
   const append = db.prepare('INSERT INTO run_events (run_id,seq,type,payload) VALUES (?,?,?,?)');
   const events = db.prepare('SELECT seq,type,payload FROM run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?');
-  const search = db.prepare(`SELECT records.body FROM records_fts JOIN records
+  const search = db.prepare(`SELECT records.id AS item_id, records.body FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts MATCH ? AND records_fts.scope=? AND owner_id=?
     ORDER BY rank,item_id LIMIT 150`);
-  const shortSearch = db.prepare(`SELECT records.body FROM records_fts JOIN records
+  const shortSearch = db.prepare(`SELECT records.id AS item_id, records.body FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts.scope=? AND owner_id=? AND instr(lower(content),lower(?))>0
     ORDER BY item_id LIMIT 150`);
@@ -561,6 +615,19 @@ export function openWorkspace(
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE instr(lower(content),lower(?))>0
     ORDER BY records_fts.item_id LIMIT ?`);
+  const readPendingScoped = db.prepare(
+    `SELECT p.item_id, p.op, r.body
+     FROM records_fts_pending p
+     LEFT JOIN records r ON r.scope = p.scope AND r.id = p.item_id
+     WHERE p.scope = ?
+     ORDER BY p.seq ASC`,
+  );
+  const readPendingAll = db.prepare(
+    `SELECT p.scope, p.item_id, p.op, r.body
+     FROM records_fts_pending p
+     LEFT JOIN records r ON r.scope = p.scope AND r.id = p.item_id
+     ORDER BY p.seq ASC`,
+  );
   const deleteProjectFtsOne = db.prepare('DELETE FROM project_files_fts WHERE project_id=? AND rel_path=?');
   const deleteProjectFtsAll = db.prepare('DELETE FROM project_files_fts WHERE project_id=?');
   const insertProjectFts = db.prepare(
@@ -645,26 +712,101 @@ export function openWorkspace(
     search<T extends Item>(scope: string, ownerId: string, query: string): T[] {
       const needle = query.trim();
       if (!needle || !ownerId || needle.length > 200) return [];
-      const rows =
+      const pendingRows = readPendingScoped.all(scope) as Array<{
+        item_id?: string;
+        op?: string;
+        body?: string | null;
+      }>;
+      const latestPending = new Map<string, { op: string; body?: string }>();
+      for (const p of pendingRows) {
+        if (typeof p.item_id !== 'string') continue;
+        latestPending.set(p.item_id, {
+          op: String(p.op ?? 'upsert'),
+          body: typeof p.body === 'string' ? p.body : undefined,
+        });
+      }
+      const ftsRows =
         Array.from(needle).length >= 3
           ? search.all('"' + needle.replaceAll('"', '""') + '"', scope, ownerId)
           : shortSearch.all(scope, ownerId, needle);
-      return rows.map((row) => JSON.parse(String(row.body)) as T);
+      const out: T[] = [];
+      const seen = new Set<string>();
+      for (const row of ftsRows) {
+        const itemId = String(row.item_id);
+        if (latestPending.has(itemId) || seen.has(itemId)) continue;
+        seen.add(itemId);
+        out.push(JSON.parse(String(row.body)) as T);
+      }
+      if (latestPending.size > 0 && out.length < 150) {
+        const lowerNeedle = needle.toLowerCase();
+        for (const [itemId, entry] of latestPending) {
+          if (entry.op === 'delete' || !entry.body || seen.has(itemId)) continue;
+          const fields = extractFtsFieldsFromRecord(scope, itemId, entry.body);
+          if (fields.ownerId !== ownerId) continue;
+          if (!fields.content.toLowerCase().includes(lowerNeedle)) continue;
+          seen.add(itemId);
+          out.push(JSON.parse(entry.body) as T);
+          if (out.length >= 150) break;
+        }
+      }
+      return out;
     },
     searchGlobal(query: string, limit = 40) {
       const needle = query.trim();
       if (!needle || needle.length > 200) return [];
       const capped = Math.max(1, Math.min(100, Math.floor(limit)));
-      const rows =
+      const pendingRows = readPendingAll.all() as Array<{
+        scope?: string;
+        item_id?: string;
+        op?: string;
+        body?: string | null;
+      }>;
+      const latestPending = new Map<string, { scope: string; itemId: string; op: string; body?: string }>();
+      for (const p of pendingRows) {
+        if (typeof p.scope !== 'string' || typeof p.item_id !== 'string') continue;
+        latestPending.set(`${p.scope}\u0000${p.item_id}`, {
+          scope: p.scope,
+          itemId: p.item_id,
+          op: String(p.op ?? 'upsert'),
+          body: typeof p.body === 'string' ? p.body : undefined,
+        });
+      }
+      const ftsRows =
         Array.from(needle).length >= 3
           ? globalSearch.all('"' + needle.replaceAll('"', '""') + '"', capped)
           : globalShortSearch.all(needle, capped);
-      return rows.map((row) => ({
-        scope: String(row.scope),
-        id: String(row.item_id),
-        ownerId: typeof row.owner_id === 'string' ? row.owner_id : undefined,
-        body: JSON.parse(String(row.body)) as Item,
-      }));
+      const results: Array<{ scope: string; id: string; ownerId?: string; body: Item }> = [];
+      const seen = new Set<string>();
+      for (const row of ftsRows) {
+        const scope = String(row.scope);
+        const id = String(row.item_id);
+        const key = `${scope}\u0000${id}`;
+        if (latestPending.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        results.push({
+          scope,
+          id,
+          ownerId: typeof row.owner_id === 'string' ? row.owner_id : undefined,
+          body: JSON.parse(String(row.body)) as Item,
+        });
+      }
+      if (latestPending.size > 0 && results.length < capped) {
+        const lowerNeedle = needle.toLowerCase();
+        for (const [key, entry] of latestPending) {
+          if (entry.op === 'delete' || !entry.body || seen.has(key)) continue;
+          const fields = extractFtsFieldsFromRecord(entry.scope, entry.itemId, entry.body);
+          if (!fields.content.toLowerCase().includes(lowerNeedle)) continue;
+          seen.add(key);
+          results.push({
+            scope: entry.scope,
+            id: entry.itemId,
+            ownerId: fields.ownerId,
+            body: JSON.parse(entry.body) as Item,
+          });
+          if (results.length >= capped) break;
+        }
+      }
+      return results;
     },
     upsertProjectFileFts(entry) {
       deleteProjectFtsOne.run(entry.projectId, entry.relPath);
@@ -723,17 +865,22 @@ export function openWorkspace(
     },
     put<T extends Item>(scope: string, item: T): T {
       put.run(scope, item.id, JSON.stringify(item));
+      if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
       changed(scope === 'attention_requests', scope);
       return item;
     },
     putWithScope<T extends Item>(scope: string, item: T, emitScope?: string): T {
       put.run(scope, item.id, JSON.stringify(item));
+      if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
       const effectiveScope = emitScope ?? scope;
       changed(effectiveScope === 'attention_requests', effectiveScope);
       return item;
     },
     remove(scope, id) {
-      if (remove.run(scope, id).changes) changed(false, scope);
+      if (remove.run(scope, id).changes) {
+        if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
+        changed(false, scope);
+      }
     },
     emitScopeChange(scope: string, notify = false) {
       changed(notify, scope);
@@ -824,7 +971,14 @@ export function openWorkspace(
     pruneRetention(options?: RetentionPruneOptions) {
       return pruneWorkspaceRetention(db, options);
     },
+    flushFtsPending() {
+      return ftsIndexer.flushSync(db);
+    },
+    getDbStats() {
+      return collectWorkspaceDbStats(db, root);
+    },
     close() {
+      ftsIndexer.stopSync();
       try {
         db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
       } catch {

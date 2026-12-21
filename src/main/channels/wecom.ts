@@ -1,16 +1,20 @@
 import { createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { extname } from 'node:path';
-import {
-  type BaseMessage,
-  type EventMessage,
-  type SendMsgBody,
-  type TemplateCard,
-  type TemplateCardEventData,
-  WSClient,
-  type WeComMediaType,
-  type WsFrame,
-  type WsFrameHeaders,
+import type {
+  BaseMessage,
+  EventMessage,
+  SendMsgBody,
+  TemplateCard,
+  TemplateCardEventData,
+  WeComMediaType,
+  WsFrame,
+  WsFrameHeaders,
 } from '@wecom/aibot-node-sdk';
+
+let weComSdkPromise: Promise<typeof import('@wecom/aibot-node-sdk')> | undefined;
+function loadWeComSdk(): Promise<typeof import('@wecom/aibot-node-sdk')> {
+  return (weComSdkPromise ??= import('@wecom/aibot-node-sdk'));
+}
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
 import { readJsonBodySafe } from './http-retry';
@@ -479,6 +483,9 @@ export class WeComChannelDriver implements ChannelDriver {
     });
   }
 
+  private lifecycleGeneration = 0;
+  private weComSdk?: typeof import('@wecom/aibot-node-sdk');
+
   async start(
     credentials: Record<string, string>,
     _config: { feishuDomain?: FeishuDomainKind },
@@ -488,6 +495,7 @@ export class WeComChannelDriver implements ChannelDriver {
     const secret = (credentials.secret ?? '').trim();
     const rawUrl = (credentials.webhookUrl ?? '').trim();
     await this.stop();
+    const generation = ++this.lifecycleGeneration;
     this.callbacks = callbacks;
 
     if (botId && secret) {
@@ -496,9 +504,13 @@ export class WeComChannelDriver implements ChannelDriver {
       this.secret = secret;
       callbacks.onStatus('connecting');
 
+      const sdk = this.wsClientFactory ? undefined : await loadWeComSdk();
+      if (this.lifecycleGeneration !== generation) return {};
+      if (sdk) this.weComSdk = sdk;
+
       const client: WeComWsClientLike = this.wsClientFactory
         ? this.wsClientFactory({ botId, secret })
-        : (new WSClient({ botId, secret, logger: SILENT_WECOM_LOGGER }) as unknown as WeComWsClientLike);
+        : (new sdk!.WSClient({ botId, secret, logger: SILENT_WECOM_LOGGER }) as unknown as WeComWsClientLike);
       this.wsClient = client;
       this.attachWsListeners(client, callbacks);
 
@@ -523,6 +535,7 @@ export class WeComChannelDriver implements ChannelDriver {
 
   triggerReconnect(): void {
     if (this.mode !== 'ws' || !this.botId || !this.secret || !this.callbacks) return;
+    const generation = this.lifecycleGeneration;
     const prev = this.wsClient;
     if (prev) {
       try {
@@ -532,16 +545,32 @@ export class WeComChannelDriver implements ChannelDriver {
       }
     }
     this.callbacks.onStatus('connecting');
-    const client: WeComWsClientLike = this.wsClientFactory
-      ? this.wsClientFactory({ botId: this.botId, secret: this.secret })
-      : (new WSClient({
-          botId: this.botId,
-          secret: this.secret,
-          logger: SILENT_WECOM_LOGGER,
-        }) as unknown as WeComWsClientLike);
-    this.wsClient = client;
-    this.attachWsListeners(client, this.callbacks);
-    client.connect();
+    const connectWithSdk = (sdk?: typeof import('@wecom/aibot-node-sdk')) => {
+      if (this.lifecycleGeneration !== generation || !this.botId || !this.secret || !this.callbacks) return;
+      const client: WeComWsClientLike = this.wsClientFactory
+        ? this.wsClientFactory({ botId: this.botId, secret: this.secret })
+        : (new sdk!.WSClient({
+            botId: this.botId,
+            secret: this.secret,
+            logger: SILENT_WECOM_LOGGER,
+          }) as unknown as WeComWsClientLike);
+      this.wsClient = client;
+      this.attachWsListeners(client, this.callbacks);
+      client.connect();
+    };
+    if (this.wsClientFactory || this.weComSdk) {
+      connectWithSdk(this.weComSdk);
+    } else {
+      void loadWeComSdk()
+        .then((sdk) => {
+          this.weComSdk = sdk;
+          connectWithSdk(sdk);
+        })
+        .catch(() => {
+          if (this.lifecycleGeneration !== generation) return;
+          this.callbacks?.onStatus('error', 'CHANNEL_NETWORK_ERROR');
+        });
+    }
   }
 
   private rememberInboundFrame(chatId: string, entry: PassiveInboundFrame): void {
@@ -714,6 +743,7 @@ export class WeComChannelDriver implements ChannelDriver {
   }
 
   async stop(): Promise<void> {
+    this.lifecycleGeneration += 1;
     if (this.wsClient) {
       try {
         this.wsClient.disconnect();
