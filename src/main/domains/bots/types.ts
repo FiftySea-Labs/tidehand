@@ -135,6 +135,8 @@ export type Message = Item & {
   completedSeq?: number;
   userMessageId?: string;
   steered?: boolean;
+  /** Internal wire-only marker preserved across retries when the user turn came from voice dictation. */
+  voiceDictation?: true;
   answeredAttentionId?: string;
   attachments?: AttachmentMeta[];
   location?: MobileLocationSnapshot;

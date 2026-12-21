@@ -24,10 +24,11 @@ export function extractDeferredMessageMeta(
         cardAction?: unknown;
         replyToMessageId?: unknown;
         replyPreview?: unknown;
+        voiceDictation?: unknown;
       }
     | null
     | undefined,
-): Partial<Pick<Message, 'location' | 'cardAction' | 'replyToMessageId' | 'replyPreview'>> {
+): Partial<Pick<Message, 'location' | 'cardAction' | 'replyToMessageId' | 'replyPreview' | 'voiceDictation'>> {
   if (!source) return {};
   const persistedLocation =
     session.visibility !== 'shared' ? (normalizeMobileLocationSnapshot(source.location) ?? undefined) : undefined;
@@ -38,10 +39,12 @@ export function extractDeferredMessageMeta(
       : undefined;
   const replyPreview =
     typeof source.replyPreview === 'string' && source.replyPreview.trim() ? source.replyPreview.trim() : undefined;
+  const voiceDictation = source.voiceDictation === true ? true : undefined;
   return {
     ...(persistedLocation ? { location: persistedLocation } : {}),
     ...(cardAction ? { cardAction } : {}),
     ...(replyToMessageId ? { replyToMessageId, ...(replyPreview ? { replyPreview } : {}) } : {}),
+    ...(voiceDictation ? { voiceDictation } : {}),
   };
 }
 
@@ -146,6 +149,7 @@ export function buildSubmittedConversationRunInput(params: {
   cardAction?: Message['cardAction'];
   replyToMessageId?: string;
   replyPreview?: string;
+  voiceDictation?: true;
 }): Record<string, unknown> {
   return {
     text: params.text,
@@ -157,6 +161,7 @@ export function buildSubmittedConversationRunInput(params: {
     ...(params.replyToMessageId
       ? { replyToMessageId: params.replyToMessageId, replyPreview: params.replyPreview }
       : {}),
+    ...(params.voiceDictation === true ? { voiceDictation: true } : {}),
   };
 }
 
@@ -175,6 +180,7 @@ export function writeOrRebindSubmittedUserMessage(params: {
   cardAction?: Message['cardAction'];
   replyToMessageId?: string;
   replyPreview?: string;
+  voiceDictation?: true;
   retryRunId?: string;
 }): void {
   if (params.needsUserMessageWrite) {
@@ -188,6 +194,7 @@ export function writeOrRebindSubmittedUserMessage(params: {
         ...(params.replyToMessageId
           ? { replyToMessageId: params.replyToMessageId, replyPreview: params.replyPreview }
           : {}),
+        ...(params.voiceDictation === true ? { voiceDictation: true } : {}),
       });
     }
     return;
@@ -230,6 +237,7 @@ export function startAndPersistBotSubmittedRun(params: {
   cardAction?: Message['cardAction'];
   replyToMessageId?: string;
   replyPreview?: string;
+  voiceDictation?: true;
   modelOverride?: unknown;
   runOrigin?: Record<string, unknown>;
   retryRunId?: string;
@@ -249,6 +257,7 @@ export function startAndPersistBotSubmittedRun(params: {
       cardAction: params.cardAction,
       replyToMessageId: params.replyToMessageId,
       replyPreview: params.replyPreview,
+      ...(params.voiceDictation === true ? { voiceDictation: true } : {}),
     }),
     ...(params.boundAttachments.length ? { inputRefs: params.boundAttachments.map((item) => item.id) } : {}),
     ...(params.modelOverride ? { modelOverride: params.modelOverride } : {}),
@@ -270,6 +279,7 @@ export function startAndPersistBotSubmittedRun(params: {
     cardAction: params.cardAction,
     replyToMessageId: params.replyToMessageId,
     replyPreview: params.replyPreview,
+    ...(params.voiceDictation === true ? { voiceDictation: true } : {}),
     retryRunId: params.retryRunId,
   });
   return run;

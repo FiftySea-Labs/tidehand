@@ -35,14 +35,7 @@ import {
 } from './dispatch-overflow';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import { providerDataDomain } from './provider-pools';
-import {
-  canonicalModelFamily,
-  destination,
-  modelExplicitlyRejectsImages,
-  readQuota,
-  resolve,
-  type Candidate,
-} from './routes';
+import { canonicalModelFamily, destination, readQuota, resolve, type Candidate } from './routes';
 import { buildStepRelayMessages, type StepRelaySnapshot } from './step-relay';
 import type { CandidateConfig, Connection, Model, OwnedSession } from './types';
 
@@ -732,24 +725,7 @@ export function messagesContainImageParts(messages: readonly PromptMessage[]): b
   );
 }
 
-/**
- * Fails fast before upstream dispatch when a turn carries image parts and the selected model
- * explicitly declares `images === false` (preserving `undefined` for custom gateways).
- */
-export function assertVisionCapabilityBeforeSend(
-  prepared: PreparedRun,
-  messages: readonly PromptMessage[],
-  connection: Connection,
-  model: Model,
-): void {
-  const carriesImages = prepared.metadata?.hasImages === true || messagesContainImageParts(messages);
-  if (carriesImages && modelExplicitlyRejectsImages(model)) {
-    throw new HostError('MODEL_IMAGES_UNSUPPORTED', {
-      connectionId: connection.id,
-      modelId: model.modelId,
-    });
-  }
-}
+export { assertSteerVisionCapability, assertVisionCapabilityBeforeSend } from './vision-guard';
 
 /**
  * Builds the terminal `HostError` thrown when `dispatch()` exhausts all route candidates.

@@ -98,6 +98,7 @@ export function BotComposer(props: BotComposerProps) {
   const [selEndPos, setSelEndPos] = createSignal(0);
   const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
   const [trayContextRefs, setTrayContextRefs] = createSignal<TrayContextRef[]>([]);
+  const [voiceDictated, setVoiceDictated] = createSignal(false);
   const [mentionCategory, setMentionCategory] = createSignal<MentionFilterCategory>('all');
   const [drillDir, setDrillDir] = createSignal<string | undefined>(undefined);
   const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
@@ -123,6 +124,7 @@ export function BotComposer(props: BotComposerProps) {
     () => props.draft,
     (val) => {
       if (!val) {
+        setVoiceDictated(false);
         if (trackedMentions().length > 0) {
           setTrackedMentions([]);
           setCaretPos(0);
@@ -400,7 +402,10 @@ export function BotComposer(props: BotComposerProps) {
 
   const dictation = createDictationController({
     disabled: () => disabled() || !voiceInputEnabled(),
-    onTranscript: insertTextAtCursor,
+    onTranscript: (transcript) => {
+      if (transcript.trim()) setVoiceDictated(true);
+      insertTextAtCursor(transcript);
+    },
     onNotice: props.onNotice,
   });
 
@@ -418,6 +423,7 @@ export function BotComposer(props: BotComposerProps) {
     () => `${props.bot.id}:${props.session?.id ?? ''}`,
     (_next, prev) => {
       if (prev === undefined) return;
+      setVoiceDictated(false);
       dictation.cancel();
       dictation.dismissRetry();
     },
@@ -682,6 +688,7 @@ export function BotComposer(props: BotComposerProps) {
     const snapshotPastes = pastes();
     const snapshotTracked = trackedMentions();
     const snapshotTray = trayContextRefs();
+    const snapshotVoiceDictated = voiceDictated();
     let clearedByHandler = false;
 
     const clearExtras = () => {
@@ -689,6 +696,7 @@ export function BotComposer(props: BotComposerProps) {
       setPastes([]);
       setTrackedMentions([]);
       setTrayContextRefs([]);
+      setVoiceDictated(false);
       setSyntheticSlashOpen(false);
       setPaletteDismissedFor(undefined);
       setHistoryIndex(-1);
@@ -702,7 +710,9 @@ export function BotComposer(props: BotComposerProps) {
         if (snapshotPastes.length > 0) setPastes(snapshotPastes);
         if (snapshotTracked.length > 0) setTrackedMentions(snapshotTracked);
         if (snapshotTray.length > 0) setTrayContextRefs(snapshotTray);
+        if (snapshotVoiceDictated) setVoiceDictated(true);
       },
+      ...(snapshotVoiceDictated ? { voiceDictation: true as const } : {}),
     };
 
     const result = props.onSend(text, attachmentIds, contextRefs, sessionModelOverride, composerControl);
@@ -726,6 +736,7 @@ export function BotComposer(props: BotComposerProps) {
       setPastes([]);
       setTrackedMentions([]);
       setTrayContextRefs([]);
+      setVoiceDictated(false);
       setSyntheticSlashOpen(false);
       setPaletteDismissedFor(undefined);
       setHistoryIndex(-1);

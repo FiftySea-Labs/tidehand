@@ -45,6 +45,17 @@ export const browserReadSchema = z.strictObject({
 export const browserScreenshotSchema = z.strictObject({
   tabId: z.string().trim().min(1).max(120).optional(),
   fullPage: z.boolean().optional().describe('Capture full scrollable page (default false).'),
+  format: z
+    .enum(['png', 'jpeg'])
+    .optional()
+    .describe('Optional image format (defaults to png, auto-compressing to jpeg when > 4.5 MiB).'),
+  quality: z
+    .number()
+    .int()
+    .min(40)
+    .max(95)
+    .optional()
+    .describe('JPEG quality (40-95) when format is "jpeg" (default 82).'),
 });
 
 export const browserTabsSchema = z.strictObject({

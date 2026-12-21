@@ -422,6 +422,14 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       effectiveInput = normalizedContext ? { ...restInput, clientContext: normalizedContext } : restInput;
     }
 
+    if (
+      (action === 'conversations.send' || action === 'runs.steerActive') &&
+      Object.hasOwn(effectiveInput, 'voiceDictation')
+    ) {
+      const { voiceDictation: rawVoiceDictation, ...restInput } = effectiveInput;
+      effectiveInput = rawVoiceDictation === true ? { ...restInput, voiceDictation: true } : restInput;
+    }
+
     const execute = async (): Promise<HostResponse> => {
       const nativeResult = await executeGatewayNativeAction(action, effectiveInput, device, policy);
       let response: HostResponse;

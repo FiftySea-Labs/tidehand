@@ -27,6 +27,8 @@ export interface BotComposerSendControl {
   isExtrasClean: () => boolean;
   clearExtras: () => void;
   restoreExtras: () => void;
+  /** Literal `true` when the submitted draft included voice-dictated text. */
+  voiceDictation?: true;
 }
 
 export interface CreateBotOptimisticSendOptions {
@@ -262,6 +264,7 @@ export function createBotOptimisticSend(options: CreateBotOptimisticSendOptions)
         ...(finalIds.length ? { attachmentIds: finalIds } : {}),
         ...(mergedContextRefs.length ? { contextRefs: mergedContextRefs } : {}),
         ...(replyId ? { replyToMessageId: replyId } : {}),
+        ...(composerControl?.voiceDictation === true ? { voiceDictation: true } : {}),
         ...(!effectiveSessionId && sessionModelOverride ? { sessionModelOverride } : {}),
       });
 

@@ -93,14 +93,40 @@ function isRawBlockDevicePath(candidate: string): boolean {
   return false;
 }
 
-function isCatastrophicDeletionTarget(candidate: string): boolean {
+const TRAILING_WILDCARD_RE = /^(.*?)(?:\/(?:\*\*?|\.\*|\*\.\*))$/;
+const BARE_WILDCARD_RE = /^(?:\*\*?|\.\*|\*\.\*|\.)$/;
+
+function stripWildcardSuffix(target: string): string {
+  if (BARE_WILDCARD_RE.test(target)) return '.';
+  const match = TRAILING_WILDCARD_RE.exec(target);
+  if (!match) return target;
+  const prefix = match[1] ?? '';
+  if (!prefix) return '/';
+  if (/^[A-Za-z]:$/.test(prefix)) return `${prefix}/`;
+  return prefix;
+}
+
+function resolveCandidateWithCwd(rawTarget: string, effectiveCwd?: string): string {
+  if (!effectiveCwd) return rawTarget;
+  const stripped = stripWildcardSuffix(rawTarget);
+  if (stripped === '.') return effectiveCwd;
+  if (stripped.startsWith('/') || stripped.startsWith('~') || stripped.startsWith('$') || /^[A-Za-z]:/.test(stripped)) {
+    return stripped;
+  }
+  const base = effectiveCwd.replace(/\/+$/, '') || '/';
+  return posix.normalize(`${base}/${stripped}`);
+}
+
+function isCatastrophicDeletionTarget(candidate: string, effectiveCwd?: string): boolean {
   const raw = candidate.replace(/\\/g, '/').trim();
   if (!raw) return false;
   const rawTrimmed = raw.replace(/\/+$/, '') || '/';
-  const normalized = normalizeSafetyPath(raw);
+  const wildcardStripped = stripWildcardSuffix(rawTrimmed);
+  const resolvedWithCwd = resolveCandidateWithCwd(rawTrimmed, effectiveCwd);
+  const normalized = normalizeSafetyPath(wildcardStripped === '.' && effectiveCwd ? effectiveCwd : wildcardStripped);
   const home = normalizedHostHomeDir();
 
-  for (const target of [rawTrimmed, normalized]) {
+  for (const target of [rawTrimmed, wildcardStripped, resolvedWithCwd, normalized]) {
     if (
       target === '/' ||
       target === '/*' ||
@@ -121,12 +147,12 @@ function isCatastrophicDeletionTarget(candidate: string): boolean {
       (home && home !== '/' && (target === home || target === `${home}/*`)) ||
       /^\$\{?HOME\}?(?:\/\*?)?$/.test(target) ||
       /^\.\.(?:\/\.\.)*$/.test(target) ||
-      /^[A-Za-z]:(?:\/\*?)?$/i.test(target)
+      /^[A-Za-z]:(?:\/?(?:\*\*?|\.\*|\*\.\*))?$/i.test(target)
     ) {
       return true;
     }
   }
-  return isProtectedSystemPath(normalized);
+  return isProtectedSystemPath(normalized) || (effectiveCwd ? isProtectedSystemPath(resolvedWithCwd) : false);
 }
 
 function isCatastrophicDiskutilArgs(args: readonly string[]): boolean {
@@ -320,11 +346,43 @@ function normalizeScriptingInterpreterBin(bin: string): string {
 
 function extractInlineQuotedSnippets(payload: string): string[] {
   const snippets: string[] = [];
-  const re = /(['"])((?:\\.|(?!\1)[^\\]){3,500})\1/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(payload)) !== null) {
-    if (match[2]) snippets.push(match[2].replace(/\\(['"\\])/g, '$1'));
-  }
+  // Balanced scanner that handles nested single/double quotes and escaped quotes without
+  // truncating nested payloads like `python3 -c 'import shutil; shutil.rmtree("/")'`.
+  const scanBalancedQuotes = (text: string, depth: number) => {
+    if (depth > 3) return;
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i]!;
+      if (ch === "'" || ch === '"') {
+        const delim = ch;
+        let j = i + 1;
+        let inner = '';
+        while (j < text.length) {
+          const cur = text[j]!;
+          if (cur === '\\' && j + 1 < text.length) {
+            inner += text[j + 1]!;
+            j += 2;
+            continue;
+          }
+          if (cur === delim) {
+            j += 1;
+            break;
+          }
+          inner += cur;
+          j += 1;
+        }
+        if (inner.length >= 3 && inner.length <= 1000) {
+          snippets.push(inner);
+          scanBalancedQuotes(inner, depth + 1);
+        }
+        i = j;
+        continue;
+      }
+      i += 1;
+    }
+  };
+  scanBalancedQuotes(payload, 0);
+
   // Also reconstruct argv-style array literals such as `subprocess.run(['rm', '-rf', '/'])`.
   const arrayRe = /\[([^\]]{2,500})\]/g;
   let arrMatch: RegExpExecArray | null;
@@ -341,7 +399,7 @@ function extractInlineQuotedSnippets(payload: string): string[] {
       snippets.push(items.join(' '));
     }
   }
-  return snippets;
+  return [...new Set(snippets)];
 }
 
 function inspectScriptingInterpreterPayload(
@@ -389,11 +447,85 @@ function inspectScriptingInterpreterPayload(
   }
 }
 
+function extractPosixOperands(args: readonly string[]): string[] {
+  const operands: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) continue;
+    operands.push(arg);
+  }
+  return operands;
+}
+
+function extractWindowsDeleteOperands(args: readonly string[]): string[] {
+  const operands: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    // Windows & MSYS2 style switches: `/s`, `/q`, `//s`, `//q`, `-f`
+    if (!afterDoubleDash && (/^\/\/?[A-Za-z](?::|$)/.test(arg) || arg.startsWith('-'))) {
+      continue;
+    }
+    operands.push(arg);
+  }
+  return operands;
+}
+
+function extractCmdNestedCommand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (/^\/\/?[ckr]$/i.test(arg)) {
+      const rest = args
+        .slice(i + 1)
+        .join(' ')
+        .trim();
+      return rest || undefined;
+    }
+  }
+  return undefined;
+}
+
+function resolveNextCwd(currentCwd: string | undefined, seg: ShellSegment, inCmdContext: boolean): string | undefined {
+  if (seg.bin !== 'cd' && seg.bin !== 'chdir' && seg.bin !== 'pushd') return currentCwd;
+  const targets: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of seg.args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) continue;
+    // Treat `/d` or MSYS2 `//d` as a switch ONLY in CMD context; on POSIX `//d` is a real path.
+    if (inCmdContext && !afterDoubleDash && /^\/\/?d$/i.test(arg)) continue;
+    targets.push(arg);
+  }
+  const dest = targets[0];
+  if (!dest) return normalizedHostHomeDir() ?? '~';
+  const raw = dest.replace(/\\/g, '/').trim();
+  if (!raw) return currentCwd;
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) {
+    return normalizeSafetyPath(raw);
+  }
+  if (currentCwd) {
+    return posix.normalize(`${currentCwd.replace(/\/+$/, '') || '/'}/${raw}`);
+  }
+  return raw;
+}
+
 function checkSegmentCatastrophic(
   seg: ShellSegment,
   workspaceRoot: string | undefined,
   catastrophicReasons: string[],
   depth: number,
+  effectiveCwd?: string,
+  inCmdContext = false,
 ): void {
   const { bin, args } = seg;
 
@@ -434,10 +566,38 @@ function checkSegmentCatastrophic(
   }
 
   if (bin === 'rm' || bin === 'rmdir') {
-    const operands = args.filter((a) => !a.startsWith('-'));
+    const operands = inCmdContext ? extractWindowsDeleteOperands(args) : extractPosixOperands(args);
     for (const op of operands) {
-      if (isCatastrophicDeletionTarget(op)) {
+      if (isCatastrophicDeletionTarget(op, effectiveCwd)) {
         catastrophicReasons.push(`Catastrophic deletion target blocked: ${op}`);
+      }
+    }
+  }
+
+  if (bin === 'rd' || bin === 'del' || bin === 'erase') {
+    const operands = extractWindowsDeleteOperands(args);
+    for (const op of operands) {
+      if (isCatastrophicDeletionTarget(op, effectiveCwd)) {
+        catastrophicReasons.push(`Catastrophic Windows deletion target blocked (${bin}): ${op}`);
+      }
+    }
+  }
+
+  if (bin === 'cmd') {
+    const inner = extractCmdNestedCommand(args);
+    if (inner) {
+      if (depth >= MAX_NESTED_SHELL_INSPECT_DEPTH) {
+        catastrophicReasons.push('Nested cmd shell exceeded maximum inspection depth');
+      } else {
+        // In Windows CMD syntax, `\` is a path separator rather than a POSIX escape character;
+        // normalize backslashes before POSIX tokenization so `C:\*.*` is not mangled into `C:*.*`.
+        const normalizedInner = inner.replace(/\\/g, '/');
+        const nested = assessShellCommandInternal(normalizedInner, workspaceRoot, depth + 1, effectiveCwd, true);
+        if (nested.catastrophic) {
+          for (const reason of nested.catastrophicReasons) {
+            catastrophicReasons.push(`Nested cmd: ${reason}`);
+          }
+        }
       }
     }
   }
@@ -828,6 +988,8 @@ function assessShellCommandInternal(
   command: string,
   workspaceRoot: string | undefined,
   depth: number,
+  initialCwd?: string,
+  inCmdContext = false,
 ): ShellRiskAssessment {
   const trimmed = command.trim();
   const reasons: string[] = [];
@@ -1000,9 +1162,11 @@ function assessShellCommandInternal(
     }
   }
 
+  let effectiveCwd = initialCwd;
   for (const seg of segments) {
     checkSegmentDanger(seg, workspaceRoot, reasons);
-    checkSegmentCatastrophic(seg, workspaceRoot, catastrophicReasons, depth);
+    checkSegmentCatastrophic(seg, workspaceRoot, catastrophicReasons, depth, effectiveCwd, inCmdContext);
+    effectiveCwd = resolveNextCwd(effectiveCwd, seg, inCmdContext);
   }
 
   const uniqueCatastrophic = [...new Set(catastrophicReasons)];

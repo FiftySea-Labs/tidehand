@@ -7,7 +7,7 @@ import {
 } from '../../shared/host';
 import { routeStrategy, type RouteQuota } from '../../shared/model-routing';
 import { ANTIGRAVITY_QUOTA_CACHE_TTL_MS } from './antigravity-quota';
-import { enrichStoredModel, resolveStoreDataRoot } from './metadata-catalog';
+import { enrichStoredModel, resolveModelMetadata, resolveStoreDataRoot } from './metadata-catalog';
 import { effectiveRoute } from './time-rules';
 import { catalogIdentity, modelRoutes, providerDataDomain } from './provider-pools';
 import { selectRouteMembers, type DispatchPick } from './route-allocation';
@@ -144,12 +144,39 @@ export function modelSupportsTools(connection: Connection | undefined, model: Mo
 }
 
 /**
- * Returns true only when a model explicitly declares `images === false` (via user override
- * or catalog metadata), preserving `undefined` for custom gateways whose vision support is unknown.
+ * Resolves effective vision capability for a model using user override -> stored catalog
+ * flag -> bundled metadata catalog fallback, preserving `undefined` for custom gateways.
  */
-export function modelExplicitlyRejectsImages(model: Model | undefined): boolean {
-  if (!model) return false;
-  return (model.overrides?.images ?? model.images) === false;
+export function resolveEffectiveModelVisionSupport(
+  model: Model | undefined,
+  connection?: Connection,
+  dataRoot?: string,
+): boolean | undefined {
+  if (!model) return undefined;
+  if (typeof model.overrides?.images === 'boolean') return model.overrides.images;
+  if (typeof model.images === 'boolean') return model.images;
+  if (!connection) return undefined;
+  const meta = resolveModelMetadata({
+    modelId: model.modelId,
+    presetId: connection.presetId,
+    baseUrl: connection.baseUrl,
+    modelKey: model.modelKey,
+    dataRoot,
+  });
+  return meta?.images;
+}
+
+/**
+ * Returns true only when a model explicitly declares `images === false` (via user override,
+ * stored metadata, or bundled catalog metadata), preserving `undefined` for custom gateways
+ * whose vision support is unknown.
+ */
+export function modelExplicitlyRejectsImages(
+  model: Model | undefined,
+  connection?: Connection,
+  dataRoot?: string,
+): boolean {
+  return resolveEffectiveModelVisionSupport(model, connection, dataRoot) === false;
 }
 
 export function destination(connection: Connection): string {
