@@ -470,4 +470,8 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.trustedLanPathPlaceholder': 'Optional path prefix (e.g. /printer/)',
   'desktop.projects.trustedLanAddBtn': 'Add',
   'desktop.projects.trustedLanDeleteBtn': 'Remove endpoint',
+  'desktop.projects.toolPacksSectionTitle': 'Tool & device MCP bridges',
+  'desktop.projects.packImportBtn': 'Import pack',
+  'desktop.projects.packImportPlaceholder': 'Paste exported Scenario Pack JSON…',
+  'desktop.projects.packImportedToast': 'Imported scenario pack: {name}',
 });

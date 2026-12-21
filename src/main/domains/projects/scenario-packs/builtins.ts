@@ -386,8 +386,22 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
       {
         id: 'tidehand.viewer.3d-mesh',
         kind: 'viewer',
-        name: '3D Mesh Viewer (STL / 3MF / OBJ)',
+        name: '3D Mesh Viewer (STL / OBJ)',
         reason: 'Inspect 3D models offline with bounding-box dimensions.',
+        optional: true,
+      },
+      {
+        id: 'tidehand.viewer.eda-kicad',
+        kind: 'viewer',
+        name: 'KiCad & Gerber Viewer',
+        reason: 'Inspect PCB copper layers, schematics, and Gerbers offline.',
+        optional: true,
+      },
+      {
+        id: 'tidehand.extractor.cad-eda',
+        kind: 'extractor',
+        name: 'CAD & EDA Metadata Extractor',
+        reason: 'Index STL dimensions, G-code slicer metrics, and KiCad board summaries.',
         optional: true,
       },
       {
@@ -395,6 +409,13 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         kind: 'mcp',
         name: '3D Printer LAN Bridge (Moonraker / OctoPrint)',
         reason: 'Monitor print progress and webcam snapshots with approval-gated controls.',
+        optional: true,
+      },
+      {
+        id: 'tidehand.mcp.hardware-bench',
+        kind: 'mcp',
+        name: 'Hardware Bench & Serial/CAD Bridge',
+        reason: 'List USB serial ports and invoke local CAD/EDA CLIs without Full Access shell.',
         optional: true,
       },
     ],
@@ -545,6 +566,15 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
       allowShell: true,
       allowWebSearch: true,
     },
+    recommendedPlugins: [
+      {
+        id: 'tidehand.mcp.academic-arxiv',
+        kind: 'mcp',
+        name: 'Academic Citation & BibTeX Bridge',
+        reason: 'Format clean BibTeX entries for manuscripts via local MCP.',
+        optional: true,
+      },
+    ],
     source: 'builtin',
   },
   {

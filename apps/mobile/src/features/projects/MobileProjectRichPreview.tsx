@@ -383,13 +383,27 @@ export function MobileProjectRichPreview(props: {
     );
   }
 
-  // Fallback for unknown binaries or offline rich files
+  // Fallback for unknown binaries, plugin-backed desktop viewers, or offline rich files
   return (
     <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
       <Text style={[styles.title, { color: c.text }]}>{file.name}</Text>
       <Text style={[styles.meta, { color: c.muted }]}>
         {formatProjectFileBytes(file.size)} · {error || tMobile(language, 'mobile.projects.readOnlyHint')}
       </Text>
+      {file.sidecarSummary ? (
+        <View
+          style={{
+            borderLeftWidth: 1.5,
+            borderLeftColor: c.fieldBorder,
+            paddingLeft: 10,
+            marginVertical: 4,
+          }}
+        >
+          <Text selectable style={[styles.meta, { color: c.text, lineHeight: 18 }]}>
+            {file.sidecarSummary}
+          </Text>
+        </View>
+      ) : null}
       {isOnline && onDownloadMedia && !oversized ? (
         <Pressable
           disabled={sharing}

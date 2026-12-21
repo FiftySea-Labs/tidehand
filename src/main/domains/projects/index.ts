@@ -54,6 +54,8 @@ import {
   recordSessionFileReference,
 } from './lifecycle';
 import { listProjectSchedules } from './schedules';
+import type { InstalledScenarioPackRecord } from '../../../shared/scenario-packs';
+import { validateScenarioPackImportBundle } from './scenario-packs';
 import {
   DEFAULT_SCENARIO_PACK_REGISTRY,
   exportSanitizedScenarioPack,
@@ -221,6 +223,17 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     debounceMs: options.indexerDebounceMs,
     now: nowFn,
   });
+
+  // Hydrate persisted user-imported Scenario Packs into the process registry.
+  for (const row of store.list<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs)) {
+    if (row?.pack?.id) {
+      try {
+        DEFAULT_SCENARIO_PACK_REGISTRY.register({ ...row.pack, source: 'installed' });
+      } catch {
+        // Ignore malformed legacy rows safely.
+      }
+    }
+  }
 
   const projectWatcher = createProjectWatcher({
     debounceMs: options.watcherDebounceMs,
@@ -1009,6 +1022,32 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
           nowMs: nowFn(),
         }),
       };
+    },
+    'projects.templates.importPack': (input) => {
+      assertOwnerDirectOrigin(input);
+      const pack = validateScenarioPackImportBundle(input.bundle ?? input.pack ?? input);
+      const now = nowFn();
+      const existing = store.get<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs, pack.id);
+      const record: InstalledScenarioPackRecord = {
+        id: pack.id,
+        pack,
+        importedAt: existing?.importedAt ?? now,
+        updatedAt: now,
+      };
+      store.put<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs, record);
+      DEFAULT_SCENARIO_PACK_REGISTRY.register(pack);
+      notify();
+      return { pack: DEFAULT_SCENARIO_PACK_REGISTRY.list().find((item) => item.id === pack.id) };
+    },
+    'projects.templates.deletePack': (input) => {
+      assertOwnerDirectOrigin(input);
+      const packId = text(input.templateId ?? input.id, 'templateId', 64);
+      const existing = store.get<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs, packId);
+      if (!existing) return { deleted: false };
+      store.remove(STORE_TABLES.installed_scenario_packs, packId);
+      DEFAULT_SCENARIO_PACK_REGISTRY.unregister(packId);
+      notify();
+      return { deleted: true, id: packId };
     },
     'projects.config.exportBundle': (input) => {
       assertOwnerDirectOrigin(input);

@@ -835,6 +835,8 @@ export const PROJECT_OWNER_ONLY_ACTIONS = [
   'projects.config.importBundle',
   'projects.templates.apply',
   'projects.templates.exportPack',
+  'projects.templates.importPack',
+  'projects.templates.deletePack',
   'projects.index.rebuild',
   'projects.hostDirs.list',
   'projects.hostDirs.create',

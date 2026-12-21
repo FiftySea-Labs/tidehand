@@ -10,6 +10,7 @@ export interface ScenarioPackRegistry {
    * Returns a disposer function that restores the prior entry (if any).
    */
   register(pack: ScenarioPackManifestV1): () => void;
+  unregister(id: string): boolean;
   get(id: string): ScenarioPackManifestV1 | undefined;
   list(options?: { category?: ScenarioPackCategory }): ScenarioPackSummary[];
   resolveDefaultIdentity(templateId?: string): { icon: string; color: string } | undefined;
@@ -63,6 +64,11 @@ export function createScenarioPackRegistry(seed: readonly ScenarioPackManifestV1
         if (previous) packs.set(id, previous);
         else packs.delete(id);
       };
+    },
+    unregister(id: string): boolean {
+      const target = packs.get(id.trim());
+      if (!target || target.source === 'builtin') return false;
+      return packs.delete(id.trim());
     },
     get(id: string): ScenarioPackManifestV1 | undefined {
       return packs.get(id.trim());

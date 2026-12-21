@@ -805,7 +805,14 @@ export function createDomains(
           ...summary,
         };
       },
-      ...createPluginAndLanHandlers({ store, pluginManager, projects }),
+      ...createPluginAndLanHandlers({
+        store,
+        dataRoot: root,
+        pluginManager,
+        projects,
+        saveMcpServer: (payload) => Promise.resolve(mcp.handlers['tools.save']!(payload) as Data),
+        deleteMcpServer: (payload) => Promise.resolve(mcp.handlers['tools.delete']!(payload) as Data),
+      }),
     },
     bindRuntimePorts(ports) {
       if (ports.scheduleChangeHook) bridges.scheduleChange = ports.scheduleChangeHook;

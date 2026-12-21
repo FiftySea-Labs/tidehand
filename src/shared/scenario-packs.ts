@@ -14,6 +14,7 @@ import {
   type SharedStaticKey,
   type SupportedLocale,
 } from '@tidehand/i18n';
+import type { Item } from './host';
 import type { ProjectAutomationsManifestV1, ProjectDirectoryPropertySchema, ProjectQuickAction } from './projects';
 
 export const SCENARIO_PACK_SCHEMA_VERSION = 1;
@@ -116,6 +117,13 @@ export interface ScenarioPackExportBundleV1 {
   exportedAt: number;
   sourceTemplateId?: string;
   pack: Omit<ScenarioPackManifestV1, 'source'>;
+}
+
+export interface InstalledScenarioPackRecord extends Item {
+  id: string;
+  pack: ScenarioPackManifestV1;
+  importedAt: number;
+  updatedAt: number;
 }
 
 /**

@@ -252,6 +252,8 @@ const REMOTE_ACTION_SPECS = {
   'projects.templates.list': capRead('projects-v1'),
   'projects.templates.apply': capWrite('projects-v1'),
   'projects.templates.exportPack': capRead('projects-v1'),
+  'projects.templates.importPack': capWrite('projects-v1'),
+  'projects.templates.deletePack': capWrite('projects-v1'),
   'projects.files.classify': capRead('projects-v1'),
   'projects.files.listDir': capRead('projects-v1', { timeoutMs: 12_000 }),
   'projects.files.read': capRead('projects-v1', { timeoutMs: 15_000 }),

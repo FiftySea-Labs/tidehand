@@ -157,6 +157,16 @@ export function ProjectPluginViewerStage(props: {
               </div>
             </div>
           </div>
+          <Show when={props.file.sidecarSummary}>
+            {(summary) => (
+              <pre
+                class="project-pack-preview-rail"
+                style={{ 'white-space': 'pre-wrap', 'margin-bottom': '12px', 'font-family': 'inherit' }}
+              >
+                {summary()}
+              </pre>
+            )}
+          </Show>
           <Show
             when={matchingInstallableViewer()}
             fallback={

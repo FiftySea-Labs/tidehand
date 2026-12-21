@@ -106,6 +106,46 @@ describe('Scenario Packs registry, scaffolding, post-creation apply, and sanitiz
       assert.ok(exported.bundle.pack.scaffold.immutableDirs.includes('01-Datasheets'));
       assert.equal(serialized.includes('CONFIDENTIAL_PINOUT_TEXT'), false);
       assert.equal(serialized.includes(root), false);
+
+      // 3. Round-trip import exported Scenario Pack -> persists in SQLite -> hydrates -> deletes cleanly.
+      const imported = (await projects.handlers['projects.templates.importPack']({
+        bundle: exported.bundle,
+      })) as { pack: { id: string; source: string } };
+      assert.equal(imported.pack.source, 'installed');
+      assert.ok(DEFAULT_SCENARIO_PACK_REGISTRY.get(imported.pack.id));
+
+      // Reject unsafe path traversal / .tidehand / .env in imported packs.
+      assert.throws(() =>
+        projects.handlers['projects.templates.importPack']({
+          bundle: {
+            schemaVersion: 1,
+            id: 'evil.pack',
+            name: 'Evil',
+            scaffold: { directories: ['../outside'], immutableDirs: [], actions: [] },
+          },
+        }),
+      );
+      assert.throws(() =>
+        projects.handlers['projects.templates.importPack']({
+          bundle: {
+            schemaVersion: 1,
+            id: 'evil.env',
+            name: 'Evil Env',
+            scaffold: {
+              directories: [],
+              immutableDirs: [],
+              seedFiles: [{ relPath: '.env.local', content: 'x=1' }],
+              actions: [],
+            },
+          },
+        }),
+      );
+
+      const deleted = (await projects.handlers['projects.templates.deletePack']({
+        templateId: imported.pack.id,
+      })) as { deleted: boolean };
+      assert.equal(deleted.deleted, true);
+      assert.equal(DEFAULT_SCENARIO_PACK_REGISTRY.get(imported.pack.id), undefined);
     } finally {
       projects.closeWatchers();
       store.close();

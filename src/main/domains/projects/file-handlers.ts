@@ -164,6 +164,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         isRemote: access.isRemote,
         canWrite: access.canWrite,
         excludedSubdirs: access.excludedSubdirs,
+        dataRoot,
       });
     },
     'projects.files.pdfInfo': async (input) => {

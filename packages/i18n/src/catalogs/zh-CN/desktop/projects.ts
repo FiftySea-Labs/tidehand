@@ -458,4 +458,8 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.trustedLanPathPlaceholder': '可选路径前缀（如 /printer/）',
   'desktop.projects.trustedLanAddBtn': '添加',
   'desktop.projects.trustedLanDeleteBtn': '移除端点',
+  'desktop.projects.toolPacksSectionTitle': '硬件与领域 MCP 工具包',
+  'desktop.projects.packImportBtn': '导入场景包',
+  'desktop.projects.packImportPlaceholder': '粘贴导出的场景包 JSON…',
+  'desktop.projects.packImportedToast': '已导入场景包：{name}',
 });

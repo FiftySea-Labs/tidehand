@@ -25,6 +25,11 @@ import {
   VIEWER_3D_MESH_ESTIMATED_BYTES,
   VIEWER_3D_MESH_PACKAGE_SHA256,
 } from './viewer-3d-mesh-bundle';
+import {
+  VIEWER_EDA_KICAD_BUNDLE_FILES,
+  VIEWER_EDA_KICAD_ESTIMATED_BYTES,
+  VIEWER_EDA_KICAD_PACKAGE_SHA256,
+} from './viewer-eda-kicad-bundle';
 
 const RECEIPT_FILENAME = 'receipt.json';
 const MAX_3D_MESH_BYTES = 50 * 1024 * 1024;
@@ -65,6 +70,21 @@ export const BUILTIN_INSTALLABLE_PLUGINS: readonly PluginCatalogSpec[] = Object.
     mobileSupport: 'webview',
     packageSha256: VIEWER_3D_MESH_PACKAGE_SHA256,
     bundleFiles: VIEWER_3D_MESH_BUNDLE_FILES,
+  },
+  {
+    id: 'tidehand.viewer.eda-kicad',
+    kind: 'viewer',
+    version: '1.0.0',
+    name: 'KiCad & Gerber Viewer (PCB / SCH / GBR)',
+    description: 'Offline sandboxed EDA viewer with copper/edge layer toggles, pan/zoom, and board dimensions.',
+    extensions: ['.kicad_pcb', '.kicad_sch', '.gbr'],
+    estimatedBytes: VIEWER_EDA_KICAD_ESTIMATED_BYTES,
+    maxFileBytes: MAX_3D_MESH_BYTES,
+    entry: 'index.html',
+    cspProfile: 'offline_strict',
+    mobileSupport: 'host_snapshot',
+    packageSha256: VIEWER_EDA_KICAD_PACKAGE_SHA256,
+    bundleFiles: VIEWER_EDA_KICAD_BUNDLE_FILES,
   },
   {
     id: 'tidehand.extractor.cad-eda',

@@ -1,17 +1,21 @@
-import { HostError, type Handlers, type Store } from '../../../shared/host';
+import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
 import { registerViewerFileToken } from '../../desktop/viewer-sandbox';
 import type { createProjectsDomain } from '../projects';
 import { evaluateProjectAutomationsConsent } from '../projects';
 import { DEFAULT_SCENARIO_PACK_REGISTRY } from '../projects/scenario-packs';
 import { deleteTrustedLanEndpoint, listTrustedLanEndpoints, saveTrustedLanEndpoint } from '../trusted-lan';
 import type { PluginManager } from './manager';
+import { installToolPackMcp, listToolPacksCatalog, uninstallToolPackMcp } from './tool-packs';
 
 export function createPluginAndLanHandlers(deps: {
   store: Store;
+  dataRoot?: string;
   pluginManager?: PluginManager;
   projects: ReturnType<typeof createProjectsDomain>;
+  saveMcpServer?: (payload: Data) => Promise<Data>;
+  deleteMcpServer?: (payload: Data) => Promise<Data>;
 }): Handlers {
-  const { store, pluginManager, projects } = deps;
+  const { store, dataRoot, pluginManager, projects, saveMcpServer, deleteMcpServer } = deps;
 
   return {
     'trustedLan.list': () => ({
@@ -60,6 +64,37 @@ export function createPluginAndLanHandlers(deps: {
       const pluginId = typeof input.pluginId === 'string' ? input.pluginId.trim() : '';
       return { uninstalled: pluginId ? pluginManager.uninstall(pluginId) : false };
     },
+    'toolPacks.catalog.list': () => ({
+      toolPacks: listToolPacksCatalog(store),
+    }),
+    'toolPacks.install': async (input) => {
+      if (!dataRoot || !saveMcpServer) throw new HostError('PLUGIN_MANAGER_UNAVAILABLE');
+      const packId = typeof input.packId === 'string' ? input.packId.trim() : '';
+      if (!packId) throw new HostError('INVALID_FIELD', { field: 'packId' });
+      const env =
+        input.env && typeof input.env === 'object' && !Array.isArray(input.env)
+          ? Object.fromEntries(
+              Object.entries(input.env as Record<string, unknown>).filter(
+                (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0,
+              ),
+            )
+          : undefined;
+      const secrets =
+        input.secrets && typeof input.secrets === 'object' && !Array.isArray(input.secrets)
+          ? Object.fromEntries(
+              Object.entries(input.secrets as Record<string, unknown>).filter(
+                (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0,
+              ),
+            )
+          : undefined;
+      return installToolPackMcp({ store, dataRoot, packId, env, secrets, saveMcpServer });
+    },
+    'toolPacks.uninstall': async (input) => {
+      if (!dataRoot || !deleteMcpServer) throw new HostError('PLUGIN_MANAGER_UNAVAILABLE');
+      const packId = typeof input.packId === 'string' ? input.packId.trim() : '';
+      if (!packId) throw new HostError('INVALID_FIELD', { field: 'packId' });
+      return uninstallToolPackMcp({ store, dataRoot, packId, deleteMcpServer });
+    },
     'viewerSandbox.openProjectFile': (input) => {
       if (!pluginManager) throw new HostError('PLUGIN_MANAGER_UNAVAILABLE');
       const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
@@ -95,19 +130,25 @@ export function createPluginAndLanHandlers(deps: {
       const pack = project.templateId ? DEFAULT_SCENARIO_PACK_REGISTRY.get(project.templateId) : undefined;
       const catalog = pluginManager ? pluginManager.listCatalog() : [];
       const catalogById = new Map(catalog.map((c) => [c.id, c]));
+      const toolPacks = listToolPacksCatalog(store);
+      const toolPackById = new Map(toolPacks.map((tp) => [tp.id, tp]));
       const missingRecommendedPlugins = (pack?.recommendedPlugins ?? [])
         .filter((rec) => {
           const entry = catalogById.get(rec.id);
-          return !(entry?.installed && entry.enabled);
+          if (entry) return !(entry.installed && entry.enabled);
+          const tp = toolPackById.get(rec.id);
+          if (tp) return !tp.installed;
+          return true;
         })
         .map((rec) => {
           const entry = catalogById.get(rec.id);
+          const tp = toolPackById.get(rec.id);
           return {
             id: rec.id,
             kind: rec.kind,
             name: rec.name,
             reason: rec.reason,
-            ...(entry ? { installablePluginId: entry.id } : {}),
+            ...(entry ? { installablePluginId: entry.id } : tp ? { installablePluginId: tp.id } : {}),
           };
         });
       const trustedLanCount = listTrustedLanEndpoints(store).filter((e) => e.enabled).length;

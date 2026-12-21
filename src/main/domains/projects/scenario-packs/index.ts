@@ -3,6 +3,7 @@ export {
   exportSanitizedScenarioPack,
   scaffoldScenarioPack,
   type ScaffoldScenarioPackResult,
+  validateScenarioPackImportBundle,
 } from './executor';
 export {
   createScenarioPackRegistry,

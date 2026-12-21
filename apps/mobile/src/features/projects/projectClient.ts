@@ -125,12 +125,14 @@ export interface MobileProjectFileReadResult {
   dataUrl?: string;
   frontmatter?: Record<string, MobileProjectFrontmatterValue>;
   csvPreview?: { headers: string[]; rows: string[][]; totalRows: number; truncated: boolean };
+  sidecarSummary?: string;
   capability: {
     relPath: string;
     tier: 'editable' | 'view_only' | 'external_only';
     editable: boolean;
     aiReadOnly: boolean;
     companionNotesRelPath?: string;
+    viewerPluginId?: string;
   };
 }
 

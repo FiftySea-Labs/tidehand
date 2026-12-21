@@ -384,6 +384,7 @@ export interface ProjectFileReadResult {
   truncated?: boolean;
   frontmatter?: Record<string, string | string[] | number | boolean>;
   csvPreview?: ProjectCsvPreview;
+  sidecarSummary?: string;
   capability: ProjectFileCapabilityInfo;
 }
 

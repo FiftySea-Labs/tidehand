@@ -77,6 +77,27 @@ describe('PluginManager lifecycle, SHA-256 receipt verification, and registry in
       assert.equal(extractorRegistry.findForExt('.stl')?.id, 'tidehand.extractor.cad-eda');
       assert.equal(extractorRegistry.findForExt('.gcode')?.id, 'tidehand.extractor.cad-eda');
 
+      // Installing KiCad/Gerber viewer upgrades .kicad_pcb & .gbr to view_only and restores on uninstall.
+      writeFileSync(join(projectRoot, 'board.kicad_pcb'), '(kicad_pcb (version 20240108))');
+      manager.install('tidehand.viewer.eda-kicad');
+      const pcbWithViewer = classifyProjectFileCapability({
+        rootPath: projectRoot,
+        relPath: 'board.kicad_pcb',
+        sizeBytes: 32,
+        registry: formatRegistry,
+      });
+      assert.equal(pcbWithViewer.tier, 'view_only');
+      assert.equal(pcbWithViewer.viewerPluginId, 'tidehand.viewer.eda-kicad');
+      manager.uninstall('tidehand.viewer.eda-kicad');
+      const pcbRestored = classifyProjectFileCapability({
+        rootPath: projectRoot,
+        relPath: 'board.kicad_pcb',
+        sizeBytes: 32,
+        registry: formatRegistry,
+      });
+      assert.equal(pcbRestored.tier, 'editable');
+      assert.equal(pcbRestored.viewerPluginId, undefined);
+
       // Startup hydration on a fresh manager re-registers enabled plugins after verifying disk receipt.
       const freshFormats = createFileFormatRegistry();
       const freshExtractors = createSidecarExtractorRegistry();
