@@ -269,7 +269,9 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
                 scrollEventThrottle={32}
                 style={{ maxHeight: isLiveThinking ? 120 : 280 }}
               >
-                <Text style={{ color: theme.colors.muted, fontSize: 13, lineHeight: 20 }}>{trimmedReasoning}</Text>
+                <Text selectable={!isLiveThinking} style={{ color: theme.colors.muted, fontSize: 13, lineHeight: 20 }}>
+                  {trimmedReasoning}
+                </Text>
               </ScrollView>
 
               {isLiveThinking && !pinnedToBottom && hasOverflow ? (
@@ -339,7 +341,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
           {timeline.map((entry) => {
             if (entry.kind === 'note') {
               return (
-                <Text key={entry.id} style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 19 }}>
+                <Text key={entry.id} selectable style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 19 }}>
                   {entry.text}
                 </Text>
               );

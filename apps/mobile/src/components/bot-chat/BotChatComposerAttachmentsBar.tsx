@@ -13,6 +13,7 @@ import { fileVisualMobileColor, fileVisualToMobileIcon } from '../WebBrandIcon';
 export interface BotChatComposerQuote {
   id: string;
   text: string;
+  isExcerpt?: boolean;
   imageUri?: string;
   imageName?: string;
 }
@@ -81,7 +82,7 @@ export function BotChatComposerAttachmentsBar(props: BotChatComposerAttachmentsB
           <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
             {editingMessageId
               ? tMobile(language, 'mobile.bots.editingMessageToResend')
-              : `${tMobile(language, 'mobile.bots.quoting')}${
+              : `${tMobile(language, quotedMessage?.isExcerpt ? 'mobile.bots.quotingExcerpt' : 'mobile.bots.quoting')}${
                   quotedMessage?.text.trim()
                     ? quotedMessage.text
                     : (quotedMessage?.imageName ?? tMobile(language, 'mobile.bots.image2'))

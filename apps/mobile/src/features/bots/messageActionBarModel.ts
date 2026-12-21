@@ -7,7 +7,14 @@ import type { MobileGroupMessage } from '../groups/groupChatStore';
 
 export type BotMessagePrimaryActionId = 'copy' | 'reply' | 'regenerate' | 'edit' | 'share' | 'more';
 
-export type BotMessageOverflowActionId = 'read_aloud' | 'inspect_run' | 'fork' | 'side_question' | 'rewind' | 'delete';
+export type BotMessageOverflowActionId =
+  | 'select_text'
+  | 'read_aloud'
+  | 'inspect_run'
+  | 'fork'
+  | 'side_question'
+  | 'rewind'
+  | 'delete';
 
 export interface BotMessageActionsInput {
   message:
@@ -29,7 +36,7 @@ export interface BotMessageActionsPlan {
   overflow: BotMessageOverflowActionId[];
 }
 
-export type GroupMessagePrimaryActionId = 'copy' | 'reply' | 'retry' | 'read_aloud' | 'share';
+export type GroupMessagePrimaryActionId = 'copy' | 'reply' | 'retry' | 'read_aloud' | 'share' | 'select_text';
 
 export interface GroupMessageActionsInput {
   message: Pick<MobileGroupMessage, 'id' | 'sender' | 'text' | 'attachments' | 'runId'> | null | undefined;
@@ -84,6 +91,7 @@ export function buildBotMessageActions(input: BotMessageActionsInput): BotMessag
     }
     if (hasText) primary.push('share');
 
+    if (hasText) overflow.push('select_text');
     if (hasSpokenText) overflow.push('read_aloud');
     if (message.runId) overflow.push('inspect_run');
     if (canCreateSession && hasBotAndSession) overflow.push('fork');
@@ -94,6 +102,7 @@ export function buildBotMessageActions(input: BotMessageActionsInput): BotMessag
     if (canChat && hasQuotableContent) primary.push('reply');
     if (canChat && !isStreaming && hasBotAndSession) primary.push('edit');
 
+    if (hasText) overflow.push('select_text');
     if (canChat && allowManageV1 && hasBotAndSession) overflow.push('side_question');
     if (canCreateSession && hasBotAndSession) overflow.push('fork');
     if (canChat && !isStreaming && hasBotAndSession) overflow.push('rewind');
@@ -128,9 +137,11 @@ export function buildGroupMessageActions(input: GroupMessageActionsInput): Group
     if (writable && message.runId) primary.push('retry');
     if (hasSpokenText) primary.push('read_aloud');
     if (hasText) primary.push('share');
+    if (hasText) primary.push('select_text');
   } else if (message.sender.kind === 'user') {
     if (hasText) primary.push('copy');
     if (writable && hasQuotableContent) primary.push('reply');
+    if (hasText) primary.push('select_text');
   }
 
   return { primary };

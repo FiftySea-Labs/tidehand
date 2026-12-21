@@ -1,6 +1,6 @@
 import { AvatarReference } from '../avatar/AvatarReference';
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
 import {
   formatCardActionDisplayText,
@@ -20,6 +20,11 @@ import type { useRemoteActions } from '../../context/RemoteAppContext';
 import type { A2uiSurfaceActionInput } from '../../features/attention/attentionStore';
 import type { MobileChatAttachment } from '../../features/bots/botChatStore';
 import { buildGroupMessageActions } from '../../features/bots/messageActionBarModel';
+import { buildMobileSelectionActionPlan } from '../../features/selection/selectionActionPlan';
+import {
+  MobileInlineSelectionContext,
+  type MobileInlineSelectionContextValue,
+} from '../../features/selection/selectionContext';
 import type { MobileShareSelectionState } from '../../features/bots/mobileConversationShareModel';
 import { isMobileActiveStreamingStatus } from '../../features/bots/streamSettleProjection';
 import { useStreamingReveal } from '../../features/bots/useStreamingReveal';
@@ -55,6 +60,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   onShareError: () => void;
   shareSelection?: MobileShareSelectionState;
   onQuoteReply: (msg: MobileGroupMessage) => void;
+  onQuoteSelection?: (msg: MobileGroupMessage, selectedText: string) => void;
+  onSelectText?: (msg: MobileGroupMessage) => void;
   onRetryBotReply: (runId: string) => void;
   onCancelMemberRun?: (runId: string) => Promise<void> | void;
   onDownloadAttachment: GroupRowActions['downloadAttachment'];
@@ -129,11 +136,14 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   );
 
   const onQuoteReply = props.onQuoteReply;
+  const onQuoteSelection = props.onQuoteSelection;
+  const onSelectText = props.onSelectText;
   const onShareMessage = props.onShareMessage;
   const onRetryBotReply = props.onRetryBotReply;
   const onReadAloudUnavailable = props.onReadAloudUnavailable;
   const onSubmitA2uiProp = props.onSubmitA2ui;
   const handleReplyPress = useCallback(() => onQuoteReply(msg), [msg, onQuoteReply]);
+  const handleSelectTextPress = useCallback(() => onSelectText?.(msg), [msg, onSelectText]);
   const handleSharePress = useCallback(() => onShareMessage?.(msg), [msg, onShareMessage]);
   const handleRetryPress = useCallback(() => {
     if (msg.runId) onRetryBotReply(msg.runId);
@@ -177,6 +187,34 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   }, [language, msg, props.sessionA2uiBlocks]);
 
   const isShareSelecting = Boolean(props.shareSelection?.active);
+  const onShareErrorProp = props.onShareError;
+  const inlineSelectionCtx = useMemo<MobileInlineSelectionContextValue | null>(() => {
+    if (effectiveLiveVisual || isShareSelecting || msg.sender.kind === 'system') return null;
+    const plan = buildMobileSelectionActionPlan(
+      {
+        surface: 'group_chat',
+        writable: props.writable,
+      },
+      language,
+    );
+    if (plan.nativeMenuActions.length === 0) return null;
+    return {
+      menuActions: plan.nativeMenuActions,
+      onSelectionAction: (actionId, selectedText) => {
+        if (actionId === 'quote') {
+          onQuoteSelection?.(msg, selectedText);
+        } else if (actionId === 'share') {
+          void Share.share(
+            msg.sender.displayName
+              ? { message: selectedText, title: msg.sender.displayName }
+              : { message: selectedText },
+          ).catch(() => {
+            onShareErrorProp();
+          });
+        }
+      },
+    };
+  }, [effectiveLiveVisual, isShareSelecting, language, msg, onQuoteSelection, onShareErrorProp, props.writable]);
   if (msg.sender.kind === 'system') {
     const label = msg.systemEvent === 'handoff' ? tMobile(language, 'mobile.projects.rolloverShort') : msg.text;
     return (
@@ -209,123 +247,126 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     const isUserCollapsed = canFoldUser && !userExpanded;
     const canShareSelect = msg.text.trim().length > 0 || Boolean(msg.attachments?.length);
     return (
-      <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareSelect}>
-        <View style={styles.userRow}>
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start' }}>
-            <View
-              style={[
-                styles.userBubble,
-                { backgroundColor: theme.colors.selected, maxWidth: adaptive.userBubbleMaxWidth },
-              ]}
-            >
-              {msg.replyPreview ? (
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                  {msg.replyPreview}
-                </Text>
-              ) : null}
-              {cardActionMeta ? (
-                <MobileCardActionUserBubble
-                  meta={cardActionMeta}
-                  language={language}
-                  selectable={!isShareSelecting}
-                  isShareSelecting={isShareSelecting}
-                />
-              ) : (
-                <>
-                  <View style={{ position: 'relative' }}>
-                    {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
-                      <Text
-                        pointerEvents="none"
-                        accessibilityElementsHidden
-                        importantForAccessibility="no-hide-descendants"
-                        numberOfLines={LONG_USER_LINES_MOBILE + 1}
-                        onTextLayout={(e) => {
-                          const count = e.nativeEvent.lines?.length ?? 0;
-                          if (count > 0) setMeasuredUserLines(count);
-                        }}
+      <MobileInlineSelectionContext.Provider value={inlineSelectionCtx}>
+        <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareSelect}>
+          <View style={styles.userRow}>
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start' }}>
+              <View
+                style={[
+                  styles.userBubble,
+                  { backgroundColor: theme.colors.selected, maxWidth: adaptive.userBubbleMaxWidth },
+                ]}
+              >
+                {msg.replyPreview ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                    {msg.replyPreview}
+                  </Text>
+                ) : null}
+                {cardActionMeta ? (
+                  <MobileCardActionUserBubble
+                    meta={cardActionMeta}
+                    language={language}
+                    selectable={!isShareSelecting}
+                    isShareSelecting={isShareSelecting}
+                  />
+                ) : (
+                  <>
+                    <View style={{ position: 'relative' }}>
+                      {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
+                        <Text
+                          pointerEvents="none"
+                          accessibilityElementsHidden
+                          importantForAccessibility="no-hide-descendants"
+                          numberOfLines={LONG_USER_LINES_MOBILE + 1}
+                          onTextLayout={(e) => {
+                            const count = e.nativeEvent.lines?.length ?? 0;
+                            if (count > 0) setMeasuredUserLines(count);
+                          }}
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            right: 0,
+                            top: 0,
+                            opacity: 0,
+                            fontSize: theme.typography.base + 1,
+                            lineHeight: 22,
+                          }}
+                        >
+                          {plainUserText}
+                        </Text>
+                      ) : null}
+                      <MobileMentionText
+                        text={msg.text}
+                        selectable={!isUserCollapsed && !isShareSelecting}
+                        highlightAllBroadcast
+                        numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                        style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+                      />
+                    </View>
+                    {canFoldUser && !isShareSelecting ? (
+                      <Pressable
+                        onPress={() => setUserExpanded((v) => !v)}
+                        hitSlop={6}
                         style={{
-                          position: 'absolute',
-                          left: 0,
-                          right: 0,
-                          top: 0,
-                          opacity: 0,
-                          fontSize: theme.typography.base + 1,
-                          lineHeight: 22,
+                          alignSelf: 'flex-end',
+                          marginTop: 6,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          paddingHorizontal: 10,
+                          paddingVertical: 4,
+                          borderRadius: 999,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.colors.border,
+                          backgroundColor: theme.colors.raised,
                         }}
                       >
-                        {plainUserText}
-                      </Text>
+                        <Text
+                          style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
+                          numberOfLines={1}
+                        >
+                          {userExpanded
+                            ? tMobile(language, 'common.longMsg.collapse')
+                            : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                        </Text>
+                        <Reicon
+                          name={userExpanded ? 'chevronUp' : 'chevronDown'}
+                          color={theme.colors.textSecondary}
+                          size={12}
+                          boxSize={14}
+                        />
+                      </Pressable>
                     ) : null}
-                    <MobileMentionText
-                      text={msg.text}
-                      selectable={!isUserCollapsed && !isShareSelecting}
-                      highlightAllBroadcast
-                      numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                      style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+                  </>
+                )}
+                {msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
+                  <View style={{ marginTop: 6 }}>
+                    <ChatAttachmentGallery
+                      attachments={msg.attachments}
+                      variant="user"
+                      canDownload={props.allowDownloadAttach}
+                      onResolveImageUri={props.onResolveImageUri}
+                      onOpenAttachment={props.onOpenAttachment}
                     />
                   </View>
-                  {canFoldUser && !isShareSelecting ? (
-                    <Pressable
-                      onPress={() => setUserExpanded((v) => !v)}
-                      hitSlop={6}
-                      style={{
-                        alignSelf: 'flex-end',
-                        marginTop: 6,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        paddingHorizontal: 10,
-                        paddingVertical: 4,
-                        borderRadius: 999,
-                        borderWidth: StyleSheet.hairlineWidth,
-                        borderColor: theme.colors.border,
-                        backgroundColor: theme.colors.raised,
-                      }}
-                    >
-                      <Text
-                        style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
-                        numberOfLines={1}
-                      >
-                        {userExpanded
-                          ? tMobile(language, 'common.longMsg.collapse')
-                          : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
-                      </Text>
-                      <Reicon
-                        name={userExpanded ? 'chevronUp' : 'chevronDown'}
-                        color={theme.colors.textSecondary}
-                        size={12}
-                        boxSize={14}
-                      />
-                    </Pressable>
-                  ) : null}
-                </>
-              )}
-              {msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
-                <View style={{ marginTop: 6 }}>
-                  <ChatAttachmentGallery
-                    attachments={msg.attachments}
-                    variant="user"
-                    canDownload={props.allowDownloadAttach}
-                    onResolveImageUri={props.onResolveImageUri}
-                    onOpenAttachment={props.onOpenAttachment}
-                  />
-                </View>
-              ) : null}
+                ) : null}
+              </View>
             </View>
+            {!isShareSelecting ? (
+              <MessageActionBar
+                actions={primaryActions}
+                align="right"
+                rawText={resolvedPlainText}
+                language={language}
+                testIDPrefix={`groupUserAction.${msg.id}`}
+                onCopied={props.onCopied}
+                onReply={handleReplyPress}
+                onSelectText={handleSelectTextPress}
+              />
+            ) : null}
           </View>
-          {!isShareSelecting ? (
-            <MessageActionBar
-              actions={primaryActions}
-              align="right"
-              rawText={resolvedPlainText}
-              language={language}
-              testIDPrefix={`groupUserAction.${msg.id}`}
-              onCopied={props.onCopied}
-              onReply={handleReplyPress}
-            />
-          ) : null}
-        </View>
-      </ShareSelectableRow>
+        </ShareSelectableRow>
+      </MobileInlineSelectionContext.Provider>
     );
   }
 
@@ -352,179 +393,182 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   });
 
   return (
-    <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareBot}>
-      <View style={styles.botFlow}>
-        {botSummary ? (
-          <Pressable
-            onPress={() => handleToggleBotFolded(false)}
-            accessibilityRole="button"
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 10,
-              minHeight: 52,
-              paddingHorizontal: 14,
-              paddingVertical: 10,
-              borderRadius: 14,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.colors.border,
-              backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
-            })}
-          >
-            {msg.sender.botId ? <AvatarReference kind="bot" id={msg.sender.botId} size={20} /> : null}
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
-                {msg.sender.displayName} · {botSummary.headline}
-              </Text>
-              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-                {botSummary.codeBlockCount > 0
-                  ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
-                      chars: botSummary.charCount.toLocaleString(),
-                      blocks: botSummary.codeBlockCount,
-                    })
-                  : tMobile(language, 'common.longMsg.foldedMeta', {
-                      chars: botSummary.charCount.toLocaleString(),
-                    })}
-              </Text>
-            </View>
-            <View
-              style={{
-                flexShrink: 0,
+    <MobileInlineSelectionContext.Provider value={inlineSelectionCtx}>
+      <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={canShareBot}>
+        <View style={styles.botFlow}>
+          {botSummary ? (
+            <Pressable
+              onPress={() => handleToggleBotFolded(false)}
+              accessibilityRole="button"
+              style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: 3,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 999,
+                gap: 10,
+                minHeight: 52,
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 14,
                 borderWidth: StyleSheet.hairlineWidth,
                 borderColor: theme.colors.border,
-                backgroundColor: theme.colors.raised,
-              }}
+                backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+              })}
             >
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
-                {tMobile(language, 'common.longMsg.expandReply')}
-              </Text>
-              <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
-            </View>
-          </Pressable>
-        ) : (
-          <>
-            <View style={styles.botHeader}>
               {msg.sender.botId ? <AvatarReference kind="bot" id={msg.sender.botId} size={20} /> : null}
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
-                {msg.sender.displayName}
-              </Text>
-              {!isLiveRow && msg.routingMeta?.reason === 'lead' ? (
-                <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                  {tMobile(language, 'mobile.bots.lead')}
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                  {msg.sender.displayName} · {botSummary.headline}
                 </Text>
-              ) : !isLiveRow && msg.routingMeta?.reason === 'mention' ? (
-                <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
-              ) : null}
-              {isLiveRow && msg.runId && props.onCancelMemberRun ? (
-                <Pressable
-                  onPress={() => void props.onCancelMemberRun?.(msg.runId!)}
-                  hitSlop={8}
-                  style={[styles.skipBtn, { marginLeft: 'auto', backgroundColor: theme.colors.quiet }]}
-                >
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                    {tMobile(language, 'mobile.bots.skip')}
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+                  {botSummary.codeBlockCount > 0
+                    ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
+                        chars: botSummary.charCount.toLocaleString(),
+                        blocks: botSummary.codeBlockCount,
+                      })
+                    : tMobile(language, 'common.longMsg.foldedMeta', {
+                        chars: botSummary.charCount.toLocaleString(),
+                      })}
+                </Text>
+              </View>
+              <View
+                style={{
+                  flexShrink: 0,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 3,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.raised,
+                }}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+                  {tMobile(language, 'common.longMsg.expandReply')}
+                </Text>
+                <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
+              </View>
+            </Pressable>
+          ) : (
+            <>
+              <View style={styles.botHeader}>
+                {msg.sender.botId ? <AvatarReference kind="bot" id={msg.sender.botId} size={20} /> : null}
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
+                  {msg.sender.displayName}
+                </Text>
+                {!isLiveRow && msg.routingMeta?.reason === 'lead' ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                    {tMobile(language, 'mobile.bots.lead')}
                   </Text>
-                </Pressable>
-              ) : canFoldBot ? (
-                <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                ) : !isLiveRow && msg.routingMeta?.reason === 'mention' ? (
+                  <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
+                ) : null}
+                {isLiveRow && msg.runId && props.onCancelMemberRun ? (
                   <Pressable
-                    onPress={() => handleToggleBotFolded(true)}
-                    hitSlop={6}
-                    style={{
-                      paddingHorizontal: 9,
-                      paddingVertical: 3,
-                      borderRadius: 999,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: theme.colors.border,
-                      backgroundColor: theme.colors.surface,
-                    }}
+                    onPress={() => void props.onCancelMemberRun?.(msg.runId!)}
+                    hitSlop={8}
+                    style={[styles.skipBtn, { marginLeft: 'auto', backgroundColor: theme.colors.quiet }]}
                   >
-                    <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-                      {tMobile(language, 'common.longMsg.collapseReply')}
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                      {tMobile(language, 'mobile.bots.skip')}
                     </Text>
                   </Pressable>
+                ) : canFoldBot ? (
+                  <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Pressable
+                      onPress={() => handleToggleBotFolded(true)}
+                      hitSlop={6}
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 3,
+                        borderRadius: 999,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.colors.border,
+                        backgroundColor: theme.colors.surface,
+                      }}
+                    >
+                      <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                        {tMobile(language, 'common.longMsg.collapseReply')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
+              {hasActivity && activitySource ? (
+                <RunActivityPanel
+                  language={language}
+                  reasoningText={activitySource.reasoningText}
+                  steps={activitySource.steps}
+                  stepNotes={activitySource.stepNotes}
+                  active={isLiveRow}
+                  hasFinalText={isLiveRow ? Boolean(effectiveText.trim()) : undefined}
+                  runId={msg.runId}
+                />
+              ) : null}
+              {showStreamingWait ? (
+                <View style={{ paddingVertical: 6 }}>
+                  <StreamingIndicator />
                 </View>
               ) : null}
-            </View>
-            {hasActivity && activitySource ? (
-              <RunActivityPanel
-                language={language}
-                reasoningText={activitySource.reasoningText}
-                steps={activitySource.steps}
-                stepNotes={activitySource.stepNotes}
-                active={isLiveRow}
-                hasFinalText={isLiveRow ? Boolean(effectiveText.trim()) : undefined}
-                runId={msg.runId}
-              />
-            ) : null}
-            {showStreamingWait ? (
-              <View style={{ paddingVertical: 6 }}>
-                <StreamingIndicator />
-              </View>
-            ) : null}
-            {revealed.text.trim() ? (
-              <RichMessageContent
-                text={revealed.text}
-                language={language}
-                streaming={revealed.revealing}
-                concurrentStreams={concurrentGroupStreams}
-                selectable={!effectiveLiveVisual && !isShareSelecting}
-                onSubmitA2ui={handleSubmitRichA2ui}
-                onOpenPdfCitation={props.onOpenPdfCitation}
-                onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
-                onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
-              />
-            ) : null}
-          </>
-        )}
-        {!isLiveRow && msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
-          <ChatAttachmentGallery
-            attachments={msg.attachments}
-            variant="assistant"
-            canDownload={props.allowDownloadAttach}
-            onResolveImageUri={props.onResolveImageUri}
-            onOpenAttachment={props.onOpenAttachment}
-          />
-        ) : null}
-        {uiBlocks.map((block, idx) => (
-          <InteractiveUiBlockCard
-            key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}
-            block={block}
-            language={language}
-            runId={msg.runId}
-            messageId={msg.id}
-            groupChatId={props.groupChatId}
-            groupSessionId={props.groupSessionId}
-            disabled={isLiveRow}
-            canDownloadAttachments={props.allowDownloadAttach}
-            onDownloadAttachment={props.onDownloadAttachment}
-            onSubmitA2ui={props.onSubmitA2ui}
-          />
-        ))}
-        {!effectiveLiveVisual && !botSummary && !isShareSelecting ? (
-          <MessageActionBar
-            actions={primaryActions}
-            align="left"
-            rawText={effectiveText}
-            shareTitle={msg.sender.displayName}
-            language={language}
-            isSpeaking={isSpeaking}
-            testIDPrefix={`groupBotAction.${msg.id}`}
-            onCopied={props.onCopied}
-            onReadAloud={handleReadAloudPress}
-            onShare={onShareMessage ? handleSharePress : undefined}
-            onShareError={props.onShareError}
-            onReply={handleReplyPress}
-            onRetry={handleRetryPress}
-          />
-        ) : null}
-      </View>
-    </ShareSelectableRow>
+              {revealed.text.trim() ? (
+                <RichMessageContent
+                  text={revealed.text}
+                  language={language}
+                  streaming={revealed.revealing}
+                  concurrentStreams={concurrentGroupStreams}
+                  selectable={!effectiveLiveVisual && !isShareSelecting}
+                  onSubmitA2ui={handleSubmitRichA2ui}
+                  onOpenPdfCitation={props.onOpenPdfCitation}
+                  onRootLayout={!effectiveLiveVisual && props.trackOutline ? handleContentRootLayout : undefined}
+                  onHeadingLayout={!effectiveLiveVisual && props.trackOutline ? handleHeadingLayout : undefined}
+                />
+              ) : null}
+            </>
+          )}
+          {!isLiveRow && msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
+            <ChatAttachmentGallery
+              attachments={msg.attachments}
+              variant="assistant"
+              canDownload={props.allowDownloadAttach}
+              onResolveImageUri={props.onResolveImageUri}
+              onOpenAttachment={props.onOpenAttachment}
+            />
+          ) : null}
+          {uiBlocks.map((block, idx) => (
+            <InteractiveUiBlockCard
+              key={typeof block.id === 'string' && block.id ? block.id : `${msg.id}-ui-${idx}`}
+              block={block}
+              language={language}
+              runId={msg.runId}
+              messageId={msg.id}
+              groupChatId={props.groupChatId}
+              groupSessionId={props.groupSessionId}
+              disabled={isLiveRow}
+              canDownloadAttachments={props.allowDownloadAttach}
+              onDownloadAttachment={props.onDownloadAttachment}
+              onSubmitA2ui={props.onSubmitA2ui}
+            />
+          ))}
+          {!effectiveLiveVisual && !botSummary && !isShareSelecting ? (
+            <MessageActionBar
+              actions={primaryActions}
+              align="left"
+              rawText={effectiveText}
+              shareTitle={msg.sender.displayName}
+              language={language}
+              isSpeaking={isSpeaking}
+              testIDPrefix={`groupBotAction.${msg.id}`}
+              onCopied={props.onCopied}
+              onReadAloud={handleReadAloudPress}
+              onShare={onShareMessage ? handleSharePress : undefined}
+              onShareError={props.onShareError}
+              onReply={handleReplyPress}
+              onRetry={handleRetryPress}
+              onSelectText={handleSelectTextPress}
+            />
+          ) : null}
+        </View>
+      </ShareSelectableRow>
+    </MobileInlineSelectionContext.Provider>
   );
 });

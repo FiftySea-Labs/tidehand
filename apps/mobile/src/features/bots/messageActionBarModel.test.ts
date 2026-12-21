@@ -51,7 +51,7 @@ test('buildBotMessageActions produces desktop-aligned primary and overflow actio
     hasBotAndSession: true,
   });
   assert.deepEqual(plan.primary, ['copy', 'reply', 'regenerate', 'share', 'more']);
-  assert.deepEqual(plan.overflow, ['read_aloud', 'inspect_run', 'fork', 'side_question', 'delete']);
+  assert.deepEqual(plan.overflow, ['select_text', 'read_aloud', 'inspect_run', 'fork', 'side_question', 'delete']);
 });
 
 test('buildBotMessageActions hides regenerate for automated trigger assistant messages while keeping run inspection', () => {
@@ -66,7 +66,7 @@ test('buildBotMessageActions hides regenerate for automated trigger assistant me
     hasBotAndSession: true,
   });
   assert.deepEqual(plan.primary, ['copy', 'reply', 'share', 'more']);
-  assert.deepEqual(plan.overflow, ['read_aloud', 'inspect_run', 'fork', 'side_question', 'delete']);
+  assert.deepEqual(plan.overflow, ['select_text', 'read_aloud', 'inspect_run', 'fork', 'side_question', 'delete']);
 });
 
 test('buildBotMessageActions produces right-aligned 4-item bar and overflow for user messages', () => {
@@ -79,7 +79,8 @@ test('buildBotMessageActions produces right-aligned 4-item bar and overflow for 
     hasBotAndSession: true,
   });
   assert.deepEqual(plan.primary, ['copy', 'reply', 'edit', 'more']);
-  assert.deepEqual(plan.overflow, ['side_question', 'fork', 'rewind', 'delete']);
+  assert.deepEqual(plan.overflow, ['select_text', 'side_question', 'fork', 'rewind', 'delete']);
+  assert.equal(isBotOverflowActionDestructive('select_text'), false);
   assert.equal(isBotOverflowActionDestructive('rewind'), true);
   assert.equal(isBotOverflowActionDestructive('delete'), true);
   assert.equal(isBotOverflowActionDestructive('fork'), false);
@@ -95,7 +96,7 @@ test('buildBotMessageActions suppresses mutating actions during streaming', () =
     hasBotAndSession: true,
   });
   assert.deepEqual(assistantPlan.primary, ['copy', 'reply', 'share', 'more']);
-  assert.deepEqual(assistantPlan.overflow, ['read_aloud', 'inspect_run', 'fork', 'side_question']);
+  assert.deepEqual(assistantPlan.overflow, ['select_text', 'read_aloud', 'inspect_run', 'fork', 'side_question']);
 
   const userPlan = buildBotMessageActions({
     message: makeBotMsg({ role: 'user', runId: undefined }),
@@ -106,10 +107,10 @@ test('buildBotMessageActions suppresses mutating actions during streaming', () =
     hasBotAndSession: true,
   });
   assert.deepEqual(userPlan.primary, ['copy', 'reply', 'more']);
-  assert.deepEqual(userPlan.overflow, ['side_question', 'fork']);
+  assert.deepEqual(userPlan.overflow, ['select_text', 'side_question', 'fork']);
 });
 
-test('buildBotMessageActions keeps Read aloud available in read-only mode and hides More when message has no spoken text or overflow actions', () => {
+test('buildBotMessageActions keeps Select text and Read aloud available in read-only mode', () => {
   const readOnlyReadable = buildBotMessageActions({
     message: makeBotMsg({ runId: undefined }),
     canChat: false,
@@ -119,7 +120,7 @@ test('buildBotMessageActions keeps Read aloud available in read-only mode and hi
     hasBotAndSession: true,
   });
   assert.deepEqual(readOnlyReadable.primary, ['copy', 'share', 'more']);
-  assert.deepEqual(readOnlyReadable.overflow, ['read_aloud']);
+  assert.deepEqual(readOnlyReadable.overflow, ['select_text', 'read_aloud']);
 
   const readOnlyCodeOnly = buildBotMessageActions({
     message: makeBotMsg({ runId: undefined, text: '```ts\nconst x = 1;\n```' }),
@@ -129,8 +130,8 @@ test('buildBotMessageActions keeps Read aloud available in read-only mode and hi
     isStreaming: false,
     hasBotAndSession: true,
   });
-  assert.deepEqual(readOnlyCodeOnly.primary, ['copy', 'share']);
-  assert.deepEqual(readOnlyCodeOnly.overflow, []);
+  assert.deepEqual(readOnlyCodeOnly.primary, ['copy', 'share', 'more']);
+  assert.deepEqual(readOnlyCodeOnly.overflow, ['select_text']);
 });
 
 test('buildBotMessageActions returns empty actions for outbox, pending, system, compaction, and delegation messages', () => {
@@ -174,22 +175,22 @@ test('buildBotMessageActions omits copy and share on attachment-only messages wh
 
 test('buildGroupMessageActions aligns BOT and user bars with Desktop and respects writable permission', () => {
   const botWritable = buildGroupMessageActions({ message: makeGroupMsg(), writable: true });
-  assert.deepEqual(botWritable.primary, ['copy', 'reply', 'retry', 'read_aloud', 'share']);
+  assert.deepEqual(botWritable.primary, ['copy', 'reply', 'retry', 'read_aloud', 'share', 'select_text']);
 
   const botReadOnly = buildGroupMessageActions({ message: makeGroupMsg(), writable: false });
-  assert.deepEqual(botReadOnly.primary, ['copy', 'read_aloud', 'share']);
+  assert.deepEqual(botReadOnly.primary, ['copy', 'read_aloud', 'share', 'select_text']);
 
   const userWritable = buildGroupMessageActions({
     message: makeGroupMsg({ sender: { kind: 'user', displayName: 'Alex' }, runId: undefined }),
     writable: true,
   });
-  assert.deepEqual(userWritable.primary, ['copy', 'reply']);
+  assert.deepEqual(userWritable.primary, ['copy', 'reply', 'select_text']);
 
   const userReadOnly = buildGroupMessageActions({
     message: makeGroupMsg({ sender: { kind: 'user', displayName: 'Alex' }, runId: undefined }),
     writable: false,
   });
-  assert.deepEqual(userReadOnly.primary, ['copy']);
+  assert.deepEqual(userReadOnly.primary, ['copy', 'select_text']);
 
   const systemMsg = buildGroupMessageActions({
     message: makeGroupMsg({ sender: { kind: 'system', displayName: 'System' } }),

@@ -1,9 +1,12 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { isNativeInlineSelectableTextAvailable } from 'tidehand-selectable-text';
 import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
+import { MAX_INLINE_NATIVE_RUN_CHARS } from '../../features/selection/selectableDocumentProjection';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
+import { InlineNativeSelectableRun } from '../selection/InlineSelectableTextBlock';
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { StreamingTailDot } from './StreamingRevealPrimitives';
 
@@ -26,6 +29,17 @@ export const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(pro
     [expanded, isLong, lines, props.code],
   );
   const isMermaid = props.language.toLowerCase() === 'mermaid';
+  const useIosNativeCode =
+    Platform.OS === 'ios' &&
+    props.selectable &&
+    !props.isStreamingTail &&
+    isNativeInlineSelectableTextAvailable() &&
+    visibleCode.length > 0 &&
+    visibleCode.length <= MAX_INLINE_NATIVE_RUN_CHARS;
+  const nativeCodeSegments = useMemo(
+    () => (useIosNativeCode ? [{ text: visibleCode, style: 'code_block' as const }] : []),
+    [useIosNativeCode, visibleCode],
+  );
   const handleCopy = useCallback(() => {
     props.onCopy(props.blockKey, props.code);
   }, [props.blockKey, props.code, props.onCopy]);
@@ -60,17 +74,28 @@ export const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(pro
           </Text>
         </Pressable>
       </View>
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        directionalLockEnabled
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
-      >
-        <View style={{ minWidth: '100%' }}>
-          <HighlightedCodeText code={visibleCode} language={props.language} selectable={props.selectable} />
+      {useIosNativeCode ? (
+        <View style={{ paddingHorizontal: 14, paddingVertical: 12 }}>
+          <InlineNativeSelectableRun
+            segments={nativeCodeSegments}
+            baseFontSize={theme.typography.code + 1.5}
+            lineHeight={theme.typography.code + 5.5}
+            selectable={props.selectable}
+          />
         </View>
-      </ScrollView>
+      ) : (
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          directionalLockEnabled
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+        >
+          <View style={{ minWidth: '100%' }}>
+            <HighlightedCodeText code={visibleCode} language={props.language} selectable={props.selectable} />
+          </View>
+        </ScrollView>
+      )}
       {isLong ? (
         <Pressable
           onPress={() => setExpanded((v) => !v)}
