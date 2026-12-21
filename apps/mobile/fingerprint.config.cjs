@@ -151,6 +151,21 @@ module.exports = {
     },
     {
       type: 'dir',
+      filePath: 'modules/tidehand-selectable-text/ios',
+      reasons: ['TideHand iOS native UITextView partial selection and edit menu Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-selectable-text/android',
+      reasons: ['TideHand Android native AppCompatTextView selection and ActionMode Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-selectable-text/expo-module.config.json',
+      reasons: ['TideHand native selectable text module config'],
+    },
+    {
+      type: 'dir',
       filePath: 'assets/icons/alternates',
       reasons: ['TideHand compiled iOS/Android alternate App Icon raster assets'],
     },

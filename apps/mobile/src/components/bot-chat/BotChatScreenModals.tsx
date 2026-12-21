@@ -11,6 +11,7 @@ import type { MobileToastTone } from '../toast';
 import { BotMessageActionSheet } from '../../features/bots/BotMessageActionSheet';
 import { BotSearchModal } from '../../features/bots/BotSearchModal';
 import { BotSideQuestionSheet } from '../../features/bots/BotSideQuestionSheet';
+import { buildExcerptSideQuestionPrompt } from '../../features/selection/sanitizeSelectedText';
 import type {
   MobileBotSummary,
   MobileChatAttachment,
@@ -58,6 +59,7 @@ import { EntityPermissionSheet } from '../PermissionPolicyPicker';
 import { ScheduleEditorModal } from '../ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../TurnChangesAndDiff';
 import { MobileConversationShareHost } from './MobileConversationShareHost';
+import { MobileTextSelectionSheet, type MobileTextSelectionRequest } from '../selection/MobileTextSelectionSheet';
 
 export interface BotChatScreenModalsProps {
   botId: string | undefined;
@@ -174,12 +176,21 @@ export interface BotChatScreenModalsProps {
   retainedSideQuestionAnchor: MobileChatMessage | null;
   setSideQuestionAnchor: React.Dispatch<React.SetStateAction<MobileChatMessage | null>>;
   clearRetainedSideQuestionAnchor: () => void;
+  sideQuestionExcerpt?: string | null;
+  setSideQuestionExcerpt?: React.Dispatch<React.SetStateAction<string | null>>;
   sideQuestionInput: string;
   setSideQuestionInput: React.Dispatch<React.SetStateAction<string>>;
   sideQuestionAnswer: string | null;
   setSideQuestionAnswer: React.Dispatch<React.SetStateAction<string | null>>;
   sideQuestionBusy: boolean;
   setSideQuestionBusy: React.Dispatch<React.SetStateAction<boolean>>;
+
+  // Free text selection sheet
+  selectionSheetRequest?: MobileTextSelectionRequest | null;
+  onOpenSelectText?: (msg: MobileChatMessage) => void;
+  onCloseSelectionSheet?: () => void;
+  onQuoteSelectionExcerpt?: (selectedText: string, request: MobileTextSelectionRequest) => void;
+  onSideQuestionSelectionExcerpt?: (selectedText: string, request: MobileTextSelectionRequest) => void;
 
   // Group create / rewind / run detail / attach sheet
   showCreateGroupFromBot: boolean;
@@ -303,12 +314,19 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     retainedSideQuestionAnchor,
     setSideQuestionAnchor,
     clearRetainedSideQuestionAnchor,
+    sideQuestionExcerpt,
+    setSideQuestionExcerpt,
     sideQuestionInput,
     setSideQuestionInput,
     sideQuestionAnswer,
     setSideQuestionAnswer,
     sideQuestionBusy,
     setSideQuestionBusy,
+    selectionSheetRequest,
+    onOpenSelectText,
+    onCloseSelectionSheet,
+    onQuoteSelectionExcerpt,
+    onSideQuestionSelectionExcerpt,
     showCreateGroupFromBot,
     setShowCreateGroupFromBot,
     rewindPreview,
@@ -695,6 +713,12 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
           clearRetainedActionMenuMsg();
           handleModalDismissed();
         }}
+        onSelectText={(msg) => {
+          setActionMenuMsg(null);
+          if (onOpenSelectText) {
+            queueModalAfterDismiss(() => onOpenSelectText(msg));
+          }
+        }}
         onReadAloud={(msg) => {
           setActionMenuMsg(null);
           const started = toggleMobileSpeakMessage(msg.id, msg.text, {
@@ -739,6 +763,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
             });
         }}
         onAskSideQuestion={(anchor) => {
+          setSideQuestionExcerpt?.(null);
           setSideQuestionInput('');
           setSideQuestionAnswer(null);
           setActionMenuMsg(null);
@@ -993,20 +1018,27 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
       <BotSideQuestionSheet
         visible={Boolean(sideQuestionAnchor)}
         language={language}
+        excerpt={sideQuestionExcerpt}
         input={sideQuestionInput}
         busy={sideQuestionBusy}
         answer={sideQuestionAnswer}
         onChangeInput={setSideQuestionInput}
-        onSubmit={async () => {
-          if (!botId || !resolvedSessionId || !sideQuestionInput.trim()) return;
+        onSubmit={async (overrideQuestion?: string) => {
+          const rawQuestion = (overrideQuestion ?? sideQuestionInput).trim();
+          if (!botId || !resolvedSessionId || !rawQuestion) return;
+          if (overrideQuestion) {
+            setSideQuestionInput(overrideQuestion);
+          }
+          const prompt = sideQuestionExcerpt?.trim()
+            ? buildExcerptSideQuestionPrompt({
+                prefix: tMobile(language, 'mobile.bots.sideQuestionExcerptPrefix'),
+                excerpt: sideQuestionExcerpt,
+                question: rawQuestion,
+              })
+            : rawQuestion;
           setSideQuestionBusy(true);
           try {
-            const res = await askSideQuestion(
-              botId,
-              resolvedSessionId,
-              sideQuestionInput.trim(),
-              retainedSideQuestionAnchor?.id,
-            );
+            const res = await askSideQuestion(botId, resolvedSessionId, prompt, retainedSideQuestionAnchor?.id);
             setSideQuestionAnswer(res?.answer ?? '');
           } catch (err) {
             setSideQuestionAnswer(formatRemoteErrorMessage(err, language));
@@ -1014,8 +1046,24 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
             setSideQuestionBusy(false);
           }
         }}
-        onClose={() => setSideQuestionAnchor(null)}
-        onDismiss={clearRetainedSideQuestionAnchor}
+        onClose={() => {
+          setSideQuestionAnchor(null);
+          setSideQuestionExcerpt?.(null);
+        }}
+        onDismiss={() => {
+          clearRetainedSideQuestionAnchor();
+          handleModalDismissed();
+        }}
+      />
+
+      <MobileTextSelectionSheet
+        request={selectionSheetRequest ?? null}
+        language={language}
+        onClose={() => onCloseSelectionSheet?.()}
+        onDismiss={handleModalDismissed}
+        onQuoteSelection={onQuoteSelectionExcerpt}
+        onSideQuestionSelection={onSideQuestionSelectionExcerpt}
+        onNotice={flashNotice}
       />
 
       <GroupCreateModal

@@ -88,7 +88,8 @@ export type ReiconName =
   | 'maximize'
   | 'trash'
   | 'camera'
-  | 'clipboard';
+  | 'clipboard'
+  | 'textCursor';
 
 interface ReiconProps {
   name: ReiconName;
@@ -1007,6 +1008,23 @@ export const Reicon = React.memo(function Reicon({
             />
             <Rect x={8.75} y={3.25} width={6.5} height={3} rx={1} stroke={color} strokeWidth={strokeWidth} />
             <Path d="M8.75 11.5h6.5M8.75 15h4.25" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'textCursor' && (
+          <>
+            <Path
+              d="M9 4.75h1.25A1.75 1.75 0 0 1 12 6.5v11a1.75 1.75 0 0 1-1.75 1.75H9M15 4.75h-1.25A1.75 1.75 0 0 0 12 6.5v11a1.75 1.75 0 0 0 1.75 1.75H15"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="M5.25 9.25h3.25M15.5 9.25h3.25M5.25 14.75h3.25M15.5 14.75h3.25"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
           </>
         )}
       </Svg>

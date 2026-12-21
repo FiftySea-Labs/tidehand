@@ -6,6 +6,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import { SafeModal } from '../../components/SafeModal';
+import {
+  MobileTextSelectionSheet,
+  type MobileTextSelectionRequest,
+} from '../../components/selection/MobileTextSelectionSheet';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
@@ -163,6 +167,7 @@ export function MobileProjectFileViewer(props: {
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [selectionSheetRequest, setSelectionSheetRequest] = useState<MobileTextSelectionRequest | null>(null);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [jumpToOffset, setJumpToOffset] = useState<{ offset: number; length?: number; seq: number } | null>(null);
   const [aiSelection, setAiSelection] = useState<MobileEditorSelectionSnapshot | null>(null);
@@ -197,6 +202,7 @@ export function MobileProjectFileViewer(props: {
       moreModalTransitionRef.current?.cancel();
       setMoreSheetOpen(false);
       setOutlineOpen(false);
+      setSelectionSheetRequest(null);
     }
   }, [props.isFocused]);
 
@@ -222,6 +228,7 @@ export function MobileProjectFileViewer(props: {
       moreModalTransitionRef.current?.cancel();
       setMoreSheetOpen(false);
       setOutlineOpen(false);
+      setSelectionSheetRequest(null);
     } else if (!editing || draft === prevContent) {
       setDraft(file.content ?? '');
     }
@@ -837,6 +844,27 @@ export function MobileProjectFileViewer(props: {
               </Pressable>
             </View>
             <View style={styles.viewerSheetBody}>
+              {(isMarkdown || isCode || (file.capability.tier === 'editable' && !file.csvPreview && !isHtml)) &&
+              displayProse.trim().length > 0 ? (
+                <Pressable
+                  onPress={() =>
+                    runAfterMoreSheetDismiss(() =>
+                      setSelectionSheetRequest({
+                        text: isCode ? (file.content ?? displayProse) : displayProse,
+                        title: file.name,
+                        mode: isCode ? 'code' : isMarkdown ? 'markdown' : 'plain',
+                        surface: 'project_file',
+                        canAskAi: Boolean(props.onAskAiSelection && isOnline),
+                      }),
+                    )
+                  }
+                  style={styles.viewerSheetRow}
+                  testID="projectViewer.more.selectText"
+                >
+                  <Reicon name="textCursor" color={c.textSecondary} size={16} boxSize={20} />
+                  <Text style={[styles.viewerSheetRowText, { color: c.text }]}>{t('mobile.bots.selectText')}</Text>
+                </Pressable>
+              ) : null}
               {isMarkdown ? (
                 <>
                   <Pressable
@@ -947,6 +975,13 @@ export function MobileProjectFileViewer(props: {
           </View>
         </View>
       </SafeModal>
+      <MobileTextSelectionSheet
+        request={selectionSheetRequest}
+        language={language}
+        onClose={() => setSelectionSheetRequest(null)}
+        onDismiss={() => moreModalTransitionRef.current?.notifyDismissed()}
+        onAskAiSelection={props.onAskAiSelection ? (selectedText) => props.onAskAiSelection?.(selectedText) : undefined}
+      />
     </View>
   );
 }

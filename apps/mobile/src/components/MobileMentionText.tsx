@@ -12,6 +12,7 @@ import { getFileVisualKind, splitMentionSegments, type MentionKind } from '@tide
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
 import { Reicon } from './Reicon';
+import { AndroidSelectionMenuText } from './selection/InlineSelectableTextBlock';
 import { fileVisualMobileColor, mentionKindToMobileIcon } from './WebBrandIcon';
 
 function chipToneForKind(
@@ -77,8 +78,11 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
   );
   const baseFontSize = typeof props.style?.fontSize === 'number' ? props.style.fontSize : theme.typography.base;
 
+  // Keep intrinsic Yoga width inside auto-sized right-aligned user bubbles (avoiding 0px
+  // collapse from percentage-width native views). Android attaches native ActionMode menus
+  // directly onto this TextView; iOS users can also open `More ⋯ -> Select text` for partial copy.
   return (
-    <Text
+    <AndroidSelectionMenuText
       selectable={props.selectable}
       style={props.style}
       numberOfLines={props.numberOfLines}
@@ -132,7 +136,7 @@ export const MobileMentionText = React.memo(function MobileMentionText(props: {
           </View>
         );
       })}
-    </Text>
+    </AndroidSelectionMenuText>
   );
 });
 

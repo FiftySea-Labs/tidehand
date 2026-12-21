@@ -1,0 +1,7 @@
+{
+  "name": "tidehand-selectable-text",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "description": "Native partial text selection, attributed document view, and custom edit-menu actions for iOS and Android."
+}

@@ -46,6 +46,8 @@ export interface BotChatMessageListProps {
   onLoadOlder: () => void;
   onPickStarterPrompt: (prompt: string) => void;
   onQuoteMessage: (msg: MobileChatMessage) => void;
+  onQuoteSelection?: (msg: MobileChatMessage, selectedText: string) => void;
+  onSideQuestionSelection?: (msg: MobileChatMessage, selectedText: string) => void;
   onEditMessage: (msg: MobileChatMessage) => void;
   onRegenerateMessage: (msg: MobileChatMessage) => void;
   onOpenMessageMore: (msg: MobileChatMessage) => void;

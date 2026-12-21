@@ -1,7 +1,33 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import type { SelectableCommand, SelectableMenuActionEvent, SelectableSelectionEvent } from 'tidehand-selectable-text';
+import { openMobileExternalLink } from '../../features/bots/mobileExternalLink';
+import { normalizeSelectedExcerpt, sanitizeSelectedText } from '../../features/selection/sanitizeSelectedText';
+import {
+  buildMobileSelectionActionPlan,
+  type MobileSelectionActionId,
+} from '../../features/selection/selectionActionPlan';
+import {
+  projectTextToSelectableSegments,
+  selectableSegmentsToPlainText,
+} from '../../features/selection/selectableDocumentProjection';
 import { shareFileSafely } from '../../features/media/safeSharing';
+import { mobileToast } from '../toast';
+import { NativeSelectableDocumentView } from '../selection/NativeSelectableDocumentView';
+import { SelectionActionDock } from '../selection/SelectionActionDock';
 import { SandboxedWebView } from './SandboxedWebView';
 import {
   buildMobileArtifactThemeCss,
@@ -122,7 +148,10 @@ export function SimpleMediaPreviewModal(props: {
   const { theme } = useMobileTheme();
   const [sharing, setSharing] = useState(false);
   const [shareNote, setShareNote] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
+  const [viewMode, setViewMode] = useState<'preview' | 'source' | 'select'>('preview');
+  const [selectedText, setSelectedText] = useState('');
+  const [selectionCommand, setSelectionCommand] = useState<SelectableCommand | null>(null);
+  const selectionCommandSeqRef = useRef(0);
   const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
   const sheetWasVisibleRef = useRef(false);
   const [waitingSheetDismissForLightbox, setWaitingSheetDismissForLightbox] = useState(false);
@@ -130,13 +159,48 @@ export function SimpleMediaPreviewModal(props: {
   useEffect(() => {
     setViewMode('preview');
     setShareNote(null);
+    setSelectedText('');
+    setSelectionCommand(null);
   }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
 
   const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
   const isMd = payload ? isMarkdownArtifact(payload) && Boolean(props.renderMarkdown) : false;
   const isSvg = payload ? isSvgArtifact(payload) : false;
   const canToggleSource = Boolean(payload && payload.text !== undefined && (payload.kind === 'html' || isMd || isSvg));
+  const canSelectText = Boolean(
+    payload &&
+      !payload.loading &&
+      !payload.errorText &&
+      typeof payload.text === 'string' &&
+      payload.text.trim().length > 0,
+  );
   const codeLang = payload ? inferCodeLanguage(payload.name, payload.mimeType) : 'text';
+  const selectSegments = useMemo(
+    () =>
+      viewMode === 'select' && payload?.text
+        ? projectTextToSelectableSegments(payload.text, { mode: isMd ? 'markdown' : 'code' })
+        : [],
+    [isMd, payload?.text, viewMode],
+  );
+  const selectPlainFull = useMemo(() => selectableSegmentsToPlainText(selectSegments), [selectSegments]);
+  const selectPlan = useMemo(
+    () => buildMobileSelectionActionPlan({ surface: 'artifact_preview' }, props.language),
+    [props.language],
+  );
+
+  const handleSelectAction = async (action: MobileSelectionActionId, rawExcerpt: string) => {
+    const excerpt = normalizeSelectedExcerpt(rawExcerpt);
+    if (!excerpt) return;
+    if (action === 'copy') {
+      await Clipboard.setStringAsync(excerpt).catch(() => {});
+      if (Platform.OS === 'ios') void Haptics.selectionAsync().catch(() => {});
+      mobileToast.success(tMobile(props.language, 'mobile.bots.selectionCopied'));
+    } else if (action === 'share') {
+      await Share.share(payload?.name ? { message: excerpt, title: payload.name } : { message: excerpt }).catch(
+        () => {},
+      );
+    }
+  };
 
   const lightboxItems = useMemo<MobileGalleryImageItem[]>(() => {
     if (!props.payload || props.payload.kind !== 'image') return [];
@@ -273,7 +337,23 @@ export function SimpleMediaPreviewModal(props: {
           <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
             {payload?.name ?? ''}
           </Text>
-          {canToggleSource ? (
+          {canSelectText ? (
+            <Pressable
+              onPress={() => {
+                setSelectedText('');
+                setViewMode((m) => (m === 'select' ? 'preview' : 'select'));
+              }}
+              style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
+              testID="artifactPreview.toggleSelectText"
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                {viewMode === 'select'
+                  ? tMobile(props.language, 'common.action.done')
+                  : tMobile(props.language, 'mobile.bots.selectText')}
+              </Text>
+            </Pressable>
+          ) : null}
+          {canToggleSource && viewMode !== 'select' ? (
             <Pressable
               onPress={() => setViewMode((m) => (m === 'preview' ? 'source' : 'preview'))}
               style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
@@ -384,6 +464,35 @@ export function SimpleMediaPreviewModal(props: {
                 </Pressable>
               ) : null}
             </View>
+          </View>
+        ) : viewMode === 'select' && payload.text !== undefined ? (
+          <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+            <NativeSelectableDocumentView
+              segments={selectSegments}
+              menuActions={selectPlan.nativeMenuActions}
+              command={selectionCommand}
+              bottomInset={32}
+              onSelectionChange={(e: SelectableSelectionEvent) =>
+                setSelectedText(e.hasSelection ? sanitizeSelectedText(e.selectedText) : '')
+              }
+              onMenuAction={(e: SelectableMenuActionEvent) => {
+                void handleSelectAction(e.actionId as MobileSelectionActionId, e.selectedText);
+              }}
+              onLinkPress={(url) => void openMobileExternalLink(url, (target) => Linking.openURL(target))}
+            />
+            <SelectionActionDock
+              language={props.language}
+              hasSelection={selectedText.trim().length > 0}
+              selectedCharCount={selectedText.trim().length}
+              dockActions={selectPlan.dockActions}
+              onAction={(action) => void handleSelectAction(action, selectedText)}
+              onCopyAll={() => void handleSelectAction('copy', selectPlainFull)}
+              onClearSelection={() => {
+                selectionCommandSeqRef.current += 1;
+                setSelectionCommand({ seq: selectionCommandSeqRef.current, kind: 'clear' });
+                setSelectedText('');
+              }}
+            />
           </View>
         ) : canToggleSource && viewMode === 'source' && payload.text !== undefined ? (
           <ScrollView style={{ flex: 1, backgroundColor: theme.colors.codeBg }}>

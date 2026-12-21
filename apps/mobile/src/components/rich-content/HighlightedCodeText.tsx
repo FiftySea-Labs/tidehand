@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Text } from 'react-native';
+import { AndroidSelectionMenuText } from '../selection/InlineSelectableTextBlock';
 import type { CodeTokenKind } from '../../features/bots/codeHighlight';
 import { tokenizeCodeLineCached } from '../../features/bots/richContentCache';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -25,7 +26,7 @@ export const HighlightedCodeText = React.memo(function HighlightedCodeText(props
   );
 
   return (
-    <Text
+    <AndroidSelectionMenuText
       selectable={selectable}
       style={{
         color: theme.colors.codeText,
@@ -52,6 +53,6 @@ export const HighlightedCodeText = React.memo(function HighlightedCodeText(props
           {lIdx < tokenizedLines.length - 1 ? '\n' : ''}
         </React.Fragment>
       ))}
-    </Text>
+    </AndroidSelectionMenuText>
   );
 });

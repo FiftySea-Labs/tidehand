@@ -4,6 +4,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -12,6 +13,19 @@ import {
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import type { SelectableCommand, SelectableMenuActionEvent, SelectableSelectionEvent } from 'tidehand-selectable-text';
+import { normalizeSelectedExcerpt, sanitizeSelectedText } from '../features/selection/sanitizeSelectedText';
+import {
+  buildMobileSelectionActionPlan,
+  type MobileSelectionActionId,
+} from '../features/selection/selectionActionPlan';
+import {
+  projectTextToSelectableSegments,
+  selectableSegmentsToPlainText,
+} from '../features/selection/selectableDocumentProjection';
+import { mobileToast } from './toast';
+import { NativeSelectableDocumentView } from './selection/NativeSelectableDocumentView';
+import { SelectionActionDock } from './selection/SelectionActionDock';
 import {
   parseUnifiedDiff,
   type MobileTurnChangeSetDetail,
@@ -117,12 +131,19 @@ export function UnifiedDiffModal(props: {
   const [undoBusy, setUndoBusy] = useState(false);
   const [undoFeedback, setUndoFeedback] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<string[]>([]);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedText, setSelectedText] = useState('');
+  const [selectionCommand, setSelectionCommand] = useState<SelectableCommand | null>(null);
+  const selectionCommandSeqRef = React.useRef(0);
 
   useEffect(() => {
     setActiveFileIdx(0);
     setArmedUndo(false);
     setUndoFeedback(null);
     setConflicts([]);
+    setSelectMode(false);
+    setSelectedText('');
+    setSelectionCommand(null);
   }, [props.detail?.id, props.visible]);
 
   const parsedFiles = useMemo(() => {
@@ -143,7 +164,47 @@ export function UnifiedDiffModal(props: {
     return parseUnifiedDiff(props.detail.unifiedDiff ?? '');
   }, [props.detail]);
 
+  useEffect(() => {
+    setSelectedText('');
+    if (selectMode) {
+      selectionCommandSeqRef.current += 1;
+      setSelectionCommand({ seq: selectionCommandSeqRef.current, kind: 'clear' });
+    }
+  }, [activeFileIdx, selectMode]);
+
   const currentFile = parsedFiles[activeFileIdx] ?? parsedFiles[0];
+  const currentDiffRawText = useMemo(() => {
+    if (!currentFile) return '';
+    return currentFile.lines
+      .map((line) => {
+        const prefix = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : line.kind === 'hunk' ? '' : ' ';
+        return `${prefix}${line.text}`;
+      })
+      .join('\n');
+  }, [currentFile]);
+  const diffSelectSegments = useMemo(
+    () =>
+      selectMode && currentDiffRawText ? projectTextToSelectableSegments(currentDiffRawText, { mode: 'code' }) : [],
+    [currentDiffRawText, selectMode],
+  );
+  const diffSelectPlain = useMemo(() => selectableSegmentsToPlainText(diffSelectSegments), [diffSelectSegments]);
+  const diffSelectPlan = useMemo(
+    () => buildMobileSelectionActionPlan({ surface: 'diff' }, props.language),
+    [props.language],
+  );
+  const handleDiffSelectAction = async (action: MobileSelectionActionId, rawExcerpt: string) => {
+    const excerpt = normalizeSelectedExcerpt(rawExcerpt);
+    if (!excerpt) return;
+    if (action === 'copy') {
+      await Clipboard.setStringAsync(excerpt).catch(() => {});
+      if (Platform.OS === 'ios') void Haptics.selectionAsync().catch(() => {});
+      mobileToast.success(tMobile(props.language, 'mobile.bots.selectionCopied'));
+    } else if (action === 'share') {
+      await Share.share(currentFile?.path ? { message: excerpt, title: currentFile.path } : { message: excerpt }).catch(
+        () => {},
+      );
+    }
+  };
 
   async function handleUndo() {
     if (!props.detail || undoBusy || !props.onUndo) return;
@@ -203,6 +264,28 @@ export function UnifiedDiffModal(props: {
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
           {translateMobile(props.language, 'diffTitle')}
         </Text>
+        {currentFile && currentDiffRawText.trim().length > 0 ? (
+          <Pressable
+            onPress={() => {
+              setSelectedText('');
+              setSelectMode((v) => !v);
+            }}
+            style={[
+              styles.undoBtn,
+              {
+                backgroundColor: theme.colors.quiet,
+                borderRadius: theme.radius.pill,
+              },
+            ]}
+            testID="diffModal.toggleSelectText"
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+              {selectMode
+                ? tMobile(props.language, 'common.action.done')
+                : tMobile(props.language, 'mobile.bots.selectText')}
+            </Text>
+          </Pressable>
+        ) : null}
         {props.onUndo && props.detail?.isReversible && props.detail.status !== 'reverted' ? (
           <Pressable
             disabled={undoBusy}
@@ -332,54 +415,85 @@ export function UnifiedDiffModal(props: {
             </Text>
           </View>
 
-          <FlatList
-            data={currentFile.lines}
-            keyExtractor={(_, idx) => String(idx)}
-            style={{ flex: 1 }}
-            contentContainerStyle={{ paddingBottom: 24 }}
-            initialNumToRender={40}
-            maxToRenderPerBatch={32}
-            windowSize={7}
-            renderItem={({ item: line }) => {
-              const bg =
-                line.kind === 'add'
-                  ? theme.colors.successBg
-                  : line.kind === 'del'
-                    ? theme.colors.dangerBg
-                    : line.kind === 'hunk'
-                      ? theme.colors.quiet
-                      : 'transparent';
-              const fg =
-                line.kind === 'add'
-                  ? theme.colors.successFg
-                  : line.kind === 'del'
-                    ? theme.colors.dangerFg
-                    : line.kind === 'hunk'
-                      ? theme.colors.muted
-                      : theme.colors.codeText;
-              const prefix = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : line.kind === 'hunk' ? '' : ' ';
-              const lineNo = line.kind === 'del' ? line.oldLine : line.newLine;
-              return (
-                <View style={[styles.diffLine, { backgroundColor: bg }]}>
-                  <Text style={[styles.lineNo, { color: theme.colors.muted, fontFamily: theme.typography.fontMono }]}>
-                    {lineNo ?? ''}
-                  </Text>
-                  <Text
-                    style={{
-                      color: fg,
-                      fontSize: 12.5,
-                      lineHeight: 19,
-                      fontFamily: theme.typography.fontMono,
-                      flex: 1,
-                    }}
-                  >
-                    {prefix}
-                    {line.text}
-                  </Text>
-                </View>
-              );
-            }}
-          />
+          {selectMode ? (
+            <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+              <NativeSelectableDocumentView
+                segments={diffSelectSegments}
+                menuActions={diffSelectPlan.nativeMenuActions}
+                command={selectionCommand}
+                bottomInset={32}
+                onSelectionChange={(e: SelectableSelectionEvent) =>
+                  setSelectedText(e.hasSelection ? sanitizeSelectedText(e.selectedText) : '')
+                }
+                onMenuAction={(e: SelectableMenuActionEvent) => {
+                  void handleDiffSelectAction(e.actionId as MobileSelectionActionId, e.selectedText);
+                }}
+              />
+              <SelectionActionDock
+                language={props.language}
+                hasSelection={selectedText.trim().length > 0}
+                selectedCharCount={selectedText.trim().length}
+                dockActions={diffSelectPlan.dockActions}
+                onAction={(action) => void handleDiffSelectAction(action, selectedText)}
+                onCopyAll={() => void handleDiffSelectAction('copy', diffSelectPlain)}
+                onClearSelection={() => {
+                  selectionCommandSeqRef.current += 1;
+                  setSelectionCommand({ seq: selectionCommandSeqRef.current, kind: 'clear' });
+                  setSelectedText('');
+                }}
+              />
+            </View>
+          ) : (
+            <FlatList
+              data={currentFile.lines}
+              keyExtractor={(_, idx) => String(idx)}
+              style={{ flex: 1 }}
+              contentContainerStyle={{ paddingBottom: 24 }}
+              initialNumToRender={40}
+              maxToRenderPerBatch={32}
+              windowSize={7}
+              renderItem={({ item: line }) => {
+                const bg =
+                  line.kind === 'add'
+                    ? theme.colors.successBg
+                    : line.kind === 'del'
+                      ? theme.colors.dangerBg
+                      : line.kind === 'hunk'
+                        ? theme.colors.quiet
+                        : 'transparent';
+                const fg =
+                  line.kind === 'add'
+                    ? theme.colors.successFg
+                    : line.kind === 'del'
+                      ? theme.colors.dangerFg
+                      : line.kind === 'hunk'
+                        ? theme.colors.muted
+                        : theme.colors.codeText;
+                const prefix = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : line.kind === 'hunk' ? '' : ' ';
+                const lineNo = line.kind === 'del' ? line.oldLine : line.newLine;
+                return (
+                  <View style={[styles.diffLine, { backgroundColor: bg }]}>
+                    <Text style={[styles.lineNo, { color: theme.colors.muted, fontFamily: theme.typography.fontMono }]}>
+                      {lineNo ?? ''}
+                    </Text>
+                    <Text
+                      selectable
+                      style={{
+                        color: fg,
+                        fontSize: 12.5,
+                        lineHeight: 19,
+                        fontFamily: theme.typography.fontMono,
+                        flex: 1,
+                      }}
+                    >
+                      {prefix}
+                      {line.text}
+                    </Text>
+                  </View>
+                );
+              }}
+            />
+          )}
         </View>
       )}
     </AdaptiveSheetModal>
