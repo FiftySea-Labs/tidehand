@@ -14,6 +14,7 @@ export function isUnattendedFailClosedRun(run: Run): boolean {
     run.request.origin?.kind === 'webhook' ||
     run.request.origin?.kind === 'watcher' ||
     run.request.origin?.kind === 'wait_wake' ||
+    run.request.origin?.kind === 'outbound_mcp' ||
     run.request.origin?.unattended === true
   );
 }

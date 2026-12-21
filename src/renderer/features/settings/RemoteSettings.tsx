@@ -26,6 +26,7 @@ import {
   PREVIEW_FLOWS,
 } from './remote-settings/preview-fixtures';
 import { RemoteAuditSection } from './remote-settings/RemoteAuditSection';
+import { OutboundMcpSection } from './remote-settings/OutboundMcpSection';
 import { RemoteClientHostsSection } from './remote-settings/RemoteClientHostsSection';
 import { RemoteHostTransportSection } from './remote-settings/RemoteHostTransportSection';
 import { RemotePairedDevicesSection } from './remote-settings/RemotePairedDevicesSection';
@@ -415,6 +416,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               executeAction={(fn, onSuccess) => void action.execute(fn, onSuccess)}
               updatePreviewClientState={(updater) => setPreviewClientState(updater)}
               onOpenConnectModal={() => setConnectHostOpen(true)}
+            />
+
+            <OutboundMcpSection
+              desktop={props.desktop}
+              bots={availableBots()}
+              projects={availableProjects()}
+              flows={availableFlows()}
             />
 
             <RemoteAuditSection rows={auditRows()} locale={locale()} />
