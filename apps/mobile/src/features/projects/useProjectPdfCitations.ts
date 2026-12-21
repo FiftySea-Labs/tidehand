@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import type { KeyValueStorage } from '@tidehand/remote-protocol';
+import { clearPdfBase64MemoryCache } from '../../components/rich-content/pdfBase64MemoryCache';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileProjectDirResponse, MobileProjectFileReadResult } from './projectClient';
@@ -40,6 +41,7 @@ export const PROJECT_PDF_CACHE_SUBDIR = 'tidehand-project-pdfs/';
  * the entire project PDF cache directory when `hostId` is omitted.
  */
 export async function clearProjectPdfDiskCache(hostId?: string): Promise<void> {
+  clearPdfBase64MemoryCache();
   if (!FileSystem.cacheDirectory) return;
   const base = `${FileSystem.cacheDirectory}${PROJECT_PDF_CACHE_SUBDIR}`;
   const cleanHost = typeof hostId === 'string' ? hostId.trim() : '';

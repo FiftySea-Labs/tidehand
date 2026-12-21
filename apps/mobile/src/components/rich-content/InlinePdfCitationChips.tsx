@@ -1,9 +1,66 @@
-import React from 'react';
-import { Platform, Pressable, Text, type ViewStyle } from 'react-native';
+import React, { useCallback, useRef } from 'react';
+import { Platform, Pressable, Text, type TextStyle, type ViewStyle } from 'react-native';
 import { parsePdfPageCitations } from '@tidehand/composer-kit';
 import { resolveInlineChipTextLayout } from '../../features/bots/inlineTextLayout';
 import type { MobileTheme } from '../../theme/tokens';
 import { Reicon } from '../Reicon';
+
+interface InlinePdfCitationChipProps {
+  label: string;
+  fileName?: string;
+  page: number;
+  endPage?: number;
+  theme: MobileTheme;
+  chipStyle: ViewStyle;
+  chipTextLayout: TextStyle;
+  onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+}
+
+const InlinePdfCitationChip = React.memo(function InlinePdfCitationChip(props: InlinePdfCitationChipProps) {
+  const { label, fileName, page, endPage, theme, chipStyle, chipTextLayout, onOpenPdfCitation } = props;
+  const lastFiredAtRef = useRef(0);
+
+  const handlePress = useCallback(() => {
+    const now = Date.now();
+    if (now - lastFiredAtRef.current < 250) return;
+    lastFiredAtRef.current = now;
+    onOpenPdfCitation({
+      ...(fileName ? { fileName } : {}),
+      page,
+      ...(endPage !== undefined ? { endPage } : {}),
+    });
+  }, [endPage, fileName, onOpenPdfCitation, page]);
+
+  return (
+    <Text onPress={handlePress} accessibilityRole="link" accessibilityLabel={label}>
+      <Pressable
+        onPress={handlePress}
+        accessible={false}
+        style={[
+          chipStyle,
+          {
+            backgroundColor: theme.colors.surfaceL2,
+            borderColor: theme.colors.border,
+          },
+        ]}
+      >
+        <Reicon name="fileText" color={theme.colors.muted} size={11.5} boxSize={13} />
+        <Text
+          numberOfLines={1}
+          style={{
+            flexShrink: 1,
+            color: theme.colors.text,
+            fontWeight: '500',
+            fontVariant: ['tabular-nums'],
+            ...chipTextLayout,
+          }}
+        >
+          {label}
+        </Text>
+      </Pressable>
+    </Text>
+  );
+});
 
 /**
  * Renders inline text containing `[p.N]` or `[file.pdf p.N]` PDF citations as
@@ -30,47 +87,18 @@ export function renderTextWithPdfCitations(params: {
     if (cite.start > cursor) {
       pieces.push(<React.Fragment key={`${keyPrefix}-t-${cIdx}`}>{text.slice(cursor, cite.start)}</React.Fragment>);
     }
-    let lastFiredAt = 0;
-    const handlePress = () => {
-      const now = Date.now();
-      if (now - lastFiredAt < 250) return;
-      lastFiredAt = now;
-      onOpenPdfCitation({
-        ...(cite.fileName ? { fileName: cite.fileName } : {}),
-        page: cite.page,
-        ...(cite.endPage !== undefined ? { endPage: cite.endPage } : {}),
-      });
-    };
     pieces.push(
-      <Text key={`${keyPrefix}-c-${cIdx}`} onPress={handlePress}>
-        <Pressable
-          onPress={handlePress}
-          accessibilityRole="button"
-          accessibilityLabel={cite.label}
-          style={[
-            chipStyle,
-            {
-              backgroundColor: theme.colors.surfaceL2,
-              borderColor: theme.colors.border,
-              transform: [{ translateY: Platform.OS === 'ios' ? 4 : 2.5 }],
-            },
-          ]}
-        >
-          <Reicon name="fileText" color={theme.colors.muted} size={11.5} boxSize={13} />
-          <Text
-            numberOfLines={1}
-            style={{
-              flexShrink: 1,
-              color: theme.colors.text,
-              fontWeight: '500',
-              fontVariant: ['tabular-nums'],
-              ...chipTextLayout,
-            }}
-          >
-            {cite.label}
-          </Text>
-        </Pressable>
-      </Text>,
+      <InlinePdfCitationChip
+        key={`${keyPrefix}-c-${cIdx}`}
+        label={cite.label}
+        fileName={cite.fileName}
+        page={cite.page}
+        endPage={cite.endPage}
+        theme={theme}
+        chipStyle={chipStyle}
+        chipTextLayout={chipTextLayout}
+        onOpenPdfCitation={onOpenPdfCitation}
+      />,
     );
     cursor = cite.end;
   });

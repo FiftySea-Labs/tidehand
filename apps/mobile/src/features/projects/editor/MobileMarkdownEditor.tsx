@@ -366,6 +366,7 @@ export function MobileMarkdownEditor(props: {
           horizontal
           showsHorizontalScrollIndicator={false}
           keyboardShouldPersistTaps="always"
+          style={props.fillHeight ? styles.toolbarScroll : undefined}
           contentContainerStyle={styles.toolbar}
         >
           {wikiHits.map((hit) => (
@@ -487,7 +488,7 @@ const styles = StyleSheet.create({
   },
   inputFill: {
     flex: 1,
-    minHeight: 180,
+    minHeight: 0,
   },
   inputFrameless: {
     borderWidth: 0,
