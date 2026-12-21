@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
+import {
+  DEFAULT_FILE_FORMAT_REGISTRY,
+  isBinaryProbeBuffer,
+  NON_TEXT_FALLBACK_EXTS,
+} from '../../../shared/file-formats';
 import type { Store } from '../../../shared/host';
 import {
   PROJECT_METADATA_DIR,
@@ -50,41 +55,11 @@ const IGNORED_SCAN_DIRS = new Set([
   'coverage',
 ]);
 
-const CODE_TEXT_EXTS = new Set([
-  '.ts',
-  '.tsx',
-  '.js',
-  '.jsx',
-  '.mjs',
-  '.cjs',
-  '.py',
-  '.go',
-  '.rs',
-  '.java',
-  '.kt',
-  '.swift',
-  '.c',
-  '.cpp',
-  '.h',
-  '.hpp',
-  '.cs',
-  '.rb',
-  '.php',
-  '.sh',
-  '.bash',
-  '.zsh',
-  '.sql',
-  '.json',
-  '.yaml',
-  '.yml',
-  '.toml',
-  '.xml',
-  '.html',
-  '.css',
-  '.scss',
-  '.ini',
-  '.conf',
-]);
+function isIndexableCodeExt(ext: string): boolean {
+  const desc = DEFAULT_FILE_FORMAT_REGISTRY.resolve(ext);
+  if (!desc) return false;
+  return desc.indexableText && (desc.strategy === 'code_text' || desc.strategy === 'html');
+}
 
 const MEDIA_EXTS = new Set([
   '.png',
@@ -206,7 +181,7 @@ export function matchesSearchKinds(ext: string, kinds?: readonly ProjectSearchKi
     if (kind === 'pdf' && lower === '.pdf') return true;
     if (kind === 'media' && MEDIA_EXTS.has(lower)) return true;
     if (kind === 'sheet' && SHEET_EXTS.has(lower)) return true;
-    if (kind === 'code' && CODE_TEXT_EXTS.has(lower)) return true;
+    if (kind === 'code' && isIndexableCodeExt(lower)) return true;
   }
   return false;
 }
@@ -326,9 +301,20 @@ export function prepareIndexPayload(
   const isMd = ext === '.md' || ext === '.markdown';
   const isTxt = ext === '.txt';
   const isCsv = ext === '.csv' || ext === '.tsv';
-  const isCode = CODE_TEXT_EXTS.has(ext);
+  const isCode = isIndexableCodeExt(ext);
   const isPdf = ext === '.pdf';
   const isMedia = MEDIA_EXTS.has(ext);
+  const canProbeFallbackText =
+    !isMd &&
+    !isTxt &&
+    !isCsv &&
+    !isCode &&
+    !isPdf &&
+    !isMedia &&
+    !SHEET_EXTS.has(ext) &&
+    !DEFAULT_FILE_FORMAT_REGISTRY.isViewOnlyExt(ext) &&
+    !NON_TEXT_FALLBACK_EXTS.has(ext) &&
+    st.size <= MAX_TEXT_INDEX_BYTES;
 
   let companionRel: string | undefined;
   let companionAbs: string | undefined;
@@ -350,7 +336,7 @@ export function prepareIndexPayload(
     }
   }
 
-  if (isMd || isTxt || isCsv || isCode) {
+  if (isMd || isTxt || isCsv || isCode || canProbeFallbackText) {
     if (st.size > MAX_TEXT_INDEX_BYTES) {
       return { action: 'delete' };
     }
@@ -358,6 +344,9 @@ export function prepareIndexPayload(
       return { action: 'skip' };
     }
     const rawBuf = readFileSync(realFile);
+    if (canProbeFallbackText && isBinaryProbeBuffer(rawBuf)) {
+      return { action: 'delete' };
+    }
     const sha256 = sha256Buffer(rawBuf);
     const rawText = rawBuf.toString('utf8');
     const fm = isMd ? (parseMarkdownFrontmatterYaml(rawText) ?? parseMarkdownFrontmatter(rawText)) : undefined;

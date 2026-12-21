@@ -5,6 +5,7 @@ import type {
   ProjectMemoryProposalRecord,
   ProjectRecord,
 } from './projects';
+import type { TrustedLanEndpoint } from './trusted-lan';
 
 /**
  * Minimal structural record definitions for core SQLite store scopes.
@@ -235,6 +236,7 @@ export interface StoreTableRecordMap {
   ssh_hosts: Item & { alias?: string; host?: string };
   subagent_executions: Item & { parentRunId?: string; childRunId?: string; role?: string; status?: string };
   tool_receipts: StoredToolReceiptRecord;
+  trusted_lan_endpoints: TrustedLanEndpoint;
   turn_change_sets: TurnChangeSetSummary;
   turn_context_states: Item & { delivered?: Record<string, string>; updatedAt?: number };
   usage_ledger: Item & { runId?: string };
@@ -341,6 +343,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'ssh_hosts',
   'subagent_executions',
   'tool_receipts',
+  'trusted_lan_endpoints',
   'turn_change_sets',
   'turn_context_states',
   'usage_ledger',

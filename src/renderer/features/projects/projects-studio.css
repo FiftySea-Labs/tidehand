@@ -706,6 +706,49 @@
   color: var(--muted);
 }
 
+.project-pack-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.project-pack-filter-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--project-dur-micro) var(--project-ease-silk),
+    color var(--project-dur-micro) var(--project-ease-silk),
+    border-color var(--project-dur-micro) var(--project-ease-silk);
+}
+
+.project-pack-filter-pill:hover {
+  color: var(--text);
+  background: var(--surface-l2);
+}
+
+.project-pack-filter-pill.is-active {
+  color: var(--text);
+  background: var(--surface-l2);
+  border-color: var(--field-line);
+}
+
+.project-pack-preview-rail {
+  margin-top: 8px;
+  padding: 4px 0 4px 11px;
+  border-left: 1.5px solid var(--field-line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ─── Interactive Schedules Metrics, Consent Spec & 7-Dot Tooltips ─── */
 .project-metric-cell.is-clickable {
   padding: 8px 10px;

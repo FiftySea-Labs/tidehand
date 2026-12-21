@@ -833,6 +833,8 @@ export const PROJECT_OWNER_ONLY_ACTIONS = [
   'projects.files.togglePin',
   'projects.config.exportBundle',
   'projects.config.importBundle',
+  'projects.templates.apply',
+  'projects.templates.exportPack',
   'projects.index.rebuild',
   'projects.hostDirs.list',
   'projects.hostDirs.create',

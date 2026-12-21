@@ -62,6 +62,7 @@ import { createRegistryHandlers } from './registry';
 import { createSkillRegistryHandlers } from './skill-registry';
 import { createVault } from './vault';
 import { createInboundWebhooks, type WebhookPublicRelayStatus } from './webhooks';
+import { deleteTrustedLanEndpoint, listTrustedLanEndpoints, saveTrustedLanEndpoint } from './trusted-lan';
 import { createProactiveDomain, type ProactiveDomain } from './proactive';
 import { createWaitsDomain } from './waits';
 import { createWatchersDomain } from './watchers';
@@ -801,6 +802,32 @@ export function createDomains(
           enabled: bridges.engineeringCapabilities.ssh === true,
           ...summary,
         };
+      },
+      'trustedLan.list': () => ({
+        endpoints: listTrustedLanEndpoints(store),
+      }),
+      'trustedLan.save': (input) => {
+        const saved = saveTrustedLanEndpoint(store, {
+          id: typeof input.id === 'string' ? input.id : undefined,
+          label: typeof input.label === 'string' ? input.label : '',
+          scheme: input.scheme === 'https' ? 'https' : 'http',
+          host: typeof input.host === 'string' ? input.host : '',
+          port: Number(input.port),
+          allowedPathPrefixes: Array.isArray(input.allowedPathPrefixes)
+            ? input.allowedPathPrefixes.filter((v): v is string => typeof v === 'string')
+            : undefined,
+          allowedExecutorIds: Array.isArray(input.allowedExecutorIds)
+            ? input.allowedExecutorIds.filter((v): v is string => typeof v === 'string')
+            : undefined,
+          allowVaultHeaders: input.allowVaultHeaders === true,
+          enabled: input.enabled !== false,
+        });
+        return { endpoint: saved };
+      },
+      'trustedLan.delete': (input) => {
+        const id = typeof input.id === 'string' ? input.id.trim() : '';
+        const deleted = id ? deleteTrustedLanEndpoint(store, id) : false;
+        return { deleted };
       },
     },
     bindRuntimePorts(ports) {

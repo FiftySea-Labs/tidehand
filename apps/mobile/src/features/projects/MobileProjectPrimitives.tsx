@@ -49,9 +49,18 @@ export function resolveMobileProjectTone(color: string | undefined, seed: string
   return TONE_IDS[hashSeed(seed) % TONE_IDS.length] ?? 'coral';
 }
 
+const TEMPLATE_DEFAULT_MOBILE_ICONS: Readonly<Record<string, ReiconName>> = {
+  'investing-v1': 'activity',
+  'maker-hardware-v1': 'laptop',
+  'software-engineering-v1': 'layers',
+  'academic-research-v1': 'library',
+  'content-studio-v1': 'edit',
+  'personal-ops-v1': 'globe',
+};
+
 export function resolveMobileProjectIcon(icon: string | undefined, templateId?: string): ReiconName {
   if (icon && ICON_MAP[icon]) return ICON_MAP[icon];
-  if (templateId === 'investing-v1') return 'activity';
+  if (templateId && TEMPLATE_DEFAULT_MOBILE_ICONS[templateId]) return TEMPLATE_DEFAULT_MOBILE_ICONS[templateId]!;
   return 'folder';
 }
 

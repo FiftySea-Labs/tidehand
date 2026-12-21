@@ -287,6 +287,10 @@ export interface ProjectFileCapabilityInfo {
   aiReadOnly: boolean;
   /** Optional relative path to an existing companion `*.notes.md` file. */
   companionNotesRelPath?: string;
+  /** Optional registered Viewer Plugin ID handling inline rendering for this format. */
+  viewerPluginId?: string;
+  /** True when the file was promoted to text editing/viewing via UTF-8 safe-probe fallback. */
+  detectedByTextFallback?: boolean;
   reason?: string;
 }
 

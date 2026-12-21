@@ -54,7 +54,12 @@ import {
   recordSessionFileReference,
 } from './lifecycle';
 import { listProjectSchedules } from './schedules';
-import { listProjectTemplates, scaffoldProjectTemplate } from './templates';
+import {
+  DEFAULT_SCENARIO_PACK_REGISTRY,
+  exportSanitizedScenarioPack,
+  listProjectTemplates,
+  scaffoldProjectTemplate,
+} from './templates';
 import {
   buildProjectConfigBundle,
   consentRecordId,
@@ -942,7 +947,69 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       nowFn,
       notify,
     }),
-    'projects.templates.list': () => ({ templates: listProjectTemplates() }),
+    'projects.templates.list': (input) => {
+      const category = optionalText(input?.category, 'category', 32);
+      return {
+        templates: listProjectTemplates(
+          category
+            ? {
+                category: category as Parameters<typeof listProjectTemplates>[0] extends infer O
+                  ? O extends { category?: infer C }
+                    ? C
+                    : never
+                  : never,
+              }
+            : undefined,
+        ),
+      };
+    },
+    'projects.templates.apply': (input) => {
+      assertOwnerDirectOrigin(input);
+      const projectId = text(input.projectId, 'projectId', 200);
+      const templateId = text(input.templateId, 'templateId', 64);
+      const pack = DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId);
+      if (!pack || pack.id === 'blank') {
+        throw new HostError('INVALID_FIELD', { field: 'templateId', reason: `Unknown scenario pack "${templateId}".` });
+      }
+      const project = get(projectId);
+      const result = scaffoldProjectTemplate({
+        rootPath: project.rootPath,
+        templateId: pack.id,
+        projectName: project.name,
+        icon: project.icon ?? pack.icon,
+        color: project.color ?? pack.color,
+      });
+      const updated: ProjectRecord = {
+        ...project,
+        version: project.version + 1,
+        templateId: project.templateId ?? pack.id,
+        templateVersion: project.templateVersion ?? pack.version,
+        updatedAt: nowFn(),
+      };
+      store.put<ProjectRecord>(STORE_TABLES.projects, updated);
+      notify();
+      return {
+        project: updated,
+        appliedPackId: pack.id,
+        createdDirs: result.createdDirs,
+        createdFiles: result.createdFiles,
+        mergedManifest: Boolean(result.mergedManifest),
+      };
+    },
+    'projects.templates.exportPack': (input) => {
+      assertOwnerDirectOrigin(input);
+      const projectId = text(input.projectId, 'projectId', 200);
+      const project = get(projectId);
+      const includeInstructions = input.includeInstructions !== false;
+      const includeAutomations = input.includeAutomations !== false;
+      return {
+        bundle: exportSanitizedScenarioPack(project, {
+          includeInstructions,
+          includeAutomations,
+          nowMs: nowFn(),
+        }),
+      };
+    },
     'projects.config.exportBundle': (input) => {
       assertOwnerDirectOrigin(input);
       const projectId = text(input.projectId, 'projectId', 200);
