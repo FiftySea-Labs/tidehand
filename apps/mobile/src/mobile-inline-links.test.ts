@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyInlineLink } from '@tidehand/composer-kit';
+import { classifyInlineLink, resolveLinkFaviconTarget } from '@tidehand/composer-kit';
+import {
+  applyMobileFaviconError,
+  applyMobileFaviconLoadResult,
+  isMobileFaviconFailed,
+  isMobileFaviconLoaded,
+  markMobileFaviconFailed,
+  markMobileFaviconLoaded,
+  resetMobileFaviconCacheForTests,
+  resolveMobileFaviconRenderState,
+  type MobileFaviconLoadState,
+} from './features/bots/mobileLinkFaviconCache';
+import { MOBILE_PRESETS, resolveMobileTheme, type MobileThemePresetId } from './theme/tokens';
 import {
   parseInlineSpans,
   resolveMobileInternalRouteHref,
@@ -150,4 +162,131 @@ test('openMobileExternalLink catches opener failures cleanly without throwing', 
   );
   assert.equal(ok, false);
   assert.deepEqual(errors, [{ message: 'no handler', url: 'https://www.notion.so/page' }]);
+});
+
+test('mobile inline link favicon state machine handles URL switching, stale error isolation, 0x0 loads, and dark-mode contrast', () => {
+  resetMobileFaviconCacheForTests();
+  try {
+    const publicLink = classifyInlineLink('https://developer.apple.com/design/', 'Apple HIG');
+    assert.ok(publicLink);
+    assert.deepEqual(resolveLinkFaviconTarget(publicLink), {
+      origin: 'https://developer.apple.com',
+      url: 'https://developer.apple.com/favicon.ico',
+    });
+
+    const prLink = classifyInlineLink('https://github.com/org/repo/pull/42', 'PR #42');
+    assert.ok(prLink);
+    assert.equal(resolveLinkFaviconTarget(prLink), null);
+
+    const lanLink = classifyInlineLink('https://192.168.1.5/panel', 'Panel');
+    assert.ok(lanLink);
+    assert.equal(resolveLinkFaviconTarget(lanLink), null);
+
+    const originA = 'https://a.example.com';
+    const urlA = `${originA}/favicon.ico`;
+    const originB = 'https://b.example.com';
+    const urlB = `${originB}/favicon.ico`;
+
+    // Even if an origin was previously loaded in another mount, a newly mounted instance keeps
+    // its fallback visible until its own ExpoImage confirms `onLoad` (no blank hole offline).
+    markMobileFaviconLoaded(originA);
+    assert.equal(isMobileFaviconLoaded(originA), true);
+    const initialMount = resolveMobileFaviconRenderState({ origin: originA, faviconUrl: urlA, loadState: null });
+    assert.deepEqual(initialMount, { shouldRenderImage: true, isLoaded: false });
+
+    // A fails with 0×0 -> marks A failed and hides image.
+    let state: MobileFaviconLoadState | null = applyMobileFaviconLoadResult({
+      prev: null,
+      activeUrl: urlA,
+      callbackOrigin: originA,
+      callbackUrl: urlA,
+      width: 0,
+      height: 0,
+    });
+    assert.equal(isMobileFaviconFailed(originA), true);
+    assert.deepEqual(resolveMobileFaviconRenderState({ origin: originA, faviconUrl: urlA, loadState: state }), {
+      shouldRenderImage: false,
+      isLoaded: false,
+    });
+
+    // Cell recycles to B: late error from A must NOT poison healthy origin B.
+    const stateAfterStaleErr = applyMobileFaviconError({
+      prev: state,
+      activeUrl: urlB,
+      callbackOrigin: originA,
+      callbackUrl: urlA,
+    });
+    assert.equal(stateAfterStaleErr, state);
+    assert.equal(isMobileFaviconFailed(originB), false);
+
+    // B loads cleanly.
+    state = applyMobileFaviconLoadResult({
+      prev: state,
+      activeUrl: urlB,
+      callbackOrigin: originB,
+      callbackUrl: urlB,
+      width: 32,
+      height: 32,
+    });
+    assert.deepEqual(resolveMobileFaviconRenderState({ origin: originB, faviconUrl: urlB, loadState: state }), {
+      shouldRenderImage: true,
+      isLoaded: true,
+    });
+
+    // If A is later evicted from negative cache and this recycled instance switches back to A,
+    // stale local state from B must not block A from retrying.
+    resetMobileFaviconCacheForTests();
+    assert.deepEqual(resolveMobileFaviconRenderState({ origin: originA, faviconUrl: urlA, loadState: state }), {
+      shouldRenderImage: true,
+      isLoaded: false,
+    });
+
+    // Verify dark-mode faviconDarkBacking meets WCAG >= 4.5:1 contrast for pure black (#000000)
+    // monochrome favicons across all 5 dark theme presets and high-contrast mode.
+    const hexLuminance = (hex: string): number => {
+      const m = /^#([0-9a-f]{6})$/i.exec(hex);
+      assert.ok(m, `expected 6-digit hex color, got ${hex}`);
+      const n = Number.parseInt(m[1]!, 16);
+      const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+    };
+    for (const presetId of Object.keys(MOBILE_PRESETS) as MobileThemePresetId[]) {
+      for (const highContrastBoost of [false, true]) {
+        const darkTheme = resolveMobileTheme({
+          mode: 'dark',
+          systemScheme: 'dark',
+          presetId,
+          accent: 'theme',
+          fontSize: 'default',
+          highContrastBoost,
+        });
+        const backing = darkTheme.colors.faviconDarkBacking;
+        const contrastVsBlack = (hexLuminance(backing) + 0.05) / 0.05;
+        assert.ok(
+          contrastVsBlack >= 4.5,
+          `expected dark favicon backing ${backing} (${presetId}, hc=${highContrastBoost}) contrast >= 4.5 vs #000000, got ${contrastVsBlack.toFixed(2)}`,
+        );
+      }
+      const lightTheme = resolveMobileTheme({
+        mode: 'light',
+        systemScheme: 'light',
+        presetId,
+        accent: 'theme',
+        fontSize: 'default',
+      });
+      assert.equal(lightTheme.colors.faviconDarkBacking, 'transparent');
+    }
+
+    // Explicit loaded/failed cache transitions remain mutually exclusive.
+    markMobileFaviconLoaded(originA);
+    assert.equal(isMobileFaviconLoaded(originA), true);
+    markMobileFaviconFailed(originA);
+    assert.equal(isMobileFaviconLoaded(originA), false);
+    assert.equal(isMobileFaviconFailed(originA), true);
+  } finally {
+    resetMobileFaviconCacheForTests();
+  }
 });

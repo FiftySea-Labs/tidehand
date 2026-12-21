@@ -1,9 +1,10 @@
 /**
- * Pure, zero-egress website brand classifier for inline Markdown links shared
+ * Pure local website brand classifier for inline Markdown links shared
  * between TideHand Desktop and Mobile renderers.
  *
  * Matches common productivity, engineering, design, communication, and content
- * domains locally without issuing any external network or favicon requests.
+ * domains locally so built-in brand marks can serve as instant fallbacks when
+ * a website favicon is loading, unavailable, or ineligible.
  */
 
 export const WEB_BRAND_KINDS = [

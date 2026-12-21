@@ -68,6 +68,8 @@ export interface MobileConversationTokens {
   surfaceL3: string;
   /** Restrained crimson border for Step-1 high-risk confirmation buttons. */
   dangerBorderSoft: string;
+  /** Subtle light neutral pill backing behind loaded inline favicons in dark mode (WCAG >= 4.5:1 for #000000). */
+  faviconDarkBacking: string;
 }
 
 export interface MobileGlassTokens {
@@ -495,6 +497,7 @@ export function resolveMobileTheme(options: {
       : scheme === 'dark'
         ? 'rgba(255, 129, 122, 0.42)'
         : 'rgba(197, 45, 40, 0.34)',
+    faviconDarkBacking: scheme === 'dark' ? (effectiveHighContrast ? '#f4f4f6' : '#e6e4df') : 'transparent',
   };
 
   return {
