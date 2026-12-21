@@ -9,6 +9,7 @@ import {
   isStaticSvgMarkup,
   parseMentionTokens,
   parsePdfPageCitations,
+  resolveLinkFaviconTarget,
   scanMarkdownFences,
   slugifyMarkdownHeading,
   type MentionKind,
@@ -17,6 +18,7 @@ import { Marked, type Token, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
 import katex from 'katex';
 import { inlineLinkVisualSvg, mentionKindSvg } from '../icons/web-brand-icons';
+import { isFaviconOriginFailed, onFaviconOriginFailed } from './link-favicon-runtime';
 import { extractRemoteImageHost, isExternalRemoteImageUrl } from './RemoteImageGate';
 import { computeDesktopTableLayout, type TableAlign } from './markdown-table-layout';
 
@@ -197,7 +199,17 @@ function extractPlainLinkLabel(tokens: readonly Token[] | undefined, fallback: s
   return parts.join('').trim() || fallback;
 }
 
-export function createMarkdownParser(allowRemoteImages: boolean): Marked {
+export interface MarkdownParserOptions {
+  /**
+   * Emits website `/favicon.ico` overlays for eligible public `https:` web links.
+   * Defaults to `false` so standalone HTML exports and clipboard rich-text copies stay
+   * strictly self-contained with local inline SVGs.
+   */
+  enableLinkFavicons?: boolean;
+}
+
+export function createMarkdownParser(allowRemoteImages: boolean, options?: MarkdownParserOptions): Marked {
+  const enableLinkFavicons = options?.enableLinkFavicons === true;
   const parser = new Marked({ gfm: true, breaks: true });
   parser.use(markedCjkFriendly());
   parser.use({
@@ -312,7 +324,11 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
           return `<span>${richLabel}</span>`;
         }
 
-        const iconSvg = inlineLinkVisualSvg(classified);
+        const faviconTarget = enableLinkFavicons ? resolveLinkFaviconTarget(classified) : null;
+        const iconVisualHtml =
+          faviconTarget && !isFaviconOriginFailed(faviconTarget.origin)
+            ? `<span class="md-link-icon-wrap" data-favicon-origin="${escapeHtml(faviconTarget.origin)}" aria-hidden="true">${inlineLinkVisualSvg(classified, 'md-link-icon md-link-icon-fallback')}<img class="md-link-favicon" src="${escapeHtml(faviconTarget.url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" /></span>`
+            : inlineLinkVisualSvg(classified);
         const tooltip = token.title || classified.copyPath || classified.href || classified.internalRoute || '';
         const titleAttr = tooltip ? ` title="${escapeHtml(tooltip)}"` : '';
         const suffixClass = classified.suffix?.startsWith(':') ? 'md-link-suffix is-line' : 'md-link-suffix';
@@ -332,10 +348,10 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
         if (classified.style === 'prose') {
           const proseBody = classified.isBareUrl ? escapeHtml(classified.displayText) : richLabel;
           const hrefAttr = classified.href ? ` href="${escapeHtml(classified.href)}"` : '';
-          return `<a${hrefAttr} target="_blank" rel="noopener noreferrer" class="md-link md-link-prose ${extraClasses}"${brandAttr}${titleAttr}>${iconSvg}<span class="md-link-prose-label">${proseBody}</span></a>`;
+          return `<a${hrefAttr} target="_blank" rel="noopener noreferrer" class="md-link md-link-prose ${extraClasses}"${brandAttr}${titleAttr}>${iconVisualHtml}<span class="md-link-prose-label">${proseBody}</span></a>`;
         }
 
-        const chipInner = `${iconSvg}<span class="md-link-chip-label">${escapeHtml(classified.displayText)}</span>${suffixHtml}`;
+        const chipInner = `${iconVisualHtml}<span class="md-link-chip-label">${escapeHtml(classified.displayText)}</span>${suffixHtml}`;
 
         if (classified.action === 'internal_route' && classified.internalRoute) {
           return `<a href="#/${escapeHtml(classified.internalRoute)}" data-internal-route="${escapeHtml(classified.internalRoute)}" class="md-link md-link-chip ${extraClasses}"${titleAttr}>${chipInner}</a>`;
@@ -380,8 +396,10 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
   return parser;
 }
 
-const markdownParserBlocked = createMarkdownParser(false);
-const markdownParserAllowed = createMarkdownParser(true);
+const markdownParserBlocked = createMarkdownParser(false, { enableLinkFavicons: false });
+const markdownParserAllowed = createMarkdownParser(true, { enableLinkFavicons: false });
+const markdownParserBlockedWithFavicons = createMarkdownParser(false, { enableLinkFavicons: true });
+const markdownParserAllowedWithFavicons = createMarkdownParser(true, { enableLinkFavicons: true });
 
 const PROSE_CACHE_LIMIT = 256;
 const INLINE_CELL_CACHE_LIMIT = 512;
@@ -389,6 +407,20 @@ const proseHtmlCache = new Map<string, string>();
 const inlineCellHtmlCache = new Map<string, string>();
 let proseCacheHits = 0;
 let proseCacheMisses = 0;
+
+function evictFailedFaviconOriginFromCache(cache: Map<string, string>, originAttrNeedle: string): void {
+  for (const [key, html] of cache) {
+    if (html.includes(originAttrNeedle)) {
+      cache.delete(key);
+    }
+  }
+}
+
+onFaviconOriginFailed((origin) => {
+  const needle = `data-favicon-origin="${escapeHtml(origin)}"`;
+  evictFailedFaviconOriginFromCache(proseHtmlCache, needle);
+  evictFailedFaviconOriginFromCache(inlineCellHtmlCache, needle);
+});
 
 export function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
   const value = cache.get(key);
@@ -558,8 +590,9 @@ export function renderProseHtml(
   loadImageLabel: string,
   enablePdfCitations = false,
   interactiveTaskCheckboxes = false,
+  enableLinkFavicons = true,
 ): string {
-  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}:${interactiveTaskCheckboxes ? 'c1' : 'c0'}\u0000${text}`;
+  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}:${interactiveTaskCheckboxes ? 'c1' : 'c0'}:${enableLinkFavicons ? 'f1' : 'f0'}\u0000${text}`;
   const cached = lruGet(proseHtmlCache, cacheKey);
   if (cached !== undefined) {
     proseCacheHits += 1;
@@ -570,7 +603,13 @@ export function renderProseHtml(
   const { text: prepared, tokens: citeTokens } = enablePdfCitations
     ? renderPdfCitationPlaceholders(withMentions)
     : { text: withMentions, tokens: new Map<string, string>() };
-  const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
+  const parser = allowRemoteImages
+    ? enableLinkFavicons
+      ? markdownParserAllowedWithFavicons
+      : markdownParserAllowed
+    : enableLinkFavicons
+      ? markdownParserBlockedWithFavicons
+      : markdownParserBlocked;
   let html = parser.parse(prepared, { async: false }) as string;
   if (interactiveTaskCheckboxes && html.includes('type="checkbox"')) {
     html = html.replace(/<input\b([^>]*?\btype="checkbox"[^>]*?)\s+disabled(?:="")?/gi, '<input$1');
@@ -594,16 +633,23 @@ export function renderInlineCellHtml(
   allowRemoteImages: boolean,
   loadImageLabel: string,
   enablePdfCitations = false,
+  enableLinkFavicons = true,
 ): string {
   if (!text) return '';
-  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}\u0000${text}`;
+  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}:${enablePdfCitations ? 'p1' : 'p0'}:${enableLinkFavicons ? 'f1' : 'f0'}\u0000${text}`;
   const cached = lruGet(inlineCellHtmlCache, cacheKey);
   if (cached !== undefined) return cached;
   const { text: withMentions, tokens: mentionTokens } = renderMentionPlaceholders(text);
   const { text: prepared, tokens: citeTokens } = enablePdfCitations
     ? renderPdfCitationPlaceholders(withMentions)
     : { text: withMentions, tokens: new Map<string, string>() };
-  const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
+  const parser = allowRemoteImages
+    ? enableLinkFavicons
+      ? markdownParserAllowedWithFavicons
+      : markdownParserAllowed
+    : enableLinkFavicons
+      ? markdownParserBlockedWithFavicons
+      : markdownParserBlocked;
   let html = parser.parseInline(prepared, { async: false }) as string;
   if (!allowRemoteImages && html.includes(REMOTE_IMAGE_LOAD_LABEL_TOKEN)) {
     html = html.replaceAll(REMOTE_IMAGE_LOAD_LABEL_TOKEN, escapeHtml(loadImageLabel));

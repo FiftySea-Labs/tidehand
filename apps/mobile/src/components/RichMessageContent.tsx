@@ -44,6 +44,7 @@ import { InteractiveUiBlockCard } from './attention-card/InteractiveUiBlockCard'
 import { parseProjectWikiLinkUrl } from '../features/projects/projectMarkdownHelpers';
 import { richMessageContentStyles as styles } from './rich-content/richMessageContentStyles';
 import { Reicon, type ReiconName } from './Reicon';
+import { InlineLinkFavicon } from './InlineLinkFavicon';
 import { HighlightedCodeText } from './rich-content/HighlightedCodeText';
 import { CollapsibleCodeBlock } from './rich-content/MobileCollapsibleCodeBlock';
 import { MobileHtmlArtifactCard } from './rich-content/MobileHtmlArtifactCard';
@@ -132,6 +133,8 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   tailWordFade?: boolean;
   initialTailSettled?: boolean;
   showTailDot?: boolean;
+  /** Defers remote favicon fetches while a streaming tail block is still actively mutating. */
+  deferFavicons?: boolean;
   blockKey?: string;
   copiedKey?: string | null;
   onCopyPath?: (key: string, path: string) => void;
@@ -300,14 +303,23 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
           };
 
           if (classified.style === 'prose') {
+            const fallbackIcon =
+              useBrandGlyph && classified.webBrand ? (
+                <WebBrandIcon brand={classified.webBrand} color={iconColor} size={12} boxSize={13} />
+              ) : (
+                <Reicon name={iconName} color={iconColor} size={12} boxSize={13} />
+              );
             return (
               <Text key={idx} onPress={handleLinkPress}>
                 <View pointerEvents="none" style={styles.inlineLinkIconWrap}>
-                  {useBrandGlyph && classified.webBrand ? (
-                    <WebBrandIcon brand={classified.webBrand} color={iconColor} size={12} boxSize={13} />
-                  ) : (
-                    <Reicon name={iconName} color={iconColor} size={12} boxSize={13} />
-                  )}
+                  <InlineLinkFavicon
+                    classified={classified}
+                    disabled={isPathCopied || Boolean(props.deferFavicons)}
+                    size={12}
+                    boxSize={13}
+                    darkBackingColor={theme.scheme === 'dark' ? theme.colors.faviconDarkBacking : undefined}
+                    fallback={fallbackIcon}
+                  />
                 </View>
                 {'\u2060'}
                 <Text
@@ -325,6 +337,12 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
 
           const monoChip = isMonoLinkKind(classified.kind);
           const chipTextLayout = resolveInlineChipTextLayout(Platform.OS, textLayout.inlineCodeFontSize);
+          const chipFallbackIcon =
+            useBrandGlyph && classified.webBrand ? (
+              <WebBrandIcon brand={classified.webBrand} color={iconColor} size={11.5} boxSize={13} />
+            ) : (
+              <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
+            );
           return (
             <Text key={idx} onPress={handleLinkPress}>
               <View
@@ -337,11 +355,14 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
                   },
                 ]}
               >
-                {useBrandGlyph && classified.webBrand ? (
-                  <WebBrandIcon brand={classified.webBrand} color={iconColor} size={11.5} boxSize={13} />
-                ) : (
-                  <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
-                )}
+                <InlineLinkFavicon
+                  classified={classified}
+                  disabled={isPathCopied || Boolean(props.deferFavicons)}
+                  size={11.5}
+                  boxSize={13}
+                  darkBackingColor={theme.scheme === 'dark' ? theme.colors.faviconDarkBacking : undefined}
+                  fallback={chipFallbackIcon}
+                />
                 <Text
                   numberOfLines={1}
                   style={{
@@ -492,6 +513,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                   color={theme.colors.text}
                   fontWeight="600"
                   selectable={props.selectable}
+                  deferFavicons={props.isStreamingTail}
                 />
               </View>
             ))}
@@ -522,6 +544,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                     color={theme.colors.textSecondary}
                     tabularNums
                     selectable={props.selectable}
+                    deferFavicons={props.isStreamingTail}
                   />
                 </View>
               ))}
@@ -758,6 +781,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             tailWordFade={tailWordFade}
             initialTailSettled={initialTailSettled}
             showTailDot={showDot}
+            deferFavicons={showDot}
             blockKey={`heading-${bIdx}`}
             copiedKey={copiedKey}
             onCopyPath={onCopyText}
@@ -823,6 +847,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
             tailWordFade={tailWordFade}
             initialTailSettled={initialTailSettled}
             showTailDot={showDot}
+            deferFavicons={showDot}
             blockKey={`quote-${bIdx}`}
             copiedKey={copiedKey}
             onCopyPath={onCopyText}
@@ -901,6 +926,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                     tailWordFade={Boolean(tailWordFade && isLastItem)}
                     initialTailSettled={initialTailSettled}
                     showTailDot={isLastItem ? showDot : undefined}
+                    deferFavicons={isLastItem ? showDot : undefined}
                     blockKey={`list-${bIdx}-${idx}`}
                     copiedKey={copiedKey}
                     onCopyPath={onCopyText}
@@ -965,6 +991,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
                 tailWordFade={Boolean(tailWordFade && isLastChunk)}
                 initialTailSettled={initialTailSettled}
                 showTailDot={isLastChunk ? showDot : undefined}
+                deferFavicons={isLastChunk ? showDot : undefined}
                 blockKey={`para-${bIdx}-${cIdx}`}
                 copiedKey={copiedKey}
                 onCopyPath={onCopyText}
@@ -989,6 +1016,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
         tailWordFade={tailWordFade}
         initialTailSettled={initialTailSettled}
         showTailDot={showDot}
+        deferFavicons={showDot}
         blockKey={`para-${bIdx}`}
         copiedKey={copiedKey}
         onCopyPath={onCopyText}

@@ -266,14 +266,70 @@
   color: var(--muted);
   transition: color var(--motion-fast) var(--ease-out);
 }
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  user-select: none;
+}
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-icon-wrap .md-link-icon {
+  margin-right: 0;
+  vertical-align: 0;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out);
+}
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-icon-wrap.is-favicon-loaded .md-link-icon-fallback {
+  opacity: 0;
+}
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-favicon {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 2.5px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-icon-wrap.is-favicon-loaded .md-link-favicon {
+  opacity: 1;
+}
+[data-theme="dark"] :is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-favicon {
+  filter: drop-shadow(0 0 0.75px color-mix(in srgb, var(--text) 72%, transparent))
+    drop-shadow(0 0 1.25px color-mix(in srgb, var(--text) 32%, transparent));
+}
+[data-theme="dark"][data-contrast="high"] :is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-favicon {
+  filter: drop-shadow(0 0 0.85px var(--text)) drop-shadow(0 0 1.5px color-mix(in srgb, var(--text) 55%, transparent));
+}
+:root[data-motion="reduce"] :is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-favicon,
+:root[data-motion="reduce"] :is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-icon-wrap .md-link-icon {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-favicon,
+  :is(.md-prose, .md-table-card, .modal-table-fullscreen) .md-link-icon-wrap .md-link-icon {
+    transition: none;
+  }
+}
 :is(.md-prose, .md-table-card, .modal-table-fullscreen) a.md-link-prose {
   display: inline;
   text-decoration: none;
   color: inherit;
 }
-:is(.md-prose, .md-table-card, .modal-table-fullscreen) a.md-link-prose .md-link-icon {
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) a.md-link-prose .md-link-icon,
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) a.md-link-prose .md-link-icon-wrap {
   vertical-align: -2px;
   margin-right: 4px;
+}
+:is(.md-prose, .md-table-card, .modal-table-fullscreen) a.md-link-prose .md-link-icon-wrap .md-link-icon {
+  vertical-align: 0;
+  margin-right: 0;
 }
 :is(.md-prose, .md-table-card, .modal-table-fullscreen) a.md-link-prose .md-link-prose-label {
   text-decoration: underline;

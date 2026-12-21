@@ -26,6 +26,7 @@ import { HtmlArtifactFrame } from './HtmlArtifactFrame';
 import { InlineChartBlock } from './InlineChartBlock';
 import { MarkdownTableBlock } from './MarkdownTableBlock';
 import { createStreamingReveal } from './createStreamingReveal';
+import { ensureLinkFaviconListeners } from './link-favicon-runtime';
 import {
   annotateStreamingTailHtml,
   extractHtmlVisibleUnits,
@@ -626,6 +627,7 @@ function MarkdownProseBlockItem(props: {
       props.loadImageLabel,
       Boolean(props.enablePdfCitations),
       Boolean(props.interactiveTaskCheckboxes),
+      !(isActiveTail && props.revealing),
     );
     if (!isActiveTail) {
       prevVisibleUnits = null;
@@ -771,6 +773,7 @@ export function MarkdownContent(props: {
   onOpenImageLightbox?: (url: string, alt: string) => void;
 }) {
   const { remoteChatContentEnabled, t } = usePreferences();
+  ensureLinkFaviconListeners();
   const remote = useRemoteContext();
   const reveal = createStreamingReveal({
     text: () => props.text,
@@ -1061,6 +1064,7 @@ export function MarkdownContent(props: {
                     remoteChatContentEnabled(),
                     t('desktop.execution.loadImage'),
                     Boolean(props.onOpenPdfCitation),
+                    !(reveal.revealing() && segIndex() === segments().length - 1),
                   )
                 }
                 onProseClick={handleProseClick}

@@ -1,10 +1,10 @@
 /**
  * Pure local inline SVG registry for Desktop Markdown links and atomic composer chips.
  *
- * - Zero remote favicon egress: every website brand mark, GitHub subtype glyph,
- *   12-kind file visual glyph, and `@` mention glyph is rendered locally using
- *   monochrome/semantic `currentColor` paths that adapt cleanly across Light,
- *   Dark, and High Contrast themes.
+ * - Provides built-in website brand marks (used as instant local fallbacks when website
+ *   favicons are loading, unavailable, or ineligible), GitHub subtype glyphs, 12-kind file
+ *   visual glyphs, and `@` mention glyphs using `currentColor` paths that adapt cleanly
+ *   across Light, Dark, and High Contrast themes.
  * - Keeps all SVG markup strictly static and parameter-free to prevent XSS.
  */
 
