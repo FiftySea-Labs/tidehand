@@ -1,3 +1,4 @@
+import { formatCronHuman, formatScheduleHuman, type ScheduleSummaryInput, type SupportedLocale } from '@tidehand/i18n';
 import {
   matchesSessionFilter,
   mergeLocalDraftIntoRuntimeState,
@@ -173,10 +174,16 @@ export interface PartitionedProjectConversations {
   visibleSystemConversations: MobileProjectConversationSummary[];
   totalSystemCount: number;
   visibleArchivedConversations: MobileProjectConversationSummary[];
+  removableEmptyConversations: MobileProjectConversationSummary[];
+}
+
+function normalizePathKey(relPath: string): string {
+  return relPath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
 }
 
 function matchesSearchQuery(conv: MobileProjectConversationSummary, normalizedQuery: string): boolean {
   if (!normalizedQuery) return true;
+  if (conv.matchedSnippet) return true;
   const hay = `${conv.title || conv.sessionId} ${conv.entityName} ${conv.referencedRelPaths.join(' ')}`.toLowerCase();
   return hay.includes(normalizedQuery);
 }
@@ -196,20 +203,29 @@ function sortProjectConversations(
 }
 
 /**
- * Partitions and filters project conversations with full parity to BOT `SessionSwitcherModal`:
+ * Partitions and filters project conversations with full parity to BOT `SessionSwitcherModal`
+ * and Desktop `ProjectConversationsPanel`:
  * - Separates normal chats, non-chat automation/source records (`purpose !== 'chat'`), and archived rows.
  * - Computes `All / Running / Needs you / Archived` counts via `@tidehand/composer-kit` `matchesSessionFilter`.
- * - Supports optional member filter (`entityId`) and text search across title, member name, and referenced files.
+ * - Supports optional member filter (`entityId`), current-file filter (`fileRelPathFilter`),
+ *   text search, and redundant empty-chat detection.
  */
 export function partitionAndFilterProjectConversations(params: {
   conversations: readonly MobileProjectConversationSummary[];
   filterTab: SessionFilterTab;
   query: string;
   entityFilter?: string;
+  fileRelPathFilter?: string;
+  activeSessionId?: string;
   draftSessionId?: string;
 }): PartitionedProjectConversations {
   const entityFilter = params.entityFilter && params.entityFilter !== 'all' ? params.entityFilter : undefined;
-  const scoped = entityFilter ? params.conversations.filter((c) => c.entityId === entityFilter) : params.conversations;
+  const fileKey = params.fileRelPathFilter ? normalizePathKey(params.fileRelPathFilter) : '';
+  const scoped = params.conversations.filter((c) => {
+    if (entityFilter && c.entityId !== entityFilter) return false;
+    if (fileKey && !c.referencedRelPaths.some((p) => normalizePathKey(p) === fileKey)) return false;
+    return true;
+  });
 
   const chatList = scoped.filter((c) => !c.archived && (!c.purpose || c.purpose === 'chat'));
   const systemList = scoped.filter((c) => !c.archived && Boolean(c.purpose && c.purpose !== 'chat'));
@@ -222,6 +238,27 @@ export function partitionAndFilterProjectConversations(params: {
     if (matchesSessionFilter({ archived: false, state: st }, 'active')) active += 1;
     if (matchesSessionFilter({ archived: false, state: st }, 'attention')) attention += 1;
   }
+
+  // Redundant idle, unpinned, 0-message chat sessions eligible for one-tap cleanup (protecting active/newest empty).
+  const emptyCandidates = chatList
+    .filter(
+      (c) =>
+        !c.pinned &&
+        isSessionEmptyForCreation({
+          sessionId: c.sessionId,
+          archived: c.archived,
+          purpose: c.purpose,
+          knownMessageCount: c.messageCount,
+          hasActiveRun: c.runtimeSummary?.state === 'running' || c.runtimeSummary?.state === 'awaiting',
+          queuedCount: c.runtimeSummary?.queuedCount ?? 0,
+        }),
+    )
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.sessionId.localeCompare(b.sessionId));
+  const protectedEmptyId =
+    (params.activeSessionId && emptyCandidates.some((c) => c.sessionId === params.activeSessionId)
+      ? params.activeSessionId
+      : emptyCandidates[0]?.sessionId) ?? undefined;
+  const removableEmptyConversations = emptyCandidates.filter((c) => c.sessionId !== protectedEmptyId);
 
   const normalizedQuery = params.query.trim().toLowerCase();
 
@@ -253,5 +290,128 @@ export function partitionAndFilterProjectConversations(params: {
     visibleSystemConversations: sortProjectConversations(filteredSystem, false),
     totalSystemCount: systemList.length,
     visibleArchivedConversations: sortProjectConversations(filteredArchived, false),
+    removableEmptyConversations,
   };
+}
+
+export type MobileConversationBucketKey = 'pinned' | 'today' | 'last7Days' | 'earlier';
+
+export type MobileConversationListRow =
+  | { kind: 'header'; key: string; bucket: MobileConversationBucketKey }
+  | { kind: 'item'; key: string; conv: MobileProjectConversationSummary; isFirstInGroup: boolean };
+
+const MS_PER_DAY = 86_400_000;
+const JUST_NOW_MS = 5 * 60_000;
+
+function startOfLocalDay(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+export function formatCompactMobileConvTime(
+  updatedAt: number,
+  nowMs: number,
+  labels: { justNow: string; yesterday: string },
+): string {
+  if (!updatedAt) return '';
+  const diff = nowMs - updatedAt;
+  if (diff >= 0 && diff < JUST_NOW_MS) return labels.justNow;
+  const todayStart = startOfLocalDay(nowMs);
+  const yesterdayStart = todayStart - MS_PER_DAY;
+  const target = new Date(updatedAt);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  if (updatedAt >= todayStart) return `${pad2(target.getHours())}:${pad2(target.getMinutes())}`;
+  if (updatedAt >= yesterdayStart) return labels.yesterday;
+  const nowDate = new Date(nowMs);
+  const md = `${pad2(target.getMonth() + 1)}/${pad2(target.getDate())}`;
+  return target.getFullYear() === nowDate.getFullYear() ? md : `${target.getFullYear()}/${md}`;
+}
+
+export function buildMobileConversationRows(
+  items: readonly MobileProjectConversationSummary[],
+  filterTab: SessionFilterTab,
+  nowMs = Date.now(),
+): MobileConversationListRow[] {
+  const rows: MobileConversationListRow[] = [];
+  const todayStart = startOfLocalDay(nowMs);
+  const weekStart = todayStart - 6 * MS_PER_DAY;
+
+  const pinned: MobileProjectConversationSummary[] = [];
+  const today: MobileProjectConversationSummary[] = [];
+  const last7Days: MobileProjectConversationSummary[] = [];
+  const earlier: MobileProjectConversationSummary[] = [];
+
+  for (const item of items) {
+    if (filterTab !== 'archived' && item.pinned) {
+      pinned.push(item);
+    } else if (item.updatedAt >= todayStart) {
+      today.push(item);
+    } else if (item.updatedAt >= weekStart) {
+      last7Days.push(item);
+    } else {
+      earlier.push(item);
+    }
+  }
+
+  const pushGroup = (bucket: MobileConversationBucketKey, group: MobileProjectConversationSummary[]) => {
+    if (group.length === 0) return;
+    rows.push({ kind: 'header', key: `hdr:${bucket}`, bucket });
+    for (let i = 0; i < group.length; i++) {
+      rows.push({ kind: 'item', key: group[i]!.sessionId, conv: group[i]!, isFirstInGroup: i === 0 });
+    }
+  };
+
+  pushGroup('pinned', pinned);
+  pushGroup('today', today);
+  pushGroup('last7Days', last7Days);
+  pushGroup('earlier', earlier);
+  return rows;
+}
+
+/**
+ * Generates a safe Markdown filename for saving a conversation directly into the project folder,
+ * stripping path separators and consecutive dots (`..`) so host validation never rejects ellipses.
+ */
+export function buildMobileProjectNoteFileName(title: string, now = new Date(), uniqueSuffix?: string): string {
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const cleaned = title
+    .trim()
+    .replace(/[\\/:*?"<>|#%]+/g, ' ')
+    .replace(/\.{2,}/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 48)
+    .replace(/^[.-]+|[.-]+$/g, '');
+  const stem = cleaned || 'conversation';
+  const suffix = uniqueSuffix ? `-${uniqueSuffix.replace(/[^a-zA-Z0-9_-]/g, '')}` : '';
+  return `${yyyy}-${mm}-${dd}-${stem}${suffix}.md`;
+}
+
+const STRICT_FIVE_FIELD_CRON_RE =
+  /^\s*(?:[\d*/,-]+)\s+(?:[\d*/,-]+)\s+(?:[\d*/,-]+)\s+(?:[\d*/,-]+)\s+(?:[\d*/,-]+)\s*$/;
+
+/**
+ * Formats a project schedule or watcher cadence cleanly for Mobile UI:
+ * - Watchers always return their raw path/glob label untouched (never misclassified as Cron).
+ * - Schedules prefer structured `formatScheduleHuman` from the matched global rule.
+ * - Fallback to `formatCronHuman` only when `rhythmLabel` is a strict 5-field cron expression.
+ */
+export function formatProjectAutomationCadence(
+  item: { id: string; kind: 'schedule' | 'watcher'; rhythmLabel: string },
+  globalSchedules: readonly ({ id: string } & ScheduleSummaryInput)[] | undefined,
+  locale: SupportedLocale,
+): string {
+  if (item.kind === 'watcher') return item.rhythmLabel;
+  const matched = globalSchedules?.find((s) => s.id === item.id);
+  if (matched) {
+    const formatted = formatScheduleHuman(matched, locale);
+    if (formatted && formatted !== '—') return formatted;
+  }
+  if (STRICT_FIVE_FIELD_CRON_RE.test(item.rhythmLabel)) {
+    return formatCronHuman(item.rhythmLabel, locale);
+  }
+  return item.rhythmLabel;
 }

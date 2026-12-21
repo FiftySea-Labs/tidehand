@@ -1,20 +1,29 @@
 import type { Href } from 'expo-router';
 import { useCallback } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { StructuredContextRef } from '@tidehand/composer-kit';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
+import { EmbeddedBotChatView } from '../bots/EmbeddedBotChatView';
 import type { MobileScheduleSummary } from '../flows/flowStore';
+import { EmbeddedGroupChatView } from '../groups/EmbeddedGroupChatView';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobilePropertyFieldSchema } from './editor/MobileFrontmatterEditor';
+import { MobileProjectComposerCollar, MobileProjectRolloverNotice } from './MobileProjectDetailHeader';
 import { MobileProjectFileViewer } from './MobileProjectFileViewer';
+import { MobileProjectStudioLanding } from './MobileProjectPrimitives';
 import { MobileProjectTasksView } from './ProjectMobileViews';
 import type {
   MobileProjectBacklinkEntry,
   MobileProjectChangeSummary,
   MobileProjectConversationSummary,
+  MobileProjectCrossTopicNudge,
+  MobileProjectDetail,
   MobileProjectFileReadResult,
   MobileProjectFrontmatterValue,
+  MobileProjectQuickAction,
   MobileProjectSchedulesSummary,
 } from './projectClient';
 import { persistFencedProjectMediaBytes } from './projectMediaClient';
@@ -37,6 +46,7 @@ export function MobileProjectStudioViewerStage(props: {
   isOnline: boolean;
   uploadingImage: boolean;
   isOwner: boolean;
+  isFocused?: boolean;
   wide: boolean;
   saving: boolean;
   resetEditSeq: number;
@@ -45,7 +55,10 @@ export function MobileProjectStudioViewerStage(props: {
   onToggleSplit: () => void;
   onBack: () => void;
   onSaveContent: (content: string) => Promise<boolean>;
-  onPatchFrontmatter: (patch: Record<string, MobileProjectFrontmatterValue | null>) => Promise<void>;
+  onPatchFrontmatter: (
+    patch: Record<string, MobileProjectFrontmatterValue | null>,
+    targetRelPath?: string,
+  ) => Promise<boolean | void>;
   onPickInsertImage: (source: 'camera' | 'photos') => Promise<string | null>;
   onResolveLocalImage: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenDraftConflict: (localDraft: string) => void;
@@ -142,6 +155,7 @@ export function MobileProjectStudioViewerStage(props: {
       isOnline={isOnline}
       uploadingImage={props.uploadingImage}
       isOwner={props.isOwner}
+      isFocused={props.isFocused}
       isWide={wide}
       saving={props.saving}
       resetEditSeq={props.resetEditSeq}
@@ -243,6 +257,7 @@ export function MobileProjectStudioTasksStage(props: {
   changes: MobileProjectChangeSummary[];
   globalSchedules: readonly MobileScheduleSummary[];
   isOwner: boolean;
+  isFocused?: boolean;
   canEdit: boolean;
   canRun: boolean;
   onApprove: (key: string, sha256: string) => Promise<void>;
@@ -264,7 +279,9 @@ export function MobileProjectStudioTasksStage(props: {
       language={language}
       summary={props.schedules}
       changes={props.changes}
+      globalSchedules={props.globalSchedules}
       isOwner={props.isOwner}
+      isFocused={props.isFocused}
       canEdit={props.canEdit}
       canRun={props.canRun}
       onApprove={props.onApprove}
@@ -304,3 +321,112 @@ export function MobileProjectStudioTasksStage(props: {
     />
   );
 }
+
+export function MobileProjectStudioChatStage(props: {
+  theme: MobileTheme;
+  language: MobileLanguage;
+  projectId?: string;
+  detail: MobileProjectDetail | null;
+  activeEntity: { kind: 'bot' | 'group'; id: string } | null;
+  effectiveSessionId?: string;
+  extraContextRefs: StructuredContextRef[];
+  actions: readonly MobileProjectQuickAction[];
+  activeFocusRelPath?: string;
+  nudge: MobileProjectCrossTopicNudge | null;
+  showRolloverNotice: boolean;
+  rolloverFromSessionId?: string;
+  onTriggerAction: (qa: MobileProjectQuickAction) => void;
+  onDismissFocus: (relPath: string) => void;
+  onAcceptNudge: (newRelPath?: string) => void;
+  onDismissNudge: (newRelPath?: string) => void;
+  onViewPreviousRollover: (sessionId: string) => void;
+  onOpenPinnedFile: (relPath: string) => void;
+  onSessionResolved: (
+    sessionId: string,
+    meta?: { rolledOverFromSessionId?: string; rolloverReason?: 'daily_idle' | 'context_threshold' },
+  ) => void;
+  onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onRegisterDraftSetter: (setter: (value: string) => void) => void;
+}) {
+  const { theme, language, activeEntity, projectId } = props;
+  if (!activeEntity) {
+    return (
+      <View style={stageStyles.centerWrap}>
+        <ActivityIndicator color={theme.colors.accent} />
+      </View>
+    );
+  }
+  const quickActionsSlot =
+    props.actions.length > 0 ? (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={stageStyles.chipsRow}>
+        {props.actions.map((qa) => (
+          <Pressable
+            key={qa.id}
+            onPress={() => props.onTriggerAction(qa)}
+            style={[stageStyles.chipBtn, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
+          >
+            <Text style={[stageStyles.chipText, { color: theme.colors.textSecondary }]}>{qa.label}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+    ) : null;
+
+  const composerCollarSlot =
+    props.activeFocusRelPath || props.nudge ? (
+      <MobileProjectComposerCollar
+        theme={theme}
+        language={language}
+        activeFocusRelPath={props.activeFocusRelPath}
+        nudge={props.nudge}
+        onDismissFocus={props.onDismissFocus}
+        onAcceptNudge={props.onAcceptNudge}
+        onDismissNudge={props.onDismissNudge}
+      />
+    ) : null;
+
+  const rolloverNoticeSlot = props.showRolloverNotice ? (
+    <MobileProjectRolloverNotice
+      theme={theme}
+      language={language}
+      rolloverFromSessionId={props.rolloverFromSessionId}
+      onViewPrevious={props.onViewPreviousRollover}
+    />
+  ) : null;
+
+  const emptyStateSlot = props.detail ? (
+    <MobileProjectStudioLanding
+      theme={theme}
+      language={language}
+      detail={props.detail}
+      actions={props.actions}
+      onTriggerAction={props.onTriggerAction}
+      onOpenPinnedFile={props.onOpenPinnedFile}
+    />
+  ) : null;
+
+  const shared = {
+    sessionId: props.effectiveSessionId,
+    embedded: true,
+    projectId,
+    extraContextRefs: props.extraContextRefs,
+    composerCollarSlot,
+    quickActionsSlot,
+    rolloverNoticeSlot,
+    emptyStateSlot,
+    onSessionResolved: props.onSessionResolved,
+    onOpenPdfCitation: props.onOpenPdfCitation,
+    onRegisterDraftSetter: props.onRegisterDraftSetter,
+  };
+  return activeEntity.kind === 'group' ? (
+    <EmbeddedGroupChatView key={`${projectId ?? ''}:group:${activeEntity.id}`} groupId={activeEntity.id} {...shared} />
+  ) : (
+    <EmbeddedBotChatView key={`${projectId ?? ''}:bot:${activeEntity.id}`} botId={activeEntity.id} {...shared} />
+  );
+}
+
+const stageStyles = StyleSheet.create({
+  centerWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  chipsRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingVertical: 6 },
+  chipBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  chipText: { fontSize: 12.5, fontWeight: '500' },
+});

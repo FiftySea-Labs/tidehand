@@ -195,28 +195,27 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   );
 
   const archiveBotConversation = useCallback(
-    async (botId: string, sessionId: string) => {
+    async (botId: string, sessionId: string, expectedVersion?: number) => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return;
       let current = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
-      if (typeof current?.version !== 'number') {
+      if (typeof expectedVersion !== 'number' && typeof current?.version !== 'number') {
         const fresh = await ctrl.listConversations(botId).catch(() => null);
         if (fresh) {
           setConversationsByBot((prev) => ({ ...prev, [botId]: fresh }));
           current = fresh.find((c) => c.id === sessionId);
         }
       }
+      const ver =
+        expectedVersion !== undefined && current?.version !== undefined
+          ? Math.max(expectedVersion, current.version)
+          : (expectedVersion ?? current?.version);
       try {
-        await ctrl.archiveConversation(botId, sessionId, current?.version);
-        setConversationsByBot((prev) => ({
-          ...prev,
-          [botId]: (prev[botId] ?? []).filter((c) => c.id !== sessionId),
-        }));
+        await ctrl.archiveConversation(botId, sessionId, ver);
+        setConversationsByBot((prev) => ({ ...prev, [botId]: (prev[botId] ?? []).filter((c) => c.id !== sessionId) }));
       } catch (err) {
         const fresh = await ctrl.listConversations(botId).catch(() => null);
-        if (fresh) {
-          setConversationsByBot((prev) => ({ ...prev, [botId]: fresh }));
-        }
+        if (fresh) setConversationsByBot((prev) => ({ ...prev, [botId]: fresh }));
         throw err;
       }
     },

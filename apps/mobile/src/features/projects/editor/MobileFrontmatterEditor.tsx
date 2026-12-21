@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { Reicon } from '../../../components/Reicon';
+import { mobileToast } from '../../../components/toast';
 import { translateForMobile, type MobileLanguage } from '../../../i18n';
 import type { MobileTheme } from '../../../theme/tokens';
 import type { MobileProjectFrontmatterValue } from '../projectClient';
@@ -11,6 +12,14 @@ export interface MobilePropertyFieldSchema {
   label?: string;
   options?: string[];
 }
+
+const PROPERTY_TYPE_OPTIONS = [
+  ['text', 'mobile.projects.propTypeText'],
+  ['tags', 'mobile.projects.propTypeTags'],
+  ['date', 'mobile.projects.propTypeDate'],
+  ['number', 'mobile.projects.propTypeNumber'],
+  ['boolean', 'mobile.projects.propTypeBoolean'],
+] as const;
 
 function inferFieldType(
   key: string,
@@ -30,11 +39,23 @@ export function MobileFrontmatterEditor(props: {
   frontmatter?: Record<string, MobileProjectFrontmatterValue>;
   schemaFields?: readonly MobilePropertyFieldSchema[];
   editable: boolean;
-  onPatchFrontmatter: (patch: Record<string, MobileProjectFrontmatterValue | null>) => Promise<void>;
+  onPatchFrontmatter: (patch: Record<string, MobileProjectFrontmatterValue | null>) => Promise<boolean | void>;
 }) {
   const { theme, language } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
+
+  const onPatchRef = useRef(props.onPatchFrontmatter);
+  onPatchRef.current = props.onPatchFrontmatter;
+  const activeToastIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const ids = activeToastIdsRef.current;
+    return () => {
+      for (const id of ids) mobileToast.dismiss(id);
+      ids.clear();
+    };
+  }, []);
 
   const [collapsed, setCollapsed] = useState(false);
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -45,6 +66,7 @@ export function MobileFrontmatterEditor(props: {
   const [newKey, setNewKey] = useState('');
   const [newType, setNewType] = useState<MobilePropertyFieldSchema['type']>('text');
   const [newVal, setNewVal] = useState('');
+  const [newBoolVal, setNewBoolVal] = useState(true);
 
   const fm = props.frontmatter ?? {};
   const schemaMap = new Map<string, MobilePropertyFieldSchema>();
@@ -84,11 +106,59 @@ export function MobileFrontmatterEditor(props: {
 
   if (rows.length === 0 && !props.editable) return null;
 
-  const commitInlineEdit = (key: string, type: MobilePropertyFieldSchema['type']) => {
+  const removePropertyWithUndo = (key: string, prevValue: MobileProjectFrontmatterValue | undefined) => {
+    setEditingKey(null);
+    void Promise.resolve(onPatchRef.current({ [key]: null })).then((ok) => {
+      if (ok === false) return;
+      if (prevValue !== undefined) {
+        const toastId = `prop-remove:${key}`;
+        activeToastIdsRef.current.add(toastId);
+        mobileToast.info(t('mobile.projects.propRemovedToast', { key }), {
+          id: toastId,
+          duration: 5000,
+          action: {
+            label: t('common.action.undo'),
+            accent: true,
+            onPress: () => {
+              activeToastIdsRef.current.delete(toastId);
+              void onPatchRef.current({ [key]: prevValue });
+            },
+          },
+        });
+      }
+    });
+  };
+
+  const removeTagWithUndo = (key: string, tag: string, prevList: string[]) => {
+    const next = prevList.filter((x) => x !== tag);
+    void Promise.resolve(onPatchRef.current({ [key]: next.length > 0 ? next : null })).then((ok) => {
+      if (ok === false) return;
+      const toastId = `prop-tag-remove:${key}:${tag}`;
+      activeToastIdsRef.current.add(toastId);
+      mobileToast.info(t('mobile.projects.propTagRemovedToast', { tag }), {
+        id: toastId,
+        duration: 5000,
+        action: {
+          label: t('common.action.undo'),
+          accent: true,
+          onPress: () => {
+            activeToastIdsRef.current.delete(toastId);
+            void onPatchRef.current({ [key]: prevList });
+          },
+        },
+      });
+    });
+  };
+
+  const commitInlineEdit = (
+    key: string,
+    type: MobilePropertyFieldSchema['type'],
+    prevValue: MobileProjectFrontmatterValue | undefined,
+  ) => {
     const raw = draftVal.trim();
     setEditingKey(null);
     if (!raw) {
-      void props.onPatchFrontmatter({ [key]: null });
+      removePropertyWithUndo(key, prevValue);
       return;
     }
     const nextVal: MobileProjectFrontmatterValue =
@@ -96,9 +166,18 @@ export function MobileFrontmatterEditor(props: {
     void props.onPatchFrontmatter({ [key]: nextVal });
   };
 
+  const resetAddForm = () => {
+    setAddingProp(false);
+    setNewKey('');
+    setNewVal('');
+    setNewBoolVal(true);
+    setNewType('text');
+  };
+
+  const cleanNewKey = newKey.trim().replace(/[^a-zA-Z0-9_.-]/g, '');
+
   const commitNewProp = () => {
-    const cleanKey = newKey.trim().replace(/[^a-zA-Z0-9_.-]/g, '');
-    if (!cleanKey) return;
+    if (!cleanNewKey) return;
     let parsed: MobileProjectFrontmatterValue;
     if (newType === 'tags') {
       const items = newVal
@@ -109,30 +188,34 @@ export function MobileFrontmatterEditor(props: {
     } else if (newType === 'number') {
       parsed = Number(newVal) || 0;
     } else if (newType === 'boolean') {
-      parsed = newVal.trim().toLowerCase() !== 'false';
+      parsed = newBoolVal;
     } else if (newType === 'date') {
       parsed = newVal.trim() || new Date().toISOString().slice(0, 10);
     } else {
       parsed = newVal.trim() || '—';
     }
-    setAddingProp(false);
-    setNewKey('');
-    setNewVal('');
-    void props.onPatchFrontmatter({ [cleanKey]: parsed });
+    resetAddForm();
+    void props.onPatchFrontmatter({ [cleanNewKey]: parsed });
   };
 
   return (
     <View style={[styles.rail, { borderLeftColor: c.fieldBorder }]}>
       <View style={styles.headerRow}>
-        <Pressable onPress={() => setCollapsed((v) => !v)} style={styles.toggleBtn}>
+        <Pressable onPress={() => setCollapsed((v) => !v)} style={styles.toggleBtn} hitSlop={6}>
           <Reicon name={collapsed ? 'chevronRight' : 'chevronDown'} color={c.muted} size={12} boxSize={14} />
           <Text style={[styles.sectionLabel, { color: c.muted }]}>
             {t('mobile.projects.propertiesTitle', { count: Object.keys(fm).length })}
           </Text>
         </Pressable>
         {props.editable && !collapsed ? (
-          <Pressable onPress={() => setAddingProp((v) => !v)} hitSlop={8}>
-            <Text style={[styles.actionText, { color: c.accent }]}>+ {t('mobile.projects.addProperty')}</Text>
+          <Pressable
+            onPress={() => (addingProp ? resetAddForm() : setAddingProp(true))}
+            hitSlop={8}
+            testID="frontmatter.addToggle"
+          >
+            <Text style={[styles.actionText, { color: c.accent }]}>
+              {addingProp ? t('mobile.projects.cancel') : `+ ${t('mobile.projects.addProperty')}`}
+            </Text>
           </Pressable>
         ) : null}
       </View>
@@ -141,16 +224,37 @@ export function MobileFrontmatterEditor(props: {
         <View style={styles.list}>
           {rows.map((row) => (
             <View key={row.key} style={styles.row}>
-              <Text style={[styles.keyText, { color: c.muted }]} numberOfLines={1}>
-                {row.label}
-              </Text>
+              <Pressable
+                disabled={!props.editable || row.type !== 'boolean'}
+                onPress={() => {
+                  if (props.editable && row.type === 'boolean') {
+                    setEditingKey((cur) => (cur === row.key ? null : row.key));
+                  }
+                }}
+              >
+                <Text style={[styles.keyText, { color: c.muted }]} numberOfLines={1}>
+                  {row.label}
+                </Text>
+              </Pressable>
               <View style={styles.valWrap}>
                 {row.type === 'boolean' ? (
-                  <Switch
-                    value={row.value === true}
-                    disabled={!props.editable}
-                    onValueChange={(next) => void props.onPatchFrontmatter({ [row.key]: next })}
-                  />
+                  <View style={styles.boolRow}>
+                    <Switch
+                      value={row.value === true}
+                      disabled={!props.editable}
+                      onValueChange={(next) => void onPatchRef.current({ [row.key]: next })}
+                    />
+                    {props.editable && editingKey === row.key && row.value !== undefined ? (
+                      <Pressable
+                        hitSlop={8}
+                        onPress={() => removePropertyWithUndo(row.key, row.value)}
+                        accessibilityLabel={`Remove ${row.key}`}
+                        style={[styles.inlineIconBtn, { borderColor: c.border }]}
+                      >
+                        <Reicon name="trash" color={c.danger} size={13} boxSize={16} />
+                      </Pressable>
+                    ) : null}
+                  </View>
                 ) : row.type === 'select' && row.options && row.options.length > 0 && props.editable ? (
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                     {row.options.map((opt) => {
@@ -182,8 +286,7 @@ export function MobileFrontmatterEditor(props: {
                             hitSlop={6}
                             onPress={() => {
                               const cur = Array.isArray(row.value) ? row.value : row.value ? [String(row.value)] : [];
-                              const next = cur.filter((x) => x !== tag);
-                              void props.onPatchFrontmatter({ [row.key]: next.length > 0 ? next : null });
+                              removeTagWithUndo(row.key, tag, cur);
                             }}
                           >
                             <Text style={[styles.removeX, { color: c.muted }]}>×</Text>
@@ -210,6 +313,7 @@ export function MobileFrontmatterEditor(props: {
                                 void props.onPatchFrontmatter({ [row.key]: [...cur, added] });
                               }
                             }}
+                            onBlur={() => setAddingTagFor(null)}
                             style={[
                               styles.input,
                               { color: c.text, borderColor: c.fieldBorder, backgroundColor: c.surfaceL2 },
@@ -235,22 +339,44 @@ export function MobileFrontmatterEditor(props: {
                       value={draftVal}
                       onChangeText={setDraftVal}
                       keyboardType={row.type === 'number' ? 'numeric' : 'default'}
-                      placeholder={row.type === 'date' ? 'YYYY-MM-DD' : '—'}
+                      placeholder={row.type === 'date' ? 'YYYY-MM-DD' : t('mobile.projects.propValuePlaceholder')}
                       placeholderTextColor={c.muted}
                       autoFocus
-                      onSubmitEditing={() => commitInlineEdit(row.key, row.type)}
+                      returnKeyType="done"
+                      onSubmitEditing={() => commitInlineEdit(row.key, row.type, row.value)}
                       style={[
                         styles.input,
                         { color: c.text, borderColor: c.fieldBorder, backgroundColor: c.surfaceL2 },
                       ]}
                     />
-                    <Pressable onPress={() => commitInlineEdit(row.key, row.type)} hitSlop={8}>
-                      <Text style={[styles.actionText, { color: c.accent }]}>✓</Text>
+                    <Pressable
+                      onPress={() => commitInlineEdit(row.key, row.type, row.value)}
+                      hitSlop={6}
+                      style={[styles.inlineSavePill, { backgroundColor: c.ctaNeutral }]}
+                    >
+                      <Reicon name="check" color={c.onCtaNeutral} size={13} boxSize={16} />
+                    </Pressable>
+                    {row.value !== undefined ? (
+                      <Pressable
+                        onPress={() => removePropertyWithUndo(row.key, row.value)}
+                        hitSlop={6}
+                        accessibilityLabel={`Remove ${row.key}`}
+                        style={[styles.inlineIconBtn, { borderColor: c.border }]}
+                      >
+                        <Reicon name="trash" color={c.danger} size={13} boxSize={16} />
+                      </Pressable>
+                    ) : null}
+                    <Pressable
+                      onPress={() => setEditingKey(null)}
+                      hitSlop={6}
+                      style={[styles.inlineIconBtn, { borderColor: c.border }]}
+                    >
+                      <Reicon name="x" color={c.muted} size={13} boxSize={16} />
                     </Pressable>
                   </View>
                 ) : (
                   <Pressable
-                    style={{ flex: 1 }}
+                    style={styles.valPress}
                     onPress={() => {
                       if (!props.editable) return;
                       setEditingKey(row.key);
@@ -263,54 +389,105 @@ export function MobileFrontmatterEditor(props: {
                   </Pressable>
                 )}
               </View>
-              {props.editable && row.value !== undefined ? (
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => void props.onPatchFrontmatter({ [row.key]: null })}
-                  accessibilityLabel={`Remove ${row.key}`}
-                >
-                  <Reicon name="closeCircle" color={c.muted} size={13} boxSize={16} />
-                </Pressable>
-              ) : null}
             </View>
           ))}
 
           {addingProp && props.editable ? (
-            <View style={[styles.addBox, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+            <View style={[styles.addSection, { borderTopColor: c.border }]}>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                {(['text', 'tags', 'date', 'number', 'boolean'] as const).map((tp) => (
-                  <Pressable
-                    key={tp}
-                    onPress={() => setNewType(tp)}
-                    style={[
-                      styles.chip,
-                      {
-                        borderColor: newType === tp ? c.accent : c.border,
-                        backgroundColor: newType === tp ? c.selected : c.background,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: newType === tp ? c.text : c.muted }]}>{tp}</Text>
-                  </Pressable>
-                ))}
+                {PROPERTY_TYPE_OPTIONS.map(([tp, labelKey]) => {
+                  const selected = newType === tp;
+                  return (
+                    <Pressable
+                      key={tp}
+                      onPress={() => setNewType(tp)}
+                      style={[
+                        styles.chip,
+                        {
+                          borderColor: selected ? c.accent : c.border,
+                          backgroundColor: selected ? c.selected : c.surfaceL2,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          { color: selected ? c.text : c.muted, fontWeight: selected ? '600' : '400' },
+                        ]}
+                      >
+                        {t(labelKey)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </ScrollView>
-              <View style={styles.inlineEdit}>
+              <View style={styles.addInputsRow}>
                 <TextInput
                   value={newKey}
                   onChangeText={setNewKey}
-                  placeholder="key"
+                  placeholder={t('mobile.projects.propKeyPlaceholder')}
                   placeholderTextColor={c.muted}
-                  style={[styles.input, { color: c.text, borderColor: c.fieldBorder, backgroundColor: c.background }]}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[styles.input, { color: c.text, borderColor: c.fieldBorder, backgroundColor: c.surfaceL2 }]}
+                  testID="frontmatter.newKeyInput"
                 />
-                <TextInput
-                  value={newVal}
-                  onChangeText={setNewVal}
-                  placeholder={newType === 'date' ? 'YYYY-MM-DD' : 'value'}
-                  placeholderTextColor={c.muted}
-                  style={[styles.input, { color: c.text, borderColor: c.fieldBorder, backgroundColor: c.background }]}
-                />
-                <Pressable onPress={commitNewProp} hitSlop={8}>
-                  <Text style={[styles.actionText, { color: c.accent }]}>✓</Text>
+                {newType === 'boolean' ? (
+                  <View style={styles.boolToggleGroup}>
+                    {(
+                      [
+                        [true, 'mobile.projects.propBoolTrue'],
+                        [false, 'mobile.projects.propBoolFalse'],
+                      ] as const
+                    ).map(([val, labelKey]) => {
+                      const active = newBoolVal === val;
+                      return (
+                        <Pressable
+                          key={String(val)}
+                          onPress={() => setNewBoolVal(val)}
+                          style={[
+                            styles.boolPill,
+                            {
+                              borderColor: active ? c.accent : c.border,
+                              backgroundColor: active ? c.selected : c.surfaceL2,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? c.text : c.muted }]}>{t(labelKey)}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : (
+                  <TextInput
+                    value={newVal}
+                    onChangeText={setNewVal}
+                    keyboardType={newType === 'number' ? 'numeric' : 'default'}
+                    placeholder={newType === 'date' ? 'YYYY-MM-DD' : t('mobile.projects.propValuePlaceholder')}
+                    placeholderTextColor={c.muted}
+                    returnKeyType="done"
+                    onSubmitEditing={commitNewProp}
+                    style={[styles.input, { color: c.text, borderColor: c.fieldBorder, backgroundColor: c.surfaceL2 }]}
+                    testID="frontmatter.newValInput"
+                  />
+                )}
+              </View>
+              {newKey.trim().length > 0 && !cleanNewKey ? (
+                <Text style={{ fontSize: 11.5, color: c.muted }}>{t('mobile.projects.propKeyAsciiHint')}</Text>
+              ) : null}
+              <View style={styles.addFooterRow}>
+                <Pressable onPress={resetAddForm} style={[styles.footerGhostBtn, { borderColor: c.border }]}>
+                  <Text style={[styles.footerBtnText, { color: c.textSecondary }]}>{t('mobile.projects.cancel')}</Text>
+                </Pressable>
+                <Pressable
+                  disabled={!cleanNewKey}
+                  onPress={commitNewProp}
+                  testID="frontmatter.saveNewBtn"
+                  style={[styles.footerSaveBtn, { backgroundColor: c.ctaNeutral, opacity: cleanNewKey ? 1 : 0.4 }]}
+                >
+                  <Text style={[styles.footerBtnText, { color: c.onCtaNeutral, fontWeight: '600' }]}>
+                    {t('mobile.projects.save')}
+                  </Text>
                 </Pressable>
               </View>
             </View>
@@ -347,24 +524,36 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   list: {
-    gap: 6,
+    gap: 4,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    minHeight: 28,
+    minHeight: 30,
   },
   keyText: {
     fontSize: 12,
     width: 78,
+    lineHeight: 18,
   },
   valWrap: {
     flex: 1,
     minWidth: 0,
+    justifyContent: 'center',
+  },
+  valPress: {
+    minHeight: 28,
+    justifyContent: 'center',
   },
   valText: {
-    fontSize: 12.5,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  boolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   chipRow: {
     flexDirection: 'row',
@@ -376,13 +565,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: 999,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   chipText: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   removeX: {
     fontSize: 13,
@@ -395,19 +584,77 @@ const styles = StyleSheet.create({
     gap: 6,
     flex: 1,
   },
+  inlineSavePill: {
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineIconBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   input: {
     flex: 1,
     minWidth: 72,
-    borderWidth: 1,
+    height: 32,
+    paddingHorizontal: 9,
     borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    fontSize: 12.5,
+    borderWidth: StyleSheet.hairlineWidth,
+    fontSize: 13,
   },
-  addBox: {
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 8,
+  addSection: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    marginTop: 4,
     gap: 8,
+  },
+  addInputsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  boolToggleGroup: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  boolPill: {
+    flex: 1,
+    height: 32,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addFooterRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 8,
+  },
+  footerGhostBtn: {
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footerSaveBtn: {
+    height: 30,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footerBtnText: {
+    fontSize: 12.5,
   },
 });

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
 import { Alert } from 'react-native';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -254,25 +262,40 @@ export function useProjectViewerFrontmatterPatch(params: {
     setOpenedFile,
   } = params;
 
+  const openedFileRef = useRef(openedFile);
+  openedFileRef.current = openedFile;
+
   return useCallback(
-    async (patch: Record<string, MobileProjectFrontmatterValue | null>) => {
-      if (!projectId || !openedFile) return;
+    async (patch: Record<string, MobileProjectFrontmatterValue | null>, targetRelPath?: string): Promise<boolean> => {
+      const current = openedFileRef.current;
+      if (!projectId || !current) return false;
+      if (targetRelPath && current.relPath !== targetRelPath) return false;
+      const expectedRelPath = current.relPath;
       try {
-        const input = { projectId, relPath: openedFile.relPath, patch, expectedSha256: openedFile.sha256 };
+        const input = {
+          projectId,
+          relPath: expectedRelPath,
+          patch,
+          expectedSha256: current.sha256,
+        };
         if (supportsV2) await updateProjectFrontmatter(input);
         else await patchProjectFrontmatter(input);
-        const reloaded = await readProjectFile(projectId, openedFile.relPath);
-        setOpenedFile(reloaded);
+        const reloaded = await readProjectFile(projectId, expectedRelPath);
+        if (openedFileRef.current?.relPath === expectedRelPath) {
+          openedFileRef.current = reloaded;
+          setOpenedFile(reloaded);
+        }
         const cache = getSharedProjectOfflineCache();
         if (cache && cacheFence) void cache.saveFile(cacheFence, projectId, reloaded).catch(() => {});
+        return true;
       } catch (err) {
         Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+        return false;
       }
     },
     [
       cacheFence,
       language,
-      openedFile,
       patchProjectFrontmatter,
       projectId,
       readProjectFile,

@@ -79,14 +79,37 @@ export function MobileProjectStudioOverlays(props: {
   onCloseHistorySheet: () => void;
   onSelectHistoryConversation: (conv: MobileProjectConversationSummary) => void;
   onCreateFreshSession: () => void;
-  onStopConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onTogglePinConversation?: (conv: MobileProjectConversationSummary, nextPinned: boolean) => Promise<void> | void;
-  onRenameConversation?: (conv: MobileProjectConversationSummary, title: string) => Promise<void> | void;
-  onCompactConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onExportConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onArchiveConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onRestoreConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
-  onDeleteConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+  canEditFiles?: boolean;
+  onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  uploadingFiles?: boolean;
+  convActions?: {
+    handleSearchProjectConversations?: (query: string) => Promise<MobileProjectConversationSummary[]>;
+    handleStopConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+    handleTogglePinConversation?: (conv: MobileProjectConversationSummary, nextPinned: boolean) => Promise<void> | void;
+    handleRenameConversation?: (conv: MobileProjectConversationSummary, title: string) => Promise<void> | void;
+    handleMarkConversationRead?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+    handleCompactConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+    handleExportConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+    handleSaveConversationToNote?: (
+      conv: MobileProjectConversationSummary,
+      options?: { suppressToast?: boolean },
+    ) => Promise<string | undefined> | void;
+    handleOpenInFullPage?: (conv: MobileProjectConversationSummary) => void;
+    handleArchiveConversation?: (
+      conv: MobileProjectConversationSummary,
+      options?: { suppressToast?: boolean },
+    ) => Promise<void> | void;
+    handleRestoreConversation?: (
+      conv: MobileProjectConversationSummary,
+      options?: { suppressToast?: boolean },
+    ) => Promise<void> | void;
+    handleDeleteConversation?: (conv: MobileProjectConversationSummary) => Promise<void> | void;
+    handleCleanupEmptyConversations?: (
+      targets: readonly MobileProjectConversationSummary[],
+      options?: { suppressToast?: boolean },
+    ) => Promise<{ removed: number; failed: number } | void> | void;
+  };
+  onOpenRefFile?: (relPath: string) => void;
   onRefreshMetadata: () => Promise<void>;
   onRefreshDir: () => Promise<void>;
   onNavigateBack: () => void;
@@ -174,6 +197,8 @@ export function MobileProjectStudioOverlays(props: {
         entryDialog={props.entryDialog}
         onChangeEntryDialog={props.onChangeEntryDialog}
         onSubmitEntryDialog={props.onSubmitEntryDialog}
+        onAddFiles={props.onAddFiles}
+        uploadingFiles={props.uploadingFiles}
       />
 
       <MobileProjectSettingsSheet
@@ -285,18 +310,26 @@ export function MobileProjectStudioOverlays(props: {
         conversations={props.allConvs}
         boundMembers={props.boundMembers}
         activeSessionId={props.effectiveSessionId}
+        openedFileRelPath={props.openedFile?.relPath}
         canCreateNewChat={props.canChatInProject}
         canExportSessions={props.isOnline}
+        canSaveToNote={Boolean(props.canEditFiles && props.isOnline)}
         onSelectConversation={props.onSelectHistoryConversation}
         onCreateNewChat={props.onCreateFreshSession}
-        onStop={props.onStopConversation}
-        onTogglePin={props.onTogglePinConversation}
-        onRename={props.onRenameConversation}
-        onCompact={props.onCompactConversation}
-        onExport={props.onExportConversation}
-        onArchive={props.onArchiveConversation}
-        onRestore={props.onRestoreConversation}
-        onDelete={props.onDeleteConversation}
+        onSearchConversations={props.convActions?.handleSearchProjectConversations}
+        onStop={props.convActions?.handleStopConversation}
+        onTogglePin={props.convActions?.handleTogglePinConversation}
+        onRename={props.convActions?.handleRenameConversation}
+        onMarkRead={props.convActions?.handleMarkConversationRead}
+        onCompact={props.convActions?.handleCompactConversation}
+        onExport={props.convActions?.handleExportConversation}
+        onSaveToNote={props.convActions?.handleSaveConversationToNote}
+        onOpenInFullPage={props.convActions?.handleOpenInFullPage}
+        onOpenRefFile={props.onOpenRefFile}
+        onArchive={props.convActions?.handleArchiveConversation}
+        onRestore={props.convActions?.handleRestoreConversation}
+        onDelete={props.convActions?.handleDeleteConversation}
+        onCleanupEmpty={props.convActions?.handleCleanupEmptyConversations}
         onClose={props.onCloseHistorySheet}
       />
 

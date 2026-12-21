@@ -2,31 +2,23 @@ import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
-import { EmbeddedBotChatView } from '../../../src/features/bots/EmbeddedBotChatView';
 import type { MobileFlowSummary } from '../../../src/features/flows/flowStore';
-import { EmbeddedGroupChatView } from '../../../src/features/groups/EmbeddedGroupChatView';
 import { hasActiveModalKeyScope } from '../../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { useMobileProjectFileEditing } from '../../../src/features/projects/editor/useMobileProjectFileEditing';
 import { MobileProjectConversationsList } from '../../../src/features/projects/MobileProjectConversationsSheet';
-import {
-  MobileProjectComposerCollar,
-  MobileProjectDetailHeader,
-  MobileProjectRolloverNotice,
-} from '../../../src/features/projects/MobileProjectDetailHeader';
+import { MobileProjectDetailHeader } from '../../../src/features/projects/MobileProjectDetailHeader';
 import { useProjectConversationActions } from '../../../src/features/projects/useProjectConversationActions';
 import { applyMobileFrontmatterPatch } from '../../../src/features/projects/MobileProjectFolderTable';
-import {
-  MobileProjectStudioLanding,
-  MobileSlidingSegmentedControl,
-} from '../../../src/features/projects/MobileProjectPrimitives';
+import { MobileSlidingSegmentedControl } from '../../../src/features/projects/MobileProjectPrimitives';
 import { MobileProjectStudioOverlays } from '../../../src/features/projects/MobileProjectStudioOverlays';
 import {
+  MobileProjectStudioChatStage,
   MobileProjectStudioTasksStage,
   MobileProjectStudioViewerStage,
 } from '../../../src/features/projects/MobileProjectStudioStages';
@@ -290,52 +282,19 @@ export default function ProjectDetailScreen() {
     else setPhoneTab('chat');
   }, [useWideSplit]);
 
-  const {
-    enrichedConvs,
-    effectiveSessionId,
-    currentConvMeta,
-    handleCreateFreshSession,
-    handleStopConversation: handleStopProjectConversation,
-    handleTogglePinConversation: handleTogglePinProjectConversation,
-    handleRenameConversation: handleRenameProjectConversation,
-    handleCompactConversation: handleCompactProjectConversation,
-    handleExportConversation: handleExportProjectConversation,
-    handleArchiveConversation: handleArchiveProjectConversation,
-    handleRestoreConversation: handleRestoreProjectConversation,
-    handleDeleteConversation: handleDeleteProjectConversation,
-  } = useProjectConversationActions({
-    projectId,
-    language,
-    allConvs,
-    activeEntity,
-    activeSessionId,
-    setActiveSessionId,
-    onFocusChatView: focusChatView,
-    refreshMetadata,
-  });
-
-  // Evaluate cross-directory topic-shift nudge whenever opened file or conversation changes.
+  // Auto-close all project modal sheets whenever this screen loses focus.
   useEffect(() => {
-    if (!openedFile || !currentConvMeta) {
-      setNudge(null);
-      return;
-    }
-    let cancelled = false;
-    void evaluateProjectCrossTopicNudge({
-      sessionReferencedRelPaths: currentConvMeta.referencedRelPaths,
-      turnCount: Math.floor(currentConvMeta.messageCount / 2),
-      openedFileRelPath: openedFile.relPath,
-    })
-      .then((res) => {
-        if (!cancelled) setNudge(res.shouldNudge ? res : null);
-      })
-      .catch(() => {
-        if (!cancelled) setNudge(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentConvMeta, evaluateProjectCrossTopicNudge, openedFile]);
+    if (isFocused) return;
+    setHistorySheetOpen(false);
+    setSwitcherOpen(false);
+    setProjectSwitcherOpen(false);
+    setSettingsOpen(false);
+    setScheduleEditorOpen(false);
+    setCaptureSheet(null);
+    setEntryMenuTarget(null);
+    setEntryDialog(null);
+    setRunInputFlow(null);
+  }, [isFocused]);
 
   const openFileRelPath = useProjectFileOpener({
     projectId,
@@ -355,6 +314,65 @@ export default function ProjectDetailScreen() {
     setRelatedConvs,
     setBacklinks,
   });
+
+  const openProjectFileFromSheet = useCallback(
+    (relPath: string) => {
+      setHistorySheetOpen(false);
+      if (!useWideSplit) setPhoneTab('files');
+      void openFileRelPath(relPath);
+    },
+    [openFileRelPath, useWideSplit],
+  );
+
+  const perms = useMemo(
+    () =>
+      resolveMobileProjectPermissions({
+        projectId,
+        isOnline,
+        effectiveAcl,
+        detailGrantMode: detail?.remoteGrantMode,
+        rosterGrantMode: rosterSummary?.remoteGrantMode,
+      }),
+    [detail?.remoteGrantMode, effectiveAcl, isOnline, projectId, rosterSummary?.remoteGrantMode],
+  );
+  const { canEdit, canChat: canChatInProject, showSettings } = perms;
+
+  const convActions = useProjectConversationActions({
+    projectId,
+    language,
+    allConvs,
+    activeEntity,
+    activeSessionId,
+    canEditFiles: canEdit,
+    inboxDir: detail?.manifest?.inboxDir,
+    setActiveSessionId,
+    onFocusChatView: focusChatView,
+    onOpenFile: openProjectFileFromSheet,
+    onPushRoute: (href) => router.push(href),
+    refreshMetadata,
+    refreshDir,
+  });
+  const { enrichedConvs, effectiveSessionId, currentConvMeta, handleCreateFreshSession } = convActions;
+
+  // Evaluate cross-directory topic-shift nudge whenever opened file or conversation changes.
+  useEffect(() => {
+    if (!openedFile || !currentConvMeta) return setNudge(null);
+    let cancelled = false;
+    void evaluateProjectCrossTopicNudge({
+      sessionReferencedRelPaths: currentConvMeta.referencedRelPaths,
+      turnCount: Math.floor(currentConvMeta.messageCount / 2),
+      openedFileRelPath: openedFile.relPath,
+    })
+      .then((res) => {
+        if (!cancelled) setNudge(res.shouldNudge ? res : null);
+      })
+      .catch(() => {
+        if (!cancelled) setNudge(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentConvMeta, evaluateProjectCrossTopicNudge, openedFile]);
 
   const openedInitialFileRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -653,18 +671,6 @@ export default function ProjectDetailScreen() {
     [language, refreshMetadata, runScheduleNow],
   );
 
-  const perms = useMemo(
-    () =>
-      resolveMobileProjectPermissions({
-        projectId,
-        isOnline,
-        effectiveAcl,
-        detailGrantMode: detail?.remoteGrantMode,
-        rosterGrantMode: rosterSummary?.remoteGrantMode,
-      }),
-    [detail?.remoteGrantMode, effectiveAcl, isOnline, projectId, rosterSummary?.remoteGrantMode],
-  );
-  const { canEdit, canChat: canChatInProject, showSettings } = perms;
   const actions = useMemo(
     () => filterProjectQuickActionsByAcl(detail?.manifest?.actions, perms),
     [detail?.manifest?.actions, perms],
@@ -702,96 +708,40 @@ export default function ProjectDetailScreen() {
   );
 
   const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
-  const quickActionsSlot =
-    actions.length > 0 ? (
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-        {actions.map((qa) => (
-          <Pressable
-            key={qa.id}
-            onPress={() => handleQuickAction(qa)}
-            style={[styles.chipBtn, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
-          >
-            <Text style={[styles.chipText, { color: theme.colors.textSecondary }]}>{qa.label}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-    ) : null;
 
-  const composerCollarSlot =
-    activeFocusRelPath || hasNudge ? (
-      <MobileProjectComposerCollar
-        theme={theme}
-        language={language}
-        activeFocusRelPath={activeFocusRelPath}
-        nudge={hasNudge ? nudge : null}
-        onDismissFocus={setFocusDismissedFor}
-        onAcceptNudge={(newRel) => {
-          setNudgeDismissedFor(newRel);
-          void handleCreateFreshSession();
-        }}
-        onDismissNudge={setNudgeDismissedFor}
-      />
-    ) : null;
-
-  const rolloverNoticeSlot = showRolloverNotice ? (
-    <MobileProjectRolloverNotice
+  const renderChatPane = () => (
+    <MobileProjectStudioChatStage
       theme={theme}
       language={language}
+      projectId={projectId}
+      detail={detail}
+      activeEntity={activeEntity}
+      effectiveSessionId={effectiveSessionId}
+      extraContextRefs={extraContextRefs}
+      actions={actions}
+      activeFocusRelPath={activeFocusRelPath}
+      nudge={hasNudge ? nudge : null}
+      showRolloverNotice={showRolloverNotice}
       rolloverFromSessionId={rolloverFromSessionId}
-      onViewPrevious={setActiveSessionId}
-    />
-  ) : null;
-
-  const studioLandingSlot = useMemo(() => {
-    if (!detail) return null;
-    return (
-      <MobileProjectStudioLanding
-        theme={theme}
-        language={language}
-        detail={detail}
-        actions={actions}
-        onTriggerAction={handleQuickAction}
-        onOpenPinnedFile={(relPath) => {
-          void openFileRelPath(relPath, false);
-          if (!useWideSplit) setPhoneTab('files');
-        }}
-      />
-    );
-  }, [actions, detail, handleQuickAction, language, openFileRelPath, theme, useWideSplit]);
-
-  const renderChatPane = () => {
-    if (!activeEntity)
-      return (
-        <View style={styles.centerWrap}>
-          <ActivityIndicator color={theme.colors.accent} />
-        </View>
-      );
-    const shared = {
-      sessionId: effectiveSessionId,
-      embedded: true,
-      projectId,
-      extraContextRefs,
-      composerCollarSlot,
-      quickActionsSlot,
-      rolloverNoticeSlot,
-      emptyStateSlot: studioLandingSlot,
-      onSessionResolved: handleSessionResolved,
-      onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) =>
-        void handleOpenPdfCitation(cite),
-      onRegisterDraftSetter: (setter: (value: string) => void) => {
+      onTriggerAction={handleQuickAction}
+      onDismissFocus={setFocusDismissedFor}
+      onAcceptNudge={(newRel) => {
+        setNudgeDismissedFor(newRel);
+        void handleCreateFreshSession();
+      }}
+      onDismissNudge={setNudgeDismissedFor}
+      onViewPreviousRollover={setActiveSessionId}
+      onOpenPinnedFile={(relPath) => {
+        void openFileRelPath(relPath, false);
+        if (!useWideSplit) setPhoneTab('files');
+      }}
+      onSessionResolved={handleSessionResolved}
+      onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+      onRegisterDraftSetter={(setter) => {
         draftSetterRef.current = setter;
-      },
-    };
-    return activeEntity.kind === 'group' ? (
-      <EmbeddedGroupChatView
-        key={`${projectId ?? ''}:group:${activeEntity.id}`}
-        groupId={activeEntity.id}
-        {...shared}
-      />
-    ) : (
-      <EmbeddedBotChatView key={`${projectId ?? ''}:bot:${activeEntity.id}`} botId={activeEntity.id} {...shared} />
-    );
-  };
+      }}
+    />
+  );
 
   const handleAskAiPrompt = useCallback(
     (prompt: string) => {
@@ -861,6 +811,7 @@ export default function ProjectDetailScreen() {
         isOnline={isOnline}
         uploadingImage={fileEditing.uploadingEditorImage}
         isOwner={Boolean(effectiveAcl?.isOwner)}
+        isFocused={isFocused}
         wide={wide}
         saving={savingFile}
         resetEditSeq={fileEditing.resetEditSeq}
@@ -904,6 +855,7 @@ export default function ProjectDetailScreen() {
       changes={changes}
       globalSchedules={globalSchedules}
       isOwner={Boolean(effectiveAcl?.isOwner)}
+      isFocused={isFocused}
       canEdit={canEdit}
       canRun={isOnline && canChatInProject}
       onApprove={handleApproveAutomation}
@@ -1034,21 +986,29 @@ export default function ProjectDetailScreen() {
                 conversations={enrichedConvs}
                 boundMembers={boundMembers}
                 activeSessionId={effectiveSessionId}
+                openedFileRelPath={openedFile?.relPath}
                 canManageSessions={canChatInProject}
                 canExportSessions={isOnline}
+                canSaveToNote={canEdit && isOnline}
                 onSelectConversation={(conv) => {
                   setActiveEntity({ kind: conv.kind, id: conv.entityId });
                   setActiveSessionId(conv.sessionId);
                   setPadShowSplitChat(true);
                 }}
-                onStop={handleStopProjectConversation}
-                onTogglePin={handleTogglePinProjectConversation}
-                onRename={handleRenameProjectConversation}
-                onCompact={handleCompactProjectConversation}
-                onExport={handleExportProjectConversation}
-                onArchive={handleArchiveProjectConversation}
-                onRestore={handleRestoreProjectConversation}
-                onDelete={handleDeleteProjectConversation}
+                onSearchConversations={convActions.handleSearchProjectConversations}
+                onStop={convActions.handleStopConversation}
+                onTogglePin={convActions.handleTogglePinConversation}
+                onRename={convActions.handleRenameConversation}
+                onMarkRead={convActions.handleMarkConversationRead}
+                onCompact={convActions.handleCompactConversation}
+                onExport={convActions.handleExportConversation}
+                onSaveToNote={convActions.handleSaveConversationToNote}
+                onOpenInFullPage={convActions.handleOpenInFullPage}
+                onOpenRefFile={openProjectFileFromSheet}
+                onArchive={convActions.handleArchiveConversation}
+                onRestore={convActions.handleRestoreConversation}
+                onDelete={convActions.handleDeleteConversation}
+                onCleanupEmpty={convActions.handleCleanupEmptyConversations}
               />
             ) : padRailTab === 'flows' ? (
               <MobileProjectFlowsView
@@ -1170,14 +1130,11 @@ export default function ProjectDetailScreen() {
           setPhoneTab('chat');
         }}
         onCreateFreshSession={() => void handleCreateFreshSession()}
-        onStopConversation={handleStopProjectConversation}
-        onTogglePinConversation={handleTogglePinProjectConversation}
-        onRenameConversation={handleRenameProjectConversation}
-        onCompactConversation={handleCompactProjectConversation}
-        onExportConversation={handleExportProjectConversation}
-        onArchiveConversation={handleArchiveProjectConversation}
-        onRestoreConversation={handleRestoreProjectConversation}
-        onDeleteConversation={handleDeleteProjectConversation}
+        canEditFiles={canEdit}
+        onAddFiles={canEdit && isOnline ? handleAddProjectFiles : undefined}
+        uploadingFiles={Boolean(uploadingProgress)}
+        convActions={convActions}
+        onOpenRefFile={openProjectFileFromSheet}
         onRefreshMetadata={refreshMetadata}
         onRefreshDir={refreshDir}
         onNavigateBack={() => router.back()}
