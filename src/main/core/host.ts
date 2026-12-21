@@ -39,6 +39,7 @@ import { openWorkspace } from '../storage/sqlite';
 import { countRunsByStatuses } from '../storage/indexed-queries';
 import { createArtifacts } from '../storage/artifacts';
 import { createRuntime } from '../runtime/runs';
+import { createSecretRedactionRegistry } from '../domains/vault-redaction-registry';
 import { createProcessRegistry, type TrackProcess } from '../runtime/process-registry';
 import { createChannels } from '../channels';
 import { createChannelScheduleDeliveryHooks } from '../channels/channel-helpers';
@@ -342,8 +343,10 @@ export function createCoreHost(
     if (unclean) telemetry.recordEvent(unclean);
   });
 
-  const runtime = createRuntime(store);
   const secrets = createCoreSecrets(store, platform.secretBackend);
+  const redactionRegistry = createSecretRedactionRegistry(store, secrets);
+  void redactionRegistry.hydrate().catch(() => {});
+  const runtime = createRuntime(store, Date.now, 4, { replyMask: redactionRegistry });
   const processes = createProcessRegistry(store);
   const remoteAcl = createRemoteAclStore(store);
   const artifacts = createArtifacts(root, store);
@@ -353,6 +356,7 @@ export function createCoreHost(
     browserProfileRoot: root,
     aclStore: remoteAcl,
     artifacts,
+    redactionRegistry,
     onBrowserChanged: onChange,
     onBotDeleted: adapters.onBotDeleted,
     onBotGroupsChanged: () => remoteHooks.botGroupsChanged?.(),

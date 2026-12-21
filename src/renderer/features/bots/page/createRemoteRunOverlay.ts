@@ -597,25 +597,29 @@ export function applyRemoteRunEventOverlay(
     }
 
     const isText = type === 'run.delta';
+    const isReplace = payload.replace === true;
     const prevLast = isText ? cur?.textLastSeq : cur?.reasoningLastSeq;
     const alreadyPersisted = authSeq !== undefined && prevLast !== undefined && authSeq >= prevLast;
-    const prevContent = alreadyPersisted ? '' : ((isText ? cur?.text : cur?.reasoning) ?? '');
-    const prevSegments = alreadyPersisted ? undefined : isText ? cur?.textSegments : cur?.reasoningSegments;
-    const nextFromSeq = (alreadyPersisted ? undefined : isText ? cur?.textFromSeq : cur?.reasoningFromSeq) ?? fromSeq;
+    const prevContent = isReplace || alreadyPersisted ? '' : ((isText ? cur?.text : cur?.reasoning) ?? '');
+    const prevSegments =
+      isReplace || alreadyPersisted ? undefined : isText ? cur?.textSegments : cur?.reasoningSegments;
+    const nextFromSeq =
+      (isReplace || alreadyPersisted ? undefined : isText ? cur?.textFromSeq : cur?.reasoningFromSeq) ?? fromSeq;
     const nextSegment =
       fromSeq !== undefined && seq !== undefined ? { fromSeq, toSeq: seq, text: payload.text } : undefined;
     const nextSegments = nextSegment ? [...(prevSegments ?? []), nextSegment] : prevSegments;
     const contentPatch =
-      payload.text.length > 0
+      isReplace || payload.text.length > 0
         ? isText
           ? {
-              text: prevContent + payload.text,
+              text: isReplace ? payload.text : prevContent + payload.text,
+              ...(isReplace ? { textReset: true } : {}),
               ...(nextFromSeq !== undefined ? { textFromSeq: nextFromSeq } : {}),
               ...(seq !== undefined ? { textLastSeq: seq } : {}),
               ...(nextSegments ? { textSegments: nextSegments } : {}),
             }
           : {
-              reasoning: prevContent + payload.text,
+              reasoning: isReplace ? payload.text : prevContent + payload.text,
               ...(nextFromSeq !== undefined ? { reasoningFromSeq: nextFromSeq } : {}),
               ...(seq !== undefined ? { reasoningLastSeq: seq } : {}),
               ...(nextSegments ? { reasoningSegments: nextSegments } : {}),

@@ -465,6 +465,23 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       }
       if (isTextDelta && typeof sanitizedPayload.text === 'string') {
         const deltaType = mappedType as 'run.delta' | 'run.reasoning';
+        // Retroactive redaction snapshot (`replace: true`) MUST discard buffered chunks and
+        // emit immediately so clients overwrite any previously buffered unmasked prefix.
+        if (sanitizedPayload.replace === true) {
+          const stale = state.deltaBuffers.get(topic);
+          if (stale) {
+            if (stale.timer) clearTimeout(stale.timer);
+            state.deltaBuffers.delete(topic);
+          }
+          state.sink({
+            kind: 'topic.event',
+            topic,
+            seq,
+            type: deltaType,
+            payload: { ...payloadToSend, text: sanitizedPayload.text, replace: true },
+          });
+          continue;
+        }
         const existing = state.deltaBuffers.get(topic);
         if (existing && existing.type !== deltaType) {
           flushDelta(state, runId);

@@ -25,6 +25,8 @@ import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
+import type { ReplyMaskProvider } from '../policy/reply-mask';
+import { createRunReplyMaskController, resolveReplyMaskProvider } from './run-reply-mask-bridge';
 import { buildRunErrorDetail, finalizePendingUiBlocks } from './run-error-detail';
 import { buildRunStepEventPayload, listAllRunSteps, parseListAllRunStepsArgs } from './run-steps-history';
 import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageReceipt } from '../usage/receipts';
@@ -99,7 +101,13 @@ export type RuntimeRuns = Runs & {
   steerActive?: (input: Data) => unknown;
 };
 
-export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism = 4) {
+export function createRuntime(
+  store: WorkspaceStore,
+  now = Date.now,
+  parallelism = 4,
+  options?: { replyMask?: ReplyMaskProvider },
+) {
+  const replyMask = resolveReplyMaskProvider(options?.replyMask);
   const active = new Map<string, ActiveRunSlot>();
   const liveRuns = new Map<
     string,
@@ -489,42 +497,26 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     let timer: ReturnType<typeof setTimeout> | undefined;
     let sendIntentAt: number | undefined;
     let firstTokenAt: number | undefined;
+    const mask = createRunReplyMaskController(replyMask);
     const buildTiming = (runNow: Run, endedAt: number, usage?: Run['usage']) =>
       stepNotes.buildRunTiming({ run: runNow, endedAt, sendIntentAt, firstTokenAt, usage });
-    function flush() {
+    function flush(final = false) {
       if (timer) clearTimeout(timer);
       timer = undefined;
-      if (!buffer && !reasoningBuffer) return;
-      const current = get(run.id);
-      if (!current || terminal(current.status)) {
-        buffer = '';
-        reasoningBuffer = '';
-        return;
-      }
-      const text = buffer.slice(0, Math.max(0, 2_000_000 - current.text.length));
-      const reasoningChunk = reasoningBuffer.slice(0, Math.max(0, 512_000 - (current.reasoning?.length ?? 0)));
+      if (!final && !buffer && !reasoningBuffer) return;
+      const [rawText, rawReasoning] = [buffer, reasoningBuffer];
       buffer = '';
       reasoningBuffer = '';
-      if (reasoningChunk) {
-        updateStreamingDelta(
-          run.id,
-          'reasoning_delta',
-          { reasoning: (current.reasoning ?? '') + reasoningChunk },
-          run.request.trigger === 'follow_up' ? {} : { text: reasoningChunk },
-        );
-      }
-      if (text) {
-        const refreshed = get(run.id);
-        if (refreshed && !terminal(refreshed.status)) {
-          updateStreamingDelta(
-            run.id,
-            'delta',
-            { text: refreshed.text + text },
-            run.request.trigger === 'follow_up' ? {} : { text },
-          );
-        }
-      }
-      // Deltas never change concurrency slots or queued state, so skip `pump()`.
+      mask.flushToRun({
+        runId: run.id,
+        final,
+        rawText,
+        rawReasoning,
+        isFollowUp: run.request.trigger === 'follow_up',
+        getRun: get,
+        isTerminal: terminal,
+        emitDelta: updateStreamingDelta,
+      });
       coordinator.notifyChanged();
     }
 
@@ -536,20 +528,20 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const current = get(run.id);
       if (!current || terminal(current.status)) return;
       if (!archive) {
+        mask.resetText();
         if (!current.text) return;
         update(run.id, 'step_note', { text: '' }, { resetText: true });
         return publish();
       }
-      const next = stepNotes.prepareStepNoteUpdate({
-        currentText: current.text,
-        buffer: pendingBuffer,
+      const next = mask.prepareMaskedArchiveUpdate({
+        current,
+        pendingBuffer,
         explicitText,
-        existing: current.stepNotes,
-        stepCount: current.totalStepCount ?? current.steps?.length ?? 0,
         createdAt: now(),
         isFollowUp: run.request.trigger === 'follow_up',
       });
       if (!next) return;
+      if (next.shouldResetText) mask.resetText();
       if (next.shouldResetText || !lastArchivedNarration) lastArchivedNarration = next.combined;
       update(run.id, 'step_note', next.patch, next.payload);
       publish();
@@ -1003,7 +995,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           },
         };
       }
-      flush();
+      flush(true);
       if (thisRunInDoubt(run.id)) {
         finish(
           run.id,
@@ -1024,11 +1016,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw) ? (usageRaw as Run['usage']) : undefined;
         const currentRun = get(run.id)!;
         const endedAt = now();
-        const settled = stepNotes.resolveSettledTextAndStepNotes({
+        const settled = mask.resolveMaskedSettled({
           resultText: result.text,
           runText: currentRun.text,
           lastArchivedNarration,
           stepNotes: currentRun.stepNotes,
+          resolver: stepNotes.resolveSettledTextAndStepNotes,
         });
         finish(run.id, execution.prepared, finalStatus, {
           text: settled.text,
@@ -1041,7 +1034,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         });
       }
     } catch (error) {
-      flush();
+      flush(true);
       const code = error instanceof HostError ? error.code : 'EXECUTION_FAILED';
       const explicitlyStopped =
         code === 'EXECUTION_CANCELLED' &&

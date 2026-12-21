@@ -23,6 +23,7 @@ import {
   type McpTransport,
 } from './mcp-http';
 import type { DnsLookupFn } from './net-guard';
+import { persistAndRegisterMcpSecrets, type SecretRedactionRegistry } from './vault-redaction-registry';
 import {
   discoverLocalCliMcpConfigs,
   exportMcpServersRedactedJson,
@@ -429,6 +430,7 @@ export interface CreateMcpOptions {
   stdioIdleMs?: number;
   httpIdleMs?: number;
   httpDiscoverCacheMs?: number;
+  redactionRegistry?: SecretRedactionRegistry;
 }
 
 export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackProcess, options?: CreateMcpOptions) {
@@ -847,10 +849,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           oauthClientId,
         ]);
         const unchanged = previous && previous.transport === 'http' && previous.environmentIdentity === identity;
-        if (mergedSecrets !== undefined && secretRef) {
-          if (!secrets) throw new HostError('MCP_SECRET_UNAVAILABLE');
-          await secrets.set(secretRef, JSON.stringify(mergedSecrets));
-        }
+        await persistAndRegisterMcpSecrets(secrets, secretRef, mergedSecrets, options?.redactionRegistry, () => {
+          throw new HostError('MCP_SECRET_UNAVAILABLE');
+        });
 
         let saved: McpServerRecord;
         try {
@@ -929,10 +930,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       });
       const identity = digest([binary.commandFingerprint, cwd, args, env, secretRef]);
       const unchanged = previous && previous.transport === 'stdio' && previous.environmentIdentity === identity;
-      if (mergedSecrets !== undefined && secretRef) {
-        if (!secrets) throw new HostError('MCP_SECRET_UNAVAILABLE');
-        await secrets.set(secretRef, JSON.stringify(mergedSecrets));
-      }
+      await persistAndRegisterMcpSecrets(secrets, secretRef, mergedSecrets, options?.redactionRegistry, () => {
+        throw new HostError('MCP_SECRET_UNAVAILABLE');
+      });
       let saved: McpServerRecord;
       try {
         saved = store.transaction(() => {
@@ -1056,7 +1056,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         version: server.version + 1,
         updatedAt: Date.now(),
       });
-      if (server.secretRef) await secrets?.remove(server.secretRef).catch(() => {});
+      if (server.secretRef) {
+        options?.redactionRegistry?.unregisterPrefix(server.secretRef);
+        await secrets?.remove(server.secretRef).catch(() => {});
+      }
       if (server.oauthRef) await secrets?.remove(server.oauthRef).catch(() => {});
       await oauth.clearDcrClient(server.id);
       return { id: server.id };
