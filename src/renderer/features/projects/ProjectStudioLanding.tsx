@@ -1,5 +1,8 @@
-import { For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { ProjectReadinessSummary } from '../../../shared/plugins';
 import type { ProjectQuickAction } from '../../../shared/projects';
+import { createHostQuery } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../../ui/icons';
 import type { Bot } from '../bots/live-types';
@@ -22,8 +25,33 @@ export function ProjectStudioLanding(props: {
   actions: readonly ProjectQuickAction[];
   onTriggerAction: (qa: ProjectQuickAction) => void;
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
+  onOpenSettings?: () => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
+  const [dismissedIds, setDismissedIds] = createSignal<ReadonlySet<string>>(new Set());
+
+  const readinessQuery = createHostQuery<ProjectReadinessSummary>(
+    'projects.readiness.get',
+    () => (!remote.isRemote() ? { projectId: props.project.id } : undefined),
+    false,
+  );
+
+  const readinessParts = createMemo(() => {
+    const r = readinessQuery.data();
+    if (!r?.hasPendingItems || dismissedIds().has(props.project.id)) return [];
+    const parts: string[] = [];
+    if (r.pendingAutomationsCount > 0) {
+      parts.push(t('desktop.projects.packPreviewAutomations', { count: r.pendingAutomationsCount }));
+    }
+    if (r.missingRecommendedPlugins.length > 0) {
+      parts.push(t('desktop.projects.packPreviewPlugins', { count: r.missingRecommendedPlugins.length }));
+    }
+    if (r.needsLanGuidance) {
+      parts.push(t('desktop.projects.readinessLanHint'));
+    }
+    return parts;
+  });
 
   const memberCount = () =>
     new Set([props.project.leadBotId, ...(props.project.memberBotIds ?? [])]).size +
@@ -102,6 +130,28 @@ export function ProjectStudioLanding(props: {
           )}
         </Show>
       </div>
+
+      <Show when={readinessParts().length > 0}>
+        <div class="project-studio-readiness-rail">
+          <span class="project-studio-readiness-text">{readinessParts().join(' · ')}</span>
+          <div class="project-studio-readiness-actions">
+            <Show when={props.onOpenSettings}>
+              <button type="button" class="project-rollover-link" onClick={() => props.onOpenSettings?.()}>
+                <span>{t('desktop.projects.readinessConfigure')}</span>
+                <Icon name="next" size="xs" />
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="project-collar-dismiss"
+              aria-label={t('desktop.base.close')}
+              onClick={() => setDismissedIds((prev) => new Set([...prev, props.project.id]))}
+            >
+              <Icon name="close" size="xs" />
+            </button>
+          </div>
+        </div>
+      </Show>
 
       <Show when={props.actions.length > 0}>
         <div>

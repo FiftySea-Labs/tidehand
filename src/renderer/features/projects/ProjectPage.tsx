@@ -750,6 +750,7 @@ export function ProjectPage(props: {
                 onChangeEntity={setActiveEntity}
                 activeSessionId={activeSessionId()}
                 onChangeSession={setActiveSessionId}
+                onOpenSettings={() => setSettingsOpen(true)}
                 onCreateFreshSession={() => void handleNewConversation()}
                 selection={selection()}
                 actions={detail.data()?.manifest?.actions ?? []}

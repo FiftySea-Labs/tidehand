@@ -26,6 +26,7 @@ import {
   type ProjectTone,
 } from './project-identity';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
+import { ProjectPluginsAndLanSection } from './ProjectPluginsAndLanSection';
 import { ProjectSharingSection } from './ProjectSharingSection';
 import { ProjectMarkdownEditor } from './editor/ProjectMarkdownEditor';
 
@@ -1022,6 +1023,7 @@ export function ProjectSettingsDrawer(props: {
                 </Show>
               </Show>
             </div>
+            <ProjectPluginsAndLanSection canManage={props.canManage} />
           </div>
 
           {/* Import Config Snapshot Modal */}

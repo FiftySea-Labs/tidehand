@@ -53,6 +53,7 @@ export function ProjectChatPane(props: {
   externalInsert?: { nonce: number; text?: string; fileRelPath?: string };
   onOpenTab?: (tab: ProjectTopTab) => void;
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
+  onOpenSettings?: () => void;
   onFilesMutated?: () => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   pendingPrompt?: { seq: number; prompt: string; sendImmediately?: boolean };
@@ -439,6 +440,7 @@ export function ProjectChatPane(props: {
           actions={props.actions ?? []}
           onTriggerAction={triggerQuickAction}
           onSelectEntry={props.onSelectEntry}
+          onOpenSettings={props.onOpenSettings}
         />
       );
     }

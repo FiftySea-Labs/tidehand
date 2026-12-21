@@ -1,4 +1,5 @@
 import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, Run, TurnChangeSetSummary } from './host';
+import type { InstalledPluginRecord } from './plugins';
 import type {
   ProjectAutomationConsentRecord,
   ProjectFileIndexRecord,
@@ -185,6 +186,7 @@ export interface StoreTableRecordMap {
   host_security_alerts: Item & { kind?: string; createdAt?: number };
   inbound_webhooks: Item & { name?: string; enabled?: boolean };
   inbox_triage: Item & { principalId?: string; updatedAt?: number };
+  installed_plugins: InstalledPluginRecord;
   mcp_server_optouts: Item & { serverId?: string; executor?: { kind: string; id: string } };
   mcp_servers: Item & { name?: string; enabled?: boolean };
   memories: Item & { botId?: string; content?: string; tier?: string };
@@ -297,6 +299,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'host_security_alerts',
   'inbound_webhooks',
   'inbox_triage',
+  'installed_plugins',
   'mcp_server_optouts',
   'mcp_servers',
   'memories',

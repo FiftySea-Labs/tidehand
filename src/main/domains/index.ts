@@ -23,6 +23,7 @@ import { createAvatars } from './avatars';
 import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
 import { createFlowGroups } from './flow-groups';
+import { createPluginAndLanHandlers, createPluginManager } from './plugins';
 import { createProjectsDomain } from './projects';
 import { createControlActions } from './control-actions';
 import type { CompactionSummarizer } from './context';
@@ -62,7 +63,6 @@ import { createRegistryHandlers } from './registry';
 import { createSkillRegistryHandlers } from './skill-registry';
 import { createVault } from './vault';
 import { createInboundWebhooks, type WebhookPublicRelayStatus } from './webhooks';
-import { deleteTrustedLanEndpoint, listTrustedLanEndpoints, saveTrustedLanEndpoint } from './trusted-lan';
 import { createProactiveDomain, type ProactiveDomain } from './proactive';
 import { createWaitsDomain } from './waits';
 import { createWatchersDomain } from './watchers';
@@ -192,6 +192,8 @@ export function createDomains(
   const options: CreateDomainsOptions =
     typeof optionsOrRoot === 'string' ? { root: optionsOrRoot } : (optionsOrRoot ?? {});
   const root = options.root ?? options.browserProfileRoot;
+  const pluginManager = root ? createPluginManager({ store, dataRoot: root, now: options.now }) : undefined;
+  pluginManager?.hydrateInstalled();
   const aclStore = options.aclStore ?? createRemoteAclStore(store);
   const bridges: {
     getGlobalQuietHours?: () => QuietHoursConfig;
@@ -803,32 +805,7 @@ export function createDomains(
           ...summary,
         };
       },
-      'trustedLan.list': () => ({
-        endpoints: listTrustedLanEndpoints(store),
-      }),
-      'trustedLan.save': (input) => {
-        const saved = saveTrustedLanEndpoint(store, {
-          id: typeof input.id === 'string' ? input.id : undefined,
-          label: typeof input.label === 'string' ? input.label : '',
-          scheme: input.scheme === 'https' ? 'https' : 'http',
-          host: typeof input.host === 'string' ? input.host : '',
-          port: Number(input.port),
-          allowedPathPrefixes: Array.isArray(input.allowedPathPrefixes)
-            ? input.allowedPathPrefixes.filter((v): v is string => typeof v === 'string')
-            : undefined,
-          allowedExecutorIds: Array.isArray(input.allowedExecutorIds)
-            ? input.allowedExecutorIds.filter((v): v is string => typeof v === 'string')
-            : undefined,
-          allowVaultHeaders: input.allowVaultHeaders === true,
-          enabled: input.enabled !== false,
-        });
-        return { endpoint: saved };
-      },
-      'trustedLan.delete': (input) => {
-        const id = typeof input.id === 'string' ? input.id.trim() : '';
-        const deleted = id ? deleteTrustedLanEndpoint(store, id) : false;
-        return { deleted };
-      },
+      ...createPluginAndLanHandlers({ store, pluginManager, projects }),
     },
     bindRuntimePorts(ports) {
       if (ports.scheduleChangeHook) bridges.scheduleChange = ports.scheduleChangeHook;

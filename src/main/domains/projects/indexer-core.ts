@@ -30,6 +30,7 @@ import {
   parseMarkdownFrontmatter,
   parseMarkdownFrontmatterYaml,
 } from './frontmatter';
+import { getOrExtractFileSidecar } from './sidecar-extractors';
 
 const MAX_TEXT_INDEX_BYTES = 512 * 1024;
 const MAX_PDF_SIDECAR_SOURCE_BYTES = 30 * 1024 * 1024;
@@ -459,6 +460,15 @@ export function prepareIndexPayload(
     return { action: 'skip' };
   }
   const title = name.replace(/\.[^.]+$/, '') || name;
+  const extractedSidecar = options.dataRoot
+    ? getOrExtractFileSidecar({
+        dataRoot: options.dataRoot,
+        projectId: project.id,
+        filePath: realFile,
+        nowMs: options.nowMs,
+      })
+    : undefined;
+  const sidecarBody = extractedSidecar?.summaryMarkdown;
   const record: ProjectFileIndexRecord = {
     id: indexRecordId(project.id, cleanRel),
     projectId: project.id,
@@ -466,14 +476,22 @@ export function prepareIndexPayload(
     name,
     mtimeMs: st.mtimeMs,
     size: st.size,
+    ...(extractedSidecar?.fileSha256 ? { sha256: extractedSidecar.fileSha256 } : {}),
     ext,
     title,
+    ...(sidecarBody ? { bodyText: sidecarBody.slice(0, MAX_RECORD_BODY_CHARS) } : {}),
     updatedAt: options.nowMs,
   };
   return {
     action: 'upsert',
     record,
-    fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: '', body: '' },
+    fts: {
+      projectId: project.id,
+      relPath: cleanRel,
+      title,
+      frontmatterText: '',
+      body: sidecarBody ? sidecarBody.slice(0, MAX_FTS_BODY_CHARS) : '',
+    },
   };
 }
 

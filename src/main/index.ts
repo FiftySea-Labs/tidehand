@@ -46,6 +46,7 @@ import {
 import { resolveDesktopAppIdentity } from './desktop/keychain-identity';
 import { createLoginItemService } from './desktop/login-item';
 import { handleMcpAppRequest, MCP_APP_SCHEME } from './desktop/mcp-sandbox';
+import { handleViewerRequest, VIEWER_SCHEME } from './desktop/viewer-sandbox';
 import { openStartupRecoveryWindow } from './desktop/recovery-window';
 import { readSystemReducedMotion } from './desktop/reduced-motion';
 import { installMainWindowSecurity } from './desktop/security';
@@ -103,6 +104,7 @@ const SHUTDOWN_TIMEOUT_MS = 8_000;
 protocol.registerSchemesAsPrivileged([
   { scheme: MCP_APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
   { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
+  { scheme: VIEWER_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
   {
     scheme: PREVIEW_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
@@ -748,6 +750,7 @@ async function startDesktopApp() {
 
   protocol.handle(MCP_APP_SCHEME, handleMcpAppRequest);
   protocol.handle(ARTIFACT_SCHEME, handleArtifactRequest);
+  protocol.handle(VIEWER_SCHEME, (req) => handleViewerRequest(req));
   protocol.handle(PREVIEW_SCHEME, handlePreviewRequest);
   setMenu('en');
 

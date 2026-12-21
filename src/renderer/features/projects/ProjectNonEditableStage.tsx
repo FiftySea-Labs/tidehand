@@ -3,6 +3,7 @@ import type { ProjectFileReadResult } from './live-types';
 import { IMAGE_EXTS, isAudioFile } from './project-file-utils';
 import { ProjectAudioView } from './ProjectAudioView';
 import { ProjectImageOcrStage, ProjectPdfNotesStage } from './ProjectPdfAndImageStage';
+import { ProjectPluginViewerStage } from './ProjectPluginViewerStage';
 import { ProjectRichPreview, type ProjectRichPreviewPayload } from './ProjectRichPreview';
 import type { ProjectCompanionNotesController } from './useProjectCompanionNotes';
 
@@ -92,6 +93,14 @@ export function ProjectNonEditableStage(props: {
           onAnalyzeImage={props.onAnalyzeImage}
           companionNotesRelPath={props.companionNotes.relPath()}
           companionNotesContent={props.companionNotes.content()}
+        />
+      </Match>
+
+      <Match when={Boolean(props.file.capability.viewerPluginId) || props.file.capability.tier === 'external_only'}>
+        <ProjectPluginViewerStage
+          projectId={props.projectId}
+          file={props.file}
+          onPluginChanged={props.onAudioMutated}
         />
       </Match>
 
