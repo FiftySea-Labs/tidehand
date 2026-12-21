@@ -1,5 +1,10 @@
-import * as Lark from '@larksuiteoapi/node-sdk';
+import type * as Lark from '@larksuiteoapi/node-sdk';
 import { extname } from 'node:path';
+
+let larkSdkPromise: Promise<typeof import('@larksuiteoapi/node-sdk')> | undefined;
+function loadLarkSdk(): Promise<typeof import('@larksuiteoapi/node-sdk')> {
+  return (larkSdkPromise ??= import('@larksuiteoapi/node-sdk'));
+}
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError, type Data, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -400,6 +405,7 @@ export class FeishuChannelDriver implements ChannelDriver {
     domain: Lark.Domain;
     dispatcher: Lark.EventDispatcher;
     callbacks: ChannelDriverCallbacks;
+    larkSdk: typeof Lark;
   };
   private reconnecting = false;
   private reconnectGeneration = 0;
@@ -422,13 +428,17 @@ export class FeishuChannelDriver implements ChannelDriver {
     const appSecret = credentials.appSecret?.trim();
     if (!appId || !appSecret) throw new HostError('CHANNEL_CREDENTIAL_REQUIRED');
     await this.stop();
+    const generation = ++this.reconnectGeneration;
     this.retry.arm();
     callbacks.onStatus('connecting');
 
-    const domain = config.feishuDomain === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu;
+    const LarkSdk = await loadLarkSdk();
+    if (this.reconnectGeneration !== generation) return {};
+
+    const domain = config.feishuDomain === 'lark' ? LarkSdk.Domain.Lark : LarkSdk.Domain.Feishu;
     const client = this.options.clientFactory
       ? this.options.clientFactory({ appId, appSecret, domain })
-      : new Lark.Client({ appId, appSecret, domain });
+      : new LarkSdk.Client({ appId, appSecret, domain });
     this.client = client;
 
     // Fetch bot open_id to strictly validate group @-mentions against real identity.
@@ -437,6 +447,7 @@ export class FeishuChannelDriver implements ChannelDriver {
         code?: number;
         bot?: { open_id?: string; app_name?: string };
       };
+      if (this.reconnectGeneration !== generation) return {};
       if (info?.code && info.code !== 0) {
         throw new HostError('CHANNEL_INVALID_TOKEN');
       }
@@ -445,11 +456,12 @@ export class FeishuChannelDriver implements ChannelDriver {
         name: info?.bot?.app_name,
       };
     } catch (error) {
+      if (this.reconnectGeneration !== generation) return {};
       if (error instanceof HostError) throw error;
       throw new HostError('CHANNEL_INVALID_TOKEN');
     }
 
-    const dispatcher = new Lark.EventDispatcher({}).register({
+    const dispatcher = new LarkSdk.EventDispatcher({}).register({
       'im.message.receive_v1': async (data: unknown) => {
         await this.handleReceiveEvent(data, callbacks);
       },
@@ -527,18 +539,34 @@ export class FeishuChannelDriver implements ChannelDriver {
           appId,
           appSecret,
           domain,
-          loggerLevel: Lark.LoggerLevel.warn,
+          loggerLevel: LarkSdk.LoggerLevel.warn,
         })
-      : new Lark.WSClient({
+      : new LarkSdk.WSClient({
           appId,
           appSecret,
           domain,
-          loggerLevel: Lark.LoggerLevel.warn,
+          loggerLevel: LarkSdk.LoggerLevel.warn,
         });
+    if (this.reconnectGeneration !== generation) {
+      try {
+        wsClient.close({ force: true });
+      } catch {
+        // Ignore close error on superseded start.
+      }
+      return {};
+    }
     this.wsClient = wsClient;
-    this.startContext = { appId, appSecret, domain, dispatcher, callbacks };
+    this.startContext = { appId, appSecret, domain, dispatcher, callbacks, larkSdk: LarkSdk };
 
     await wsClient.start({ eventDispatcher: dispatcher });
+    if (this.reconnectGeneration !== generation || this.wsClient !== wsClient) {
+      try {
+        wsClient.close({ force: true });
+      } catch {
+        // Ignore close error on superseded start.
+      }
+      return {};
+    }
     this.hydrateThreadRootsFromStore();
     callbacks.onStatus('connected');
     return { botIdentity: this.bot };
@@ -701,13 +729,13 @@ export class FeishuChannelDriver implements ChannelDriver {
           appId: ctx.appId,
           appSecret: ctx.appSecret,
           domain: ctx.domain,
-          loggerLevel: Lark.LoggerLevel.warn,
+          loggerLevel: ctx.larkSdk.LoggerLevel.warn,
         })
-      : new Lark.WSClient({
+      : new ctx.larkSdk.WSClient({
           appId: ctx.appId,
           appSecret: ctx.appSecret,
           domain: ctx.domain,
-          loggerLevel: Lark.LoggerLevel.warn,
+          loggerLevel: ctx.larkSdk.LoggerLevel.warn,
         });
     this.wsClient = nextWs;
     void nextWs

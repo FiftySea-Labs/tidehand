@@ -192,6 +192,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       crashDumps: scanAndPruneCrashDumps(options.crashDumpsDir, now(), false),
       eventLoopDelayMs: options.hooks.getEventLoopDelayMs?.(),
       traceSummary: trace.summarize(),
+      dbStats: (options.store as WorkspaceStore).getDbStats?.(),
       now,
     };
   }
@@ -213,6 +214,12 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
         // Ignore persistence errors during passive state reads.
       }
     }
+    let dbStats: DiagnosticsState['dbStats'];
+    try {
+      dbStats = (options.store as WorkspaceStore).getDbStats?.();
+    } catch {
+      // Ignore transient DB stats read errors during passive state checks.
+    }
     return {
       config,
       effectiveLevel: effectiveLevel(),
@@ -228,6 +235,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       gitCommit,
       platform: process.platform,
       arch: process.arch,
+      ...(dbStats ? { dbStats } : {}),
     };
   }
 

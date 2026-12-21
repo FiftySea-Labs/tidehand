@@ -5,6 +5,7 @@ import {
   type ScheduleChannelDelivery,
 } from '@tidehand/remote-protocol';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { hasActiveScheduleRun } from '../storage/indexed-queries';
 import {
   HostError,
   type Data,
@@ -17,7 +18,7 @@ import {
   type RunRequest,
   type Store,
 } from '../../shared/host';
-import { terminal, type Runtime } from '../runtime/runs';
+import type { Runtime } from '../runtime/runs';
 import {
   evaluateCheckScriptGuard,
   evaluatePreRunGuard,
@@ -572,14 +573,7 @@ export function createScheduler(
           });
           return;
         }
-        const unfinished = store
-          .list<Run>(STORE_TABLES.runs)
-          .some(
-            (run) =>
-              run.request.origin?.scheduleId === latestRule.id &&
-              run.request.trigger === 'schedule' &&
-              !terminal(run.status),
-          );
+        const unfinished = hasActiveScheduleRun(store, latestRule.id);
         if (unfinished) {
           store.put(STORE_TABLES.schedule_occurrences, {
             ...occurrence,
@@ -686,14 +680,7 @@ export function createScheduler(
         store.put('schedule_occurrences', { ...occurrence, status: 'missed', reason: 'APP_UNAVAILABLE' });
         return undefined;
       }
-      const unfinished =
-        inFlightCheckScripts.has(rule.id) ||
-        store
-          .list<Run>('runs')
-          .some(
-            (run) =>
-              run.request.origin?.scheduleId === rule.id && run.request.trigger === 'schedule' && !terminal(run.status),
-          );
+      const unfinished = inFlightCheckScripts.has(rule.id) || hasActiveScheduleRun(store, rule.id);
       if (unfinished) {
         store.put('schedule_occurrences', { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
         return undefined;
