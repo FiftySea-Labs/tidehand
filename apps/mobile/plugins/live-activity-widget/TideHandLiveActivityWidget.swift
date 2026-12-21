@@ -363,6 +363,45 @@ private struct ClaspTideMarkView: View {
   }
 }
 
+// MARK: - Bounded Elapsed Timer (Prevents Text(timerInterval:) +Inf/NaN Layout Poisoning)
+
+/// Renders a live-updating `Text(timerInterval:countsDown: false)` inside an `.overlay`
+/// anchored to an invisible static monospaced placeholder so WidgetKit's off-process archiver
+/// (`_ArchivedViewHost`) never receives an unbounded `+infinity` ideal width from
+/// `Text(timerInterval:)` (which otherwise propagates `NaN` through `HStack` + `.fixedSize`
+/// and blanks out the awake Lock Screen platter).
+private struct TideHandBoundedElapsedTimerView: View {
+  let timerRange: ClosedRange<Date>
+  let fontSize: CGFloat
+  let color: Color
+
+  private var placeholderText: String {
+    let elapsed = Date().timeIntervalSince(timerRange.lowerBound)
+    // Align width expansion with the 15-minute `running` staleDate so an activity
+    // archived right before an hour rollover never truncates while the app is suspended.
+    if elapsed >= (10 * 60 - 15) * 60 { return "00:00:00" }
+    return elapsed >= 45 * 60 ? "0:00:00" : "00:00"
+  }
+
+  var body: some View {
+    Text(placeholderText)
+      .font(.system(size: fontSize, weight: .medium))
+      .monospacedDigit()
+      .lineLimit(1)
+      .hidden()
+      .accessibilityHidden(true)
+      .overlay(alignment: .trailing) {
+        Text(timerInterval: timerRange, countsDown: false)
+          .font(.system(size: fontSize, weight: .medium))
+          .foregroundStyle(color)
+          .monospacedDigit()
+          .multilineTextAlignment(.trailing)
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+      }
+  }
+}
+
 // MARK: - Calm 3-Bar Coral Wave Indicator
 
 private struct TideHandMiniWaveView: View {
@@ -723,11 +762,11 @@ private struct LockScreenTrailingStatus: View {
             }
           }
           if !isLuminanceReduced {
-            Text(timerInterval: timerRange, countsDown: false)
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(mutedColor)
-              .monospacedDigit()
-              .multilineTextAlignment(.trailing)
+            TideHandBoundedElapsedTimerView(
+              timerRange: timerRange,
+              fontSize: 12,
+              color: mutedColor
+            )
           }
         }
       }
@@ -943,11 +982,11 @@ private func makeTideHandActivityConfiguration() -> ActivityConfiguration<TideHa
               if !isDeterminateFlow {
                 TideHandMiniWaveView(color: tint, scale: 0.92)
               }
-              Text(timerInterval: timerRange, countsDown: false)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(TideHandPalette.islandSecondary)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
+              TideHandBoundedElapsedTimerView(
+                timerRange: timerRange,
+                fontSize: 12.5,
+                color: TideHandPalette.islandSecondary
+              )
             }
           } else {
             Circle()
