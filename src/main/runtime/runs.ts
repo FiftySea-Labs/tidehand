@@ -848,7 +848,13 @@ export function createRuntime(
         recordDagSteps(stepResults) {
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
-          update(run.id, 'dag_steps', { result: { ...current.result, stepResults } }, { stepResults });
+          const safeSteps = mask.maskStructuredData(stepResults);
+          update(
+            run.id,
+            'dag_steps',
+            { result: { ...current.result, stepResults: safeSteps } },
+            { stepResults: safeSteps },
+          );
           publish();
         },
         recordUiBlock(block) {
@@ -1026,11 +1032,11 @@ export function createRuntime(
         finish(run.id, execution.prepared, finalStatus, {
           text: settled.text,
           ...(settled.stepNotes !== undefined ? { stepNotes: settled.stepNotes } : {}),
-          result: result.data,
+          result: mask.maskStructuredData(result.data),
           endedAt,
           timing: buildTiming(currentRun, endedAt, usage),
           ...(usage ? { usage } : {}),
-          error: typeof outcome?.error === 'string' ? outcome.error : undefined,
+          error: typeof outcome?.error === 'string' ? mask.maskText(outcome.error) : undefined,
         });
       }
     } catch (error) {

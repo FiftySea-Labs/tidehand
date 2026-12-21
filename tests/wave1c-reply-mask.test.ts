@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { describe, it } from 'node:test';
 import {
@@ -8,7 +11,15 @@ import {
 import { createSecretRedactionRegistry } from '../src/main/domains/vault-redaction-registry';
 import { REDACTED_LITERAL, type ReplyMaskLane } from '../src/main/policy/reply-mask';
 import { createRemoteEventBus } from '../src/main/remote/event-bus';
-import { applyRemoteRunEventOverlay } from '../src/renderer/features/bots/page/createRemoteRunOverlay';
+import { createRunReplyMaskController } from '../src/main/runtime/run-reply-mask-bridge';
+import { createRuntime } from '../src/main/runtime/runs';
+import { openWorkspace } from '../src/main/storage/sqlite';
+import {
+  applyRemoteRunEventOverlay,
+  applyStepNoteOverlay,
+  mergeRemoteRunOverlay,
+} from '../src/renderer/features/bots/page/createRemoteRunOverlay';
+import type { Run } from '../src/shared/host';
 
 describe('Wave 1C: all-engine streaming Vault secret redaction (ReplyMask)', () => {
   it('masks 1-3 char chunk splits without ever leaking partial secret characters', () => {
@@ -123,7 +134,48 @@ describe('Wave 1C: all-engine streaming Vault secret redaction (ReplyMask)', () 
       payload: { text: `Token was ${REDACTED_LITERAL} end.`, replace: true },
     });
     assert.equal(overlay.r1?.text, `Token was ${REDACTED_LITERAL} end.`);
-    assert.equal(overlay.r1?.textReset, true);
+    assert.equal(overlay.r1?.textReplacedSeq, 2);
+
+    // 2b. Desktop mergeRemoteRunOverlay replaces BOTH text and reasoning even when an existing stepNote is matched!
+    let overlayWithNote = applyStepNoteOverlay(
+      {},
+      'r-note',
+      { note: { id: 'n1', text: 'Working...', createdAt: 1, afterStepCount: 1 }, resetText: true },
+      1,
+    );
+    overlayWithNote = applyRemoteRunEventOverlay(overlayWithNote, {
+      runId: 'r-note',
+      type: 'run.delta',
+      seq: 2,
+      payload: { text: 'Leaked DynamicLateSecret12345' },
+    });
+    overlayWithNote = applyRemoteRunEventOverlay(overlayWithNote, {
+      runId: 'r-note',
+      type: 'run.delta',
+      seq: 3,
+      payload: { text: `Leaked ${REDACTED_LITERAL}`, replace: true },
+    });
+    overlayWithNote = applyRemoteRunEventOverlay(overlayWithNote, {
+      runId: 'r-note',
+      type: 'run.reasoning',
+      seq: 4,
+      payload: { text: `Thought ${REDACTED_LITERAL}`, replace: true },
+    });
+    const staleAuthoritative = {
+      id: 'r-note',
+      version: 1,
+      status: 'running',
+      text: 'Leaked DynamicLateSecret12345',
+      reasoning: 'Thought DynamicLateSecret12345',
+      lastSeq: 2,
+      stepNotes: [{ id: 'n1', text: 'Working...', createdAt: 1, afterStepCount: 1 }],
+      request: { kind: 'bot', botId: 'b1' },
+      createdAt: 1,
+      updatedAt: 1,
+    } as unknown as Run;
+    const mergedDesktop = mergeRemoteRunOverlay(staleAuthoritative, overlayWithNote['r-note']);
+    assert.equal(mergedDesktop.text, `Leaked ${REDACTED_LITERAL}`);
+    assert.equal(mergedDesktop.reasoning, `Thought ${REDACTED_LITERAL}`);
 
     // 3. Mobile reducer replaces on replace=true AND accepts shorter newer snapshots in mergeHydratedActiveRunStream.
     const stream = {
@@ -173,5 +225,149 @@ describe('Wave 1C: all-engine streaming Vault secret redaction (ReplyMask)', () 
     const elapsedMs = performance.now() - t0;
     assert.ok(masked.endsWith(REDACTED_LITERAL));
     assert.ok(elapsedMs < 25, `Expected fast automaton scan (<25ms), got ${elapsedMs.toFixed(2)}ms`);
+  });
+
+  it('streams 50 KB CJK reply across 1500 chunks in O(delta+tail) (<100ms) and handles CR edge cases', async () => {
+    const registry = createSecretRedactionRegistry();
+    for (let i = 0; i < 50; i += 1) {
+      registry.registerValue(`vault:k${i}`, `VaultSecret_${String(i).padStart(3, '0')}_TokenValue`);
+    }
+    const lane = registry.createLane();
+    const chunk = '这是一段很长的中文技术文档输出用于验证增量扫描性能与边界完整性。';
+    const t0 = performance.now();
+    for (let i = 0; i < 1500; i += 1) {
+      const u = lane.append(chunk);
+      assert.equal(u.emittedDelta, chunk);
+    }
+    const end = lane.finish();
+    const elapsedMs = performance.now() - t0;
+    assert.equal(end.visibleText.length, chunk.length * 1500);
+    assert.ok(elapsedMs < 150, `Expected incremental streaming (<150ms), got ${elapsedMs.toFixed(2)}ms`);
+
+    // Multi-space Bearer token must never leak partial chars during streaming.
+    const bearerLane = registry.createLane();
+    const b1 = bearerLane.append('Authorization: Bearer  ');
+    assert.equal(b1.visibleText, 'Authorization: ');
+    const b2 = bearerLane.append('super_secret_jwt_token_9876543210 done');
+    assert.equal(b2.visibleText, `Authorization: ${REDACTED_LITERAL} done`);
+
+    // Prose mentioning -----BEGIN without a valid PEM header must NOT stall streaming.
+    const proseLane = registry.createLane();
+    const p1 = proseLane.append('PEM 文件通常以 -----BEGIN 开头，后续继续正常流式输出');
+    assert.ok(p1.visibleText.includes('正常流式输出'), 'PEM prose must not freeze stream');
+
+    // AWS AKIA keys and 10-char xoxb tokens are masked.
+    assert.equal(registry.maskText('Key AKIAIOSFODNN7EXAMPLE ok'), `Key ${REDACTED_LITERAL} ok`);
+    assert.equal(registry.maskText('Slack xoxb-1234567890 ok'), `Slack ${REDACTED_LITERAL} ok`);
+
+    // prepareMaskedArchiveUpdate masks pre-tool narration even when secret registered mid-run.
+    const dynReg = createSecretRedactionRegistry();
+    const ctrl = createRunReplyMaskController(dynReg);
+    const step1 = ctrl.flushText('Checking secret LateToolSecret999', false, 0);
+    assert.equal(step1?.cappedText, 'Checking secret LateToolSecret999');
+    dynReg.registerValue('vault:late-tool', 'LateToolSecret999');
+    const archive = ctrl.prepareMaskedArchiveUpdate({
+      current: {
+        id: 'r-arc',
+        text: 'Checking secret LateToolSecret999',
+        stepNotes: [],
+        steps: [],
+      } as unknown as Run,
+      pendingBuffer: ' now.',
+      createdAt: 100,
+      isFollowUp: false,
+    });
+    assert.ok(archive);
+    assert.equal(archive.combined, `Checking secret ${REDACTED_LITERAL} now.`);
+    assert.ok(!archive.combined.includes('LateToolSecret999'));
+  });
+
+  it('prevents concurrent startup hydrate() from resurrecting deleted or overwriting updated secrets', async () => {
+    let resolveSlowRead!: (val: string | undefined) => void;
+    const slowRead = new Promise<string | undefined>((r) => {
+      resolveSlowRead = r;
+    });
+    const fakeStore = {
+      list: (table: string) => (table === 'vault_entries' ? [{ id: 'v1', secretRef: 'vault:v1' }] : []),
+    } as never;
+    const fakeSecrets = {
+      get: async (ref: string) => (ref === 'vault:v1' ? slowRead : undefined),
+    } as never;
+
+    const registry = createSecretRedactionRegistry(fakeStore, fakeSecrets);
+    const hydratePromise = registry.hydrate();
+    // Concurrent delete while hydrate() is awaiting OS Keychain.
+    registry.unregisterPrefix('vault:v1');
+    resolveSlowRead('StaleDeletedSecret12345');
+    await hydratePromise;
+    assert.equal(registry.maskText('Keep StaleDeletedSecret12345 unmasked'), 'Keep StaleDeletedSecret12345 unmasked');
+  });
+
+  it('masks reasoning, stepNotes, non-streaming result.text, dag_steps, and persisted result.data end-to-end in createRuntime', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tidehand-wave1c-e2e-'));
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const store = openWorkspace(join(dataDir, 'state.sqlite'));
+    const registry = createSecretRedactionRegistry();
+    const secret = 'EndToEndVaultSecret_778899';
+    registry.registerValue('vault:e2e', secret);
+    const runtime = createRuntime(store, undefined, undefined, { replyMask: registry });
+    try {
+      let resolveSettled!: (run: Run) => void;
+      const settledPromise = new Promise<Run>((r) => {
+        resolveSettled = r;
+      });
+      runtime.onSettled((run) => resolveSettled(run));
+      runtime.configure(
+        {
+          prepare: async () => ({
+            messages: [{ role: 'user', content: 'hi' }],
+            sessionMode: 'new_ephemeral',
+          }),
+          settle: () => undefined,
+        } as never,
+        {
+          execute: async (exec: {
+            reasoningDelta: (t: string) => void;
+            delta: (t: string) => void;
+            recordStep: (s: Record<string, unknown>) => void;
+            recordDagSteps: (d: Record<string, unknown>) => void;
+          }) => {
+            exec.reasoningDelta(`Thinking about ${secret} internally.`);
+            exec.delta(`Checking tool with ${secret}`);
+            exec.recordStep({ id: 's1', name: 'tool', label: 'Run tool', status: 'running' });
+            exec.recordDagSteps({
+              stepA: { status: 'succeeded', output: `Step output leaked ${secret}` },
+            });
+            return {
+              status: 'succeeded',
+              text: `Final non-streamed answer containing ${secret}`,
+              data: { summary: `Data payload ${secret}`, nested: { raw: secret } },
+            };
+          },
+          steer: async () => false,
+        } as never,
+      );
+      runtime.resume();
+
+      runtime.runs.start({
+        requestId: 'req-wave1c-e2e-1',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { kind: 'session', sessionId: 'sess-1' },
+        trigger: 'message',
+        input: { text: 'hi' },
+      });
+      const settled = await settledPromise;
+      assert.equal(settled.status, 'succeeded');
+      assert.ok(!settled.text.includes(secret), `text leaked secret: ${settled.text}`);
+      assert.ok(!(settled.reasoning ?? '').includes(secret), `reasoning leaked secret: ${settled.reasoning}`);
+      assert.ok(!(settled.stepNotes ?? []).some((n) => n.text.includes(secret)), 'stepNotes leaked secret');
+      assert.ok(!JSON.stringify(settled.result ?? {}).includes(secret), 'result / dag_steps leaked secret');
+      assert.ok(settled.text.includes(REDACTED_LITERAL));
+    } finally {
+      await runtime.shutdown();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

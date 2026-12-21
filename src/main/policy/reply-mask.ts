@@ -33,10 +33,12 @@ const STATIC_SECRET_PREFIXES: readonly string[] = [
   'xoxr-',
   'xoxs-',
   'AIza',
+  'AKIA',
   'Bearer ',
 ];
 
 const PEM_START_MARKER = '-----BEGIN ';
+const OPEN_PEM_HEADER_RE = /^[A-Z0-9 ]{0,48}(?:-{0,5}$|-----[\s\S]*)/;
 const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{2,48}-----[\s\S]{0,20000}?-----END [A-Z0-9 ]{2,48}-----/g;
 
 // Matches static provider token patterns cleanly (mirrors `redact.ts` plus PEM blocks).
@@ -44,8 +46,9 @@ const STATIC_SECRET_TOKEN_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
   /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
 ];
 
@@ -157,7 +160,11 @@ function collectRedactionPlan(
   }
   if (!isFinal) {
     const openPemIdx = input.indexOf(PEM_START_MARKER, lastClosedPemEnd);
-    if (openPemIdx >= 0 && input.length - openPemIdx <= LONGEST_PEM_BLOCK) {
+    if (
+      openPemIdx >= 0 &&
+      input.length - openPemIdx <= LONGEST_PEM_BLOCK &&
+      OPEN_PEM_HEADER_RE.test(input.slice(openPemIdx + PEM_START_MARKER.length))
+    ) {
       holdStart = Math.min(holdStart, openPemIdx);
     }
   }
@@ -181,7 +188,7 @@ function collectRedactionPlan(
   // 3. Automaton matches (Vault/MCP secrets + static prefix hold-back).
   for (const m of scan.matches) {
     if (m.kind === 'pem_start') {
-      if (!isFinal && input.length - m.start <= LONGEST_PEM_BLOCK) {
+      if (!isFinal && input.length - m.start <= LONGEST_PEM_BLOCK && OPEN_PEM_HEADER_RE.test(input.slice(m.end))) {
         const coveredByClosedPem = ranges.some((r) => r.start <= m.start && r.end > m.start);
         if (!coveredByClosedPem) {
           holdStart = Math.min(holdStart, m.start);
@@ -192,7 +199,9 @@ function collectRedactionPlan(
     if (m.kind === 'static_prefix') {
       if (!isFinal && input.length - m.start <= MAX_STATIC_TOKEN_HOLD_CHARS) {
         // Hold back only if no non-token delimiter has appeared after the prefix yet.
-        const afterPrefix = input.slice(m.end);
+        // For space-delimited prefixes like `Bearer `, ignore additional horizontal whitespace before the token.
+        const rawAfter = input.slice(m.end);
+        const afterPrefix = input[m.end - 1] === ' ' ? rawAfter.replace(/^[ \t]+/, '') : rawAfter;
         const tokenTerminated = /[^A-Za-z0-9._~+/=-]/.test(afterPrefix);
         if (!tokenTerminated) {
           holdStart = Math.min(holdStart, m.start);
@@ -247,7 +256,10 @@ export interface ReplyMaskUpdate {
  */
 export class ReplyMaskLane {
   private raw = '';
+  private settledRawOffset = 0;
+  private settledVisible = '';
   private emittedVisible = '';
+  private lastAutomaton: SecretAutomaton | null = null;
   private readonly getAutomaton: () => SecretAutomaton;
 
   constructor(getAutomaton: () => SecretAutomaton) {
@@ -268,7 +280,10 @@ export class ReplyMaskLane {
 
   reset(): void {
     this.raw = '';
+    this.settledRawOffset = 0;
+    this.settledVisible = '';
     this.emittedVisible = '';
+    this.lastAutomaton = null;
   }
 
   getVisibleText(): string {
@@ -277,8 +292,34 @@ export class ReplyMaskLane {
 
   private computeUpdate(isFinal: boolean): ReplyMaskUpdate {
     const automaton = this.getAutomaton();
-    const { safePrefixEnd, ranges } = collectRedactionPlan(automaton, this.raw, isFinal);
-    const nextVisible = applyReplacements(this.raw.slice(0, safePrefixEnd), ranges);
+    // If Vault/MCP secrets changed mid-run (new automaton instance), rescan from offset 0 once
+    // so retroactively registered secrets overwrite previously emitted prefixes (`replace: true`).
+    if (this.lastAutomaton !== automaton) {
+      this.settledRawOffset = 0;
+      this.settledVisible = '';
+      this.lastAutomaton = automaton;
+    }
+
+    const tail = this.raw.slice(this.settledRawOffset);
+    const { safePrefixEnd, ranges } = collectRedactionPlan(automaton, tail, isFinal);
+    const tailVisible = applyReplacements(tail.slice(0, safePrefixEnd), ranges);
+    const nextVisible = this.settledVisible + tailVisible;
+
+    // Advance settled watermark incrementally for O(delta + tail) streaming on long replies,
+    // leaving a small safety overlap when not final so whole-token boundaries stay accurate.
+    if (isFinal) {
+      this.settledRawOffset = this.raw.length;
+      this.settledVisible = nextVisible;
+    } else if (safePrefixEnd > 0) {
+      const keepOverlap = Math.min(safePrefixEnd, 2);
+      const commitEnd = safePrefixEnd - keepOverlap;
+      if (commitEnd > 0 && !ranges.some((r) => r.start < commitEnd && r.end > commitEnd)) {
+        const committedRanges = ranges.filter((r) => r.end <= commitEnd);
+        this.settledVisible += applyReplacements(tail.slice(0, commitEnd), committedRanges);
+        this.settledRawOffset += commitEnd;
+      }
+    }
+
     if (nextVisible === this.emittedVisible) {
       return { emittedDelta: '', visibleText: this.emittedVisible, replace: false };
     }

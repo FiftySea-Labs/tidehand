@@ -48,6 +48,7 @@ export async function persistAndRegisterMcpSecrets(
  */
 export function createSecretRedactionRegistry(store?: Store, secrets?: DomainSecrets): SecretRedactionRegistry {
   const valuesByKey = new Map<string, string>();
+  const mutatedKeys = new Set<string>();
   let revision = 0;
   let compiledRevision = -1;
   let cachedAutomaton: SecretAutomaton | null = null;
@@ -56,7 +57,7 @@ export function createSecretRedactionRegistry(store?: Store, secrets?: DomainSec
     revision += 1;
   };
 
-  function registerValue(sourceKey: string, value: string | undefined): void {
+  function applyValue(sourceKey: string, value: string | undefined): void {
     const trimmed = typeof value === 'string' ? value.trim() : '';
     if (!trimmed) {
       if (valuesByKey.delete(sourceKey)) bump();
@@ -68,7 +69,12 @@ export function createSecretRedactionRegistry(store?: Store, secrets?: DomainSec
     }
   }
 
-  function registerSecretMap(prefix: string, map: Record<string, string> | undefined): void {
+  function registerValue(sourceKey: string, value: string | undefined): void {
+    mutatedKeys.add(sourceKey);
+    applyValue(sourceKey, value);
+  }
+
+  function applySecretMap(prefix: string, map: Record<string, string> | undefined): void {
     let changed = false;
     const nextKeys = new Set<string>();
     if (map) {
@@ -91,7 +97,13 @@ export function createSecretRedactionRegistry(store?: Store, secrets?: DomainSec
     if (changed) bump();
   }
 
+  function registerSecretMap(prefix: string, map: Record<string, string> | undefined): void {
+    mutatedKeys.add(prefix);
+    applySecretMap(prefix, map);
+  }
+
   function unregisterPrefix(sourceKey: string): void {
+    mutatedKeys.add(sourceKey);
     let changed = false;
     if (valuesByKey.delete(sourceKey)) changed = true;
     const prefix = `${sourceKey}:`;
@@ -109,25 +121,26 @@ export function createSecretRedactionRegistry(store?: Store, secrets?: DomainSec
     // Hydrate all Vault entries (including SSH private keys).
     const vaultRows = store.list<VaultEntryRecord>(VAULT_TABLE);
     for (const row of vaultRows) {
-      if (!row.secretRef) continue;
+      if (!row.secretRef || mutatedKeys.has(row.secretRef)) continue;
       const val = await secrets.get(row.secretRef).catch(() => undefined);
+      if (mutatedKeys.has(row.secretRef)) continue;
       if (typeof val === 'string' && val.trim()) {
-        registerValue(row.secretRef, val);
+        applyValue(row.secretRef, val);
       }
     }
     // Hydrate all MCP server secret maps.
     const mcpRows = store.list<McpServerRecord>(MCP_TABLE);
     for (const row of mcpRows) {
-      if (!row.secretRef) continue;
+      if (!row.secretRef || mutatedKeys.has(row.secretRef)) continue;
       const rawJson = await secrets.get(row.secretRef).catch(() => undefined);
-      if (!rawJson) continue;
+      if (!rawJson || mutatedKeys.has(row.secretRef)) continue;
       try {
         const parsed = JSON.parse(rawJson) as Record<string, unknown>;
         const map: Record<string, string> = {};
         for (const [k, v] of Object.entries(parsed)) {
           if (typeof v === 'string' && v.trim()) map[k] = v;
         }
-        registerSecretMap(row.secretRef, map);
+        applySecretMap(row.secretRef, map);
       } catch {
         // Ignore malformed secret payloads gracefully.
       }

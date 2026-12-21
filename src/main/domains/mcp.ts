@@ -900,6 +900,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         if (previous) {
           stop(previous.id);
           if (previous.secretRef && previous.secretRef !== secretRef) {
+            options?.redactionRegistry?.unregisterPrefix(previous.secretRef);
             await secrets?.remove(previous.secretRef).catch(() => {});
           }
           if (previous.oauthRef && (authKind !== 'oauth' || urlChanged)) {

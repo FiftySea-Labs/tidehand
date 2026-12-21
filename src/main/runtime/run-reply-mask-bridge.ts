@@ -15,6 +15,7 @@ export interface RunStreamMaskStep {
 
 export interface RunReplyMaskController {
   readonly maskText: (input: string) => string;
+  maskStructuredData: <T>(value: T) => T;
   flushReasoning: (rawChunk: string, final: boolean, prevLen: number) => RunStreamMaskStep | null;
   flushText: (rawChunk: string, final: boolean, prevLen: number) => RunStreamMaskStep | null;
   buildDeltaPayload: (isFollowUp: boolean, step: RunStreamMaskStep) => Record<string, unknown>;
@@ -91,8 +92,35 @@ export function createRunReplyMaskController(provider: ReplyMaskProvider): RunRe
   const maskStepNotes = (notes: Run['stepNotes']): Run['stepNotes'] =>
     notes?.map((note) => ({ ...note, text: provider.maskText(note.text) }));
 
+  function maskStructuredValue(value: unknown, depth: number): unknown {
+    if (depth > 12 || value === null || value === undefined) return value;
+    if (typeof value === 'string') return provider.maskText(value);
+    if (typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      let changed = false;
+      const mapped = value.map((item) => {
+        const next = maskStructuredValue(item, depth + 1);
+        if (next !== item) changed = true;
+        return next;
+      });
+      return changed ? mapped : value;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    const record = value as Record<string, unknown>;
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(record)) {
+      const next = maskStructuredValue(v, depth + 1);
+      if (next !== v) changed = true;
+      out[k] = next;
+    }
+    return changed ? out : value;
+  }
+
   return {
     maskText: provider.maskText,
+    maskStructuredData: <T>(value: T): T => maskStructuredValue(value, 0) as T,
     flushReasoning: (rawChunk, final, prevLen) => stepLane(reasoningLane, rawChunk, final, prevLen, 512_000),
     flushText: (rawChunk, final, prevLen) => stepLane(textLane, rawChunk, final, prevLen, 2_000_000),
     buildDeltaPayload: (isFollowUp, step) =>
@@ -126,10 +154,10 @@ export function createRunReplyMaskController(provider: ReplyMaskProvider): RunRe
     prepareMaskedArchiveUpdate({ current, pendingBuffer, explicitText, createdAt, isFollowUp }) {
       if (pendingBuffer) textLane.append(pendingBuffer);
       const end = textLane.finish();
-      const maskedPending = end.visibleText.startsWith(current.text) ? end.visibleText.slice(current.text.length) : '';
+      const safeCurrent = provider.maskText(end.visibleText);
       return stepNotes.prepareStepNoteUpdate({
-        currentText: end.replace ? end.visibleText : current.text,
-        buffer: maskedPending,
+        currentText: safeCurrent,
+        buffer: '',
         explicitText: typeof explicitText === 'string' ? provider.maskText(explicitText) : undefined,
         existing: current.stepNotes,
         stepCount: current.totalStepCount ?? current.steps?.length ?? 0,
