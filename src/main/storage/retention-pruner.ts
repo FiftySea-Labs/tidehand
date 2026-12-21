@@ -207,6 +207,7 @@ function slimOldRunEvents(
   now: number,
   slimAfterMs: number,
   maxRunsPerPass: number,
+  protectedRunIds?: ReadonlySet<string>,
 ): { slimmedRuns: number; slimmedDeltaEvents: number; slimmedToolEvents: number } {
   const slimCutoff = now - slimAfterMs;
   const candidateRows = db
@@ -226,7 +227,7 @@ function slimOldRunEvents(
   const eligibleRunIds: string[] = [];
   for (const row of candidateRows) {
     const runId = typeof row.run_id === 'string' ? row.run_id : '';
-    if (!runId) continue;
+    if (!runId || protectedRunIds?.has(runId)) continue;
     const rec = readRunRecord.get(runId) as { body?: string } | undefined;
     if (!rec?.body) continue;
     let parsed: Record<string, unknown>;
@@ -362,7 +363,6 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
   const cutoff = now - retentionMs;
   const prunedSuggestions = pruneResolvedSkillLearningSuggestions(db, cutoff);
   const prunedScheduleOccurrences = pruneStaleScheduleOccurrences(db, now);
-  const slimmed = slimOldRunEvents(db, now, slimAfterMs, maxSlimRunsPerPass);
 
   const runsWithEvents = db.prepare('SELECT DISTINCT run_id FROM run_events').all() as Array<{ run_id?: string }>;
   if (runsWithEvents.length === 0) {
@@ -372,7 +372,6 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
       deletedEvents: 0,
       ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
       ...(prunedScheduleOccurrences > 0 ? { prunedScheduleOccurrences } : {}),
-      ...(slimmed.slimmedRuns > 0 ? slimmed : {}),
       ...(reclaimedFreelist ? { reclaimedFreelist: true } : {}),
     };
   }
@@ -417,6 +416,7 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
   }
 
   const candidates: Array<{ runId: string; settledAt: number }> = [];
+  const protectedRecentRunIds = new Set<string>();
   for (const runId of orphanRunIds) {
     candidates.push({ runId, settledAt: 0 });
   }
@@ -426,47 +426,41 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
     for (const item of list) {
       if (item.active) continue;
       keptTerminal += 1;
-      if (keptTerminal <= minRunsPerExecutor) continue;
+      if (keptTerminal <= minRunsPerExecutor) {
+        if (options.minRunsPerExecutor !== undefined) protectedRecentRunIds.add(item.runId);
+        continue;
+      }
       if (item.settledAt < cutoff) {
         candidates.push({ runId: item.runId, settledAt: item.settledAt });
       }
     }
   }
 
-  if (candidates.length === 0) {
-    const reclaimedFreelist = maybeReclaimFreelist(db);
-    return {
-      prunedRuns: 0,
-      deletedEvents: 0,
-      ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
-      ...(prunedScheduleOccurrences > 0 ? { prunedScheduleOccurrences } : {}),
-      ...(slimmed.slimmedRuns > 0 ? slimmed : {}),
-      ...(reclaimedFreelist ? { reclaimedFreelist: true } : {}),
-    };
-  }
-
-  candidates.sort((a, b) => a.settledAt - b.settledAt);
-  const batch = candidates.slice(0, maxRunsPerPass);
-  const deleteEvents = db.prepare('DELETE FROM run_events WHERE run_id=?');
   let deletedEvents = 0;
   let prunedRuns = 0;
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => a.settledAt - b.settledAt);
+    const batch = candidates.slice(0, maxRunsPerPass);
+    const deleteEvents = db.prepare('DELETE FROM run_events WHERE run_id=?');
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const target of batch) {
-      const res = deleteEvents.run(target.runId);
-      const changes = Number(res.changes ?? 0);
-      if (changes > 0) {
-        deletedEvents += changes;
-        prunedRuns += 1;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const target of batch) {
+        const res = deleteEvents.run(target.runId);
+        const changes = Number(res.changes ?? 0);
+        if (changes > 0) {
+          deletedEvents += changes;
+          prunedRuns += 1;
+        }
       }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
     }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
   }
 
+  const slimmed = slimOldRunEvents(db, now, slimAfterMs, maxSlimRunsPerPass, protectedRecentRunIds);
   const reclaimedFreelist = maybeReclaimFreelist(db);
 
   return {
