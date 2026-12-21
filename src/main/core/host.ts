@@ -43,7 +43,7 @@ import { createSecretRedactionRegistry } from '../domains/vault-redaction-regist
 import { createProcessRegistry, type TrackProcess } from '../runtime/process-registry';
 import { createChannels } from '../channels';
 import { createChannelScheduleDeliveryHooks } from '../channels/channel-helpers';
-import { createLocalAgentApi } from '../local-agent';
+import { createHostLocalAndMcpServers } from '../mcp-server';
 import type { CreateComputerUseOptions, MacPermissionsSnapshot } from '../integrations/computer-use';
 import type { RuntimeFetch } from '../models/runtimes/download';
 import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
@@ -487,25 +487,14 @@ export function createCoreHost(
   );
   domains.bindRuntimePorts?.({ channelBridge: channels.outboundBridge });
 
-  const localApi = createLocalAgentApi(store, runtime.runs, root, {
-    submitBotMessage: (params) => {
-      if (!domains.submitChannelMessage) throw new HostError('ACTION_UNSUPPORTED');
-      return domains.submitChannelMessage(params);
-    },
-    startFlow: (input, origin) => {
-      if (!domains.startFlowWithOrigin) throw new HostError('ACTION_UNSUPPORTED');
-      return domains.startFlowWithOrigin(input, origin);
-    },
-    dispatchWebhook: (input) => {
-      if (!domains.dispatchWebhook) throw new HostError('ACTION_UNSUPPORTED');
-      return domains.dispatchWebhook(input);
-    },
-    wakeWait: (input) => {
-      if (!domains.wakeWait) throw new HostError('ACTION_UNSUPPORTED');
-      return domains.wakeWait(input);
-    },
+  const localApi = createHostLocalAndMcpServers(
+    store,
+    runtime.runs,
+    root,
+    domains,
+    redactionRegistry.maskText,
     onChange,
-  });
+  );
 
   const remoteIdentity = createHostIdentityService(store, secrets);
   const remoteEventBus = createRemoteEventBus({ store, aclStore: remoteAcl });

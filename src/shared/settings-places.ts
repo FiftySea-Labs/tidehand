@@ -336,7 +336,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   mcp: ['mcp.root'],
   browser: ['local.browser', 'local.webSearch', 'local.computerUse'],
   channels: ['channels.list', 'channels.webhooks'],
-  remote: ['remote.access', 'remote.pairing', 'remote.audit'],
+  remote: ['remote.access', 'remote.pairing', 'remote.outboundMcp', 'remote.audit'],
   permissions: [
     'permissions.systemPermissions',
     'permissions.sshTools',
