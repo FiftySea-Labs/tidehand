@@ -94,13 +94,18 @@ export function mergeHydratedActiveRunStream(
     snapshot.stepNotes && (notesAdvanced || snapshot.stepNotes.length >= (existing.stepNotes?.length ?? 0))
       ? mergeMobileStepNotes(existing.stepNotes, snapshot.stepNotes)
       : existing.stepNotes;
+  const snapshotNewer = snapshot.lastSeq > existing.lastSeq;
   return {
     merged: {
       ...clone(existing),
       status: snapshot.status,
-      text: snapshot.text.length > existing.text.length || notesAdvanced ? snapshot.text : existing.text,
+      // Prefer newer snapshots even when shorter (e.g. retroactive secret redaction replacing a long token with [REDACTED]).
+      text:
+        snapshotNewer || notesAdvanced || snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
       reasoningText:
-        snapshot.reasoningText.length > existing.reasoningText.length ? snapshot.reasoningText : existing.reasoningText,
+        snapshotNewer || snapshot.reasoningText.length > existing.reasoningText.length
+          ? snapshot.reasoningText
+          : existing.reasoningText,
       steps: snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps],
       ...(mergedStepNotes && mergedStepNotes.length > 0 ? { stepNotes: mergedStepNotes } : {}),
       ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
@@ -130,12 +135,20 @@ export function applyRunEventToStream(
   if (type === 'delta' || type === 'run.delta') {
     const chunk =
       typeof payload.text === 'string' ? payload.text : typeof payload.delta === 'string' ? payload.delta : '';
-    if (chunk) current.text += chunk;
+    if (payload.replace === true) {
+      current.text = chunk;
+    } else if (chunk) {
+      current.text += chunk;
+    }
     const reasoning = typeof payload.reasoning === 'string' ? payload.reasoning : '';
     if (reasoning) current.reasoningText += reasoning;
   } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
     const reasoning = typeof payload.text === 'string' ? payload.text : '';
-    if (reasoning) current.reasoningText += reasoning;
+    if (payload.replace === true) {
+      current.reasoningText = reasoning;
+    } else if (reasoning) {
+      current.reasoningText += reasoning;
+    }
   } else if (type === 'step_note' || type === 'run.stepNote') {
     if (payload.resetText === true) {
       current.text = '';

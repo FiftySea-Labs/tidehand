@@ -56,13 +56,17 @@ export function isImageAttachmentDescriptor(input: { kind?: string; mimeType?: s
 }
 
 export function buildQuotedMessagePrefix(
-  quote: { text: string; imageName?: string } | null,
+  quote: { text: string; isExcerpt?: boolean; imageName?: string } | null,
   imageLabel: string,
   renderDisplayText: (text: string) => string,
 ): string {
   if (!quote) return '';
   if (quote.text.trim()) {
-    return (renderDisplayText(quote.text).split('\n')[0] ?? '').slice(0, 160);
+    const rendered = renderDisplayText(quote.text).trim();
+    if (quote.isExcerpt) {
+      return rendered.replace(/\s*\n+\s*/g, ' ').slice(0, 280);
+    }
+    return (rendered.split('\n')[0] ?? '').slice(0, 160);
   }
   if (quote.imageName) {
     return `[${imageLabel}: ${quote.imageName}]`;

@@ -25,7 +25,11 @@ import { MobileConversationShareHost } from '../../components/bot-chat/MobileCon
 import {
   GroupChatFloatingComposer,
   GroupComposerShortcutSheet,
+  type GroupChatReplyTarget,
 } from '../../components/group-chat/GroupChatFloatingComposer';
+import { MobileTextSelectionSheet } from '../../components/selection/MobileTextSelectionSheet';
+import { useGroupChatKeyCommands } from './useGroupChatKeyCommands';
+import { useGroupTextSelection } from './useGroupTextSelection';
 import { GroupChatFloatingHeader } from '../../components/group-chat/GroupChatFloatingHeader';
 import { GroupChatMessageRow } from '../../components/group-chat/GroupChatMessageRow';
 import { GroupLiveStreamFooter } from '../../components/group-chat/GroupLiveStreamFooter';
@@ -48,7 +52,6 @@ import { resolveBottomComposerClearance } from '../../features/composer/composer
 import { makeGroupDraftKey } from '../../features/composer/draftStore';
 import { usePersistedDraft } from '../../features/composer/usePersistedDraft';
 import { useMobileComposerKit } from '../../features/composer/useMobileComposerKit';
-import { useKeyCommand } from '../../features/keyboard/useKeyCommand';
 import {
   buildGroupFallbackMentionItems,
   selectNextGroupSessionAfterDelete,
@@ -178,7 +181,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     typeof initialSessionParam === 'string' && initialSessionParam.trim() ? initialSessionParam.trim() : undefined;
   const groupChat = useMemo(() => groupChats.find((g) => g.id === decodedId), [groupChats, decodedId]);
   const [sessionId, setSessionId] = useState<string | undefined>(initialSessionId);
-  const [replyTo, setReplyTo] = useState<MobileGroupMessage | null>(null);
+  const [replyTo, setReplyTo] = useState<GroupChatReplyTarget | null>(null);
   const [showInspector, setShowInspector] = useState(false);
   const [inspectorMode, setInspectorMode] = useState<'inspector' | 'sessions'>('inspector');
   const [sending, setSending] = useState(false);
@@ -469,6 +472,12 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         return;
       }
       const replyId = replyTo?.id;
+      const outgoingWire = replyTo?.quotedExcerpt?.trim()
+        ? `> ${replyTo.quotedExcerpt
+            .trim()
+            .replace(/\s*\n+\s*/g, ' ')
+            .slice(0, 280)}\n\n${wire}`
+        : wire;
       setSending(true);
       try {
         await sendGroupMessageWithRollback({
@@ -514,7 +523,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             const sent = await sendGroupMessage(
               decodedId,
               sessionIdAtSend,
-              wire,
+              outgoingWire,
               replyId,
               mergedRefs.length ? mergedRefs : undefined,
               undefined,
@@ -607,7 +616,28 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     flashNotice,
   });
 
-  const anyModalOpen = showInspector || groupShare.choiceVisible || showShortcutSheet || Boolean(artifactPreview);
+  const sessionA2uiBlocks = useMemo(() => collectA2uiBlocksFromMessages(messages), [messages]);
+  const handleQuoteSelectionMessage = useCallback((targetMsg: MobileGroupMessage, excerpt: string) => {
+    const clean = excerpt.trim();
+    if (!clean) return;
+    setReplyTo({ ...targetMsg, quotedExcerpt: clean });
+    inputRef.current?.focus();
+  }, []);
+  const groupSelection = useGroupTextSelection({
+    language,
+    writable,
+    messages,
+    sessionA2uiBlocks,
+    onQuoteSelection: handleQuoteSelectionMessage,
+    scheduleAfterDismiss: (openNext) => modalTransitionRef.current.scheduleAfterDismiss(openNext),
+  });
+
+  const anyModalOpen =
+    showInspector ||
+    groupShare.choiceVisible ||
+    showShortcutSheet ||
+    Boolean(artifactPreview) ||
+    Boolean(groupSelection.selectionSheetRequest);
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
   const showGroupShortcutStrip = writable && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
 
@@ -801,8 +831,6 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     return buildDisplayGroupMessages(messages, liveEntries);
   }, [botsById, liveGroupRunSignature, messages]);
 
-  const sessionA2uiBlocks = useMemo(() => collectA2uiBlocksFromMessages(messages), [messages]);
-
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileGroupMessage }) => {
       const trackOutline =
@@ -824,6 +852,8 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             onShareError={handleShareErrorMessage}
             shareSelection={groupShare.shareSelection}
             onQuoteReply={handleQuoteReplyMessage}
+            onQuoteSelection={handleQuoteSelectionMessage}
+            onSelectText={groupSelection.handleOpenSelectTextMessage}
             onRetryBotReply={handleRetryBotReply}
             onCancelMemberRun={cancelGroupMemberRun}
             onDownloadAttachment={downloadAttachment}
@@ -853,8 +883,10 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       handleCopiedMessage,
       props.onOpenPdfCitation,
       handleOpenGroupAttachmentRow,
+      groupSelection.handleOpenSelectTextMessage,
       handleReadAloudUnavailable,
       handleQuoteReplyMessage,
+      handleQuoteSelectionMessage,
       handleResolveGroupImageUri,
       handleRetryBotReply,
       handleShareErrorMessage,
@@ -908,54 +940,18 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
 
   const drawDistance = Math.max(480, Math.round(windowHeight * 1.2));
 
-  useKeyCommand(
-    'send',
-    () => {
-      const hasContent = draft.trim().length > 0 || composerKit.trayContextRefs.length > 0;
-      if (!isFocused || anyModalOpen || !writable || sending || !hasContent) return false;
-      void handleSend();
-      return true;
-    },
-    isFocused && !anyModalOpen && writable,
-  );
-
-  useKeyCommand(
-    'newSession',
-    () => {
-      if (!isFocused || anyModalOpen || !writable || !decodedId) return false;
-      void createFreshGroupSessionGuarded();
-      return true;
-    },
-    isFocused && !anyModalOpen && writable,
-  );
-
-  useKeyCommand(
-    'prevTurn',
-    () => {
-      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
-      return chatNav.stepTurn(-1);
-    },
-    isFocused && !anyModalOpen && !composerFocused,
-  );
-
-  useKeyCommand(
-    'nextTurn',
-    () => {
-      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
-      return chatNav.stepTurn(1);
-    },
-    isFocused && !anyModalOpen && !composerFocused,
-  );
-
-  useKeyCommand(
-    'toggleOutline',
-    () => {
-      if (!isFocused || anyModalOpen) return false;
-      chatNav.toggleSheet();
-      return true;
-    },
-    isFocused && !anyModalOpen,
-  );
+  useGroupChatKeyCommands({
+    isFocused,
+    anyModalOpen,
+    writable,
+    sending,
+    composerFocused,
+    decodedId,
+    hasDraftOrRefs: draft.trim().length > 0 || composerKit.trayContextRefs.length > 0,
+    chatNav,
+    onSend: () => void handleSend(),
+    onCreateSession: () => void createFreshGroupSessionGuarded(),
+  });
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
@@ -1183,6 +1179,14 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         controller={groupShare}
         language={language}
         onResolveImageUri={handleResolveGroupImageUri}
+      />
+      <MobileTextSelectionSheet
+        request={groupSelection.selectionSheetRequest}
+        language={language}
+        onClose={groupSelection.closeSelectionSheet}
+        onDismiss={() => modalTransitionRef.current.notifyDismissed()}
+        onQuoteSelection={groupSelection.handleQuoteSelectionFromSheet}
+        onNotice={flashNotice}
       />
     </View>
   );

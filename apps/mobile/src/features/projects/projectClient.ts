@@ -178,6 +178,9 @@ export interface MobileProjectConversationSummary {
   purpose?: 'chat' | 'schedule' | 'call' | 'channel';
   archived?: boolean;
   pinned?: boolean;
+  version?: number;
+  forkedFromSessionId?: string;
+  matchedSnippet?: string;
   runtimeSummary?: ConversationRuntimeSummary;
 }
 

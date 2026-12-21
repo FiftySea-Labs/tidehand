@@ -18,6 +18,7 @@ import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
 import { IconButton, Modal } from '../../ui/components';
+import { createSelectionSafeCommitter, shouldDeferStreamingCodeHighlight } from './code-highlight-policy';
 import { Icon } from '../../ui/icons';
 import { parseInlineChartSpec } from '../../../shared/inline-chart';
 import { parseA2uiText, type A2uiUserAction, type MessageCardActionMeta } from './a2ui';
@@ -193,6 +194,12 @@ function CodeBlockView(props: {
   // Keep code blocks that finished streaming expanded so they never snap shut at turn end.
   const [expanded, setExpanded] = createSignal(untrack(() => Boolean(props.streaming)));
   const [asyncHighlight, setAsyncHighlight] = createSignal<{ lang: string; code: string; html: string }>();
+  let preRef: HTMLPreElement | undefined;
+  const highlightCommitter = createSelectionSafeCommitter<{ lang: string; code: string; html: string }>(
+    () => preRef,
+    (result) => setAsyncHighlight(result),
+  );
+  onCleanup(() => highlightCommitter.dispose());
 
   createEffect(
     () => Boolean(props.streaming),
@@ -240,10 +247,25 @@ function CodeBlockView(props: {
   });
 
   createEffect(
-    () => ({ code: visibleCode(), lang: props.lang, streaming: Boolean(props.streaming) }),
-    ({ code, lang, streaming }) => {
+    () => ({
+      code: visibleCode(),
+      lang: props.lang,
+      streaming: Boolean(props.streaming),
+      isStreamingTail: Boolean(props.isStreamingTail),
+      lines: lineCount(),
+    }),
+    ({ code, lang, streaming, isStreamingTail, lines }) => {
       const mapped = LANG_ALIASES[lang] ?? lang;
       if (!mapped || !SUPPORTED_HIGHLIGHT_LANGS.has(mapped) || code.length > 60_000) {
+        return;
+      }
+      if (
+        shouldDeferStreamingCodeHighlight({ streaming, isStreamingTail, codeLength: code.length, lineCount: lines })
+      ) {
+        if (streamHighlightTimer !== undefined) {
+          clearTimeout(streamHighlightTimer);
+          streamHighlightTimer = undefined;
+        }
         return;
       }
       const cacheKey = `${mapped}\u0000${code}`;
@@ -260,7 +282,7 @@ function CodeBlockView(props: {
               lruSet(codeHighlightCache, cacheKey, html, HIGHLIGHT_CACHE_LIMIT);
             }
             if (token === highlightRunToken) {
-              setAsyncHighlight({ lang: mapped, code, html });
+              highlightCommitter.commit({ lang: mapped, code, html });
             }
           })
           .catch(() => {
@@ -332,7 +354,7 @@ function CodeBlockView(props: {
           <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
         </button>
       </div>
-      <pre class="md-code-pre">
+      <pre class="md-code-pre" ref={preRef}>
         <Show when={highlighted()} fallback={<code>{visibleCode()}</code>}>
           {(html) => <code class="shj-code" innerHTML={html()} />}
         </Show>

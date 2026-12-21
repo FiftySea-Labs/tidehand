@@ -505,6 +505,8 @@ export function createBots(
       );
       const needsUserMessageWrite = !retry || !retriedMessageExists;
       const deferUserMessage = needsUserMessageWrite && hasBlockingRunForBotSession(store, botId, session.id);
+      const voiceDictation =
+        (retry ? retry.request.input?.voiceDictation : input.voiceDictation) === true ? true : undefined;
       const run = startAndPersistBotSubmittedRun({
         store,
         runsStart: (req) => runs.start(req as Parameters<typeof runs.start>[0]),
@@ -523,6 +525,7 @@ export function createBots(
         cardAction,
         replyToMessageId: effectiveReplyToMessageId,
         replyPreview,
+        ...(voiceDictation ? { voiceDictation } : {}),
         modelOverride,
         runOrigin,
         retryRunId: retry?.id,

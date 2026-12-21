@@ -36,7 +36,10 @@ export type PdfWebViewInboundMessage =
   | { type: 'password'; reason: 'needed' | 'incorrect' }
   | { type: 'searchResult'; query: string; matches: number; activeMatchIndex: number }
   | { type: 'selection'; text: string; page: number }
+  | { type: 'cmapRequest'; reqId: number; filename: string }
   | { type: 'error'; message: string };
+
+const SAFE_CMAP_REQUEST_FILENAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\.bcmap$/;
 
 export function escapePdfHtmlText(input: string): string {
   return input
@@ -118,6 +121,21 @@ export function parsePdfWebViewMessage(raw: string): PdfWebViewInboundMessage | 
         page: Math.max(0, Math.floor(parsed.page)),
       };
     }
+    if (
+      parsed.type === 'cmapRequest' &&
+      typeof parsed.reqId === 'number' &&
+      Number.isInteger(parsed.reqId) &&
+      parsed.reqId > 0 &&
+      typeof parsed.filename === 'string' &&
+      !parsed.filename.includes('..') &&
+      SAFE_CMAP_REQUEST_FILENAME_RE.test(parsed.filename)
+    ) {
+      return {
+        type: 'cmapRequest',
+        reqId: parsed.reqId,
+        filename: parsed.filename,
+      };
+    }
     if (parsed.type === 'error' && typeof parsed.message === 'string') {
       return { type: 'error', message: parsed.message };
     }
@@ -177,6 +195,40 @@ export function buildPdfWebViewHtml(params: {
   var rawPdfBytes = null;
   var incomingTransferId = null;
   var incomingChunks = [];
+  var nextCMapReqId = 1;
+  var pendingCMapRequests = {};
+  var cmapCache = {};
+  var safeCMapNameRe = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\\.bcmap$/;
+
+  function TideHandBinaryDataFactory() {}
+  TideHandBinaryDataFactory.prototype.fetch = function(req) {
+    var kind = req && req.kind;
+    var filename = req && req.filename;
+    if (kind !== "cMapUrl" || typeof filename !== "string" || filename.indexOf("..") !== -1 || !safeCMapNameRe.test(filename)) {
+      return Promise.reject(new Error("Unsupported binary asset request"));
+    }
+    if (cmapCache[filename]) {
+      return Promise.resolve(cmapCache[filename].slice(0));
+    }
+    return new Promise(function(resolve, reject) {
+      var reqId = nextCMapReqId++;
+      var timer = setTimeout(function() {
+        if (pendingCMapRequests[reqId]) {
+          delete pendingCMapRequests[reqId];
+          reject(new Error("CMap load timeout: " + filename));
+        }
+      }, 10000);
+      pendingCMapRequests[reqId] = {
+        timer: timer,
+        resolve: function(bytes) {
+          cmapCache[filename] = bytes;
+          resolve(bytes.slice(0));
+        },
+        reject: reject
+      };
+      post({ type: "cmapRequest", reqId: reqId, filename: filename });
+    });
+  };
   var totalPages = 0;
   var currentPage = 1;
   var zoomScale = 1;
@@ -196,6 +248,10 @@ export function buildPdfWebViewHtml(params: {
   var resizeTimer = 0;
   var selTimer = 0;
   var lastSelKey = "";
+  var programmaticScrollUntil = 0;
+  var pendingGoToPage = 0;
+  var isViewerVisible = true;
+  var wasViewportCollapsed = false;
   var cjkSpaceRe = /([\\u3000-\\u303f\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef])[ \\t]+([\\u3000-\\u303f\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef])/g;
 
   function normalizeSelection(raw){
@@ -205,7 +261,7 @@ export function buildPdfWebViewHtml(params: {
   }
 
   function getAvailWidth(){
-    return Math.max(220, (viewportEl.clientWidth || window.innerWidth || 360) - 12);
+    return Math.max(220, (viewportEl.clientWidth || window.innerWidth || 360) - 8);
   }
 
   function applyFindHighlightToSlot(slot){
@@ -386,7 +442,19 @@ export function buildPdfWebViewHtml(params: {
   }
 
   function rerenderVisiblePages(){
+    var anchorPage = currentPage;
+    var anchorSlot = pageSlots[anchorPage];
+    var anchorRatio = 0;
+    if (anchorSlot && anchorSlot.offsetHeight > 0 && typeof viewportEl.scrollTop === "number") {
+      anchorRatio = Math.max(0, Math.min(1, (viewportEl.scrollTop - (anchorSlot.offsetTop || 0)) / anchorSlot.offsetHeight));
+    }
     updateSlotDimensions();
+    if (anchorSlot && typeof viewportEl.scrollTop === "number" && totalPages > 0) {
+      var nextAnchorTop = typeof anchorSlot.offsetTop === "number" ? anchorSlot.offsetTop : 0;
+      var nextAnchorH = anchorSlot.offsetHeight || parseFloat(anchorSlot.style.height) || 0;
+      programmaticScrollUntil = Date.now() + 360;
+      viewportEl.scrollTop = Math.max(0, nextAnchorTop + Math.round(anchorRatio * nextAnchorH) - 6);
+    }
     var rectTop = viewportEl.scrollTop - 420;
     var rectBottom = viewportEl.scrollTop + viewportEl.clientHeight + 420;
     for (var p = 1; p <= totalPages; p++) {
@@ -404,6 +472,7 @@ export function buildPdfWebViewHtml(params: {
 
   function updateCurrentPageFromScroll(){
     if (totalPages <= 0) return;
+    if (Date.now() < programmaticScrollUntil) return;
     var mid = viewportEl.scrollTop + viewportEl.clientHeight * 0.35;
     var best = currentPage;
     for (var p = 1; p <= totalPages; p++) {
@@ -512,10 +581,30 @@ export function buildPdfWebViewHtml(params: {
     lastTapAt = 0;
   }, { passive: true });
 
+  function rejectPendingCMapRequests(){
+    for (var reqKey in pendingCMapRequests) {
+      var pending = pendingCMapRequests[reqKey];
+      delete pendingCMapRequests[reqKey];
+      if (pending && pending.timer) clearTimeout(pending.timer);
+      if (pending && typeof pending.reject === "function") {
+        try { pending.reject(new Error("PDF document reset")); } catch(e) {}
+      }
+    }
+  }
+
   function resetDocument(){
+    rejectPendingCMapRequests();
     if (observer) {
       observer.disconnect();
       observer = null;
+    }
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = 0;
+    }
+    if (selTimer) {
+      clearTimeout(selTimer);
+      selTimer = 0;
     }
     for (var p in pageSlots) {
       clearPageCanvas(Number(p));
@@ -537,6 +626,9 @@ export function buildPdfWebViewHtml(params: {
     activeHitIdx = -1;
     currentSearchQuery = "";
     lastSelKey = "";
+    pendingGoToPage = 0;
+    programmaticScrollUntil = 0;
+    wasViewportCollapsed = false;
     totalPages = 0;
     currentPage = 1;
     zoomScale = 1;
@@ -564,6 +656,9 @@ export function buildPdfWebViewHtml(params: {
       isEvalSupported: false,
       useWasm: false,
       enableXfa: false,
+      useSystemFonts: true,
+      cMapPacked: true,
+      BinaryDataFactory: TideHandBinaryDataFactory,
       canvasMaxAreaInBytes: 16000000
     };
     if (typeof password === "string" && password.length > 0) {
@@ -582,7 +677,10 @@ export function buildPdfWebViewHtml(params: {
         return;
       }
       var availW = getAvailWidth();
-      lastViewportW = viewportEl.clientWidth || window.innerWidth || 0;
+      var initW = viewportEl.clientWidth || 0;
+      var initH = viewportEl.clientHeight || 0;
+      lastViewportW = initW;
+      wasViewportCollapsed = initW <= 0 || initH <= 0;
       return doc.getPage(1).then(function(firstPage){
         var vp1 = firstPage.getViewport({ scale: 1 });
         var defaultW = vp1.width || 612;
@@ -592,6 +690,10 @@ export function buildPdfWebViewHtml(params: {
         var estH = Math.max(160, Math.floor(defaultH * fitScale));
 
         observer = new IntersectionObserver(function(entries){
+          if ((viewportEl.clientWidth || 0) <= 0 || (viewportEl.clientHeight || 0) <= 0) {
+            wasViewportCollapsed = true;
+            return;
+          }
           for (var i = 0; i < entries.length; i++) {
             var entry = entries[i];
             var pNum = Number(entry.target.getAttribute("data-page"));
@@ -652,8 +754,15 @@ export function buildPdfWebViewHtml(params: {
       var hitSlot = pageSlots[pageNum];
       if (hitSlot) {
         hitSlot.classList.add("search-hit");
-        hitSlot.scrollIntoView({ behavior: "smooth", block: "center" });
+        programmaticScrollUntil = Date.now() + 360;
+        if (typeof viewportEl.scrollTop === "number" && typeof hitSlot.offsetTop === "number") {
+          var centered = hitSlot.offsetTop - Math.max(0, Math.floor(((viewportEl.clientHeight || 0) - (hitSlot.offsetHeight || 0)) / 3));
+          viewportEl.scrollTop = Math.max(0, centered);
+        } else if (typeof hitSlot.scrollIntoView === "function") {
+          hitSlot.scrollIntoView({ behavior: "auto", block: "center" });
+        }
         currentPage = pageNum;
+        renderPage(pageNum);
         emitStatus();
       }
     }
@@ -697,15 +806,59 @@ export function buildPdfWebViewHtml(params: {
     });
   }
 
+  function jumpToPageNow(pageNum){
+    if (totalPages <= 0) return;
+    var target = Math.max(1, Math.min(totalPages, Math.floor(pageNum)));
+    var slot = pageSlots[target];
+    if (!slot) return;
+    if (!isViewerVisible || (viewportEl.clientWidth || 0) <= 0 || (viewportEl.clientHeight || 0) <= 0 || (slot.offsetHeight || 0) <= 0) {
+      pendingGoToPage = target;
+      return;
+    }
+    pendingGoToPage = 0;
+    programmaticScrollUntil = Date.now() + 360;
+    var nextTop = Math.max(0, (typeof slot.offsetTop === "number" ? slot.offsetTop : 0) - 6);
+    if (typeof viewportEl.scrollTop === "number") {
+      viewportEl.scrollTop = nextTop;
+    } else if (typeof slot.scrollIntoView === "function") {
+      slot.scrollIntoView({ behavior: "auto", block: "start" });
+    }
+    currentPage = target;
+    renderPage(target);
+    emitStatus();
+  }
+
   function scheduleViewportReflow(){
     if (totalPages <= 0) return;
-    var w = viewportEl.clientWidth || window.innerWidth || 0;
-    if (w <= 0 || Math.abs(w - lastViewportW) <= 2) return;
+    var w = viewportEl.clientWidth || 0;
+    var h = viewportEl.clientHeight || 0;
+    if (w <= 0 || h <= 0) {
+      wasViewportCollapsed = true;
+      return;
+    }
+    if (!isViewerVisible) return;
+    var expandedFromCollapsed = wasViewportCollapsed;
+    wasViewportCollapsed = false;
+    var widthChanged = Math.abs(w - lastViewportW) > 2;
+    if (!widthChanged && !expandedFromCollapsed) {
+      if (pendingGoToPage > 0) {
+        var queued = pendingGoToPage;
+        pendingGoToPage = 0;
+        requestAnimationFrame(function(){ jumpToPageNow(queued); });
+      }
+      return;
+    }
     lastViewportW = w;
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function(){
       resizeTimer = 0;
+      if (!isViewerVisible) return;
       rerenderVisiblePages();
+      if (pendingGoToPage > 0) {
+        var queuedAfter = pendingGoToPage;
+        pendingGoToPage = 0;
+        jumpToPageNow(queuedAfter);
+      }
     }, 90);
   }
 
@@ -779,6 +932,23 @@ export function buildPdfWebViewHtml(params: {
       }
       return;
     }
+    if (cmd.type === "cmapResponse" && typeof cmd.reqId === "number") {
+      var pendingCMap = pendingCMapRequests[cmd.reqId];
+      if (pendingCMap) {
+        delete pendingCMapRequests[cmd.reqId];
+        if (pendingCMap.timer) clearTimeout(pendingCMap.timer);
+        if (typeof cmd.base64 === "string" && cmd.base64.length > 0) {
+          try {
+            pendingCMap.resolve(base64ToUint8(cmd.base64));
+          } catch(e) {
+            pendingCMap.reject(new Error("Failed to decode CMap data"));
+          }
+        } else {
+          pendingCMap.reject(new Error(typeof cmd.error === "string" ? cmd.error : "CMap not found"));
+        }
+      }
+      return;
+    }
     if (cmd.type === "loadPdfStart") {
       incomingTransferId = cmd.transferId;
       incomingChunks = [];
@@ -818,14 +988,22 @@ export function buildPdfWebViewHtml(params: {
       openPdfWithBytes(rawPdfBytes, cmd.password);
       return;
     }
-    if (cmd.type === "goToPage" && typeof cmd.page === "number") {
-      var target = Math.max(1, Math.min(totalPages, Math.floor(cmd.page)));
-      var slot = pageSlots[target];
-      if (slot) {
-        slot.scrollIntoView({ behavior: "smooth", block: "start" });
-        currentPage = target;
-        emitStatus();
+    if (cmd.type === "setVisible") {
+      var nextVisible = Boolean(cmd.visible);
+      if (nextVisible === isViewerVisible) return;
+      isViewerVisible = nextVisible;
+      if (!isViewerVisible) {
+        if (resizeTimer) {
+          clearTimeout(resizeTimer);
+          resizeTimer = 0;
+        }
+        return;
       }
+      scheduleViewportReflow();
+      return;
+    }
+    if (cmd.type === "goToPage" && typeof cmd.page === "number") {
+      jumpToPageNow(cmd.page);
       return;
     }
     if (cmd.type === "clearSelection") {
@@ -862,7 +1040,7 @@ export function buildPdfWebViewHtml(params: {
 <style>
 :root{--bg:${bg};--fg:${fg};--muted:${muted};--accent:${accent};}
 ${params.runtime.css}
-#pages{padding:8px 6px 80px;}
+#pages{padding:6px 4px 72px;}
 .pdf-text-layer{color-scheme:only light;position:absolute;inset:0;overflow:clip;opacity:1;line-height:1;letter-spacing:normal;word-spacing:normal;-webkit-text-size-adjust:none;text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;caret-color:transparent;text-align:initial;-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;z-index:2;--user-unit:1;--total-scale-factor:calc(var(--scale-factor,1) * var(--user-unit));--scale-round-x:1px;--scale-round-y:1px;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size));}
 .pdf-text-layer[data-main-rotation="90"]{transform:rotate(90deg) translateY(-100%);}
 .pdf-text-layer[data-main-rotation="180"]{transform:rotate(180deg) translate(-100%,-100%);}

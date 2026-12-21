@@ -1,6 +1,12 @@
 import { createHmac } from 'node:crypto';
 import { extname } from 'node:path';
-import { DWClient, type DWClientDownStream, TOPIC_ROBOT } from 'dingtalk-stream';
+import type { DWClientDownStream } from 'dingtalk-stream';
+
+const DINGTALK_TOPIC_ROBOT = '/v1.0/im/bot/messages/get';
+let dingTalkSdkPromise: Promise<typeof import('dingtalk-stream')> | undefined;
+function loadDingTalkSdk(): Promise<typeof import('dingtalk-stream')> {
+  return (dingTalkSdkPromise ??= import('dingtalk-stream'));
+}
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
 import { readJsonBodySafe } from './http-retry';
@@ -258,8 +264,8 @@ export class DingTalkChannelDriver implements ChannelDriver {
     return origins;
   }
 
-  private attachStreamListener(client: DingTalkStreamClientLike): void {
-    client.registerCallbackListener(TOPIC_ROBOT, (res: DWClientDownStream) => {
+  private attachStreamListener(client: DingTalkStreamClientLike, topicRobot = DINGTALK_TOPIC_ROBOT): void {
+    client.registerCallbackListener(topicRobot, (res: DWClientDownStream) => {
       if (this.dwClient !== client) return;
       // Immediately acknowledge callback to prevent DingTalk 60s retries.
       try {
@@ -273,6 +279,9 @@ export class DingTalkChannelDriver implements ChannelDriver {
     });
   }
 
+  private lifecycleGeneration = 0;
+  private dingTalkSdk?: typeof import('dingtalk-stream');
+
   async start(
     credentials: Record<string, string>,
     _config: { feishuDomain?: FeishuDomainKind },
@@ -282,6 +291,7 @@ export class DingTalkChannelDriver implements ChannelDriver {
     const clientSecret = (credentials.clientSecret ?? '').trim();
     const rawUrl = (credentials.webhookUrl ?? '').trim();
     await this.stop();
+    const generation = ++this.lifecycleGeneration;
     this.callbacks = callbacks;
 
     if (clientId && clientSecret) {
@@ -295,18 +305,32 @@ export class DingTalkChannelDriver implements ChannelDriver {
       try {
         await this.getAccessToken();
       } catch (err) {
+        if (this.lifecycleGeneration !== generation) return {};
         const code = err instanceof HostError ? err.code : 'CHANNEL_AUTH_FAILED';
         callbacks.onStatus('error', code);
         throw err instanceof HostError ? err : new HostError(code);
       }
+      if (this.lifecycleGeneration !== generation) return {};
+
+      const sdk = this.dwClientFactory ? undefined : await loadDingTalkSdk();
+      if (this.lifecycleGeneration !== generation) return {};
+      if (sdk) this.dingTalkSdk = sdk;
 
       const client: DingTalkStreamClientLike = this.dwClientFactory
         ? this.dwClientFactory({ clientId, clientSecret })
-        : new DWClient({ clientId, clientSecret, keepAlive: true, debug: false });
+        : new sdk!.DWClient({ clientId, clientSecret, keepAlive: true, debug: false });
       this.dwClient = client;
-      this.attachStreamListener(client);
+      this.attachStreamListener(client, sdk?.TOPIC_ROBOT ?? DINGTALK_TOPIC_ROBOT);
 
       await client.connect();
+      if (this.lifecycleGeneration !== generation || this.dwClient !== client) {
+        try {
+          client.disconnect();
+        } catch {
+          // Ignore disconnect errors on superseded DingTalk client.
+        }
+        return {};
+      }
       callbacks.onStatus('connected');
       return {
         botIdentity: {
@@ -329,6 +353,7 @@ export class DingTalkChannelDriver implements ChannelDriver {
 
   triggerReconnect(): void {
     if (this.mode !== 'stream' || !this.clientId || !this.clientSecret || !this.callbacks) return;
+    const generation = this.lifecycleGeneration;
     const prev = this.dwClient;
     if (prev) {
       try {
@@ -338,21 +363,49 @@ export class DingTalkChannelDriver implements ChannelDriver {
       }
     }
     this.callbacks.onStatus('connecting');
-    const client: DingTalkStreamClientLike = this.dwClientFactory
-      ? this.dwClientFactory({ clientId: this.clientId, clientSecret: this.clientSecret })
-      : new DWClient({ clientId: this.clientId, clientSecret: this.clientSecret, keepAlive: true, debug: false });
-    this.dwClient = client;
-    this.attachStreamListener(client);
-    void client
-      .connect()
-      .then(() => {
-        if (this.dwClient !== client) return;
-        this.callbacks?.onStatus('connected');
-      })
-      .catch(() => {
-        if (this.dwClient !== client) return;
-        this.callbacks?.onStatus('error', 'CHANNEL_NETWORK_ERROR');
-      });
+    const connectWithSdk = (sdk?: typeof import('dingtalk-stream')) => {
+      if (this.lifecycleGeneration !== generation || !this.clientId || !this.clientSecret || !this.callbacks) return;
+      const client: DingTalkStreamClientLike = this.dwClientFactory
+        ? this.dwClientFactory({ clientId: this.clientId, clientSecret: this.clientSecret })
+        : new sdk!.DWClient({
+            clientId: this.clientId,
+            clientSecret: this.clientSecret,
+            keepAlive: true,
+            debug: false,
+          });
+      this.dwClient = client;
+      this.attachStreamListener(client, sdk?.TOPIC_ROBOT ?? DINGTALK_TOPIC_ROBOT);
+      void client
+        .connect()
+        .then(() => {
+          if (this.dwClient !== client || this.lifecycleGeneration !== generation) {
+            try {
+              client.disconnect();
+            } catch {
+              // Ignore disconnect on superseded reconnect client.
+            }
+            return;
+          }
+          this.callbacks?.onStatus('connected');
+        })
+        .catch(() => {
+          if (this.dwClient !== client || this.lifecycleGeneration !== generation) return;
+          this.callbacks?.onStatus('error', 'CHANNEL_NETWORK_ERROR');
+        });
+    };
+    if (this.dwClientFactory || this.dingTalkSdk) {
+      connectWithSdk(this.dingTalkSdk);
+    } else {
+      void loadDingTalkSdk()
+        .then((sdk) => {
+          this.dingTalkSdk = sdk;
+          connectWithSdk(sdk);
+        })
+        .catch(() => {
+          if (this.lifecycleGeneration !== generation) return;
+          this.callbacks?.onStatus('error', 'CHANNEL_NETWORK_ERROR');
+        });
+    }
   }
 
   /**
@@ -555,6 +608,7 @@ export class DingTalkChannelDriver implements ChannelDriver {
   }
 
   async stop(): Promise<void> {
+    this.lifecycleGeneration += 1;
     if (this.dwClient) {
       try {
         this.dwClient.disconnect();

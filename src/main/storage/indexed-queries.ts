@@ -887,3 +887,83 @@ export function queryLatestRunForScope(store: Store, run: Run): Run | undefined 
   }
   return run;
 }
+
+const ACTIVE_RUN_STATUS_LIST = [
+  'queued',
+  'preparing',
+  'dispatching',
+  'running',
+  'waiting_input',
+  'waiting_approval',
+  'cancelling',
+] as const;
+
+/**
+ * Returns recent `schedule_occurrences` rows matching `statuses` with `scheduledForUtc >= sinceUtc`
+ * using `idx_records_schedule_occurrences_status_ts` instead of scanning the full table.
+ */
+export function queryRecentScheduleOccurrencesByStatus<T extends Item & { status?: string; scheduledForUtc?: number }>(
+  store: Store,
+  statuses: readonly string[],
+  sinceUtc: number,
+): T[] {
+  if (statuses.length === 0) return [];
+  const db = getDb(store);
+  if (db) {
+    const placeholders = statuses.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'schedule_occurrences'
+           AND json_extract(body, '$.status') IN (${placeholders})
+           AND json_extract(body, '$.scheduledForUtc') >= ?
+         ORDER BY json_extract(body, '$.scheduledForUtc') DESC`,
+      )
+      .all(...statuses, sinceUtc) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store
+    .list<T>(STORE_TABLES.schedule_occurrences)
+    .filter(
+      (occ) =>
+        typeof occ.status === 'string' && statuses.includes(occ.status) && (occ.scheduledForUtc ?? 0) >= sinceUtc,
+    );
+}
+
+export function queryRecentBadScheduleOccurrences<T extends Item & { status?: string; scheduledForUtc?: number }>(
+  store: Store,
+  sinceUtc: number,
+): T[] {
+  return queryRecentScheduleOccurrencesByStatus<T>(store, ['missed', 'blocked'], sinceUtc);
+}
+
+/**
+ * Checks whether a schedule currently has any non-terminal scheduled Run using
+ * `idx_records_runs_status_created` rather than scanning the entire `runs` table.
+ */
+export function hasActiveScheduleRun(store: Store, scheduleId: string): boolean {
+  const db = getDb(store);
+  if (db) {
+    const statusList = ACTIVE_RUN_STATUS_LIST.map((s) => `'${s}'`).join(', ');
+    const row = db
+      .prepare(
+        `SELECT 1 FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.status') IN (${statusList})
+           AND json_extract(body, '$.request.trigger') = 'schedule'
+           AND json_extract(body, '$.request.origin.scheduleId') = ?
+         LIMIT 1`,
+      )
+      .get(scheduleId);
+    return Boolean(row);
+  }
+  const activeSet = new Set<string>(ACTIVE_RUN_STATUS_LIST);
+  return store
+    .list<Run>(STORE_TABLES.runs)
+    .some(
+      (run) =>
+        run.request.origin?.scheduleId === scheduleId &&
+        run.request.trigger === 'schedule' &&
+        activeSet.has(run.status),
+    );
+}

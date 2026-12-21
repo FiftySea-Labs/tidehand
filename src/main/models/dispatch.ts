@@ -33,6 +33,7 @@ import type { ChatGptSiwcService } from './chatgpt-siwc';
 import { buildEmergencyOverflowMessages, estimatePromptPayloadTokens } from './dispatch-overflow';
 import {
   assembleDispatchAttemptMessages,
+  assertSteerVisionCapability,
   assertVisionCapabilityBeforeSend,
   attachDispatchedWarmSnapshot,
   authorizeModelHandoffSwitch,
@@ -214,6 +215,8 @@ export async function dispatch(
   const dataRoot =
     typeof prepared.metadata?.dataRoot === 'string' ? prepared.metadata.dataRoot.trim() || undefined : undefined;
   const hasImages = prepared.metadata?.hasImages === true || messagesContainImageParts(prepared.messages);
+  const currentTurnHasImages =
+    typeof prepared.metadata?.currentTurnHasImages === 'boolean' ? prepared.metadata.currentTurnHasImages : hasImages;
   const baseOptions = {
     previous,
     preferPrevious: !!preferred,
@@ -223,7 +226,8 @@ export async function dispatch(
     tools: needsTools,
     allowFreshRoute,
     reservations: true,
-    images: hasImages,
+    images: currentTurnHasImages,
+    preferImages: hasImages,
     draft: hostedRole,
     ...(dataRoot ? { dataRoot } : {}),
   };
@@ -270,7 +274,7 @@ export async function dispatch(
       failureCode,
       previous,
       needsTools,
-      hasImages,
+      hasImages: currentTurnHasImages,
       ...(allowWhenAutoFallback ? { allowWhenAutoFallback: true } : {}),
       ...(autoFallbackBlockedReason ? { autoFallbackBlockedReason } : {}),
       ...(attempted.size > 0 ? { attemptedKeys: attempted } : {}),
@@ -643,7 +647,7 @@ export async function dispatch(
         : undefined;
     const autoCompactTargetTokens = resolveAutoCompactTargetTokens(rawCompactPolicy, model.contextWindow);
     try {
-      assertVisionCapabilityBeforeSend(prepared, messages, connection, model);
+      assertVisionCapabilityBeforeSend(prepared, messages, connection, model, dataRoot);
       const response = await runWithExecutionHarnessBridge(runtimes, {
         connection,
         modelId: model.modelId,
@@ -754,8 +758,14 @@ export async function dispatch(
             store.get<{ id: string; status?: string }>('runs', run.id)?.status ?? '',
           ),
         onSteerReady: (handler) => {
-          activeSteerHandler = handler;
-          onSteerReady?.(handler);
+          const guardedHandler: typeof handler = handler
+            ? async (message) => {
+                assertSteerVisionCapability(message, connection, model, dataRoot);
+                return handler(message);
+              }
+            : undefined;
+          activeSteerHandler = guardedHandler;
+          onSteerReady?.(guardedHandler);
         },
         async callTool(callId, name, input, callOptions) {
           if (attemptGuards.abortError()) throw attemptGuards.abortError()!;

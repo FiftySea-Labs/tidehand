@@ -4,7 +4,6 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { extract, list } from 'tar';
 import { HostError, type Data, type ToolDefinition } from '../../shared/host';
 import { StdioConnection } from '../domains/stdio';
 import { downloadRuntime, type RuntimeFetch } from '../models/runtimes/download';
@@ -89,6 +88,7 @@ async function unpackCuaDriverArchive(
   destinationDir: string,
   expandedLimit: number,
 ): Promise<string> {
+  const { extract, list } = await import('tar');
   let total = 0;
   let invalid = false;
   let driverEntry: string | undefined;

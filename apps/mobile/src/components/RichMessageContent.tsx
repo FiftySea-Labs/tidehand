@@ -3,12 +3,7 @@ import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import {
-  classifyInlineLink,
-  type ClassifiedInlineLink,
-  type InlineLinkKind,
-  repairStreamingMarkdown,
-} from '@tidehand/composer-kit';
+import { classifyInlineLink, repairStreamingMarkdown } from '@tidehand/composer-kit';
 import { parseA2uiText } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput } from '../features/attention/attentionStore';
 import {
@@ -39,7 +34,6 @@ import { reconcileRichBlocks, type RichContentBlock } from '../features/bots/ric
 import { resolveMobileInlineWordFadeEnabled } from '../features/bots/useStreamingReveal';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import type { MobileTheme } from '../theme/tokens';
 import { InteractiveUiBlockCard } from './attention-card/InteractiveUiBlockCard';
 import { parseProjectWikiLinkUrl } from '../features/projects/projectMarkdownHelpers';
 import { richMessageContentStyles as styles } from './rich-content/richMessageContentStyles';
@@ -55,62 +49,17 @@ import { MobileKatexMath } from './rich-content/MobileKatexMath';
 import { MobileMathBlock } from './rich-content/MobileMathBlock';
 import { MobileMermaidBlock } from './rich-content/MobileMermaidBlock';
 import { MobileSvgArtifactCard } from './rich-content/MobileSvgArtifactCard';
+import { isNativeInlineSelectableTextAvailable } from 'tidehand-selectable-text';
+import { groupInlineSelectableMarkdownBlocks } from '../features/selection/selectableDocumentProjection';
+import { AndroidSelectionMenuText, InlineNativeSelectableRun } from './selection/InlineSelectableTextBlock';
 import {
   StreamingBlockFade,
   StreamingTailDot,
   StreamingTailText,
   StreamRevealProvider,
 } from './rich-content/StreamingRevealPrimitives';
-import {
-  fileVisualMobileColor,
-  fileVisualToMobileIcon,
-  githubSubkindToMobileIcon,
-  WebBrandIcon,
-  webBrandMobileColor,
-} from './WebBrandIcon';
-
-function mobileInlineLinkIcon(classified: ClassifiedInlineLink): ReiconName {
-  if (classified.githubSubkind) {
-    return githubSubkindToMobileIcon(classified.githubSubkind, classified.fileVisualKind);
-  }
-  if (classified.fileVisualKind) {
-    return fileVisualToMobileIcon(classified.fileVisualKind);
-  }
-  switch (classified.kind) {
-    case 'github_pr':
-      return 'gitPullRequest';
-    case 'github_issue':
-      return 'circleDot';
-    case 'code_file':
-      return 'fileCode';
-    case 'doc_file':
-      return 'fileText';
-    case 'pdf_file':
-      return 'filePdf';
-    case 'folder':
-      return 'folder';
-    case 'flow_entity':
-      return 'flows';
-    case 'mail':
-      return 'mail';
-    default:
-      return 'globe';
-  }
-}
-
-function mobileInlineLinkIconColor(classified: ClassifiedInlineLink, theme: MobileTheme): string {
-  if (classified.kind === 'github_pr') return theme.colors.success;
-  if (classified.kind === 'github_issue') return theme.colors.info;
-  if (classified.kind === 'flow_entity') return theme.colors.accent;
-  if (classified.fileVisualKind) return fileVisualMobileColor(classified.fileVisualKind, theme);
-  if (classified.kind === 'pdf_file') return theme.colors.danger;
-  if (classified.webBrand) return webBrandMobileColor(classified.webBrand, theme);
-  return theme.colors.muted;
-}
-
-function isMonoLinkKind(kind: InlineLinkKind): boolean {
-  return kind === 'code_file' || kind === 'doc_file' || kind === 'pdf_file' || kind === 'folder';
-}
+import { WebBrandIcon } from './WebBrandIcon';
+import { isMonoLinkKind, mobileInlineLinkIcon, mobileInlineLinkIconColor } from './rich-content/mobileInlineLinkMeta';
 
 export {
   getRichContentCacheStats,
@@ -161,7 +110,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   }, [props.tailWordFade, spans]);
 
   return (
-    <Text
+    <AndroidSelectionMenuText
       selectable={props.selectable}
       textBreakStrategy={textLayout.textBreakStrategy}
       style={{
@@ -417,7 +366,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
         return <React.Fragment key={idx}>{span.text}</React.Fragment>;
       })}
       {props.showTailDot !== undefined ? <StreamingTailDot active={props.showTailDot} inline /> : null}
-    </Text>
+    </AndroidSelectionMenuText>
   );
 });
 
@@ -1143,10 +1092,35 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
     return offsets;
   }, [blocks]);
 
+  const bodyTypography = resolveBodyTextTypography(theme.typography.base);
+  const useIosNativeInlineRuns =
+    Platform.OS === 'ios' && !isStreaming && selectable && isNativeInlineSelectableTextAvailable();
+  const groupedBlocks = useMemo(
+    () =>
+      groupInlineSelectableMarkdownBlocks(blocks, {
+        enabled: useIosNativeInlineRuns,
+        hasPdfCitations: Boolean(props.onOpenPdfCitation),
+        trackHeadings: Boolean(onHeadingLayout),
+      }),
+    [blocks, onHeadingLayout, props.onOpenPdfCitation, useIosNativeInlineRuns],
+  );
+
   return (
     <StreamRevealProvider>
       <View style={styles.root} onLayout={onRootLayout ? handleRootLayout : undefined}>
-        {blocks.map((block, bIdx) => {
+        {groupedBlocks.map((group) => {
+          if (group.kind === 'inline_native_run') {
+            return (
+              <InlineNativeSelectableRun
+                key={`native-run-${group.startBlockIndex}`}
+                segments={group.segments}
+                baseFontSize={bodyTypography.fontSize}
+                lineHeight={bodyTypography.lineHeight}
+                selectable={selectable}
+              />
+            );
+          }
+          const { block, blockIndex: bIdx } = group;
           const isTailBlock = bIdx === blocks.length - 1;
           const initialCount = initialBlockCountRef.current ?? 0;
           const animateEnter = isStreaming && bIdx >= initialCount;

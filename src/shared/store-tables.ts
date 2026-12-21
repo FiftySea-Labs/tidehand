@@ -189,6 +189,8 @@ export interface StoreTableRecordMap {
   inbox_triage: Item & { principalId?: string; updatedAt?: number };
   installed_plugins: InstalledPluginRecord;
   installed_scenario_packs: InstalledScenarioPackRecord;
+  mcp_outbound_grants: Item & { name?: string; revoked?: boolean };
+  mcp_outbound_settings: Item & { enabled?: boolean; preferredPort?: number };
   mcp_server_optouts: Item & { serverId?: string; executor?: { kind: string; id: string } };
   mcp_servers: Item & { name?: string; enabled?: boolean };
   memories: Item & { botId?: string; content?: string; tier?: string };
@@ -303,6 +305,8 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'inbox_triage',
   'installed_plugins',
   'installed_scenario_packs',
+  'mcp_outbound_grants',
+  'mcp_outbound_settings',
   'mcp_server_optouts',
   'mcp_servers',
   'memories',

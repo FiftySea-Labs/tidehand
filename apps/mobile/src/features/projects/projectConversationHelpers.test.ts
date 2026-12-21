@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createModalTransitionController } from '../ui/modalTransition';
+import { patchMobileDraftFrontmatter } from './editor/mobileDraftStore';
 import type { MobileProjectConversationSummary } from './projectClient';
 import {
+  buildMobileConversationRows,
+  buildMobileProjectNoteFileName,
   enrichProjectConversationsFromLocalStores,
+  formatCompactMobileConvTime,
+  formatProjectAutomationCadence,
   isSessionEmptyForCreation,
   partitionAndFilterProjectConversations,
   resolveDefaultProjectSessionId,
@@ -311,4 +317,147 @@ test('partitionAndFilterProjectConversations mirrors BOT SessionSwitcherModal fo
     memberRes.visibleChatConversations.map((c) => c.sessionId),
     ['chat-awaiting'],
   );
+});
+
+test('Mobile project conversations: current-file filter, removable empties, recency rows, compact time, and safe note filename', () => {
+  const now = new Date(2026, 11, 21, 14, 30, 0).getTime();
+  const convs: MobileProjectConversationSummary[] = [
+    makeConv({
+      sessionId: 'pin-1',
+      title: 'Pinned',
+      pinned: true,
+      updatedAt: now - 10_000,
+      referencedRelPaths: ['AGENTS.md'],
+    }),
+    makeConv({ sessionId: 'today-1', title: 'Today', updatedAt: now - 3_600_000, referencedRelPaths: ['docs/a.md'] }),
+    makeConv({ sessionId: 'empty-1', title: 'New conversation', messageCount: 0, updatedAt: now - 2 * 86_400_000 }),
+    makeConv({ sessionId: 'empty-2', title: 'New conversation', messageCount: 0, updatedAt: now - 3 * 86_400_000 }),
+    makeConv({ sessionId: 'empty-3', title: 'New conversation', messageCount: 0, updatedAt: now - 10 * 86_400_000 }),
+  ];
+
+  const fileScoped = partitionAndFilterProjectConversations({
+    conversations: convs,
+    filterTab: 'all',
+    query: '',
+    fileRelPathFilter: 'AGENTS.md',
+  });
+  assert.equal(fileScoped.counts.all, 1);
+  assert.deepEqual(
+    fileScoped.visibleChatConversations.map((c) => c.sessionId),
+    ['pin-1'],
+  );
+
+  const withEmpties = partitionAndFilterProjectConversations({
+    conversations: convs,
+    filterTab: 'all',
+    query: '',
+    activeSessionId: 'empty-2',
+  });
+  assert.deepEqual(
+    withEmpties.removableEmptyConversations.map((c) => c.sessionId),
+    ['empty-1', 'empty-3'],
+  );
+
+  const rows = buildMobileConversationRows(withEmpties.visibleChatConversations, 'all', now);
+  const buckets = rows.filter((r) => r.kind === 'header').map((r) => r.bucket);
+  assert.deepEqual(buckets, ['pinned', 'today', 'last7Days', 'earlier']);
+
+  const labels = { justNow: 'Just now', yesterday: 'Yesterday' };
+  assert.equal(formatCompactMobileConvTime(now - 60_000, now, labels), 'Just now');
+  assert.equal(formatCompactMobileConvTime(now - 86_400_000, now, labels), 'Yesterday');
+
+  const d = new Date(2026, 11, 21);
+  assert.equal(buildMobileProjectNoteFileName('Q4 Draft... Analysis', d), '2026-12-21-Q4-Draft-Analysis.md');
+  assert.equal(buildMobileProjectNoteFileName('Q4 Draft...', d, '163000'), '2026-12-21-Q4-Draft-163000.md');
+});
+
+test('CR regressions: legacy host search filter, automation cadence formatting, draft undo preservation, and modal dismiss handoff', () => {
+  // P1-1: Legacy host ignoring `query` returns unrelated rows without matchedSnippet -> local query filters them out,
+  // while modern host body matches carrying matchedSnippet are preserved.
+  const legacyRows: MobileProjectConversationSummary[] = [
+    makeConv({ sessionId: 'c1', title: 'Daily briefing', entityName: 'Assistant' }),
+    makeConv({ sessionId: 'c2', title: 'Portfolio review', entityName: 'Analyst' }),
+  ];
+  const legacyFiltered = partitionAndFilterProjectConversations({
+    conversations: legacyRows,
+    filterTab: 'all',
+    query: 'nonexistent-keyword',
+  });
+  assert.equal(legacyFiltered.visibleChatConversations.length, 0);
+
+  const modernRows: MobileProjectConversationSummary[] = [
+    makeConv({
+      sessionId: 'c3',
+      title: 'Weekly sync',
+      entityName: 'Assistant',
+      matchedSnippet: 'Discussed nonexistent-keyword in Q4 report',
+    }),
+  ];
+  const modernFiltered = partitionAndFilterProjectConversations({
+    conversations: modernRows,
+    filterTab: 'all',
+    query: 'nonexistent-keyword',
+  });
+  assert.deepEqual(
+    modernFiltered.visibleChatConversations.map((c) => c.sessionId),
+    ['c3'],
+  );
+
+  // P1-2: Watcher paths with spaces are never mislabeled as Cron; structured rules format in locale; 5-field cron formats cleanly.
+  assert.equal(
+    formatProjectAutomationCadence(
+      { id: 'w1', kind: 'watcher', rhythmLabel: 'Watch 04-Research/Q4 Earnings Notes (*.md)' },
+      [],
+      'zh-CN',
+    ),
+    'Watch 04-Research/Q4 Earnings Notes (*.md)',
+  );
+  assert.equal(
+    formatProjectAutomationCadence(
+      { id: 's1', kind: 'schedule', rhythmLabel: 'Daily 09:00' },
+      [{ id: 's1', frequency: 'daily', time: '09:00' }],
+      'zh-CN',
+    ),
+    '每天 09:00',
+  );
+  assert.equal(
+    formatProjectAutomationCadence({ id: 's2', kind: 'schedule', rhythmLabel: '30 8 * * 1-5' }, [], 'en'),
+    'Weekdays at 08:30',
+  );
+  assert.equal(
+    formatProjectAutomationCadence({ id: 's3', kind: 'schedule', rhythmLabel: 'Daily 09:00' }, [], 'zh-CN'),
+    'Daily 09:00',
+  );
+
+  // P0-1: Applying Undo onto latest draft preserves subsequent prose edits instead of reverting to stale draft.
+  const initialDraft = '---\nstatus: active\nowner: team\n---\n\n# Plan\n';
+  const afterDelete = patchMobileDraftFrontmatter(initialDraft, { status: null });
+  const afterProseEdit = `${afterDelete}\nImportant new notes\n`;
+  const afterUndoOnLatest = patchMobileDraftFrontmatter(afterProseEdit, { status: 'active' });
+  assert.equal(afterUndoOnLatest.includes('status: active'), true);
+  assert.equal(afterUndoOnLatest.includes('Important new notes'), true);
+
+  // P0-2: Chained modal transition waits for native onDismiss before launching follow-up action.
+  let fired = 0;
+  const ctrl = createModalTransitionController({
+    fallbackMs: 0,
+    scheduleFrame: (cb) => {
+      cb();
+      return () => {};
+    },
+  });
+  ctrl.scheduleAfterDismiss(() => {
+    fired += 1;
+  });
+  assert.equal(fired, 0);
+  ctrl.notifyDismissed();
+  assert.equal(fired, 1);
+  ctrl.notifyDismissed();
+  assert.equal(fired, 1);
+  ctrl.scheduleAfterDismiss(() => {
+    fired += 1;
+  });
+  ctrl.cancel();
+  ctrl.notifyDismissed();
+  assert.equal(fired, 1);
 });

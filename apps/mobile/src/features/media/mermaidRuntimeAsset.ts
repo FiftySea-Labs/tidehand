@@ -66,6 +66,14 @@ export async function loadMermaidWebViewRuntime(): Promise<MermaidWebViewRuntime
 }
 
 /**
+ * Releases the in-memory inflated Mermaid runtime bundle under OS memory pressure.
+ * Next Mermaid diagram render lazily re-inflates from the bundled `.cgz` asset.
+ */
+export function clearMermaidRuntimeCache(): void {
+  cachedRuntime = null;
+}
+
+/**
  * Test-only override for deterministic unit tests without Metro/Expo asset resolution.
  */
 export function setMermaidWebViewRuntimeForTest(override: MermaidWebViewRuntime | null): void {

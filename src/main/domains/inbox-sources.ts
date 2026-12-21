@@ -22,6 +22,7 @@ import {
   queryOpenFollowUps,
   queryPendingAttentionRecords,
   queryPendingMemoryCandidates,
+  queryRecentBadScheduleOccurrences,
 } from '../storage/indexed-queries';
 import type { FlowOptimizationSuggestion } from './flow-retrospective-model';
 import {
@@ -671,13 +672,10 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
 
     const latestBadOcc = new Map<string, ScheduleOccurrenceRow>();
     const cutoff = ctx.nowMs - 24 * 60 * 60_000;
-    for (const occ of ctx.store.list<ScheduleOccurrenceRow>('schedule_occurrences')) {
+    for (const occ of queryRecentBadScheduleOccurrences<ScheduleOccurrenceRow>(ctx.store, cutoff)) {
       if (occ.trigger === 'schedule_trial') continue;
-      if (occ.status !== 'missed' && occ.status !== 'blocked') continue;
-      const ts = occ.scheduledForUtc ?? 0;
-      if (ts < cutoff) continue;
       const prev = latestBadOcc.get(occ.scheduleId);
-      if (!prev || ts > (prev.scheduledForUtc ?? 0)) latestBadOcc.set(occ.scheduleId, occ);
+      if (!prev || (occ.scheduledForUtc ?? 0) > (prev.scheduledForUtc ?? 0)) latestBadOcc.set(occ.scheduleId, occ);
     }
     for (const [scheduleId, occ] of latestBadOcc) {
       const sched = scheduleMap.get(scheduleId);

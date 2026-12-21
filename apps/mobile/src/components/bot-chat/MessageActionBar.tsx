@@ -15,6 +15,7 @@ export type MessageActionBarActionKind =
   | 'edit'
   | 'read_aloud'
   | 'share'
+  | 'select_text'
   | 'more';
 
 export interface MessageActionBarProps {
@@ -40,6 +41,7 @@ export interface MessageActionBarProps {
   onRetry?: () => void;
   onEdit?: () => void;
   onReadAloud?: () => void;
+  onSelectText?: () => void;
   onMore?: () => void;
 }
 
@@ -137,6 +139,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
       else if (action === 'retry') props.onRetry?.();
       else if (action === 'edit') props.onEdit?.();
       else if (action === 'read_aloud') props.onReadAloud?.();
+      else if (action === 'select_text') props.onSelectText?.();
       else if (action === 'more') props.onMore?.();
     },
     [
@@ -148,6 +151,7 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
       props.onRegenerate,
       props.onReply,
       props.onRetry,
+      props.onSelectText,
     ],
   );
 
@@ -193,6 +197,10 @@ export const MessageActionBar = React.memo(function MessageActionBar(props: Mess
           case 'share':
             iconName = 'share';
             label = tMobile(language, 'common.action.share');
+            break;
+          case 'select_text':
+            iconName = 'textCursor';
+            label = tMobile(language, 'mobile.bots.selectText');
             break;
           case 'more':
             iconName = 'moreHorizontal';

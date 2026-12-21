@@ -23,6 +23,7 @@ export interface BotMessageActionSheetProps {
   speakingMessageId?: string | null;
   onClose: () => void;
   onDismiss: () => void;
+  onSelectText?: (msg: MobileChatMessage) => void;
   onReadAloud?: (msg: MobileChatMessage) => void;
   onInspectRun: (runId: string) => void;
   onForkHere: (messageId: string) => void;
@@ -70,6 +71,11 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
       id === 'read_aloud' && Boolean(props.speakingMessageId && props.speakingMessageId === menuMsg.id);
 
     switch (id) {
+      case 'select_text':
+        icon = 'textCursor';
+        label = tMobile(props.language, 'mobile.bots.selectText');
+        onPress = () => props.onSelectText?.(menuMsg);
+        break;
       case 'read_aloud':
         icon = isSpeakingThis ? 'stop' : 'volume';
         label = tMobile(props.language, isSpeakingThis ? 'mobile.bots.stopReading' : 'mobile.bots.readAloud');

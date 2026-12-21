@@ -32,6 +32,8 @@ import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
 
+export type GroupChatReplyTarget = MobileGroupMessage & { quotedExcerpt?: string };
+
 export interface GroupChatFloatingComposerProps {
   maxWidth: number | undefined;
   language: MobileLanguage;
@@ -41,7 +43,7 @@ export interface GroupChatFloatingComposerProps {
   sending: boolean;
   activeRoundId: string | undefined;
   voiceListening: boolean;
-  replyTo: MobileGroupMessage | null;
+  replyTo: GroupChatReplyTarget | null;
   sessionA2uiBlocks?: readonly A2uiSurfaceLookupBlock[];
   showGroupShortcutStrip: boolean;
   inputRef: React.RefObject<TextInput | null>;
@@ -172,15 +174,19 @@ export function GroupChatFloatingComposer(props: GroupChatFloatingComposerProps)
           ]}
         >
           <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-            {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
-            {(() => {
-              const cardOpts = { ...createCardActionDisplayOptions(language), surfaceBlocks: props.sessionA2uiBlocks };
-              const cardMeta =
-                replyTo.sender.kind === 'user' ? resolveUserMessageCardActionView(replyTo, cardOpts) : null;
-              return cardMeta
-                ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
-                : renderMobileMentionText(replyTo.text);
-            })()}
+            {replyTo.quotedExcerpt
+              ? `${tMobile(language, 'mobile.bots.quotingExcerpt')}${replyTo.quotedExcerpt}`
+              : `${tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}${(() => {
+                  const cardOpts = {
+                    ...createCardActionDisplayOptions(language),
+                    surfaceBlocks: props.sessionA2uiBlocks,
+                  };
+                  const cardMeta =
+                    replyTo.sender.kind === 'user' ? resolveUserMessageCardActionView(replyTo, cardOpts) : null;
+                  return cardMeta
+                    ? formatCardActionSingleLineSummary(cardMeta, { ...cardOpts, includeCardTitle: true })
+                    : renderMobileMentionText(replyTo.text);
+                })()}`}
           </Text>
           <Pressable onPress={props.onClearReply} hitSlop={6}>
             <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />

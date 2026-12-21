@@ -521,6 +521,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             downloadingArtifactPercent={downloadingForRow?.percent}
             userBubbleMaxWidth={adaptive.userBubbleMaxWidth}
             onQuoteMessage={props.onQuoteMessage}
+            onQuoteSelection={props.onQuoteSelection}
+            onSideQuestionSelection={props.onSideQuestionSelection}
             onEditMessage={props.onEditMessage}
             onRegenerateMessage={props.onRegenerateMessage}
             onOpenMessageMore={props.onOpenMessageMore}
@@ -583,6 +585,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onPreviewArtifact,
       props.onProactiveFeedbackAction,
       props.onQuoteMessage,
+      props.onQuoteSelection,
+      props.onSideQuestionSelection,
       props.onRegenerateMessage,
       props.onResolveImageUri,
       props.onResolveLocalImage,

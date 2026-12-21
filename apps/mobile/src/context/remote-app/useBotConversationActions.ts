@@ -195,28 +195,27 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   );
 
   const archiveBotConversation = useCallback(
-    async (botId: string, sessionId: string) => {
+    async (botId: string, sessionId: string, expectedVersion?: number) => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return;
       let current = (conversationsByBotRef.current[botId] ?? []).find((c) => c.id === sessionId);
-      if (typeof current?.version !== 'number') {
+      if (typeof expectedVersion !== 'number' && typeof current?.version !== 'number') {
         const fresh = await ctrl.listConversations(botId).catch(() => null);
         if (fresh) {
           setConversationsByBot((prev) => ({ ...prev, [botId]: fresh }));
           current = fresh.find((c) => c.id === sessionId);
         }
       }
+      const ver =
+        expectedVersion !== undefined && current?.version !== undefined
+          ? Math.max(expectedVersion, current.version)
+          : (expectedVersion ?? current?.version);
       try {
-        await ctrl.archiveConversation(botId, sessionId, current?.version);
-        setConversationsByBot((prev) => ({
-          ...prev,
-          [botId]: (prev[botId] ?? []).filter((c) => c.id !== sessionId),
-        }));
+        await ctrl.archiveConversation(botId, sessionId, ver);
+        setConversationsByBot((prev) => ({ ...prev, [botId]: (prev[botId] ?? []).filter((c) => c.id !== sessionId) }));
       } catch (err) {
         const fresh = await ctrl.listConversations(botId).catch(() => null);
-        if (fresh) {
-          setConversationsByBot((prev) => ({ ...prev, [botId]: fresh }));
-        }
+        if (fresh) setConversationsByBot((prev) => ({ ...prev, [botId]: fresh }));
         throw err;
       }
     },
@@ -679,6 +678,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             ...(clientContext ? { clientContext } : {}),
             contextRefs: entry.contextRefs,
             ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
+            ...(entry.voiceDictation === true ? { voiceDictation: true } : {}),
             requestId: entry.clientRequestId,
           });
           // Skip run registration / refresh if the entry was cancelled or host cleared mid-flight.
@@ -728,42 +728,35 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       location?: MobileLocationSnapshot,
       contextRefs?: StructuredContextRef[],
       cardAction?: MessageCardActionMeta,
+      options?: { voiceDictation?: true },
     ) => {
       const ctrl = chatCtrlRef.current;
       const activeRpc = getActiveRpc();
       const hostId = activeHostRef.current?.hostId;
       const trimmed = text.trim();
+      const voiceDictation = options?.voiceDictation === true ? (true as const) : undefined;
       if (!trimmed && !attachmentIds?.length && !contextRefs?.length && !location) return;
+      const outboxBase = {
+        botId,
+        sessionId,
+        text: trimmed,
+        attachmentIds,
+        attachmentPreviews,
+        ...(location ? { location } : {}),
+        contextRefs,
+        ...(cardAction ? { cardAction } : {}),
+        ...(voiceDictation ? { voiceDictation } : {}),
+      };
       if (!ctrl || !activeRpc) {
         if (!hostId) return;
-        await durableOutbox.enqueue({
-          hostId,
-          botId,
-          sessionId,
-          text: trimmed,
-          attachmentIds,
-          attachmentPreviews,
-          ...(location ? { location } : {}),
-          contextRefs,
-          ...(cardAction ? { cardAction } : {}),
-        });
+        await durableOutbox.enqueue({ hostId, ...outboxBase });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         return;
       }
       // Preserve strict FIFO ordering: if earlier outbox entries for this session are still pending/sending,
       // append to the durable outbox behind them and trigger a flush rather than jumping the queue.
       if (hostId && durableOutbox.hasPendingSessionEntries(hostId, botId, sessionId)) {
-        await durableOutbox.enqueue({
-          hostId,
-          botId,
-          sessionId,
-          text: trimmed,
-          attachmentIds,
-          attachmentPreviews,
-          ...(location ? { location } : {}),
-          contextRefs,
-          ...(cardAction ? { cardAction } : {}),
-        });
+        await durableOutbox.enqueue({ hostId, ...outboxBase });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         void flushHostOutbox(hostId);
         return;
@@ -814,21 +807,15 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           ...(clientContext ? { clientContext } : {}),
           contextRefs,
           ...(cardAction ? { cardAction } : {}),
+          ...(voiceDictation ? { voiceDictation } : {}),
         });
       } catch (err) {
         if (optimisticQueueId) setQueuedBySession((prev) => removeQueuedSessionRun(prev, sessionId, optimisticQueueId));
         if (hostId && isTransientOutboxError(err)) {
           await durableOutbox.enqueue({
             hostId,
-            botId,
-            sessionId,
-            text: trimmed,
+            ...outboxBase,
             clientRequestId,
-            attachmentIds,
-            attachmentPreviews,
-            ...(location ? { location } : {}),
-            contextRefs,
-            ...(cardAction ? { cardAction } : {}),
             createdAt: optimistic.createdAt,
           });
           setMessagesBySession((prev) => ({
@@ -923,6 +910,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       sessionId: string,
       runId: string | undefined,
       text: string,
+      options?: { voiceDictation?: true },
     ): Promise<{
       delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
       runId?: string;
@@ -933,6 +921,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       const activeRpc = getActiveRpc();
       const hostId = activeHostRef.current?.hostId;
       const trimmed = text.trim();
+      const voiceDictation = options?.voiceDictation === true ? (true as const) : undefined;
       if (!trimmed) return { delivery: 'queued' };
       if (!ctrl || !activeRpc) {
         if (!hostId) return { delivery: 'queued' };
@@ -941,6 +930,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           botId,
           sessionId,
           text: trimmed,
+          ...(voiceDictation ? { voiceDictation } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         return { delivery: 'queued_offline', outboxEntryId: entry.id };
@@ -951,6 +941,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           botId,
           sessionId,
           text: trimmed,
+          ...(voiceDictation ? { voiceDictation } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
         void flushHostOutbox(hostId);
@@ -965,6 +956,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           runId,
           text: trimmed,
           requestId: clientRequestId,
+          ...(voiceDictation ? { voiceDictation } : {}),
         });
       } catch (err) {
         if (hostId && isTransientOutboxError(err)) {
@@ -974,6 +966,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             sessionId,
             text: trimmed,
             clientRequestId,
+            ...(voiceDictation ? { voiceDictation } : {}),
           });
           syncSessionOutboxMessages(hostId, botId, sessionId);
           return { delivery: 'queued_offline', outboxEntryId: entry.id };

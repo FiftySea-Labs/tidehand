@@ -1,3 +1,39 @@
+export interface WebViewLifetimeGuard {
+  isCurrent: () => boolean;
+  finish: () => boolean;
+}
+
+/**
+ * Pure per-mount lifetime guard preventing stale `onRenderProcessGone`,
+ * `onContentProcessDidTerminate`, `onError`, or `onLoadEnd` events from a dying
+ * or superseded WebView instance from clobbering a freshly mounted replacement.
+ */
+export function createWebViewLifetimeGuard(): {
+  guard: WebViewLifetimeGuard;
+  activate: () => void;
+  deactivate: () => void;
+} {
+  let active = false;
+  let finished = false;
+  return {
+    guard: {
+      isCurrent: () => active && !finished,
+      finish: () => {
+        if (!active || finished) return false;
+        finished = true;
+        active = false;
+        return true;
+      },
+    },
+    activate: () => {
+      if (!finished) active = true;
+    },
+    deactivate: () => {
+      active = false;
+    },
+  };
+}
+
 export const DEFAULT_ANDROID_WEBVIEW_SLOTS = 3;
 
 export type WebViewSlotPriority = 'inline' | 'modal';

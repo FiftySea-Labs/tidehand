@@ -203,3 +203,54 @@ test('Android Live Update native delivery, module serialization, FCM terminal cl
     /\.onAppStateChange\(mapped\)[\s\S]*?\.finally\(\(\) => \{\s*if \(mounted && seq === appStateSeq && latestMappedState === 'active' && poolRef\.current === pool\) \{\s*onForegroundActive\(\);/,
   );
 });
+
+test('Mobile selectable-text native module guards Fabric layout, constructor safety, outside-tap menu race, and OTA fingerprint', () => {
+  const fp = readRepoFile('apps/mobile/fingerprint.config.cjs');
+  assert.match(fp, /modules\/tidehand-selectable-text\/ios/);
+  assert.match(fp, /modules\/tidehand-selectable-text\/android/);
+  assert.match(fp, /modules\/tidehand-selectable-text\/expo-module\.config\.json/);
+
+  const iosModule = readRepoFile('apps/mobile/modules/tidehand-selectable-text/ios/TideHandSelectableTextModule.swift');
+  assert.match(iosModule, /private final class WeakDisplayLinkProxy/);
+  assert.match(
+    iosModule,
+    /func gestureRecognizer\(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch\)/,
+  );
+  assert.match(iosModule, /isTouchInsideEditMenuOrSelectionChrome/);
+  assert.match(
+    iosModule,
+    /DispatchQueue\.main\.async \{ \[weak self\] in[\s\S]*?self\.textView\.selectedTextRange = nil/,
+  );
+  assert.match(iosModule, /let samePlainText = built\.string == lastPlainText/);
+  assert.match(iosModule, /@available\(iOS 16\.0, \*\)/);
+
+  const iosBuilder = readRepoFile(
+    'apps/mobile/modules/tidehand-selectable-text/ios/SelectableAttributedStringBuilder.swift',
+  );
+  assert.match(iosBuilder, /if let directUrl = URL\(string: urlStr\)/);
+
+  const androidModule = readRepoFile(
+    'apps/mobile/modules/tidehand-selectable-text/android/src/main/java/com/fiftysea/tidehand/mobile/selectabletext/TideHandSelectableTextModule.kt',
+  );
+  assert.match(androidModule, /override val shouldUseAndroidLayout: Boolean = true/);
+  assert.match(androidModule, /textView\.setText\(built, TextView\.BufferType\.SPANNABLE\)\s*requestLayout\(\)/);
+
+  const androidTextView = readRepoFile(
+    'apps/mobile/modules/tidehand-selectable-text/android/src/main/java/com/fiftysea/tidehand/mobile/selectabletext/TideHandSelectableTextView.kt',
+  );
+  assert.match(androidTextView, /private var mainHandler: Handler\? = null/);
+  assert.match(androidTextView, /val handler = mainHandler \?: return/);
+  assert.match(androidTextView, /findClickableSpanAt/);
+  assert.match(androidTextView, /populatedMenuVersion != menuActionsVersion/);
+
+  const androidBuilder = readRepoFile(
+    'apps/mobile/modules/tidehand-selectable-text/android/src/main/java/com/fiftysea/tidehand/mobile/selectabletext/SelectableSpannableBuilder.kt',
+  );
+  assert.match(androidBuilder, /fontScale\.coerceIn\(0\.85f, 1\.35f\)/);
+  assert.match(androidBuilder, /ParagraphTopSpacingSpan/);
+  assert.match(androidBuilder, /var paraStart = 0[\s\S]*?LeadingMarginSpan\.Standard\(indentPx, indentPx\)/);
+
+  // User bubbles rely on intrinsic Yoga auto-width; never replace MobileMentionText with percentage-width native views.
+  const mentionText = readRepoFile('apps/mobile/src/components/MobileMentionText.tsx');
+  assert.doesNotMatch(mentionText, /InlineNativeSelectableRun/);
+});

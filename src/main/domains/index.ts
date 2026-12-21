@@ -62,6 +62,7 @@ import { createGitWorktreeHandlers } from './git-worktrees';
 import { createRegistryHandlers } from './registry';
 import { createSkillRegistryHandlers } from './skill-registry';
 import { createVault } from './vault';
+import type { SecretRedactionRegistry } from './vault-redaction-registry';
 import { createInboundWebhooks, type WebhookPublicRelayStatus } from './webhooks';
 import { createProactiveDomain, type ProactiveDomain } from './proactive';
 import { createWaitsDomain } from './waits';
@@ -101,6 +102,7 @@ export interface CreateDomainsOptions {
   onAclChanged?: (principalId: string) => void;
   registerProjectProposalRejectUndo?: (proposalId: string, principalId: string) => string;
   trashItem?: (targetPath: string) => Promise<void>;
+  redactionRegistry?: SecretRedactionRegistry;
   now?: () => number;
 }
 
@@ -472,7 +474,10 @@ export function createDomains(
       options?.onSkillsHotReload?.(skillId);
     },
   });
-  const mcp = createMcp(store, secrets, track, options?.mcpOptions);
+  const mcp = createMcp(store, secrets, track, {
+    ...options?.mcpOptions,
+    ...(options?.redactionRegistry ? { redactionRegistry: options.redactionRegistry } : {}),
+  });
   const browser =
     options?.browser ??
     createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
@@ -505,7 +510,7 @@ export function createDomains(
       onScheduleChanged: (scheduleId, exemptRunId) => bridges.scheduleChange?.(scheduleId, exemptRunId),
     }),
   );
-  const vault = createVault(store, secrets);
+  const vault = createVault(store, secrets, options?.redactionRegistry);
   const tools = createTools(store, runs, mcp, calls, reviews, browser, computer, {
     memory,
     bots: () => bots,

@@ -24,5 +24,7 @@ Use this Skill for dynamic web apps, SPAs, authenticated websites, or multi-step
    - For login walls, CAPTCHAs, OAuth prompts, or payment pages in an interactive BOT session or manual Flow run, call `browser_handoff` so the user signs in directly in the managed browser split dock (or detached window) and resumes the BOT without switching apps.
 3. **Unattended Flow / Schedule runs**:
    - Interactive `browser_handoff` is unavailable during scheduled/unattended, group, or non-owner runs. If a site returns a login wall or CAPTCHA, stop retrying and clearly report the target domain and browser profile name so the owner can sign in.
-4. **If Built-in Browser is disabled**:
+4. **Large screenshots**:
+   - `browser_screenshot` accepts optional `format` (`"png"` | `"jpeg"`) and `quality` (`40`–`95`) parameters and automatically compresses captures exceeding `4.5 MiB` into JPEG so vision models do not reject oversized attachments.
+5. **If Built-in Browser is disabled**:
    - Call `app_capabilities({ scope: "runtime", capabilityId: "browser" })` and guide the user with `open_settings_link({ scope: "settings", page: "browser" })` (or `scope: "executor_inspector", section: "capabilities"` if disabled only on this executor).

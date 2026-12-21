@@ -101,6 +101,35 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
     [botName, cardDisplayOpts, language, share],
   );
 
+  const resolveMessageSelectableText = useCallback(
+    (msg: MobileChatMessage): string => {
+      if (msg.role === 'assistant') {
+        return formatLocalizedSystemNotice(
+          msg.text,
+          (msg as { systemNotice?: SystemNoticePayload }).systemNotice,
+          language,
+        );
+      }
+      return resolveUserMessagePlainDisplayText(msg, cardDisplayOpts);
+    },
+    [cardDisplayOpts, language],
+  );
+
+  const handleQuoteSelection = useCallback(
+    (msg: MobileChatMessage, excerpt: string) => {
+      const clean = excerpt.trim();
+      if (!clean) return;
+      setEditingMessageId(null);
+      setQuotedMessage({
+        id: msg.id,
+        text: clean,
+        isExcerpt: true,
+      });
+      inputRef.current?.focus();
+    },
+    [inputRef, setEditingMessageId, setQuotedMessage],
+  );
+
   const handleQuoteMessage = useCallback(
     (msg: MobileChatMessage) => {
       const firstImg = msg.attachments?.find((a) => isImageAttachment(a));
@@ -155,7 +184,9 @@ export function useBotMessageRowActions(options: UseBotMessageRowActionsOptions)
     setActionMenuMsg,
     retainedActionMenuMsg,
     clearRetainedActionMenuMsg,
+    resolveMessageSelectableText,
     handleQuoteMessage,
+    handleQuoteSelection,
     handleEditMessage,
     handleRegenerateMessage,
     handleOpenMessageMore,

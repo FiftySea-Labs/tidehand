@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { BrowserContext, Locator, Page } from 'playwright-core';
 import { HostError, type Data } from '../../../shared/host';
 import { id } from '../../domains/common';
+import { getActiveImageEncoder } from '../../platform/image-encoder';
 import {
   describeBrowserActionError,
   ensureBackgroundFocusEmulation,
@@ -390,6 +391,16 @@ export async function executeBrowserRead(
   };
 }
 
+export const TARGET_BROWSER_SCREENSHOT_BYTES = Math.floor(4.5 * 1024 * 1024);
+export const MAX_RAW_BROWSER_SCREENSHOT_BYTES = 24 * 1024 * 1024;
+
+const SCREENSHOT_COMPRESSION_STEPS: ReadonlyArray<{ maxEdge: number; quality: number }> = [
+  { maxEdge: 2560, quality: 85 },
+  { maxEdge: 2048, quality: 80 },
+  { maxEdge: 1568, quality: 72 },
+  { maxEdge: 1280, quality: 62 },
+];
+
 export async function executeBrowserScreenshot(
   deps: BrowserPageToolsDeps,
   sess: ProfileRuntimeSession,
@@ -398,14 +409,31 @@ export async function executeBrowserScreenshot(
 ): Promise<Data> {
   const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
   const fullPage = input.fullPage === true;
+  const requestedFormat = input.format === 'jpeg' ? 'jpeg' : 'png';
+  const requestedQuality =
+    typeof input.quality === 'number' && Number.isFinite(input.quality)
+      ? Math.max(40, Math.min(95, Math.round(input.quality)))
+      : 82;
   let fullPageFallback = false;
-  let png: Buffer;
+  let rawBytes: Buffer;
+  let mimeType: 'image/png' | 'image/jpeg' = requestedFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
   try {
-    png = await page.screenshot({ type: 'png', fullPage });
+    rawBytes =
+      requestedFormat === 'jpeg'
+        ? await page.screenshot({ type: 'jpeg', quality: requestedQuality, fullPage })
+        : await page.screenshot({ type: 'png', fullPage });
   } catch (err) {
     if (fullPage && isBrowserTimeoutError(err)) {
       try {
-        png = await page.screenshot({ type: 'png', fullPage: false, timeout: SCREENSHOT_FALLBACK_TIMEOUT_MS });
+        rawBytes =
+          requestedFormat === 'jpeg'
+            ? await page.screenshot({
+                type: 'jpeg',
+                quality: requestedQuality,
+                fullPage: false,
+                timeout: SCREENSHOT_FALLBACK_TIMEOUT_MS,
+              })
+            : await page.screenshot({ type: 'png', fullPage: false, timeout: SCREENSHOT_FALLBACK_TIMEOUT_MS });
         fullPageFallback = true;
       } catch (fallbackErr) {
         throw new HostError('BROWSER_ACTION_FAILED', {
@@ -422,22 +450,104 @@ export async function executeBrowserScreenshot(
       });
     }
   }
+
+  const originalBytes = rawBytes.byteLength;
+  let finalBytes: Buffer = rawBytes;
+  let compressed = false;
+
+  if (finalBytes.byteLength > TARGET_BROWSER_SCREENSHOT_BYTES) {
+    if (finalBytes.byteLength > MAX_RAW_BROWSER_SCREENSHOT_BYTES) {
+      // Try direct Playwright JPEG re-capture before giving up on huge full-page PNGs.
+      const directJpeg = await page
+        .screenshot({ type: 'jpeg', quality: 80, fullPage: !fullPageFallback && fullPage })
+        .catch(() => null);
+      if (directJpeg && directJpeg.byteLength <= MAX_RAW_BROWSER_SCREENSHOT_BYTES) {
+        finalBytes = directJpeg;
+        mimeType = 'image/jpeg';
+        compressed = true;
+      } else {
+        throw new HostError('BROWSER_SCREENSHOT_TOO_LARGE', {
+          bytes: originalBytes,
+          maxBytes: MAX_RAW_BROWSER_SCREENSHOT_BYTES,
+          hint: 'Retry with format="jpeg", fullPage=false, or a smaller viewport.',
+        });
+      }
+    }
+
+    if (finalBytes.byteLength > TARGET_BROWSER_SCREENSHOT_BYTES) {
+      const encoder = getActiveImageEncoder();
+      let encoded: Buffer | null = null;
+      for (const step of SCREENSHOT_COMPRESSION_STEPS) {
+        const candidate = await encoder
+          .resizeAndEncode(finalBytes, { maxLongEdgePx: step.maxEdge, quality: step.quality })
+          .catch(() => null);
+        if (candidate && candidate.bytes.byteLength > 0) {
+          encoded = candidate.bytes;
+          if (candidate.bytes.byteLength <= TARGET_BROWSER_SCREENSHOT_BYTES) break;
+        }
+      }
+      if (encoded && encoded.byteLength <= TARGET_BROWSER_SCREENSHOT_BYTES) {
+        finalBytes = encoded;
+        mimeType = 'image/jpeg';
+        compressed = true;
+      } else {
+        // Headless fallback (when nativeImage encoder is unavailable) or still-oversized capture.
+        for (const quality of [82, 65]) {
+          const jpegTry = await page
+            .screenshot({
+              type: 'jpeg',
+              quality,
+              fullPage: !fullPageFallback && fullPage,
+              timeout: SCREENSHOT_FALLBACK_TIMEOUT_MS,
+            })
+            .catch(() => null);
+          if (jpegTry && jpegTry.byteLength <= TARGET_BROWSER_SCREENSHOT_BYTES) {
+            finalBytes = jpegTry;
+            mimeType = 'image/jpeg';
+            compressed = true;
+            break;
+          }
+        }
+        if (finalBytes.byteLength > TARGET_BROWSER_SCREENSHOT_BYTES && fullPage && !fullPageFallback) {
+          const viewportJpeg = await page
+            .screenshot({ type: 'jpeg', quality: 75, fullPage: false, timeout: SCREENSHOT_FALLBACK_TIMEOUT_MS })
+            .catch(() => null);
+          if (viewportJpeg && viewportJpeg.byteLength <= TARGET_BROWSER_SCREENSHOT_BYTES) {
+            finalBytes = viewportJpeg;
+            mimeType = 'image/jpeg';
+            compressed = true;
+            fullPageFallback = true;
+          }
+        }
+        if (finalBytes.byteLength > TARGET_BROWSER_SCREENSHOT_BYTES) {
+          throw new HostError('BROWSER_SCREENSHOT_TOO_LARGE', {
+            bytes: finalBytes.byteLength,
+            maxBytes: TARGET_BROWSER_SCREENSHOT_BYTES,
+            hint: 'Retry with format="jpeg", fullPage=false, or a smaller viewport.',
+          });
+        }
+      }
+    }
+  }
+
   const title = await page.title().catch(() => '');
   const url = page.url();
 
   const outDir = join(deps.profileRoot, 'browser-screenshots');
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
-  const fileName = `browser-shot-${id().slice(0, 8)}.png`;
+  const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png';
+  const fileName = `browser-shot-${id().slice(0, 8)}.${ext}`;
   const filePath = join(outDir, fileName);
-  writeFileSync(filePath, png, { mode: 0o600 });
+  writeFileSync(filePath, finalBytes, { mode: 0o600 });
 
-  const staged = ctx.stageAttachment?.({ name: fileName, mimeType: 'image/png', bytes: png });
+  const staged = ctx.stageAttachment?.({ name: fileName, mimeType, bytes: finalBytes });
   if (staged) ctx.recordDeliverableAttachment?.(staged);
   return {
     tabId,
     url,
     title,
-    bytes: png.byteLength,
+    bytes: finalBytes.byteLength,
+    ...(compressed ? { compressed: true, originalBytes } : {}),
     path: filePath,
     ...(fullPageFallback ? { fullPageFallback: true } : {}),
     ...(staged ? { attachmentId: staged.id, attachmentName: staged.name, mimeType: staged.mimeType } : {}),

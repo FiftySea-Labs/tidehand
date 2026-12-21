@@ -1,10 +1,19 @@
+import type React from 'react';
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import * as Network from 'expo-network';
 import type { MobileNetworkKind, RelayEnvironment } from '@tidehand/remote-protocol';
+import type { MobileChatMessage } from '../../features/bots/botChatStore';
+import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
+import { resetRichContentCacheStats } from '../../features/bots/richContentCache';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
+import { clearKatexRuntimeCache } from '../../features/media/katexRuntimeAsset';
+import { clearMermaidRuntimeCache } from '../../features/media/mermaidRuntimeAsset';
+import { clearPdfRuntimeCaches } from '../../features/media/pdfRuntimeAsset';
+import { createMobileMemoryPressureController, pruneIdleSessionMessages } from '../../features/memory/memoryPressure';
+import { useChatStore, useRunStreamStore } from '../../stores/remoteStores';
 import {
   createHostPushRegistrationDeduplicator,
   type createNativePushSealBridge,
@@ -25,8 +34,9 @@ import { createLanDiscoveryCoordinator, type LanDiscoveryCoordinator } from '../
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import type { createMobileSecretStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
-import { subscribeEffectiveAppState } from './appForegroundState';
+import { subscribeEffectiveAppState, subscribeMemoryWarning } from './appForegroundState';
 import { mapAppState, mapNetworkState } from './helpers';
+import { getSubscribedBotSessionsSnapshot } from './hydrateHostSnapshot';
 
 export function useOsAndPushLifecycle(params: {
   language: MobileLanguage;
@@ -35,6 +45,7 @@ export function useOsAndPushLifecycle(params: {
   nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
   metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
+  durableOutbox: DurableOutboxStore;
   hostManager: ReturnType<typeof createMobileHostManager>;
   poolRef: { current: ReturnType<typeof createMultiHostPool> | null };
   connectionsByHostRef: { current: Map<string, ConnectedHostSession> };
@@ -46,6 +57,9 @@ export function useOsAndPushLifecycle(params: {
   tryUpgradeLanRef: { current: ((hostId: string, preferredEndpoint?: string) => void) | null };
   lanDiscoveryRef?: { current: LanDiscoveryCoordinator | null };
   languageRef: { current: MobileLanguage };
+  pageEtagBySessionRef: { current: Map<string, string> };
+  nextBeforeSeqRef: { current: Record<string, number | undefined> };
+  setMessagesBySession: React.Dispatch<React.SetStateAction<Record<string, MobileChatMessage[]>>>;
   setPushStatus: (status: PushRegistrationStatus | null) => void;
   onForegroundActive: () => void;
   onOpenDeepLink: (deepLink: string) => void;
@@ -57,6 +71,7 @@ export function useOsAndPushLifecycle(params: {
     nativePushSealBridge,
     metaPersister,
     draftStore,
+    durableOutbox,
     hostManager,
     poolRef,
     connectionsByHostRef,
@@ -68,6 +83,9 @@ export function useOsAndPushLifecycle(params: {
     tryUpgradeLanRef,
     lanDiscoveryRef,
     languageRef,
+    pageEtagBySessionRef,
+    nextBeforeSeqRef,
+    setMessagesBySession,
     setPushStatus,
     onForegroundActive,
     onOpenDeepLink,
@@ -126,10 +144,64 @@ export function useOsAndPushLifecycle(params: {
 
     let appStateSeq = 0;
     let latestMappedState = mapAppState(AppState.currentState);
+    const memoryPressure = createMobileMemoryPressureController({
+      getAppState: () => latestMappedState,
+      onEvict: () => {
+        // Release idle cached chat sessions while preserving every session with an active
+        // viewer subscription, streaming run, queued run, or durable outbox entry.
+        const protectedSessions = new Set<string>();
+        for (const viewedSessionId of getSubscribedBotSessionsSnapshot().values()) {
+          if (viewedSessionId) protectedSessions.add(viewedSessionId);
+        }
+        const runState = useRunStreamStore.getState();
+        for (const target of Object.values(runState.runTargets)) {
+          if ('sessionId' in target && typeof target.sessionId === 'string' && target.sessionId) {
+            protectedSessions.add(target.sessionId);
+          }
+        }
+        const chatState = useChatStore.getState();
+        for (const [sessionId, queued] of Object.entries(chatState.queuedBySession)) {
+          if (queued.length > 0) protectedSessions.add(sessionId);
+        }
+        const activeHostId = activeHostRef.current?.hostId;
+        if (activeHostId) {
+          for (const entry of durableOutbox.listHost(activeHostId)) {
+            if (entry.sessionId) protectedSessions.add(entry.sessionId);
+          }
+        }
+        setMessagesBySession((prev) => {
+          const effectiveProtected = new Set(protectedSessions);
+          for (const [sessionId, msgs] of Object.entries(prev)) {
+            if (msgs.some((m) => m.pending || m.outboxEntryId)) {
+              effectiveProtected.add(sessionId);
+            }
+          }
+          const { next, evictedCount } = pruneIdleSessionMessages(prev, effectiveProtected);
+          if (evictedCount > 0) {
+            for (const sessionId of Object.keys(prev)) {
+              if (!effectiveProtected.has(sessionId)) {
+                pageEtagBySessionRef.current.delete(sessionId);
+                delete nextBeforeSeqRef.current[sessionId];
+              }
+            }
+            useChatStore.getState().patch({ messagesBySession: next });
+          }
+          return next;
+        });
+        resetRichContentCacheStats();
+        clearPdfRuntimeCaches();
+        clearMermaidRuntimeCache();
+        clearKatexRuntimeCache();
+      },
+    });
+    const offMemWarning = subscribeMemoryWarning(() => {
+      memoryPressure.onMemoryWarning();
+    });
     const offAppState = subscribeEffectiveAppState((next) => {
       const mapped = mapAppState(next);
       const seq = ++appStateSeq;
       latestMappedState = mapped;
+      memoryPressure.onAppStateChange(mapped);
       lanDiscovery.setEnvironment({ appState: mapped });
       if (mapped === 'active') {
         clearFormatCaches();
@@ -163,6 +235,7 @@ export function useOsAndPushLifecycle(params: {
     return () => {
       mounted = false;
       netSub.remove();
+      offMemWarning();
       offAppState();
       lanDiscovery.dispose();
       if (lanDiscoveryRef && lanDiscoveryRef.current === lanDiscovery) {

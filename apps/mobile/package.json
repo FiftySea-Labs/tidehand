@@ -78,6 +78,7 @@
     "tidehand-lan-discovery": "file:./modules/tidehand-lan-discovery",
     "tidehand-live-activity": "file:./modules/tidehand-live-activity",
     "tidehand-push-seal": "file:./modules/tidehand-push-seal",
+    "tidehand-selectable-text": "file:./modules/tidehand-selectable-text",
     "tidehand-share-snapshot": "file:./modules/tidehand-share-snapshot",
     "zustand": "^5.0.3"
   },

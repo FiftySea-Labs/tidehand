@@ -14,9 +14,36 @@ export type TurnContextKind =
   | 'delegations'
   | 'schedule_digests'
   | 'mobile_context'
+  | 'voice_dictation'
   | 'project_topic_shift'
   | 'project_external_edits'
   | 'group_note';
+
+export const VOICE_DICTATION_TURN_CONTEXT_LINE =
+  'Voice dictation input: minor homophone, proper-noun, or punctuation errors are possible; infer intent from context without pointing out transcription mistakes unless critical details are ambiguous.';
+
+/**
+ * Returns true when raw text starts with a native CLI slash command (e.g. `/compact`, `/clear`)
+ * so wire-only prompt wrappers never break native slash-command dispatch.
+ */
+export function isNativeSlashCommandText(raw: string): boolean {
+  return /^\s*\/[A-Za-z0-9_-]+(?:\s|$)/.test(raw);
+}
+
+/**
+ * Builds an ephemeral `<turn-context>` section for a voice-dictated user turn.
+ * Strictly requires literal `voiceDictation === true` and skips native slash commands.
+ */
+export function buildVoiceDictationTurnContextSection(
+  voiceDictation: unknown,
+  userText: string,
+): TurnContextSection | null {
+  if (voiceDictation !== true || isNativeSlashCommandText(userText)) return null;
+  return {
+    kind: 'voice_dictation',
+    lines: [VOICE_DICTATION_TURN_CONTEXT_LINE],
+  };
+}
 
 export interface TurnContextSection {
   readonly kind: TurnContextKind;
@@ -54,6 +81,7 @@ const EPHEMERAL_TURN_CONTEXT_KINDS = new Set<TurnContextKind>([
   'delegations',
   'schedule_digests',
   'mobile_context',
+  'voice_dictation',
   'project_topic_shift',
   'project_external_edits',
 ]);

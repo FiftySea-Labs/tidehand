@@ -13,8 +13,27 @@ import {
 import { HostError, type Data, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { digest, MAX_CONVERSATION_MESSAGE_CHARS, optionalText, text } from '../common';
+import { buildVoiceDictationTurnContextSection, type TurnContextSection } from '../../context/turn-context';
 import { formatLocationTurnContextLine, formatMobileTurnContextLines } from '../device-location-tool';
 import type { Message, Session } from './types';
+
+export function buildTurnInputContextSections(params: {
+  session: Pick<Session, 'visibility'>;
+  ephemeralClientContext: MobileClientContext | undefined;
+  ownMessage: Pick<Message, 'location' | 'voiceDictation'> | undefined;
+  inputVoiceDictation: unknown;
+  userText: string;
+}): TurnContextSection[] {
+  const sections: TurnContextSection[] = [];
+  const mobile = buildMobileTurnContextSection(params);
+  if (mobile) sections.push(mobile);
+  const voice = buildVoiceDictationTurnContextSection(
+    params.inputVoiceDictation === true || params.ownMessage?.voiceDictation === true,
+    params.userText,
+  );
+  if (voice) sections.push(voice);
+  return sections;
+}
 
 /**
  * Resolves the stored user message text for `conversations.send`, returning `''` for

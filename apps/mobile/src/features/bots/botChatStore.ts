@@ -648,6 +648,7 @@ export function createBotChatController(
       attachmentIds?: string[];
       contextRefs?: StructuredContextRef[];
       cardAction?: MessageCardActionMeta;
+      voiceDictation?: true;
       requestId: string;
     }
   >();
@@ -1085,6 +1086,7 @@ export function createBotChatController(
       clientContext?: MobileClientContext;
       contextRefs?: StructuredContextRef[];
       cardAction?: MessageCardActionMeta;
+      voiceDictation?: true;
       draftKey?: string;
       requestId?: string;
     }): Promise<{
@@ -1107,6 +1109,7 @@ export function createBotChatController(
           attachmentIds: params.attachmentIds,
           contextRefs: params.contextRefs,
           ...(params.cardAction ? { cardAction: params.cardAction } : {}),
+          ...(params.voiceDictation === true ? { voiceDictation: true as const } : {}),
           requestId: params.requestId ?? makeId(),
         };
         outbox.set(key, entry);
@@ -1132,6 +1135,7 @@ export function createBotChatController(
         ...(includeClientContext ? { clientContext: params.clientContext } : {}),
         ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
         ...(entry.cardAction ? { cardAction: entry.cardAction } : {}),
+        ...(entry.voiceDictation === true ? { voiceDictation: true } : {}),
       });
 
       outbox.delete(key);
@@ -1338,6 +1342,7 @@ export function createBotChatController(
       runId?: string;
       text: string;
       requestId?: string;
+      voiceDictation?: true;
     }): Promise<NormalizedSteerDelivery<SteerFallbackReason | string> & { messageId?: string }> {
       const cap = await client
         .invoke<{ mode?: string; supported?: boolean }>('runs.steerCapability', {
@@ -1383,6 +1388,7 @@ export function createBotChatController(
             ...(params.runId ? { runId: params.runId } : {}),
             text: params.text,
             requestId: reqId,
+            ...(params.voiceDictation === true ? { voiceDictation: true } : {}),
           });
         } catch (err) {
           if (!isUncertainDeliveryError(err)) {
@@ -1403,6 +1409,7 @@ export function createBotChatController(
         sessionId: params.sessionId,
         text: params.text,
         ...(params.requestId ? { requestId: params.requestId } : {}),
+        ...(params.voiceDictation === true ? { voiceDictation: true } : {}),
       });
       const normalized = normalizeSteerDeliveryResult({
         delivery: 'queued',

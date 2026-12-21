@@ -33,6 +33,7 @@ import { id, optionalText } from '../common';
 import { transcribeCloudOpenAi } from './cloud';
 import { createLocalDictationAssets, type FetchDictationBytes, type LocalDictationAssetsOptions } from './local-assets';
 import { joinDecodedPieces, planDecodeSegments } from './local-segments';
+import { detectWhisperRepeatLoop } from './whisper-repeat-filter';
 import { createLocalDictationWorker, type LocalRunner } from './local-worker';
 
 const CONFIG_TABLE = 'dictation_settings';
@@ -479,27 +480,37 @@ export function createDictation(
         const paths = assets.resolvePaths(cfg.localModelId);
         if (!paths) throw new HostError('DICTATION_LOCAL_NOT_INSTALLED', { modelId: cfg.localModelId });
         usedModel = cfg.localModelId;
+        const isWhisper = cfg.localModelId === 'whisper-turbo-int8';
         const slices = planDecodeSegments(pcm16, sampleRate);
-        if (slices.length > 1) {
-          const decodedPieces: string[] = [];
-          for (const slice of slices) {
-            const out = await worker.transcribe({
-              wavBytes: encodePcm16ToWav(slice.pcm16, sampleRate),
-              paths,
-              modelId: cfg.localModelId,
-              language,
-            });
-            decodedPieces.push(out.text);
-          }
-          rawText = joinDecodedPieces(decodedPieces);
-        } else {
+        const decodedPieces: string[] = [];
+        let filteredLoopCount = 0;
+        for (const slice of slices) {
           const out = await worker.transcribe({
-            wavBytes: encodePcm16ToWav(pcm16, sampleRate),
+            wavBytes: encodePcm16ToWav(slice.pcm16, sampleRate),
             paths,
             modelId: cfg.localModelId,
             language,
           });
-          rawText = out.text;
+          if (isWhisper && out.text.trim()) {
+            const sliceDurationSec = slice.pcm16.length / Math.max(1, sampleRate);
+            const loopCheck = detectWhisperRepeatLoop({
+              text: out.text,
+              tokens: out.tokens,
+              durationSeconds: sliceDurationSec,
+            });
+            if (loopCheck.isLoop) {
+              filteredLoopCount += 1;
+              continue;
+            }
+          }
+          if (out.text.trim()) decodedPieces.push(out.text);
+        }
+        rawText = slices.length > 1 ? joinDecodedPieces(decodedPieces) : (decodedPieces[0] ?? '');
+        if (isWhisper && filteredLoopCount > 0 && !rawText.trim()) {
+          throw new HostError('DICTATION_NOT_UNDERSTOOD', {
+            modelId: cfg.localModelId,
+            reason: 'whisper_repeat_loop',
+          });
         }
       }
       clearLastFailedAudio();

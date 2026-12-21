@@ -968,6 +968,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     nativePushSealBridge,
     metaPersister,
     draftStore,
+    durableOutbox,
     hostManager,
     poolRef,
     connectionsByHostRef,
@@ -979,6 +980,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     tryUpgradeLanRef,
     lanDiscoveryRef,
     languageRef,
+    pageEtagBySessionRef,
+    nextBeforeSeqRef,
+    setMessagesBySession,
     setPushStatus,
     onForegroundActive: () => foregroundCatchUpRef.current?.(),
     onOpenDeepLink: (deepLink) => {
@@ -989,18 +993,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           targetRoute === '/' ? (activeHostRef.current || demoModeRef.current ? '/(tabs)/bots' : '/pair') : targetRoute;
         if (isTabRouteHref(effectiveRoute)) {
           const navAction = resolveTabReturnAction(pathnameRef.current, router.canDismiss());
-          if (navAction === 'dismissTo') {
-            router.dismissTo(effectiveRoute as never);
-          } else if (navAction === 'replace') {
-            router.replace(effectiveRoute as never);
-          } else {
-            router.navigate(effectiveRoute as never);
-          }
-        } else if (targetRoute === '/') {
-          router.replace(effectiveRoute as never);
-        } else {
-          router.push(effectiveRoute as never);
-        }
+          if (navAction === 'dismissTo') router.dismissTo(effectiveRoute as never);
+          else if (navAction === 'replace') router.replace(effectiveRoute as never);
+          else router.navigate(effectiveRoute as never);
+        } else if (targetRoute === '/') router.replace(effectiveRoute as never);
+        else router.push(effectiveRoute as never);
       } catch {
         // Router may not be mounted yet; pairIntentStore retains host switch.
       }

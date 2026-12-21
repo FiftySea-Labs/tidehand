@@ -14,6 +14,11 @@ import {
   type SteerDeliveryResult,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import {
+  buildVoiceDictationTurnContextSection,
+  prependTurnContext,
+  renderTurnContextBlock,
+} from '../context/turn-context';
 import { createLogger } from '../diagnostics/logger';
 import { resolveRunPrincipalId } from '../remote/acl/grants';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl/types';
@@ -88,23 +93,32 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     return run.request.trigger === 'bot_message' && run.request.input?.silentByDefault !== true;
   }
 
-  async function buildSteerPromptContent(run: Run, rawText: string, replyPreview?: string): Promise<string> {
+  async function buildSteerPromptContent(
+    run: Run,
+    rawText: string,
+    replyPreview?: string,
+    voiceDictation?: boolean,
+  ): Promise<string> {
     const displayText = renderMentionDisplayText(rawText);
     const trimmedReply = replyPreview?.trim();
     const bodyText = trimmedReply
       ? `Replying to earlier message: "${renderMentionDisplayText(trimmedReply)}"\n\n${displayText}`
       : displayText;
+    const dictationSection = buildVoiceDictationTurnContextSection(voiceDictation === true, displayText);
+    const withDictationHint = dictationSection
+      ? prependTurnContext(bodyText, renderTurnContextBlock([dictationSection]))
+      : bodyText;
     const resolver = resolveSteerContext ?? getDomains()?.resolveSteerContext;
-    if (!resolver) return bodyText;
+    if (!resolver) return withDictationHint;
     try {
       const contextBlock = (await resolver(run, rawText))?.trim();
-      return contextBlock ? `${contextBlock}\n\n${bodyText}` : bodyText;
+      return contextBlock ? `${contextBlock}\n\n${withDictationHint}` : withDictationHint;
     } catch (err) {
       steerLog.warn('Failed to resolve steer mention context; falling back to display text', {
         runId: run.id,
         error: err instanceof Error ? err.message : String(err),
       });
-      return bodyText;
+      return withDictationHint;
     }
   }
 
@@ -441,7 +455,13 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
               } else if (attachmentIds.length > 0) {
                 fallbackReason = 'STEER_UNSUPPORTED';
               } else {
-                const steerPromptText = await buildSteerPromptContent(currentRun, steerText);
+                const steerVoiceDictation = input.voiceDictation === true;
+                const steerPromptText = await buildSteerPromptContent(
+                  currentRun,
+                  steerText,
+                  undefined,
+                  steerVoiceDictation,
+                );
                 const outcome = models?.steer
                   ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
                   : 'unsupported';
@@ -514,6 +534,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           requestId: clientReqId,
           text: steerText,
           ...(attachmentIds.length ? { attachmentIds } : {}),
+          ...(input.voiceDictation === true ? { voiceDictation: true } : {}),
           ...(explicitOrigin ? { origin: explicitOrigin } : {}),
         })) as {
           sessionId: string;
@@ -593,6 +614,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       let targetActiveRun: Run | undefined;
       let queuedText = '';
       let queuedReplyPreview: string | undefined;
+      let queuedVoiceDictation = false;
       let scopeKey = '';
       let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
 
@@ -609,6 +631,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           }
           scopeKey = targetKey(queuedRun.request);
           queuedText = typeof queuedRun.request.input?.text === 'string' ? queuedRun.request.input.text.trim() : '';
+          queuedVoiceDictation = queuedRun.request.input?.voiceDictation === true;
           if (!queuedText) throw new HostError('INVALID_INPUT');
 
           const activeEntry = Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey);
@@ -662,7 +685,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         let steerThrew = false;
         try {
           const queuedPromptText = targetActiveRun
-            ? await buildSteerPromptContent(targetActiveRun, queuedText, queuedReplyPreview)
+            ? await buildSteerPromptContent(targetActiveRun, queuedText, queuedReplyPreview, queuedVoiceDictation)
             : queuedReplyPreview
               ? `Replying to earlier message: "${renderMentionDisplayText(queuedReplyPreview)}"\n\n${renderMentionDisplayText(queuedText)}`
               : renderMentionDisplayText(queuedText);

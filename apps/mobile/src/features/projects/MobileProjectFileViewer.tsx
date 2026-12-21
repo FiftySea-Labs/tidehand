@@ -1,13 +1,21 @@
+import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
+import { SafeModal } from '../../components/SafeModal';
+import {
+  MobileTextSelectionSheet,
+  type MobileTextSelectionRequest,
+} from '../../components/selection/MobileTextSelectionSheet';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
-import type { MobileTheme } from '../../theme/tokens';
+import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
 import { shareFileSafely } from '../media/safeSharing';
+import { createModalTransitionController, type ModalTransitionController } from '../ui/modalTransition';
 import {
   deleteMobileProjectDraft,
   loadMobileProjectDraft,
@@ -98,6 +106,7 @@ export function MobileProjectFileViewer(props: {
   uploadingImage?: boolean;
   isOwner?: boolean;
   isWide?: boolean;
+  isFocused?: boolean;
   saving: boolean;
   resetEditSeq?: number;
   targetPage?: number;
@@ -106,7 +115,10 @@ export function MobileProjectFileViewer(props: {
   onToggleSplit?: () => void;
   onBack: () => void;
   onSaveContent: (content: string) => Promise<boolean>;
-  onPatchFrontmatter?: (patch: Record<string, MobileProjectFrontmatterValue | null>) => Promise<void>;
+  onPatchFrontmatter?: (
+    patch: Record<string, MobileProjectFrontmatterValue | null>,
+    targetRelPath?: string,
+  ) => Promise<boolean | void>;
   onPickInsertImage?: (source: 'camera' | 'photos') => Promise<string | null>;
   onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenDraftConflict?: (localDraft: string) => void;
@@ -147,12 +159,15 @@ export function MobileProjectFileViewer(props: {
   const { theme, language, file } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
+  const insets = useSafeAreaInsets();
   const [editing, setEditing] = useState(false);
   const [previewDraft, setPreviewDraft] = useState(false);
   const [htmlSourceMode, setHtmlSourceMode] = useState(false);
   const bundledHtmlRef = useRef<string | null>(null);
   const [draft, setDraft] = useState(file.content ?? '');
   const [showRelated, setShowRelated] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [selectionSheetRequest, setSelectionSheetRequest] = useState<MobileTextSelectionRequest | null>(null);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [jumpToOffset, setJumpToOffset] = useState<{ offset: number; length?: number; seq: number } | null>(null);
   const [aiSelection, setAiSelection] = useState<MobileEditorSelectionSnapshot | null>(null);
@@ -162,14 +177,39 @@ export function MobileProjectFileViewer(props: {
   const prevFileContentRef = useRef(file.content ?? '');
   const userTypedSinceBeginEditRef = useRef(false);
   const mountedRef = useRef(true);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const fileRelPathRef = useRef(file.relPath);
+  fileRelPathRef.current = file.relPath;
+  const onPatchFrontmatterRef = useRef(props.onPatchFrontmatter);
+  onPatchFrontmatterRef.current = props.onPatchFrontmatter;
+  const moreModalTransitionRef = useRef<ModalTransitionController | null>(null);
+  if (!moreModalTransitionRef.current) moreModalTransitionRef.current = createModalTransitionController();
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      moreModalTransitionRef.current?.cancel();
       props.onDirtyChange?.(false);
     };
   }, []);
+
+  useEffect(() => {
+    if (props.isFocused === false) {
+      moreModalTransitionRef.current?.cancel();
+      setMoreSheetOpen(false);
+      setOutlineOpen(false);
+      setSelectionSheetRequest(null);
+    }
+  }, [props.isFocused]);
+
+  const runAfterMoreSheetDismiss = (action: () => void) => {
+    moreModalTransitionRef.current?.scheduleAfterDismiss(action);
+    setMoreSheetOpen(false);
+  };
 
   useEffect(() => {
     const fileChanged = prevRelPathRef.current !== file.relPath;
@@ -185,6 +225,10 @@ export function MobileProjectFileViewer(props: {
       bundledHtmlRef.current = null;
       setDraft(file.content ?? '');
       setShowRelated(false);
+      moreModalTransitionRef.current?.cancel();
+      setMoreSheetOpen(false);
+      setOutlineOpen(false);
+      setSelectionSheetRequest(null);
     } else if (!editing || draft === prevContent) {
       setDraft(file.content ?? '');
     }
@@ -211,37 +255,47 @@ export function MobileProjectFileViewer(props: {
       try {
         const uri = `${FileSystem.cacheDirectory}${stem.replace(/[^a-zA-Z0-9._-]/g, '_')}-${Date.now()}.html`;
         await FileSystem.writeAsStringAsync(uri, rawContent, { encoding: FileSystem.EncodingType.UTF8 });
-        await shareFileSafely(uri, { mimeType: 'text/html', dialogTitle: file.name });
+        const shared = await shareFileSafely(uri, { mimeType: 'text/html', dialogTitle: file.name });
+        if (!shared.ok && shared.reason !== 'busy') {
+          mobileToast.error(shared.reason || t('mobile.projects.exportShare'));
+        }
       } catch (err) {
         mobileToast.error(err instanceof Error ? err.message : String(err));
       }
     })();
   };
 
-  const handleExportMarkdownDoc = () => {
+  const shareMarkdownFormat = async (format: 'md' | 'html') => {
     if (!isMarkdown || !FileSystem.cacheDirectory) return;
     const rawContent = editing ? draft : (file.content ?? '');
     const stem = file.name.replace(/\.(md|markdown)$/i, '') || 'document';
-    const shareFormat = async (format: 'md' | 'html') => {
-      try {
-        const ext = format === 'html' ? 'html' : 'md';
-        const mime = format === 'html' ? 'text/html' : 'text/markdown';
-        const body =
-          format === 'html'
-            ? buildStandaloneProjectExportHtml(stem, rawContent, { text: c.text, background: c.background })
-            : rawContent;
-        const uri = `${FileSystem.cacheDirectory}${stem.replace(/[^a-zA-Z0-9._-]/g, '_')}-${Date.now()}.${ext}`;
-        await FileSystem.writeAsStringAsync(uri, body, { encoding: FileSystem.EncodingType.UTF8 });
-        await shareFileSafely(uri, { mimeType: mime, dialogTitle: `${stem}.${ext}` });
-      } catch (err) {
-        mobileToast.error(err instanceof Error ? err.message : String(err));
+    try {
+      const ext = format === 'html' ? 'html' : 'md';
+      const mime = format === 'html' ? 'text/html' : 'text/markdown';
+      const body =
+        format === 'html'
+          ? buildStandaloneProjectExportHtml(stem, rawContent, { text: c.text, background: c.background })
+          : rawContent;
+      const uri = `${FileSystem.cacheDirectory}${stem.replace(/[^a-zA-Z0-9._-]/g, '_')}-${Date.now()}.${ext}`;
+      await FileSystem.writeAsStringAsync(uri, body, { encoding: FileSystem.EncodingType.UTF8 });
+      const shared = await shareFileSafely(uri, { mimeType: mime, dialogTitle: `${stem}.${ext}` });
+      if (!shared.ok && shared.reason !== 'busy') {
+        mobileToast.error(shared.reason || t('mobile.projects.exportShare'));
       }
-    };
-    Alert.alert(t('mobile.projects.exportShare'), file.name, [
-      { text: t('mobile.projects.exportMarkdown'), onPress: () => void shareFormat('md') },
-      { text: t('mobile.projects.exportHtml'), onPress: () => void shareFormat('html') },
-      { text: t('mobile.projects.cancel'), style: 'cancel' },
-    ]);
+    } catch (err) {
+      mobileToast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCopyMarkdownDoc = () => {
+    const rawContent = editing ? draft : (file.content ?? '');
+    void Clipboard.setStringAsync(rawContent)
+      .then(() => {
+        mobileToast.success(t('mobile.projects.copiedMarkdownToast'));
+      })
+      .catch((err) => {
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      });
   };
 
   const editable =
@@ -265,6 +319,7 @@ export function MobileProjectFileViewer(props: {
 
   const handleDraftChange = (next: string) => {
     userTypedSinceBeginEditRef.current = true;
+    draftRef.current = next;
     setDraft(next);
     if (props.projectId) {
       if (next !== (file.content ?? '')) {
@@ -280,14 +335,24 @@ export function MobileProjectFileViewer(props: {
       }
     }
   };
+  const handleDraftChangeRef = useRef(handleDraftChange);
+  handleDraftChangeRef.current = handleDraftChange;
 
-  const handleFrontmatterPatch = async (patch: Record<string, MobileProjectFrontmatterValue | null>) => {
-    if (editing && isMarkdown) {
-      handleDraftChange(patchMobileDraftFrontmatter(draft, patch));
-      return;
-    }
-    await props.onPatchFrontmatter?.(patch);
-  };
+  const handleFrontmatterPatch = useCallback(
+    async (patch: Record<string, MobileProjectFrontmatterValue | null>): Promise<boolean> => {
+      if (editingRef.current && isMarkdown) {
+        const nextDraft = patchMobileDraftFrontmatter(draftRef.current, patch);
+        draftRef.current = nextDraft;
+        handleDraftChangeRef.current(nextDraft);
+        return true;
+      }
+      const patcher = onPatchFrontmatterRef.current;
+      if (!patcher) return false;
+      const ok = await patcher(patch, fileRelPathRef.current);
+      return ok !== false;
+    },
+    [isMarkdown],
+  );
 
   const clearDraftStorage = () => {
     if (props.projectId) void deleteMobileProjectDraft(hostScope, props.projectId, file.relPath);
@@ -363,51 +428,22 @@ export function MobileProjectFileViewer(props: {
           </Text>
         </Pressable>
         <View style={styles.inlineActions}>
-          {isMarkdown ? (
-            <ViewerGhostBtn
-              theme={theme}
-              label={t('mobile.projects.pdfOutline')}
-              onPress={() => setOutlineOpen(true)}
-            />
-          ) : null}
-          {!editing && isMarkdown ? (
-            <ViewerGhostBtn theme={theme} label={t('mobile.projects.exportShare')} onPress={handleExportMarkdownDoc} />
-          ) : null}
-          {!editing && isHtml ? (
-            <>
-              <ViewerGhostBtn
-                theme={theme}
-                label={t(htmlSourceMode ? 'mobile.inbox.preview' : 'mobile.inbox.source')}
-                onPress={() => setHtmlSourceMode((v) => !v)}
-              />
-              <ViewerGhostBtn theme={theme} label={t('mobile.projects.exportShare')} onPress={handleShareHtmlDoc} />
-            </>
-          ) : null}
-          {!editing &&
-          !isPdf &&
-          !isImage &&
-          !isAudio &&
-          file.capability.companionNotesRelPath &&
-          props.onOpenCompanionNotes ? (
-            <ViewerGhostBtn
-              theme={theme}
-              label={t('mobile.projects.companionNotes')}
-              onPress={() => props.onOpenCompanionNotes?.(file.capability.companionNotesRelPath!, true)}
-            />
-          ) : null}
-          {!editing && props.onToggleSplit && props.splitToggleLabel ? (
+          {!editing && props.isWide && props.onToggleSplit && props.splitToggleLabel ? (
             <ViewerGhostBtn theme={theme} label={props.splitToggleLabel} onPress={props.onToggleSplit} />
-          ) : null}
-          {!editing ? (
-            <ViewerGhostBtn
-              theme={theme}
-              label={t('mobile.projects.relatedConversations', { count: props.relatedConversations.length })}
-              onPress={() => setShowRelated((v) => !v)}
-            />
           ) : null}
           {editable ? (
             editing ? (
               <>
+                {isMarkdown ? (
+                  <Pressable
+                    onPress={() => setOutlineOpen(true)}
+                    hitSlop={6}
+                    style={[styles.viewerIconBtn, { borderColor: c.border }]}
+                    accessibilityLabel={t('mobile.projects.pdfOutline')}
+                  >
+                    <Reicon name="list" color={c.textSecondary} size={15} boxSize={18} />
+                  </Pressable>
+                ) : null}
                 {isMarkdown || isHtml ? (
                   <ViewerGhostBtn
                     theme={theme}
@@ -445,6 +481,23 @@ export function MobileProjectFileViewer(props: {
               <ViewerGhostBtn theme={theme} primary label={t('mobile.projects.edit')} onPress={beginEdit} />
             )
           ) : null}
+          {!editing ? (
+            <Pressable
+              testID="projectViewer.more"
+              onPress={() => setMoreSheetOpen(true)}
+              hitSlop={6}
+              accessibilityLabel={t('mobile.projects.docMoreTitle')}
+              style={[
+                styles.viewerIconBtn,
+                { borderColor: c.border, backgroundColor: showRelated ? c.selected : undefined },
+              ]}
+            >
+              <Reicon name="moreHorizontal" color={c.textSecondary} size={16} boxSize={18} />
+              {props.relatedConversations.length > 0 ? (
+                <View style={[styles.viewerMoreDot, { backgroundColor: c.accent }]} />
+              ) : null}
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
@@ -468,7 +521,12 @@ export function MobileProjectFileViewer(props: {
                   props.relatedConversations.map((conv) => (
                     <Pressable
                       key={conv.sessionId}
-                      onPress={() => props.onSelectConversation(conv)}
+                      onPress={() =>
+                        confirmLeaveOrAction(() => {
+                          setPdfNotesDirty(false);
+                          props.onSelectConversation(conv);
+                        })
+                      }
                       style={styles.relatedRow}
                     >
                       <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
@@ -790,6 +848,174 @@ export function MobileProjectFileViewer(props: {
           onClose={() => setAiSelection(null)}
         />
       ) : null}
+      <SafeModal
+        visible={moreSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMoreSheetOpen(false)}
+        onDismiss={() => moreModalTransitionRef.current?.notifyDismissed()}
+      >
+        <View style={[styles.viewerSheetBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setMoreSheetOpen(false)} />
+          <View
+            style={[
+              styles.viewerSheetCard,
+              {
+                backgroundColor: c.surfaceL3,
+                borderColor: c.fieldBorder,
+                shadowColor: MOBILE_OVERLAY_COLORS.shadow,
+                paddingBottom: Math.max(24, insets.bottom + 12),
+              },
+            ]}
+          >
+            <View style={[styles.viewerSheetGrabber, { backgroundColor: c.fieldBorder }]} />
+            <View style={[styles.viewerSheetHead, { borderBottomColor: c.border }]}>
+              <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
+                {file.name}
+              </Text>
+              <Pressable onPress={() => setMoreSheetOpen(false)} hitSlop={8}>
+                <Reicon name="x" color={c.muted} size={16} boxSize={20} />
+              </Pressable>
+            </View>
+            <View style={styles.viewerSheetBody}>
+              {(isMarkdown || isCode || (file.capability.tier === 'editable' && !file.csvPreview && !isHtml)) &&
+              displayProse.trim().length > 0 ? (
+                <Pressable
+                  onPress={() =>
+                    runAfterMoreSheetDismiss(() =>
+                      setSelectionSheetRequest({
+                        text: isCode ? (file.content ?? displayProse) : displayProse,
+                        title: file.name,
+                        mode: isCode ? 'code' : isMarkdown ? 'markdown' : 'plain',
+                        surface: 'project_file',
+                        canAskAi: Boolean(props.onAskAiSelection && isOnline),
+                      }),
+                    )
+                  }
+                  style={styles.viewerSheetRow}
+                  testID="projectViewer.more.selectText"
+                >
+                  <Reicon name="textCursor" color={c.textSecondary} size={16} boxSize={20} />
+                  <Text style={[styles.viewerSheetRowText, { color: c.text }]}>{t('mobile.bots.selectText')}</Text>
+                </Pressable>
+              ) : null}
+              {isMarkdown ? (
+                <>
+                  <Pressable
+                    onPress={() => runAfterMoreSheetDismiss(() => setOutlineOpen(true))}
+                    style={styles.viewerSheetRow}
+                  >
+                    <Reicon name="list" color={c.textSecondary} size={16} boxSize={20} />
+                    <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                      {t('mobile.projects.pdfOutline')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setMoreSheetOpen(false);
+                      handleCopyMarkdownDoc();
+                    }}
+                    style={styles.viewerSheetRow}
+                  >
+                    <Reicon name="copy" color={c.textSecondary} size={16} boxSize={20} />
+                    <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                      {t('mobile.projects.copyMarkdown')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => runAfterMoreSheetDismiss(() => void shareMarkdownFormat('md'))}
+                    style={styles.viewerSheetRow}
+                  >
+                    <Reicon name="share" color={c.textSecondary} size={16} boxSize={20} />
+                    <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                      {t('mobile.projects.exportMarkdown')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => runAfterMoreSheetDismiss(() => void shareMarkdownFormat('html'))}
+                    style={styles.viewerSheetRow}
+                  >
+                    <Reicon name="fileCode" color={c.textSecondary} size={16} boxSize={20} />
+                    <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                      {t('mobile.projects.exportHtml')}
+                    </Text>
+                  </Pressable>
+                </>
+              ) : null}
+              {isHtml ? (
+                <>
+                  <Pressable
+                    onPress={() => {
+                      setMoreSheetOpen(false);
+                      setHtmlSourceMode((v) => !v);
+                    }}
+                    style={styles.viewerSheetRow}
+                  >
+                    <Reicon name="fileCode" color={c.textSecondary} size={16} boxSize={20} />
+                    <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                      {t(htmlSourceMode ? 'mobile.inbox.preview' : 'mobile.inbox.source')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => runAfterMoreSheetDismiss(() => handleShareHtmlDoc())}
+                    style={styles.viewerSheetRow}
+                  >
+                    <Reicon name="share" color={c.textSecondary} size={16} boxSize={20} />
+                    <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                      {t('mobile.projects.exportShare')}
+                    </Text>
+                  </Pressable>
+                </>
+              ) : null}
+              {!isPdf && !isImage && !isAudio && file.capability.companionNotesRelPath && props.onOpenCompanionNotes ? (
+                <Pressable
+                  onPress={() => {
+                    setMoreSheetOpen(false);
+                    props.onOpenCompanionNotes?.(file.capability.companionNotesRelPath!, true);
+                  }}
+                  style={styles.viewerSheetRow}
+                >
+                  <Reicon name="fileText" color={c.textSecondary} size={16} boxSize={20} />
+                  <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                    {t('mobile.projects.companionNotes')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={() => {
+                  setMoreSheetOpen(false);
+                  setShowRelated((v) => !v);
+                }}
+                style={styles.viewerSheetRow}
+              >
+                <Reicon name="clock" color={c.textSecondary} size={16} boxSize={20} />
+                <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                  {t('mobile.projects.relatedConversations', { count: props.relatedConversations.length })}
+                </Text>
+              </Pressable>
+              {!props.isWide && props.onToggleSplit && props.splitToggleLabel ? (
+                <Pressable
+                  onPress={() => {
+                    setMoreSheetOpen(false);
+                    props.onToggleSplit?.();
+                  }}
+                  style={styles.viewerSheetRow}
+                >
+                  <Reicon name="sidebar" color={c.textSecondary} size={16} boxSize={20} />
+                  <Text style={[styles.viewerSheetRowText, { color: c.text }]}>{props.splitToggleLabel}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </View>
+      </SafeModal>
+      <MobileTextSelectionSheet
+        request={selectionSheetRequest}
+        language={language}
+        onClose={() => setSelectionSheetRequest(null)}
+        onDismiss={() => moreModalTransitionRef.current?.notifyDismissed()}
+        onAskAiSelection={props.onAskAiSelection ? (selectedText) => props.onAskAiSelection?.(selectedText) : undefined}
+      />
     </View>
   );
 }

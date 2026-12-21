@@ -11,6 +11,7 @@ import { useTabletShell } from '../../components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../components/AnchoredHeaderMenu';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../components/BotChatStreamView';
+import { useBotTextSelection } from './useBotTextSelection';
 import type { MobileMemoryReceiptSheetRequest } from '../../components/MemoryReadsFooter';
 import type { BotChatComposerQuote } from '../../components/bot-chat/BotChatComposerAttachmentsBar';
 import { BotChatFloatingHeader } from '../../components/bot-chat/BotChatFloatingHeader';
@@ -30,7 +31,6 @@ import { useKeyboardHeight } from '../../components/KeyboardAwareBottomSheet';
 import { useEmbeddedBotChatNavigation } from './useEmbeddedBotChatNavigation';
 import { useBotTrustUpgradeHandler } from '../../components/PermissionPolicyPicker';
 import { useAdaptiveLayout } from '../../components/ResponsiveLayout';
-import { useRetainedModalValue } from '../../components/SafeModal';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { resolveBottomComposerClearance } from '../../features/composer/composerMultilineLayout';
 import { makeBotDraftKey } from '../../features/composer/draftStore';
@@ -50,7 +50,6 @@ import {
 import type {
   MobileAsyncBotTask,
   MobileChatAttachment,
-  MobileChatMessage,
   MobileConversationItem,
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
@@ -217,10 +216,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const [showEditBot, setShowEditBot] = useState(false);
   const [showAddSchedule, setShowAddSchedule] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
-  const [sideQuestionAnchor, setSideQuestionAnchor] = useState<MobileChatMessage | null>(null);
-  const [sideQuestionInput, setSideQuestionInput] = useState('');
-  const [sideQuestionAnswer, setSideQuestionAnswer] = useState<string | null>(null);
-  const [sideQuestionBusy, setSideQuestionBusy] = useState(false);
   const [showCreateGroupFromBot, setShowCreateGroupFromBot] = useState(false);
   const [archivedConversations, setArchivedConversations] = useState<MobileConversationItem[]>([]);
   const [controlActions, setControlActions] = useState<MobileControlActionRecord[]>([]);
@@ -254,7 +249,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const sessionGuardRef = useRef<SessionSwitchGuard | null>(null);
   sessionGuardRef.current ??= createSessionSwitchGuard();
   const modalTransitionRef = useRef(createModalTransitionController());
-  const [retainedSideQuestionAnchor, clearRetainedSideQuestionAnchor] = useRetainedModalValue(sideQuestionAnchor);
 
   useEffect(() => {
     if (__DEV__ && (devMode === 'dark' || devMode === 'light' || devMode === 'auto')) setMode(devMode);
@@ -383,6 +377,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     removeAttachment,
     handleVoiceToggle,
     stopVoiceDictation,
+    voiceDictatedRef,
   } = useBotAttachmentMedia({
     botId,
     projectId,
@@ -466,6 +461,24 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
       language,
     });
 
+  const queueModalAfterDismiss = useCallback(
+    (openNext: () => void) => modalTransitionRef.current.scheduleAfterDismiss(openNext),
+    [],
+  );
+  const handleModalDismissed = useCallback(() => modalTransitionRef.current.notifyDismissed(), []);
+
+  const textSelection = useBotTextSelection({
+    botId,
+    botName: bot?.name,
+    resolvedSessionId,
+    messages,
+    canChat,
+    allowManageV1,
+    resolveMessageSelectableText: msgActions.resolveMessageSelectableText,
+    onQuoteSelection: msgActions.handleQuoteSelection,
+    queueModalAfterDismiss,
+  });
+
   const anyModalOpen =
     showSessions ||
     showModels ||
@@ -475,7 +488,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     showCapabilities ||
     showEditBot ||
     showAddSchedule ||
-    Boolean(sideQuestionAnchor) ||
+    Boolean(textSelection.sideQuestionAnchor) ||
+    Boolean(textSelection.selectionSheetRequest) ||
     showCreateGroupFromBot ||
     showSearchModal ||
     Boolean(msgActions.actionMenuMsg) ||
@@ -493,11 +507,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   }, [anyModalOpen, composerFocused]);
 
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
-  const queueModalAfterDismiss = useCallback(
-    (openNext: () => void) => modalTransitionRef.current.scheduleAfterDismiss(openNext),
-    [],
-  );
-  const handleModalDismissed = useCallback(() => modalTransitionRef.current.notifyDismissed(), []);
 
   // Load and refresh session context snapshot for the active composer strip and inspector,
   // including live throttled (~1200ms) refreshes whenever `run.usage` arrives for this session.
@@ -753,6 +762,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     onUserSend: scrollToBottom.onUserSend,
     inputRef,
     stopVoiceDictation,
+    voiceDictatedRef,
     ensureActiveSessionId: async () => {
       if (resolvedSessionId || !botId) return resolvedSessionId;
       const guard = sessionGuardRef.current!;
@@ -782,9 +792,9 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setAttachedLocation,
     setQuotedMessage,
     setEditingMessageId,
-    setSideQuestionAnchor,
-    setSideQuestionInput,
-    setSideQuestionAnswer,
+    setSideQuestionAnchor: textSelection.setSideQuestionAnchor,
+    setSideQuestionInput: textSelection.setSideQuestionInput,
+    setSideQuestionAnswer: textSelection.setSideQuestionAnswer,
     compactConversation,
     setConversationPlanMode,
     exportConversationMarkdown,
@@ -800,6 +810,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   useEffect(() => {
     if (!onRegisterDraftSetter) return;
     onRegisterDraftSetter((next: string) => {
+      voiceDictatedRef.current = false;
       setDraft(next);
       composerKit.onChangeText(next);
       setTimeout(() => inputRef.current?.focus(), 40);
@@ -813,6 +824,12 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setShowAddSchedule(true);
   }, []);
 
+  const openSearchModal = useCallback(() => {
+    setSearchQuery('');
+    setSearchResults([]);
+    setShowSearchModal(true);
+  }, []);
+
   useBotChatKeyCommands({
     isFocused,
     anyModalOpen,
@@ -820,20 +837,13 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     canSend,
     canCreateSession,
     onSend: () => void handleSend(),
-    onOpenSearch: () => {
-      setSearchQuery('');
-      setSearchResults([]);
-      setShowSearchModal(true);
-    },
+    onOpenSearch: openSearchModal,
     onCreateSession: () => void handleCreateSession(),
   });
 
   const handleHeaderBackOrToggleSidebar = useCallback(() => {
-    if (shell.geometry.showRail) {
-      shell.toggleSidebar();
-    } else {
-      router.back();
-    }
+    if (shell.geometry.showRail) shell.toggleSidebar();
+    else router.back();
   }, [router, shell]);
   const handleOpenSessions = useCallback(() => setShowSessions(true), []);
   const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);
@@ -876,6 +886,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onLoadOlder={handleLoadOlderCb}
             onPickStarterPrompt={handlePickStarterPrompt}
             onQuoteMessage={msgActions.handleQuoteMessage}
+            onQuoteSelection={msgActions.handleQuoteSelection}
+            onSideQuestionSelection={textSelection.handleSideQuestionSelection}
             onEditMessage={msgActions.handleEditMessage}
             onRegenerateMessage={msgActions.handleRegenerateMessage}
             onOpenMessageMore={msgActions.handleOpenMessageMore}
@@ -1051,11 +1063,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
           showWorkspaceFiles: Boolean(bot?.hasWorkspace && canReadWorkspace),
           canSwitchModel,
           onOpenInspector: () => void handleOpenInspector(),
-          onOpenSearch: () => {
-            setSearchQuery('');
-            setSearchResults([]);
-            setShowSearchModal(true);
-          },
+          onOpenSearch: openSearchModal,
           onOpenFiles: () => setShowWorkspaceFiles(true),
           onOpenModelPicker: () => void handleOpenModelPicker(),
         })}
@@ -1152,16 +1160,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         setShowAddSchedule={setShowAddSchedule}
         editingSchedule={editingSchedule}
         setEditingSchedule={setEditingSchedule}
-        sideQuestionAnchor={sideQuestionAnchor}
-        retainedSideQuestionAnchor={retainedSideQuestionAnchor}
-        setSideQuestionAnchor={setSideQuestionAnchor}
-        clearRetainedSideQuestionAnchor={clearRetainedSideQuestionAnchor}
-        sideQuestionInput={sideQuestionInput}
-        setSideQuestionInput={setSideQuestionInput}
-        sideQuestionAnswer={sideQuestionAnswer}
-        setSideQuestionAnswer={setSideQuestionAnswer}
-        sideQuestionBusy={sideQuestionBusy}
-        setSideQuestionBusy={setSideQuestionBusy}
+        {...textSelection.modalProps}
         showCreateGroupFromBot={showCreateGroupFromBot}
         setShowCreateGroupFromBot={setShowCreateGroupFromBot}
         rewindPreview={rewindPreview}

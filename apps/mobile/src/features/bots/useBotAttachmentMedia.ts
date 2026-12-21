@@ -637,6 +637,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     });
   }, []);
 
+  const voiceDictatedRef = useRef(false);
   const stopVoiceDictation = useCallback(() => {
     voiceCtrlRef.current?.stop();
   }, []);
@@ -649,6 +650,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       language,
       onTranscript: (text) => {
         if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
+        if (text.trim()) voiceDictatedRef.current = true;
         setDraft(text);
       },
       onKeyboardFallback: () => {
@@ -712,5 +714,6 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     removeAttachment,
     handleVoiceToggle,
     stopVoiceDictation,
+    voiceDictatedRef,
   };
 }
