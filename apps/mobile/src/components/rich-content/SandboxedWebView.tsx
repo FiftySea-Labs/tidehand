@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 
@@ -10,9 +10,11 @@ import { useMobileLanguage } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
 import {
+  createWebViewLifetimeGuard,
   createWebViewRecoveryMachine,
   getSharedAndroidWebViewPool,
   WEBVIEW_MEMORY_STORAGE_SHIM_JS,
+  type WebViewLifetimeGuard,
   type WebViewSlotPriority,
 } from './webViewBudget';
 
@@ -54,6 +56,27 @@ function bindAndroidBackgroundLifecycle(): void {
  *   before page scripts when `domStorageEnabled={false}` so interactive HTML
  *   previews never crash with `SecurityError`.
  */
+function resolveWebViewSourceKey(source: WebViewProps['source']): string {
+  if (!source || typeof source !== 'object') return '';
+  if ('uri' in source && typeof source.uri === 'string') return `uri:${source.uri}`;
+  if ('html' in source && typeof source.html === 'string') {
+    const html = source.html;
+    return `html:${html.length}:${html.slice(0, 64)}:${html.slice(-64)}`;
+  }
+  return '';
+}
+
+function useWebViewLifetime(sourceKey: string, remountKey: number): WebViewLifetimeGuard {
+  const controller = useMemo(() => createWebViewLifetimeGuard(), [sourceKey, remountKey]);
+  useLayoutEffect(() => {
+    controller.activate();
+    return () => {
+      controller.deactivate();
+    };
+  }, [controller]);
+  return controller.guard;
+}
+
 export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, SandboxedWebViewProps>(
   function SandboxedWebView(props, ref): React.ReactElement {
     const {
@@ -64,6 +87,7 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
       onSlotAvailabilityChange,
       maxAutoRemounts = 1,
       onLoadEnd,
+      onError,
       onRenderProcessGone,
       onContentProcessDidTerminate,
       injectedJavaScriptBeforeContentLoaded,
@@ -89,11 +113,23 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
     const [remountKey, setRemountKey] = useState(0);
     const [crashed, setCrashed] = useState(false);
     const [hasSlot, setHasSlot] = useState(() => !isAndroid);
+    const sourceKey = resolveWebViewSourceKey(rest.source);
+    const prevSourceKeyRef = useRef(sourceKey);
+    const lifetime = useWebViewLifetime(sourceKey, remountKey);
     const prevHasSlotRef = useRef(hasSlot);
     const onSlotReleasedRef = useRef(onSlotReleased);
     onSlotReleasedRef.current = onSlotReleased;
     const onSlotAvailabilityChangeRef = useRef(onSlotAvailabilityChange);
     onSlotAvailabilityChangeRef.current = onSlotAvailabilityChange;
+
+    // Reset crash fallback state whenever the caller supplies a different document source.
+    useEffect(() => {
+      if (prevSourceKeyRef.current !== sourceKey) {
+        prevSourceKeyRef.current = sourceKey;
+        recoveryRef.current?.reset();
+        setCrashed(false);
+      }
+    }, [sourceKey]);
 
     useEffect(() => {
       if (prevHasSlotRef.current && !hasSlot) {
@@ -194,14 +230,21 @@ export const SandboxedWebView = React.forwardRef<SandboxedWebViewHandle, Sandbox
         domStorageEnabled={domStorageEnabled}
         injectedJavaScriptBeforeContentLoaded={effectiveInjectedBeforeLoad}
         onLoadEnd={(event) => {
+          if (!lifetime.isCurrent()) return;
           recoveryRef.current?.reset();
           onLoadEnd?.(event);
         }}
+        onError={(event) => {
+          if (!lifetime.isCurrent()) return;
+          onError?.(event);
+        }}
         onRenderProcessGone={(event) => {
+          if (!lifetime.finish()) return;
           onRenderProcessGone?.(event);
           handleProcessTerminated();
         }}
         onContentProcessDidTerminate={(event) => {
+          if (!lifetime.finish()) return;
           onContentProcessDidTerminate?.(event);
           handleProcessTerminated();
         }}

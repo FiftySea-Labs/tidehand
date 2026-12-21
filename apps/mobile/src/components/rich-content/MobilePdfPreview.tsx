@@ -2,7 +2,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { loadPdfWebViewRuntime, type PdfWebViewRuntime } from '../../features/media/pdfRuntimeAsset';
+import { loadPdfCMapBase64, loadPdfWebViewRuntime, type PdfWebViewRuntime } from '../../features/media/pdfRuntimeAsset';
 import {
   buildPdfWebViewHtml,
   isPdfWebViewNavigationAllowed,
@@ -297,6 +297,24 @@ export function MobilePdfPreview(props: {
       }
       if (msg.type === 'selection') {
         setSelectedQuote(msg.text.trim().length >= 2 ? { text: msg.text, page: msg.page || 1 } : null);
+        return;
+      }
+      if (msg.type === 'cmapRequest') {
+        const reqId = msg.reqId;
+        const filename = msg.filename;
+        void loadPdfCMapBase64(filename)
+          .then((base64) => {
+            if (!mountedRef.current) return;
+            if (base64) {
+              sendCommand({ type: 'cmapResponse', reqId, base64 });
+            } else {
+              sendCommand({ type: 'cmapResponse', reqId, error: 'CMAP_NOT_FOUND' });
+            }
+          })
+          .catch(() => {
+            if (!mountedRef.current) return;
+            sendCommand({ type: 'cmapResponse', reqId, error: 'CMAP_LOAD_FAILED' });
+          });
         return;
       }
       if (msg.type === 'error') {

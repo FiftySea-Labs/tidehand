@@ -11,6 +11,7 @@ import type { MobileChatAttachment, MobileChatMessage } from './botChatStore';
 
 export const DURABLE_OUTBOX_KEY_PREFIX = 'tidehand:durable-outbox:v1:';
 export const ACCEPTED_OUTBOX_ENTRY_TTL_MS = 10 * 60_000;
+export const MAX_UPLOAD_RETRY_ATTEMPTS = 3;
 const MAX_ENTRIES_PER_HOST = 200;
 
 export type DurableOutboxStatus = 'queued_offline' | 'sending' | 'failed';
@@ -625,6 +626,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     return updateEntry(id, (entry) => ({
       ...entry,
       status: 'queued_offline',
+      attempts: 0,
       lastError: undefined,
       lastErrorCode: undefined,
     }));
@@ -762,7 +764,18 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
         } catch (err) {
           if (!getEntry(sending.id)) continue;
           const info = extractOutboxErrorInfo(err);
+          const hasAttachments =
+            (sending.attachmentIds?.length ?? 0) > 0 || (sending.attachmentPreviews?.length ?? 0) > 0;
           if (isTransientOutboxError(err)) {
+            if (hasAttachments && sending.attempts + 1 >= MAX_UPLOAD_RETRY_ATTEMPTS) {
+              await markFailed(
+                sending.id,
+                formatOutboxFailureText(err, language),
+                info.code ?? 'UPLOAD_RETRY_EXHAUSTED',
+              );
+              failed += 1;
+              continue;
+            }
             await markQueuedOffline(sending.id, info.message, info.code);
             deferred += 1;
             // Halt flushing the remainder of this session queue to preserve strict FIFO order.

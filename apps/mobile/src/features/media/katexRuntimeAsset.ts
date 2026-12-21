@@ -74,6 +74,14 @@ export async function loadKatexWebViewRuntime(): Promise<KatexWebViewRuntime> {
 }
 
 /**
+ * Releases the in-memory inflated KaTeX runtime bundle under OS memory pressure.
+ * Next math formula render lazily re-inflates from the bundled `.cgz` asset.
+ */
+export function clearKatexRuntimeCache(): void {
+  cachedRuntime = null;
+}
+
+/**
  * Test-only override for deterministic unit tests without Metro/Expo asset resolution.
  */
 export function setKatexWebViewRuntimeForTest(override: KatexWebViewRuntime | null): void {

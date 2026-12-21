@@ -5,8 +5,18 @@ export interface PdfWebViewRuntime {
   css: string;
 }
 
+export interface PdfCMapBundle {
+  version: string;
+  license: string;
+  entries: Record<string, string>;
+}
+
+const SAFE_CMAP_FILENAME_RE = /^[A-Za-z0-9._-]{1,80}\.bcmap$/;
+
 let cachedRuntime: PdfWebViewRuntime | null = null;
 let inflightLoad: Promise<PdfWebViewRuntime> | null = null;
+let cachedCMapBundle: PdfCMapBundle | null = null;
+let inflightCMapLoad: Promise<PdfCMapBundle> | null = null;
 
 /**
  * Decodes a standard Base64 string into raw bytes without relying on Node `Buffer`.
@@ -94,9 +104,101 @@ export async function loadPdfWebViewRuntime(): Promise<PdfWebViewRuntime> {
 }
 
 /**
+ * Validates that a requested PDF.js CMap filename is a safe `.bcmap` basename.
+ */
+export function isSafePdfCMapFilename(filename: string): boolean {
+  return typeof filename === 'string' && SAFE_CMAP_FILENAME_RE.test(filename);
+}
+
+/**
+ * Inflates a gzipped `{ version, license, entries }` CMap archive via `fflate.gunzipSync`.
+ */
+export function inflatePdfCMapBytes(gzipped: Uint8Array): PdfCMapBundle {
+  const jsonText = strFromU8(gunzipSync(gzipped));
+  const parsed = JSON.parse(jsonText) as Partial<PdfCMapBundle> | null;
+  if (!parsed || typeof parsed.entries !== 'object' || parsed.entries === null) {
+    throw new Error('INVALID_PDF_CMAP_PAYLOAD');
+  }
+  const entries: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed.entries)) {
+    if (isSafePdfCMapFilename(key) && typeof value === 'string' && value.length > 0) {
+      entries[key] = value;
+    }
+  }
+  if (Object.keys(entries).length === 0) {
+    throw new Error('INVALID_PDF_CMAP_PAYLOAD');
+  }
+  return {
+    version: typeof parsed.version === 'string' ? parsed.version : 'unknown',
+    license: typeof parsed.license === 'string' ? parsed.license : '',
+    entries,
+  };
+}
+
+/**
+ * Lazily loads and caches the bundled zero-egress PDF.js CMap archive
+ * (`assets/webview-runtimes/pdf-cmaps.cgz`) on first non-embedded CJK font request.
+ */
+export async function loadPdfCMapBundle(): Promise<PdfCMapBundle> {
+  if (cachedCMapBundle) return cachedCMapBundle;
+  if (inflightCMapLoad) return inflightCMapLoad;
+
+  inflightCMapLoad = (async () => {
+    const { Asset } = require('expo-asset') as typeof import('expo-asset');
+    const FileSystem = require('expo-file-system') as typeof import('expo-file-system');
+    const cmapModule = require('../../../assets/webview-runtimes/pdf-cmaps.cgz') as number;
+
+    const asset = Asset.fromModule(cmapModule);
+    if (!asset.localUri) {
+      await asset.downloadAsync();
+    }
+    const localUri = asset.localUri ?? asset.uri;
+    if (!localUri) {
+      throw new Error('PDF_CMAP_ASSET_UNAVAILABLE');
+    }
+    const base64 = await FileSystem.readAsStringAsync(localUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    const inflated = inflatePdfCMapBytes(decodeBase64ToBytes(base64));
+    cachedCMapBundle = inflated;
+    return inflated;
+  })().finally(() => {
+    inflightCMapLoad = null;
+  });
+
+  return inflightCMapLoad;
+}
+
+/**
+ * Looks up a single Base64-encoded `.bcmap` binary by safe filename for on-demand WebView transfer.
+ */
+export async function loadPdfCMapBase64(filename: string): Promise<string | null> {
+  if (!isSafePdfCMapFilename(filename)) return null;
+  const bundle = await loadPdfCMapBundle();
+  return bundle.entries[filename] ?? null;
+}
+
+/**
+ * Releases in-memory inflated PDF runtime and CMap caches under OS memory pressure.
+ * Subsequent PDF opens lazily re-inflate from bundled `.cgz` assets.
+ */
+export function clearPdfRuntimeCaches(): void {
+  cachedRuntime = null;
+  cachedCMapBundle = null;
+}
+
+/**
  * Test-only override for deterministic unit tests without Metro/Expo asset resolution.
  */
 export function setPdfWebViewRuntimeForTest(override: PdfWebViewRuntime | null): void {
   cachedRuntime = override;
   inflightLoad = null;
+}
+
+/**
+ * Test-only override for deterministic CMap bridge tests.
+ */
+export function setPdfCMapBundleForTest(override: PdfCMapBundle | null): void {
+  cachedCMapBundle = override;
+  inflightCMapLoad = null;
 }

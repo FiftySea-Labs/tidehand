@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { inflatePdfRuntimeBytes } from './pdfRuntimeAsset';
+import {
+  clearPdfRuntimeCaches,
+  inflatePdfCMapBytes,
+  inflatePdfRuntimeBytes,
+  isSafePdfCMapFilename,
+  loadPdfCMapBase64,
+  setPdfCMapBundleForTest,
+} from './pdfRuntimeAsset';
 import {
   buildPdfWebViewHtml,
   escapeInlineScriptContent,
@@ -477,12 +484,123 @@ describe('pdfWebViewHtml', () => {
     assert.ok(html.includes('programmaticScrollUntil'));
   });
 
-  it('inflates the real bundled pdf.cgz artifact cleanly', () => {
+  it('inflates the real bundled pdf.cgz and pdf-cmaps.cgz artifacts cleanly', async () => {
     const assetPath = path.resolve(process.cwd(), 'assets/webview-runtimes/pdf.cgz');
     const raw = fs.readFileSync(assetPath);
     const runtime = inflatePdfRuntimeBytes(new Uint8Array(raw));
     assert.ok(runtime.js.includes('pdfjsLib'));
     assert.ok(runtime.js.includes('pdfjsWorker'));
     assert.ok(runtime.css.includes('.pdf-page'));
+
+    const cmapsPath = path.resolve(process.cwd(), 'assets/webview-runtimes/pdf-cmaps.cgz');
+    const cmapsRaw = fs.readFileSync(cmapsPath);
+    const cmapBundle = inflatePdfCMapBytes(new Uint8Array(cmapsRaw));
+    assert.ok(Object.keys(cmapBundle.entries).length >= 160);
+    assert.ok(typeof cmapBundle.entries['UniGB-UCS2-H.bcmap'] === 'string');
+    assert.ok(typeof cmapBundle.entries['UniCNS-UCS2-H.bcmap'] === 'string');
+    assert.ok(typeof cmapBundle.entries['UniJIS-UCS2-H.bcmap'] === 'string');
+    assert.ok(typeof cmapBundle.entries['UniKS-UCS2-H.bcmap'] === 'string');
+    assert.equal(isSafePdfCMapFilename('UniGB-UCS2-H.bcmap'), true);
+    assert.equal(isSafePdfCMapFilename('../secret.bcmap'), false);
+    assert.equal(isSafePdfCMapFilename('UniGB-UCS2-H.txt'), false);
+
+    setPdfCMapBundleForTest(cmapBundle);
+    try {
+      const gb = await loadPdfCMapBase64('UniGB-UCS2-H.bcmap');
+      assert.ok(gb && gb.length > 20);
+      assert.equal(await loadPdfCMapBase64('../UniGB-UCS2-H.bcmap'), null);
+    } finally {
+      clearPdfRuntimeCaches();
+    }
+  });
+
+  it('wires BinaryDataFactory + useSystemFonts and resolves cmapRequest/cmapResponse over the WebView bridge', async () => {
+    assert.deepEqual(
+      parsePdfWebViewMessage(JSON.stringify({ type: 'cmapRequest', reqId: 7, filename: 'UniGB-UCS2-H.bcmap' })),
+      {
+        type: 'cmapRequest',
+        reqId: 7,
+        filename: 'UniGB-UCS2-H.bcmap',
+      },
+    );
+    assert.equal(
+      parsePdfWebViewMessage(JSON.stringify({ type: 'cmapRequest', reqId: 7, filename: '../etc/passwd.bcmap' })),
+      null,
+    );
+
+    const html = buildPdfWebViewHtml({
+      runtime: { js: '', css: '' },
+      title: 'CJK.pdf',
+      themeVars: { background: '#fff', text: '#111', muted: '#666', accent: '#c94630' },
+    });
+    assert.ok(html.includes('useSystemFonts: true'));
+    assert.ok(html.includes('cMapPacked: true'));
+    assert.ok(html.includes('BinaryDataFactory: TideHandBinaryDataFactory'));
+
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const viewerJs = scripts[1]!;
+    const posted: Array<Record<string, unknown>> = [];
+    type BinaryFactoryCtor = new () => { fetch: (req: { kind: string; filename: string }) => Promise<Uint8Array> };
+    const captured: { factoryCtor: BinaryFactoryCtor | null } = { factoryCtor: null };
+
+    const mockViewport = {
+      clientWidth: 390,
+      clientHeight: 800,
+      scrollTop: 0,
+      addEventListener: () => {},
+    };
+    const mockPages = { style: { transform: '' }, innerHTML: '', appendChild: () => {} };
+    const mockWindow: Record<string, unknown> = {
+      innerWidth: 390,
+      devicePixelRatio: 2,
+      ReactNativeWebView: { postMessage: (raw: string) => posted.push(JSON.parse(raw) as Record<string, unknown>) },
+      addEventListener: () => {},
+      pdfjsLib: {
+        GlobalWorkerOptions: { workerSrc: '' },
+        getDocument: (opts: { BinaryDataFactory?: BinaryFactoryCtor }) => {
+          captured.factoryCtor = opts.BinaryDataFactory ?? null;
+          return { promise: new Promise(() => {}), destroy: () => {} };
+        },
+      },
+    };
+    const mockDocument = {
+      getElementById: (id: string) => (id === 'viewport' ? mockViewport : id === 'pages' ? mockPages : null),
+      addEventListener: () => {},
+    };
+
+    const runViewer = new Function('window', 'document', 'requestAnimationFrame', viewerJs);
+    runViewer(mockWindow, mockDocument, (fn: () => void) => {
+      fn();
+      return 1;
+    });
+
+    const cmd = mockWindow.__pdfViewerCmd as (payload: Record<string, unknown>) => void;
+    cmd({ type: 'loadPdf', base64: Buffer.from('%PDF-1.7 cjk').toString('base64') });
+    assert.ok(captured.factoryCtor, 'getDocument must receive BinaryDataFactory');
+
+    const factory = new captured.factoryCtor();
+    await assert.rejects(() => factory.fetch({ kind: 'standardFontDataUrl', filename: 'FoxitSerif.pfb' }));
+    await assert.rejects(() => factory.fetch({ kind: 'cMapUrl', filename: '../bad.bcmap' }));
+
+    const cmapPromise = factory.fetch({ kind: 'cMapUrl', filename: 'UniGB-UCS2-H.bcmap' });
+    const reqMsg = posted.find((m) => m.type === 'cmapRequest');
+    assert.ok(reqMsg);
+    assert.equal(reqMsg.filename, 'UniGB-UCS2-H.bcmap');
+
+    const payloadBytes = new Uint8Array([1, 2, 3, 4]);
+    cmd({
+      type: 'cmapResponse',
+      reqId: reqMsg.reqId,
+      base64: Buffer.from(payloadBytes).toString('base64'),
+    });
+
+    const resolved = await cmapPromise;
+    assert.deepEqual([...resolved], [1, 2, 3, 4]);
+
+    // Second fetch hits in-memory cmapCache without posting another bridge request.
+    const prevCount = posted.filter((m) => m.type === 'cmapRequest').length;
+    const cached = await factory.fetch({ kind: 'cMapUrl', filename: 'UniGB-UCS2-H.bcmap' });
+    assert.deepEqual([...cached], [1, 2, 3, 4]);
+    assert.equal(posted.filter((m) => m.type === 'cmapRequest').length, prevCount);
   });
 });

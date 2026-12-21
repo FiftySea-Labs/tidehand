@@ -2,9 +2,15 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import * as Network from 'expo-network';
 import type { MobileNetworkKind, RelayEnvironment } from '@tidehand/remote-protocol';
+import { resetRichContentCacheStats } from '../../features/bots/richContentCache';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
+import { clearKatexRuntimeCache } from '../../features/media/katexRuntimeAsset';
+import { clearMermaidRuntimeCache } from '../../features/media/mermaidRuntimeAsset';
+import { clearPdfRuntimeCaches } from '../../features/media/pdfRuntimeAsset';
+import { createMobileMemoryPressureController, pruneIdleSessionMessages } from '../../features/memory/memoryPressure';
+import { useChatStore, useRunStreamStore } from '../../stores/remoteStores';
 import {
   createHostPushRegistrationDeduplicator,
   type createNativePushSealBridge,
@@ -126,10 +132,45 @@ export function useOsAndPushLifecycle(params: {
 
     let appStateSeq = 0;
     let latestMappedState = mapAppState(AppState.currentState);
+    const memoryPressure = createMobileMemoryPressureController({
+      getAppState: () => latestMappedState,
+      onEvict: () => {
+        // Release idle cached chat sessions while preserving every session with an active
+        // streaming run or pending outbox/queued activity.
+        const protectedSessions = new Set<string>();
+        const runState = useRunStreamStore.getState();
+        for (const target of Object.values(runState.runTargets)) {
+          if ('sessionId' in target && typeof target.sessionId === 'string' && target.sessionId) {
+            protectedSessions.add(target.sessionId);
+          }
+        }
+        const chatState = useChatStore.getState();
+        for (const [sessionId, queued] of Object.entries(chatState.queuedBySession)) {
+          if (queued.length > 0) protectedSessions.add(sessionId);
+        }
+        for (const [sessionId, msgs] of Object.entries(chatState.messagesBySession)) {
+          if (msgs.some((m) => m.pending || m.outboxEntryId)) {
+            protectedSessions.add(sessionId);
+          }
+        }
+        const { next, evictedCount } = pruneIdleSessionMessages(chatState.messagesBySession, protectedSessions);
+        if (evictedCount > 0) {
+          chatState.patch({ messagesBySession: next });
+        }
+        resetRichContentCacheStats();
+        clearPdfRuntimeCaches();
+        clearMermaidRuntimeCache();
+        clearKatexRuntimeCache();
+      },
+    });
+    const memWarningSub = AppState.addEventListener('memoryWarning', () => {
+      memoryPressure.onMemoryWarning();
+    });
     const offAppState = subscribeEffectiveAppState((next) => {
       const mapped = mapAppState(next);
       const seq = ++appStateSeq;
       latestMappedState = mapped;
+      memoryPressure.onAppStateChange(mapped);
       lanDiscovery.setEnvironment({ appState: mapped });
       if (mapped === 'active') {
         clearFormatCaches();
@@ -163,6 +204,7 @@ export function useOsAndPushLifecycle(params: {
     return () => {
       mounted = false;
       netSub.remove();
+      memWarningSub.remove();
       offAppState();
       lanDiscovery.dispose();
       if (lanDiscoveryRef && lanDiscoveryRef.current === lanDiscovery) {
