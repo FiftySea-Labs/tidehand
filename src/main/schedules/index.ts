@@ -832,10 +832,15 @@ export function createScheduler(
     },
     'schedules.preview': (input) => {
       const timing = readTiming(input);
+      const endAt =
+        typeof input.endAt === 'number' && Number.isFinite(input.endAt) && input.endAt > 0 ? input.endAt : undefined;
       const next: number[] = [];
       let point = nextPoint(timing, now());
       for (let i = 0; i < 12 && point && next.length < 4; i++) {
-        if (point.scheduledForUtc !== undefined) next.push(point.scheduledForUtc);
+        if (point.scheduledForUtc !== undefined) {
+          if (endAt !== undefined && point.scheduledForUtc >= endAt) break;
+          next.push(point.scheduledForUtc);
+        }
         point = nextPoint(timing, point.at);
       }
       return { nextAt: next[0], next };

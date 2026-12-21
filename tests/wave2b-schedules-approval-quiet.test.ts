@@ -84,6 +84,24 @@ describe('Wave 2B: temporary schedule endAt, schedule_complete, 7d cleanup & rec
         assert.equal(saved.endAt, endAt);
         assert.equal(saved.enabled, true);
 
+        // 2b. schedules.preview respects endAt and omits slots at or after endAt.
+        const previewLimited = scheduler.handlers['schedules.preview']!({
+          frequency: 'interval',
+          intervalMinutes: 30,
+          timeZone: 'UTC',
+          endAt,
+        }) as { nextAt?: number; next: number[] };
+        assert.equal(previewLimited.next.length, 1);
+        assert.ok(previewLimited.next[0]! < endAt);
+        const previewExhausted = scheduler.handlers['schedules.preview']!({
+          frequency: 'interval',
+          intervalMinutes: 30,
+          timeZone: 'UTC',
+          endAt: clock + 10 * 60_000,
+        }) as { nextAt?: number; next: number[] };
+        assert.equal(previewExhausted.next.length, 0);
+        assert.equal(previewExhausted.nextAt, undefined);
+
         // 3. Agent ratchet: may shorten, may NOT extend or remove or convert to once.
         assert.equal(
           resolveValidatedScheduleEndAt({

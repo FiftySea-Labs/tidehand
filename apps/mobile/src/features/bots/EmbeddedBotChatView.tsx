@@ -477,6 +477,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     resolveMessageSelectableText: msgActions.resolveMessageSelectableText,
     onQuoteSelection: msgActions.handleQuoteSelection,
     queueModalAfterDismiss,
+    onBlurDismissExtra: msgActions.setActionMenuMsg,
   });
 
   const anyModalOpen =

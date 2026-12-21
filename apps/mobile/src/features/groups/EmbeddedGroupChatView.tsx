@@ -1181,7 +1181,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         onResolveImageUri={handleResolveGroupImageUri}
       />
       <MobileTextSelectionSheet
-        request={groupSelection.selectionSheetRequest}
+        request={isFocused ? groupSelection.selectionSheetRequest : null}
         language={language}
         onClose={groupSelection.closeSelectionSheet}
         onDismiss={() => modalTransitionRef.current.notifyDismissed()}

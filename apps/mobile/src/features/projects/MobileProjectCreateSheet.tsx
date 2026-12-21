@@ -10,6 +10,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Reicon } from '../../components/Reicon';
@@ -42,6 +43,8 @@ export function MobileProjectCreateSheet(props: {
   onClose: () => void;
 }) {
   const { theme, language, bots } = props;
+  const { width: windowWidth } = useWindowDimensions();
+  const isWideSheet = windowWidth >= 700;
   const c = theme.colors;
   const activeBots = bots.filter((b) => !b.archived);
 
@@ -141,14 +144,29 @@ export function MobileProjectCreateSheet(props: {
     <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={[styles.backdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}
+        style={[
+          styles.backdrop,
+          isWideSheet ? styles.backdropCentered : null,
+          { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet },
+        ]}
       >
         <Pressable style={StyleSheet.absoluteFill} onPress={props.onClose} />
-        <View style={[styles.card, { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder }]}>
+        <View
+          style={[
+            styles.card,
+            isWideSheet ? styles.cardWide : null,
+            { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder },
+          ]}
+        >
           <View style={[styles.head, { borderBottomColor: c.border }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               {step === 'details' ? (
-                <Pressable onPress={() => setStep('folder')} hitSlop={8}>
+                <Pressable
+                  onPress={() => setStep('folder')}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={tMobile(language, 'mobile.onboarding.voyage.previous')}
+                >
                   <Reicon name="back" color={c.text} size={15} boxSize={18} />
                 </Pressable>
               ) : null}
@@ -159,7 +177,12 @@ export function MobileProjectCreateSheet(props: {
                 )}
               </Text>
             </View>
-            <Pressable onPress={props.onClose} hitSlop={8}>
+            <Pressable
+              onPress={props.onClose}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'mobile.projects.close')}
+            >
               <Reicon name="x" color={c.muted} size={16} boxSize={20} />
             </Pressable>
           </View>
@@ -461,12 +484,18 @@ export function MobileProjectCreateSheet(props: {
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end' },
+  backdropCentered: { justifyContent: 'center', alignItems: 'center', padding: 24 },
   card: {
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
     maxHeight: '86%',
     paddingBottom: 24,
+  },
+  cardWide: {
+    width: '100%',
+    maxWidth: 600,
+    borderRadius: 20,
   },
   head: {
     flexDirection: 'row',

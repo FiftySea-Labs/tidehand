@@ -937,3 +937,149 @@
   color: var(--text);
   font-size: 13px;
 }
+
+/* Outbound MCP Server (Settings -> Remote Access) */
+.outbound-mcp-head-copy {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.outbound-mcp-head-copy > h3 {
+  margin: 0;
+}
+.outbound-mcp-head-copy > p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.outbound-mcp-endpoint-row {
+  flex-wrap: wrap;
+}
+.outbound-mcp-endpoint-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 400;
+}
+.outbound-mcp-code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  color: var(--text);
+  word-break: break-all;
+}
+.outbound-mcp-card {
+  margin-top: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.outbound-mcp-token-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+.outbound-mcp-token-code {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--field-line);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+  word-break: break-all;
+  user-select: all;
+}
+.outbound-mcp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.outbound-mcp-group-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.outbound-mcp-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.outbound-mcp-subgrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-left: 22px;
+}
+.outbound-mcp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text);
+  cursor: pointer;
+}
+.outbound-mcp-check-all {
+  font-weight: 500;
+}
+.outbound-mcp-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.outbound-mcp-check code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+.outbound-mcp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.outbound-mcp-form-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+.outbound-mcp-grants {
+  margin-top: 12px;
+}
+.outbound-mcp-grant-row {
+  flex-wrap: wrap;
+}
+.outbound-mcp-grant-main {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.outbound-mcp-grant-main > strong {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.outbound-mcp-grant-meta {
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.outbound-mcp-grant-meta code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}

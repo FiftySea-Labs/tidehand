@@ -42,10 +42,24 @@ export function ProjectStudioLanding(props: {
     if (!r?.hasPendingItems || dismissedIds().has(props.project.id)) return [];
     const parts: string[] = [];
     if (r.pendingAutomationsCount > 0) {
-      parts.push(t('desktop.projects.packPreviewAutomations', { count: r.pendingAutomationsCount }));
+      parts.push(
+        t(
+          r.pendingAutomationsCount === 1
+            ? 'desktop.projects.packPreviewAutomationSingular'
+            : 'desktop.projects.packPreviewAutomations',
+          { count: r.pendingAutomationsCount },
+        ),
+      );
     }
     if (r.missingRecommendedPlugins.length > 0) {
-      parts.push(t('desktop.projects.packPreviewPlugins', { count: r.missingRecommendedPlugins.length }));
+      parts.push(
+        t(
+          r.missingRecommendedPlugins.length === 1
+            ? 'desktop.projects.packPreviewPluginSingular'
+            : 'desktop.projects.packPreviewPlugins',
+          { count: r.missingRecommendedPlugins.length },
+        ),
+      );
     }
     if (r.needsLanGuidance) {
       parts.push(t('desktop.projects.readinessLanHint'));

@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
+import { useIsFocused } from '@react-navigation/native';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRetainedModalValue } from '../../components/SafeModal';
 import type { MobileTextSelectionRequest } from '../../components/selection/MobileTextSelectionSheet';
 import type { MobileChatMessage } from './botChatStore';
@@ -13,6 +14,7 @@ export interface UseBotTextSelectionOptions {
   resolveMessageSelectableText: (msg: MobileChatMessage) => string;
   onQuoteSelection: (msg: MobileChatMessage, excerpt: string) => void;
   queueModalAfterDismiss: (openNext: () => void) => void;
+  onBlurDismissExtra?: (val: null) => void;
 }
 
 /**
@@ -30,7 +32,9 @@ export function useBotTextSelection(options: UseBotTextSelectionOptions) {
     resolveMessageSelectableText,
     onQuoteSelection,
     queueModalAfterDismiss,
+    onBlurDismissExtra,
   } = options;
+  const isFocused = useIsFocused();
 
   const [sideQuestionAnchor, setSideQuestionAnchor] = useState<MobileChatMessage | null>(null);
   const [sideQuestionExcerpt, setSideQuestionExcerpt] = useState<string | null>(null);
@@ -95,6 +99,14 @@ export function useBotTextSelection(options: UseBotTextSelectionOptions) {
   );
 
   const closeSelectionSheet = useCallback(() => setSelectionSheetRequest(null), []);
+
+  useEffect(() => {
+    if (isFocused) return;
+    setSideQuestionAnchor(null);
+    setSideQuestionExcerpt(null);
+    setSelectionSheetRequest(null);
+    onBlurDismissExtra?.(null);
+  }, [isFocused, onBlurDismissExtra]);
 
   return {
     sideQuestionAnchor,
