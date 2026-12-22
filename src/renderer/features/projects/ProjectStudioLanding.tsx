@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ProjectReadinessSummary } from '../../../shared/plugins';
 import type { ProjectQuickAction } from '../../../shared/projects';
+import { resolveScenarioPackLabel } from '../../../shared/scenario-packs';
 import { createHostQuery } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -27,7 +28,7 @@ export function ProjectStudioLanding(props: {
   onSelectEntry?: (sel: ProjectActiveSelection) => void;
   onOpenSettings?: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const [dismissedIds, setDismissedIds] = createSignal<ReadonlySet<string>>(new Set());
 
@@ -182,7 +183,9 @@ export function ProjectStudioLanding(props: {
                   <span class="project-studio-action-icon">
                     <Icon name={iconForQuickAction(qa)} size="sm" />
                   </span>
-                  <span class="project-studio-action-label">{qa.label}</span>
+                  <span class="project-studio-action-label">
+                    {resolveScenarioPackLabel(language(), qa.labelKey, qa.label)}
+                  </span>
                   <span class="project-studio-action-arrow" aria-hidden="true">
                     <Icon name="next" size="xs" />
                   </span>

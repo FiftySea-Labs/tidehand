@@ -258,11 +258,25 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         throw new HostError('INVALID_FIELD', { field: 'kind' });
       }
       const access = resolveCallerAccess(input, project.id);
+      const templateId = optionalText(input.templateId, 'templateId', 64);
+      const rawVars = input.templateVars;
+      const templateVars =
+        rawVars && typeof rawVars === 'object' && !Array.isArray(rawVars)
+          ? Object.fromEntries(
+              Object.entries(rawVars as Record<string, unknown>)
+                .filter(([, v]) => typeof v === 'string')
+                .map(([k, v]) => [k, String(v)]),
+            )
+          : undefined;
+      const onExists = input.onExists === 'open_or_append' ? 'open_or_append' : undefined;
       const res = createProjectEntry(project, {
         parentRelDir: optionalText(input.parentRelDir, 'parentRelDir', 600),
-        name: text(input.name, 'name', 160),
+        name: templateId ? (optionalText(input.name, 'name', 160) ?? '') : text(input.name, 'name', 160),
         kind: kindRaw,
         initialContent: typeof input.initialContent === 'string' ? input.initialContent : undefined,
+        ...(templateId ? { templateId } : {}),
+        ...(templateVars ? { templateVars } : {}),
+        ...(onExists ? { onExists } : {}),
         isRemote: access.isRemote,
         isOwner: access.isOwner,
         excludedSubdirs: access.excludedSubdirs,

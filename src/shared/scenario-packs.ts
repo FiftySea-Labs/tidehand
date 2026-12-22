@@ -15,7 +15,13 @@ import {
   type SupportedLocale,
 } from '@tidehand/i18n';
 import type { Item } from './host';
-import type { ProjectAutomationsManifestV1, ProjectDirectoryPropertySchema, ProjectQuickAction } from './projects';
+import type {
+  ProjectAutomationsManifestV1,
+  ProjectDailyNoteConfig,
+  ProjectDirectoryPropertySchema,
+  ProjectDocumentTemplate,
+  ProjectQuickAction,
+} from './projects';
 
 export const SCENARIO_PACK_SCHEMA_VERSION = 1;
 
@@ -58,10 +64,25 @@ export interface ScenarioPackScaffold {
   readonly immutableDirs: readonly string[];
   readonly inboxDir?: string;
   readonly assetsDir?: string;
+  readonly dailyNote?: ProjectDailyNoteConfig;
+  readonly documentTemplates?: readonly ProjectDocumentTemplate[];
   readonly instructionsMarkdown?: string;
   readonly seedFiles?: readonly ScenarioPackSeedFile[];
+  readonly memorySeedFiles?: readonly ScenarioPackSeedFile[];
   readonly propertySchemas?: Readonly<Record<string, ProjectDirectoryPropertySchema>>;
   readonly actions: readonly ProjectQuickAction[];
+}
+
+export interface ScenarioPackFocusMode {
+  readonly id: string;
+  readonly label: string;
+  readonly labelKey?: SharedStaticKey;
+  readonly description: string;
+  readonly descriptionKey?: SharedStaticKey;
+  readonly isDefault?: boolean;
+  readonly overlayScaffold: Partial<ScenarioPackScaffold>;
+  readonly overlayAutomations?: ProjectAutomationsManifestV1;
+  readonly botRoleAddendum?: string;
 }
 
 export interface ScenarioPackManifestV1 {
@@ -76,11 +97,26 @@ export interface ScenarioPackManifestV1 {
   readonly icon: string;
   readonly color: string;
   readonly scaffold: ScenarioPackScaffold;
+  readonly focusModes?: readonly ScenarioPackFocusMode[];
   readonly automations?: ProjectAutomationsManifestV1;
   readonly recommendedBot?: ScenarioPackRecommendedBot;
   readonly recommendedPlugins?: readonly ScenarioPackPluginRecommendation[];
   readonly requiresLanGuidance?: boolean;
   readonly source?: 'builtin' | 'installed';
+}
+
+export interface ScenarioPackFocusModeSummary {
+  id: string;
+  label: string;
+  labelKey?: SharedStaticKey;
+  description: string;
+  descriptionKey?: SharedStaticKey;
+  isDefault?: boolean;
+  botRoleAddendum?: string;
+  extraDirectoriesCount?: number;
+  extraImmutableDirsCount?: number;
+  extraActionsCount?: number;
+  extraAutomationsCount?: number;
 }
 
 /**
@@ -101,6 +137,7 @@ export interface ScenarioPackSummary {
   defaultImmutableDirs: string[];
   defaultInboxDir?: string;
   actions: ProjectQuickAction[];
+  focusModes?: ScenarioPackFocusModeSummary[];
   automationsCount: number;
   recommendedBot?: ScenarioPackRecommendedBot;
   recommendedPlugins: ScenarioPackPluginRecommendation[];

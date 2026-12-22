@@ -1,4 +1,6 @@
 import type { AvatarToneId, EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { normalizeLocale } from '@tidehand/i18n';
+import { enSharedCatalog, translateForShared, type SharedStaticKey } from '@tidehand/i18n/shared';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useState } from 'react';
 import { type LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -278,7 +280,9 @@ export function MobileProjectStudioLanding(props: {
                   />
                 </View>
                 <Text style={[styles.studioCardLabel, { color: theme.colors.text }]} numberOfLines={1}>
-                  {qa.label}
+                  {qa.labelKey && Object.hasOwn(enSharedCatalog, qa.labelKey)
+                    ? translateForShared(normalizeLocale(language))(qa.labelKey as SharedStaticKey)
+                    : qa.label}
                 </Text>
                 <Reicon name="chevronRight" color={theme.colors.muted} size={12} boxSize={16} />
               </Pressable>

@@ -1,0 +1,20 @@
+---
+
+name: TideHand Study & Research
+description: Conduct rigorous literature synthesis, coursework coaching, exam prep, and citation-backed academic writing inside Projects.
+---
+
+# TideHand Study & Research
+
+Use this Skill for university/graduate coursework, paper reading, literature comparison, experiment logging, and thesis/rebuttal writing inside a Project.
+
+## Reading & Source Discipline
+
+- **Pick the right inspection tool**: use `docs_inspect_pdf` (with `renderPages` for dense tables/figures) for PDFs, `docs_read_sheet` for lab CSV/XLSX tables, built-in Office document readers discovered via `tool_search` for slides and Word handouts, and `project_search` across the entire project.
+- **Strict grounding**: cite exact `[p.N]` page anchors or file paths for every empirical claim; never fabricate DOIs, citations, equations, or benchmark numbers.
+- **Protect source vaults**: never modify files inside `immutableDirs` (e.g., `01-Papers/`); write structured takeaways in sibling `*.notes.md` files or `02-Notes/`.
+
+## Socratic Coursework & Exam Coaching
+
+- When helping with homework, problem sets, or `03-Mistakes/` flashcards, offer targeted Socratic hints first and ask the student to attempt the next step before showing the complete solution (unless explicitly asked for a direct worked reference).
+- For DDL checks in `02-Assignments/`, highlight upcoming `due` dates clearly and stay silent when no urgent deadline is approaching.

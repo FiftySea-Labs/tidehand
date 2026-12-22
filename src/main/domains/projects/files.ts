@@ -18,7 +18,6 @@ import {
   MAX_PROJECT_PINNED_FILES,
   MAX_PROJECT_REMOTE_EDIT_BYTES,
   PROJECT_METADATA_DIR,
-  type ProjectCsvPreview,
   type ProjectFileEntry,
   type ProjectFileFilterKind,
   type ProjectFileSortMode,
@@ -41,8 +40,10 @@ import {
   isSensitiveWorkspacePath,
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
+import { parseDelimitedPreview } from './csv-preview';
 import { captureProjectFileSnapshot, type ProjectFileHistorySource } from './file-history';
 import { applyFrontmatterPatch, parseMarkdownFrontmatter, resolveDirectoryPropertySchema } from './frontmatter';
+import { createProjectFileFromTemplate } from './document-templates';
 import {
   readProjectManifest,
   sha256Utf8,
@@ -52,6 +53,7 @@ import {
 } from './manifest';
 import { getOrExtractFileSidecar } from './sidecar-extractors';
 
+export { parseDelimitedPreview } from './csv-preview';
 export { parseMarkdownFrontmatter } from './frontmatter';
 
 const IGNORED_DIR_ENTRIES = new Set([
@@ -71,8 +73,6 @@ const MAX_LOCAL_READ_BYTES = 2 * 1024 * 1024;
 export const MAX_PROJECT_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_DATA_URL_BYTES = 6 * 1024 * 1024;
 const MAX_FRONTMATTER_SNIFF_BYTES = 16 * 1024;
-const MAX_CSV_PREVIEW_ROWS = 400;
-const MAX_CSV_PREVIEW_COLS = 40;
 
 const IMAGE_MIME_MAP: Record<string, string> = {
   '.png': 'image/png',
@@ -212,75 +212,6 @@ function extractMarkdownTitle(content: string, fallbackName: string): string {
   const headingMatch = content.match(/^#\s+(.+)$/m);
   if (headingMatch?.[1]) return headingMatch[1].trim();
   return fallbackName.replace(/\.md$/i, '');
-}
-
-/**
- * Lightweight RFC-4180 CSV/TSV parser bounded for interactive table rendering.
- */
-export function parseDelimitedPreview(content: string, delimiter: ',' | '\t' = ','): ProjectCsvPreview {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = '';
-  let inQuotes = false;
-  let totalRows = 0;
-  let colsTruncated = false;
-
-  const pushRow = () => {
-    row.push(field);
-    field = '';
-    if (row.some((cell) => cell.trim() !== '')) {
-      totalRows += 1;
-      if (row.length > MAX_CSV_PREVIEW_COLS) {
-        colsTruncated = true;
-      }
-      if (rows.length <= MAX_CSV_PREVIEW_ROWS) {
-        rows.push(row.slice(0, MAX_CSV_PREVIEW_COLS));
-      }
-    }
-    row = [];
-  };
-
-  for (let i = 0; i < content.length; i++) {
-    const ch = content[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (content[i + 1] === '"') {
-          field += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === delimiter) {
-      row.push(field);
-      field = '';
-    } else if (ch === '\n') {
-      pushRow();
-    } else if (ch === '\r') {
-      if (content[i + 1] === '\n') i += 1;
-      pushRow();
-    } else {
-      field += ch;
-    }
-  }
-  if (field.length > 0 || row.length > 0) {
-    pushRow();
-  }
-
-  const headers = rows[0] ?? [];
-  const dataRows = rows.slice(1);
-  return {
-    headers,
-    rows: dataRows,
-    totalRows: Math.max(0, totalRows - 1),
-    truncated: colsTruncated || totalRows - 1 > dataRows.length,
-  };
 }
 
 function matchesFilter(ext: string, filter: ProjectFileFilterKind): boolean {
@@ -750,11 +681,38 @@ export function createProjectEntry(
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
+    templateId?: string;
+    templateVars?: Record<string, string>;
+    onExists?: 'error' | 'open_or_append';
     isRemote?: boolean;
     isOwner?: boolean;
     excludedSubdirs?: readonly string[];
   },
-): { relPath: string; kind: 'file' | 'dir'; sha256?: string } {
+): { relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean } {
+  const manifest = readProjectManifest(project.rootPath).data;
+  if (params.kind === 'md' && params.templateId) {
+    const matchedTemplate = manifest?.documentTemplates?.find((t) => t.id === params.templateId);
+    if (!matchedTemplate) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'templateId',
+        reason: `Unknown document template "${params.templateId}".`,
+      });
+    }
+    return createProjectFileFromTemplate({
+      project,
+      template: matchedTemplate,
+      parentRelDir: params.parentRelDir,
+      title: params.name,
+      initialContent: params.initialContent,
+      templateVars: params.templateVars,
+      onExists: params.onExists,
+      isRemote: params.isRemote,
+      isOwner: params.isOwner,
+      excludedSubdirs: params.excludedSubdirs,
+      resolveSafePath: (root, rel, opts) => resolveSafeProjectPath(root, rel, opts),
+    });
+  }
+
   const rawName = params.name.trim();
   if (!rawName || rawName.length > 160 || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
     throw new HostError('INVALID_FIELD', { field: 'name' });

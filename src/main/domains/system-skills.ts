@@ -60,7 +60,7 @@ export interface SystemSkillDeclaration {
 }
 
 /**
- * Authoritative 1:1 manifest aligning all 9 built-in System Skills under
+ * Authoritative manifest aligning all built-in System Skills under
  * `resources/system-skills/` with `CAPABILITY_SPECS` in `src/main/capabilities/registry.ts`.
  */
 export const SYSTEM_SKILL_MANIFEST: readonly SystemSkillDeclaration[] = [
@@ -73,6 +73,9 @@ export const SYSTEM_SKILL_MANIFEST: readonly SystemSkillDeclaration[] = [
   { slug: 'tidehand-office-and-deliverables', capabilityId: 'docs' },
   { slug: 'tidehand-secrets-and-integrations', capabilityId: 'web', interactiveOnly: true },
   { slug: 'tidehand-theme-author', capabilityId: 'app_control', interactiveOnly: true },
+  { slug: 'tidehand-study-research', capabilityId: 'workspace', interactiveOnly: true },
+  { slug: 'tidehand-personal-journaling', capabilityId: 'workspace', interactiveOnly: true },
+  { slug: 'tidehand-longform-fiction', capabilityId: 'workspace', interactiveOnly: true },
 ] as const;
 
 const MANIFEST_BY_SLUG = new Map(SYSTEM_SKILL_MANIFEST.map((item) => [item.slug, item]));

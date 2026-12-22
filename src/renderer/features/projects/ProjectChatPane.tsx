@@ -1,12 +1,14 @@
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ProjectQuickAction } from '../../../shared/projects';
+import { resolveScenarioPackLabel } from '../../../shared/scenario-packs';
 import { createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { toast } from '../../ui/toast';
 import { Avatar } from '../bots/Avatar';
@@ -28,6 +30,34 @@ import type {
 } from './live-types';
 import { ProjectStudioLanding } from './ProjectStudioLanding';
 import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
+
+const SAFE_FM_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function formatLocalYmd(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatLocalTimeHm(now = new Date()): string {
+  const h = String(now.getHours()).padStart(2, '0');
+  const m = String(now.getMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+function expandLocalDateTemplate(tpl: string, now = new Date()): string {
+  const YYYY = String(now.getFullYear());
+  const MM = String(now.getMonth() + 1).padStart(2, '0');
+  const DD = String(now.getDate()).padStart(2, '0');
+  return tpl
+    .replace(/\{\{\s*YYYY-MM-DD\s*\}\}/g, `${YYYY}-${MM}-${DD}`)
+    .replace(/\{\{\s*YYYY-MM\s*\}\}/g, `${YYYY}-${MM}`)
+    .replace(/\{\{\s*date\s*\}\}/g, `${YYYY}-${MM}-${DD}`)
+    .replace(/\{\{\s*YYYY\s*\}\}/g, YYYY)
+    .replace(/\{\{\s*MM\s*\}\}/g, MM)
+    .replace(/\{\{\s*DD\s*\}\}/g, DD);
+}
 
 interface ActiveRunLike {
   id: string;
@@ -61,10 +91,32 @@ export function ProjectChatPane(props: {
   onChangeChatMode: (mode: ProjectChatMode) => void;
   splitWidth?: number;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [switcherQuery, setSwitcherQuery] = createSignal('');
-  const [captureDialog, setCaptureDialog] = createSignal<{ title: string; targetDir: string; text: string }>();
+  const [captureDialog, setCaptureDialog] = createSignal<{
+    title: string;
+    targetDir: string;
+    text: string;
+    templateId?: string;
+    captureMode?: ProjectQuickAction['captureMode'];
+    targetPathTemplate?: string;
+    fields?: NonNullable<ProjectQuickAction['fields']>;
+    fieldValues: Record<string, string>;
+  }>();
+  const canEditProjectFiles = createMemo(() => {
+    const mode = props.detail?.remoteGrantMode ?? props.project.remoteGrantMode;
+    return mode !== 'view_only' && mode !== 'none';
+  });
+  const visibleActions = createMemo(() => {
+    const raw = props.actions ?? [];
+    if (canEditProjectFiles()) return raw;
+    return raw.filter(
+      (qa) =>
+        qa.kind !== 'capture_modal' &&
+        !(qa.kind === 'a2ui_form' && ((qa.fields && qa.fields.length > 0) || Boolean(qa.templateId))),
+    );
+  });
   const [attachedRefs, setAttachedRefs] = createSignal<Array<{ relPath: string; label: string }>>([]);
   const [focusDismissedFor, setFocusDismissedFor] = createSignal<string>();
   const [nudgeDismissedFor, setNudgeDismissedFor] = createSignal<string>();
@@ -309,11 +361,69 @@ export function ProjectChatPane(props: {
       draftSetter?.(qa.promptTemplate);
       return;
     }
-    if (qa.kind === 'capture_modal') {
+    if (qa.kind === 'dispatch_group') {
+      const boundGroup =
+        props.groupChats.find((g) => qa.groupKey && g.id === qa.groupKey) ??
+        props.groupChats.find((g) => props.project.groupChatIds.includes(g.id));
+      if (boundGroup) {
+        props.onChangeEntity({ kind: 'group', id: boundGroup.id });
+        props.onChangeSession(undefined);
+      }
+      if (qa.promptTemplate) {
+        queueMicrotask(() => draftSetter?.(qa.promptTemplate!));
+      }
+      return;
+    }
+    if (qa.kind === 'a2ui_form' && (!qa.fields || qa.fields.length === 0)) {
+      if (qa.promptTemplate) {
+        draftSetter?.(qa.promptTemplate);
+      }
+      return;
+    }
+    if (qa.kind === 'capture_modal' || qa.kind === 'a2ui_form') {
+      if (!canEditProjectFiles()) return;
+      if (qa.templateId && (!qa.fields || qa.fields.length === 0)) {
+        const tpl = props.detail?.manifest?.documentTemplates?.find((item) => item.id === qa.templateId);
+        // 1-click daily note open/create when template has open_or_append and no title input is required.
+        if (tpl && tpl.onExists === 'open_or_append' && !tpl.fileNameTemplate.includes('{{title}}')) {
+          void invoke<{ relPath: string }>('projects.files.createEntry', {
+            projectId: props.project.id,
+            parentRelDir: qa.targetDir ?? tpl.defaultDir ?? '',
+            name: '',
+            kind: 'md',
+            templateId: qa.templateId,
+            onExists: 'open_or_append',
+          })
+            .then((res) => {
+              props.onFilesMutated?.();
+              props.onSelectEntry?.({ kind: 'file', relPath: res.relPath });
+            })
+            .catch((err) => {
+              toast.error(err instanceof Error ? err.message : String(err));
+            });
+          return;
+        }
+      }
+      const today = formatLocalYmd();
+      const initValues: Record<string, string> = {};
+      for (const f of qa.fields ?? []) {
+        if (f.defaultValue !== undefined) {
+          initValues[f.key] = Array.isArray(f.defaultValue) ? f.defaultValue.join(', ') : String(f.defaultValue);
+        } else if (f.type === 'date') {
+          initValues[f.key] = today;
+        } else {
+          initValues[f.key] = '';
+        }
+      }
       setCaptureDialog({
-        title: qa.label,
+        title: resolveScenarioPackLabel(language(), qa.labelKey, qa.label),
         targetDir: qa.targetDir ?? props.inboxDir ?? '',
         text: '',
+        ...(qa.templateId ? { templateId: qa.templateId } : {}),
+        ...(qa.captureMode ? { captureMode: qa.captureMode } : {}),
+        ...(qa.targetPathTemplate ? { targetPathTemplate: qa.targetPathTemplate } : {}),
+        ...(qa.fields && qa.fields.length > 0 ? { fields: qa.fields } : {}),
+        fieldValues: initValues,
       });
       return;
     }
@@ -330,6 +440,202 @@ export function ProjectChatPane(props: {
     e.preventDefault();
     const dlg = captureDialog();
     if (!dlg) return;
+
+    if (dlg.templateId && (!dlg.fields || dlg.fields.length === 0)) {
+      const title = dlg.text.trim();
+      if (!title) return;
+      setCaptureDialog(undefined);
+      try {
+        const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
+          projectId: props.project.id,
+          parentRelDir: dlg.targetDir,
+          name: title,
+          kind: 'md',
+          templateId: dlg.templateId,
+        });
+        props.onFilesMutated?.();
+        props.onSelectEntry?.({ kind: 'file', relPath: res.relPath });
+        toast.success(t('desktop.projects.saved'));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    if (dlg.fields && dlg.fields.length > 0) {
+      const missingReq = dlg.fields.find((f) => f.required && !(dlg.fieldValues[f.key] ?? '').trim());
+      if (missingReq) return;
+      setCaptureDialog(undefined);
+      const now = new Date();
+      const todayLocal = formatLocalYmd(now);
+      const timeHm = formatLocalTimeHm(now);
+      const stamp = `${todayLocal}-${timeHm.replace(':', '-')}`;
+
+      if (dlg.captureMode === 'append_daily') {
+        const metaParts: string[] = [];
+        const bodyLines: string[] = [];
+        for (const f of dlg.fields) {
+          const raw = (dlg.fieldValues[f.key] ?? '').trim();
+          if (!raw) continue;
+          if (f.placement === 'body') {
+            bodyLines.push(raw);
+          } else {
+            metaParts.push(`${f.label}: ${raw}`);
+          }
+        }
+        const summaryLine = [
+          `- **${timeHm}**`,
+          ...(metaParts.length > 0 ? [metaParts.join(' · ')] : []),
+          ...(bodyLines.length > 0 ? [bodyLines.join('\n  ')] : []),
+        ].join(' — ');
+        const pathTpl =
+          dlg.targetPathTemplate ??
+          props.detail?.manifest?.dailyNote?.pathTemplate ??
+          `${dlg.targetDir ? `${dlg.targetDir}/` : ''}${todayLocal}.md`;
+        try {
+          let targetRelPath: string | undefined;
+          try {
+            const appended = await invoke<{ relPath: string }>('projects.files.append', {
+              projectId: props.project.id,
+              relPath: pathTpl,
+              content: summaryLine,
+              createIfMissing: true,
+              clientMutationId: `capture-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
+            });
+            targetRelPath = appended.relPath;
+          } catch (appendErr) {
+            // Fallback when host does not yet expose `projects.files.append`: open_or_append + expectedSha256 write.
+            const errMsg = appendErr instanceof Error ? appendErr.message : String(appendErr);
+            if (!/ACTION_UNAVAILABLE|METHOD_NOT_FOUND|ACTION_NOT_ALLOWED|UNKNOWN_ACTION|NOT_FOUND/i.test(errMsg)) {
+              throw appendErr;
+            }
+            const resolvedRel = expandLocalDateTemplate(pathTpl, now);
+            const dailyTpl = props.detail?.manifest?.documentTemplates?.find(
+              (item) => item.onExists === 'open_or_append' && !item.fileNameTemplate.includes('{{title}}'),
+            );
+            if (dailyTpl) {
+              const ensured = await invoke<{ relPath: string }>('projects.files.createEntry', {
+                projectId: props.project.id,
+                parentRelDir: dailyTpl.defaultDir ?? '',
+                name: '',
+                kind: 'md',
+                templateId: dailyTpl.id,
+                onExists: 'open_or_append',
+              });
+              targetRelPath = ensured.relPath;
+            } else {
+              const lastSlash = resolvedRel.lastIndexOf('/');
+              const parentDir = lastSlash > 0 ? resolvedRel.slice(0, lastSlash) : '';
+              const fileName = lastSlash > 0 ? resolvedRel.slice(lastSlash + 1) : resolvedRel;
+              try {
+                const created = await invoke<{ relPath: string }>('projects.files.createEntry', {
+                  projectId: props.project.id,
+                  parentRelDir: parentDir,
+                  name: fileName,
+                  kind: 'md',
+                  initialContent: `# ${todayLocal}\n\n${summaryLine}\n`,
+                });
+                targetRelPath = created.relPath;
+                props.onFilesMutated?.();
+                props.onSelectEntry?.({ kind: 'file', relPath: targetRelPath });
+                toast.success(t('desktop.projects.saved'));
+                return;
+              } catch (createErr) {
+                if (!/FILE_ALREADY_EXISTS/i.test(createErr instanceof Error ? createErr.message : String(createErr))) {
+                  throw createErr;
+                }
+                targetRelPath = resolvedRel;
+              }
+            }
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              const loaded = await invoke<{ content?: string; sha256?: string }>('projects.files.read', {
+                projectId: props.project.id,
+                relPath: targetRelPath,
+              });
+              const cur = loaded.content ?? '';
+              const sep = cur.length === 0 ? '' : cur.endsWith('\n') ? '\n' : '\n\n';
+              try {
+                await invoke('projects.files.write', {
+                  projectId: props.project.id,
+                  relPath: targetRelPath,
+                  content: `${cur}${sep}${summaryLine}\n`,
+                  expectedSha256: loaded.sha256,
+                });
+                break;
+              } catch (writeErr) {
+                if (
+                  attempt === 1 ||
+                  !/FILE_CONFLICT/i.test(writeErr instanceof Error ? writeErr.message : String(writeErr))
+                ) {
+                  throw writeErr;
+                }
+              }
+            }
+          }
+          if (targetRelPath) {
+            props.onFilesMutated?.();
+            props.onSelectEntry?.({ kind: 'file', relPath: targetRelPath });
+          }
+          toast.success(t('desktop.projects.saved'));
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      const fmLines: string[] = [];
+      const bodyParts: string[] = [];
+      let titleVal = '';
+      for (const f of dlg.fields) {
+        const raw = (dlg.fieldValues[f.key] ?? '').trim();
+        if (!raw) continue;
+        if (f.key === 'title') titleVal = raw;
+        if (f.placement === 'body') {
+          bodyParts.push(`## ${f.label}\n\n${raw}`);
+        } else if (!SAFE_FM_KEY_RE.test(f.key)) {
+          bodyParts.push(`- **${f.label}**: ${raw}`);
+        } else if (f.type === 'number' && Number.isFinite(Number(raw))) {
+          fmLines.push(`${f.key}: ${Number(raw)}`);
+        } else if (f.type === 'tags') {
+          const items = raw
+            .split(/[,，]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          fmLines.push(`${f.key}: [${items.map((x) => JSON.stringify(x)).join(', ')}]`);
+        } else {
+          fmLines.push(`${f.key}: ${JSON.stringify(raw)}`);
+        }
+      }
+      const header = titleVal || `${dlg.title} ${stamp}`;
+      const content = [
+        ...(fmLines.length > 0 ? ['---', ...fmLines, '---', ''] : []),
+        `# ${header}`,
+        '',
+        ...bodyParts,
+        '',
+      ].join('\n');
+      const slug = titleVal
+        .replace(/[/\\:*?"<>|]+/g, '-')
+        .replace(/\s+/g, '-')
+        .slice(0, 48);
+      const fileName = slug ? `${slug}-${todayLocal}.md` : `capture-${stamp}.md`;
+      try {
+        const res = await invoke<{ relPath: string }>('projects.files.createEntry', {
+          projectId: props.project.id,
+          parentRelDir: dlg.targetDir,
+          name: fileName,
+          kind: 'md',
+          initialContent: content,
+        });
+        props.onFilesMutated?.();
+        props.onSelectEntry?.({ kind: 'file', relPath: res.relPath });
+        toast.success(t('desktop.projects.saved'));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
     const text = dlg.text.trim();
     if (!text) return;
     setCaptureDialog(undefined);
@@ -437,7 +743,7 @@ export function ProjectChatPane(props: {
           project={props.project}
           detail={props.detail}
           leadBot={leadBot()}
-          actions={props.actions ?? []}
+          actions={visibleActions()}
           onTriggerAction={triggerQuickAction}
           onSelectEntry={props.onSelectEntry}
           onOpenSettings={props.onOpenSettings}
@@ -510,13 +816,13 @@ export function ProjectChatPane(props: {
     ) : undefined;
 
   const quickActionsSlot = () =>
-    (props.actions?.length ?? 0) > 0 && props.chatMode === 'full' && !isEmptyStudio() ? (
+    visibleActions().length > 0 && props.chatMode === 'full' && !isEmptyStudio() ? (
       <div class="project-quick-actions-row">
-        <For each={props.actions ?? []}>
+        <For each={visibleActions()}>
           {(qa) => (
             <button type="button" class="project-ghost-btn" onClick={() => triggerQuickAction(qa)}>
               <Icon name={qa.kind === 'capture_modal' ? 'plus' : 'sparkles'} size="xs" />
-              <span>{qa.label}</span>
+              <span>{resolveScenarioPackLabel(language(), qa.labelKey, qa.label)}</span>
             </button>
           )}
         </For>
@@ -757,18 +1063,92 @@ export function ProjectChatPane(props: {
           {(dlg) => (
             <Modal title={dlg().title} onClose={() => setCaptureDialog(undefined)}>
               <form class="form" onSubmit={(e) => void submitCaptureDialog(e)}>
-                <textarea
-                  class="project-editor-textarea"
-                  style={{ 'min-height': '140px' }}
-                  placeholder={t('desktop.projects.capturePlaceholder')}
-                  value={dlg().text}
-                  onInput={(e) =>
-                    setCaptureDialog((cur) => (cur ? { ...cur, text: e.currentTarget.value } : undefined))
+                <Show
+                  when={(dlg().fields?.length ?? 0) > 0}
+                  fallback={
+                    <textarea
+                      class="project-editor-textarea"
+                      style={{ 'min-height': dlg().templateId ? '56px' : '140px' }}
+                      placeholder={t('desktop.projects.capturePlaceholder')}
+                      value={dlg().text}
+                      onInput={(e) =>
+                        setCaptureDialog((cur) => (cur ? { ...cur, text: e.currentTarget.value } : undefined))
+                      }
+                    />
                   }
-                />
+                >
+                  <For each={dlg().fields ?? []}>
+                    {(field) => {
+                      const fieldLabel = () => resolveScenarioPackLabel(language(), field.labelKey, field.label);
+                      return (
+                        <div class="field">
+                          <span class="field-label">{fieldLabel()}</span>
+                          <Show
+                            when={field.type === 'select' && (field.options?.length ?? 0) > 0}
+                            fallback={
+                              <Show
+                                when={field.type === 'textarea'}
+                                fallback={
+                                  <input
+                                    class="field-input"
+                                    type={field.type === 'date' ? 'date' : field.type === 'number' ? 'number' : 'text'}
+                                    required={field.required}
+                                    value={dlg().fieldValues[field.key] ?? ''}
+                                    onInput={(e) => {
+                                      const val = e.currentTarget.value;
+                                      setCaptureDialog((cur) =>
+                                        cur
+                                          ? { ...cur, fieldValues: { ...cur.fieldValues, [field.key]: val } }
+                                          : undefined,
+                                      );
+                                    }}
+                                  />
+                                }
+                              >
+                                <textarea
+                                  class="project-editor-textarea"
+                                  style={{ 'min-height': '100px' }}
+                                  required={field.required}
+                                  value={dlg().fieldValues[field.key] ?? ''}
+                                  onInput={(e) => {
+                                    const val = e.currentTarget.value;
+                                    setCaptureDialog((cur) =>
+                                      cur
+                                        ? { ...cur, fieldValues: { ...cur.fieldValues, [field.key]: val } }
+                                        : undefined,
+                                    );
+                                  }}
+                                />
+                              </Show>
+                            }
+                          >
+                            <SelectMenu
+                              value={dlg().fieldValues[field.key] ?? ''}
+                              options={(field.options ?? []).map((opt) => ({ value: opt, label: opt }))}
+                              ariaLabel={fieldLabel()}
+                              onChange={(val) => {
+                                setCaptureDialog((cur) =>
+                                  cur ? { ...cur, fieldValues: { ...cur.fieldValues, [field.key]: val } } : undefined,
+                                );
+                              }}
+                            />
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </Show>
                 <div class="project-modal-actions">
                   <Action onClick={() => setCaptureDialog(undefined)}>{t('desktop.projects.cancelEdit')}</Action>
-                  <button type="submit" class="project-neutral-cta" disabled={!dlg().text.trim()}>
+                  <button
+                    type="submit"
+                    class="project-neutral-cta"
+                    disabled={
+                      (dlg().fields?.length ?? 0) > 0
+                        ? (dlg().fields ?? []).some((f) => f.required && !(dlg().fieldValues[f.key] ?? '').trim())
+                        : !dlg().text.trim()
+                    }
+                  >
                     {t('desktop.projects.saveFile')}
                   </button>
                 </div>

@@ -446,6 +446,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     const color = optionalText(input.color, 'color', 32);
     const rawTemplateId = optionalText(input.templateId, 'templateId', 64);
     const templateId = rawTemplateId && rawTemplateId !== 'blank' ? rawTemplateId : undefined;
+    const focusMode = optionalText(input.focusMode, 'focusMode', 64);
     const now = nowFn();
     const syncEnvFlags = detectProjectSyncEnvironment(rootPath);
 
@@ -457,6 +458,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     const scaffolded = scaffoldProjectTemplate({
       rootPath,
       templateId,
+      focusMode,
       projectName: name,
       icon,
       color,
@@ -1024,6 +1026,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       assertOwnerDirectOrigin(input);
       const projectId = text(input.projectId, 'projectId', 200);
       const templateId = text(input.templateId, 'templateId', 64);
+      const focusMode = optionalText(input.focusMode, 'focusMode', 64);
       const pack = DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId);
       if (!pack || pack.id === 'blank') {
         throw new HostError('INVALID_FIELD', { field: 'templateId', reason: `Unknown scenario pack "${templateId}".` });
@@ -1032,6 +1035,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       const result = scaffoldProjectTemplate({
         rootPath: project.rootPath,
         templateId: pack.id,
+        focusMode,
         projectName: project.name,
         icon: project.icon ?? pack.icon,
         color: project.color ?? pack.color,
@@ -1178,19 +1182,17 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         limit: params.limit,
         excludedSubdirs: params.excludedSubdirs,
       });
-      return result.files.map((f) => ({
-        relPath: f.relPath,
-        title: f.title,
-        snippet: f.snippet,
-        kind:
+      return result.files.map((f) => {
+        const kind =
           f.ext === '.md' || f.ext === '.markdown' || f.ext === '.txt'
             ? 'md'
             : f.ext === '.pdf'
               ? 'pdf'
               : f.ext === '.csv' || f.ext === '.tsv' || f.ext === '.xlsx' || f.ext === '.xls'
                 ? 'sheet'
-                : 'code',
-      }));
+                : 'code';
+        return { relPath: f.relPath, title: f.title, snippet: f.snippet, kind };
+      });
     },
     handlers,
   };
