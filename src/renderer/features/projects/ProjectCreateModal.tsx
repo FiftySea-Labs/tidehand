@@ -75,6 +75,7 @@ export function ProjectCreateModal(props: {
   const [name, setName] = createSignal('');
   const [leadBotId, setLeadBotId] = createSignal(untrack(() => activeBots()[0]?.id ?? ''));
   const [selectedPackId, setSelectedPackId] = createSignal<string>('blank');
+  const [selectedFocusMode, setSelectedFocusMode] = createSignal<string | undefined>(undefined);
   const [categoryFilter, setCategoryFilter] = createSignal<'all' | Exclude<ScenarioPackCategory, 'general'>>('all');
   const [tone, setTone] = createSignal<ProjectTone>('coral');
   const [icon, setIcon] = createSignal<ProjectIconName>('folder');
@@ -120,40 +121,45 @@ export function ProjectCreateModal(props: {
     return options;
   });
 
+  const activeFocusModeSummary = createMemo(() => {
+    const pack = selectedPack();
+    const id = selectedFocusMode();
+    return pack.focusModes?.find((m) => m.id === id) ?? pack.focusModes?.find((m) => m.isDefault);
+  });
+
   const packPreviewParts = createMemo(() => {
     const pack = selectedPack();
     if (pack.id === 'blank') return [];
+    const mode = activeFocusModeSummary();
+    const totalDirs = pack.directories.length + (mode?.extraDirectoriesCount ?? 0);
+    const totalProtected = pack.defaultImmutableDirs.length + (mode?.extraImmutableDirsCount ?? 0);
+    const totalActions = pack.actions.length + (mode?.extraActionsCount ?? 0);
+    const totalAutomations = pack.automationsCount + (mode?.extraAutomationsCount ?? 0);
     const parts: string[] = [];
-    if (pack.directories.length > 0) {
+    if (totalDirs > 0) {
       parts.push(
-        t(
-          pack.directories.length === 1
-            ? 'desktop.projects.packPreviewDirSingular'
-            : 'desktop.projects.packPreviewDirs',
-          { count: pack.directories.length },
-        ),
+        t(totalDirs === 1 ? 'desktop.projects.packPreviewDirSingular' : 'desktop.projects.packPreviewDirs', {
+          count: totalDirs,
+        }),
       );
     }
-    if (pack.defaultImmutableDirs.length > 0) {
-      parts.push(t('desktop.projects.packPreviewProtected', { count: pack.defaultImmutableDirs.length }));
+    if (totalProtected > 0) {
+      parts.push(t('desktop.projects.packPreviewProtected', { count: totalProtected }));
     }
-    if (pack.actions.length > 0) {
+    if (totalActions > 0) {
       parts.push(
-        t(
-          pack.actions.length === 1
-            ? 'desktop.projects.packPreviewActionSingular'
-            : 'desktop.projects.packPreviewActions',
-          { count: pack.actions.length },
-        ),
+        t(totalActions === 1 ? 'desktop.projects.packPreviewActionSingular' : 'desktop.projects.packPreviewActions', {
+          count: totalActions,
+        }),
       );
     }
-    if (pack.automationsCount > 0) {
+    if (totalAutomations > 0) {
       parts.push(
         t(
-          pack.automationsCount === 1
+          totalAutomations === 1
             ? 'desktop.projects.packPreviewAutomationSingular'
             : 'desktop.projects.packPreviewAutomations',
-          { count: pack.automationsCount },
+          { count: totalAutomations },
         ),
       );
     }
@@ -182,6 +188,8 @@ export function ProjectCreateModal(props: {
 
   function choosePack(pack: ScenarioPackSummary) {
     setSelectedPackId(pack.id);
+    const defaultMode = pack.focusModes?.find((m) => m.isDefault)?.id ?? pack.focusModes?.[0]?.id;
+    setSelectedFocusMode(defaultMode);
     if (!userCustomizedIdentity()) {
       setIcon(resolveProjectIcon(pack.icon, pack.id));
       setTone(resolveProjectTone(pack.color, pack.id));
@@ -222,7 +230,9 @@ export function ProjectCreateModal(props: {
       if (botId === CREATE_RECOMMENDED_BOT_VALUE && pack.recommendedBot) {
         const rec = pack.recommendedBot;
         const recName = resolveScenarioPackLabel(language(), rec.nameKey, rec.name);
-        const recRole = resolveScenarioPackLabel(language(), rec.roleKey, rec.role);
+        const baseRole = resolveScenarioPackLabel(language(), rec.roleKey, rec.role);
+        const activeMode = pack.focusModes?.find((m) => m.id === selectedFocusMode());
+        const recRole = activeMode?.botRoleAddendum ? `${baseRole}\n\n${activeMode.botRoleAddendum}` : baseRole;
         const createdBot = await invoke<Bot>('bots.save', {
           name: recName,
           role: recRole,
@@ -240,6 +250,7 @@ export function ProjectCreateModal(props: {
         icon: icon(),
         color: tone(),
         templateId: pack.id !== 'blank' ? pack.id : undefined,
+        ...(pack.id !== 'blank' && selectedFocusMode() ? { focusMode: selectedFocusMode() } : {}),
         ...(pack.defaultImmutableDirs.length > 0 ? { immutableDirs: pack.defaultImmutableDirs } : {}),
       });
       refreshHostViews();
@@ -357,6 +368,24 @@ export function ProjectCreateModal(props: {
             )}
           </For>
         </div>
+        <Show when={(selectedPack().focusModes?.length ?? 0) > 1}>
+          <div class="project-pack-filter-row" role="radiogroup" style={{ 'margin-top': '8px' }}>
+            <For each={selectedPack().focusModes ?? []}>
+              {(mode) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedFocusMode() === mode.id ? 'true' : 'false'}
+                  class={['project-pack-filter-pill', { 'is-active': selectedFocusMode() === mode.id }]}
+                  title={resolveScenarioPackLabel(language(), mode.descriptionKey, mode.description)}
+                  onClick={() => setSelectedFocusMode(mode.id)}
+                >
+                  {resolveScenarioPackLabel(language(), mode.labelKey, mode.label)}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <Show when={packPreviewParts().length > 0}>
           <div class="project-pack-preview-rail">{packPreviewParts().join(' · ')}</div>
         </Show>

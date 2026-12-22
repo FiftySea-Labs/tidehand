@@ -59,9 +59,41 @@ export type ProjectQuickActionKind =
   | 'prompt_bot'
   | 'run_automation';
 
+export type ProjectCaptureFieldPlacement = 'frontmatter' | 'body';
+
+export interface ProjectCaptureFieldSpec {
+  key: string;
+  label: string;
+  labelKey?: string;
+  type: ProjectPropertyFieldType | 'textarea';
+  options?: string[];
+  required?: boolean;
+  defaultValue?: ProjectFrontmatterValue;
+  placement?: ProjectCaptureFieldPlacement;
+}
+
+export interface ProjectDailyNoteConfig {
+  /** Relative path template with date placeholders, e.g. `01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md`. */
+  pathTemplate: string;
+  /** Optional default heading for newly created daily notes. */
+  titleTemplate?: string;
+}
+
+export interface ProjectDocumentTemplate {
+  id: string;
+  label: string;
+  icon?: string;
+  defaultDir?: string;
+  fileNameTemplate: string;
+  onExists?: 'error' | 'open_or_append';
+  frontmatter?: Record<string, ProjectFrontmatterValue>;
+  bodyTemplate: string;
+}
+
 export interface ProjectQuickAction {
   id: string;
   label: string;
+  labelKey?: string;
   icon?: string;
   kind: ProjectQuickActionKind;
   targetDir?: string;
@@ -71,6 +103,10 @@ export interface ProjectQuickAction {
   automationKey?: string;
   promptTemplate?: string;
   promptForFiles?: boolean;
+  captureMode?: 'new_file' | 'append_daily';
+  targetPathTemplate?: string;
+  templateId?: string;
+  fields?: ProjectCaptureFieldSpec[];
 }
 
 export type ProjectPropertyFieldType = 'text' | 'select' | 'tags' | 'number' | 'date' | 'boolean';
@@ -97,10 +133,15 @@ export interface ProjectManifestV1 {
   color?: string;
   templateId?: string;
   templateVersion?: number;
+  focusMode?: string;
   instructionsFile?: string;
   inboxDir?: string;
   /** Optional relative directory for pasted/dropped editor images (defaults to `assets`). */
   assetsDir?: string;
+  /** Optional daily note path configuration for 1-click daily capture & append. */
+  dailyNote?: ProjectDailyNoteConfig;
+  /** Optional declarative document templates exposed in New File menus & quick actions. */
+  documentTemplates?: ProjectDocumentTemplate[];
   /** Optional directory-scoped YAML frontmatter property schemas (keyed by relative directory prefix). */
   propertySchemas?: Record<string, ProjectDirectoryPropertySchema>;
   /** Subdirectories protected from AI writes/edits/deletes (companion *.notes.md files remain allowed). */

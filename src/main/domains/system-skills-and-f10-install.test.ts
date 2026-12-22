@@ -101,8 +101,8 @@ function setupHarness(options?: {
   };
 }
 
-test('All 9 built-in System Skills align 1:1 with CapabilityRegistry and share reference docs with app_capabilities(help)', async () => {
-  assert.equal(SYSTEM_SKILL_MANIFEST.length, 9);
+test('All built-in System Skills align with CapabilityRegistry and share reference docs with app_capabilities(help)', async () => {
+  assert.equal(SYSTEM_SKILL_MANIFEST.length, 12);
   const sourceDir = resolveSystemSkillsSourceDir();
   assert.ok(sourceDir, 'resources/system-skills must resolve in repository');
 
@@ -172,7 +172,7 @@ test('Immutable version-hashed materialization, read-only guards, platform & exe
     // 1. Immutable materialization + warm-restart reuse
     const first = materializeSystemSkills({ dataRoot: tmpRoot });
     assert.ok(first);
-    assert.equal(first.skills.length, 9);
+    assert.equal(first.skills.length, 12);
     assert.equal(first.versionDigest.length, 16);
     assert.ok(existsSync(join(tmpRoot, 'system-skills', '.active')));
     assert.equal(readFileSync(join(tmpRoot, 'system-skills', '.active'), 'utf8').trim(), first.versionDigest);
@@ -190,7 +190,7 @@ test('Immutable version-hashed materialization, read-only guards, platform & exe
         platform: 'linux',
       });
       const linuxList = linuxSkills.handlers['skills.listSystem']({}) as Array<{ id: string }>;
-      assert.equal(linuxList.length, 8);
+      assert.equal(linuxList.length, 11);
       assert.equal(
         linuxList.some((s) => s.id === 'system:tidehand-computer-use'),
         false,
@@ -206,7 +206,7 @@ test('Immutable version-hashed materialization, read-only guards, platform & exe
         platform: 'darwin',
       });
       const darwinList = darwinSkills.handlers['skills.listSystem']({}) as Array<{ id: string }>;
-      assert.equal(darwinList.length, 9);
+      assert.equal(darwinList.length, 12);
       assert.equal(
         darwinList.some((s) => s.id === 'system:tidehand-computer-use'),
         true,

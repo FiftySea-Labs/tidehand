@@ -13,6 +13,7 @@ import { createGroupChats } from './group-chats';
 import { createMcp, type McpServerRecord } from './mcp';
 import { clearWorkspaceSkillCache } from './skill-files';
 import { createSkills } from './skills';
+import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 import { assembleRunTools } from './tools/register-tools';
 import { createSecurityStampValidator } from './tools/security-stamps';
 import { isComputerUseOptedOut, isMcpServerOptedOut, listRunGrants } from './tools/grant-handlers';
@@ -543,9 +544,9 @@ test('activeSystemSkillsFor and skills.decorate filter system skills by Capabili
       'Prompt catalog must include system:tidehand-computer-use when computer_use is ready',
     );
 
-    // 6. Settings UI listing (`skills.listSystem`) remains unaffected and still lists all 9 macOS system skills.
+    // 6. Settings UI listing (`skills.listSystem`) remains unaffected and still lists all macOS system skills.
     const listedSystem = skills.handlers['skills.listSystem']!({}) as Array<{ id: string }>;
-    assert.equal(listedSystem.length, 9);
+    assert.equal(listedSystem.length, SYSTEM_SKILL_MANIFEST.length);
     assert.equal(
       listedSystem.some((s) => s.id === 'system:tidehand-computer-use'),
       true,

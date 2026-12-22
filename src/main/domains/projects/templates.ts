@@ -26,17 +26,25 @@ export function listProjectTemplates(options?: {
 export function scaffoldProjectTemplate(params: {
   rootPath: string;
   templateId?: string;
+  focusMode?: string;
   projectName: string;
   icon?: string;
   color?: string;
   immutableDirs?: string[];
   registry?: ScenarioPackRegistry;
-}): { templateVersion?: number; createdFiles: string[]; createdDirs: string[]; mergedManifest?: boolean } {
+}): {
+  templateVersion?: number;
+  focusMode?: string;
+  createdFiles: string[];
+  createdDirs: string[];
+  mergedManifest?: boolean;
+} {
   const registry = params.registry ?? DEFAULT_SCENARIO_PACK_REGISTRY;
   const pack = params.templateId ? registry.get(params.templateId) : undefined;
   const res = scaffoldScenarioPack({
     rootPath: params.rootPath,
     pack,
+    focusMode: params.focusMode,
     projectName: params.projectName,
     icon: params.icon,
     color: params.color,
@@ -44,6 +52,7 @@ export function scaffoldProjectTemplate(params: {
   });
   return {
     ...(res.templateVersion !== undefined ? { templateVersion: res.templateVersion } : {}),
+    ...(res.focusMode ? { focusMode: res.focusMode } : {}),
     createdFiles: res.createdFiles,
     createdDirs: res.createdDirs,
     mergedManifest: res.mergedManifest,

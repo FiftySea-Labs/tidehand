@@ -1,6 +1,8 @@
 import type { Href } from 'expo-router';
 import { useCallback } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { normalizeLocale } from '@tidehand/i18n';
+import { enSharedCatalog, translateForShared, type SharedStaticKey } from '@tidehand/i18n/shared';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
@@ -365,7 +367,11 @@ export function MobileProjectStudioChatStage(props: {
             onPress={() => props.onTriggerAction(qa)}
             style={[stageStyles.chipBtn, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
           >
-            <Text style={[stageStyles.chipText, { color: theme.colors.textSecondary }]}>{qa.label}</Text>
+            <Text style={[stageStyles.chipText, { color: theme.colors.textSecondary }]}>
+              {qa.labelKey && Object.hasOwn(enSharedCatalog, qa.labelKey)
+                ? translateForShared(normalizeLocale(language))(qa.labelKey as SharedStaticKey)
+                : qa.label}
+            </Text>
           </Pressable>
         ))}
       </ScrollView>

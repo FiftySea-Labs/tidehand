@@ -25,6 +25,7 @@ import {
   materializeSystemSkills,
   readSystemSkillsBundleVersion,
   resolveSystemSkillsSourceDir,
+  SYSTEM_SKILL_MANIFEST,
   SYSTEM_SKILLS_MANIFEST_FILENAME,
   verifyMaterializedSystemSkillsDir,
 } from './system-skills';
@@ -86,7 +87,7 @@ test('System Skills contract guard passes on repository and catches drift across
   const { validateSystemSkillsContracts } = await loadGuardModule();
   const real = validateSystemSkillsContracts({ checkVersions: true });
   assert.equal(real.ok, true, `Repository contract guard failed:\n${real.failures.join('\n')}`);
-  assert.equal(real.stats.skillsChecked, 9);
+  assert.equal(real.stats.skillsChecked, SYSTEM_SKILL_MANIFEST.length);
   assert.ok(real.stats.callsChecked >= 20);
 
   const fixture = copyRealSystemSkillsToTemp();
@@ -302,7 +303,7 @@ test('System Skills materializer self-heals tampering, symlinks, dangling target
 
     const first = materializeSystemSkills({ dataRoot, onWarning: (m) => warnings.push(m) });
     assert.ok(first);
-    assert.equal(first.skills.length, 9);
+    assert.equal(first.skills.length, SYSTEM_SKILL_MANIFEST.length);
     assert.ok(existsSync(join(first.activeDir, SYSTEM_SKILLS_MANIFEST_FILENAME)));
     const check = verifyMaterializedSystemSkillsDir(first.activeDir, first.versionDigest);
     assert.equal(check.valid, true);
@@ -479,7 +480,7 @@ test('System Skills monotonic version guard prevents production downgrade while 
     assert.ok(fallback);
     assert.equal(fallback.fallbackToSource, true);
     assert.equal(fallback.activeDir, realpathSync(fixtureA.sourceDir));
-    assert.equal(fallback.skills.length, 9);
+    assert.equal(fallback.skills.length, SYSTEM_SKILL_MANIFEST.length);
     assert.ok(fallbackWarnings.some((w) => w.includes('falling back to bundled source directory')));
   } finally {
     fixtureA.cleanup();

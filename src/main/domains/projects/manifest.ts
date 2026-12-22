@@ -13,6 +13,9 @@ import {
   type ProjectAutomationStatusItem,
   type ProjectAutomationsManifestV1,
   type ProjectConfigBundle,
+  type ProjectDailyNoteConfig,
+  type ProjectDirectoryPropertySchema,
+  type ProjectDocumentTemplate,
   type ProjectManifestV1,
   type ProjectRecord,
 } from '../../../shared/projects';
@@ -156,6 +159,214 @@ export interface ManifestReadResult<T> {
   corruptError?: string;
 }
 
+const SAFE_YAML_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const VALID_QUICK_ACTION_KINDS = new Set([
+  'capture_modal',
+  'a2ui_form',
+  'run_flow',
+  'dispatch_group',
+  'prompt_bot',
+  'run_automation',
+]);
+const VALID_CAPTURE_FIELD_TYPES = new Set(['text', 'textarea', 'select', 'tags', 'date', 'number']);
+
+function sanitizeSafeRelDirOrTemplate(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const rawTrimmed = raw.trim();
+  if (
+    !rawTrimmed ||
+    rawTrimmed.length > 240 ||
+    rawTrimmed.startsWith('/') ||
+    rawTrimmed.startsWith('\\') ||
+    /^[a-zA-Z]:[\\/]/.test(rawTrimmed) ||
+    /[\u0000-\u001f]/.test(rawTrimmed)
+  ) {
+    return undefined;
+  }
+  const trimmed = rawTrimmed.replace(/\\/g, '/').replace(/\/+$/g, '');
+  if (!trimmed) return undefined;
+  const segs = trimmed.split('/');
+  for (const s of segs) {
+    const lower = s.toLowerCase();
+    if (!s || s === '.' || s === '..' || lower === '.tidehand' || lower === '.git' || lower.startsWith('.env')) {
+      return undefined;
+    }
+  }
+  return trimmed;
+}
+
+function sanitizeFrontmatterRecord(raw: unknown): Record<string, string | number | boolean | string[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string | number | boolean | string[]> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!SAFE_YAML_KEY_RE.test(k)) continue;
+    if (typeof v === 'string') {
+      out[k] = v.replace(/\0/g, '').slice(0, 500);
+      count += 1;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = v;
+      count += 1;
+    } else if (typeof v === 'boolean') {
+      out[k] = v;
+      count += 1;
+    } else if (Array.isArray(v)) {
+      out[k] = v
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.replace(/\0/g, '').slice(0, 120))
+        .slice(0, 32);
+      count += 1;
+    }
+    if (count >= 24) break;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function sanitizeQuickActions(raw: unknown): ProjectManifestV1['actions'] {
+  if (!Array.isArray(raw)) return undefined;
+  const out: NonNullable<ProjectManifestV1['actions']> = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const a = item as Record<string, unknown>;
+    const id = typeof a.id === 'string' ? a.id.trim().slice(0, 64) : '';
+    const label = typeof a.label === 'string' ? a.label.trim().slice(0, 80) : '';
+    const kind = typeof a.kind === 'string' ? a.kind.trim() : '';
+    if (!id || !label || !VALID_QUICK_ACTION_KINDS.has(kind) || seen.has(id)) continue;
+    seen.add(id);
+    const targetDir = sanitizeSafeRelDirOrTemplate(a.targetDir);
+    const targetPathTemplate = sanitizeSafeRelDirOrTemplate(a.targetPathTemplate);
+    const fields = Array.isArray(a.fields)
+      ? a.fields
+          .filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === 'object' && !Array.isArray(f))
+          .slice(0, 16)
+          .map((f) => {
+            const key = typeof f.key === 'string' ? f.key.trim() : '';
+            const flabel = typeof f.label === 'string' ? f.label.trim().slice(0, 80) : '';
+            const ftype = typeof f.type === 'string' && VALID_CAPTURE_FIELD_TYPES.has(f.type) ? f.type : 'text';
+            if (!SAFE_YAML_KEY_RE.test(key) || !flabel) return undefined;
+            const options = Array.isArray(f.options)
+              ? f.options
+                  .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+                  .map((o) => o.trim().slice(0, 80))
+                  .slice(0, 32)
+              : undefined;
+            return {
+              key,
+              label: flabel,
+              ...(typeof f.labelKey === 'string' && /^[a-zA-Z0-9._-]{1,120}$/.test(f.labelKey.trim())
+                ? { labelKey: f.labelKey.trim() }
+                : {}),
+              type: ftype as 'text' | 'textarea' | 'select' | 'tags' | 'date' | 'number',
+              ...(options && options.length > 0 ? { options } : {}),
+              ...(f.required === true ? { required: true } : {}),
+              ...(f.placement === 'frontmatter' || f.placement === 'body'
+                ? { placement: f.placement as 'frontmatter' | 'body' }
+                : {}),
+              ...(typeof f.defaultValue === 'string' ||
+              typeof f.defaultValue === 'number' ||
+              typeof f.defaultValue === 'boolean'
+                ? { defaultValue: f.defaultValue }
+                : {}),
+            };
+          })
+          .filter((f): f is NonNullable<typeof f> => Boolean(f))
+      : undefined;
+    out.push({
+      id,
+      label,
+      ...(typeof a.labelKey === 'string' && /^[a-zA-Z0-9._-]{1,120}$/.test(a.labelKey.trim())
+        ? { labelKey: a.labelKey.trim() }
+        : {}),
+      kind: kind as NonNullable<ProjectManifestV1['actions']>[number]['kind'],
+      ...(typeof a.icon === 'string' && a.icon.trim() ? { icon: a.icon.trim().slice(0, 32) } : {}),
+      ...(targetDir ? { targetDir } : {}),
+      ...(typeof a.templateId === 'string' && a.templateId.trim()
+        ? { templateId: a.templateId.trim().slice(0, 64) }
+        : {}),
+      ...(a.captureMode === 'new_file' || a.captureMode === 'append_daily' ? { captureMode: a.captureMode } : {}),
+      ...(targetPathTemplate ? { targetPathTemplate } : {}),
+      ...(fields && fields.length > 0 ? { fields } : {}),
+      ...(typeof a.flowKey === 'string' && a.flowKey.trim() ? { flowKey: a.flowKey.trim().slice(0, 80) } : {}),
+      ...(typeof a.groupKey === 'string' && a.groupKey.trim() ? { groupKey: a.groupKey.trim().slice(0, 80) } : {}),
+      ...(typeof a.formId === 'string' && a.formId.trim() ? { formId: a.formId.trim().slice(0, 80) } : {}),
+      ...(typeof a.automationKey === 'string' && a.automationKey.trim()
+        ? { automationKey: a.automationKey.trim().slice(0, 80) }
+        : {}),
+      ...(typeof a.promptTemplate === 'string' && a.promptTemplate.trim()
+        ? { promptTemplate: a.promptTemplate.slice(0, 2000) }
+        : {}),
+      ...(a.promptForFiles === true ? { promptForFiles: true } : {}),
+    });
+    if (out.length >= 24) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizePropertySchemas(raw: unknown): Record<string, ProjectDirectoryPropertySchema> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, ProjectDirectoryPropertySchema> = {};
+  for (const [dirKey, schema] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanDir = normalizeProjectRelPath(dirKey);
+    if (!cleanDir || cleanDir.includes('..')) continue;
+    if (!schema || typeof schema !== 'object' || !Array.isArray((schema as { fields?: unknown }).fields)) continue;
+    const fields = ((schema as { fields: unknown[] }).fields ?? []).filter(
+      (f): f is ProjectDirectoryPropertySchema['fields'][number] =>
+        Boolean(f) &&
+        typeof f === 'object' &&
+        typeof (f as { key?: unknown }).key === 'string' &&
+        typeof (f as { type?: unknown }).type === 'string',
+    );
+    if (fields.length > 0) {
+      out[cleanDir] = { fields };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeDailyNoteConfig(raw: unknown): ProjectDailyNoteConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const pathTemplate = sanitizeSafeRelDirOrTemplate(obj.pathTemplate);
+  if (!pathTemplate) return undefined;
+  return {
+    pathTemplate,
+    ...(typeof obj.titleTemplate === 'string' && obj.titleTemplate.trim()
+      ? { titleTemplate: obj.titleTemplate.trim().slice(0, 120) }
+      : {}),
+  };
+}
+
+function sanitizeDocumentTemplates(raw: unknown): ProjectDocumentTemplate[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ProjectDocumentTemplate[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 64) : '';
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 80) : '';
+    const fileNameTemplate = sanitizeSafeRelDirOrTemplate(obj.fileNameTemplate);
+    const bodyTemplate = typeof obj.bodyTemplate === 'string' ? obj.bodyTemplate.slice(0, 32_000) : '';
+    if (!id || !label || !fileNameTemplate || seen.has(id)) continue;
+    seen.add(id);
+    const defaultDir = sanitizeSafeRelDirOrTemplate(obj.defaultDir);
+    const frontmatter = sanitizeFrontmatterRecord(obj.frontmatter);
+    out.push({
+      id,
+      label,
+      ...(typeof obj.icon === 'string' && obj.icon.trim() ? { icon: obj.icon.trim().slice(0, 32) } : {}),
+      ...(defaultDir ? { defaultDir } : {}),
+      fileNameTemplate,
+      ...(obj.onExists === 'open_or_append' || obj.onExists === 'error' ? { onExists: obj.onExists } : {}),
+      ...(frontmatter ? { frontmatter } : {}),
+      bodyTemplate,
+    });
+    if (out.length >= 24) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
   const immutableDirs = Array.isArray(raw.immutableDirs)
     ? [
@@ -180,6 +391,11 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
 
   const safeInstructionsFile = sanitizeInstructionsFileName(raw.instructionsFile);
   const safeInboxDir = sanitizeInboxDir(raw.inboxDir);
+  const safeAssetsDir = sanitizeSafeRelDirOrTemplate(raw.assetsDir);
+  const safePropertySchemas = sanitizePropertySchemas(raw.propertySchemas);
+  const safeDailyNote = sanitizeDailyNoteConfig(raw.dailyNote);
+  const safeDocTemplates = sanitizeDocumentTemplates(raw.documentTemplates);
+  const safeActions = sanitizeQuickActions(raw.actions);
 
   return {
     schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
@@ -188,12 +404,19 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
     ...(typeof raw.color === 'string' && raw.color.trim() ? { color: raw.color.trim() } : {}),
     ...(typeof raw.templateId === 'string' && raw.templateId.trim() ? { templateId: raw.templateId.trim() } : {}),
     ...(typeof raw.templateVersion === 'number' ? { templateVersion: raw.templateVersion } : {}),
+    ...(typeof raw.focusMode === 'string' && raw.focusMode.trim()
+      ? { focusMode: raw.focusMode.trim().slice(0, 64) }
+      : {}),
     ...(safeInstructionsFile ? { instructionsFile: safeInstructionsFile } : {}),
     ...(safeInboxDir ? { inboxDir: safeInboxDir } : {}),
+    ...(safeAssetsDir ? { assetsDir: safeAssetsDir } : {}),
+    ...(safeDailyNote ? { dailyNote: safeDailyNote } : {}),
+    ...(safeDocTemplates ? { documentTemplates: safeDocTemplates } : {}),
+    ...(safePropertySchemas ? { propertySchemas: safePropertySchemas } : {}),
     ...(immutableDirs ? { immutableDirs } : {}),
     ...(pinnedFiles ? { pinnedFiles } : {}),
     ...(typeof raw.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: raw.autoRolloverEnabled } : {}),
-    ...(Array.isArray(raw.actions) ? { actions: raw.actions } : {}),
+    ...(safeActions ? { actions: safeActions } : {}),
   };
 }
 
@@ -244,6 +467,13 @@ export function writeProjectManifest(
   }
   const normalized = sanitizeManifest(manifest);
   const serialized = `${JSON.stringify(normalized, null, 2)}\n`;
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_MANIFEST_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', {
+      field: 'manifest',
+      maxBytes: MAX_MANIFEST_BYTES,
+      reason: 'project.json exceeds the 256 KiB maximum manifest size.',
+    });
+  }
   const written = writeFileAtomicChecked(projectManifestPath(rootPath), serialized, expectedSha256);
   return { data: normalized, sha256: written.sha256 };
 }

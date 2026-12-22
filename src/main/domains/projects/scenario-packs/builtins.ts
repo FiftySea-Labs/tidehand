@@ -1,5 +1,6 @@
 import { PROJECT_MANIFEST_SCHEMA_VERSION } from '../../../../shared/projects';
 import { SCENARIO_PACK_SCHEMA_VERSION, type ScenarioPackManifestV1 } from '../../../../shared/scenario-packs';
+import { BUILTIN_KNOWLEDGE_SCENARIO_PACKS } from './builtins-knowledge';
 
 const INVESTING_PROJECT_MD = [
   '# Investment Research Project',
@@ -59,62 +60,6 @@ const SOFTWARE_PROJECT_MD = [
   '<!-- tidehand:user-rules-start -->',
   '## Your own rules',
   '- Add repository conventions, test commands, and review checklists here.',
-  '<!-- tidehand:user-rules-end -->',
-  '',
-].join('\n');
-
-const ACADEMIC_PROJECT_MD = [
-  '# Academic Research Project',
-  '',
-  '## Workspace Structure',
-  '- `00-Inbox/`: Clipped abstracts, seminar photos, and raw research questions.',
-  '- `01-Papers/`: Original paper PDFs (AI read-only; write sibling `*.notes.md` with `[p.N]` anchors).',
-  '- `02-Notes/`: Literature syntheses and concept notes with YAML frontmatter.',
-  '- `03-Experiments/`: Experiment logs, scripts, and result tables.',
-  '- `04-Manuscript/`: Draft chapters, LaTeX (`.tex`/`.bib`), and reviewer responses.',
-  '',
-  '## Research Guidelines',
-  '- Always distinguish direct empirical findings (with `[p.N]` citations) from hypotheses.',
-  '- Never fabricate citations, DOIs, or statistical figures.',
-  '',
-  '<!-- tidehand:user-rules-start -->',
-  '## Your own rules',
-  '- Add your target venue format, citation style, and experiment reproducibility checklist here.',
-  '<!-- tidehand:user-rules-end -->',
-  '',
-].join('\n');
-
-const CONTENT_PROJECT_MD = [
-  '# Content Studio Project',
-  '',
-  '## Workspace Structure',
-  '- `00-Materials/`: Interview recordings, screenshots, reference links, and visual assets.',
-  '- `01-Topics/`: Editorial calendar and topic briefs with YAML frontmatter (`channel`, `status`, `due`).',
-  '- `02-Drafts/`: Work-in-progress articles, scripts, and outlines.',
-  '- `03-Deliverables/`: Final HTML, PDF, slides, and export-ready assets.',
-  '',
-  '## Editorial Guidelines',
-  '- Keep voice direct, concrete, and evidence-backed; preserve source links and `[mm:ss]` audio timestamps.',
-  '',
-  '<!-- tidehand:user-rules-start -->',
-  '## Your own rules',
-  '- Add your brand tone, formatting guidelines, and publishing checklist here.',
-  '<!-- tidehand:user-rules-end -->',
-  '',
-].join('\n');
-
-const PERSONAL_PROJECT_MD = [
-  '# Personal Ops & Learning Project',
-  '',
-  '## Workspace Structure',
-  '- `00-Inbox/`: Quick notes, screenshots, voice captures, and links.',
-  '- `01-Plans/`: Weekly priorities, goals, and active checklists.',
-  '- `02-Knowledge/`: Evergreen notes, study summaries, and references.',
-  '- `03-Reviews/`: Weekly and monthly reflections.',
-  '',
-  '<!-- tidehand:user-rules-start -->',
-  '## Your own rules',
-  '- Add your weekly review cadence and priority criteria here.',
   '<!-- tidehand:user-rules-end -->',
   '',
 ].join('\n');
@@ -183,6 +128,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'capture-inbox',
           label: 'Capture note',
+          labelKey: 'presets.scenarioPack.action.captureNote',
           icon: 'plus',
           kind: 'capture_modal',
           targetDir: '00-Inbox',
@@ -190,6 +136,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'premarket-scan',
           label: 'Pre-market scan',
+          labelKey: 'presets.scenarioPack.action.premarketScan',
           icon: 'sparkles',
           kind: 'prompt_bot',
           promptTemplate:
@@ -198,6 +145,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'digest-research-pdf',
           label: 'Digest research PDF',
+          labelKey: 'presets.scenarioPack.action.digestResearchPdf',
           icon: 'filePdf',
           kind: 'prompt_bot',
           promptTemplate:
@@ -206,6 +154,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'log-trade-journal',
           label: 'Log trade review',
+          labelKey: 'presets.scenarioPack.action.logTradeReview',
           icon: 'fileSheet',
           kind: 'prompt_bot',
           promptTemplate:
@@ -325,6 +274,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'capture-workbench',
           label: 'Capture bench note',
+          labelKey: 'presets.scenarioPack.action.captureBenchNote',
           icon: 'plus',
           kind: 'capture_modal',
           targetDir: '00-Inbox',
@@ -332,6 +282,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'digest-datasheet',
           label: 'Extract pinout & specs',
+          labelKey: 'presets.scenarioPack.action.extractPinoutSpecs',
           icon: 'filePdf',
           kind: 'prompt_bot',
           promptTemplate:
@@ -340,6 +291,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'review-bom',
           label: 'Audit BOM & sourcing',
+          labelKey: 'presets.scenarioPack.action.auditBomSourcing',
           icon: 'fileSheet',
           kind: 'prompt_bot',
           promptTemplate:
@@ -348,6 +300,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'log-print-test',
           label: 'Log 3D print tuning',
+          labelKey: 'presets.scenarioPack.action.logPrintTuning',
           icon: 'sparkles',
           kind: 'prompt_bot',
           promptTemplate:
@@ -443,6 +396,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'draft-design-doc',
           label: 'Draft design spec',
+          labelKey: 'presets.scenarioPack.action.draftDesignSpec',
           icon: 'feather',
           kind: 'prompt_bot',
           promptTemplate:
@@ -451,6 +405,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'review-recent-changes',
           label: 'Review recent diff',
+          labelKey: 'presets.scenarioPack.action.reviewRecentDiff',
           icon: 'sparkles',
           kind: 'prompt_bot',
           promptTemplate:
@@ -459,6 +414,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
         {
           id: 'triage-bug',
           label: 'Diagnose issue',
+          labelKey: 'presets.scenarioPack.action.diagnoseIssue',
           icon: 'plus',
           kind: 'prompt_bot',
           promptTemplate:
@@ -477,245 +433,7 @@ const BUILTIN_PACK_LIST: ScenarioPackManifestV1[] = [
     },
     source: 'builtin',
   },
-  {
-    schemaVersion: SCENARIO_PACK_SCHEMA_VERSION,
-    id: 'academic-research-v1',
-    version: 1,
-    category: 'research',
-    name: 'Academic Research',
-    nameKey: 'presets.scenarioPack.academicResearch.name',
-    description:
-      'Literature vault with AI-protected 01-Papers PDFs, citation tracking table, experiment logs, and manuscript workspace.',
-    descriptionKey: 'presets.scenarioPack.academicResearch.description',
-    icon: 'library',
-    color: 'violet',
-    scaffold: {
-      directories: ['00-Inbox', '01-Papers', '02-Notes', '03-Experiments', '04-Manuscript'],
-      immutableDirs: ['01-Papers'],
-      inboxDir: '00-Inbox',
-      assetsDir: 'assets',
-      instructionsMarkdown: ACADEMIC_PROJECT_MD,
-      propertySchemas: {
-        '02-Notes': {
-          fields: [
-            { key: 'authors', type: 'text' },
-            { key: 'year', type: 'number' },
-            { key: 'venue', type: 'text' },
-            { key: 'doi', type: 'text' },
-            {
-              key: 'status',
-              type: 'select',
-              options: ['to-read', 'reading', 'cited', 'archived'],
-              defaultValue: 'to-read',
-            },
-            { key: 'tags', type: 'tags' },
-            { key: 'updated', type: 'date', autoTouchOnSave: true },
-          ],
-        },
-      },
-      actions: [
-        {
-          id: 'capture-idea',
-          label: 'Capture research note',
-          icon: 'plus',
-          kind: 'capture_modal',
-          targetDir: '00-Inbox',
-        },
-        {
-          id: 'digest-paper-pdf',
-          label: 'Summarize paper PDF',
-          icon: 'filePdf',
-          kind: 'prompt_bot',
-          promptTemplate:
-            'Inspect the latest PDF under 01-Papers and create or update its sibling *.notes.md with research question, method, key results, limitations, and [p.N] citations.',
-        },
-        {
-          id: 'synthesize-literature',
-          label: 'Compare literature notes',
-          icon: 'sparkles',
-          kind: 'prompt_bot',
-          promptTemplate:
-            'Synthesize recent notes under 02-Notes into a structured comparison table highlighting methodology differences and open gaps.',
-        },
-      ],
-    },
-    automations: {
-      schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
-      schedules: [],
-      watchers: [
-        {
-          key: 'paper-pdf-companion-notes',
-          name: 'Auto-summarize new research papers',
-          kind: 'file_added',
-          relativePath: '01-Papers',
-          glob: '**/*.pdf',
-          cooldownSeconds: 180,
-          silentByDefault: false,
-          instruction:
-            'A new paper PDF arrived in 01-Papers. Summarize contributions, methodology, datasets, and limitations into a sibling *.notes.md file with [p.N] citations without modifying the PDF.',
-        },
-      ],
-    },
-    recommendedBot: {
-      botTemplateId: 'research-writer',
-      name: 'Research Fellow',
-      nameKey: 'presets.scenarioPack.academicResearch.botName',
-      role: 'Rigorous academic research assistant skilled in PDF paper synthesis, LaTeX/KaTeX notation, experiment logging, and citation-backed writing.',
-      roleKey: 'presets.scenarioPack.academicResearch.botRole',
-      avatarPresetId: 'telescope',
-      allowShell: true,
-      allowWebSearch: true,
-    },
-    recommendedPlugins: [
-      {
-        id: 'tidehand.mcp.academic-arxiv',
-        kind: 'mcp',
-        name: 'Academic Citation & BibTeX Bridge',
-        reason: 'Format clean BibTeX entries for manuscripts via local MCP.',
-        optional: true,
-      },
-    ],
-    source: 'builtin',
-  },
-  {
-    schemaVersion: SCENARIO_PACK_SCHEMA_VERSION,
-    id: 'content-studio-v1',
-    version: 1,
-    category: 'content',
-    name: 'Content Studio',
-    nameKey: 'presets.scenarioPack.contentStudio.name',
-    description:
-      'Topic calendar, interview material inbox, drafting studio, and multi-format HTML/PDF/slide deliverables.',
-    descriptionKey: 'presets.scenarioPack.contentStudio.description',
-    icon: 'feather',
-    color: 'rose',
-    scaffold: {
-      directories: ['00-Materials', '01-Topics', '02-Drafts', '03-Deliverables'],
-      immutableDirs: [],
-      inboxDir: '00-Materials',
-      assetsDir: 'assets',
-      instructionsMarkdown: CONTENT_PROJECT_MD,
-      propertySchemas: {
-        '01-Topics': {
-          fields: [
-            { key: 'channel', type: 'select', options: ['Blog', 'Newsletter', 'Video', 'Talk'], defaultValue: 'Blog' },
-            {
-              key: 'status',
-              type: 'select',
-              options: ['Idea', 'Outline', 'Drafting', 'Review', 'Published'],
-              defaultValue: 'Idea',
-            },
-            { key: 'due', type: 'date' },
-            { key: 'tags', type: 'tags' },
-          ],
-        },
-      },
-      actions: [
-        {
-          id: 'capture-material',
-          label: 'Capture material',
-          icon: 'plus',
-          kind: 'capture_modal',
-          targetDir: '00-Materials',
-        },
-        {
-          id: 'outline-from-materials',
-          label: 'Outline from materials',
-          icon: 'sparkles',
-          kind: 'prompt_bot',
-          promptTemplate:
-            'Review recent notes and transcripts in 00-Materials and propose a crisp outline in 02-Drafts/ with source citations.',
-        },
-        {
-          id: 'polish-draft',
-          label: 'Editorial polish',
-          icon: 'feather',
-          kind: 'prompt_bot',
-          promptTemplate:
-            'Review the latest draft in 02-Drafts/ for clarity, structure, factual support, and concise phrasing without losing my voice.',
-        },
-      ],
-    },
-    recommendedBot: {
-      botTemplateId: 'docs-editor',
-      name: 'Editorial Partner',
-      nameKey: 'presets.scenarioPack.contentStudio.botName',
-      role: 'Sharp editorial collaborator for structuring outlines, distilling interview transcripts, and polishing clear, reader-first deliverables.',
-      roleKey: 'presets.scenarioPack.contentStudio.botRole',
-      avatarPresetId: 'typewriter',
-      allowShell: true,
-    },
-    source: 'builtin',
-  },
-  {
-    schemaVersion: SCENARIO_PACK_SCHEMA_VERSION,
-    id: 'personal-ops-v1',
-    version: 1,
-    category: 'personal',
-    name: 'Personal Ops & Learning',
-    nameKey: 'presets.scenarioPack.personalOps.name',
-    description: 'Lightweight inbox, weekly planning checklists, evergreen knowledge notes, and periodic reviews.',
-    descriptionKey: 'presets.scenarioPack.personalOps.description',
-    icon: 'compass',
-    color: 'teal',
-    scaffold: {
-      directories: ['00-Inbox', '01-Plans', '02-Knowledge', '03-Reviews'],
-      immutableDirs: [],
-      inboxDir: '00-Inbox',
-      assetsDir: 'assets',
-      instructionsMarkdown: PERSONAL_PROJECT_MD,
-      actions: [
-        {
-          id: 'quick-capture',
-          label: 'Quick capture',
-          icon: 'plus',
-          kind: 'capture_modal',
-          targetDir: '00-Inbox',
-        },
-        {
-          id: 'plan-week',
-          label: 'Plan this week',
-          icon: 'sparkles',
-          kind: 'prompt_bot',
-          promptTemplate:
-            'Review 00-Inbox and active items in 01-Plans to help me organize top 3 priorities for this week.',
-        },
-        {
-          id: 'weekly-review',
-          label: 'Weekly reflection',
-          icon: 'feather',
-          kind: 'prompt_bot',
-          promptTemplate:
-            'Guide me through a concise weekly review based on 01-Plans and save a reflection note in 03-Reviews/.',
-        },
-      ],
-    },
-    automations: {
-      schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
-      schedules: [
-        {
-          key: 'weekly-review-reminder',
-          name: 'Weekly review digest',
-          cron: '0 18 * * 5',
-          silentByDefault: true,
-          target: 'lead_bot',
-          instruction:
-            'Summarize completed and open checklist items under 01-Plans and draft a short weekly review prompt under 03-Reviews/.',
-        },
-      ],
-      watchers: [],
-    },
-    recommendedBot: {
-      botTemplateId: 'personal-organizer',
-      name: 'Personal Companion',
-      nameKey: 'presets.scenarioPack.personalOps.botName',
-      role: 'Calm, structured personal planning and learning assistant helping triage inbox notes, track priorities, and run weekly reflections.',
-      roleKey: 'presets.scenarioPack.personalOps.botRole',
-      avatarPresetId: 'planter',
-      allowShell: true,
-    },
-    source: 'builtin',
-  },
+  ...BUILTIN_KNOWLEDGE_SCENARIO_PACKS,
 ];
 
 export const BUILTIN_SCENARIO_PACKS: readonly ScenarioPackManifestV1[] = Object.freeze(BUILTIN_PACK_LIST);

@@ -32,6 +32,35 @@ export function toScenarioPackSummary(pack: ScenarioPackManifestV1): ScenarioPac
     defaultImmutableDirs: [...pack.scaffold.immutableDirs],
     ...(pack.scaffold.inboxDir ? { defaultInboxDir: pack.scaffold.inboxDir } : {}),
     actions: pack.scaffold.actions.map((a) => ({ ...a })),
+    ...(pack.focusModes && pack.focusModes.length > 0
+      ? {
+          focusModes: pack.focusModes.map((m) => {
+            const baseDirs = new Set(pack.scaffold.directories);
+            const baseImm = new Set(pack.scaffold.immutableDirs);
+            const baseActions = new Set(pack.scaffold.actions.map((a) => a.id));
+            const extraDirectoriesCount = (m.overlayScaffold.directories ?? []).filter((d) => !baseDirs.has(d)).length;
+            const extraImmutableDirsCount = (m.overlayScaffold.immutableDirs ?? []).filter(
+              (d) => !baseImm.has(d),
+            ).length;
+            const extraActionsCount = (m.overlayScaffold.actions ?? []).filter((a) => !baseActions.has(a.id)).length;
+            const extraAutomationsCount =
+              (m.overlayAutomations?.schedules?.length ?? 0) + (m.overlayAutomations?.watchers?.length ?? 0);
+            return {
+              id: m.id,
+              label: m.label,
+              ...(m.labelKey ? { labelKey: m.labelKey } : {}),
+              description: m.description,
+              ...(m.descriptionKey ? { descriptionKey: m.descriptionKey } : {}),
+              ...(m.isDefault ? { isDefault: true } : {}),
+              ...(m.botRoleAddendum ? { botRoleAddendum: m.botRoleAddendum } : {}),
+              ...(extraDirectoriesCount > 0 ? { extraDirectoriesCount } : {}),
+              ...(extraImmutableDirsCount > 0 ? { extraImmutableDirsCount } : {}),
+              ...(extraActionsCount > 0 ? { extraActionsCount } : {}),
+              ...(extraAutomationsCount > 0 ? { extraAutomationsCount } : {}),
+            };
+          }),
+        }
+      : {}),
     automationsCount,
     ...(pack.recommendedBot ? { recommendedBot: { ...pack.recommendedBot } } : {}),
     recommendedPlugins: (pack.recommendedPlugins ?? []).map((p) => ({ ...p })),

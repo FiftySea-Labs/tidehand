@@ -4,9 +4,13 @@ import { HostError } from '../../../../shared/host';
 import {
   PROJECT_DEFAULT_INSTRUCTIONS_FILE,
   PROJECT_MANIFEST_SCHEMA_VERSION,
+  PROJECT_MEMORY_DIR,
+  PROJECT_METADATA_DIR,
   type ProjectAutomationScheduleSpec,
   type ProjectAutomationWatcherSpec,
+  type ProjectDailyNoteConfig,
   type ProjectDirectoryPropertySchema,
+  type ProjectDocumentTemplate,
   type ProjectManifestV1,
   type ProjectQuickAction,
   type ProjectRecord,
@@ -15,6 +19,7 @@ import {
   SCENARIO_PACK_SCHEMA_VERSION,
   type ScenarioPackCategory,
   type ScenarioPackExportBundleV1,
+  type ScenarioPackFocusMode,
   type ScenarioPackManifestV1,
   type ScenarioPackSeedFile,
 } from '../../../../shared/scenario-packs';
@@ -33,9 +38,93 @@ import { resolveSafeProjectPath } from '../files';
 export interface ScaffoldScenarioPackResult {
   packId?: string;
   templateVersion?: number;
+  focusMode?: string;
   createdFiles: string[];
   createdDirs: string[];
   mergedManifest: boolean;
+}
+
+function mergeDocumentTemplates(
+  existing: readonly ProjectDocumentTemplate[] | undefined,
+  incoming: readonly ProjectDocumentTemplate[] | undefined,
+): ProjectDocumentTemplate[] | undefined {
+  if (!incoming || incoming.length === 0) return existing ? [...existing] : undefined;
+  const out = [...(existing ?? [])];
+  const seen = new Set(out.map((t) => t.id));
+  for (const tpl of incoming) {
+    if (!seen.has(tpl.id)) {
+      seen.add(tpl.id);
+      out.push({
+        ...tpl,
+        ...(tpl.frontmatter ? { frontmatter: { ...tpl.frontmatter } } : {}),
+      });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function resolveEffectivePackForFocusMode(
+  pack: ScenarioPackManifestV1,
+  requestedFocusMode?: string,
+): { effectivePack: ScenarioPackManifestV1; resolvedFocusMode?: string } {
+  const modes = pack.focusModes;
+  if (!modes || modes.length === 0) {
+    return { effectivePack: pack };
+  }
+  const chosen =
+    (requestedFocusMode ? modes.find((m) => m.id === requestedFocusMode.trim()) : undefined) ??
+    modes.find((m) => m.isDefault) ??
+    modes[0];
+  if (!chosen) return { effectivePack: pack };
+
+  const ov = chosen.overlayScaffold;
+  const directories = [...new Set([...pack.scaffold.directories, ...(ov.directories ?? [])])];
+  const immutableDirs = [...new Set([...pack.scaffold.immutableDirs, ...(ov.immutableDirs ?? [])])];
+  const seedFiles = [...(pack.scaffold.seedFiles ?? []), ...(ov.seedFiles ?? [])];
+  const memorySeedFiles = [...(pack.scaffold.memorySeedFiles ?? []), ...(ov.memorySeedFiles ?? [])];
+  const propertySchemas = mergePropertySchemas(
+    pack.scaffold.propertySchemas as Record<string, ProjectDirectoryPropertySchema> | undefined,
+    ov.propertySchemas,
+  );
+  const documentTemplates = mergeDocumentTemplates(pack.scaffold.documentTemplates, ov.documentTemplates);
+  const actions = mergeQuickActions(pack.scaffold.actions, ov.actions ?? []);
+  const dailyNote = ov.dailyNote ?? pack.scaffold.dailyNote;
+  const inboxDir = ov.inboxDir ?? pack.scaffold.inboxDir;
+  const assetsDir = ov.assetsDir ?? pack.scaffold.assetsDir;
+  const instructionsMarkdown = ov.instructionsMarkdown ?? pack.scaffold.instructionsMarkdown;
+
+  const schedules = [...(pack.automations?.schedules ?? []), ...(chosen.overlayAutomations?.schedules ?? [])];
+  const watchers = [...(pack.automations?.watchers ?? []), ...(chosen.overlayAutomations?.watchers ?? [])];
+  const automations =
+    schedules.length > 0 || watchers.length > 0
+      ? {
+          schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
+          ...(schedules.length > 0 ? { schedules } : {}),
+          ...(watchers.length > 0 ? { watchers } : {}),
+        }
+      : pack.automations;
+
+  return {
+    resolvedFocusMode: chosen.id,
+    effectivePack: {
+      ...pack,
+      scaffold: {
+        ...pack.scaffold,
+        directories,
+        immutableDirs,
+        ...(inboxDir ? { inboxDir } : {}),
+        ...(assetsDir ? { assetsDir } : {}),
+        ...(dailyNote ? { dailyNote } : {}),
+        ...(documentTemplates ? { documentTemplates } : {}),
+        ...(instructionsMarkdown ? { instructionsMarkdown } : {}),
+        ...(seedFiles.length > 0 ? { seedFiles } : {}),
+        ...(memorySeedFiles.length > 0 ? { memorySeedFiles } : {}),
+        ...(propertySchemas ? { propertySchemas } : {}),
+        actions,
+      },
+      ...(automations ? { automations } : {}),
+    },
+  };
 }
 
 function mergePropertySchemas(
@@ -81,6 +170,7 @@ function mergeQuickActions(
 export function scaffoldScenarioPack(params: {
   rootPath: string;
   pack?: ScenarioPackManifestV1;
+  focusMode?: string;
   projectName: string;
   icon?: string;
   color?: string;
@@ -90,9 +180,9 @@ export function scaffoldScenarioPack(params: {
   const createdDirs: string[] = [];
   let mergedManifest = false;
   const existingManifest = readProjectManifest(params.rootPath);
-  const pack = params.pack;
+  const rawPack = params.pack;
 
-  if (!pack || pack.id === 'blank') {
+  if (!rawPack || rawPack.id === 'blank') {
     if (!existingManifest.exists) {
       const instructionsFile = resolveInstructionsFileName(params.rootPath);
       const manifestData: Omit<ProjectManifestV1, 'schemaVersion'> = {
@@ -109,6 +199,8 @@ export function scaffoldScenarioPack(params: {
     }
     return { createdFiles, createdDirs, mergedManifest };
   }
+
+  const { effectivePack: pack, resolvedFocusMode } = resolveEffectivePackForFocusMode(rawPack, params.focusMode);
 
   // 1. Create declared scaffold directories non-destructively (strictly confined inside rootPath).
   for (const rel of pack.scaffold.directories) {
@@ -141,19 +233,35 @@ export function scaffoldScenarioPack(params: {
     }
   }
 
+  // 3b. Write single-writer `.tidehand/memory/` seed files non-destructively when declared.
+  for (const memSeed of pack.scaffold.memorySeedFiles ?? []) {
+    const cleanRel = memSeed.relPath.trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(cleanRel) || cleanRel.includes('..')) continue;
+    const memAbs = join(params.rootPath, PROJECT_METADATA_DIR, PROJECT_MEMORY_DIR, cleanRel);
+    if (!existsSync(memAbs)) {
+      mkdirSync(dirname(memAbs), { recursive: true });
+      writeFileAtomicChecked(memAbs, memSeed.content);
+      createdFiles.push(`${PROJECT_METADATA_DIR}/${PROJECT_MEMORY_DIR}/${cleanRel}`);
+    }
+  }
+
   // 4. Write or non-destructively merge `.tidehand/project.json`.
   const mergedImmutable = [...new Set([...pack.scaffold.immutableDirs, ...(params.immutableDirs ?? [])])];
   if (!existingManifest.exists) {
     const propertySchemas = mergePropertySchemas(undefined, pack.scaffold.propertySchemas);
+    const documentTemplates = mergeDocumentTemplates(undefined, pack.scaffold.documentTemplates);
     writeProjectManifest(params.rootPath, {
       name: params.projectName,
       ...(params.icon ? { icon: params.icon } : { icon: pack.icon }),
       ...(params.color ? { color: params.color } : { color: pack.color }),
       templateId: pack.id,
       templateVersion: pack.version,
+      ...(resolvedFocusMode ? { focusMode: resolvedFocusMode } : {}),
       instructionsFile,
       ...(pack.scaffold.inboxDir ? { inboxDir: pack.scaffold.inboxDir } : {}),
       ...(pack.scaffold.assetsDir ? { assetsDir: pack.scaffold.assetsDir } : {}),
+      ...(pack.scaffold.dailyNote ? { dailyNote: pack.scaffold.dailyNote } : {}),
+      ...(documentTemplates ? { documentTemplates } : {}),
       ...(propertySchemas ? { propertySchemas } : {}),
       ...(mergedImmutable.length > 0 ? { immutableDirs: mergedImmutable } : {}),
       ...(pack.scaffold.actions.length > 0 ? { actions: pack.scaffold.actions.map((a) => ({ ...a })) } : {}),
@@ -163,13 +271,16 @@ export function scaffoldScenarioPack(params: {
     const cur = existingManifest.data;
     const nextImmutable = [...new Set([...(cur.immutableDirs ?? []), ...mergedImmutable])];
     const nextSchemas = mergePropertySchemas(cur.propertySchemas, pack.scaffold.propertySchemas);
+    const nextDocTemplates = mergeDocumentTemplates(cur.documentTemplates, pack.scaffold.documentTemplates);
     const nextActions = mergeQuickActions(cur.actions, pack.scaffold.actions);
     const nextInboxDir = cur.inboxDir ?? pack.scaffold.inboxDir;
     const nextAssetsDir = cur.assetsDir ?? pack.scaffold.assetsDir;
+    const nextDailyNote = cur.dailyNote ?? pack.scaffold.dailyNote;
 
     const nextTemplateId = !cur.templateId || cur.templateId === 'blank' ? pack.id : cur.templateId;
     const nextTemplateVersion =
       !cur.templateId || cur.templateId === 'blank' ? pack.version : (cur.templateVersion ?? pack.version);
+    const nextFocusMode = resolvedFocusMode ?? cur.focusMode;
 
     writeProjectManifest(
       params.rootPath,
@@ -177,8 +288,11 @@ export function scaffoldScenarioPack(params: {
         ...cur,
         templateId: nextTemplateId,
         templateVersion: nextTemplateVersion,
+        ...(nextFocusMode ? { focusMode: nextFocusMode } : {}),
         ...(nextInboxDir ? { inboxDir: nextInboxDir } : {}),
         ...(nextAssetsDir ? { assetsDir: nextAssetsDir } : {}),
+        ...(nextDailyNote ? { dailyNote: nextDailyNote } : {}),
+        ...(nextDocTemplates ? { documentTemplates: nextDocTemplates } : {}),
         ...(nextSchemas ? { propertySchemas: nextSchemas } : {}),
         ...(nextImmutable.length > 0 ? { immutableDirs: nextImmutable } : {}),
         ...(nextActions.length > 0 ? { actions: nextActions } : {}),
@@ -188,20 +302,54 @@ export function scaffoldScenarioPack(params: {
     mergedManifest = true;
   }
 
-  // 5. Write pending_consent automations only if `.tidehand/automations.json` does not yet exist.
+  // 5. Write or non-destructively merge pending_consent automations (new keys start strictly in pending_consent).
   const existingAutos = readProjectAutomations(params.rootPath);
   if (
     pack.automations &&
-    !existingAutos.exists &&
     ((pack.automations.schedules?.length ?? 0) > 0 || (pack.automations.watchers?.length ?? 0) > 0)
   ) {
-    writeProjectAutomations(params.rootPath, pack.automations);
-    createdFiles.push('.tidehand/automations.json');
+    if (!existingAutos.exists) {
+      writeProjectAutomations(params.rootPath, pack.automations);
+      createdFiles.push('.tidehand/automations.json');
+    } else if (existingAutos.data && !existingAutos.corruptError && !existingAutos.readOnlyHigherVersion) {
+      const curSchedules = [...(existingAutos.data.schedules ?? [])];
+      const curWatchers = [...(existingAutos.data.watchers ?? [])];
+      const seenScheduleKeys = new Set(curSchedules.map((s) => s.key));
+      const seenWatcherKeys = new Set(curWatchers.map((w) => w.key));
+      let addedAny = false;
+      for (const s of pack.automations.schedules ?? []) {
+        if (!seenScheduleKeys.has(s.key)) {
+          seenScheduleKeys.add(s.key);
+          curSchedules.push({ ...s });
+          addedAny = true;
+        }
+      }
+      for (const w of pack.automations.watchers ?? []) {
+        if (!seenWatcherKeys.has(w.key)) {
+          seenWatcherKeys.add(w.key);
+          curWatchers.push({ ...w });
+          addedAny = true;
+        }
+      }
+      if (addedAny) {
+        writeProjectAutomations(
+          params.rootPath,
+          {
+            schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
+            schedules: curSchedules,
+            watchers: curWatchers,
+          },
+          existingAutos.sha256,
+        );
+        mergedManifest = true;
+      }
+    }
   }
 
   return {
     packId: pack.id,
     templateVersion: pack.version,
+    ...(resolvedFocusMode ? { focusMode: resolvedFocusMode } : {}),
     createdFiles,
     createdDirs,
     mergedManifest,
@@ -283,6 +431,8 @@ export function exportSanitizedScenarioPack(
         immutableDirs: [...(manifest?.immutableDirs ?? [])],
         ...(manifest?.inboxDir ? { inboxDir: manifest.inboxDir } : {}),
         ...(manifest?.assetsDir ? { assetsDir: manifest.assetsDir } : {}),
+        ...(manifest?.dailyNote ? { dailyNote: manifest.dailyNote } : {}),
+        ...(manifest?.documentTemplates ? { documentTemplates: manifest.documentTemplates } : {}),
         ...(instructionsMarkdown ? { instructionsMarkdown } : {}),
         ...(manifest?.propertySchemas ? { propertySchemas: manifest.propertySchemas } : {}),
         actions: (manifest?.actions ?? []).map((a) => ({ ...a })),
@@ -340,6 +490,270 @@ const VALID_WATCHER_KINDS: ReadonlySet<ProjectAutomationWatcherSpec['kind']> = n
   'git_change',
 ]);
 const MAX_IMPORT_AUTOMATIONS = 12;
+const MAX_IMPORT_TEMPLATES = 24;
+const MAX_IMPORT_FOCUS_MODES = 8;
+const SAFE_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const SAFE_MEMORY_FILENAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+const VALID_FIELD_TYPES = new Set(['text', 'textarea', 'select', 'tags', 'date', 'number']);
+
+function validateImportDailyNote(raw: unknown): ProjectDailyNoteConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const pathTemplate = assertSafePackRelPath(obj.pathTemplate, 'scaffold.dailyNote.pathTemplate');
+  return {
+    pathTemplate,
+    ...(typeof obj.titleTemplate === 'string' && obj.titleTemplate.trim()
+      ? { titleTemplate: obj.titleTemplate.trim().slice(0, 120) }
+      : {}),
+  };
+}
+
+function validateImportDocumentTemplates(raw: unknown, fieldPrefix: string): ProjectDocumentTemplate[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  if (raw.length > MAX_IMPORT_TEMPLATES) {
+    throw new HostError('INVALID_FIELD', { field: fieldPrefix, reason: 'Too many document templates.' });
+  }
+  const out: ProjectDocumentTemplate[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 64) : '';
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 80) : '';
+    if (!id || !label || seen.has(id)) {
+      throw new HostError('INVALID_FIELD', { field: fieldPrefix, reason: 'Invalid or duplicate template id/label.' });
+    }
+    seen.add(id);
+    const fileNameTemplate = assertSafePackRelPath(obj.fileNameTemplate, `${fieldPrefix}.fileNameTemplate`);
+    const defaultDir =
+      typeof obj.defaultDir === 'string' && obj.defaultDir.trim()
+        ? assertSafePackRelPath(obj.defaultDir, `${fieldPrefix}.defaultDir`)
+        : undefined;
+    const bodyTemplate = typeof obj.bodyTemplate === 'string' ? obj.bodyTemplate : '';
+    if (Buffer.byteLength(bodyTemplate, 'utf8') > MAX_IMPORT_SEED_BYTES) {
+      throw new HostError('INVALID_FIELD', {
+        field: `${fieldPrefix}.bodyTemplate`,
+        reason: 'Template body too large.',
+      });
+    }
+    let frontmatter: ProjectDocumentTemplate['frontmatter'];
+    if (obj.frontmatter && typeof obj.frontmatter === 'object' && !Array.isArray(obj.frontmatter)) {
+      const fm: Record<string, string | number | boolean | string[]> = {};
+      for (const [k, v] of Object.entries(obj.frontmatter as Record<string, unknown>)) {
+        if (!SAFE_KEY_RE.test(k)) continue;
+        if (typeof v === 'string') fm[k] = v.replace(/\0/g, '').slice(0, 500);
+        else if (typeof v === 'number' && Number.isFinite(v)) fm[k] = v;
+        else if (typeof v === 'boolean') fm[k] = v;
+        else if (Array.isArray(v)) {
+          fm[k] = v
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => x.replace(/\0/g, '').slice(0, 120))
+            .slice(0, 32);
+        }
+      }
+      if (Object.keys(fm).length > 0) frontmatter = fm;
+    }
+    out.push({
+      id,
+      label,
+      ...(typeof obj.icon === 'string' && obj.icon.trim() ? { icon: obj.icon.trim().slice(0, 32) } : {}),
+      ...(defaultDir ? { defaultDir } : {}),
+      fileNameTemplate,
+      ...(obj.onExists === 'open_or_append' || obj.onExists === 'error' ? { onExists: obj.onExists } : {}),
+      ...(frontmatter ? { frontmatter } : {}),
+      bodyTemplate,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function validateImportActions(raw: unknown, fieldPrefix: string): ProjectQuickAction[] {
+  const actions: ProjectQuickAction[] = [];
+  if (!Array.isArray(raw)) return actions;
+  for (const item of raw.slice(0, MAX_IMPORT_ACTIONS)) {
+    if (!item || typeof item !== 'object') continue;
+    const a = item as Record<string, unknown>;
+    const aid = typeof a.id === 'string' ? a.id.trim().slice(0, 64) : '';
+    const label = typeof a.label === 'string' ? a.label.trim().slice(0, 64) : '';
+    const rawKind = typeof a.kind === 'string' ? a.kind.trim() : 'prompt_bot';
+    if (!VALID_QUICK_ACTION_KINDS.has(rawKind as ProjectQuickAction['kind'])) {
+      throw new HostError('INVALID_FIELD', {
+        field: `${fieldPrefix}.kind`,
+        reason: `Unsupported quick action kind "${rawKind}".`,
+      });
+    }
+    const kind = rawKind as ProjectQuickAction['kind'];
+    if (!aid || !label) continue;
+    const targetDir =
+      typeof a.targetDir === 'string' && a.targetDir.trim()
+        ? assertSafePackRelPath(a.targetDir, `${fieldPrefix}.targetDir`)
+        : undefined;
+    const targetPathTemplate =
+      typeof a.targetPathTemplate === 'string' && a.targetPathTemplate.trim()
+        ? assertSafePackRelPath(a.targetPathTemplate, `${fieldPrefix}.targetPathTemplate`)
+        : undefined;
+    const fields = Array.isArray(a.fields)
+      ? a.fields
+          .filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === 'object' && !Array.isArray(f))
+          .slice(0, 16)
+          .map((f) => {
+            const key = typeof f.key === 'string' ? f.key.trim() : '';
+            const flabel = typeof f.label === 'string' ? f.label.trim().slice(0, 80) : '';
+            const ftype = typeof f.type === 'string' && VALID_FIELD_TYPES.has(f.type) ? f.type : 'text';
+            if (!SAFE_KEY_RE.test(key) || !flabel) return undefined;
+            const options = Array.isArray(f.options)
+              ? f.options
+                  .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+                  .map((o) => o.trim().slice(0, 80))
+                  .slice(0, 32)
+              : undefined;
+            return {
+              key,
+              label: flabel,
+              ...(typeof f.labelKey === 'string' && /^[a-zA-Z0-9._-]{1,120}$/.test(f.labelKey.trim())
+                ? { labelKey: f.labelKey.trim() }
+                : {}),
+              type: ftype as 'text' | 'textarea' | 'select' | 'tags' | 'date' | 'number',
+              ...(options && options.length > 0 ? { options } : {}),
+              ...(f.required === true ? { required: true } : {}),
+              ...(f.placement === 'frontmatter' || f.placement === 'body'
+                ? { placement: f.placement as 'frontmatter' | 'body' }
+                : {}),
+              ...(typeof f.defaultValue === 'string' ||
+              typeof f.defaultValue === 'number' ||
+              typeof f.defaultValue === 'boolean'
+                ? { defaultValue: f.defaultValue }
+                : {}),
+            };
+          })
+          .filter((f): f is NonNullable<typeof f> => Boolean(f))
+      : undefined;
+    actions.push({
+      id: aid,
+      label,
+      ...(typeof a.labelKey === 'string' && /^[a-zA-Z0-9._-]{1,120}$/.test(a.labelKey.trim())
+        ? { labelKey: a.labelKey.trim() }
+        : {}),
+      kind,
+      ...(typeof a.icon === 'string' ? { icon: a.icon.slice(0, 32) } : {}),
+      ...(targetDir ? { targetDir } : {}),
+      ...(typeof a.templateId === 'string' && a.templateId.trim()
+        ? { templateId: a.templateId.trim().slice(0, 64) }
+        : {}),
+      ...(a.captureMode === 'new_file' || a.captureMode === 'append_daily' ? { captureMode: a.captureMode } : {}),
+      ...(targetPathTemplate ? { targetPathTemplate } : {}),
+      ...(fields && fields.length > 0 ? { fields } : {}),
+      ...(typeof a.flowKey === 'string' && a.flowKey.trim() ? { flowKey: a.flowKey.trim().slice(0, 80) } : {}),
+      ...(typeof a.groupKey === 'string' && a.groupKey.trim() ? { groupKey: a.groupKey.trim().slice(0, 80) } : {}),
+      ...(typeof a.formId === 'string' && a.formId.trim() ? { formId: a.formId.trim().slice(0, 80) } : {}),
+      ...(typeof a.automationKey === 'string' && a.automationKey.trim()
+        ? { automationKey: a.automationKey.trim().slice(0, 80) }
+        : {}),
+      ...(typeof a.promptTemplate === 'string' ? { promptTemplate: a.promptTemplate.slice(0, 2000) } : {}),
+      ...(a.promptForFiles === true ? { promptForFiles: true } : {}),
+    });
+  }
+  return actions;
+}
+
+function validateImportMemorySeedFiles(raw: unknown, fieldPrefix: string): ScenarioPackSeedFile[] {
+  const out: ScenarioPackSeedFile[] = [];
+  if (!Array.isArray(raw)) return out;
+  if (raw.length > MAX_IMPORT_SEED_FILES) {
+    throw new HostError('INVALID_FIELD', { field: fieldPrefix, reason: 'Too many memory seed files.' });
+  }
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    const relPath = typeof entry.relPath === 'string' ? entry.relPath.trim() : '';
+    if (!SAFE_MEMORY_FILENAME_RE.test(relPath) || relPath.includes('..')) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED', { field: `${fieldPrefix}.relPath`, path: entry.relPath });
+    }
+    const content = typeof entry.content === 'string' ? entry.content : '';
+    if (Buffer.byteLength(content, 'utf8') > MAX_IMPORT_SEED_BYTES) {
+      throw new HostError('INVALID_FIELD', { field: `${fieldPrefix}.content`, reason: 'Memory seed too large.' });
+    }
+    out.push({ relPath, content });
+  }
+  return out;
+}
+
+function validateImportAutomations(
+  raw: unknown,
+  fieldPrefix: string,
+): ScenarioPackManifestV1['automations'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rawAuto = raw as { schedules?: unknown; watchers?: unknown };
+  const schedules: ProjectAutomationScheduleSpec[] = [];
+  if (Array.isArray(rawAuto.schedules)) {
+    if (rawAuto.schedules.length > MAX_IMPORT_AUTOMATIONS) {
+      throw new HostError('INVALID_FIELD', { field: `${fieldPrefix}.schedules`, reason: 'Too many schedules.' });
+    }
+    for (const item of rawAuto.schedules) {
+      if (!item || typeof item !== 'object') {
+        throw new HostError('INVALID_FIELD', { field: `${fieldPrefix}.schedules`, reason: 'Invalid schedule entry.' });
+      }
+      const s = item as Record<string, unknown>;
+      const key = typeof s.key === 'string' ? s.key.trim().slice(0, 64) : '';
+      const sName = typeof s.name === 'string' ? s.name.trim().slice(0, 80) : '';
+      const cron = typeof s.cron === 'string' ? s.cron.trim().slice(0, 64) : '';
+      const target = s.target === 'flow' ? 'flow' : 'lead_bot';
+      if (!key || !sName || !cron) {
+        throw new HostError('INVALID_FIELD', {
+          field: `${fieldPrefix}.schedules`,
+          reason: 'Schedule requires key, name, and cron.',
+        });
+      }
+      schedules.push({
+        key,
+        name: sName,
+        cron,
+        target,
+        ...(s.silentByDefault === true ? { silentByDefault: true } : {}),
+        ...(typeof s.instruction === 'string' ? { instruction: s.instruction.slice(0, 2000) } : {}),
+      });
+    }
+  }
+
+  const watchers: ProjectAutomationWatcherSpec[] = [];
+  if (Array.isArray(rawAuto.watchers)) {
+    if (rawAuto.watchers.length > MAX_IMPORT_AUTOMATIONS) {
+      throw new HostError('INVALID_FIELD', { field: `${fieldPrefix}.watchers`, reason: 'Too many watchers.' });
+    }
+    for (const item of rawAuto.watchers) {
+      if (!item || typeof item !== 'object') {
+        throw new HostError('INVALID_FIELD', { field: `${fieldPrefix}.watchers`, reason: 'Invalid watcher entry.' });
+      }
+      const w = item as Record<string, unknown>;
+      const key = typeof w.key === 'string' ? w.key.trim().slice(0, 64) : '';
+      const wName = typeof w.name === 'string' ? w.name.trim().slice(0, 80) : '';
+      const wKind = typeof w.kind === 'string' ? w.kind.trim() : '';
+      const instruction = typeof w.instruction === 'string' ? w.instruction.trim().slice(0, 2000) : '';
+      if (!key || !wName || !instruction || !VALID_WATCHER_KINDS.has(wKind as ProjectAutomationWatcherSpec['kind'])) {
+        throw new HostError('INVALID_FIELD', { field: `${fieldPrefix}.watchers`, reason: 'Invalid watcher fields.' });
+      }
+      const relativePath = assertSafePackRelPath(w.relativePath, `${fieldPrefix}.watchers.relativePath`);
+      watchers.push({
+        key,
+        name: wName,
+        kind: wKind as ProjectAutomationWatcherSpec['kind'],
+        relativePath,
+        instruction,
+        ...(typeof w.glob === 'string' && w.glob.trim() ? { glob: w.glob.trim().slice(0, 128) } : {}),
+        ...(typeof w.cooldownSeconds === 'number' && Number.isFinite(w.cooldownSeconds)
+          ? { cooldownSeconds: Math.max(10, Math.min(86400, Math.trunc(w.cooldownSeconds))) }
+          : {}),
+        ...(typeof w.silentByDefault === 'boolean' ? { silentByDefault: w.silentByDefault } : {}),
+      });
+    }
+  }
+
+  return {
+    schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
+    schedules,
+    watchers,
+  };
+}
 
 /**
  * Strictly validates an imported Scenario Pack bundle (or raw manifest) before persistence.
@@ -406,6 +820,11 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
     typeof rawScaffold.assetsDir === 'string' && rawScaffold.assetsDir.trim()
       ? assertSafePackRelPath(rawScaffold.assetsDir, 'scaffold.assetsDir')
       : undefined;
+  const dailyNote = validateImportDailyNote(rawScaffold.dailyNote);
+  const documentTemplates = validateImportDocumentTemplates(
+    rawScaffold.documentTemplates,
+    'scaffold.documentTemplates',
+  );
 
   let instructionsMarkdown: string | undefined;
   if (typeof rawScaffold.instructionsMarkdown === 'string' && rawScaffold.instructionsMarkdown.trim()) {
@@ -434,6 +853,7 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
       seedFiles.push({ relPath, content });
     }
   }
+  const memorySeedFiles = validateImportMemorySeedFiles(rawScaffold.memorySeedFiles, 'scaffold.memorySeedFiles');
 
   let propertySchemas: Record<string, ProjectDirectoryPropertySchema> | undefined;
   if (
@@ -454,109 +874,80 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
     }
   }
 
-  const actions: ProjectQuickAction[] = [];
-  if (Array.isArray(rawScaffold.actions)) {
-    for (const item of rawScaffold.actions.slice(0, MAX_IMPORT_ACTIONS)) {
-      if (!item || typeof item !== 'object') continue;
-      const a = item as Record<string, unknown>;
-      const aid = typeof a.id === 'string' ? a.id.trim().slice(0, 64) : '';
-      const label = typeof a.label === 'string' ? a.label.trim().slice(0, 64) : '';
-      const rawKind = typeof a.kind === 'string' ? a.kind.trim() : 'prompt_bot';
-      if (!VALID_QUICK_ACTION_KINDS.has(rawKind as ProjectQuickAction['kind'])) {
-        throw new HostError('INVALID_FIELD', {
-          field: 'scaffold.actions.kind',
-          reason: `Unsupported quick action kind "${rawKind}".`,
-        });
-      }
-      const kind = rawKind as ProjectQuickAction['kind'];
-      if (!aid || !label) continue;
-      const targetDir =
-        typeof a.targetDir === 'string' && a.targetDir.trim()
-          ? assertSafePackRelPath(a.targetDir, 'scaffold.actions.targetDir')
-          : undefined;
-      actions.push({
-        id: aid,
-        label,
-        kind,
-        ...(typeof a.icon === 'string' ? { icon: a.icon.slice(0, 32) } : {}),
-        ...(targetDir ? { targetDir } : {}),
-        ...(typeof a.promptTemplate === 'string' ? { promptTemplate: a.promptTemplate.slice(0, 2000) } : {}),
-      });
-    }
-  }
+  const actions = validateImportActions(rawScaffold.actions, 'scaffold.actions');
+  const automations = validateImportAutomations(candidate.automations, 'automations');
 
-  let automations: ScenarioPackManifestV1['automations'];
-  if (candidate.automations && typeof candidate.automations === 'object' && !Array.isArray(candidate.automations)) {
-    const rawAuto = candidate.automations as { schedules?: unknown; watchers?: unknown };
-    const schedules: ProjectAutomationScheduleSpec[] = [];
-    if (Array.isArray(rawAuto.schedules)) {
-      if (rawAuto.schedules.length > MAX_IMPORT_AUTOMATIONS) {
-        throw new HostError('INVALID_FIELD', { field: 'automations.schedules', reason: 'Too many schedules.' });
-      }
-      for (const item of rawAuto.schedules) {
-        if (!item || typeof item !== 'object') {
-          throw new HostError('INVALID_FIELD', { field: 'automations.schedules', reason: 'Invalid schedule entry.' });
-        }
-        const s = item as Record<string, unknown>;
-        const key = typeof s.key === 'string' ? s.key.trim().slice(0, 64) : '';
-        const sName = typeof s.name === 'string' ? s.name.trim().slice(0, 80) : '';
-        const cron = typeof s.cron === 'string' ? s.cron.trim().slice(0, 64) : '';
-        const target = s.target === 'flow' ? 'flow' : 'lead_bot';
-        if (!key || !sName || !cron) {
+  let focusModes: ScenarioPackFocusMode[] | undefined;
+  if (Array.isArray(candidate.focusModes)) {
+    if (candidate.focusModes.length > MAX_IMPORT_FOCUS_MODES) {
+      throw new HostError('INVALID_FIELD', { field: 'focusModes', reason: 'Too many focusModes.' });
+    }
+    focusModes = [];
+    const seenModes = new Set<string>();
+    for (const item of candidate.focusModes) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const m = item as Record<string, unknown>;
+      const mid = typeof m.id === 'string' ? m.id.trim().slice(0, 64) : '';
+      const mlabel = typeof m.label === 'string' ? m.label.trim().slice(0, 80) : '';
+      const mdesc = typeof m.description === 'string' ? m.description.trim().slice(0, 240) : '';
+      if (!mid || !mlabel || seenModes.has(mid)) continue;
+      seenModes.add(mid);
+      const ovRaw = (m.overlayScaffold && typeof m.overlayScaffold === 'object' ? m.overlayScaffold : {}) as Record<
+        string,
+        unknown
+      >;
+      const ovDirs = Array.isArray(ovRaw.directories)
+        ? [...new Set(ovRaw.directories.map((d) => assertSafePackRelPath(d, `focusModes.${mid}.directories`)))]
+        : undefined;
+      const ovImmutable = Array.isArray(ovRaw.immutableDirs)
+        ? [...new Set(ovRaw.immutableDirs.map((d) => assertSafePackRelPath(d, `focusModes.${mid}.immutableDirs`)))]
+        : undefined;
+      const ovInbox =
+        typeof ovRaw.inboxDir === 'string' && ovRaw.inboxDir.trim()
+          ? assertSafePackRelPath(ovRaw.inboxDir, `focusModes.${mid}.inboxDir`)
+          : undefined;
+      const ovAssets =
+        typeof ovRaw.assetsDir === 'string' && ovRaw.assetsDir.trim()
+          ? assertSafePackRelPath(ovRaw.assetsDir, `focusModes.${mid}.assetsDir`)
+          : undefined;
+      const ovDaily = validateImportDailyNote(ovRaw.dailyNote);
+      const ovTemplates = validateImportDocumentTemplates(
+        ovRaw.documentTemplates,
+        `focusModes.${mid}.documentTemplates`,
+      );
+      const ovMemSeeds = validateImportMemorySeedFiles(ovRaw.memorySeedFiles, `focusModes.${mid}.memorySeedFiles`);
+      const ovActions = validateImportActions(ovRaw.actions, `focusModes.${mid}.actions`);
+      const ovAuto = validateImportAutomations(m.overlayAutomations, `focusModes.${mid}.overlayAutomations`);
+      let ovInstr: string | undefined;
+      if (typeof ovRaw.instructionsMarkdown === 'string' && ovRaw.instructionsMarkdown.trim()) {
+        if (Buffer.byteLength(ovRaw.instructionsMarkdown, 'utf8') > MAX_IMPORT_SEED_BYTES) {
           throw new HostError('INVALID_FIELD', {
-            field: 'automations.schedules',
-            reason: 'Schedule requires key, name, and cron.',
+            field: `focusModes.${mid}.instructionsMarkdown`,
+            reason: 'Overlay instructions exceed size cap.',
           });
         }
-        schedules.push({
-          key,
-          name: sName,
-          cron,
-          target,
-          ...(s.silentByDefault === true ? { silentByDefault: true } : {}),
-          ...(typeof s.instruction === 'string' ? { instruction: s.instruction.slice(0, 2000) } : {}),
-        });
+        ovInstr = ovRaw.instructionsMarkdown;
       }
+      focusModes.push({
+        id: mid,
+        label: mlabel,
+        description: mdesc,
+        ...(m.isDefault === true ? { isDefault: true } : {}),
+        overlayScaffold: {
+          ...(ovDirs && ovDirs.length > 0 ? { directories: ovDirs } : {}),
+          ...(ovImmutable && ovImmutable.length > 0 ? { immutableDirs: ovImmutable } : {}),
+          ...(ovInbox ? { inboxDir: ovInbox } : {}),
+          ...(ovAssets ? { assetsDir: ovAssets } : {}),
+          ...(ovDaily ? { dailyNote: ovDaily } : {}),
+          ...(ovTemplates ? { documentTemplates: ovTemplates } : {}),
+          ...(ovInstr ? { instructionsMarkdown: ovInstr } : {}),
+          ...(ovMemSeeds.length > 0 ? { memorySeedFiles: ovMemSeeds } : {}),
+          ...(ovActions.length > 0 ? { actions: ovActions } : {}),
+        },
+        ...(ovAuto ? { overlayAutomations: ovAuto } : {}),
+      });
     }
-
-    const watchers: ProjectAutomationWatcherSpec[] = [];
-    if (Array.isArray(rawAuto.watchers)) {
-      if (rawAuto.watchers.length > MAX_IMPORT_AUTOMATIONS) {
-        throw new HostError('INVALID_FIELD', { field: 'automations.watchers', reason: 'Too many watchers.' });
-      }
-      for (const item of rawAuto.watchers) {
-        if (!item || typeof item !== 'object') {
-          throw new HostError('INVALID_FIELD', { field: 'automations.watchers', reason: 'Invalid watcher entry.' });
-        }
-        const w = item as Record<string, unknown>;
-        const key = typeof w.key === 'string' ? w.key.trim().slice(0, 64) : '';
-        const wName = typeof w.name === 'string' ? w.name.trim().slice(0, 80) : '';
-        const wKind = typeof w.kind === 'string' ? w.kind.trim() : '';
-        const instruction = typeof w.instruction === 'string' ? w.instruction.trim().slice(0, 2000) : '';
-        if (!key || !wName || !instruction || !VALID_WATCHER_KINDS.has(wKind as ProjectAutomationWatcherSpec['kind'])) {
-          throw new HostError('INVALID_FIELD', { field: 'automations.watchers', reason: 'Invalid watcher fields.' });
-        }
-        const relativePath = assertSafePackRelPath(w.relativePath, 'automations.watchers.relativePath');
-        watchers.push({
-          key,
-          name: wName,
-          kind: wKind as ProjectAutomationWatcherSpec['kind'],
-          relativePath,
-          instruction,
-          ...(typeof w.glob === 'string' && w.glob.trim() ? { glob: w.glob.trim().slice(0, 128) } : {}),
-          ...(typeof w.cooldownSeconds === 'number' && Number.isFinite(w.cooldownSeconds)
-            ? { cooldownSeconds: Math.max(10, Math.min(86400, Math.trunc(w.cooldownSeconds))) }
-            : {}),
-          ...(typeof w.silentByDefault === 'boolean' ? { silentByDefault: w.silentByDefault } : {}),
-        });
-      }
-    }
-
-    automations = {
-      schemaVersion: PROJECT_MANIFEST_SCHEMA_VERSION,
-      schedules,
-      watchers,
-    };
+    if (focusModes.length === 0) focusModes = undefined;
   }
 
   return {
@@ -573,11 +964,15 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
       immutableDirs,
       ...(inboxDir ? { inboxDir } : {}),
       ...(assetsDir ? { assetsDir } : {}),
+      ...(dailyNote ? { dailyNote } : {}),
+      ...(documentTemplates ? { documentTemplates } : {}),
       ...(instructionsMarkdown ? { instructionsMarkdown } : {}),
       ...(seedFiles.length > 0 ? { seedFiles } : {}),
+      ...(memorySeedFiles.length > 0 ? { memorySeedFiles } : {}),
       ...(propertySchemas && Object.keys(propertySchemas).length > 0 ? { propertySchemas } : {}),
       actions,
     },
+    ...(focusModes ? { focusModes } : {}),
     ...(automations ? { automations } : {}),
     ...(candidate.requiresLanGuidance === true ? { requiresLanGuidance: true } : {}),
     source: 'installed',

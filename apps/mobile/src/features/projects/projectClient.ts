@@ -22,6 +22,7 @@ export type MobileProjectFrontmatterValue = string | string[] | number | boolean
 export interface MobileProjectQuickAction {
   id: string;
   label: string;
+  labelKey?: string;
   icon?: string;
   kind: 'capture_modal' | 'a2ui_form' | 'run_flow' | 'dispatch_group' | 'prompt_bot' | 'run_automation';
   targetDir?: string;
