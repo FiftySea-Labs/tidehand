@@ -468,11 +468,11 @@ test(
         ),
       );
 
-      // 4. Compressed container without ffmpeg fails with clean AUDIO_DECODER_UNAVAILABLE error
+      // 4. Compressed container without ffmpeg/afconvert fails with clean AUDIO_DECODER_UNAVAILABLE error
       const fakeMp3 = join(projectDir, '01-Sources', 'clip.mp3');
       writeFileSync(fakeMp3, Buffer.from('ID3fake'));
       await assert.rejects(
-        () => decodeAudioToPcm16Mono16k(fakeMp3, { ffmpegBin: null }),
+        () => decodeAudioToPcm16Mono16k(fakeMp3, { ffmpegBin: null, afconvertBin: null }),
         (err: { code?: string }) => err.code === 'AUDIO_DECODER_UNAVAILABLE',
       );
 

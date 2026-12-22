@@ -9,10 +9,12 @@ import type { MobileGroupChat } from '../groups/groupChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import { MobileConflictSheet } from './editor/MobileConflictSheet';
+import { MobileProjectAudioRecorderSheet } from './MobileProjectAudioRecorderSheet';
 import { MobileProjectConversationsSheet } from './MobileProjectConversationsSheet';
 import { MobileProjectSettingsSheet } from './MobileProjectSettingsSheet';
 import { MobileProjectSharingPanel } from './MobileProjectSharingSheet';
 import { MobileProjectModals, type MobileProjectEntryDialogState } from './MobileProjectSheets';
+import type { ProjectCacheSecurityFence } from './projectOfflineCache';
 import type {
   MobileProjectConversationSummary,
   MobileProjectDetail,
@@ -24,6 +26,9 @@ import type {
 export function MobileProjectStudioOverlays(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  activeHostId?: string;
+  cacheFence?: ProjectCacheSecurityFence | null;
+  relDir?: string;
   projectId?: string;
   detail: MobileProjectDetail | null;
   isOwner: boolean;
@@ -81,6 +86,9 @@ export function MobileProjectStudioOverlays(props: {
   onCreateFreshSession: () => void;
   canEditFiles?: boolean;
   onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  audioRecorderOpen?: boolean;
+  onOpenAudioRecorder?: () => void;
+  onCloseAudioRecorder?: () => void;
   uploadingFiles?: boolean;
   convActions?: {
     handleSearchProjectConversations?: (query: string) => Promise<MobileProjectConversationSummary[]>;
@@ -139,6 +147,8 @@ export function MobileProjectStudioOverlays(props: {
     togglePinProjectFile,
     listBotConversations,
     uploadAttachment,
+    uploadProjectFile,
+    transcribeProjectAudio,
     previewSchedule,
     saveSchedule,
     startFlow,
@@ -198,8 +208,27 @@ export function MobileProjectStudioOverlays(props: {
         onChangeEntryDialog={props.onChangeEntryDialog}
         onSubmitEntryDialog={props.onSubmitEntryDialog}
         onAddFiles={props.onAddFiles}
+        onRecordAudio={props.canEditFiles ? props.onOpenAudioRecorder : undefined}
         uploadingFiles={props.uploadingFiles}
       />
+
+      {projectId && props.onCloseAudioRecorder ? (
+        <MobileProjectAudioRecorderSheet
+          visible={Boolean(props.audioRecorderOpen)}
+          theme={theme}
+          language={language}
+          hostId={props.activeHostId ?? 'default'}
+          projectId={projectId}
+          projectName={detail?.project.name}
+          targetRelDir={detail?.manifest?.inboxDir ?? props.relDir ?? ''}
+          isOnline={props.isOnline}
+          cacheFence={props.cacheFence ?? null}
+          onUploadAudio={(p) => uploadProjectFile(p)}
+          onTranscribeAudio={(relPath) => transcribeProjectAudio({ projectId, relPath })}
+          onSaved={props.onRefreshDir}
+          onClose={props.onCloseAudioRecorder}
+        />
+      ) : null}
 
       <MobileProjectSettingsSheet
         visible={props.settingsOpen}

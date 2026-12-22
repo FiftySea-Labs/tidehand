@@ -14,6 +14,12 @@ import type { MobileResolvedLocalImage } from '../../components/rich-content/Mob
 import { mobileToast } from '../../components/toast';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import {
+  isMobileSpeechTtsSupported,
+  speakMobileProjectFile,
+  stopMobileSpeechTts,
+  useMobileSpeechTtsStore,
+} from '../media/mobileSpeechTts';
 import { shareFileSafely } from '../media/safeSharing';
 import { createModalTransitionController, type ModalTransitionController } from '../ui/modalTransition';
 import {
@@ -95,7 +101,14 @@ export function MobileProjectFileViewer(props: {
   language: MobileLanguage;
   hostId?: string;
   projectId?: string;
+  projectName?: string;
   file: MobileProjectFileReadResult;
+  transcribeProgress?: {
+    relPath: string;
+    completedSegments: number;
+    totalSegments: number;
+    percent: number;
+  };
   schemaFields?: readonly MobilePropertyFieldSchema[];
   backlinks?: MobileProjectBacklinkEntry[];
   offlineCached?: boolean;
@@ -244,6 +257,42 @@ export function MobileProjectFileViewer(props: {
   const isCode = !isMarkdown && !file.csvPreview && isProjectCodeExt(file.ext);
   const isOnline = props.isOnline ?? !props.offlineCached;
   const csvTruncated = Boolean(file.csvPreview?.truncated);
+  const canReadDocAloud =
+    isMobileSpeechTtsSupported() &&
+    Boolean(props.projectId) &&
+    file.capability.tier === 'editable' &&
+    !file.csvPreview &&
+    !isHtml &&
+    !isCode &&
+    (editing ? draft : (file.content ?? '')).trim().length > 0;
+  const isReadingThisDoc = useMobileSpeechTtsStore(
+    (s) =>
+      s.status !== 'idle' &&
+      s.targetKind === 'project_file' &&
+      s.projectId === props.projectId &&
+      s.relPath === file.relPath,
+  );
+
+  const handleToggleReadDocAloud = () => {
+    if (!props.projectId) return;
+    if (isReadingThisDoc) {
+      stopMobileSpeechTts();
+      return;
+    }
+    const content = editing ? draft : (file.content ?? '');
+    const ok = speakMobileProjectFile(
+      {
+        projectId: props.projectId,
+        projectName: props.projectName,
+        relPath: file.relPath,
+        title: file.name,
+      },
+      content,
+    );
+    if (!ok) {
+      mobileToast.warning(t('mobile.bots.readAloudUnavailable'));
+    }
+  };
 
   const handleBundledHtmlChange = useRef((bundled: string | null) => {
     bundledHtmlRef.current = bundled;
@@ -430,6 +479,18 @@ export function MobileProjectFileViewer(props: {
           </Text>
         </Pressable>
         <View style={styles.inlineActions}>
+          {!editing && isReadingThisDoc ? (
+            <Pressable
+              onPress={stopMobileSpeechTts}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.projects.stopReadAloudDoc')}
+              style={[styles.viewerIconBtn, { borderColor: c.border, backgroundColor: c.selected }]}
+              testID="projectViewer.speakingIndicator"
+            >
+              <Reicon name="volume" color={c.accent} size={15} boxSize={18} />
+            </Pressable>
+          ) : null}
           {!editing && props.isWide && props.onToggleSplit && props.splitToggleLabel ? (
             <ViewerGhostBtn theme={theme} label={props.splitToggleLabel} onPress={props.onToggleSplit} />
           ) : null}
@@ -750,6 +811,7 @@ export function MobileProjectFileViewer(props: {
               file={file}
               canEdit={props.canEdit}
               isOnline={isOnline}
+              transcribeProgress={props.transcribeProgress}
               onDownloadMedia={props.onDownloadProjectMedia}
               onTranscribeAudio={props.onTranscribeAudio}
               onReadCompanionNotes={props.onReadCompanionNotes}
@@ -895,6 +957,26 @@ export function MobileProjectFileViewer(props: {
               </Pressable>
             </View>
             <View style={styles.viewerSheetBody}>
+              {canReadDocAloud ? (
+                <Pressable
+                  onPress={() => {
+                    setMoreSheetOpen(false);
+                    handleToggleReadDocAloud();
+                  }}
+                  style={styles.viewerSheetRow}
+                  testID="projectViewer.more.readAloud"
+                >
+                  <Reicon
+                    name={isReadingThisDoc ? 'stop' : 'volume'}
+                    color={isReadingThisDoc ? c.accent : c.textSecondary}
+                    size={16}
+                    boxSize={20}
+                  />
+                  <Text style={[styles.viewerSheetRowText, { color: c.text }]}>
+                    {t(isReadingThisDoc ? 'mobile.projects.stopReadAloudDoc' : 'mobile.projects.readAloudDoc')}
+                  </Text>
+                </Pressable>
+              ) : null}
               {(isMarkdown || isCode || (file.capability.tier === 'editable' && !file.csvPreview && !isHtml)) &&
               displayProse.trim().length > 0 ? (
                 <Pressable

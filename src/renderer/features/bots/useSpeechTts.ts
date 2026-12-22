@@ -1,6 +1,7 @@
 import {
   buildSpeechExcerpt,
   detectSpeechLanguage,
+  prepareProjectMarkdownForSpeech,
   splitSpeechChunks,
   stripMarkdownForSpeech,
 } from '@tidehand/composer-kit';
@@ -23,6 +24,7 @@ import {
 export { buildSpeechExcerpt, detectSpeechLanguage, splitSpeechChunks, stripMarkdownForSpeech };
 
 export type SpeechTtsStatus = 'idle' | 'speaking' | 'paused';
+export type SpeechTtsSourceKind = 'message' | 'project_file';
 
 export interface SpeechTtsMetadata {
   botId?: string;
@@ -31,12 +33,24 @@ export interface SpeechTtsMetadata {
   excerpt?: string;
 }
 
+export interface SpeechTtsProjectFileSource {
+  projectId: string;
+  projectName: string;
+  relPath: string;
+  title: string;
+}
+
 export interface SpeechTtsState {
   status: SpeechTtsStatus;
+  sourceKind: SpeechTtsSourceKind;
   messageId: string | null;
   botId: string | null;
   botName: string | null;
   sessionId: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  relPath: string | null;
+  title: string | null;
   excerpt: string;
   chunkIndex: number;
   chunkCount: number;
@@ -93,10 +107,15 @@ const SETTINGS_CACHE_TTL_MS = 5_000;
 
 const IDLE_STATE: SpeechTtsState = {
   status: 'idle',
+  sourceKind: 'message',
   messageId: null,
   botId: null,
   botName: null,
   sessionId: null,
+  projectId: null,
+  projectName: null,
+  relPath: null,
+  title: null,
   excerpt: '',
   chunkIndex: 0,
   chunkCount: 0,
@@ -140,7 +159,8 @@ let activeAudioSession: {
 } | null = null;
 let activePreviewResolve: (() => void) | null = null;
 let currentChunkSynthesizedSpeed = DEFAULT_SPEECH_SPEED;
-let prefetchCache = new Map<number, { promise: Promise<SpeechSynthesizeResult>; requestedSpeed: number }>();
+const prefetchCache = new Map<number, { promise: Promise<SpeechSynthesizeResult>; requestedSpeed: number }>();
+let pendingStartupConfigPromise: Promise<{ mode: SpeechEngineMode; speed: number }> | null = null;
 
 function resolveActivePreview(): void {
   const resolve = activePreviewResolve;
@@ -287,6 +307,7 @@ function resetToIdle(): void {
   clearTimers();
   detachActiveUtterance();
   disposeActiveAudioSession();
+  pendingStartupConfigPromise = null;
   pendingChunks = [];
   activeEngine = 'system';
   setTtsState({ ...IDLE_STATE, speed: cachedSpeed });
@@ -325,7 +346,12 @@ function advanceAfterSystemChunk(seq: number, completedIndex: number): void {
     resetToIdle();
     return;
   }
-  setTtsState((prev) => ({ ...prev, chunkIndex: nextIndex }));
+  const nextText = pendingChunks[nextIndex] ?? '';
+  setTtsState((prev) => ({
+    ...prev,
+    chunkIndex: nextIndex,
+    excerpt: buildSpeechExcerpt(nextText),
+  }));
   speakSystemChunk(seq, nextIndex, false);
 }
 
@@ -504,7 +530,12 @@ async function playSynthesizedChunk(
     currentChunkSynthesizedSpeed = synthesizedSpeed;
     const relativeRate = computeRelativePlaybackRate(activeSpeed, synthesizedSpeed);
 
-    setTtsState((prev) => ({ ...prev, chunkIndex: index }));
+    const chunkText = pendingChunks[index] ?? '';
+    setTtsState((prev) => ({
+      ...prev,
+      chunkIndex: index,
+      excerpt: index > 0 || !prev.excerpt ? buildSpeechExcerpt(chunkText) : prev.excerpt,
+    }));
     audio.session.playBuffer(buffer, relativeRate, () => {
       if (seq !== playbackSeq) return;
       const current = ttsState();
@@ -582,6 +613,7 @@ export function stopSpeechTts(): void {
   clearTimers();
   detachActiveUtterance();
   disposeActiveAudioSession();
+  pendingStartupConfigPromise = null;
   pendingChunks = [];
   activeEngine = 'system';
   setTtsState({ ...IDLE_STATE, speed: cachedSpeed });
@@ -675,6 +707,53 @@ export function togglePauseSpeechTts(): void {
   else if (status === 'paused') resumeSpeechTts();
 }
 
+export function stepSpeechTtsChunk(delta: -1 | 1): void {
+  const current = ttsState();
+  if (current.status === 'idle' || pendingChunks.length <= 1) return;
+  const targetIndex = Math.max(0, Math.min(pendingChunks.length - 1, current.chunkIndex + delta));
+  if (targetIndex === current.chunkIndex) return;
+
+  const seq = ++playbackSeq;
+  const startupPromise = pendingStartupConfigPromise;
+  clearTimers();
+  detachActiveUtterance();
+  // Stop only the current audio buffer node without closing AudioContext or clearing prefetchCache
+  // so +1 stepping reuses the already-prefetched chunk seamlessly.
+  activeAudioSession?.session.stop();
+  const synth = runtime.getSynthesis();
+  const wasSystemActive = Boolean(synth?.speaking || synth?.pending || synth?.paused);
+  safeCancelSynthesis(synth);
+
+  const excerptText = pendingChunks[targetIndex] ?? '';
+  setTtsState((prev) => ({
+    ...prev,
+    status: 'speaking',
+    chunkIndex: targetIndex,
+    excerpt: buildSpeechExcerpt(excerptText),
+  }));
+
+  if (startupPromise) {
+    void startupPromise.then((cfg) => {
+      if (seq !== playbackSeq) return;
+      activeEngine = cfg.mode;
+      activeSpeed = clampSpeechSpeed(cfg.speed);
+      setTtsState((prev) => (prev.status === 'idle' ? prev : { ...prev, engine: activeEngine, speed: activeSpeed }));
+      if (cfg.mode === 'system') {
+        speakSystemChunk(seq, targetIndex, wasSystemActive);
+        return;
+      }
+      void playSynthesizedChunk(seq, targetIndex, cfg.mode);
+    });
+    return;
+  }
+
+  if (activeEngine === 'system') {
+    speakSystemChunk(seq, targetIndex, wasSystemActive);
+    return;
+  }
+  void playSynthesizedChunk(seq, targetIndex, activeEngine);
+}
+
 async function resolveSpeechConfigForStart(): Promise<{ mode: SpeechEngineMode; speed: number }> {
   if (runtime.getSettings) {
     return runtime.getSettings();
@@ -723,10 +802,15 @@ export function toggleSpeakMessage(messageId: string, rawText: string, meta?: Sp
 
   setTtsState({
     status: 'speaking',
+    sourceKind: 'message',
     messageId,
     botId: meta?.botId ?? null,
     botName: meta?.botName ?? null,
     sessionId: meta?.sessionId ?? null,
+    projectId: null,
+    projectName: null,
+    relPath: null,
+    title: null,
     excerpt: buildSpeechExcerpt(cleaned, meta?.excerpt),
     chunkIndex: 0,
     chunkCount: chunks.length,
@@ -740,7 +824,12 @@ export function toggleSpeakMessage(messageId: string, rawText: string, meta?: Sp
     return;
   }
 
-  void resolveSpeechConfigForStart().then((cfg) => {
+  const configPromise = resolveSpeechConfigForStart();
+  pendingStartupConfigPromise = configPromise;
+  void configPromise.then((cfg) => {
+    if (pendingStartupConfigPromise === configPromise) {
+      pendingStartupConfigPromise = null;
+    }
     if (seq !== playbackSeq) return;
     activeEngine = cfg.mode;
     activeSpeed = clampSpeechSpeed(cfg.speed);
@@ -751,6 +840,94 @@ export function toggleSpeakMessage(messageId: string, rawText: string, meta?: Sp
     }
     void playSynthesizedChunk(seq, 0, cfg.mode);
   });
+}
+
+export function speakProjectFile(
+  source: SpeechTtsProjectFileSource,
+  markdown: string,
+  options?: { startParagraphIndex?: number; startOffset?: number },
+): void {
+  if (!isSpeechTtsSupported()) return;
+  bindWindowLifecycleOnce();
+
+  const current = ttsState();
+  if (
+    current.status !== 'idle' &&
+    current.sourceKind === 'project_file' &&
+    current.projectId === source.projectId &&
+    current.relPath === source.relPath &&
+    options?.startParagraphIndex === undefined &&
+    options?.startOffset === undefined
+  ) {
+    stopSpeechTts();
+    return;
+  }
+
+  const synth = runtime.getSynthesis();
+  const wasActive = Boolean(current.status !== 'idle' || synth?.speaking || synth?.pending || synth?.paused);
+  stopSpeechTts();
+
+  const prepared = prepareProjectMarkdownForSpeech(markdown, options);
+  if (prepared.chunks.length === 0) return;
+
+  const seq = ++playbackSeq;
+  pendingChunks = prepared.chunks.map((c) => c.text);
+  const startIdx = prepared.startChunkIndex;
+  activeLang = detectSpeechLanguage(prepared.cleanedText);
+  activeSpeed = cachedSpeed;
+  activeEngine = cachedEngineMode;
+
+  setTtsState({
+    status: 'speaking',
+    sourceKind: 'project_file',
+    messageId: null,
+    botId: null,
+    botName: null,
+    sessionId: null,
+    projectId: source.projectId,
+    projectName: source.projectName,
+    relPath: source.relPath,
+    title: source.title,
+    excerpt: buildSpeechExcerpt(pendingChunks[startIdx] ?? prepared.cleanedText),
+    chunkIndex: startIdx,
+    chunkCount: pendingChunks.length,
+    engine: activeEngine,
+    speed: activeSpeed,
+  });
+
+  if (runtime !== defaultRuntime && !runtime.getSettings) {
+    speakSystemChunk(seq, startIdx, wasActive);
+    return;
+  }
+
+  const configPromise = resolveSpeechConfigForStart();
+  pendingStartupConfigPromise = configPromise;
+  void configPromise.then((cfg) => {
+    if (pendingStartupConfigPromise === configPromise) {
+      pendingStartupConfigPromise = null;
+    }
+    if (seq !== playbackSeq) return;
+    activeEngine = cfg.mode;
+    activeSpeed = clampSpeechSpeed(cfg.speed);
+    setTtsState((prev) => (prev.status === 'idle' ? prev : { ...prev, engine: activeEngine, speed: activeSpeed }));
+    if (cfg.mode === 'system') {
+      speakSystemChunk(seq, startIdx, wasActive);
+      return;
+    }
+    void playSynthesizedChunk(seq, startIdx, cfg.mode);
+  });
+}
+
+export function isSpeakingProjectFile(projectId: string, relPath: string): boolean {
+  const s = ttsState();
+  return s.status !== 'idle' && s.sourceKind === 'project_file' && s.projectId === projectId && s.relPath === relPath;
+}
+
+export function isSpeechTtsActive(state: SpeechTtsState = ttsState()): boolean {
+  return (
+    state.status !== 'idle' &&
+    (Boolean(state.messageId) || (state.sourceKind === 'project_file' && Boolean(state.projectId && state.relPath)))
+  );
 }
 
 export function useSpeechTtsState() {

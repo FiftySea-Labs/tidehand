@@ -547,6 +547,13 @@ export interface ProjectSchedulesSummary {
   pendingConsents: ProjectAutomationStatusItem[];
 }
 
+export interface ProjectTranscribeProgressEvent {
+  relPath: string;
+  completedSegments: number;
+  totalSegments: number;
+  percent: number;
+}
+
 export interface ProjectFsDeltaEvent {
   projectId: string;
   /** Normalized POSIX relative paths (max 100 entries; overflow sets `fullRefresh: true`). */
@@ -558,6 +565,8 @@ export interface ProjectFsDeltaEvent {
   automationsChanged: boolean;
   /** True when `.tidehand/memory/*` changed on disk. */
   memoryChanged: boolean;
+  /** Optional real-time audio transcription progress broadcast for Desktop & Mobile viewers. */
+  transcribeProgress?: ProjectTranscribeProgressEvent;
 }
 
 export type ProjectMemoryProposalOperation = 'append' | 'replace_section' | 'upsert_file';

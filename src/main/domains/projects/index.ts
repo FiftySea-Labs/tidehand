@@ -956,6 +956,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       localAudioRunner: options.localAudioRunner,
       cloudAudioTranscriber: options.cloudAudioTranscriber,
       pdfPageRenderer: options.pdfPageRenderer,
+      onProjectFsChanged: options.onProjectFsChanged,
       nowFn,
       notify,
     }),

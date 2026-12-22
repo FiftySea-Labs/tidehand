@@ -34,7 +34,17 @@ function iconForEntry(entry: ProjectFileEntry): IconName {
   if (entry.ext === '.pdf') return 'filePdf';
   if (entry.ext === '.csv' || entry.ext === '.tsv' || entry.ext === '.xlsx') return 'fileSheet';
   if (entry.ext === '.png' || entry.ext === '.jpg' || entry.ext === '.jpeg' || entry.ext === '.webp') return 'image';
-  if (entry.ext === '.mp3' || entry.ext === '.wav' || entry.ext === '.m4a') return 'fileAudio';
+  if (
+    entry.ext === '.mp3' ||
+    entry.ext === '.wav' ||
+    entry.ext === '.m4a' ||
+    entry.ext === '.ogg' ||
+    entry.ext === '.opus' ||
+    entry.ext === '.flac' ||
+    entry.ext === '.aac'
+  ) {
+    return 'fileAudio';
+  }
   if (entry.ext === '.zip' || entry.ext === '.tar' || entry.ext === '.gz') return 'fileArchive';
   if (
     entry.ext === '.ts' ||

@@ -40,7 +40,7 @@ import { loadMentionRecency, recordMentionUsage } from '../bots/mention-recency'
 import { SpeechTtsBar } from '../bots/SpeechTtsBar';
 import { UnifiedMentionPalette } from '../bots/UnifiedMentionPalette';
 import { ComposerShortcutTriggers, createComposerTriggerController } from '../bots/composer/ComposerShortcutTriggers';
-import { registerInlineSpeechHost, useSpeechTtsState } from '../bots/useSpeechTts';
+import { isSpeechTtsActive, registerInlineSpeechHost, useSpeechTtsState } from '../bots/useSpeechTts';
 import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
 
 /**
@@ -517,7 +517,7 @@ export function GroupComposer(props: {
   });
 
   const speechState = useSpeechTtsState();
-  const speechActive = () => speechState().status !== 'idle' && Boolean(speechState().messageId);
+  const speechActive = () => isSpeechTtsActive(speechState());
   createEffect(
     () => true,
     () => registerInlineSpeechHost(),

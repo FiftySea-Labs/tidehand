@@ -84,7 +84,7 @@ export default {
       },
       infoPlist: {
         ITSAppUsesNonExemptEncryption: false,
-        UIBackgroundModes: ['remote-notification'],
+        UIBackgroundModes: ['remote-notification', 'audio'],
         TideHandAppGroup: APP_GROUP_ID,
         TideHandKeychainAccessGroup: KEYCHAIN_ACCESS_GROUP,
         NSAppTransportSecurity: {
@@ -109,7 +109,8 @@ export default {
           'TideHand accesses photos you select so you can share them with your BOTs on your Mac.',
         NSCalendarsWriteOnlyAccessUsageDescription:
           'TideHand adds events to your calendar only when you tap Add to Calendar on an action card.',
-        NSMicrophoneUsageDescription: 'TideHand uses the microphone only when you press to dictate a voice message.',
+        NSMicrophoneUsageDescription:
+          'TideHand uses the microphone for voice dictation and in-app lecture or voice-note recording in your projects.',
         NSSpeechRecognitionUsageDescription:
           'TideHand uses on-device speech recognition to transcribe your voice input.',
         NSFaceIDUsageDescription:
@@ -140,7 +141,7 @@ export default {
         'android.permission.USE_FINGERPRINT',
         ...(enableSelfUpdateApk ? ['android.permission.REQUEST_INSTALL_PACKAGES'] : []),
       ],
-      // Strip excess audio/video/write-storage/media-playback permissions merged by expo-media-library and expo-video.
+      // Strip excess audio/video/write-storage and undeclared media-playback foreground-service permissions.
       blockedPermissions: [
         'android.permission.READ_MEDIA_VIDEO',
         'android.permission.READ_MEDIA_AUDIO',
@@ -178,9 +179,17 @@ export default {
       ],
       'expo-updates',
       [
+        'expo-audio',
+        {
+          microphonePermission:
+            'TideHand uses your microphone for voice dictation and in-app lecture or voice-note recording in your projects.',
+        },
+      ],
+      [
         'expo-speech-recognition',
         {
-          microphonePermission: 'TideHand uses your microphone for voice dictation to your Mac.',
+          microphonePermission:
+            'TideHand uses your microphone for voice dictation and in-app lecture or voice-note recording in your projects.',
           speechRecognitionPermission: 'TideHand uses speech recognition to turn voice dictation into messages.',
           androidSpeechServicePackages: ['com.google.android.googlequicksearchbox'],
         },

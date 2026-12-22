@@ -23,6 +23,7 @@ export type ReiconName =
   | 'pause'
   | 'copy'
   | 'check'
+  | 'chevronLeft'
   | 'chevronRight'
   | 'chevronUp'
   | 'shieldAlert'
@@ -230,6 +231,15 @@ export const Reicon = React.memo(function Reicon({
         {name === 'check' && (
           <Polyline
             points="5.5 12.5 10 17 18.5 7.5"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'chevronLeft' && (
+          <Path
+            d="M14.5 6.5 9 12l5.5 5.5"
             stroke={color}
             strokeWidth={strokeWidth}
             strokeLinecap="round"

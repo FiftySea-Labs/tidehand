@@ -6,7 +6,7 @@ import {
 import type { ProjectDirectoryPropertySchema, ProjectManifestV1 } from '../../../shared/projects';
 import type { ProjectFileReadResult } from './live-types';
 
-export const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac']);
+export const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.flac', '.aac']);
 export const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.heic']);
 export const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.m4v', '.mkv']);
 export const RICH_PREVIEW_EXTS = new Set(['.docx', '.xlsx', '.xls', '.pptx', ...VIDEO_EXTS]);

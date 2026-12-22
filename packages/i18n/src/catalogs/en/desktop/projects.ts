@@ -244,7 +244,10 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.openCompanionNotes': 'Companion notes',
   'desktop.projects.transcribeAudio': 'Transcribe to notes',
   'desktop.projects.transcribingAudio': 'Transcribing…',
+  'desktop.projects.transcribingProgress': 'Transcribing · {completed} / {total}',
   'desktop.projects.transcribeAudioDone': 'Saved transcript ({count} segments) to {file}.',
+  'desktop.projects.readAloud': 'Read aloud',
+  'desktop.projects.stopReadAloud': 'Stop reading',
   'desktop.projects.audioTranscriptTitle': 'Timestamped transcript',
   'desktop.projects.audioNoTranscript': 'No transcript yet. Transcribe this recording into searchable companion notes.',
   'desktop.projects.audioRemotePlaybackHint':

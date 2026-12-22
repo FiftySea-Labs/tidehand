@@ -5,6 +5,9 @@ import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  MOBILE_TTS_SPEED_OPTIONS,
+  setMobileSpeechTtsRate,
+  stepMobileSpeechChunk,
   stopMobileSpeechTts,
   togglePauseMobileSpeechTts,
   useMobileSpeechTtsStore,
@@ -39,7 +42,18 @@ function ActiveMobileSpeechTtsPill({ language }: { language: MobileLanguage }) {
   }, [closedBottom, composerHeight, fixedFloor, safeBase, toastLift]);
 
   const handleOpenSource = useCallback(() => {
-    if (!tts.entityId || !tts.targetKind) return;
+    if (!tts.targetKind) return;
+    if (tts.targetKind === 'project_file' && tts.projectId && tts.relPath) {
+      router.push({
+        pathname: '/projects/[projectId]',
+        params: {
+          projectId: tts.projectId,
+          file: tts.relPath,
+        },
+      });
+      return;
+    }
+    if (!tts.entityId) return;
     if (tts.targetKind === 'bot') {
       router.push({
         pathname: '/bots/[botId]',
@@ -57,11 +71,21 @@ function ActiveMobileSpeechTtsPill({ language }: { language: MobileLanguage }) {
         },
       });
     }
-  }, [tts.entityId, tts.sessionId, tts.targetKind]);
+  }, [tts.entityId, tts.projectId, tts.relPath, tts.sessionId, tts.targetKind]);
+
+  const handleCycleSpeed = useCallback(() => {
+    const idx = MOBILE_TTS_SPEED_OPTIONS.findIndex((v) => Math.abs(v - tts.rate) < 0.05);
+    const next = MOBILE_TTS_SPEED_OPTIONS[(idx + 1) % MOBILE_TTS_SPEED_OPTIONS.length]!;
+    setMobileSpeechTtsRate(next);
+  }, [tts.rate]);
 
   const isPaused = tts.status === 'paused';
   const sourceLabel =
-    tts.entityName || tMobile(language, isPaused ? 'mobile.bots.readAloudPaused' : 'mobile.bots.readingAloud');
+    (tts.targetKind === 'project_file' ? tts.title : null) ||
+    tts.entityName ||
+    tMobile(language, isPaused ? 'mobile.bots.readAloudPaused' : 'mobile.bots.readingAloud');
+  const canOpenSource =
+    tts.targetKind === 'project_file' ? Boolean(tts.projectId && tts.relPath) : Boolean(tts.entityId && tts.targetKind);
 
   return (
     <Animated.View pointerEvents="box-none" style={[styles.region, containerStyle]}>
@@ -77,7 +101,7 @@ function ActiveMobileSpeechTtsPill({ language }: { language: MobileLanguage }) {
       >
         <Pressable
           onPress={handleOpenSource}
-          disabled={!tts.entityId || !tts.targetKind}
+          disabled={!canOpenSource}
           style={styles.infoArea}
           accessibilityRole="button"
           accessibilityLabel={sourceLabel}
@@ -99,6 +123,60 @@ function ActiveMobileSpeechTtsPill({ language }: { language: MobileLanguage }) {
         </Pressable>
 
         <View style={styles.controls}>
+          {tts.chunkCount > 1 ? (
+            <>
+              <Pressable
+                onPress={() => stepMobileSpeechChunk(-1)}
+                disabled={tts.chunkIndex <= 0}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel={tMobile(language, 'mobile.bots.speechPrevChunk')}
+                testID="mobileSpeechTts.prev"
+                style={({ pressed }) => [
+                  styles.stepBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : 'transparent',
+                    opacity: tts.chunkIndex <= 0 ? 0.3 : 1,
+                  },
+                ]}
+              >
+                <Reicon name="chevronLeft" color={theme.colors.text} size={13} boxSize={16} />
+              </Pressable>
+              <Pressable
+                onPress={() => stepMobileSpeechChunk(1)}
+                disabled={tts.chunkIndex >= tts.chunkCount - 1}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel={tMobile(language, 'mobile.bots.speechNextChunk')}
+                testID="mobileSpeechTts.next"
+                style={({ pressed }) => [
+                  styles.stepBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : 'transparent',
+                    opacity: tts.chunkIndex >= tts.chunkCount - 1 ? 0.3 : 1,
+                  },
+                ]}
+              >
+                <Reicon name="chevronRight" color={theme.colors.text} size={13} boxSize={16} />
+              </Pressable>
+            </>
+          ) : null}
+          <Pressable
+            onPress={handleCycleSpeed}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'mobile.bots.speechPlaybackSpeed')}
+            testID="mobileSpeechTts.speed"
+            style={({ pressed }) => [
+              styles.speedBtn,
+              {
+                borderColor: theme.colors.border,
+                backgroundColor: pressed ? theme.colors.selected : 'transparent',
+              },
+            ]}
+          >
+            <Text style={[styles.speedText, { color: theme.colors.text }]}>{`${tts.rate}x`}</Text>
+          </Pressable>
           <Pressable
             onPress={togglePauseMobileSpeechTts}
             hitSlop={6}
@@ -152,9 +230,9 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     width: '100%',
-    maxWidth: 460,
+    maxWidth: 480,
     minHeight: 46,
     paddingVertical: 7,
     paddingLeft: 10,
@@ -178,7 +256,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: 8,
   },
   iconBadge: {
     width: 28,
@@ -203,12 +281,33 @@ const styles = StyleSheet.create({
   controls: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
+  },
+  stepBtn: {
+    width: 26,
+    height: 28,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speedBtn: {
+    minWidth: 36,
+    height: 28,
+    paddingHorizontal: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speedText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   ctrlBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -975,18 +975,28 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         if (!isProjectReadable(getProjectGrantMode(policy, event.projectId))) continue;
         const excludedSubdirs = getProjectExcludedSubdirs(policy, event.projectId);
         const filteredRelPaths =
-          project && excludedSubdirs.length > 0
-            ? event.relPaths.filter((rel) => !isPathInExcludedSubdir(project.rootPath, rel, excludedSubdirs))
-            : [...event.relPaths];
+          excludedSubdirs.length === 0
+            ? [...event.relPaths]
+            : project != null
+              ? event.relPaths.filter((rel) => !isPathInExcludedSubdir(project.rootPath, rel, excludedSubdirs))
+              : [];
         const memoryChanged = policy.capabilities.memoryAccess === 'full' ? event.memoryChanged : false;
         const automationsChanged = false;
         const manifestChanged = event.manifestChanged;
+        const transcribeProgress =
+          event.transcribeProgress &&
+          (excludedSubdirs.length === 0 ||
+            (project != null &&
+              !isPathInExcludedSubdir(project.rootPath, event.transcribeProgress.relPath, excludedSubdirs)))
+            ? event.transcribeProgress
+            : undefined;
         if (
           !event.fullRefresh &&
           !manifestChanged &&
           !automationsChanged &&
           !memoryChanged &&
-          filteredRelPaths.length === 0
+          filteredRelPaths.length === 0 &&
+          !transcribeProgress
         ) {
           // Suppress completely so excluded subdir edits leak zero timing or existence signals.
           continue;
@@ -998,6 +1008,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           manifestChanged,
           automationsChanged,
           memoryChanged,
+          ...(transcribeProgress ? { transcribeProgress } : {}),
         };
       }
       state.sink({

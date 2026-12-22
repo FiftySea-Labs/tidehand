@@ -1067,6 +1067,7 @@ export function ProjectChatPane(props: {
               sessionId={effectiveSessionId()}
               projectId={props.project.id}
               compactMode={props.chatMode !== 'full'}
+              showSpeechCollar={props.chatMode !== 'floating'}
               registerGlobalJump={false}
               toastAnchorId={props.chatMode === 'floating' ? '' : 'project-bot-composer'}
               extraContextRefs={extraContextRefs}

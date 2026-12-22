@@ -1,20 +1,36 @@
 import {
   buildSpeechExcerpt,
   detectSpeechLanguage,
+  prepareProjectMarkdownForSpeech,
   splitSpeechChunks,
   stripMarkdownForSpeech,
 } from '@tidehand/composer-kit';
 import { create } from 'zustand';
+import { configurePlaybackAudioModeSafe, deactivateAudioSessionSafe } from './projectAudioRecorder';
+
+export const MOBILE_TTS_RATE_STORAGE_KEY = 'tidehand.mobile.tts.rate.v1';
+export const MOBILE_TTS_SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0] as const;
+export type MobileSpeechRate = (typeof MOBILE_TTS_SPEED_OPTIONS)[number];
 
 export type MobileSpeechTtsStatus = 'idle' | 'speaking' | 'paused';
-export type MobileSpeechTargetKind = 'bot' | 'group';
+export type MobileSpeechTargetKind = 'bot' | 'group' | 'project_file';
 
 export interface MobileSpeechTtsMetadata {
   targetKind?: MobileSpeechTargetKind;
   entityId?: string;
   entityName?: string;
   sessionId?: string;
+  projectId?: string;
+  relPath?: string;
+  title?: string;
   excerpt?: string;
+}
+
+export interface MobileSpeechProjectFileSource {
+  projectId: string;
+  projectName?: string;
+  relPath: string;
+  title: string;
 }
 
 export interface MobileSpeechTtsState {
@@ -24,9 +40,14 @@ export interface MobileSpeechTtsState {
   entityId: string | null;
   entityName: string | null;
   sessionId: string | null;
+  projectId: string | null;
+  relPath: string | null;
+  title: string | null;
   excerpt: string;
   chunkIndex: number;
   chunkCount: number;
+  rate: MobileSpeechRate;
+  continueInBackground: boolean;
 }
 
 export interface MobileSpeechSpeakOptions {
@@ -37,6 +58,12 @@ export interface MobileSpeechSpeakOptions {
   onError?: (err?: unknown) => void;
 }
 
+export interface MobileSpeechPrefsStorageLike {
+  getItemSync?: (key: string) => string | null;
+  setItemSync?: (key: string, value: string) => void;
+  setItem?: (key: string, value: string) => Promise<void> | void;
+}
+
 export interface MobileSpeechAdapter {
   platform: 'ios' | 'android' | 'other';
   isAvailable: () => boolean;
@@ -44,6 +71,62 @@ export interface MobileSpeechAdapter {
   stop: () => Promise<void> | void;
   pause?: () => Promise<void> | void;
   resume?: () => Promise<void> | void;
+  configureAudioMode?: (shouldPlayInBackground: boolean) => Promise<void> | void;
+  deactivateAudioSession?: () => Promise<void> | void;
+}
+
+export function normalizeMobileSpeechRate(raw: number): MobileSpeechRate {
+  if (!Number.isFinite(raw)) return 1.0;
+  let best: MobileSpeechRate = 1.0;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const candidate of MOBILE_TTS_SPEED_OPTIONS) {
+    const diff = Math.abs(candidate - raw);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+let customPrefsStorage: MobileSpeechPrefsStorageLike | null = null;
+
+function resolvePrefsStorage(): MobileSpeechPrefsStorageLike | null {
+  if (customPrefsStorage) return customPrefsStorage;
+  try {
+    const mod = require('../../transport/persistentStorage') as {
+      getSharedMobilePrefsStorage?: () => MobileSpeechPrefsStorageLike;
+    };
+    return mod.getSharedMobilePrefsStorage?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function loadPersistedRate(): MobileSpeechRate {
+  try {
+    const raw = resolvePrefsStorage()?.getItemSync?.(MOBILE_TTS_RATE_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) return normalizeMobileSpeechRate(parsed);
+    }
+  } catch {
+    // Ignore storage read errors in tests or early boot.
+  }
+  return 1.0;
+}
+
+function persistRate(rate: MobileSpeechRate): void {
+  try {
+    const storage = resolvePrefsStorage();
+    if (storage?.setItemSync) {
+      storage.setItemSync(MOBILE_TTS_RATE_STORAGE_KEY, String(rate));
+    } else if (storage?.setItem) {
+      void Promise.resolve(storage.setItem(MOBILE_TTS_RATE_STORAGE_KEY, String(rate))).catch(() => {});
+    }
+  } catch {
+    // Ignore best-effort preference persistence errors.
+  }
 }
 
 const IDLE_STATE: MobileSpeechTtsState = {
@@ -53,9 +136,14 @@ const IDLE_STATE: MobileSpeechTtsState = {
   entityId: null,
   entityName: null,
   sessionId: null,
+  projectId: null,
+  relPath: null,
+  title: null,
   excerpt: '',
   chunkIndex: 0,
   chunkCount: 0,
+  rate: loadPersistedRate(),
+  continueInBackground: true,
 };
 
 export const useMobileSpeechTtsStore = create<MobileSpeechTtsState>(() => ({ ...IDLE_STATE }));
@@ -129,6 +217,8 @@ function createDefaultSpeechAdapter(): MobileSpeechAdapter {
       const speech = loadExpoSpeechSafe();
       return speech?.resume?.();
     },
+    configureAudioMode: (shouldPlayInBackground) => configurePlaybackAudioModeSafe(shouldPlayInBackground, 'tts'),
+    deactivateAudioSession: () => deactivateAudioSessionSafe('tts'),
   };
 }
 
@@ -138,6 +228,25 @@ let pendingChunks: string[] = [];
 let activeLang = 'en-US';
 let pausedViaNative = false;
 let appStateBound = false;
+
+function isPromiseLike<T>(val: unknown): val is PromiseLike<T> {
+  return (
+    val !== null &&
+    (typeof val === 'object' || typeof val === 'function') &&
+    typeof (val as PromiseLike<T>).then === 'function'
+  );
+}
+
+/**
+ * Handles React Native `AppState` transitions: honors `continueInBackground` (default `true`)
+ * so screen-off listening continues uninterrupted unless the user explicitly disables background playback.
+ */
+export function handleMobileSpeechAppStateChange(nextState: string): void {
+  const current = useMobileSpeechTtsStore.getState();
+  if (nextState !== 'active' && current.status !== 'idle' && !current.continueInBackground) {
+    stopMobileSpeechTts();
+  }
+}
 
 function bindAppStateAutoStopOnce(): void {
   if (appStateBound) return;
@@ -149,30 +258,93 @@ function bindAppStateAutoStopOnce(): void {
     };
     if (typeof rn.AppState?.addEventListener === 'function') {
       appStateBound = true;
-      rn.AppState.addEventListener('change', (nextState: string) => {
-        if (nextState !== 'active' && useMobileSpeechTtsStore.getState().status !== 'idle') {
-          stopMobileSpeechTts();
-        }
-      });
+      rn.AppState.addEventListener('change', handleMobileSpeechAppStateChange);
     }
   } catch {
     // Non-RN test runtime; skip AppState binding.
   }
 }
 
-function resetToIdle(): void {
-  pendingChunks = [];
-  pausedViaNative = false;
-  useMobileSpeechTtsStore.setState({ ...IDLE_STATE });
+function safeDeactivateAudioSession(): void {
+  try {
+    const res = adapter.deactivateAudioSession?.();
+    if (isPromiseLike<void>(res)) {
+      void Promise.resolve(res).catch(() => {
+        // Ignore best-effort audio session deactivation errors.
+      });
+    }
+  } catch {
+    // Ignore synchronous deactivation errors.
+  }
 }
 
-function safeStopAdapter(): void {
+function resetToIdle(shouldDeactivateAudioSession = false): void {
+  const wasActive = useMobileSpeechTtsStore.getState().status !== 'idle';
+  pendingChunks = [];
+  pausedViaNative = false;
+  const { rate, continueInBackground } = useMobileSpeechTtsStore.getState();
+  useMobileSpeechTtsStore.setState({
+    ...IDLE_STATE,
+    rate,
+    continueInBackground,
+  });
+  if (shouldDeactivateAudioSession && wasActive) {
+    safeDeactivateAudioSession();
+  }
+}
+
+function safeStopAdapter(): Promise<void> | void {
   try {
-    void Promise.resolve(adapter.stop()).catch(() => {
-      // Ignore best-effort stop failures on native speech engine.
-    });
+    const res = adapter.stop();
+    if (isPromiseLike<void>(res)) {
+      return Promise.resolve(res).catch(() => {
+        // Ignore best-effort stop failures on native speech engine.
+      });
+    }
   } catch {
     // Ignore synchronous stop errors.
+  }
+}
+
+function safeConfigureAudioMode(shouldPlayInBackground: boolean): Promise<void> | void {
+  try {
+    const res = adapter.configureAudioMode?.(shouldPlayInBackground);
+    if (isPromiseLike<void>(res)) {
+      return Promise.resolve(res).catch(() => {
+        // Ignore best-effort audio mode configuration errors.
+      });
+    }
+  } catch {
+    // Ignore synchronous audio mode errors.
+  }
+}
+
+/**
+ * Serializes `await stop()` -> `await configureAudioMode(...)` -> `seq === playbackSeq` -> `speakChunk(...)`
+ * so slow native `stop()` calls can never cancel a newly queued utterance, while remaining
+ * zero-tick synchronous for synchronous test adapters.
+ */
+function startSerializedPlayback(seq: number, index: number, shouldConfigureAudioMode: boolean): void {
+  const stopRes = safeStopAdapter();
+  const afterStop = () => {
+    if (seq !== playbackSeq) return;
+    if (shouldConfigureAudioMode) {
+      const { continueInBackground } = useMobileSpeechTtsStore.getState();
+      const modeRes = safeConfigureAudioMode(continueInBackground);
+      if (isPromiseLike<void>(modeRes)) {
+        void modeRes.then(() => {
+          if (seq !== playbackSeq) return;
+          speakChunk(seq, index);
+        });
+        return;
+      }
+    }
+    speakChunk(seq, index);
+  };
+  if (isPromiseLike<void>(stopRes)) {
+    void stopRes.then(afterStop);
+  } else {
+    afterStop();
   }
 }
 
@@ -180,24 +352,29 @@ function speakChunk(seq: number, index: number): void {
   if (seq !== playbackSeq) return;
   const text = pendingChunks[index];
   if (!text) {
-    resetToIdle();
+    resetToIdle(true);
     return;
   }
 
   pausedViaNative = false;
-  useMobileSpeechTtsStore.setState({ status: 'speaking', chunkIndex: index });
+  const currentRate = useMobileSpeechTtsStore.getState().rate;
+  useMobileSpeechTtsStore.setState({
+    status: 'speaking',
+    chunkIndex: index,
+    excerpt: buildSpeechExcerpt(text),
+  });
 
   try {
     adapter.speak(text, {
       language: activeLang,
-      rate: 1.0,
+      rate: currentRate,
       onDone: () => {
         if (seq !== playbackSeq) return;
         const current = useMobileSpeechTtsStore.getState();
         if (current.status !== 'speaking') return;
         const nextIndex = index + 1;
         if (nextIndex >= pendingChunks.length) {
-          resetToIdle();
+          resetToIdle(true);
           return;
         }
         speakChunk(seq, nextIndex);
@@ -206,16 +383,16 @@ function speakChunk(seq: number, index: number): void {
         // Explicit stop/pause increments playbackSeq; ignore stale stop callbacks.
         if (seq !== playbackSeq) return;
         if (useMobileSpeechTtsStore.getState().status === 'paused') return;
-        resetToIdle();
+        resetToIdle(true);
       },
       onError: () => {
         if (seq !== playbackSeq) return;
         if (useMobileSpeechTtsStore.getState().status === 'paused') return;
-        resetToIdle();
+        resetToIdle(true);
       },
     });
   } catch {
-    if (seq === playbackSeq) resetToIdle();
+    if (seq === playbackSeq) resetToIdle(true);
   }
 }
 
@@ -228,10 +405,50 @@ export function canReadMobileMessageAloud(rawText: string | null | undefined): b
   return stripMarkdownForSpeech(rawText).length > 0;
 }
 
+export function getMobileSpeechTtsRate(): MobileSpeechRate {
+  return useMobileSpeechTtsStore.getState().rate;
+}
+
+export function setMobileSpeechTtsRate(nextRate: number): MobileSpeechRate {
+  const normalized = normalizeMobileSpeechRate(nextRate);
+  persistRate(normalized);
+  const current = useMobileSpeechTtsStore.getState();
+  useMobileSpeechTtsStore.setState({ rate: normalized });
+  if (current.status === 'speaking' && pendingChunks.length > 0) {
+    const nextSeq = ++playbackSeq;
+    const idx = Math.min(current.chunkIndex, Math.max(0, pendingChunks.length - 1));
+    startSerializedPlayback(nextSeq, idx, true);
+  } else if (current.status === 'paused') {
+    pausedViaNative = false;
+    playbackSeq += 1;
+    void safeStopAdapter();
+  }
+  return normalized;
+}
+
+export function setMobileSpeechContinueInBackground(enabled: boolean): void {
+  useMobileSpeechTtsStore.setState({ continueInBackground: enabled });
+  if (useMobileSpeechTtsStore.getState().status !== 'idle') {
+    void safeConfigureAudioMode(enabled);
+  }
+}
+
 export function stopMobileSpeechTts(): void {
-  playbackSeq += 1;
-  resetToIdle();
-  safeStopAdapter();
+  const wasActive = useMobileSpeechTtsStore.getState().status !== 'idle';
+  const seq = ++playbackSeq;
+  resetToIdle(false);
+  const stopRes = safeStopAdapter();
+  if (wasActive) {
+    if (isPromiseLike<void>(stopRes)) {
+      void stopRes.then(() => {
+        if (seq === playbackSeq) {
+          safeDeactivateAudioSession();
+        }
+      });
+    } else {
+      safeDeactivateAudioSession();
+    }
+  }
 }
 
 export function pauseMobileSpeechTts(): void {
@@ -250,7 +467,7 @@ export function pauseMobileSpeechTts(): void {
         if (useMobileSpeechTtsStore.getState().status === 'paused') {
           pausedViaNative = false;
           playbackSeq += 1;
-          safeStopAdapter();
+          void safeStopAdapter();
         }
       });
       return;
@@ -263,7 +480,7 @@ export function pauseMobileSpeechTts(): void {
   pausedViaNative = false;
   playbackSeq += 1;
   useMobileSpeechTtsStore.setState({ status: 'paused' });
-  safeStopAdapter();
+  void safeStopAdapter();
 }
 
 export function resumeMobileSpeechTts(): void {
@@ -280,8 +497,7 @@ export function resumeMobileSpeechTts(): void {
         if (playbackSeq !== opSeq) return;
         if (useMobileSpeechTtsStore.getState().status === 'speaking') {
           const replaySeq = ++playbackSeq;
-          safeStopAdapter();
-          speakChunk(replaySeq, Math.min(current.chunkIndex, Math.max(0, pendingChunks.length - 1)));
+          startSerializedPlayback(replaySeq, Math.min(current.chunkIndex, Math.max(0, pendingChunks.length - 1)), true);
         }
       });
       return;
@@ -292,14 +508,29 @@ export function resumeMobileSpeechTts(): void {
 
   const nextSeq = ++playbackSeq;
   const idx = Math.min(current.chunkIndex, Math.max(0, pendingChunks.length - 1));
-  safeStopAdapter();
-  speakChunk(nextSeq, idx);
+  startSerializedPlayback(nextSeq, idx, true);
 }
 
 export function togglePauseMobileSpeechTts(): void {
   const status = useMobileSpeechTtsStore.getState().status;
   if (status === 'speaking') pauseMobileSpeechTts();
   else if (status === 'paused') resumeMobileSpeechTts();
+}
+
+export function stepMobileSpeechChunk(delta: -1 | 1): void {
+  const current = useMobileSpeechTtsStore.getState();
+  if (current.status === 'idle' || pendingChunks.length <= 1) return;
+  const targetIndex = Math.max(0, Math.min(pendingChunks.length - 1, current.chunkIndex + delta));
+  if (targetIndex === current.chunkIndex) return;
+  const nextSeq = ++playbackSeq;
+  const text = pendingChunks[targetIndex] ?? '';
+  pausedViaNative = false;
+  useMobileSpeechTtsStore.setState({
+    status: 'speaking',
+    chunkIndex: targetIndex,
+    excerpt: buildSpeechExcerpt(text),
+  });
+  startSerializedPlayback(nextSeq, targetIndex, true);
 }
 
 /**
@@ -324,9 +555,10 @@ export function toggleMobileSpeakMessage(messageId: string, rawText: string, met
   }
 
   bindAppStateAutoStopOnce();
-  stopMobileSpeechTts();
 
+  const { rate, continueInBackground } = useMobileSpeechTtsStore.getState();
   const seq = ++playbackSeq;
+  pausedViaNative = false;
   pendingChunks = chunks;
   activeLang = detectSpeechLanguage(cleaned);
   useMobileSpeechTtsStore.setState({
@@ -336,19 +568,102 @@ export function toggleMobileSpeakMessage(messageId: string, rawText: string, met
     entityId: meta?.entityId ?? null,
     entityName: meta?.entityName ?? null,
     sessionId: meta?.sessionId ?? null,
+    projectId: meta?.projectId ?? null,
+    relPath: meta?.relPath ?? null,
+    title: meta?.title ?? null,
     excerpt: buildSpeechExcerpt(cleaned, meta?.excerpt),
     chunkIndex: 0,
     chunkCount: chunks.length,
+    rate,
+    continueInBackground,
   });
 
-  speakChunk(seq, 0);
+  startSerializedPlayback(seq, 0, true);
   return true;
 }
 
 /**
- * Test-only speech adapter override for deterministic unit testing.
+ * Starts reading a Project Markdown/text document aloud (or stops if that exact file is already active).
+ * Strips YAML frontmatter, cleans `[[wiki-links]]`, and supports documents up to 200k characters.
  */
-export function setMobileSpeechTtsAdapterForTest(override: MobileSpeechAdapter | null): void {
+export function speakMobileProjectFile(
+  source: MobileSpeechProjectFileSource,
+  markdown: string,
+  options?: { startParagraphIndex?: number; startOffset?: number },
+): boolean {
+  const current = useMobileSpeechTtsStore.getState();
+  if (
+    current.status !== 'idle' &&
+    current.targetKind === 'project_file' &&
+    current.projectId === source.projectId &&
+    current.relPath === source.relPath &&
+    options?.startParagraphIndex === undefined &&
+    options?.startOffset === undefined
+  ) {
+    stopMobileSpeechTts();
+    return true;
+  }
+
+  if (!adapter.isAvailable()) {
+    return false;
+  }
+
+  const prepared = prepareProjectMarkdownForSpeech(markdown, options);
+  if (prepared.chunks.length === 0) {
+    return false;
+  }
+
+  bindAppStateAutoStopOnce();
+
+  const { rate, continueInBackground } = useMobileSpeechTtsStore.getState();
+  const seq = ++playbackSeq;
+  pausedViaNative = false;
+  pendingChunks = prepared.chunks.map((c) => c.text);
+  const startIdx = prepared.startChunkIndex;
+  activeLang = detectSpeechLanguage(prepared.cleanedText);
+  useMobileSpeechTtsStore.setState({
+    status: 'speaking',
+    messageId: null,
+    targetKind: 'project_file',
+    entityId: source.projectId,
+    entityName: source.title || source.projectName || source.relPath,
+    sessionId: null,
+    projectId: source.projectId,
+    relPath: source.relPath,
+    title: source.title,
+    excerpt: buildSpeechExcerpt(pendingChunks[startIdx] ?? prepared.cleanedText),
+    chunkIndex: startIdx,
+    chunkCount: pendingChunks.length,
+    rate,
+    continueInBackground,
+  });
+
+  startSerializedPlayback(seq, startIdx, true);
+  return true;
+}
+
+export function isSpeakingMobileProjectFile(projectId: string, relPath: string): boolean {
+  const s = useMobileSpeechTtsStore.getState();
+  return s.status !== 'idle' && s.targetKind === 'project_file' && s.projectId === projectId && s.relPath === relPath;
+}
+
+/**
+ * Test-only speech adapter & prefs storage override for deterministic unit testing.
+ */
+export function setMobileSpeechTtsAdapterForTest(
+  override: MobileSpeechAdapter | null,
+  prefsStorageOverride?: MobileSpeechPrefsStorageLike | null,
+): void {
   stopMobileSpeechTts();
+  if (prefsStorageOverride !== undefined) {
+    customPrefsStorage = prefsStorageOverride;
+  } else if (override === null) {
+    customPrefsStorage = null;
+  }
   adapter = override ?? createDefaultSpeechAdapter();
+  useMobileSpeechTtsStore.setState({
+    ...IDLE_STATE,
+    rate: loadPersistedRate(),
+    continueInBackground: true,
+  });
 }

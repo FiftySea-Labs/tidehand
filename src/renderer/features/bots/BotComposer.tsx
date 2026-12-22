@@ -51,7 +51,7 @@ import { UnifiedMentionPalette } from './UnifiedMentionPalette';
 import { SpeechTtsBar } from './SpeechTtsBar';
 import { DictationStatusBar } from './DictationStatusBar';
 import { createDictationController } from './useDictation';
-import { registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
+import { isSpeechTtsActive, registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
 import { ComposerAttachmentsStrip } from './composer/ComposerAttachmentsStrip';
 import { CollapsedPasteModal, ComposerHelpModal, type CollapsedPaste } from './composer/ComposerHelpAndPasteModals';
 import { ComposerModelControl } from './composer/ComposerModelControl';
@@ -1012,8 +1012,7 @@ export function BotComposer(props: BotComposerProps) {
       : !hasPayload() || props.pending || uploading() || disabled();
   const speechState = useSpeechTtsState();
   const speechCollarEnabled = () => props.showSpeechCollar !== false;
-  const speechActive = () =>
-    speechCollarEnabled() && speechState().status !== 'idle' && Boolean(speechState().messageId);
+  const speechActive = () => speechCollarEnabled() && isSpeechTtsActive(speechState());
   const [bgCmdCount, setBgCmdCount] = createSignal(0);
   createEffect(speechCollarEnabled, (enabled) => {
     if (!enabled) return;
