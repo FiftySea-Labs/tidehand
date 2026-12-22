@@ -106,6 +106,7 @@ test('iOS & Android composer paste modules enforce metadata-only checks, streami
   assert.match(swift, /loadFileRepresentation\(forTypeIdentifier:/);
   assert.match(swift, /loadDataRepresentation\(forTypeIdentifier:/);
   assert.match(swift, /AsyncFunction\("readClipboardImageToFileAsync"\)[\s\S]*?\}\.runOnQueue\(\.main\)/);
+  assert.match(swift, /UIPasteboard\.general\.data\(forPasteboardType:\s*typeId,\s*inItemSet:\s*indexSet\)/);
   assert.match(swift, /private func clampMaxPasteBytes\(/);
   assert.match(swift, /private func isUserCancelledError\(/);
   assert.match(swift, /if size <= 0 \{/);

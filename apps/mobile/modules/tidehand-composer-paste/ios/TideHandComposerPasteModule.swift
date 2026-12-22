@@ -137,6 +137,11 @@ private func isUserCancelledError(_ error: Error?) -> Bool {
   if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
     return true
   }
+  // iOS Pasteboard daemon (`pasted`) reports Code=13 ("Operation not authorized.") when
+  // the user declines paste access or the caller lacks a trusted paste token.
+  if nsErr.domain == "PBErrorDomain" && nsErr.code == 13 {
+    return true
+  }
   if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
     return isUserCancelledError(underlying)
   }
@@ -159,30 +164,27 @@ private func pasteboardMetadataHasAttachableMedia() -> Bool {
   return false
 }
 
-/// Metadata-only check restricted to image UTIs for the attach sheet's clipboard image action.
-private func pasteboardMetadataHasAttachableImage() -> Bool {
+/// Returns the first pasteboard item index that advertises an image UTI together with
+/// its candidate image UTIs ordered by preference (metadata-only, zero OS paste prompt).
+private func findClipboardImageMetadataCandidates() -> (itemIndex: Int, typeIdentifiers: [String])? {
   guard let itemTypes = UIPasteboard.general.types(forItemSet: nil) else {
-    return false
+    return nil
   }
-  for typeList in itemTypes {
-    for typeId in typeList {
-      if isImageTypeIdentifier(typeId) {
-        return true
+  for (idx, typeList) in itemTypes.enumerated() {
+    let typeSet = Set(typeList)
+    var ordered: [String] = []
+    for preferred in kPreferredImageTypeIdentifiers {
+      if typeSet.contains(preferred) {
+        ordered.append(preferred)
       }
     }
-  }
-  return false
-}
-
-private func pickBestImageTypeIdentifier(for provider: NSItemProvider) -> String? {
-  for preferred in kPreferredImageTypeIdentifiers {
-    if provider.hasItemConformingToTypeIdentifier(preferred) {
-      return preferred
+    for candidate in typeList {
+      if isImageTypeIdentifier(candidate) && !ordered.contains(candidate) {
+        ordered.append(candidate)
+      }
     }
-  }
-  for candidate in provider.registeredTypeIdentifiers {
-    if isImageTypeIdentifier(candidate) {
-      return candidate
+    if !ordered.isEmpty {
+      return (idx, ordered)
     }
   }
   return nil
@@ -422,38 +424,88 @@ public final class TideHandComposerPasteModule: Module {
   public func definition() -> ModuleDefinition {
     Name("TideHandComposerPaste")
 
-    // Reads the first clipboard image on the main thread (UIKit pasteboard affinity), then copies
-    // raw bytes off-main-thread into an isolated temp file without UIImage/PNG/Base64 amplification.
+    // Reads raw compressed image bytes from UIPasteboard.general on the main thread (which
+    // honors UIKit thread affinity and properly presents the iOS 16+ "Allow Paste" prompt
+    // without triggering `PBErrorDomain Code=13` from programmatic `NSItemProvider` reads),
+    // then writes the raw bytes off-main-thread into an isolated temp file without UIImage
+    // bitmap decoding, lossless PNG bloat, or Base64 bridge copies.
     AsyncFunction("readClipboardImageToFileAsync") { (maxBytes: Double, promise: Promise) in
       StalePasteTempPruner.pruneOnce()
       let limitBytes = clampMaxPasteBytes(maxBytes)
 
-      guard pasteboardMetadataHasAttachableImage() else {
+      guard let candidates = findClipboardImageMetadataCandidates() else {
         promise.resolve(["status": "empty"])
         return
       }
 
-      let providers = UIPasteboard.general.itemProviders
-      var target: (NSItemProvider, String)?
-      for provider in providers.prefix(kMaxPasteItemsPerAction) {
-        if let typeId = pickBestImageTypeIdentifier(for: provider) {
-          target = (provider, typeId)
+      let indexSet = IndexSet(integer: candidates.itemIndex)
+      var matchedData: Data?
+      var matchedTypeId: String?
+
+      for typeId in candidates.typeIdentifiers {
+        if let values = UIPasteboard.general.data(forPasteboardType: typeId, inItemSet: indexSet),
+           let data = values.first,
+           !data.isEmpty {
+          matchedData = data
+          matchedTypeId = typeId
           break
         }
       }
 
-      guard let (provider, typeId) = target else {
+      guard let data = matchedData, let typeId = matchedTypeId else {
+        // User tapped "Don't Allow Paste" or clipboard cleared before read.
         promise.resolve(["status": "empty"])
         return
       }
 
-      copyItemProviderToTempFile(provider: provider, typeId: typeId, limitBytes: limitBytes) { file, error in
-        if let file = file {
-          promise.resolve(["status": "ok", "file": file])
-        } else if let error = error {
-          promise.resolve(["status": "error", "error": error])
-        } else {
-          promise.resolve(["status": "empty"])
+      let (mimeType, fallbackExt) = mimeAndExtension(for: typeId)
+      let fileName = sanitizePasteFilename("clipboard-\(Int(Date().timeIntervalSince1970 * 1000))", fallbackExt: fallbackExt)
+      let dataSize = Int64(data.count)
+      if dataSize > limitBytes {
+        promise.resolve([
+          "status": "error",
+          "error": [
+            "code": "FILE_TOO_LARGE",
+            "message": "Pasted file exceeds size limit.",
+            "fileName": fileName,
+            "bytes": dataSize,
+            "maxBytes": limitBytes,
+          ],
+        ])
+        return
+      }
+
+      DispatchQueue.global(qos: .userInitiated).async {
+        var createdDir: URL?
+        do {
+          let destDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tidehand-paste", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+          createdDir = destDir
+          try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+          let destUrl = destDir.appendingPathComponent(fileName)
+          try data.write(to: destUrl, options: [.atomic])
+          promise.resolve([
+            "status": "ok",
+            "file": [
+              "uri": destUrl.absoluteString,
+              "name": fileName,
+              "mimeType": mimeType,
+              "bytes": dataSize,
+            ],
+          ])
+        } catch let writeErr {
+          if let dir = createdDir {
+            try? FileManager.default.removeItem(at: dir)
+          }
+          promise.resolve([
+            "status": "error",
+            "error": [
+              "code": "READ_FAILED",
+              "message": writeErr.localizedDescription,
+              "fileName": fileName,
+            ],
+          ])
         }
       }
     }.runOnQueue(.main)

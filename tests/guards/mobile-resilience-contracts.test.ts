@@ -582,3 +582,22 @@ test('iOS Fabric codegen guard enforces explicit ios.componentProvider on all th
     rmSync(sandbox, { recursive: true, force: true });
   }
 });
+
+test('mobile runtime code never uses dynamic import("react-native") which triggers Metro metroImportAll PushNotificationIOS crash', () => {
+  const offenders: string[] = [];
+  for (const absPath of collectAllMobileTsFiles()) {
+    const rel = relative(MOBILE_ROOT, absPath).replaceAll('\\', '/');
+    if (rel.endsWith('.test.ts') || rel.endsWith('.test.tsx')) continue;
+    const stripped = readFileSync(absPath, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    if (/(?<!typeof\s)\bimport\(\s*['"]react-native['"]\s*\)/.test(stripped)) {
+      offenders.push(rel);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    `Dynamic import('react-native') causes fatal SIGABRT via metroImportAll/PushNotificationIOS on iOS New Architecture: ${offenders.join(', ')}`,
+  );
+});
