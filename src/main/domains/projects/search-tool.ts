@@ -63,8 +63,8 @@ export const PROJECT_SEARCH_SPEC = defineBuiltinTool({
   name: 'project_search',
   domain: 'workspace',
   description:
-    'Search across indexed files in the active Project (or linked Projects in an owner 1:1 BOT conversation) using host-local chunked FTS5 search (multi-term AND, date/numeric range filters, Markdown up to 4 MiB with exact line numbers, DOCX/PPTX, CSV, code, companion notes, OCR/audio transcripts, and parsed PDF pages).',
-  searchAlias: 'project_search project search fulltext find documents pdf notes',
+    'Search across indexed files in the active Project (or linked Projects in an owner 1:1 BOT conversation) using host-local hybrid FTS5 + optional local semantic vector search (multi-term AND, cross-language/synonym recall, date/numeric range filters, Markdown up to 4 MiB with exact line numbers, DOCX/PPTX, CSV, code, companion notes, OCR/audio transcripts, and parsed PDF pages).',
+  searchAlias: 'project_search project search fulltext semantic find documents pdf notes',
   schema: projectSearchToolSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -150,13 +150,16 @@ export async function executeProjectSearchTool(params: {
   );
   const limit = parsed.limit ?? 20;
 
+  const runSearch = (args: Parameters<ProjectIndexer['search']>[0]) =>
+    typeof indexer.searchHybrid === 'function' ? indexer.searchHybrid(args) : Promise.resolve(indexer.search(args));
+
   if (parsed.projectId) {
     const targetProject = access.boundProjects.find((p) => p.id === parsed.projectId);
     if (!targetProject) {
       throw new HostError('PROJECT_NOT_FOUND', { projectId: parsed.projectId });
     }
     intent();
-    const res = await indexer.search({
+    const res = await runSearch({
       project: targetProject,
       query: parsed.query,
       kinds: parsed.kinds as ProjectSearchKind[] | undefined,
@@ -176,7 +179,7 @@ export async function executeProjectSearchTool(params: {
 
   if (!access.isUnscopedBotSession || access.boundProjects.length === 1) {
     intent();
-    const res = await indexer.search({
+    const res = await runSearch({
       project: access.project,
       query: parsed.query,
       kinds: parsed.kinds as ProjectSearchKind[] | undefined,
@@ -199,7 +202,7 @@ export async function executeProjectSearchTool(params: {
   let totalIndexed = 0;
   const mergedHits: Array<Record<string, unknown> & { score?: number }> = [];
   for (const prj of access.boundProjects) {
-    const res = await indexer.search({
+    const res = await runSearch({
       project: prj,
       query: parsed.query,
       kinds: parsed.kinds as ProjectSearchKind[] | undefined,

@@ -25,6 +25,9 @@ import {
   parseFtsQuery,
   parseRangeFilterExpr,
 } from '../../storage/fts-query';
+import { fuseReciprocalRank, type RrfRankedItem } from '../../storage/hybrid-rank';
+import { getVectorBackendForStore, type VectorSearchHit } from '../../storage/vector-store';
+import type { SemanticIndexer } from '../semantic-indexer';
 import { extractMatchedPageFromText, matchesSearchKinds, readPdfParsedSidecar, syncProjectIndex } from './indexer-core';
 import { listProjectConversations } from './lifecycle';
 
@@ -445,6 +448,253 @@ export function searchProject(
       ...(effectiveDir ? { dirPrefix: effectiveDir } : {}),
       ...(effectiveExt ? { ext: effectiveExt } : {}),
     },
+  };
+}
+
+export interface SearchProjectHybridParams extends SearchProjectParams {
+  semanticIndexer?: SemanticIndexer;
+}
+
+/**
+ * Asynchronous hybrid FTS5 + local Int8 vector search using Reciprocal Rank Fusion (RRF).
+ * Enforces `excludedSubdirs`, `#tag`, `in:dir`, `ext:`, `kinds`, and `dateFrom`/`dateTo`
+ * strictly BEFORE Top-K vector cutoff, and degrades silently to synchronous `searchProject`
+ * when embeddings are disabled, blocked by Fence 8, timed out, or unavailable.
+ */
+export async function searchProjectHybrid(
+  store: Store,
+  project: ProjectRecord,
+  params: SearchProjectHybridParams = {},
+): Promise<ProjectSearchResult> {
+  const limit = Math.max(1, Math.min(100, Math.floor(params.limit ?? 30)));
+  const expandedLimit = Math.min(100, Math.max(limit * 2, 40));
+  const lexical = searchProject(store, project, { ...params, limit: expandedLimit });
+
+  const semanticIndexer = params.semanticIndexer;
+  const queryText = lexical.parsedFilters.text.trim();
+  if (!queryText || !semanticIndexer?.isEnabledSync()) {
+    return {
+      ...lexical,
+      files: lexical.files.slice(0, limit),
+      hits: lexical.hits.slice(0, limit),
+    };
+  }
+
+  const backend = getVectorBackendForStore(store);
+  if (!backend) {
+    return {
+      ...lexical,
+      files: lexical.files.slice(0, limit),
+      hits: lexical.hits.slice(0, limit),
+    };
+  }
+
+  const queryEmbed = await semanticIndexer.embedQuery(queryText, { projectId: project.id });
+  if (!queryEmbed) {
+    return {
+      ...lexical,
+      files: lexical.files.slice(0, limit),
+      hits: lexical.hits.slice(0, limit),
+    };
+  }
+
+  const parsed = parseProjectSearchQuery((params.query ?? '').trim());
+  const effectiveDir = params.dirPrefix ? normalizeProjectRelPath(params.dirPrefix) : parsed.dirPrefix;
+  const effectiveExt = params.ext
+    ? params.ext.startsWith('.')
+      ? params.ext.toLowerCase()
+      : `.${params.ext.toLowerCase()}`
+    : parsed.ext;
+  const effectivePropClauses: Array<{ key: string; value: string }> = [
+    ...parsed.propertyClauses,
+    ...Object.entries(params.properties ?? {}).map(([key, value]) => ({ key, value })),
+  ];
+  const excludedSubdirs = params.excludedSubdirs ?? [];
+
+  // Pre-compute eligible file map enforcing ALL structural/ACL filters BEFORE Top-K cutoff.
+  const eligibleByRel = new Map<string, ProjectFileIndexRecord>();
+  for (const rec of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
+    if (rec.projectId !== project.id) continue;
+    if (excludedSubdirs.length > 0 && isPathInExcludedSubdir(project.rootPath, rec.relPath, excludedSubdirs)) {
+      continue;
+    }
+    if (effectiveDir && rec.relPath !== effectiveDir && !rec.relPath.startsWith(`${effectiveDir}/`)) continue;
+    const ext = (rec.ext || extname(rec.relPath)).toLowerCase();
+    if (effectiveExt && ext !== effectiveExt) continue;
+    if (!matchesSearchKinds(ext, params.kinds)) continue;
+    if (!matchesPropertyFilters(rec, effectivePropClauses, params.dateFrom, params.dateTo)) continue;
+    eligibleByRel.set(rec.relPath, rec);
+  }
+
+  const chunkHits = backend.query({
+    entityKind: 'project_chunk',
+    ownerId: project.id,
+    modelFingerprint: queryEmbed.modelFingerprint,
+    queryVector: queryEmbed.vector,
+    limit: Math.min(limit * 4, 80),
+    dedupeByEntityId: true,
+    predicate: (meta) => eligibleByRel.has(meta.entityId),
+  });
+
+  if (chunkHits.length === 0) {
+    return {
+      ...lexical,
+      files: lexical.files.slice(0, limit),
+      hits: lexical.hits.slice(0, limit),
+    };
+  }
+
+  // Deduplicate chunk hits per file, retaining the highest-similarity chunk for line provenance.
+  const bestChunkByRel = new Map<string, VectorSearchHit>();
+  for (const hit of chunkHits) {
+    const prev = bestChunkByRel.get(hit.entityId);
+    if (!prev || hit.similarity > prev.similarity) {
+      bestChunkByRel.set(hit.entityId, hit);
+    }
+  }
+  const vecRankedFiles = [...bestChunkByRel.values()].sort(
+    (a, b) => b.similarity - a.similarity || b.updatedAt - a.updatedAt || a.entityId.localeCompare(b.entityId),
+  );
+
+  type MergedEntry = {
+    fileHit: ProjectSearchFileHit;
+    searchHit: ProjectSearchHit;
+    mtimeMs: number;
+  };
+
+  const lexicalByRel = new Map<string, { fileHit: ProjectSearchFileHit; searchHit: ProjectSearchHit }>();
+  const ftsRrfItems: RrfRankedItem<MergedEntry>[] = [];
+  for (let i = 0; i < lexical.files.length; i += 1) {
+    const fileHit = lexical.files[i]!;
+    const searchHit = lexical.hits[i]!;
+    lexicalByRel.set(fileHit.relPath, { fileHit, searchHit });
+    // Preserve mild domain bonus for exact filename/title matches.
+    const exactBonus = fileHit.matchedBy.includes('name') ? 0.004 : fileHit.matchedBy.includes('title') ? 0.002 : 0;
+    ftsRrfItems.push({
+      id: fileHit.relPath,
+      item: { fileHit, searchHit, mtimeMs: fileHit.mtimeMs },
+      bonus: exactBonus,
+    });
+  }
+
+  const vecRrfItems: RrfRankedItem<MergedEntry>[] = [];
+  for (const chunk of vecRankedFiles) {
+    const rec = eligibleByRel.get(chunk.entityId);
+    if (!rec) continue;
+    const lex = lexicalByRel.get(rec.relPath);
+    if (lex) {
+      const mergedMatchedBy = lex.fileHit.matchedBy.includes('semantic')
+        ? lex.fileHit.matchedBy
+        : ([...lex.fileHit.matchedBy, 'semantic'] as ProjectSearchFileHit['matchedBy']);
+      const startLine = lex.fileHit.startLine ?? chunk.startLine;
+      const endLine = lex.fileHit.endLine ?? chunk.endLine;
+      vecRrfItems.push({
+        id: rec.relPath,
+        item: {
+          fileHit: {
+            ...lex.fileHit,
+            matchedBy: mergedMatchedBy,
+            ...(startLine ? { startLine } : {}),
+            ...(endLine ? { endLine } : {}),
+          },
+          searchHit: {
+            ...lex.searchHit,
+            ...(startLine ? { startLine } : {}),
+            ...(endLine ? { endLine } : {}),
+          },
+          mtimeMs: rec.mtimeMs,
+        },
+      });
+      continue;
+    }
+
+    const name = rec.name ?? basename(rec.relPath);
+    const ext = (rec.ext || extname(rec.relPath)).toLowerCase();
+    const title = rec.title ?? name;
+    const snippet =
+      chunk.snippetPreview || (rec.bodyText ? rec.bodyText.replace(/\s+/g, ' ').trim().slice(0, 140) : rec.relPath);
+    let page: number | undefined;
+    const pageMarker = snippet.match(/\[p\.(\d+)\]/);
+    if (pageMarker?.[1]) {
+      const parsedPage = Number(pageMarker[1]);
+      if (Number.isInteger(parsedPage) && parsedPage > 0) page = parsedPage;
+    }
+
+    const fileHit: ProjectSearchFileHit = {
+      relPath: rec.relPath,
+      name,
+      ext,
+      title,
+      snippet,
+      ...(chunk.startLine ? { lineNumber: chunk.startLine, startLine: chunk.startLine } : {}),
+      ...(chunk.endLine ? { endLine: chunk.endLine } : {}),
+      ...(chunk.startLine ? { matches: [{ lineNumber: chunk.startLine, ...(page ? { page } : {}), snippet }] } : {}),
+      ...(page ? { page } : {}),
+      ...(rec.sidecarRelPath ? { matchedCompanion: true } : {}),
+      mtimeMs: rec.mtimeMs,
+      size: rec.size,
+      ...(rec.frontmatter ? { frontmatter: rec.frontmatter } : {}),
+      matchedBy: ['semantic'],
+    };
+
+    const searchHit: ProjectSearchHit = {
+      projectId: project.id,
+      projectName: project.name,
+      relPath: rec.relPath,
+      title,
+      ext,
+      snippet,
+      ...(chunk.startLine ? { lineNumber: chunk.startLine, startLine: chunk.startLine } : {}),
+      ...(chunk.endLine ? { endLine: chunk.endLine } : {}),
+      ...(chunk.startLine ? { matches: [{ lineNumber: chunk.startLine, ...(page ? { page } : {}), snippet }] } : {}),
+      ...(page ? { page } : {}),
+      ...(rec.sidecarRelPath ? { matchedCompanion: true } : {}),
+      ...(rec.mtimeMs ? { mtimeMs: rec.mtimeMs } : {}),
+    };
+
+    vecRrfItems.push({
+      id: rec.relPath,
+      item: { fileHit, searchHit, mtimeMs: rec.mtimeMs },
+    });
+  }
+
+  const fused = fuseReciprocalRank(ftsRrfItems, vecRrfItems, {
+    tieBreak: (a, b) => (b.item as MergedEntry).mtimeMs - (a.item as MergedEntry).mtimeMs || a.id.localeCompare(b.id),
+  });
+
+  // Enrich lexical hits that also matched semantically so `matchedBy` & `startLine`/`endLine` reflect both arms.
+  const top = fused.slice(0, limit).map((entry) => {
+    const bestChunk = bestChunkByRel.get(entry.id);
+    const baseFile = entry.item.fileHit;
+    const baseHit = entry.item.searchHit;
+    const hasSemantic = Boolean(bestChunk);
+    const matchedBy =
+      hasSemantic && !baseFile.matchedBy.includes('semantic')
+        ? ([...baseFile.matchedBy, 'semantic'] as ProjectSearchFileHit['matchedBy'])
+        : baseFile.matchedBy;
+    const startLine = baseFile.startLine ?? bestChunk?.startLine;
+    const endLine = baseFile.endLine ?? bestChunk?.endLine;
+    const scaledScore = Math.round(entry.rrfScore * 10_000) / 100;
+    return {
+      fileHit: {
+        ...baseFile,
+        matchedBy,
+        ...(startLine ? { startLine } : {}),
+        ...(endLine ? { endLine } : {}),
+      },
+      searchHit: {
+        ...baseHit,
+        score: scaledScore,
+        ...(startLine ? { startLine } : {}),
+        ...(endLine ? { endLine } : {}),
+      },
+    };
+  });
+
+  return {
+    ...lexical,
+    files: top.map((item) => item.fileHit),
+    hits: top.map((item) => item.searchHit),
   };
 }
 

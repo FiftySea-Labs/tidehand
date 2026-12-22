@@ -961,3 +961,34 @@
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+.semantic-search-section {
+  margin-top: 24px;
+  padding-top: 4px;
+}
+.semantic-search-api-key-control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  width: min(320px, 100%);
+}
+.semantic-search-api-key-control .setting-text-input {
+  width: 100%;
+}
+.setting-text-input {
+  width: min(320px, 100%);
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--field-line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+.setting-text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.semantic-search-section .error-text {
+  color: var(--status-danger);
+}

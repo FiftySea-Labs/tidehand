@@ -329,7 +329,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'shortcuts.item.summonQuickDock',
     'shortcuts.item.toggleStatusIsland',
   ],
-  models: ['models.providers', 'models.defaultModel'],
+  models: ['models.providers', 'models.defaultModel', 'models.semanticSearch'],
   routes: ['routes.defaultModels', 'routes.subagentAuxiliary'],
   runtimes: ['runtimes.list', 'runtimes.autoCheck', 'runtimes.autoUpdate'],
   voice: ['voice.root', 'voice.hotwords', 'voice.microphone'],

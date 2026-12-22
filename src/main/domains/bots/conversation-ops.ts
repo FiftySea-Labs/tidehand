@@ -28,6 +28,8 @@ import { derivePlaceholderTitle, resolveForkLineageTitle } from '../session-titl
 import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
 import { queryActiveRuns } from '../../storage/indexed-queries';
+import { deleteVectorEmbeddingsForEntity } from '../../storage/vector-store';
+import type { SemanticIndexer } from '../semantic-indexer';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
 import { resolveLegacyMessageTrigger } from './session-history';
 import { sanitizeContextRefsInput, type Bot, type ConversationRequest, type Message, type Session } from './types';
@@ -48,6 +50,7 @@ export interface ConversationOpsDeps {
   getUserProfile?: () => { version: number; displayName?: string; text: string };
   onSessionReset?: (sessionId: string, botId?: string) => void;
   onSessionChanged?: (botId: string, sessionId: string) => void;
+  semanticIndexer?: SemanticIndexer;
   now?: () => number;
 }
 
@@ -451,7 +454,10 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
     }
     invalidateCompactions(store, botId, currentIds);
     turnChanges?.removeForMessages(botId, sessionId, currentSet);
-    for (const msg of currentRemove) store.remove(STORE_TABLES.messages, msg.id);
+    for (const msg of currentRemove) {
+      store.remove(STORE_TABLES.messages, msg.id);
+      deleteVectorEmbeddingsForEntity(store, 'message', botId, msg.id);
+    }
 
     const remaining = currentMessages.filter((msg) => msg.seq < target.seq);
     const maxSeq = remaining.at(-1)?.seq ?? 0;
@@ -533,6 +539,7 @@ export function deleteBotConversationMessage(deps: ConversationOpsDeps, input: D
     }
     invalidateCompactions(store, botId, [messageId]);
     store.remove(STORE_TABLES.messages, messageId);
+    deleteVectorEmbeddingsForEntity(store, 'message', botId, messageId);
     bumpSessionHistoryEpoch(store, session, deps.now?.() ?? Date.now());
     deps.onSessionReset?.(sessionId, botId);
     return { messageId };
@@ -630,7 +637,10 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       invalidateSources(botId, invalidated);
     }
     invalidateCompactions(store, botId, invalidated);
-    for (const msg of toRemove) store.remove(STORE_TABLES.messages, msg.id);
+    for (const msg of toRemove) {
+      store.remove(STORE_TABLES.messages, msg.id);
+      deleteVectorEmbeddingsForEntity(store, 'message', botId, msg.id);
+    }
 
     const boundAttachments = preserveOnboardingTextOnly
       ? []
@@ -704,6 +714,7 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
             };
           })()
         : session;
+    deps.semanticIndexer?.enqueueMessage(botId, nextTargetUser.id);
     bumpSessionHistoryEpoch(store, sessionForEpoch, deps.now?.() ?? Date.now());
     deps.onSessionReset?.(sessionId, botId);
     const output = { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };

@@ -203,14 +203,25 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, memorySearchSchema, input, MEMORY_SEARCH_SPEC.inputSchema);
     intent();
-    const rawRes = memory.searchEffective(botId, parsed.query, parsed.limit, {
+    const bounds = {
       ...(parsed.after ? { after: parsed.after } : {}),
       ...(parsed.before ? { before: parsed.before } : {}),
-    });
-    const res =
+    };
+    const canRead =
       runPolicy && !isOwnerPolicy(runPolicy)
-        ? { ...rawRes, memories: rawRes.memories.filter((item) => canReadMemoryRecord(runPolicy, botId, item)) }
-        : rawRes;
+        ? (item: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }) =>
+            canReadMemoryRecord(runPolicy, botId, item)
+        : undefined;
+    const res =
+      typeof memory.searchEffectiveHybrid === 'function'
+        ? await memory.searchEffectiveHybrid(botId, parsed.query, parsed.limit, bounds, canRead, {
+            projectId: activeProjectId,
+            sessionId: execution.run.request.target.sessionId,
+          })
+        : (() => {
+            const rawRes = memory.searchEffective(botId, parsed.query, parsed.limit, bounds);
+            return canRead ? { ...rawRes, memories: rawRes.memories.filter(canRead) } : rawRes;
+          })();
     if (canRecordMemoryReads && res.memories.length > 0) {
       recordRunMemoryReads(
         execution.run.id,
@@ -457,7 +468,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   const parsed = parseToolArguments(name, sessionHistorySearchSchema, input, SESSION_HISTORY_SEARCH_SPEC.inputSchema);
   const excludeSessionId = parsed.excludeCurrentSession === true ? execution.run.request.target.sessionId : undefined;
   intent();
-  return bots().searchSessionHistory(botId, parsed.query ?? '', {
+  const searchOpts = {
     sessionId: parsed.sessionId,
     excludeSessionId,
     after: parsed.after,
@@ -465,5 +476,10 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     limit: parsed.limit,
     ...(activeProjectId ? { activeProjectId } : {}),
     principalPolicy: runPolicy,
-  });
+  };
+  const botsApi = bots();
+  if (typeof botsApi.searchSessionHistoryHybrid === 'function') {
+    return await botsApi.searchSessionHistoryHybrid(botId, parsed.query ?? '', searchOpts);
+  }
+  return botsApi.searchSessionHistory(botId, parsed.query ?? '', searchOpts);
 }

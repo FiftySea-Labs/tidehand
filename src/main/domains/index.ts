@@ -36,7 +36,7 @@ import { createLibrary, type LibraryArtifactReader } from './library';
 import { createFlows, isScheduledOrWebhookFlowRun, type Flows } from './flows';
 import { createFlowRetrospective, type FlowRetrospective } from './flow-retrospective';
 import { createFlowBuilderService, prepareFlowBuilderRun } from './flow-builder';
-import { executeDagFlow } from './flow-dag-runner';
+import { executeDagFlowWithStreamBridge } from './flow-dag-stream-bridge';
 import { createMemory } from './memory';
 import { createMemoryCuration } from './memory-curation';
 import { createFollowUps } from './follow-ups';
@@ -60,6 +60,7 @@ import {
 import { createWebSearch, type CodexSearchDelegate } from './web-search';
 import { createTurnChanges } from './turn-changes';
 import { createGlobalSearch } from './global-search';
+import { createSemanticRetrievalSubsystem } from './semantic-indexer';
 import { createGitWorktreeHandlers } from './git-worktrees';
 import { createRegistryHandlers } from './registry';
 import { createSkillRegistryHandlers } from './skill-registry';
@@ -260,7 +261,12 @@ export function createDomains(
     getEngineeringCapabilities: () => bridges.engineeringCapabilities,
     dataRoot: root,
   });
-  const memory = createMemory(store, () => bots, { ...(options.now ? { now: options.now } : {}) });
+  const semantic = createSemanticRetrievalSubsystem(store, secrets, {
+    now: options.now,
+    redactionRegistry: options.redactionRegistry,
+    dataRoot: root,
+  });
+  const memory = createMemory(store, () => bots, { now: options.now, semanticIndexer: semantic.indexer });
   const attachments = createAttachments(store, root, (owner) => {
     if (owner.kind === 'bot') bots.active(owner.id);
     else flows.active(owner.id);
@@ -338,6 +344,7 @@ export function createDomains(
       getProjectRecentExternalEditsSince: (projectId, sinceMs) =>
         projectsRef?.getRecentExternalEditsSince(projectId, sinceMs) ?? [],
       getSessionTitleService: () => sessionTitle,
+      semanticIndexer: semantic.indexer,
       ...(options.now ? { now: options.now } : {}),
     },
   );
@@ -358,6 +365,7 @@ export function createDomains(
     onProjectFsChanged: options.onProjectFsChanged,
     onAclChanged: options.onAclChanged,
     registerProjectProposalRejectUndo: options.registerProjectProposalRejectUndo,
+    semanticIndexer: semantic.indexer,
     getModels: () => bridges.models,
     getSecrets: () => secrets as import('../models/types').Secrets | undefined,
     isTitleNaming: (sessionId) => sessionTitle.isNaming(sessionId),
@@ -806,6 +814,7 @@ export function createDomains(
       ...composerMentions.handlers,
       ...library.handlers,
       ...globalSearch.handlers,
+      ...semantic.handlers,
       ...portability.handlers,
       ...mcpApps.handlers,
       ...worktreeHandlers,
@@ -909,6 +918,7 @@ export function createDomains(
       mcp.close();
       workspaceFiles.close();
       projects.closeWatchers();
+      semantic.indexer.close();
       await Promise.allSettled([skillLearningSuggestions.close(), browser.close(), computer.close()]);
     },
     resolveWorkspacePath: workspaceFiles.resolveApprovedPath,
@@ -1140,57 +1150,7 @@ export function createDomains(
     callTool: tools.callTool,
     approveNativeTool: tools.approveNativeTool,
     controlActions,
-    executeDagFlow: (execution, executeModelStep) => {
-      const rawSteps = (
-        Array.isArray(execution.prepared.metadata?.allSteps)
-          ? execution.prepared.metadata.allSteps
-          : Array.isArray(execution.prepared.metadata?.steps)
-            ? execution.prepared.metadata.steps
-            : []
-      ) as Array<{ id?: string; title?: string; kind?: string }>;
-      const stepTitles = new Map(
-        rawSteps
-          .filter((s): s is { id: string; title?: string; kind?: string } => typeof s?.id === 'string')
-          .map((s) => [s.id, typeof s.title === 'string' && s.title.trim() ? s.title.trim() : s.id]),
-      );
-      const conditionStepIds = new Set(
-        rawSteps.filter((s) => typeof s?.id === 'string' && s.kind === 'condition').map((s) => s.id!),
-      );
-      const onlyStepId =
-        typeof execution.prepared.metadata?.onlyStepId === 'string' && execution.prepared.metadata.onlyStepId
-          ? execution.prepared.metadata.onlyStepId
-          : undefined;
-      const streamableStepCount = onlyStepId ? 1 : rawSteps.filter((s) => s?.kind !== 'condition').length;
-      let activeStreamKey: string | undefined;
-      let hasStreamedText = false;
-      const streamedStepIds = new Set<string>();
-      return executeDagFlow({
-        store,
-        runs,
-        execution,
-        executeModelStep,
-        streamHooks: {
-          hasStreamedToExecution: (stepId?: string) => (stepId ? streamedStepIds.has(stepId) : hasStreamedText),
-          onStepDelta: (event) => {
-            if (!event.chunk || conditionStepIds.has(event.stepId)) return;
-            if (event.kind === 'reasoning_delta') {
-              execution.reasoningDelta?.(event.chunk);
-              return;
-            }
-            const streamKey = `${event.stepId}:${event.iteration}`;
-            if (activeStreamKey !== streamKey) {
-              if (streamableStepCount > 1 || hasStreamedText) {
-                const label = stepTitles.get(event.stepId) ?? event.stepId;
-                execution.delta(`${hasStreamedText ? '\n\n' : ''}### ${label}\n\n`);
-              }
-              activeStreamKey = streamKey;
-            }
-            hasStreamedText = true;
-            streamedStepIds.add(event.stepId);
-            execution.delta(event.chunk);
-          },
-        },
-      });
-    },
+    executeDagFlow: (execution, executeModelStep) =>
+      executeDagFlowWithStreamBridge({ store, runs, execution, executeModelStep }),
   };
 }

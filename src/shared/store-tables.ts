@@ -1,3 +1,4 @@
+import type { EmbeddingSettingsRecord } from './embeddings';
 import type { ApprovalRuleRecord, ControlActionRecord, Data, Item, Run, TurnChangeSetSummary } from './host';
 import type { InstalledPluginRecord } from './plugins';
 import type { InstalledScenarioPackRecord } from './scenario-packs';
@@ -162,6 +163,7 @@ export interface StoreTableRecordMap {
   connections: Item & { kind?: string; name?: string };
   control_actions: ControlActionRecord;
   conversation_requests: Item & { botId?: string; sessionId?: string; messageId?: string; runId?: string };
+  embedding_settings: EmbeddingSettingsRecord;
   event_waits: Item & { botId?: string; status?: string };
   flow_creation_receipts: Item & { flowId?: string };
   flow_definition_versions: Item & { flowId?: string; version?: number };
@@ -279,6 +281,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'connections',
   'control_actions',
   'conversation_requests',
+  'embedding_settings',
   'event_waits',
   'flow_creation_receipts',
   'flow_definition_versions',

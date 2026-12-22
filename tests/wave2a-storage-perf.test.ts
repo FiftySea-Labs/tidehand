@@ -59,7 +59,7 @@ describe('Wave 2A: migration backup skip classifier (fail-closed)', () => {
 
       const upgraded = openWorkspace(dir);
       try {
-        assert.equal((upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 21);
+        assert.equal((upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 22);
         assert.equal(
           existsSync(backupsDir),
           true,

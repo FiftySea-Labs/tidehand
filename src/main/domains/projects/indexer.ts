@@ -12,6 +12,8 @@ import type {
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { normalizeProjectRelPath } from '../../policy/project-scope';
 import { findFirstTermIndex, matchesAllTerms, parseFtsQuery } from '../../storage/fts-query';
+import { deleteVectorEmbeddingsForEntity, deleteVectorEmbeddingsForOwner } from '../../storage/vector-store';
+import type { SemanticIndexer } from '../semantic-indexer';
 import {
   expandCompanionParentRelPaths,
   indexRecordId,
@@ -20,7 +22,7 @@ import {
   markProjectIndexSynced,
   prepareIndexPayload,
 } from './indexer-core';
-import { searchProject } from './indexer-search';
+import { searchProject, searchProjectHybrid } from './indexer-search';
 import { getOrExtractProjectPdfSidecar } from './pdf-sidecar';
 
 export {
@@ -37,6 +39,8 @@ export {
   getProjectPropertiesSummary,
   listProjectBacklinks,
   searchProject,
+  searchProjectHybrid,
+  type SearchProjectHybridParams,
   type SearchProjectParams,
 } from './indexer-search';
 
@@ -77,6 +81,7 @@ export interface CreateProjectIndexerOptions {
   dataRoot?: string;
   debounceMs?: number;
   now?: () => number;
+  semanticIndexer?: SemanticIndexer;
 }
 
 /**
@@ -153,10 +158,12 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
       for (const item of upserts) {
         store.put<ProjectFileIndexRecord>(STORE_TABLES.project_file_index, item.record);
         upsertFts(item.fts);
+        options.semanticIndexer?.enqueueProjectFile(item.record.projectId, item.record.relPath);
       }
       for (const del of deletes) {
         store.remove(STORE_TABLES.project_file_index, indexRecordId(del.projectId, del.relPath));
         deleteFts(del.projectId, del.relPath);
+        deleteVectorEmbeddingsForEntity(store, 'project_chunk', del.projectId, del.relPath);
       }
     });
   }
@@ -419,6 +426,7 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
         }
       }
       deleteAllFts(projectId);
+      deleteVectorEmbeddingsForOwner(store, 'project_chunk', projectId);
     });
   }
 
@@ -449,6 +457,46 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     });
   }
 
+  async function searchHybrid(params: {
+    project: ProjectRecord;
+    query: string;
+    kinds?: readonly ProjectSearchKind[];
+    limit?: number;
+    dirPrefix?: string;
+    ext?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    properties?: Record<string, string>;
+    excludedSubdirs?: readonly string[];
+  }): Promise<ProjectSearchResult> {
+    return await searchProjectHybrid(store, params.project, {
+      query: params.query,
+      kinds: params.kinds,
+      limit: params.limit,
+      dirPrefix: params.dirPrefix,
+      ext: params.ext,
+      dateFrom: params.dateFrom,
+      dateTo: params.dateTo,
+      properties: params.properties,
+      excludedSubdirs: params.excludedSubdirs,
+      dataRoot: options.dataRoot,
+      searchFtsOverride: searchRawFts,
+      semanticIndexer: options.semanticIndexer,
+    });
+  }
+
+  function isSemanticSearchEnabled(): boolean {
+    return options.semanticIndexer?.isEnabledSync() === true;
+  }
+
+  function enqueueSemanticFile(projectId: string, relPath: string): void {
+    options.semanticIndexer?.enqueueProjectFile(projectId, relPath);
+  }
+
+  function enqueueSemanticProject(projectId: string): void {
+    options.semanticIndexer?.enqueueProjectFull(projectId);
+  }
+
   function close(): void {
     closed = true;
     for (const job of jobs.values()) {
@@ -464,6 +512,10 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     indexFileNow,
     removeProjectIndex,
     search,
+    searchHybrid,
+    isSemanticSearchEnabled,
+    enqueueSemanticFile,
+    enqueueSemanticProject,
     close,
   };
 }

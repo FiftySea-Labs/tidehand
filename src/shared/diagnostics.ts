@@ -151,6 +151,8 @@ export interface WorkspaceDbStats {
   walBytes: number;
   shmBytes: number;
   pendingFtsRows: number;
+  vectorCount?: number;
+  vectorBytes?: number;
   dbstatAvailable: boolean;
   topObjects: WorkspaceDbObjectStat[];
 }

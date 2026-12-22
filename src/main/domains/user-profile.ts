@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { userInfo } from 'node:os';
-import type { Store } from '../../shared/host';
+import { HostError, type Data, type Store } from '../../shared/host';
 import {
   GLOBAL_USER_PROFILE_ID,
   isGenericOwnerPlaceholder,
@@ -16,7 +16,13 @@ import {
   REMOTE_PRINCIPALS_TABLE,
   type PrincipalAclPolicy,
 } from '../remote/acl/types';
-import { containsSecretCredential } from './memory-model';
+import { version } from './common';
+import {
+  containsSecretCredential,
+  GLOBAL_USER_PROFILE_MAX_BYTES,
+  GLOBAL_USER_PROFILE_TABLE,
+  type GlobalUserProfileRecord,
+} from './memory-model';
 
 export {
   GLOBAL_USER_PROFILE_ID,
@@ -141,4 +147,110 @@ export function syncOwnerPrincipalDisplayName(store: Store, displayName: string,
   }
   const created = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, nextPrincipalName, ts, 1);
   store.put<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, created);
+}
+
+export type UserProfileView = GlobalUserProfileRecord & {
+  displayName: string;
+  suggestedDisplayName?: string;
+  bytes: number;
+  maxBytes: number;
+};
+
+/**
+ * Encapsulates owner global user-profile CRUD & restore operations shared by `memory.ts`.
+ */
+export function createUserProfileOps(store: Store, clock: () => number) {
+  function getUserProfile(): UserProfileView {
+    const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
+    const body = existing?.text ?? '';
+    const displayName = typeof existing?.displayName === 'string' ? existing.displayName : '';
+    const suggestedDisplayName = displayName ? undefined : probeLocalUserDisplayName();
+    return {
+      id: GLOBAL_USER_PROFILE_ID,
+      version: existing?.version ?? 0,
+      displayName,
+      ...(suggestedDisplayName ? { suggestedDisplayName } : {}),
+      text: body,
+      updatedAt: existing?.updatedAt ?? 0,
+      bytes: Buffer.byteLength(body, 'utf8'),
+      maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+    };
+  }
+
+  function saveUserProfile(input: Data): UserProfileView {
+    return store.transaction(() => {
+      const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
+      if (existing || input.expectedVersion !== undefined) {
+        if (existing) version(existing, input.expectedVersion);
+        else if (input.expectedVersion !== 0) {
+          throw new HostError('VERSION_CONFLICT', { id: GLOBAL_USER_PROFILE_ID, version: 0 });
+        }
+      }
+      const hasDisplayName = Object.hasOwn(input, 'displayName') && input.displayName !== undefined;
+      const hasText = Object.hasOwn(input, 'text') && input.text !== undefined;
+      if (!hasDisplayName && !hasText) {
+        throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected displayName or text.' });
+      }
+
+      const nextDisplayName = hasDisplayName
+        ? normalizeOwnerProfileDisplayName(input.displayName, 'displayName')
+        : typeof existing?.displayName === 'string'
+          ? existing.displayName
+          : '';
+
+      let nextText = existing?.text ?? '';
+      if (hasText) {
+        if (typeof input.text !== 'string') {
+          throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected string.' });
+        }
+        nextText = input.text.trim();
+        if (containsSecretCredential(nextText)) {
+          throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+            field: 'text',
+            reason: 'Global user profile must not contain API keys, tokens, or credentials.',
+          });
+        }
+        const bytes = Buffer.byteLength(nextText, 'utf8');
+        if (bytes > GLOBAL_USER_PROFILE_MAX_BYTES) {
+          throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', {
+            bytes,
+            maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+          });
+        }
+      }
+
+      const ts = clock();
+      const saved = store.put<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, {
+        id: GLOBAL_USER_PROFILE_ID,
+        version: (existing?.version ?? 0) + 1,
+        displayName: nextDisplayName,
+        text: nextText,
+        updatedAt: ts,
+      });
+      if (hasDisplayName) {
+        syncOwnerPrincipalDisplayName(store, nextDisplayName, ts);
+      }
+      const suggestedDisplayName = nextDisplayName ? undefined : probeLocalUserDisplayName();
+      return {
+        ...saved,
+        displayName: nextDisplayName,
+        ...(suggestedDisplayName ? { suggestedDisplayName } : {}),
+        bytes: Buffer.byteLength(nextText, 'utf8'),
+        maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+      };
+    });
+  }
+
+  function restoreUserProfile(beforeSnapshot: Data, expectedVersion: number): UserProfileView {
+    const payload: Data = { expectedVersion };
+    if (Object.hasOwn(beforeSnapshot, 'displayName')) {
+      payload.displayName = typeof beforeSnapshot.displayName === 'string' ? beforeSnapshot.displayName : '';
+    }
+    if (Object.hasOwn(beforeSnapshot, 'text') || !Object.hasOwn(beforeSnapshot, 'displayName')) {
+      payload.text = typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : '';
+    }
+    return saveUserProfile(payload);
+  }
+
+  return { getUserProfile, saveUserProfile, restoreUserProfile };
 }

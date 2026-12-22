@@ -23,6 +23,9 @@ function normalizeDbStatObjectName(rawName: string): string {
   ) {
     return 'project_files_fts';
   }
+  if (rawName === 'vector_embeddings' || rawName.startsWith('idx_vec_')) {
+    return 'vector_embeddings';
+  }
   return rawName;
 }
 
@@ -54,6 +57,18 @@ export function collectWorkspaceDbStats(db: DatabaseSync, root?: string): Worksp
     pendingFtsRows = Number(pendingRow?.cnt ?? 0);
   } catch {
     // Table may not exist on pre-v18 fixtures.
+  }
+
+  let vectorCount = 0;
+  let vectorBytes = 0;
+  try {
+    const vecRow = db
+      .prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(length(vector_blob)), 0) AS bytes FROM vector_embeddings')
+      .get() as { cnt?: number; bytes?: number } | undefined;
+    vectorCount = Number(vecRow?.cnt ?? 0);
+    vectorBytes = Number(vecRow?.bytes ?? 0);
+  } catch {
+    // Table may not exist on pre-v22 fixtures.
   }
 
   let dbstatAvailable = false;
@@ -97,6 +112,8 @@ export function collectWorkspaceDbStats(db: DatabaseSync, root?: string): Worksp
     walBytes,
     shmBytes,
     pendingFtsRows,
+    vectorCount,
+    vectorBytes,
     dbstatAvailable,
     topObjects,
   };

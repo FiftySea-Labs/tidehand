@@ -41,7 +41,15 @@ import {
 } from './memory-model';
 import { hasSimilarActiveOrPendingMemory, saveAutoSettledMemory } from './memory-candidate-helpers';
 import { planEssentialOverflow } from './memory-overflow';
-import { getBotMemoryWithStatus, listEffectiveBotMemoriesPage, searchEffectiveBotMemories } from './memory-retrieval';
+import {
+  deleteMemoryVectorIndex,
+  getBotMemoryWithStatus,
+  listEffectiveBotMemoriesPage,
+  searchEffectiveBotMemories,
+  searchEffectiveBotMemoriesHybrid,
+  syncMemoryVectorIndex,
+} from './memory-retrieval';
+import type { SemanticIndexer } from './semantic-indexer';
 
 export {
   ESSENTIAL_MEMORY_BUDGET_BYTES,
@@ -53,16 +61,8 @@ export {
   type Memory,
   type MemoryWriteResult,
 };
-
-import {
-  GLOBAL_USER_PROFILE_ID,
-  normalizeOwnerProfileDisplayName,
-  probeLocalUserDisplayName,
-  syncOwnerPrincipalDisplayName,
-} from './user-profile';
-
+import { createUserProfileOps } from './user-profile';
 type Epoch = Item & { value: number };
-
 export interface MemoryReaddGuardHooks {
   matches?(botId: string, candidateText: string, nowMs?: number): unknown;
   record?(
@@ -78,9 +78,7 @@ export interface MemoryReaddGuardHooks {
 export function createMemory(
   store: Store,
   getBots: () => Bots,
-  options?: {
-    now?: () => number;
-  },
+  options?: { now?: () => number; semanticIndexer?: SemanticIndexer },
 ) {
   const clock = () => options?.now?.() ?? Date.now();
   let latestUndoableBatchReader: ((botId: string) => MemoryCurationBatchPublicView | null) | undefined;
@@ -216,6 +214,7 @@ export function createMemory(
       memoryId: normalized.id,
     });
     store.put<Memory>('memories', normalized);
+    syncMemoryVectorIndex(store, options?.semanticIndexer, normalized);
     const epoch =
       change?.overrideEpoch ?? (change?.skipEpochBump ? currentEpoch(normalized.botId) : bump(normalized.botId));
     if (change) {
@@ -426,6 +425,7 @@ export function createMemory(
     for (const row of store.list<Memory>('memories').filter(references)) {
       removedRows.push(normalizeMemoryRecord(row));
       store.remove('memories', row.id);
+      deleteMemoryVectorIndex(store, botId, row.id);
       changed = true;
     }
     for (const row of store.list<MemoryRevision>('memory_revisions').filter(references))
@@ -504,112 +504,27 @@ export function createMemory(
   function searchEffective(botId: string, query: string, limit = 8, bounds?: { after?: string; before?: string }) {
     return searchEffectiveBotMemories(store, clock(), botId, query, limit, bounds);
   }
+  function searchEffectiveHybrid(
+    botId: string,
+    query: string,
+    limit = 8,
+    bounds?: { after?: string; before?: string },
+    canRead?: (mem: Memory) => boolean,
+    scope?: { projectId?: string; sessionId?: string },
+  ) {
+    return searchEffectiveBotMemoriesHybrid(store, clock(), botId, query, limit, bounds, {
+      semanticIndexer: options?.semanticIndexer,
+      canRead,
+      ...(scope?.projectId ? { projectId: scope.projectId } : {}),
+      ...(scope?.sessionId ? { sessionId: scope.sessionId } : {}),
+    });
+  }
 
   function listEffectivePage(botId: string, cursor?: string, limit = 15) {
     return listEffectiveBotMemoriesPage(store, clock(), botId, cursor, limit);
   }
 
-  function getUserProfile(): GlobalUserProfileRecord & {
-    displayName: string;
-    suggestedDisplayName?: string;
-    bytes: number;
-    maxBytes: number;
-  } {
-    const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
-    const body = existing?.text ?? '';
-    const displayName = typeof existing?.displayName === 'string' ? existing.displayName : '';
-    const suggestedDisplayName = displayName ? undefined : probeLocalUserDisplayName();
-    return {
-      id: GLOBAL_USER_PROFILE_ID,
-      version: existing?.version ?? 0,
-      displayName,
-      ...(suggestedDisplayName ? { suggestedDisplayName } : {}),
-      text: body,
-      updatedAt: existing?.updatedAt ?? 0,
-      bytes: Buffer.byteLength(body, 'utf8'),
-      maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
-    };
-  }
-
-  function saveUserProfile(input: Data): GlobalUserProfileRecord & {
-    displayName: string;
-    suggestedDisplayName?: string;
-    bytes: number;
-    maxBytes: number;
-  } {
-    return store.transaction(() => {
-      const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
-      if (existing || input.expectedVersion !== undefined) {
-        if (existing) version(existing, input.expectedVersion);
-        else if (input.expectedVersion !== 0) {
-          throw new HostError('VERSION_CONFLICT', { id: GLOBAL_USER_PROFILE_ID, version: 0 });
-        }
-      }
-      const hasDisplayName = Object.hasOwn(input, 'displayName') && input.displayName !== undefined;
-      const hasText = Object.hasOwn(input, 'text') && input.text !== undefined;
-      if (!hasDisplayName && !hasText) {
-        throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected displayName or text.' });
-      }
-
-      const nextDisplayName = hasDisplayName
-        ? normalizeOwnerProfileDisplayName(input.displayName, 'displayName')
-        : typeof existing?.displayName === 'string'
-          ? existing.displayName
-          : '';
-
-      let nextText = existing?.text ?? '';
-      if (hasText) {
-        if (typeof input.text !== 'string') {
-          throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected string.' });
-        }
-        nextText = input.text.trim();
-        if (containsSecretCredential(nextText)) {
-          throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
-            field: 'text',
-            reason: 'Global user profile must not contain API keys, tokens, or credentials.',
-          });
-        }
-        const bytes = Buffer.byteLength(nextText, 'utf8');
-        if (bytes > GLOBAL_USER_PROFILE_MAX_BYTES) {
-          throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', {
-            bytes,
-            maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
-          });
-        }
-      }
-
-      const ts = clock();
-      const saved = store.put<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, {
-        id: GLOBAL_USER_PROFILE_ID,
-        version: (existing?.version ?? 0) + 1,
-        displayName: nextDisplayName,
-        text: nextText,
-        updatedAt: ts,
-      });
-      if (hasDisplayName) {
-        syncOwnerPrincipalDisplayName(store, nextDisplayName, ts);
-      }
-      const suggestedDisplayName = nextDisplayName ? undefined : probeLocalUserDisplayName();
-      return {
-        ...saved,
-        displayName: nextDisplayName,
-        ...(suggestedDisplayName ? { suggestedDisplayName } : {}),
-        bytes: Buffer.byteLength(nextText, 'utf8'),
-        maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
-      };
-    });
-  }
-
-  function restoreUserProfile(beforeSnapshot: Data, expectedVersion: number) {
-    const payload: Data = { expectedVersion };
-    if (Object.hasOwn(beforeSnapshot, 'displayName')) {
-      payload.displayName = typeof beforeSnapshot.displayName === 'string' ? beforeSnapshot.displayName : '';
-    }
-    if (Object.hasOwn(beforeSnapshot, 'text') || !Object.hasOwn(beforeSnapshot, 'displayName')) {
-      payload.text = typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : '';
-    }
-    return saveUserProfile(payload);
-  }
+  const { getUserProfile, saveUserProfile, restoreUserProfile } = createUserProfileOps(store, clock);
 
   const handlers: Handlers = {
     'profile.get': () => getUserProfile(),
@@ -960,6 +875,7 @@ export function createMemory(
         const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
         version(row, input.expectedVersion);
         store.remove('memories', row.id);
+        deleteMemoryVectorIndex(store, botId, row.id);
         for (const revision of store.list<MemoryRevision>('memory_revisions')) {
           if (revision.memoryId === row.id) store.remove('memory_revisions', revision.id);
         }
@@ -1348,6 +1264,7 @@ export function createMemory(
     restoreUserProfile,
     refs,
     searchEffective,
+    searchEffectiveHybrid,
     listEffectivePage,
     applyCurationMutation,
     setLatestUndoableBatchReader(reader: (botId: string) => MemoryCurationBatchPublicView | null) {

@@ -14,6 +14,7 @@ export interface RetentionPruneResult {
   deletedEvents: number;
   prunedSuggestions?: number;
   prunedScheduleOccurrences?: number;
+  prunedOrphanVectors?: number;
   slimmedRuns?: number;
   slimmedDeltaEvents?: number;
   slimmedToolEvents?: number;
@@ -361,6 +362,63 @@ function maybeReclaimFreelist(db: DatabaseSync): boolean {
  * losslessly slims >7d terminal run event payloads (`delta`/`reasoning_delta` + >4 KiB `tool_end`),
  * and deletes `run_events` only for older terminal runs past `retentionMs`.
  */
+function pruneOrphanVectorEmbeddings(db: DatabaseSync): number {
+  try {
+    let deleted = 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const delProjectOrphans = db
+        .prepare(
+          `DELETE FROM vector_embeddings
+           WHERE entity_kind = 'project_chunk'
+             AND NOT EXISTS (
+               SELECT 1 FROM records r
+               WHERE r.scope = 'project_file_index'
+                 AND r.id = vector_embeddings.owner_id || ':' || vector_embeddings.entity_id
+             )`,
+        )
+        .run();
+      deleted += Number(delProjectOrphans.changes ?? 0);
+
+      const delMemoryOrphans = db
+        .prepare(
+          `DELETE FROM vector_embeddings
+           WHERE entity_kind = 'memory'
+             AND NOT EXISTS (
+               SELECT 1 FROM records r
+               WHERE r.scope = 'memories'
+                 AND r.id = vector_embeddings.entity_id
+                 AND coalesce(json_extract(r.body, '$.status'), CASE WHEN json_extract(r.body, '$.enabled') = 0 THEN 'paused' ELSE 'active' END) = 'active'
+             )`,
+        )
+        .run();
+      deleted += Number(delMemoryOrphans.changes ?? 0);
+
+      const delMessageOrphans = db
+        .prepare(
+          `DELETE FROM vector_embeddings
+           WHERE entity_kind = 'message'
+             AND NOT EXISTS (
+               SELECT 1 FROM records r
+               WHERE r.scope = 'messages'
+                 AND r.id = vector_embeddings.entity_id
+             )`,
+        )
+        .run();
+      deleted += Number(delMessageOrphans.changes ?? 0);
+
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return deleted;
+  } catch {
+    // Table may not exist on pre-v22 fixtures.
+    return 0;
+  }
+}
+
 export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPruneOptions = {}): RetentionPruneResult {
   const now = options.now ?? Date.now();
   const retentionMs = Math.max(0, options.retentionMs ?? DEFAULT_RETENTION_MS);
@@ -371,6 +429,7 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
   const cutoff = now - retentionMs;
   const prunedSuggestions = pruneResolvedSkillLearningSuggestions(db, cutoff);
   const prunedScheduleOccurrences = pruneStaleScheduleOccurrences(db, now);
+  const prunedOrphanVectors = pruneOrphanVectorEmbeddings(db);
 
   const runsWithEvents = db.prepare('SELECT DISTINCT run_id FROM run_events').all() as Array<{ run_id?: string }>;
   if (runsWithEvents.length === 0) {
@@ -380,6 +439,7 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
       deletedEvents: 0,
       ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
       ...(prunedScheduleOccurrences > 0 ? { prunedScheduleOccurrences } : {}),
+      ...(prunedOrphanVectors > 0 ? { prunedOrphanVectors } : {}),
       ...(reclaimedFreelist ? { reclaimedFreelist: true } : {}),
     };
   }
@@ -472,6 +532,7 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
     deletedEvents,
     ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
     ...(prunedScheduleOccurrences > 0 ? { prunedScheduleOccurrences } : {}),
+    ...(prunedOrphanVectors > 0 ? { prunedOrphanVectors } : {}),
     ...(slimmed.slimmedRuns > 0 ? slimmed : {}),
     ...(reclaimedFreelist ? { reclaimedFreelist: true } : {}),
   };

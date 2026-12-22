@@ -40,6 +40,7 @@ import {
   renderDocxBlocksToMarkdown,
   renderPptxSlidesToIndexText,
 } from '../office-docs-ooxml-reader';
+import { deleteVectorEmbeddingsForEntity, deleteVectorEmbeddingsForEntityPrefix } from '../../storage/vector-store';
 import {
   extractFrontmatterSlices,
   extractMarkdownLinks,
@@ -790,6 +791,7 @@ export function syncProjectIndex(
       for (const del of toDelete) {
         store.remove(STORE_TABLES.project_file_index, indexRecordId(del.projectId, del.relPath));
         store.deleteProjectFileFts?.(del.projectId, del.relPath);
+        deleteVectorEmbeddingsForEntity(store, 'project_chunk', del.projectId, del.relPath);
       }
     });
   }
@@ -831,6 +833,7 @@ export function indexSingleProjectFile(
         } else if (outcome.action === 'delete' && existing) {
           store.remove(STORE_TABLES.project_file_index, indexRecordId(project.id, rel));
           store.deleteProjectFileFts?.(project.id, rel);
+          deleteVectorEmbeddingsForEntity(store, 'project_chunk', project.id, rel);
         }
       }
     });
@@ -846,6 +849,7 @@ export function removeSingleProjectFileIndex(store: Store, projectId: string, ra
   store.transaction(() => {
     store.remove(STORE_TABLES.project_file_index, indexRecordId(projectId, relPath));
     store.deleteProjectFileFts?.(projectId, relPath);
+    deleteVectorEmbeddingsForEntityPrefix(store, 'project_chunk', projectId, relPath);
     for (const rec of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
       if (rec.projectId === projectId && rec.relPath.startsWith(prefix)) {
         store.remove(STORE_TABLES.project_file_index, rec.id);

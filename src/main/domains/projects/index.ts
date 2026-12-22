@@ -81,6 +81,7 @@ import {
   writeProjectAutomations,
   writeProjectManifest,
 } from './manifest';
+import type { SemanticIndexer } from '../semantic-indexer';
 import type { TurnChanges } from '../turn-changes';
 import { createProjectChangesHandlers, listProjectChangesInStore } from './changes';
 import {
@@ -128,6 +129,7 @@ export interface CreateProjectsDomainOptions {
   cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
   pdfPageRenderer?: PdfPageRendererFn;
   isTitleNaming?: (sessionId: string) => boolean;
+  semanticIndexer?: SemanticIndexer;
 }
 
 function assertOwnerDirectOrigin(input: Data): string {
@@ -156,6 +158,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     dataRoot: options.dataRoot,
     debounceMs: options.indexerDebounceMs,
     now: nowFn,
+    semanticIndexer: options.semanticIndexer,
   });
 
   function assertProjectManagerDirectOrigin(input: Data, projectId: string): string {
@@ -445,7 +448,12 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
 
     const patch = (input.patch && typeof input.patch === 'object' ? input.patch : input) as Data;
     if (!isOwner) {
-      for (const ownerField of ['extraReadPaths', 'immutableDirs', 'privacyIsolated'] as const) {
+      for (const ownerField of [
+        'extraReadPaths',
+        'immutableDirs',
+        'privacyIsolated',
+        'allowCloudEmbeddingsOnIsolated',
+      ] as const) {
         if (Object.hasOwn(patch, ownerField) || Object.hasOwn(input, ownerField)) {
           throw new HostError('FORBIDDEN', { field: ownerField });
         }
@@ -453,6 +461,10 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     }
     const hasPrivacyPatch = typeof patch.privacyIsolated === 'boolean';
     const nextPrivacyIsolated = hasPrivacyPatch ? (patch.privacyIsolated as boolean) : current.privacyIsolated;
+    const hasAllowCloudEmbeddingsPatch = typeof patch.allowCloudEmbeddingsOnIsolated === 'boolean';
+    const nextAllowCloudEmbeddingsOnIsolated = hasAllowCloudEmbeddingsPatch
+      ? (patch.allowCloudEmbeddingsOnIsolated as boolean)
+      : current.allowCloudEmbeddingsOnIsolated;
     const enablingPrivacyIsolated = nextPrivacyIsolated === true && current.privacyIsolated !== true;
     const revokeExistingShares = input.revokeExistingShares === true || patch.revokeExistingShares === true;
     const confirmKeepExistingShares =
@@ -503,6 +515,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       nextColor,
       hasPrivacyPatch,
       nextPrivacyIsolated,
+      hasAllowCloudEmbeddingsPatch,
+      nextAllowCloudEmbeddingsOnIsolated,
       hasInboxDirPatch,
       validatedInboxDir,
     });
@@ -518,10 +532,14 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       leadBotId: nextLeadBotId,
       memberBotIds: nextMemberBots,
       ...(nextPrivacyIsolated ? { privacyIsolated: true } : { privacyIsolated: undefined }),
+      ...(nextAllowCloudEmbeddingsOnIsolated
+        ? { allowCloudEmbeddingsOnIsolated: true }
+        : { allowCloudEmbeddingsOnIsolated: undefined }),
       syncEnvFlags: detectProjectSyncEnvironment(current.rootPath),
       updatedAt: now,
     };
     if (!updated.privacyIsolated) delete updated.privacyIsolated;
+    if (!updated.allowCloudEmbeddingsOnIsolated) delete updated.allowCloudEmbeddingsOnIsolated;
     let revokedPrincipalIds: string[] = [];
     store.transaction(() => {
       if (enablingPrivacyIsolated && fullAclStore) {

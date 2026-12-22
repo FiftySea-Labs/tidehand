@@ -24,6 +24,7 @@ import { ProviderDetail } from './ProviderDetail';
 import { ProviderImport } from './ProviderImport';
 import { ProviderWizard } from './ProviderWizard';
 import { RuntimeProgress, createRuntimePreparation } from './RuntimePreparation';
+import { SemanticSearchSettingsSection } from './SemanticSearchSettingsSection';
 import type { ModelConnection, ModelDirectory } from './model-types';
 import { clearActiveSettingsTarget, useActiveSettingsTarget } from './search/anchor';
 
@@ -398,6 +399,9 @@ export function ModelConnections(_props: { page?: string }) {
       </Show>
       <Show when={localServersOpen()}>
         <LocalServersModal onClose={() => setLocalServersOpen(false)} onConnected={() => catalog.refresh()} />
+      </Show>
+      <Show when={catalog.data()}>
+        <SemanticSearchSettingsSection connections={catalog.data()?.connections ?? []} />
       </Show>
       <Show when={adding()}>
         <ProviderWizard
