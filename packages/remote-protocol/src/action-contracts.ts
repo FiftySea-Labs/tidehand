@@ -293,6 +293,11 @@ const REMOTE_ACTION_SPECS = {
   'projects.sharing.list': capRead('projects-v3'),
   'projects.sharing.update': capWrite('projects-v3'),
 
+  // Projects Local File History & Writing Safety (projects-v4)
+  'projects.files.history.list': capRead('projects-v4'),
+  'projects.files.history.diff': capRead('projects-v4', { timeoutMs: 12_000 }),
+  'projects.files.history.restore': capWrite('projects-v4', { timeoutMs: 15_000 }),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),

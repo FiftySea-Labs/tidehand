@@ -32,6 +32,7 @@ import {
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
 import { buildUnifiedFilePreview, MAX_OFFICE_PREVIEW_BYTES, type UnifiedFilePreviewBody } from '../file-preview';
+import { captureProjectFileSnapshot } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { applyFrontmatterPatch, parseMarkdownFrontmatterYaml } from './frontmatter';
 import { readProjectManifest, writeFileAtomicChecked, writeProjectManifest } from './manifest';
@@ -66,6 +67,7 @@ export function updateProjectFileFrontmatter(
     isRemote?: boolean;
     isOwner?: boolean;
     excludedSubdirs?: readonly string[];
+    dataRoot?: string;
   },
 ): {
   relPath: string;
@@ -123,6 +125,16 @@ export function updateProjectFileFrontmatter(
   }
 
   const written = writeFileAtomicChecked(absPath, updated, params.expectedSha256);
+  if (params.dataRoot) {
+    captureProjectFileSnapshot({
+      dataRoot: params.dataRoot,
+      project,
+      relPath,
+      beforeContent: original,
+      afterContent: updated,
+      source: params.isRemote ? 'mobile' : 'desktop',
+    });
+  }
   const nextStat = statSync(absPath);
   const frontmatter = parseMarkdownFrontmatterYaml(updated);
   return {
@@ -251,6 +263,7 @@ export function saveProjectAsset(
     isRemote?: boolean;
     isOwner?: boolean;
     excludedSubdirs?: readonly string[];
+    dataRoot?: string;
   },
 ): { relPath: string; markdownRelPath: string; bytes: number } {
   if (

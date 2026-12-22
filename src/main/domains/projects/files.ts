@@ -41,6 +41,7 @@ import {
   isSensitiveWorkspacePath,
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
+import { captureProjectFileSnapshot, type ProjectFileHistorySource } from './file-history';
 import { applyFrontmatterPatch, parseMarkdownFrontmatter, resolveDirectoryPropertySchema } from './frontmatter';
 import {
   readProjectManifest,
@@ -639,6 +640,9 @@ export function writeProjectFile(
     isRemote?: boolean;
     isOwner?: boolean;
     excludedSubdirs?: readonly string[];
+    dataRoot?: string;
+    historySource?: ProjectFileHistorySource;
+    forceNewSnapshot?: boolean;
   },
 ): { relPath: string; sha256: string; bytes: number; mtimeMs: number; content: string } {
   if (
@@ -705,7 +709,30 @@ export function writeProjectFile(
     }
   }
 
+  let previousContent: string | undefined;
+  if (params.dataRoot && existsSync(absPath)) {
+    try {
+      const prevStat = statSync(absPath);
+      if (prevStat.isFile() && prevStat.size <= MAX_LOCAL_READ_BYTES) {
+        previousContent = readFileSync(absPath, 'utf8');
+      }
+    } catch {
+      previousContent = undefined;
+    }
+  }
+
   const result = writeFileAtomicChecked(absPath, finalContent, params.expectedSha256);
+  if (previousContent !== undefined && params.dataRoot) {
+    captureProjectFileSnapshot({
+      dataRoot: params.dataRoot,
+      project,
+      relPath,
+      beforeContent: previousContent,
+      afterContent: finalContent,
+      source: params.historySource ?? (params.isRemote ? 'mobile' : 'desktop'),
+      forceNewSnapshot: params.forceNewSnapshot,
+    });
+  }
   const st = statSync(absPath);
   return {
     relPath,
@@ -893,6 +920,33 @@ export function renameProjectEntry(
   }
 
   renameSync(src.absPath, dst.absPath);
+
+  // Sync pinnedFiles entries if the renamed file or directory contains pinned paths.
+  try {
+    const manifest = readProjectManifest(project.rootPath);
+    const currentPinned = manifest.data?.pinnedFiles;
+    if (manifest.data && !manifest.readOnlyHigherVersion && Array.isArray(currentPinned) && currentPinned.length > 0) {
+      let changed = false;
+      const nextPinned = currentPinned.map((p) => {
+        const clean = normalizeProjectRelPath(p);
+        if (clean === src.relPath) {
+          changed = true;
+          return dst.relPath;
+        }
+        if (clean.startsWith(`${src.relPath}/`)) {
+          changed = true;
+          return `${dst.relPath}${clean.slice(src.relPath.length)}`;
+        }
+        return clean;
+      });
+      if (changed) {
+        writeProjectManifest(project.rootPath, { ...manifest.data, pinnedFiles: nextPinned }, manifest.sha256);
+      }
+    }
+  } catch {
+    // Non-fatal manifest pin update failure.
+  }
+
   return { oldRelPath: src.relPath, newRelPath: dst.relPath };
 }
 
