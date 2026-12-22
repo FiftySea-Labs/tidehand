@@ -5,8 +5,10 @@ import type { WorkspaceDbStats } from '../../shared/diagnostics';
 import { snapshotBeforeMigration } from './backup';
 import { collectWorkspaceDbStats } from './db-stats';
 import { extractFtsFieldsFromRecord, FTS_INDEXED_SCOPES, startAsyncFtsIndexer } from './fts-indexer';
+import { buildFts5MatchExpr, matchesAllTerms, parseFtsQuery } from './fts-query';
 import { classifyPendingMigrations } from './migration-backup-policy';
 import { migrateTaskToFlow } from './migrate-task-to-flow';
+import { createProjectFileFtsIndex } from './project-fts';
 import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPruneResult } from './retention-pruner';
 import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
 
@@ -559,6 +561,20 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_session_file_history_owner
     ON session_file_history(owner_kind, owner_id, updated_at DESC);`,
+  // Migration 21: Chunked host-local FTS5 index for project files (up to 4 MiB per text file with exact line provenance).
+  `CREATE VIRTUAL TABLE IF NOT EXISTS project_file_chunks_fts USING fts5(
+    project_id UNINDEXED,
+    rel_path UNINDEXED,
+    chunk_index UNINDEXED,
+    start_line UNINDEXED,
+    end_line UNINDEXED,
+    title,
+    frontmatter_text,
+    body,
+    tokenize='trigram'
+  );
+  DELETE FROM project_files_fts;
+  DELETE FROM records WHERE scope = 'project_file_index';`,
 ];
 
 export function openWorkspace(
@@ -616,24 +632,27 @@ export function openWorkspace(
   const redact = db.prepare("UPDATE run_events SET payload='{}' WHERE run_id=? AND type='delta'");
   const append = db.prepare('INSERT INTO run_events (run_id,seq,type,payload) VALUES (?,?,?,?)');
   const events = db.prepare('SELECT seq,type,payload FROM run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?');
-  const search = db.prepare(`SELECT records.id AS item_id, records.body FROM records_fts JOIN records
+  const search =
+    db.prepare(`SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts MATCH ? AND records_fts.scope=? AND owner_id=?
       AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
-    ORDER BY rank,item_id LIMIT 150`);
-  const shortSearch = db.prepare(`SELECT records.id AS item_id, records.body FROM records_fts JOIN records
+    ORDER BY rank,item_id LIMIT 200`);
+  const shortSearch =
+    db.prepare(`SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts.scope=? AND owner_id=? AND instr(lower(content),lower(?))>0
       AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
-    ORDER BY item_id LIMIT 150`);
-  const globalSearch = db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
+    ORDER BY item_id LIMIT 200`);
+  const globalSearch =
+    db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
     FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts MATCH ?
       AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
     ORDER BY rank, records_fts.item_id LIMIT ?`);
   const globalShortSearch =
-    db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
+    db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
     FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE instr(lower(content),lower(?))>0
@@ -652,65 +671,7 @@ export function openWorkspace(
      LEFT JOIN records r ON r.scope = p.scope AND r.id = p.item_id
      ORDER BY p.seq ASC`,
   );
-  const deleteProjectFtsOne = db.prepare('DELETE FROM project_files_fts WHERE project_id=? AND rel_path=?');
-  const deleteProjectFtsAll = db.prepare('DELETE FROM project_files_fts WHERE project_id=?');
-  const insertProjectFts = db.prepare(
-    'INSERT INTO project_files_fts (project_id, rel_path, title, frontmatter_text, body) VALUES (?,?,?,?,?)',
-  );
-  const searchProjectFtsScoped = db.prepare(`SELECT
-      project_id,
-      rel_path,
-      title,
-      snippet(project_files_fts, 4, '', '', '…', 24) AS body_snippet,
-      snippet(project_files_fts, 3, '', '', '…', 20) AS fm_snippet,
-      bm25(project_files_fts, 0, 0, 5.0, 3.0, 1.0) AS rank_score
-    FROM project_files_fts
-    WHERE project_files_fts MATCH ? AND project_id = ?
-    ORDER BY rank_score, rel_path LIMIT ?`);
-  const searchProjectFtsAll = db.prepare(`SELECT
-      project_id,
-      rel_path,
-      title,
-      snippet(project_files_fts, 4, '', '', '…', 24) AS body_snippet,
-      snippet(project_files_fts, 3, '', '', '…', 20) AS fm_snippet,
-      bm25(project_files_fts, 0, 0, 5.0, 3.0, 1.0) AS rank_score
-    FROM project_files_fts
-    WHERE project_files_fts MATCH ?
-    ORDER BY rank_score, project_id, rel_path LIMIT ?`);
-  const shortProjectFtsScoped = db.prepare(`SELECT
-      project_id,
-      rel_path,
-      title,
-      frontmatter_text,
-      body
-    FROM project_files_fts
-    WHERE project_id = ? AND instr(lower(title || ' ' || frontmatter_text || ' ' || body), lower(?)) > 0
-    ORDER BY rel_path LIMIT ?`);
-  const shortProjectFtsAll = db.prepare(`SELECT
-      project_id,
-      rel_path,
-      title,
-      frontmatter_text,
-      body
-    FROM project_files_fts
-    WHERE instr(lower(title || ' ' || frontmatter_text || ' ' || body), lower(?)) > 0
-    ORDER BY project_id, rel_path LIMIT ?`);
-
-  function buildShortFtsSnippet(title: string, fmText: string, body: string, needle: string): string {
-    const lowerNeedle = needle.toLowerCase();
-    for (const src of [body, fmText, title]) {
-      const clean = src.replace(/\s+/g, ' ').trim();
-      if (!clean) continue;
-      const idx = clean.toLowerCase().indexOf(lowerNeedle);
-      if (idx >= 0) {
-        const start = Math.max(0, idx - 36);
-        const end = Math.min(clean.length, start + 140);
-        return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
-      }
-    }
-    const fallback = (body || fmText || title).replace(/\s+/g, ' ').trim();
-    return fallback.length > 140 ? `${fallback.slice(0, 139)}…` : fallback;
-  }
+  const projectFileFts = createProjectFileFtsIndex(db);
   let transactionDepth = 0;
   let pendingChange = false;
   let pendingNotification = false;
@@ -734,8 +695,8 @@ export function openWorkspace(
       return list.all(scope).map((row) => JSON.parse(String(row.body)) as T);
     },
     search<T extends Item>(scope: string, ownerId: string, query: string): T[] {
-      const needle = query.trim();
-      if (!needle || !ownerId || needle.length > 200) return [];
+      const parsed = parseFtsQuery(query);
+      if (parsed.allTerms.length === 0 || !ownerId) return [];
       const pendingRows = readPendingScoped.all(scope) as Array<{
         item_id?: string;
         op?: string;
@@ -749,25 +710,28 @@ export function openWorkspace(
           body: typeof p.body === 'string' ? p.body : undefined,
         });
       }
-      const ftsRows =
-        Array.from(needle).length >= 3
-          ? search.all('"' + needle.replaceAll('"', '""') + '"', scope, ownerId)
-          : shortSearch.all(scope, ownerId, needle);
+      const ftsRows = (
+        parsed.trigramTerms.length > 0
+          ? search.all(buildFts5MatchExpr(parsed.trigramTerms), scope, ownerId)
+          : shortSearch.all(scope, ownerId, parsed.shortTerms[0]!)
+      ) as Array<{ item_id?: string; fts_content?: string; body?: string }>;
       const out: T[] = [];
       const seen = new Set<string>();
+      const extraShortTerms = parsed.trigramTerms.length > 0 ? parsed.shortTerms : parsed.shortTerms.slice(1);
       for (const row of ftsRows) {
         const itemId = String(row.item_id);
         if (latestPending.has(itemId) || seen.has(itemId)) continue;
+        if (extraShortTerms.length > 0 && !matchesAllTerms(String(row.fts_content ?? ''), extraShortTerms)) continue;
         seen.add(itemId);
         out.push(JSON.parse(String(row.body)) as T);
+        if (out.length >= 150) break;
       }
       if (latestPending.size > 0 && out.length < 150) {
-        const lowerNeedle = needle.toLowerCase();
         for (const [itemId, entry] of latestPending) {
           if (entry.op === 'delete' || !entry.body || seen.has(itemId)) continue;
           const fields = extractFtsFieldsFromRecord(scope, itemId, entry.body);
           if (fields.ownerId !== ownerId) continue;
-          if (!fields.content.toLowerCase().includes(lowerNeedle)) continue;
+          if (!matchesAllTerms(fields.content, parsed.allTerms)) continue;
           seen.add(itemId);
           out.push(JSON.parse(entry.body) as T);
           if (out.length >= 150) break;
@@ -776,9 +740,10 @@ export function openWorkspace(
       return out;
     },
     searchGlobal(query: string, limit = 40) {
-      const needle = query.trim();
-      if (!needle || needle.length > 200) return [];
+      const parsed = parseFtsQuery(query);
+      if (parsed.allTerms.length === 0) return [];
       const capped = Math.max(1, Math.min(100, Math.floor(limit)));
+      const fetchCap = parsed.shortTerms.length > 0 ? Math.min(300, capped * 3) : capped;
       const pendingRows = readPendingAll.all() as Array<{
         scope?: string;
         item_id?: string;
@@ -795,17 +760,20 @@ export function openWorkspace(
           body: typeof p.body === 'string' ? p.body : undefined,
         });
       }
-      const ftsRows =
-        Array.from(needle).length >= 3
-          ? globalSearch.all('"' + needle.replaceAll('"', '""') + '"', capped)
-          : globalShortSearch.all(needle, capped);
+      const ftsRows = (
+        parsed.trigramTerms.length > 0
+          ? globalSearch.all(buildFts5MatchExpr(parsed.trigramTerms), fetchCap)
+          : globalShortSearch.all(parsed.shortTerms[0]!, fetchCap)
+      ) as Array<{ scope?: string; item_id?: string; owner_id?: string; fts_content?: string; body?: string }>;
       const results: Array<{ scope: string; id: string; ownerId?: string; body: Item }> = [];
       const seen = new Set<string>();
+      const extraShortTerms = parsed.trigramTerms.length > 0 ? parsed.shortTerms : parsed.shortTerms.slice(1);
       for (const row of ftsRows) {
         const scope = String(row.scope);
         const id = String(row.item_id);
         const key = `${scope}\u0000${id}`;
         if (latestPending.has(key) || seen.has(key)) continue;
+        if (extraShortTerms.length > 0 && !matchesAllTerms(String(row.fts_content ?? ''), extraShortTerms)) continue;
         seen.add(key);
         results.push({
           scope,
@@ -813,13 +781,13 @@ export function openWorkspace(
           ownerId: typeof row.owner_id === 'string' ? row.owner_id : undefined,
           body: JSON.parse(String(row.body)) as Item,
         });
+        if (results.length >= capped) break;
       }
       if (latestPending.size > 0 && results.length < capped) {
-        const lowerNeedle = needle.toLowerCase();
         for (const [key, entry] of latestPending) {
           if (entry.op === 'delete' || !entry.body || seen.has(key)) continue;
           const fields = extractFtsFieldsFromRecord(entry.scope, entry.itemId, entry.body);
-          if (!fields.content.toLowerCase().includes(lowerNeedle)) continue;
+          if (!matchesAllTerms(fields.content, parsed.allTerms)) continue;
           seen.add(key);
           results.push({
             scope: entry.scope,
@@ -833,59 +801,16 @@ export function openWorkspace(
       return results;
     },
     upsertProjectFileFts(entry) {
-      deleteProjectFtsOne.run(entry.projectId, entry.relPath);
-      insertProjectFts.run(entry.projectId, entry.relPath, entry.title, entry.frontmatterText, entry.body);
+      projectFileFts.upsert(entry);
     },
     deleteProjectFileFts(projectId, relPath) {
-      deleteProjectFtsOne.run(projectId, relPath);
+      projectFileFts.deleteOne(projectId, relPath);
     },
     deleteAllProjectFilesFts(projectId) {
-      deleteProjectFtsAll.run(projectId);
+      projectFileFts.deleteAll(projectId);
     },
     searchProjectFilesFts(params) {
-      const needle = params.query.trim();
-      if (!needle || needle.length > 200) return [];
-      const capped = Math.max(1, Math.min(200, Math.floor(params.limit ?? 40)));
-      const projectId = params.projectId?.trim() || undefined;
-      if (Array.from(needle).length >= 3) {
-        const matchExpr = `"${needle.replaceAll('"', '""')}"`;
-        const rows = projectId
-          ? searchProjectFtsScoped.all(matchExpr, projectId, capped)
-          : searchProjectFtsAll.all(matchExpr, capped);
-        return rows.map((row) => {
-          const bodySnip = typeof row.body_snippet === 'string' ? row.body_snippet.replace(/\s+/g, ' ').trim() : '';
-          const fmSnip = typeof row.fm_snippet === 'string' ? row.fm_snippet.replace(/\s+/g, ' ').trim() : '';
-          const titleStr = String(row.title ?? '');
-          const lowerNeedle = needle.toLowerCase();
-          const chosen =
-            bodySnip && bodySnip.toLowerCase().includes(lowerNeedle)
-              ? bodySnip
-              : fmSnip && fmSnip.toLowerCase().includes(lowerNeedle)
-                ? fmSnip
-                : bodySnip || fmSnip || titleStr;
-          return {
-            projectId: String(row.project_id),
-            relPath: String(row.rel_path),
-            title: titleStr,
-            snippet: chosen,
-            rank: typeof row.rank_score === 'number' ? row.rank_score : undefined,
-          };
-        });
-      }
-      const rows = projectId
-        ? shortProjectFtsScoped.all(projectId, needle, capped)
-        : shortProjectFtsAll.all(needle, capped);
-      return rows.map((row) => {
-        const titleStr = String(row.title ?? '');
-        const fmText = String(row.frontmatter_text ?? '');
-        const bodyText = String(row.body ?? '');
-        return {
-          projectId: String(row.project_id),
-          relPath: String(row.rel_path),
-          title: titleStr,
-          snippet: buildShortFtsSnippet(titleStr, fmText, bodyText, needle),
-        };
-      });
+      return projectFileFts.search(params);
     },
     put<T extends Item>(scope: string, item: T): T {
       put.run(scope, item.id, JSON.stringify(item));

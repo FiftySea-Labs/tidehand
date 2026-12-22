@@ -26,8 +26,22 @@ import {
 import { MAX_PDF_DEEP_READ_BYTES } from './pdf-extract';
 import type { RenderPdfPagesOptions, RenderPdfPagesResult } from './pdf-page-renderer';
 import { docsInspectPdfSchema, runDocsInspectPdf } from './office-docs-pdf';
+import {
+  parseDocxDocument,
+  parsePptxPresentation,
+  type DocxStructuredBlock,
+  type PptxSlideStructured,
+} from './office-docs-ooxml-reader';
+import {
+  DOCS_READ_DOCX_SPEC,
+  DOCS_READ_PPTX_SPEC,
+  docsReadDocxSchema,
+  docsReadPptxSchema,
+  runDocsReadDocx,
+  runDocsReadPptx,
+} from './office-docs-ooxml-tools';
 
-export { docsInspectPdfSchema };
+export { docsInspectPdfSchema, DOCS_READ_DOCX_SPEC, DOCS_READ_PPTX_SPEC, docsReadDocxSchema, docsReadPptxSchema };
 import {
   defineBuiltinTool,
   MAX_LIFECYCLE_INPUT_CHARS,
@@ -523,64 +537,33 @@ export function previewSpreadsheetBuffer(
 
 export function previewDocxBuffer(
   buffer: Uint8Array,
-  maxParagraphs = 120,
-): { paragraphs: string[]; truncated: boolean } {
-  const files = extractOfficeZip(buffer, 'DOCX', (name) => name === 'word/document.xml');
-  const docBuf = files['word/document.xml'];
-  if (!docBuf) {
-    throw new HostError('INVALID_DOCUMENT', { reason: 'DOCX archive is missing word/document.xml.' });
-  }
-  const xml = strFromU8(docBuf);
+  maxBlocks = 120,
+): { paragraphs: string[]; truncated: boolean; totalBlocks: number; blocks: DocxStructuredBlock[] } {
+  const parsed = parseDocxDocument(buffer, { includeComments: true, includeTables: true });
+  const truncated = parsed.blocks.length > maxBlocks;
+  const blocks = parsed.blocks.slice(0, maxBlocks);
   const paragraphs: string[] = [];
-  let truncated = false;
-  for (const pMatch of xml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
-    const chunks: string[] = [];
-    for (const tMatch of pMatch[1]!.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)) {
-      chunks.push(unescapeXml(tMatch[1]!));
+  for (const block of blocks) {
+    if (block.kind === 'heading') paragraphs.push(block.text);
+    else if (block.kind === 'paragraph') {
+      paragraphs.push(block.listLevel !== undefined ? `${'  '.repeat(block.listLevel)}- ${block.text}` : block.text);
+    } else if (block.kind === 'table') {
+      for (const row of block.rows) paragraphs.push(row.join(' | '));
+    } else if (block.kind === 'comment') {
+      paragraphs.push(block.author ? `[Comment · ${block.author}] ${block.text}` : `[Comment] ${block.text}`);
     }
-    const line = redact(chunks.join('')).trim();
-    if (!line) continue;
-    if (paragraphs.length >= maxParagraphs) {
-      truncated = true;
-      break;
-    }
-    paragraphs.push(line);
   }
-  return { paragraphs, truncated };
+  return { paragraphs, truncated, totalBlocks: parsed.blocks.length, blocks };
 }
 
 export function previewPptxBuffer(
   buffer: Uint8Array,
   maxSlides = 40,
-): { slides: Array<{ index: number; title: string; lines: string[] }>; truncated: boolean } {
-  const files = extractOfficeZip(buffer, 'PPTX', (name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name));
-  const slideEntries = Object.entries(files)
-    .map(([name, bytes]) => {
-      const m = /slide(\d+)\.xml$/i.exec(name);
-      return { index: m ? Number.parseInt(m[1]!, 10) : 0, bytes };
-    })
-    .filter((entry) => entry.index > 0)
-    .sort((a, b) => a.index - b.index);
-  const truncated = slideEntries.length > maxSlides;
-  const slides = slideEntries.slice(0, maxSlides).map((entry) => {
-    const xml = strFromU8(entry.bytes);
-    const paras: string[] = [];
-    for (const pMatch of xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
-      const chunks: string[] = [];
-      for (const tMatch of pMatch[1]!.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)) {
-        chunks.push(unescapeXml(tMatch[1]!));
-      }
-      const line = redact(chunks.join('')).trim();
-      if (line) paras.push(line);
-    }
-    const [title, ...rest] = paras;
-    return {
-      index: entry.index,
-      title: title ?? `Slide ${entry.index}`,
-      lines: rest.slice(0, 24),
-    };
-  });
-  return { slides, truncated };
+): { slides: PptxSlideStructured[]; truncated: boolean; totalSlides: number } {
+  const parsed = parsePptxPresentation(buffer, { includeNotes: true });
+  const truncated = parsed.slides.length > maxSlides;
+  const slides = parsed.slides.slice(0, maxSlides);
+  return { slides, truncated, totalSlides: parsed.totalSlides };
 }
 
 // ---------------------------------------------------------------------------
@@ -772,6 +755,8 @@ export const DOCS_RENDER_PDF_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const OFFICE_DOCS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   DOCS_INSPECT_PDF_SPEC,
   DOCS_READ_SHEET_SPEC,
+  DOCS_READ_DOCX_SPEC,
+  DOCS_READ_PPTX_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_MAKE_DOCX_SPEC,
   DOCS_MAKE_PPTX_SPEC,
@@ -908,6 +893,14 @@ export async function executeOfficeDocsTool(deps: {
       intent,
       pdfPageRenderer,
     });
+  }
+
+  if (name === DOCS_READ_DOCX_SPEC.name) {
+    return runDocsReadDocx({ store, execution, activeGrants, input, intent, principalPolicy, dataRoot });
+  }
+
+  if (name === DOCS_READ_PPTX_SPEC.name) {
+    return runDocsReadPptx({ store, execution, activeGrants, input, intent, principalPolicy, dataRoot });
   }
 
   if (name === DOCS_READ_SHEET_SPEC.name) {

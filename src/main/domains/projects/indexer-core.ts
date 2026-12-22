@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+  type Dirent,
+} from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 import {
   DEFAULT_FILE_FORMAT_REGISTRY,
   isBinaryProbeBuffer,
@@ -24,6 +33,13 @@ import {
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
 import {
+  MAX_OFFICE_READ_BYTES,
+  parseDocxDocument,
+  parsePptxPresentation,
+  renderDocxBlocksToMarkdown,
+  renderPptxSlidesToIndexText,
+} from '../office-docs-ooxml-reader';
+import {
   extractFrontmatterSlices,
   extractMarkdownLinks,
   flattenFrontmatterTokens,
@@ -32,13 +48,15 @@ import {
 } from './frontmatter';
 import { DEFAULT_SIDECAR_EXTRACTOR_REGISTRY, getOrExtractFileSidecar } from './sidecar-extractors';
 
-const MAX_TEXT_INDEX_BYTES = 512 * 1024;
+const MAX_TEXT_INDEX_BYTES = 4 * 1024 * 1024;
+const MAX_FALLBACK_PROBE_BYTES = 512 * 1024;
 const MAX_PDF_SIDECAR_SOURCE_BYTES = 30 * 1024 * 1024;
 const MAX_CSV_INDEX_ROWS = 200;
-const MAX_FTS_BODY_CHARS = 512 * 1024;
+const MAX_FTS_BODY_CHARS = 4 * 1024 * 1024;
 const MAX_RECORD_BODY_CHARS = 24 * 1024;
 const MAX_FILES_PER_PROJECT_SCAN = 4_000;
 const INDEX_FRESHNESS_MS = 10_000;
+const OFFICE_INDEX_EXTS = new Set(['.docx', '.pptx']);
 
 const IGNORED_SCAN_DIRS = new Set([
   PROJECT_METADATA_DIR,
@@ -265,6 +283,57 @@ export function expandCompanionParentRelPaths(realRoot: string, relPaths: readon
   return expanded;
 }
 
+function getOfficeParsedSidecarPath(dataRoot: string, projectId: string, sha256: string, ext: string): string {
+  const kind = ext === '.pptx' ? 'pptx' : 'docx';
+  return join(dataRoot, 'projects', projectId, 'sidecars', `${sha256}.office-${kind}.json`);
+}
+
+function getOrExtractOfficeIndexText(params: {
+  dataRoot?: string;
+  projectId: string;
+  realFile: string;
+  ext: string;
+  sha256: string;
+}): string | undefined {
+  const { dataRoot, projectId, realFile, ext, sha256 } = params;
+  const cachePath = dataRoot ? getOfficeParsedSidecarPath(dataRoot, projectId, sha256, ext) : undefined;
+  if (cachePath && existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as { version?: number; text?: string };
+      if (parsed?.version === 1 && typeof parsed.text === 'string') {
+        return parsed.text;
+      }
+    } catch {
+      // Fall through to re-extract.
+    }
+  }
+  try {
+    const raw = new Uint8Array(readFileSync(realFile));
+    let text = '';
+    if (ext === '.docx') {
+      const doc = parseDocxDocument(raw, { includeComments: true, includeTables: true });
+      text = renderDocxBlocksToMarkdown(doc.blocks);
+    } else if (ext === '.pptx') {
+      const pres = parsePptxPresentation(raw, { includeNotes: true });
+      text = renderPptxSlidesToIndexText(pres.slides);
+    }
+    if (text.length > MAX_FTS_BODY_CHARS) {
+      text = text.slice(0, MAX_FTS_BODY_CHARS);
+    }
+    if (cachePath) {
+      try {
+        mkdirSync(dirname(cachePath), { recursive: true, mode: 0o700 });
+        writeFileSync(cachePath, JSON.stringify({ version: 1, sha256, text }), { mode: 0o600 });
+      } catch {
+        // Sidecar cache write is best-effort; still return extracted text.
+      }
+    }
+    return text || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function prepareIndexPayload(
   project: ProjectRecord,
   realRoot: string,
@@ -305,6 +374,7 @@ export function prepareIndexPayload(
   const isCode = isIndexableCodeExt(ext);
   const isPdf = ext === '.pdf';
   const isMedia = MEDIA_EXTS.has(ext);
+  const isOfficeDoc = OFFICE_INDEX_EXTS.has(ext);
   const canProbeFallbackText =
     !isMd &&
     !isTxt &&
@@ -312,10 +382,11 @@ export function prepareIndexPayload(
     !isCode &&
     !isPdf &&
     !isMedia &&
+    !isOfficeDoc &&
     !SHEET_EXTS.has(ext) &&
     !DEFAULT_FILE_FORMAT_REGISTRY.isViewOnlyExt(ext) &&
     !NON_TEXT_FALLBACK_EXTS.has(ext) &&
-    st.size <= MAX_TEXT_INDEX_BYTES;
+    st.size <= MAX_FALLBACK_PROBE_BYTES;
 
   let companionRel: string | undefined;
   let companionAbs: string | undefined;
@@ -345,6 +416,77 @@ export function prepareIndexPayload(
         return { action: 'delete' };
       }
     } else {
+      if (isOfficeDoc) {
+        const combinedMtime = Math.max(st.mtimeMs, companionMtimeMs);
+        if (
+          !options.force &&
+          existing &&
+          existing.mtimeMs === combinedMtime &&
+          existing.size === st.size &&
+          existing.sidecarRelPath === companionRel &&
+          existing.sha256
+        ) {
+          return { action: 'skip' };
+        }
+        let sha256 = existing?.sha256;
+        if (
+          st.size <= MAX_OFFICE_READ_BYTES &&
+          (options.force || !existing || existing.mtimeMs !== combinedMtime || existing.size !== st.size || !sha256)
+        ) {
+          sha256 = sha256Buffer(readFileSync(realFile));
+        }
+        const bodyParts: string[] = [];
+        let fm: Record<string, ProjectFrontmatterValue> | undefined;
+        if (companionAbs) {
+          try {
+            const notesText = readFileSync(companionAbs, 'utf8');
+            fm = parseMarkdownFrontmatterYaml(notesText) ?? parseMarkdownFrontmatter(notesText);
+            bodyParts.push(extractFrontmatterSlices(notesText).body);
+          } catch {
+            // Best effort.
+          }
+        }
+        if (sha256 && st.size <= MAX_OFFICE_READ_BYTES) {
+          const officeText = getOrExtractOfficeIndexText({
+            dataRoot: options.dataRoot,
+            projectId: project.id,
+            realFile,
+            ext,
+            sha256,
+          });
+          if (officeText) bodyParts.push(officeText);
+        }
+        const bodyJoined = bodyParts.join('\n\n');
+        const ftsBody = bodyJoined.length > MAX_FTS_BODY_CHARS ? bodyJoined.slice(0, MAX_FTS_BODY_CHARS) : bodyJoined;
+        const recordBody =
+          bodyJoined.length > MAX_RECORD_BODY_CHARS ? bodyJoined.slice(0, MAX_RECORD_BODY_CHARS) : bodyJoined;
+        const fmTokens = flattenFrontmatterTokens(fm) || undefined;
+        const fmFtsText = flattenFrontmatterForFts(fm);
+        const title =
+          typeof fm?.title === 'string' && fm.title.trim() ? fm.title.trim() : name.replace(/\.[^.]+$/, '') || name;
+        const record: ProjectFileIndexRecord = {
+          id: indexRecordId(project.id, cleanRel),
+          projectId: project.id,
+          relPath: cleanRel,
+          name,
+          mtimeMs: combinedMtime,
+          size: st.size,
+          ...(sha256 ? { sha256 } : {}),
+          ext,
+          title,
+          ...(fm ? { frontmatter: fm } : {}),
+          ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
+          ...(recordBody ? { bodyText: recordBody } : {}),
+          ...(companionRel ? { sidecarRelPath: companionRel } : {}),
+          updatedAt: options.nowMs,
+        };
+        return {
+          action: 'upsert',
+          record,
+          fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: fmFtsText, body: ftsBody },
+        };
+      }
+
       if (!options.force && existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
         return { action: 'skip' };
       }
@@ -464,6 +606,77 @@ export function prepareIndexPayload(
       ...(recordBody ? { bodyText: recordBody } : {}),
       ...(companionRel ? { sidecarRelPath: companionRel } : {}),
       ...(pageCount ? { pageCount } : {}),
+      updatedAt: options.nowMs,
+    };
+    return {
+      action: 'upsert',
+      record,
+      fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: fmFtsText, body: ftsBody },
+    };
+  }
+
+  if (isOfficeDoc) {
+    const combinedMtime = Math.max(st.mtimeMs, companionMtimeMs);
+    if (
+      !options.force &&
+      existing &&
+      existing.mtimeMs === combinedMtime &&
+      existing.size === st.size &&
+      existing.sidecarRelPath === companionRel &&
+      existing.sha256
+    ) {
+      return { action: 'skip' };
+    }
+    let sha256 = existing?.sha256;
+    if (
+      st.size <= MAX_OFFICE_READ_BYTES &&
+      (options.force || !existing || existing.mtimeMs !== combinedMtime || existing.size !== st.size || !sha256)
+    ) {
+      sha256 = sha256Buffer(readFileSync(realFile));
+    }
+    const bodyParts: string[] = [];
+    let fm: Record<string, ProjectFrontmatterValue> | undefined;
+    if (companionAbs) {
+      try {
+        const notesText = readFileSync(companionAbs, 'utf8');
+        fm = parseMarkdownFrontmatterYaml(notesText) ?? parseMarkdownFrontmatter(notesText);
+        bodyParts.push(extractFrontmatterSlices(notesText).body);
+      } catch {
+        // Best effort.
+      }
+    }
+    if (sha256 && st.size <= MAX_OFFICE_READ_BYTES) {
+      const officeText = getOrExtractOfficeIndexText({
+        dataRoot: options.dataRoot,
+        projectId: project.id,
+        realFile,
+        ext,
+        sha256,
+      });
+      if (officeText) bodyParts.push(officeText);
+    }
+    const bodyJoined = bodyParts.join('\n\n');
+    const ftsBody = bodyJoined.length > MAX_FTS_BODY_CHARS ? bodyJoined.slice(0, MAX_FTS_BODY_CHARS) : bodyJoined;
+    const recordBody =
+      bodyJoined.length > MAX_RECORD_BODY_CHARS ? bodyJoined.slice(0, MAX_RECORD_BODY_CHARS) : bodyJoined;
+    const fmTokens = flattenFrontmatterTokens(fm) || undefined;
+    const fmFtsText = flattenFrontmatterForFts(fm);
+    const title =
+      typeof fm?.title === 'string' && fm.title.trim() ? fm.title.trim() : name.replace(/\.[^.]+$/, '') || name;
+    const record: ProjectFileIndexRecord = {
+      id: indexRecordId(project.id, cleanRel),
+      projectId: project.id,
+      relPath: cleanRel,
+      name,
+      mtimeMs: combinedMtime,
+      size: st.size,
+      ...(sha256 ? { sha256 } : {}),
+      ext,
+      title,
+      ...(fm ? { frontmatter: fm } : {}),
+      ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
+      ...(recordBody ? { bodyText: recordBody } : {}),
+      ...(companionRel ? { sidecarRelPath: companionRel } : {}),
       updatedAt: options.nowMs,
     };
     return {

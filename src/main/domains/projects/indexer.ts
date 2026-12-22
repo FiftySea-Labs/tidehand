@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Store } from '../../../shared/host';
 import type {
   ProjectFileFtsEntry,
@@ -10,6 +11,7 @@ import type {
 } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { normalizeProjectRelPath } from '../../policy/project-scope';
+import { findFirstTermIndex, matchesAllTerms, parseFtsQuery } from '../../storage/fts-query';
 import {
   expandCompanionParentRelPaths,
   indexRecordId,
@@ -19,6 +21,7 @@ import {
   prepareIndexPayload,
 } from './indexer-core';
 import { searchProject } from './indexer-search';
+import { getOrExtractProjectPdfSidecar } from './pdf-sidecar';
 
 export {
   extractMatchedPageFromText,
@@ -40,19 +43,21 @@ export {
 const YIELD_EVERY_FILES = 20;
 const TX_BATCH_SIZE = 50;
 const DEFAULT_INDEX_DEBOUNCE_MS = 500;
+const MAX_AUTO_PDF_INDEX_BYTES = 15 * 1024 * 1024;
+const MAX_AUTO_PDF_PER_SCAN = 3;
+const AUTO_PDF_EXTRACT_TIMEOUT_MS = 8_000;
 
 function yieldImmediate(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function buildFallbackSnippet(entry: ProjectFileFtsEntry, query: string): string {
-  const lower = query.toLowerCase();
+function buildFallbackSnippet(entry: ProjectFileFtsEntry, terms: readonly string[]): string {
   for (const src of [entry.body, entry.frontmatterText, entry.title]) {
     const clean = src.replace(/\s+/g, ' ').trim();
     if (!clean) continue;
-    const idx = clean.toLowerCase().indexOf(lower);
-    if (idx >= 0) {
-      const start = Math.max(0, idx - 36);
+    const hit = findFirstTermIndex(clean, terms);
+    if (hit.index >= 0) {
+      const start = Math.max(0, hit.index - 36);
       const end = Math.min(clean.length, start + 140);
       return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
     }
@@ -120,18 +125,18 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     if (store.searchProjectFilesFts) {
       return store.searchProjectFilesFts(params);
     }
-    const needle = params.query.trim().toLowerCase();
-    if (!needle) return [];
+    const parsed = parseFtsQuery(params.query);
+    if (parsed.allTerms.length === 0) return [];
     const out: ProjectFileFtsHit[] = [];
     for (const entry of memoryFts.values()) {
       if (params.projectId && entry.projectId !== params.projectId) continue;
-      const haystack = `${entry.title}\n${entry.frontmatterText}\n${entry.body}`.toLowerCase();
-      if (!haystack.includes(needle)) continue;
+      const haystack = `${entry.title}\n${entry.frontmatterText}\n${entry.body}`;
+      if (!matchesAllTerms(haystack, parsed.allTerms)) continue;
       out.push({
         projectId: entry.projectId,
         relPath: entry.relPath,
         title: entry.title,
-        snippet: buildFallbackSnippet(entry, params.query),
+        snippet: buildFallbackSnippet(entry, parsed.allTerms),
       });
       if (out.length >= params.limit) break;
     }
@@ -225,6 +230,47 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
 
     flushBatch(pendingUpserts, pendingDeletes);
     markProjectIndexSynced(project.id, nowMs);
+
+    // Best-effort low-priority extraction for unopened project PDFs (<= 15 MiB) so they become searchable automatically.
+    if (!closed && options.dataRoot) {
+      const pdfCandidates = store
+        .list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)
+        .filter(
+          (rec) =>
+            rec.projectId === project.id &&
+            rec.ext === '.pdf' &&
+            !rec.pageCount &&
+            rec.size <= MAX_AUTO_PDF_INDEX_BYTES,
+        )
+        .slice(0, MAX_AUTO_PDF_PER_SCAN);
+      for (const pdfRec of pdfCandidates) {
+        if (closed) break;
+        const absPdf = join(realRoot, pdfRec.relPath);
+        try {
+          const st = statSync(absPdf);
+          if (!st.isFile() || st.size > MAX_AUTO_PDF_INDEX_BYTES) continue;
+          await getOrExtractProjectPdfSidecar({
+            dataRoot: options.dataRoot,
+            projectId: project.id,
+            filePath: absPdf,
+            extractOptions: { timeoutMs: AUTO_PDF_EXTRACT_TIMEOUT_MS },
+          });
+          if (closed) break;
+          const refreshed = prepareIndexPayload(project, realRoot, pdfRec.relPath, pdfRec, {
+            dataRoot: options.dataRoot,
+            nowMs: nowFn(),
+            force: true,
+          });
+          if (refreshed.action === 'upsert' && refreshed.record && refreshed.fts) {
+            flushBatch([{ record: refreshed.record, fts: refreshed.fts }], []);
+          }
+        } catch {
+          // Non-fatal: scanned, encrypted, or corrupt PDFs are skipped silently.
+        }
+        await yieldImmediate();
+      }
+    }
+
     return { indexed, skipped, removed };
   }
 
@@ -364,6 +410,8 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     limit?: number;
     dirPrefix?: string;
     ext?: string;
+    dateFrom?: string;
+    dateTo?: string;
     properties?: Record<string, string>;
     excludedSubdirs?: readonly string[];
   }): ProjectSearchResult {
@@ -373,6 +421,8 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
       limit: params.limit,
       dirPrefix: params.dirPrefix,
       ext: params.ext,
+      dateFrom: params.dateFrom,
+      dateTo: params.dateTo,
       properties: params.properties,
       excludedSubdirs: params.excludedSubdirs,
       dataRoot: options.dataRoot,

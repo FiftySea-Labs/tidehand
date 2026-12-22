@@ -185,11 +185,19 @@ export interface ProjectFileFtsEntry {
   body: string;
 }
 
+export interface ProjectFileSearchMatch {
+  lineNumber?: number;
+  page?: number;
+  snippet: string;
+}
+
 export interface ProjectFileFtsHit {
   projectId: string;
   relPath: string;
   title: string;
   snippet: string;
+  lineNumber?: number;
+  matches?: ProjectFileSearchMatch[];
   rank?: number;
 }
 
@@ -202,6 +210,9 @@ export interface ProjectSearchHit {
   title: string;
   ext: string;
   snippet: string;
+  score?: number;
+  lineNumber?: number;
+  matches?: ProjectFileSearchMatch[];
   page?: number;
   matchedCompanion?: boolean;
   mtimeMs?: number;
@@ -224,6 +235,7 @@ export interface ProjectSearchFileHit {
   title: string;
   snippet: string;
   lineNumber?: number;
+  matches?: ProjectFileSearchMatch[];
   page?: number;
   matchedCompanion?: boolean;
   mtimeMs: number;

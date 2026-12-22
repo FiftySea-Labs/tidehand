@@ -17,8 +17,39 @@ import type {
 } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
+import {
+  evaluateRangeCondition,
+  extractIsoDateDay,
+  findFirstTermIndex,
+  matchesAllTerms,
+  parseFtsQuery,
+  parseRangeFilterExpr,
+} from '../../storage/fts-query';
 import { extractMatchedPageFromText, matchesSearchKinds, readPdfParsedSidecar, syncProjectIndex } from './indexer-core';
 import { listProjectConversations } from './lifecycle';
+
+const DATE_LIKE_FILTER_KEYS = new Set(['date', 'updated', 'due', 'created', 'mtime']);
+
+function resolveRecordDateValue(rec: ProjectFileIndexRecord): string | undefined {
+  const fm = rec.frontmatter;
+  if (fm) {
+    for (const key of ['date', 'updated', 'due', 'created']) {
+      for (const [k, v] of Object.entries(fm)) {
+        if (k.toLowerCase() === key) {
+          const day = extractIsoDateDay(v);
+          if (day) return day;
+        }
+      }
+    }
+  }
+  const baseName = rec.name ?? basename(rec.relPath);
+  const nameDate = /(\d{4}-\d{2}-\d{2})/.exec(baseName);
+  if (nameDate?.[1]) {
+    const day = extractIsoDateDay(nameDate[1]);
+    if (day) return day;
+  }
+  return extractIsoDateDay(rec.mtimeMs);
+}
 
 function parseProjectSearchQuery(rawQuery: string): {
   text: string;
@@ -62,27 +93,55 @@ function parseProjectSearchQuery(rawQuery: string): {
 }
 
 function matchesPropertyFilters(
-  fm: Record<string, ProjectFrontmatterValue> | undefined,
+  rec: ProjectFileIndexRecord,
   filters: Record<string, string>,
+  dateFrom?: string,
+  dateTo?: string,
 ): boolean {
+  const fm = rec.frontmatter;
+  const lowerMap = new Map<string, ProjectFrontmatterValue>();
+  if (fm) {
+    for (const [k, v] of Object.entries(fm)) {
+      lowerMap.set(k.toLowerCase(), v);
+    }
+  }
+
+  if (dateFrom || dateTo) {
+    const rangeExpr = `${dateFrom ?? ''}..${dateTo ?? ''}`;
+    const cond = parseRangeFilterExpr(rangeExpr, true);
+    if (cond) {
+      const resolvedDate = resolveRecordDateValue(rec);
+      if (!evaluateRangeCondition(cond, resolvedDate)) return false;
+    }
+  }
+
   const entries = Object.entries(filters);
   if (entries.length === 0) return true;
-  if (!fm) return false;
-  const lowerMap = new Map<string, ProjectFrontmatterValue>();
-  for (const [k, v] of Object.entries(fm)) {
-    lowerMap.set(k.toLowerCase(), v);
-  }
   for (const [filterKey, expected] of entries) {
+    const keyLower = filterKey.toLowerCase();
     const needle = expected.toLowerCase();
-    if (filterKey === 'tag' || filterKey === 'tags') {
+    if (keyLower === 'tag' || keyLower === 'tags') {
       const rawTags = lowerMap.get('tags') ?? lowerMap.get('tag');
       if (!rawTags) return false;
       const list = Array.isArray(rawTags) ? rawTags : [String(rawTags)];
       if (!list.some((t) => t.toLowerCase().includes(needle))) return false;
       continue;
     }
-    const val = lowerMap.get(filterKey);
+
+    const preferDate = DATE_LIKE_FILTER_KEYS.has(keyLower);
+    const rangeCond = parseRangeFilterExpr(expected, preferDate);
+    let val: unknown = lowerMap.get(keyLower);
+    if (val === undefined && keyLower === 'date') {
+      val = resolveRecordDateValue(rec);
+    } else if (val === undefined && keyLower === 'mtime') {
+      val = extractIsoDateDay(rec.mtimeMs);
+    }
     if (val === undefined) return false;
+
+    if (rangeCond) {
+      if (!evaluateRangeCondition(rangeCond, val)) return false;
+      continue;
+    }
     if (Array.isArray(val)) {
       if (!val.some((v) => v.toLowerCase().includes(needle))) return false;
     } else if (!String(val).toLowerCase().includes(needle)) {
@@ -94,22 +153,21 @@ function matchesPropertyFilters(
 
 function buildBodySnippetAndLine(
   bodyText: string | undefined,
-  needle: string,
+  terms: readonly string[],
 ): { snippet: string; lineNumber?: number } {
   if (!bodyText) return { snippet: '' };
-  if (!needle) {
+  if (terms.length === 0) {
     const first = bodyText.replace(/\s+/g, ' ').trim();
     return { snippet: first.length > 140 ? `${first.slice(0, 139)}…` : first, lineNumber: 1 };
   }
-  const lower = bodyText.toLowerCase();
-  const idx = lower.indexOf(needle.toLowerCase());
-  if (idx < 0) {
+  const hit = findFirstTermIndex(bodyText, terms);
+  if (hit.index < 0) {
     const first = bodyText.replace(/\s+/g, ' ').trim();
     return { snippet: first.length > 140 ? `${first.slice(0, 139)}…` : first };
   }
-  const lineNumber = bodyText.slice(0, idx).split('\n').length;
-  const start = Math.max(0, idx - 42);
-  const end = Math.min(bodyText.length, idx + needle.length + 96);
+  const lineNumber = bodyText.slice(0, hit.index).split('\n').length;
+  const start = Math.max(0, hit.index - 42);
+  const end = Math.min(bodyText.length, hit.index + hit.term.length + 96);
   const slice = bodyText.slice(start, end).replace(/\s+/g, ' ').trim();
   return {
     snippet: `${start > 0 ? '…' : ''}${slice}${end < bodyText.length ? '…' : ''}`,
@@ -136,6 +194,8 @@ export interface SearchProjectParams {
   limit?: number;
   dirPrefix?: string;
   ext?: string;
+  dateFrom?: string;
+  dateTo?: string;
   properties?: Record<string, string>;
   kinds?: readonly ProjectSearchKind[];
   excludedSubdirs?: readonly string[];
@@ -178,7 +238,14 @@ export function searchProject(
       ? allRecords.filter((rec) => !isPathInExcludedSubdir(project.rootPath, rec.relPath, excludedSubdirs))
       : allRecords;
 
-  if (!rawQuery && !effectiveDir && !effectiveExt && Object.keys(effectiveProps).length === 0) {
+  if (
+    !rawQuery &&
+    !effectiveDir &&
+    !effectiveExt &&
+    !params.dateFrom &&
+    !params.dateTo &&
+    Object.keys(effectiveProps).length === 0
+  ) {
     return {
       query: '',
       files: [],
@@ -190,7 +257,9 @@ export function searchProject(
     };
   }
 
-  // Consult host-local `project_files_fts` (covers 1-2 char CJK + 3+ char trigram + PDF sidecar pages + companion notes).
+  const parsedTerms = parseFtsQuery(parsed.text).allTerms;
+
+  // Consult host-local `project_file_chunks_fts` (multi-term AND, 1-2 char CJK, chunked large files, PDF/Office sidecars).
   const ftsByRel = new Map<string, ProjectFileFtsHit>();
   if (parsed.text) {
     const fetchLimit = Math.min(200, limit * 4);
@@ -204,18 +273,7 @@ export function searchProject(
         if (!ftsByRel.has(row.relPath)) ftsByRel.set(row.relPath, row);
       }
     } catch {
-      // Fallback to records_fts / in-record matching below.
-    }
-  }
-
-  // Also consult `records_fts` when free text >= 3 chars.
-  let recordFtsMatchedIds: Set<string> | undefined;
-  if (parsed.text && Array.from(parsed.text).length >= 3 && store.search) {
-    try {
-      const ftsRows = store.search<ProjectFileIndexRecord>(STORE_TABLES.project_file_index, project.id, parsed.text);
-      recordFtsMatchedIds = new Set(ftsRows.map((r) => r.id));
-    } catch {
-      recordFtsMatchedIds = undefined;
+      // Fallback to in-record matching below.
     }
   }
 
@@ -227,7 +285,7 @@ export function searchProject(
     const ext = (rec.ext || extname(rec.relPath)).toLowerCase();
     if (effectiveExt && ext !== effectiveExt) continue;
     if (!matchesSearchKinds(ext, params.kinds)) continue;
-    if (!matchesPropertyFilters(rec.frontmatter, effectiveProps)) continue;
+    if (!matchesPropertyFilters(rec, effectiveProps, params.dateFrom, params.dateTo)) continue;
 
     const name = rec.name ?? basename(rec.relPath);
     const title = rec.title ?? name;
@@ -235,48 +293,61 @@ export function searchProject(
     const matchedBy: ProjectSearchFileHit['matchedBy'] = [];
     let score = 0;
 
-    if (!lowerText) {
+    if (parsedTerms.length === 0) {
       score = 10;
-      if (Object.keys(effectiveProps).length > 0) matchedBy.push('frontmatter');
+      if (Object.keys(effectiveProps).length > 0 || params.dateFrom || params.dateTo) matchedBy.push('frontmatter');
     } else {
       const nameLower = name.toLowerCase();
       const relLower = rec.relPath.toLowerCase();
       const titleLower = title.toLowerCase();
       const fmLower = (rec.frontmatterTokens ?? '').toLowerCase();
       const bodyLower = (rec.bodyText ?? '').toLowerCase();
+      const combinedSurface = `${nameLower}\n${relLower}\n${titleLower}\n${fmLower}\n${bodyLower}`;
 
       if (nameLower === lowerText) {
         score += 120;
         matchedBy.push('name');
-      } else if (nameLower.includes(lowerText) || relLower.includes(lowerText)) {
+      } else if (matchesAllTerms(`${nameLower} ${relLower}`, parsedTerms)) {
         score += 80;
         matchedBy.push('name');
       }
-      if (titleLower.includes(lowerText)) {
+      if (matchesAllTerms(titleLower, parsedTerms)) {
         score += 70;
         matchedBy.push('title');
       }
-      if (fmLower.includes(lowerText)) {
+      if (fmLower && matchesAllTerms(fmLower, parsedTerms)) {
         score += 55;
         matchedBy.push('frontmatter');
       }
-      if (ftsHit || recordFtsMatchedIds?.has(rec.id) || bodyLower.includes(lowerText)) {
+      if (ftsHit || (bodyLower && matchesAllTerms(bodyLower, parsedTerms))) {
         score += 45;
         matchedBy.push('body');
       }
-      if (score === 0 && (matchesPinyin(name, parsed.text) || matchesPinyin(title, parsed.text))) {
+      // Cross-field AND fallback (e.g. one term in title/filename and another in body/frontmatter).
+      if (score === 0 && parsedTerms.length > 1 && matchesAllTerms(combinedSurface, parsedTerms)) {
+        score += 40;
+        matchedBy.push('body');
+      }
+      if (
+        score === 0 &&
+        parsedTerms.length === 1 &&
+        (matchesPinyin(name, parsed.text) || matchesPinyin(title, parsed.text))
+      ) {
         score += 45;
         matchedBy.push('pinyin');
       }
       if (score === 0) continue;
     }
 
-    let page: number | undefined;
-    if (ext === '.pdf' && parsed.text && rec.sha256) {
+    let page: number | undefined = ftsHit?.matches?.find((m) => typeof m.page === 'number')?.page;
+    if (!page && ext === '.pdf' && parsedTerms.length > 0 && rec.sha256) {
       const sidecar = readPdfParsedSidecar(params.dataRoot, project.id, rec.sha256);
       if (sidecar?.pages) {
         const joined = sidecar.pages.map((p) => `--- [p.${p.page}] ---\n${p.text}`).join('\n\n');
-        page = extractMatchedPageFromText(joined, parsed.text);
+        for (const term of parsedTerms) {
+          page = extractMatchedPageFromText(joined, term);
+          if (page) break;
+        }
       }
     }
     if (!page && ftsHit?.snippet) {
@@ -286,17 +357,23 @@ export function searchProject(
         if (Number.isInteger(parsedPage) && parsedPage > 0) page = parsedPage;
       }
     }
-    if (!page && parsed.text && rec.bodyText) {
-      page = extractMatchedPageFromText(rec.bodyText, parsed.text);
+    if (!page && parsedTerms.length > 0 && rec.bodyText) {
+      for (const term of parsedTerms) {
+        page = extractMatchedPageFromText(rec.bodyText, term);
+        if (page) break;
+      }
     }
 
-    const { snippet: bodySnippet, lineNumber } = buildBodySnippetAndLine(rec.bodyText, parsed.text);
+    const { snippet: bodySnippet, lineNumber: fallbackLineNumber } = buildBodySnippetAndLine(rec.bodyText, parsedTerms);
+    const resolvedLineNumber = ftsHit?.lineNumber ?? fallbackLineNumber;
+    const ftsSnippetMatchesAny =
+      Boolean(ftsHit?.snippet) &&
+      (parsedTerms.length === 0 || findFirstTermIndex(ftsHit!.snippet, parsedTerms).index >= 0);
     const resolvedSnippet =
-      (ftsHit?.snippet && (!parsed.text || ftsHit.snippet.toLowerCase().includes(lowerText))
-        ? ftsHit.snippet
-        : bodySnippet) ||
+      (ftsSnippetMatchesAny ? ftsHit!.snippet : bodySnippet) ||
       ftsHit?.snippet ||
       (rec.frontmatterTokens ? rec.frontmatterTokens.slice(0, 120) : rec.relPath);
+    const resolvedMatches = ftsHit?.matches && ftsHit.matches.length > 0 ? ftsHit.matches : undefined;
 
     const fileHit: ProjectSearchFileHit = {
       relPath: rec.relPath,
@@ -304,7 +381,8 @@ export function searchProject(
       ext,
       title,
       snippet: resolvedSnippet,
-      ...(lineNumber ? { lineNumber } : {}),
+      ...(resolvedLineNumber ? { lineNumber: resolvedLineNumber } : {}),
+      ...(resolvedMatches ? { matches: resolvedMatches } : {}),
       ...(page ? { page } : {}),
       ...(rec.sidecarRelPath ? { matchedCompanion: true } : {}),
       mtimeMs: rec.mtimeMs,
@@ -320,6 +398,9 @@ export function searchProject(
       title: ftsHit?.title || title,
       ext,
       snippet: resolvedSnippet,
+      score,
+      ...(resolvedLineNumber ? { lineNumber: resolvedLineNumber } : {}),
+      ...(resolvedMatches ? { matches: resolvedMatches } : {}),
       ...(page ? { page } : {}),
       ...(rec.sidecarRelPath ? { matchedCompanion: true } : {}),
       ...(rec.mtimeMs ? { mtimeMs: rec.mtimeMs } : {}),
@@ -398,7 +479,7 @@ export function listProjectBacklinks(
     if (!rec.outboundLinks || rec.outboundLinks.length === 0) continue;
     const hitLink = rec.outboundLinks.find((lnk) => linkTargetsFile(rec.relPath, lnk, targetRelPath));
     if (!hitLink) continue;
-    const { snippet } = buildBodySnippetAndLine(rec.bodyText, hitLink);
+    const { snippet } = buildBodySnippetAndLine(rec.bodyText, [hitLink]);
     out.push({
       relPath: rec.relPath,
       name: rec.name ?? basename(rec.relPath),

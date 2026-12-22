@@ -39,6 +39,8 @@ import {
   DOCS_MAKE_DOCX_SPEC,
   DOCS_MAKE_PPTX_SPEC,
   DOCS_MAKE_XLSX_SPEC,
+  DOCS_READ_DOCX_SPEC,
+  DOCS_READ_PPTX_SPEC,
   DOCS_READ_SHEET_SPEC,
   DOCS_RENDER_PDF_SPEC,
 } from '../office-docs-tools';
@@ -185,6 +187,8 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     // Office Deliverables
     DOCS_INSPECT_PDF_SPEC,
     DOCS_READ_SHEET_SPEC,
+    DOCS_READ_DOCX_SPEC,
+    DOCS_READ_PPTX_SPEC,
     DOCS_MAKE_XLSX_SPEC,
     DOCS_MAKE_DOCX_SPEC,
     DOCS_MAKE_PPTX_SPEC,

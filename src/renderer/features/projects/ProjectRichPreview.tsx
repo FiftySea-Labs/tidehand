@@ -270,9 +270,91 @@ export function ProjectRichPreview(props: {
       {/* Office DOCX Preview */}
       <Match when={props.richPreview?.previewKind === 'docx' && props.richPreview?.docx}>
         <div class="project-l2-card">
-          <For each={props.richPreview?.docx?.paragraphs ?? []}>
-            {(para) => <p style={{ margin: '0 0 10px', 'line-height': 1.65 }}>{para}</p>}
-          </For>
+          <Show
+            when={(props.richPreview?.docx?.blocks?.length ?? 0) > 0}
+            fallback={
+              <For each={props.richPreview?.docx?.paragraphs ?? []}>
+                {(para) => <p style={{ margin: '0 0 10px', 'line-height': 1.65 }}>{para}</p>}
+              </For>
+            }
+          >
+            <For each={props.richPreview?.docx?.blocks ?? []}>
+              {(block) => (
+                <Switch>
+                  <Match when={block.kind === 'heading'}>
+                    <div
+                      style={{
+                        margin: '14px 0 8px',
+                        'font-weight': 600,
+                        'font-size':
+                          block.kind === 'heading' && block.level === 1
+                            ? '1.25rem'
+                            : block.kind === 'heading' && block.level === 2
+                              ? '1.1rem'
+                              : '1rem',
+                        'line-height': 1.4,
+                      }}
+                    >
+                      {block.kind === 'heading' ? block.text : ''}
+                    </div>
+                  </Match>
+                  <Match when={block.kind === 'table'}>
+                    <div style={{ 'overflow-x': 'auto', margin: '10px 0' }}>
+                      <table class="project-csv-table">
+                        <tbody>
+                          <For each={block.kind === 'table' ? block.rows : []}>
+                            {(row, rowIdx) => (
+                              <tr>
+                                <For each={row}>
+                                  {(cell) =>
+                                    block.kind === 'table' && block.hasHeaderRow && rowIdx() === 0 ? (
+                                      <th>{cell}</th>
+                                    ) : (
+                                      <td>{cell}</td>
+                                    )
+                                  }
+                                </For>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </div>
+                  </Match>
+                  <Match when={block.kind === 'comment'}>
+                    <div
+                      class="project-conv-meta"
+                      style={{
+                        margin: '8px 0',
+                        'padding-left': '10px',
+                        'border-left': '2px solid var(--border-strong, var(--line))',
+                      }}
+                    >
+                      {block.kind === 'comment' ? (block.author ? `[${block.author}] ${block.text}` : block.text) : ''}
+                    </div>
+                  </Match>
+                  <Match when={block.kind === 'paragraph'}>
+                    <p
+                      style={{
+                        margin: '0 0 10px',
+                        'line-height': 1.65,
+                        'padding-left':
+                          block.kind === 'paragraph' && block.listLevel !== undefined
+                            ? `${(block.listLevel + 1) * 14}px`
+                            : undefined,
+                      }}
+                    >
+                      {block.kind === 'paragraph'
+                        ? block.listLevel !== undefined
+                          ? `• ${block.text}`
+                          : block.text
+                        : ''}
+                    </p>
+                  </Match>
+                </Switch>
+              )}
+            </For>
+          </Show>
         </div>
       </Match>
 
@@ -284,9 +366,38 @@ export function ProjectRichPreview(props: {
               <div class="project-l2-card">
                 <div class="project-conv-meta" style={{ 'margin-bottom': '6px' }}>
                   Slide {slide.index}
+                  {props.richPreview?.pptx?.totalSlides ? ` / ${props.richPreview.pptx.totalSlides}` : ''}
                   {slide.title ? ` · ${slide.title}` : ''}
+                  {slide.imageCount ? ` · ${slide.imageCount} img` : ''}
                 </div>
                 <For each={slide.lines}>{(line) => <p style={{ margin: '0 0 6px' }}>{line}</p>}</For>
+                <For each={slide.tables ?? []}>
+                  {(rows) => (
+                    <div style={{ 'overflow-x': 'auto', margin: '8px 0' }}>
+                      <table class="project-csv-table">
+                        <tbody>
+                          <For each={rows}>
+                            {(row) => (
+                              <tr>
+                                <For each={row}>{(cell) => <td>{cell}</td>}</For>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </For>
+                <Show when={slide.notes}>
+                  <details style={{ 'margin-top': '8px' }}>
+                    <summary class="project-conv-meta" style={{ cursor: 'pointer' }}>
+                      Notes
+                    </summary>
+                    <p class="project-conv-meta" style={{ margin: '6px 0 0', 'white-space': 'pre-wrap' }}>
+                      {slide.notes}
+                    </p>
+                  </details>
+                </Show>
               </div>
             )}
           </For>

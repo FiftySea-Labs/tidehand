@@ -94,6 +94,8 @@ export const WORKSPACE_READ_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   'code_references',
   'docs_inspect_pdf',
   'docs_read_sheet',
+  'docs_read_docx',
+  'docs_read_pptx',
   'read_tool_result',
   'attach_file',
   'read_skill',

@@ -47,11 +47,11 @@ describe('Wave 2A: migration backup skip classifier (fail-closed)', () => {
     );
   });
 
-  it('actually skips pre-migration backup when upgrading v18 -> v19 (additive indexes only)', () => {
+  it('creates pre-migration backup when upgrading to Migration 21 (virtual FTS5 table & rebuild)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'tidehand-wave2a-skip-backup-'));
     try {
       const first = openWorkspace(dir);
-      first.db!.exec('PRAGMA user_version = 18;');
+      first.db!.exec('PRAGMA user_version = 20;');
       first.close();
 
       const backupsDir = join(dir, 'backups');
@@ -59,8 +59,12 @@ describe('Wave 2A: migration backup skip classifier (fail-closed)', () => {
 
       const upgraded = openWorkspace(dir);
       try {
-        assert.equal((upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 20);
-        assert.equal(existsSync(backupsDir), false, 'Additive-only v18 -> v20 must skip VACUUM INTO backup');
+        assert.equal((upgraded.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 21);
+        assert.equal(
+          existsSync(backupsDir),
+          true,
+          'Non-additive Migration 21 (CREATE VIRTUAL TABLE + DELETE) must trigger fail-closed backup',
+        );
       } finally {
         upgraded.close();
       }

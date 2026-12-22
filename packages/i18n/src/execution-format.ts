@@ -35,6 +35,8 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   generate_image: { zh: '生成图片', en: 'Generate image' },
   docs_inspect_pdf: { zh: '解析 PDF 文档', en: 'Inspect PDF document' },
   docs_read_sheet: { zh: '读取电子表格', en: 'Read spreadsheet' },
+  docs_read_docx: { zh: '读取 Word 文档', en: 'Read Word document' },
+  docs_read_pptx: { zh: '读取 PPT 演示文稿', en: 'Read PowerPoint deck' },
   docs_make_xlsx: { zh: '生成 Excel 表格', en: 'Create Excel spreadsheet' },
   docs_make_docx: { zh: '生成 Word 文档', en: 'Create Word document' },
   docs_make_pptx: { zh: '生成 PPT 演示文稿', en: 'Create PowerPoint deck' },

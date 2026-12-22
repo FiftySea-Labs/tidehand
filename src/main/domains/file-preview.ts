@@ -183,11 +183,59 @@ export function buildUnifiedFilePreview(
       return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
     }
     try {
-      const maxParas = thumbnail ? 8 : isRemote ? 100 : 120;
-      const docx = previewDocxBuffer(new Uint8Array(bytes), maxParas);
-      if (thumbnail || isRemote) {
-        const maxLen = thumbnail ? 200 : 2000;
-        docx.paragraphs = docx.paragraphs.map((p) => (p.length > maxLen ? `${p.slice(0, maxLen)}…` : p));
+      const maxBlocks = thumbnail ? 8 : isRemote ? 200 : 400;
+      const docx = previewDocxBuffer(new Uint8Array(bytes), maxBlocks);
+      if (thumbnail) {
+        return {
+          previewKind: 'docx',
+          docx: {
+            paragraphs: docx.paragraphs.slice(0, 8).map((p) => (p.length > 200 ? `${p.slice(0, 200)}…` : p)),
+            truncated: docx.truncated || docx.paragraphs.length > 8,
+            totalBlocks: docx.totalBlocks,
+          },
+        };
+      }
+      if (isRemote) {
+        const REMOTE_DOCX_CHAR_BUDGET = 220_000;
+        let used = 0;
+        const trimmedBlocks: typeof docx.blocks = [];
+        const trimmedParas: string[] = [];
+        let truncatedByBudget = docx.truncated;
+        for (const block of docx.blocks) {
+          const approxLen =
+            block.kind === 'table' ? block.rows.reduce((sum, r) => sum + r.join(' | ').length, 0) : block.text.length;
+          if (trimmedBlocks.length > 0 && used + approxLen > REMOTE_DOCX_CHAR_BUDGET) {
+            truncatedByBudget = true;
+            break;
+          }
+          if (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'comment') {
+            const text = block.text.length > 2000 ? `${block.text.slice(0, 2000)}…` : block.text;
+            trimmedBlocks.push({ ...block, text });
+            trimmedParas.push(
+              block.kind === 'comment'
+                ? block.author
+                  ? `[Comment · ${block.author}] ${text}`
+                  : `[Comment] ${text}`
+                : text,
+            );
+          } else {
+            const rows = block.rows
+              .slice(0, 40)
+              .map((r) => r.slice(0, 20).map((c) => (c.length > 400 ? `${c.slice(0, 400)}…` : c)));
+            trimmedBlocks.push({ ...block, rows });
+            for (const row of rows) trimmedParas.push(row.join(' | '));
+          }
+          used += approxLen;
+        }
+        return {
+          previewKind: 'docx',
+          docx: {
+            paragraphs: trimmedParas,
+            blocks: trimmedBlocks,
+            truncated: truncatedByBudget,
+            totalBlocks: docx.totalBlocks,
+          },
+        };
       }
       return { previewKind: 'docx', docx };
     } catch {
@@ -200,18 +248,55 @@ export function buildUnifiedFilePreview(
       return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
     }
     try {
-      const maxSlides = thumbnail ? 2 : isRemote ? 32 : 40;
+      const maxSlides = thumbnail ? 2 : isRemote ? 80 : 120;
       const pptx = previewPptxBuffer(new Uint8Array(bytes), maxSlides);
-      if (thumbnail || isRemote) {
-        const maxTitle = thumbnail ? 120 : 300;
-        const maxLine = thumbnail ? 160 : 600;
-        pptx.slides = pptx.slides.map((s) => ({
-          ...s,
-          title: s.title.slice(0, maxTitle),
-          lines: s.lines
-            .slice(0, thumbnail ? 5 : s.lines.length)
-            .map((l) => (l.length > maxLine ? `${l.slice(0, maxLine)}…` : l)),
-        }));
+      if (thumbnail) {
+        return {
+          previewKind: 'pptx',
+          pptx: {
+            slides: pptx.slides.map((s) => ({
+              index: s.index,
+              title: s.title.slice(0, 120),
+              lines: s.lines.slice(0, 5).map((l) => (l.length > 160 ? `${l.slice(0, 160)}…` : l)),
+            })),
+            truncated: pptx.truncated,
+            totalSlides: pptx.totalSlides,
+          },
+        };
+      }
+      if (isRemote) {
+        const REMOTE_PPTX_CHAR_BUDGET = 220_000;
+        let used = 0;
+        const slides: typeof pptx.slides = [];
+        let truncatedByBudget = pptx.truncated;
+        for (const s of pptx.slides) {
+          const title = s.title.slice(0, 300);
+          const lines = s.lines.map((l) => (l.length > 600 ? `${l.slice(0, 600)}…` : l));
+          const notes = s.notes ? (s.notes.length > 1200 ? `${s.notes.slice(0, 1200)}…` : s.notes) : undefined;
+          const tables = s.tables
+            ?.slice(0, 4)
+            .map((t) =>
+              t.slice(0, 20).map((r) => r.slice(0, 12).map((c) => (c.length > 240 ? `${c.slice(0, 240)}…` : c))),
+            );
+          const est = title.length + lines.reduce((a, b) => a + b.length, 0) + (notes?.length ?? 0);
+          if (slides.length > 0 && used + est > REMOTE_PPTX_CHAR_BUDGET) {
+            truncatedByBudget = true;
+            break;
+          }
+          slides.push({
+            index: s.index,
+            title,
+            lines,
+            ...(tables && tables.length > 0 ? { tables } : {}),
+            ...(notes ? { notes } : {}),
+            ...(s.imageCount ? { imageCount: s.imageCount } : {}),
+          });
+          used += est;
+        }
+        return {
+          previewKind: 'pptx',
+          pptx: { slides, truncated: truncatedByBudget, totalSlides: pptx.totalSlides },
+        };
       }
       return { previewKind: 'pptx', pptx };
     } catch {

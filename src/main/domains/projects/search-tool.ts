@@ -21,7 +21,9 @@ export const projectSearchToolSchema = z.strictObject({
     .trim()
     .min(1)
     .max(200)
-    .describe('Full-text search query (supports English, code identifiers, and 1-2+ char CJK phrases).'),
+    .describe(
+      'Full-text search query (whitespace-separated terms match with AND across the document; use quotes for exact phrases; supports #tag, in:dir, ext:pdf, date:2026-01..2026-03, year:>=2024).',
+    ),
   projectId: z
     .string()
     .trim()
@@ -34,6 +36,20 @@ export const projectSearchToolSchema = z.strictObject({
     .max(6)
     .optional()
     .describe('Optional file kind filter (defaults to all indexed project files).'),
+  dateFrom: z
+    .string()
+    .trim()
+    .min(4)
+    .max(20)
+    .optional()
+    .describe('Optional inclusive start date filter (YYYY, YYYY-MM, or YYYY-MM-DD).'),
+  dateTo: z
+    .string()
+    .trim()
+    .min(4)
+    .max(20)
+    .optional()
+    .describe('Optional inclusive end date filter (YYYY, YYYY-MM, or YYYY-MM-DD).'),
   limit: z
     .number()
     .int()
@@ -47,7 +63,7 @@ export const PROJECT_SEARCH_SPEC = defineBuiltinTool({
   name: 'project_search',
   domain: 'workspace',
   description:
-    'Search across indexed files in the active Project (or linked Projects in an owner 1:1 BOT conversation) using host-local FTS5 full-text search (Markdown, text, CSV, code, companion notes, OCR/audio transcripts, and parsed PDF pages).',
+    'Search across indexed files in the active Project (or linked Projects in an owner 1:1 BOT conversation) using host-local chunked FTS5 search (multi-term AND, date/numeric range filters, Markdown up to 4 MiB with exact line numbers, DOCX/PPTX, CSV, code, companion notes, OCR/audio transcripts, and parsed PDF pages).',
   searchAlias: 'project_search project search fulltext find documents pdf notes',
   schema: projectSearchToolSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -144,6 +160,8 @@ export async function executeProjectSearchTool(params: {
       project: targetProject,
       query: parsed.query,
       kinds: parsed.kinds as ProjectSearchKind[] | undefined,
+      dateFrom: parsed.dateFrom,
+      dateTo: parsed.dateTo,
       limit,
       excludedSubdirs: access.excludedSubdirs,
     });
@@ -162,6 +180,8 @@ export async function executeProjectSearchTool(params: {
       project: access.project,
       query: parsed.query,
       kinds: parsed.kinds as ProjectSearchKind[] | undefined,
+      dateFrom: parsed.dateFrom,
+      dateTo: parsed.dateTo,
       limit,
       excludedSubdirs: access.excludedSubdirs,
     });
@@ -183,6 +203,8 @@ export async function executeProjectSearchTool(params: {
       project: prj,
       query: parsed.query,
       kinds: parsed.kinds as ProjectSearchKind[] | undefined,
+      dateFrom: parsed.dateFrom,
+      dateTo: parsed.dateTo,
       limit,
       excludedSubdirs: [],
     });

@@ -353,13 +353,93 @@ export function MobileProjectRichPreview(props: {
   }
 
   if (preview?.previewKind === 'docx' && preview.docx) {
+    const blocks = Array.isArray(preview.docx.blocks) && preview.docx.blocks.length > 0 ? preview.docx.blocks : null;
     return (
       <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, gap: 10 }]}>
-        {(Array.isArray(preview.docx.paragraphs) ? preview.docx.paragraphs : []).map((p, idx) => (
-          <Text key={`dp-${idx}`} selectable style={[styles.prose, { color: c.text }]}>
-            {p}
-          </Text>
-        ))}
+        {blocks
+          ? blocks.map((block, idx) => {
+              if (block.kind === 'heading') {
+                return (
+                  <Text
+                    key={`db-${idx}`}
+                    selectable
+                    style={[
+                      styles.title,
+                      {
+                        color: c.text,
+                        fontSize: block.level === 1 ? 19 : block.level === 2 ? 17 : 15,
+                        marginTop: idx > 0 ? 6 : 0,
+                      },
+                    ]}
+                  >
+                    {block.text}
+                  </Text>
+                );
+              }
+              if (block.kind === 'table') {
+                return (
+                  <ScrollView key={`db-${idx}`} horizontal showsHorizontalScrollIndicator={false}>
+                    <View style={{ gap: 4 }}>
+                      {block.rows.map((row, rIdx) => (
+                        <View
+                          key={`dbr-${rIdx}`}
+                          style={{
+                            flexDirection: 'row',
+                            borderBottomWidth: 1,
+                            borderBottomColor: c.border,
+                            paddingVertical: 4,
+                            gap: 12,
+                          }}
+                        >
+                          {row.map((cell, cIdx) => (
+                            <Text
+                              key={`dbc-${cIdx}`}
+                              selectable
+                              style={[
+                                styles.prose,
+                                {
+                                  color: c.text,
+                                  minWidth: 72,
+                                  fontWeight: block.hasHeaderRow && rIdx === 0 ? '600' : '400',
+                                },
+                              ]}
+                            >
+                              {cell}
+                            </Text>
+                          ))}
+                        </View>
+                      ))}
+                    </View>
+                  </ScrollView>
+                );
+              }
+              if (block.kind === 'comment') {
+                return (
+                  <View key={`db-${idx}`} style={{ borderLeftWidth: 2, borderLeftColor: c.border, paddingLeft: 10 }}>
+                    <Text selectable style={[styles.meta, { color: c.muted }]}>
+                      {block.author ? `[${block.author}] ${block.text}` : block.text}
+                    </Text>
+                  </View>
+                );
+              }
+              return (
+                <Text
+                  key={`db-${idx}`}
+                  selectable
+                  style={[
+                    styles.prose,
+                    { color: c.text, paddingLeft: block.listLevel !== undefined ? (block.listLevel + 1) * 10 : 0 },
+                  ]}
+                >
+                  {block.listLevel !== undefined ? `• ${block.text}` : block.text}
+                </Text>
+              );
+            })
+          : (Array.isArray(preview.docx.paragraphs) ? preview.docx.paragraphs : []).map((p, idx) => (
+              <Text key={`dp-${idx}`} selectable style={[styles.prose, { color: c.text }]}>
+                {p}
+              </Text>
+            ))}
       </View>
     );
   }
@@ -368,15 +448,52 @@ export function MobileProjectRichPreview(props: {
     return (
       <View style={styles.root}>
         {(Array.isArray(preview.pptx.slides) ? preview.pptx.slides : []).map((slide) => (
-          <View key={slide.index} style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
+          <View
+            key={slide.index}
+            style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, gap: 6 }]}
+          >
             <Text style={[styles.meta, { color: c.muted }]}>
-              #{slide.index} {slide.title ? `· ${slide.title}` : ''}
+              #{slide.index}
+              {preview.pptx?.totalSlides ? ` / ${preview.pptx.totalSlides}` : ''}
+              {slide.title ? ` · ${slide.title}` : ''}
+              {slide.imageCount ? ` · ${slide.imageCount} img` : ''}
             </Text>
             {(Array.isArray(slide.lines) ? slide.lines : []).map((line, i) => (
               <Text key={`sl-${slide.index}-${i}`} selectable style={[styles.prose, { color: c.text }]}>
                 {line}
               </Text>
             ))}
+            {(Array.isArray(slide.tables) ? slide.tables : []).map((rows, tIdx) => (
+              <ScrollView key={`st-${slide.index}-${tIdx}`} horizontal showsHorizontalScrollIndicator={false}>
+                <View style={{ gap: 4 }}>
+                  {rows.map((row, rIdx) => (
+                    <View
+                      key={`str-${rIdx}`}
+                      style={{
+                        flexDirection: 'row',
+                        borderBottomWidth: 1,
+                        borderBottomColor: c.border,
+                        paddingVertical: 4,
+                        gap: 12,
+                      }}
+                    >
+                      {row.map((cell, cIdx) => (
+                        <Text key={`stc-${cIdx}`} selectable style={[styles.prose, { color: c.text, minWidth: 68 }]}>
+                          {cell}
+                        </Text>
+                      ))}
+                    </View>
+                  ))}
+                </View>
+              </ScrollView>
+            ))}
+            {slide.notes ? (
+              <View style={{ borderLeftWidth: 2, borderLeftColor: c.border, paddingLeft: 10, marginTop: 4 }}>
+                <Text selectable style={[styles.meta, { color: c.muted }]}>
+                  {slide.notes}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ))}
       </View>

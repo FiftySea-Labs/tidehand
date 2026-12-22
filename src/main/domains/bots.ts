@@ -1226,6 +1226,7 @@ export function createBots(
       sessionId?: string;
       excludeSessionId?: string;
       after?: string;
+      before?: string;
       limit?: number;
       principalPolicy?: PrincipalAclPolicy;
     },
