@@ -27,8 +27,7 @@ Real-world iOS usage uncovered four coupled issues across TideHand's mobile atta
 ### 2.1 Mobile Picker Modal-Dismiss Coordination, Reentrancy Guard & Error Toasts
 
 - **Modal dismiss handoff (`apps/mobile/src/components/bot-chat/BotChatScreenModals.tsx`)**:
-  - When `BotAttachSheet` triggers `onPickAttachment(kind)` for any native modal picker (`'file'`, `'library'`, `'camera'`), close `BotAttachSheet` (`setShowAttachSheet(false)`) and schedule `onPickAttachment(kind)` via `queueModalAfterDismiss(...)` so UIKit completes `<SafeModal>` dismissal before `UIDocumentPickerViewController`, `PHPickerViewController`, or `UIImagePickerController` presents.
-  - `'clipboard'` (non-modal) continues to run immediately after closing the sheet.
+  - When `BotAttachSheet` triggers `onPickAttachment(kind)` for any native modal picker or system pasteboard read (`'file'`, `'library'`, `'camera'`, `'clipboard'`), close `BotAttachSheet` (`setShowAttachSheet(false)`) and schedule `onPickAttachment(kind)` via `queueModalAfterDismiss(...)` so UIKit completes `<SafeModal>` dismissal before `UIDocumentPickerViewController`, `PHPickerViewController`, `UIImagePickerController`, or the iOS 16+ system paste permission alert presents.
 - **In-flight picker guard (`apps/mobile/src/features/media/pickerClient.ts`)**:
   - Maintain module-level single-flight guards for document picking and media picking so rapid double-taps cannot launch concurrent native pickers.
   - Normalize native `PickingInProgress` errors into a typed error code (`DOCUMENT_PICKER_BUSY`) and keep permission denials typed (`CAMERA_PERMISSION_DENIED`, `PHOTO_PERMISSION_DENIED`).

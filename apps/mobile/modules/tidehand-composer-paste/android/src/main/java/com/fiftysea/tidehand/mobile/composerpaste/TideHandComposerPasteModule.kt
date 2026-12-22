@@ -1,6 +1,7 @@
 package com.fiftysea.tidehand.mobile.composerpaste
 
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -14,6 +15,7 @@ import androidx.core.view.ContentInfoCompat
 import androidx.core.view.OnReceiveContentListener
 import androidx.core.view.ViewCompat
 import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -28,6 +30,97 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TideHandComposerPasteModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("TideHandComposerPaste")
+
+    // Streams the first clipboard image content:// URI straight into cacheDir/tidehand-paste/
+    // without ImageDecoder/HARDWARE Bitmap decoding, PNG re-encoding, or Base64 bridge copies.
+    AsyncFunction("readClipboardImageToFileAsync") { maxBytes: Double, promise: Promise ->
+      val reactContext = appContext.reactContext
+      if (reactContext == null) {
+        promise.resolve(mapOf("status" to "empty"))
+        return@AsyncFunction
+      }
+      val limitBytes = if (maxBytes > 0) maxBytes.toLong().coerceAtLeast(1024L) else DEFAULT_MAX_BYTES
+      TideHandComposerPasteView.pruneStaleTempFilesOnce(reactContext.applicationContext)
+
+      TideHandComposerPasteView.sharedIoExecutor.execute {
+        try {
+          val manager = reactContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+          val hasImage = try {
+            manager?.primaryClipDescription?.hasMimeType("image/*") == true
+          } catch (_: Throwable) {
+            false
+          }
+          if (!hasImage || manager == null) {
+            promise.resolve(mapOf("status" to "empty"))
+            return@execute
+          }
+
+          val clip = try {
+            manager.primaryClip
+          } catch (err: Throwable) {
+            promise.resolve(
+              mapOf(
+                "status" to "error",
+                "error" to mapOf(
+                  "code" to "READ_FAILED",
+                  "message" to (err.message ?: "Failed to read clipboard."),
+                ),
+              ),
+            )
+            return@execute
+          }
+          if (clip == null || clip.itemCount <= 0) {
+            promise.resolve(mapOf("status" to "empty"))
+            return@execute
+          }
+
+          var targetUri: Uri? = null
+          val maxInspect = minOf(clip.itemCount, TideHandComposerPasteView.MAX_PASTE_ITEMS_PER_ACTION)
+          for (i in 0 until maxInspect) {
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            if (!"content".equals(uri.scheme, ignoreCase = true)) continue
+            val mime = try {
+              reactContext.contentResolver.getType(uri)?.trim()?.lowercase()
+            } catch (_: Throwable) {
+              null
+            }
+            if (mime != null && mime.startsWith("image/")) {
+              targetUri = uri
+              break
+            }
+          }
+
+          val imageUri = targetUri
+          if (imageUri == null) {
+            promise.resolve(mapOf("status" to "empty"))
+            return@execute
+          }
+
+          val (copied, error) = TideHandComposerPasteView.copySingleContentUriToCache(
+            context = reactContext,
+            uri = imageUri,
+            limitBytes = limitBytes,
+          )
+          if (copied != null) {
+            promise.resolve(mapOf("status" to "ok", "file" to copied))
+          } else if (error != null) {
+            promise.resolve(mapOf("status" to "error", "error" to error))
+          } else {
+            promise.resolve(mapOf("status" to "empty"))
+          }
+        } catch (err: Throwable) {
+          promise.resolve(
+            mapOf(
+              "status" to "error",
+              "error" to mapOf(
+                "code" to "READ_FAILED",
+                "message" to (err.message ?: "Failed to read clipboard image."),
+              ),
+            ),
+          )
+        }
+      }
+    }
 
     View(TideHandComposerPasteView::class) {
       Prop("enabled") { view: TideHandComposerPasteView, enabled: Boolean? ->
@@ -76,7 +169,8 @@ class TideHandComposerPasteView(
     if (mediaContent != null) {
       val uris = extractContentUris(mediaContent)
       if (uris.isNotEmpty()) {
-        copyUrisInBackground(uris, maxBytes)
+        // Retain `mediaContent` until background copying finishes so temporary URI grants are not GC-released early.
+        copyUrisInBackground(uris, maxBytes, mediaContent)
       }
     }
     // Always return remaining text/URLs so plain-text paste works untouched.
@@ -193,129 +287,38 @@ class TideHandComposerPasteView(
     return out
   }
 
-  private fun resolveDisplayName(uri: Uri, fallbackExt: String): String {
-    var displayName: String? = null
-    try {
-      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-          if (idx >= 0) displayName = cursor.getString(idx)
-        }
-      }
-    } catch (_: Throwable) {
-      // Fall back to generated name.
-    }
-    val safeExt = fallbackExt.replace(Regex("[^A-Za-z0-9]"), "").ifEmpty { "bin" }
-    val generated = "pasted-${System.currentTimeMillis()}.$safeExt"
-    val raw = displayName?.trim().orEmpty()
-    if (
-      raw.isEmpty() ||
-      raw == "." ||
-      raw == ".." ||
-      raw.contains('/') ||
-      raw.contains('\\') ||
-      raw.contains('\u0000')
-    ) {
-      return generated
-    }
-    val safe = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
-    if (
-      safe.isEmpty() ||
-      safe == "." ||
-      safe == ".." ||
-      safe.startsWith(".") ||
-      safe.contains("..") ||
-      safe.all { it == '.' || it == '_' || it == '-' }
-    ) {
-      return generated
-    }
-    return if (safe.contains('.')) safe else "$safe.$safeExt"
-  }
-
-  private fun copyUrisInBackground(uris: List<Uri>, limitBytes: Long) {
+  private fun copyUrisInBackground(
+    uris: List<Uri>,
+    limitBytes: Long,
+    retainedPayload: ContentInfoCompat? = null,
+  ) {
     val boundedUris = uris.take(MAX_PASTE_ITEMS_PER_ACTION)
     sharedIoExecutor.execute {
-      val resolver = context.contentResolver
       val copied = ArrayList<Map<String, Any>>()
       var firstError: Map<String, Any>? = null
-
-      for (uri in boundedUris) {
-        val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-          ?: if (mimeType.startsWith("image/")) "png" else "bin"
-        val fileName = resolveDisplayName(uri, ext)
-
-        val destDir = File(File(context.cacheDir, "tidehand-paste"), UUID.randomUUID().toString())
-        destDir.mkdirs()
-        val destFile = File(destDir, fileName)
-
-        try {
-          val inputStream = resolver.openInputStream(uri)
-          if (inputStream == null) {
-            destDir.deleteRecursively()
-            if (firstError == null) {
-              firstError = mapOf(
-                "code" to "READ_FAILED",
-                "message" to "Unable to open pasted content URI.",
-                "fileName" to fileName,
-              )
-            }
-            continue
+      try {
+        // Keep `retainedPayload` strongly reachable for the duration of the copy.
+        @Suppress("UNUSED_VARIABLE")
+        val keepAlive = retainedPayload
+        for (uri in boundedUris) {
+          val (fileEntry, errEntry) = copySingleContentUriToCache(context, uri, limitBytes)
+          if (fileEntry != null) {
+            copied.add(fileEntry)
+          } else if (errEntry != null && firstError == null) {
+            firstError = errEntry
           }
-
-          var totalRead = 0L
-          var overflow = false
-          val buffer = ByteArray(16 * 1024)
-          inputStream.use { input ->
-            FileOutputStream(destFile).use { output ->
-              while (true) {
-                val n = input.read(buffer)
-                if (n <= 0) break
-                totalRead += n
-                if (totalRead > limitBytes) {
-                  overflow = true
-                  break
-                }
-                output.write(buffer, 0, n)
-              }
-            }
-          }
-
-          if (overflow) {
-            destDir.deleteRecursively()
-            if (firstError == null) {
-              firstError = mapOf(
-                "code" to "FILE_TOO_LARGE",
-                "message" to "Pasted file exceeds size limit.",
-                "fileName" to fileName,
-                "bytes" to totalRead,
-                "maxBytes" to limitBytes,
-              )
-            }
-            continue
-          }
-
-          copied.add(
-            mapOf(
-              "uri" to Uri.fromFile(destFile).toString(),
-              "name" to fileName,
-              "mimeType" to mimeType,
-              "bytes" to totalRead,
-            ),
+        }
+      } catch (err: Throwable) {
+        if (firstError == null) {
+          firstError = mapOf(
+            "code" to "READ_FAILED",
+            "message" to (err.message ?: "Failed to read pasted file."),
           )
-        } catch (err: Throwable) {
-          destDir.deleteRecursively()
-          if (firstError == null) {
-            firstError = mapOf(
-              "code" to "READ_FAILED",
-              "message" to (err.message ?: "Failed to read pasted file."),
-              "fileName" to fileName,
-            )
-          }
         }
       }
 
       mainHandler.post {
+        if (!isAttachedToWindow) return@post
         if (copied.isNotEmpty()) {
           onPasteFiles(mapOf("files" to copied))
         }
@@ -327,20 +330,146 @@ class TideHandComposerPasteView(
   }
 
   companion object {
-    private const val MAX_PASTE_ITEMS_PER_ACTION = 10
+    internal const val MAX_PASTE_ITEMS_PER_ACTION = 10
     private val SUPPORTED_MIME_TYPES = arrayOf("image/*", "video/*", "audio/*", "application/*")
     private val SUPPORTED_MIME_PREFIXES = arrayOf("image/", "video/", "audio/", "application/")
     private const val STALE_TEMP_MAX_AGE_MS = 24L * 60L * 60L * 1000L
     private val stalePruneStarted = AtomicBoolean(false)
 
     // Shared daemon executor avoids leaking a native thread per TideHandComposerPasteView instance.
-    private val sharedIoExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    internal val sharedIoExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
       Thread(runnable, "tidehand-composer-paste-io").apply {
         isDaemon = true
       }
     }
 
-    private fun pruneStaleTempFilesOnce(appContext: Context) {
+    internal fun resolveDisplayName(context: Context, uri: Uri, fallbackExt: String): String {
+      var displayName: String? = null
+      try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) displayName = cursor.getString(idx)
+          }
+        }
+      } catch (_: Throwable) {
+        // Fall back to generated name.
+      }
+      val safeExt = fallbackExt.replace(Regex("[^A-Za-z0-9]"), "").ifEmpty { "bin" }
+      val generated = "pasted-${System.currentTimeMillis()}.$safeExt"
+      val raw = displayName?.trim().orEmpty()
+      if (
+        raw.isEmpty() ||
+        raw == "." ||
+        raw == ".." ||
+        raw.contains('/') ||
+        raw.contains('\\') ||
+        raw.contains('\u0000')
+      ) {
+        return generated
+      }
+      val safe = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+      if (
+        safe.isEmpty() ||
+        safe == "." ||
+        safe == ".." ||
+        safe.startsWith(".") ||
+        safe.contains("..") ||
+        safe.all { it == '.' || it == '_' || it == '-' }
+      ) {
+        return generated
+      }
+      return if (safe.contains('.')) safe else "$safe.$safeExt"
+    }
+
+    internal fun copySingleContentUriToCache(
+      context: Context,
+      uri: Uri,
+      limitBytes: Long,
+    ): Pair<Map<String, Any>?, Map<String, Any>?> {
+      var destDir: File? = null
+      var fileName = "pasted-${System.currentTimeMillis()}.bin"
+      return try {
+        val resolver = context.contentResolver
+        val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+          ?: if (mimeType.startsWith("image/")) "png" else "bin"
+        fileName = resolveDisplayName(context, uri, ext)
+
+        val dir = File(File(context.cacheDir, "tidehand-paste"), UUID.randomUUID().toString())
+        destDir = dir
+        dir.mkdirs()
+        val destFile = File(dir, fileName)
+
+        val inputStream = resolver.openInputStream(uri)
+        if (inputStream == null) {
+          dir.deleteRecursively()
+          return null to mapOf(
+            "code" to "READ_FAILED",
+            "message" to "Unable to open pasted content URI.",
+            "fileName" to fileName,
+          )
+        }
+
+        var totalRead = 0L
+        var overflow = false
+        val buffer = ByteArray(16 * 1024)
+        inputStream.use { input ->
+          FileOutputStream(destFile).use { output ->
+            while (true) {
+              val n = input.read(buffer)
+              if (n <= 0) break
+              totalRead += n
+              if (totalRead > limitBytes) {
+                overflow = true
+                break
+              }
+              output.write(buffer, 0, n)
+            }
+          }
+        }
+
+        if (overflow) {
+          dir.deleteRecursively()
+          return null to mapOf(
+            "code" to "FILE_TOO_LARGE",
+            "message" to "Pasted file exceeds size limit.",
+            "fileName" to fileName,
+            "bytes" to totalRead,
+            "maxBytes" to limitBytes,
+          )
+        }
+
+        if (totalRead <= 0L) {
+          dir.deleteRecursively()
+          return null to mapOf(
+            "code" to "READ_FAILED",
+            "message" to "Pasted file is empty.",
+            "fileName" to fileName,
+          )
+        }
+
+        mapOf(
+          "uri" to Uri.fromFile(destFile).toString(),
+          "name" to fileName,
+          "mimeType" to mimeType,
+          "bytes" to totalRead,
+        ) to null
+      } catch (err: Throwable) {
+        try {
+          destDir?.deleteRecursively()
+        } catch (_: Throwable) {
+          // Best-effort temp cleanup.
+        }
+        null to mapOf(
+          "code" to "READ_FAILED",
+          "message" to (err.message ?: "Failed to read pasted file."),
+          "fileName" to fileName,
+        )
+      }
+    }
+
+    internal fun pruneStaleTempFilesOnce(appContext: Context) {
       if (!stalePruneStarted.compareAndSet(false, true)) return
       sharedIoExecutor.execute {
         try {

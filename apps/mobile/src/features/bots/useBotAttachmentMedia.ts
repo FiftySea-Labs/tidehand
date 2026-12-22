@@ -488,6 +488,15 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
         const code = err instanceof Error ? err.message : '';
         if (code === 'CLIPBOARD_NO_IMAGE') {
           flashNotice(tMobile(language, 'mobile.bots.noImageFoundInClipboard'), 'info');
+        } else if (code === 'CLIPBOARD_IMAGE_TOO_LARGE') {
+          flashNotice(
+            tMobile(language, 'mobile.bots.pastedFileTooLarge', {
+              maxMb: Math.round(MAX_PASTED_FILE_BYTES / (1024 * 1024)),
+            }),
+            'error',
+          );
+        } else if (code === 'CLIPBOARD_READ_FAILED') {
+          flashNotice(tMobile(language, 'mobile.bots.pasteReadFailed'), 'error');
         } else if (code === 'DOCUMENT_PICKER_BUSY') {
           flashNotice(tMobile(language, 'mobile.bots.documentPickerBusy'), 'info');
         } else {

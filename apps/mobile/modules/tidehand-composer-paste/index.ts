@@ -20,6 +20,15 @@ export interface PastedNativeError {
   maxBytes?: number;
 }
 
+export type NativeClipboardImageResult =
+  | { status: 'ok'; file: PastedNativeFile }
+  | { status: 'empty' }
+  | { status: 'error'; error: PastedNativeError };
+
+interface NativeComposerPasteModule {
+  readClipboardImageToFileAsync?: (maxBytes: number) => Promise<NativeClipboardImageResult | null | undefined>;
+}
+
 interface NativePasteFilesEvent {
   nativeEvent?: {
     files?: PastedNativeFile[];
@@ -37,20 +46,54 @@ interface NativeComposerPasteViewProps extends ViewProps {
   onPasteError?: (event: NativePasteErrorEvent) => void;
 }
 
+let nativePasteModule: NativeComposerPasteModule | null = null;
 let NativeComposerPasteView: React.ComponentType<NativeComposerPasteViewProps> | null = null;
 if (Platform.OS === 'ios' || Platform.OS === 'android') {
   try {
-    const mod = requireOptionalNativeModule('TideHandComposerPaste');
+    const mod = requireOptionalNativeModule<NativeComposerPasteModule>('TideHandComposerPaste');
     if (mod) {
+      nativePasteModule = mod;
       NativeComposerPasteView = requireNativeViewManager<NativeComposerPasteViewProps>('TideHandComposerPaste');
     }
   } catch {
+    nativePasteModule = null;
     NativeComposerPasteView = null;
   }
 }
 
 export function isNativeComposerPasteAvailable(): boolean {
   return NativeComposerPasteView !== null;
+}
+
+/**
+ * Reads the first image on the OS clipboard directly into an isolated temporary file
+ * via native streaming I/O (zero full-bitmap PNG re-encoding or Base64 bridge transfer).
+ *
+ * Returns `null` when the running native binary predates `readClipboardImageToFileAsync`
+ * so callers can fall back gracefully over OTA.
+ */
+export async function readNativeClipboardImage(options?: {
+  maxBytes?: number;
+}): Promise<NativeClipboardImageResult | null> {
+  const fn = nativePasteModule?.readClipboardImageToFileAsync;
+  if (typeof fn !== 'function') {
+    return null;
+  }
+  const maxBytes =
+    typeof options?.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0
+      ? options.maxBytes
+      : DEFAULT_COMPOSER_PASTE_MAX_BYTES;
+  const raw = await fn(maxBytes);
+  if (!raw || typeof raw !== 'object' || typeof raw.status !== 'string') {
+    return { status: 'empty' };
+  }
+  if (raw.status === 'ok' && raw.file && typeof raw.file.uri === 'string') {
+    return { status: 'ok', file: raw.file };
+  }
+  if (raw.status === 'error' && raw.error && typeof raw.error.code === 'string') {
+    return { status: 'error', error: raw.error };
+  }
+  return { status: 'empty' };
 }
 
 export interface ComposerPasteViewProps {
