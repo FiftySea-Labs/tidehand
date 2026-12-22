@@ -1,0 +1,6 @@
+{
+  "name": "tidehand-doc-scanner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native multi-page document scanner using iOS VisionKit/PDFKit and Android ML Kit Document Scanner with zero-GMS camera fallback."
+}

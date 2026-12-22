@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="tidehand_widget_label">TideHand Quick Capture</string>
+  <string name="tidehand_widget_description">Capture a daily entry, voice note, document scan, or quick note.</string>
+  <string name="tidehand_widget_title_generic">Quick Capture</string>
+  <string name="tidehand_widget_status_captured">Captured today</string>
+  <string name="tidehand_widget_status_ready">Ready</string>
+  <string name="tidehand_widget_action_daily">Daily</string>
+  <string name="tidehand_widget_action_voice">Voice</string>
+  <string name="tidehand_widget_action_scan">Scan</string>
+  <string name="tidehand_widget_action_note">Note</string>
+</resources>

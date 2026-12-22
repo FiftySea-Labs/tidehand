@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="tidehand_widget_label">搭把手快捷速记</string>
+  <string name="tidehand_widget_description">一键记录今日日记、语音速记、文档扫描或新建笔记。</string>
+  <string name="tidehand_widget_title_generic">快捷速记</string>
+  <string name="tidehand_widget_status_captured">今日已记录</string>
+  <string name="tidehand_widget_status_ready">待记录</string>
+  <string name="tidehand_widget_action_daily">今日日记</string>
+  <string name="tidehand_widget_action_voice">语音速记</string>
+  <string name="tidehand_widget_action_scan">文档扫描</string>
+  <string name="tidehand_widget_action_note">新建笔记</string>
+</resources>

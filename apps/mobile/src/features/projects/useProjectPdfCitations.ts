@@ -19,6 +19,7 @@ import {
   type ProjectOfflineCache,
 } from './projectOfflineCache';
 import { createMobileProjectOfflineQueue, getSharedProjectOfflineQueue } from './projectOfflineQueueRuntime';
+import { clearQuickCaptureWidgetStateForHost } from './quick-capture/widgetSnapshotSync';
 
 export function createMobileProjectOfflineCache(
   storage: KeyValueStorage,
@@ -42,6 +43,7 @@ export function createMobileProjectOfflineCache(
           clearProjectMediaDiskCache(hostId),
           clearMobileProjectDrafts(hostId),
           getSharedProjectOfflineQueue()?.clearHost(hostId),
+          clearQuickCaptureWidgetStateForHost(hostId),
         ]);
       },
     }),

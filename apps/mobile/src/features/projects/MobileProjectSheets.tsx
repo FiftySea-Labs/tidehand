@@ -57,7 +57,7 @@ export function MobileProjectModals(props: {
   documentTemplates?: readonly MobileProjectDocumentTemplate[];
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
   onSubmitEntryDialog: () => void;
-  onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  onAddFiles?: (source: 'camera' | 'photos' | 'files' | 'scan') => void;
   onRecordAudio?: () => void;
   uploadingFiles?: boolean;
   settingsOpen?: boolean;
@@ -366,6 +366,7 @@ export function MobileProjectModals(props: {
                             ? (
                                 [
                                   ['camera', 'camera', 'mobile.projects.addFromCamera'],
+                                  ['scan', 'maximize', 'mobile.projects.addFromScan'],
                                   ['photos', 'image', 'mobile.projects.addFromPhotos'],
                                   ['files', 'fileText', 'mobile.projects.addFromFiles'],
                                 ] as const
@@ -376,7 +377,7 @@ export function MobileProjectModals(props: {
                                   testID={`projectFiles.add.${source}`}
                                   onPress={() => runAfterEntryDialogDismiss(() => props.onAddFiles?.(source))}
                                   style={{
-                                    flexBasis: props.onRecordAudio ? '47%' : '30%',
+                                    flexBasis: '47%',
                                     flexGrow: 1,
                                     flexDirection: 'row',
                                     alignItems: 'center',

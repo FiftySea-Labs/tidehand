@@ -103,6 +103,72 @@ function appendExtraQuery(baseWithQuery: string, query: string): string {
   return extra ? `${baseWithQuery}&${extra}` : baseWithQuery;
 }
 
+export type QuickCaptureDeepLinkMode = 'daily' | 'note' | 'voice' | 'scan';
+
+const VALID_QUICK_CAPTURE_MODES = new Set<QuickCaptureDeepLinkMode>(['daily', 'note', 'voice', 'scan']);
+const MAX_QUICK_CAPTURE_TEXT_LENGTH = 2000;
+
+export interface ParsedQuickCaptureQuery {
+  mode: QuickCaptureDeepLinkMode;
+  projectId?: string;
+  text?: string;
+}
+
+/**
+ * Parses and sanitizes query parameters for `tidehand://quick-capture?...`.
+ */
+export function parseQuickCaptureQuery(query: string): ParsedQuickCaptureQuery {
+  const raw = query.startsWith('?') ? query.slice(1) : query;
+  let mode: QuickCaptureDeepLinkMode = 'daily';
+  let projectId: string | undefined;
+  let text: string | undefined;
+
+  if (raw) {
+    for (const pair of raw.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const key = safeDecodeSegment(eq >= 0 ? pair.slice(0, eq) : pair)
+        .trim()
+        .toLowerCase();
+      const valRaw = eq >= 0 ? pair.slice(eq + 1) : '';
+      const decodedVal = safeDecodeSegment(valRaw.replace(/\+/g, ' '));
+      if (key === 'mode') {
+        const candidate = decodedVal.trim().toLowerCase() as QuickCaptureDeepLinkMode;
+        if (VALID_QUICK_CAPTURE_MODES.has(candidate)) {
+          mode = candidate;
+        }
+      } else if (key === 'projectid' || key === 'project_id') {
+        if (isValidRouteSegment(decodedVal)) {
+          projectId = decodedVal.trim();
+        }
+      } else if (key === 'text' || key === 'note') {
+        const cleaned = decodedVal.replace(/\0/g, '').trim();
+        if (cleaned) {
+          text = cleaned.slice(0, MAX_QUICK_CAPTURE_TEXT_LENGTH);
+        }
+      }
+    }
+  }
+
+  return {
+    mode,
+    ...(projectId ? { projectId } : {}),
+    ...(text ? { text } : {}),
+  };
+}
+
+function buildQuickCaptureHref(query: string): string {
+  const parsed = parseQuickCaptureQuery(query);
+  const parts: string[] = [`mode=${encodeURIComponent(parsed.mode)}`];
+  if (parsed.projectId) {
+    parts.push(`projectId=${encodeURIComponent(parsed.projectId)}`);
+  }
+  if (parsed.text) {
+    parts.push(`text=${encodeURIComponent(parsed.text)}`);
+  }
+  return `/quick-capture?${parts.join('&')}`;
+}
+
 /**
  * Resolves the post-scheme / post-host subpath of a `tidehand://` deep link
  * into a concrete Expo Router href, or `null` when unrecognized.
@@ -110,6 +176,10 @@ function appendExtraQuery(baseWithQuery: string, query: string): string {
 function resolveMobileEntityRoute(subPath: string, query: string): string | null {
   const normalized = subPath.replace(/^\/+|\/+$/g, '');
   if (!normalized) return null;
+
+  if (/^quick-capture$/i.test(normalized)) {
+    return buildQuickCaptureHref(query);
+  }
 
   const attMatch = /^attention\/([^/]+)$/i.exec(normalized);
   if (attMatch) {

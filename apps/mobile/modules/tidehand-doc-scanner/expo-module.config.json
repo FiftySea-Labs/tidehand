@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["TideHandDocScannerModule"]
+  },
+  "android": {
+    "modules": ["com.fiftysea.tidehand.mobile.docscanner.TideHandDocScannerModule"]
+  }
+}

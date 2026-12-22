@@ -1,0 +1,6 @@
+{
+  "name": "tidehand-quick-capture",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native iOS Siri App Intents, WidgetKit snapshot bridge, and Android Home Screen Quick-Capture Widget for TideHand Mobile."
+}

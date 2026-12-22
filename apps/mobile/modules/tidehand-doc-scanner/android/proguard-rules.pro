@@ -1,0 +1,1 @@
+-keep class com.fiftysea.tidehand.mobile.docscanner.TideHandDocScannerModule { *; }

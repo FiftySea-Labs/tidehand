@@ -121,7 +121,7 @@ export function MobileProjectFileBrowser(props: {
   onSortToggle?: () => void;
   onSearchChange?: (q: string) => void;
   onOpenCreate?: () => void;
-  onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  onAddFiles?: (source: 'camera' | 'photos' | 'files' | 'scan') => void;
   onLoadThumb?: (relPath: string) => Promise<{ dataUrl: string }>;
   onLoadTimeline?: (params: {
     projectId: string;

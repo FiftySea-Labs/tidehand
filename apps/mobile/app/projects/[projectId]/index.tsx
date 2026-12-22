@@ -674,13 +674,27 @@ export default function ProjectDetailScreen() {
   );
   const pendingConsentCount = (schedules?.pendingConsents?.length ?? 0) || (detail?.project.pendingConsentCount ?? 0);
 
+  const onBatchOcrImages = useProjectBatchOcrHandler({
+    projectId,
+    isOnline,
+    supportsV7,
+    canEdit,
+    language,
+    analyzeProjectImagesBatch,
+    refreshDir,
+  });
+
   const { uploadingProgress, handleAddProjectFiles } = useProjectMediaDrop({
     projectId,
     projectName: detail?.project.name,
     targetRelDir: relDir || detail?.manifest?.inboxDir || '',
     canEdit,
+    isOnline,
+    hostId: activeHostId,
+    cacheFence,
     language,
     uploadProjectFile,
+    onBatchOcrImages,
     onUploaded: refreshDir,
   });
 
@@ -789,16 +803,6 @@ export default function ProjectDetailScreen() {
       openFileRelPath,
     },
   );
-
-  const onBatchOcrImages = useProjectBatchOcrHandler({
-    projectId,
-    isOnline,
-    supportsV7,
-    canEdit,
-    language,
-    analyzeProjectImagesBatch,
-    refreshDir,
-  });
 
   const openConversationTarget = (kind: 'bot' | 'group', entityId: string, sessionId: string) => {
     setActiveEntity({ kind, id: entityId });
@@ -1161,7 +1165,7 @@ export default function ProjectDetailScreen() {
           onSelectHistoryConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
           onCreateFreshSession={() => void handleCreateFreshSession()}
           canEditFiles={canEdit}
-          onAddFiles={canEdit && isOnline ? handleAddProjectFiles : undefined}
+          onAddFiles={canEdit ? handleAddProjectFiles : undefined}
           audioRecorderOpen={audioRecorderOpen}
           onOpenAudioRecorder={() => setAudioRecorderOpen(true)}
           onCloseAudioRecorder={() => setAudioRecorderOpen(false)}
