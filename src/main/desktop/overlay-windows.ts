@@ -106,6 +106,7 @@ export class OverlayWindowsController {
   private islandExpanded = false;
   private miniDockOpen = false;
   private statusIslandEnabled = true;
+  private appLocked = false;
   private readonly routesByWindowId = new Map<number, string>();
   private islandHitRect: OverlayHitRect | null = null;
   private lastTrackedHostId = 'local';
@@ -197,6 +198,27 @@ export class OverlayWindowsController {
     this.syncStatus();
   }
 
+  /**
+   * Hides and suppresses both Top Status Island and Quick Mini Dock while Desktop
+   * App Lock is active so no run activity or dock input surfaces over the lock screen.
+   */
+  setLocked(locked: boolean): void {
+    if (this.disposed) return;
+    if (this.appLocked === locked) return;
+    this.appLocked = locked;
+    if (locked) {
+      this.islandPinned = false;
+      this.islandExpanded = false;
+      this.clearCompletionReceipt();
+      this.clearCollapseResizeTimer();
+      this.islandGate?.setInteractive(false, false);
+      this.islandVisibility.hideImmediately();
+      this.hideMiniDock(false);
+      return;
+    }
+    this.syncStatus();
+  }
+
   reportMainRoute(rawRoute: unknown, senderId = 0): void {
     if (this.disposed) return;
     const sanitized = this.deps.sanitizeRoute(rawRoute);
@@ -245,7 +267,7 @@ export class OverlayWindowsController {
   }
 
   toggleStatusIsland(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.appLocked) return;
     if (this.islandVisibility.isVisible() && this.islandPinned) {
       this.islandPinned = false;
       this.islandExpanded = false;
@@ -258,7 +280,7 @@ export class OverlayWindowsController {
   }
 
   toggleMiniDock(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.appLocked) return;
     if (
       this.miniDockOpen &&
       this.miniDockWindow &&
@@ -273,6 +295,11 @@ export class OverlayWindowsController {
 
   syncStatus(options: { immediateHideAfterReceipt?: boolean } = {}): void {
     if (this.disposed) return;
+    if (this.appLocked) {
+      this.islandVisibility.hideImmediately();
+      if (this.miniDockOpen) this.hideMiniDock(false);
+      return;
+    }
     const next = this.readSnapshot();
     this.lastState = next;
     const hasActiveContent =
@@ -867,7 +894,7 @@ export class OverlayWindowsController {
 
   private applyIslandWindowVisibility(visible: boolean): void {
     if (this.disposed) return;
-    if (visible) {
+    if (visible && !this.appLocked) {
       if (!screen || typeof screen.getPrimaryDisplay !== 'function') return;
       const win = this.ensureIslandWindow();
       if (win.isDestroyed()) return;
@@ -974,6 +1001,7 @@ export class OverlayWindowsController {
   }
 
   private showMiniDock(): void {
+    if (this.appLocked) return;
     const win = this.ensureMiniDockWindow();
     if (win.isDestroyed()) return;
     const display = this.getActiveDisplay();

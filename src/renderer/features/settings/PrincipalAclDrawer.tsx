@@ -13,6 +13,7 @@ import type {
   ShellAccessMode,
   SkillAccessMode,
 } from '@tidehand/remote-protocol';
+import { HostFailure } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -27,7 +28,7 @@ import {
   type WorkspaceAccessMode,
 } from './principal-acl/acl-drawer-helpers';
 import { AdvancedHighRiskSection } from './principal-acl/AdvancedHighRiskSection';
-import { HighRiskGrantModal } from './principal-acl/HighRiskGrantModal';
+import { HighRiskGrantModal, PrivacyIsolatedShareModal } from './principal-acl/HighRiskGrantModal';
 
 export interface PrincipalAclPolicyView {
   id: string;
@@ -138,6 +139,7 @@ export interface PrincipalSavePayload {
   capabilities: PrincipalAclPolicyView['capabilities'];
   notifications: PrincipalAclPolicyView['notifications'];
   quota: PrincipalAclPolicyView['quota'] | null;
+  confirmSharePrivacyIsolated?: boolean;
 }
 
 const NEW_MEMBER_SENTINEL = '__new__';
@@ -186,6 +188,7 @@ export function PrincipalAclDrawer(props: {
   const [dailyTokenDraft, setDailyTokenDraft] = createSignal('');
   const [monthlyUsdDraft, setMonthlyUsdDraft] = createSignal('');
   const [pendingHighRisk, setPendingHighRisk] = createSignal<PendingHighRiskConfirmation | undefined>();
+  const [pendingPrivacyShare, setPendingPrivacyShare] = createSignal<{ projectName: string } | undefined>();
   const [aclResetSeq, setAclResetSeq] = createSignal(0);
 
   const selectedPolicy = createMemo(() => props.principals.find((p) => p.id === selectedPrincipalId()));
@@ -477,13 +480,7 @@ export function PrincipalAclDrawer(props: {
   }
 
   function setProjectConversationMode(projectId: string, mode: ProjectConversationMode) {
-    setProjectScopes((prev) => ({
-      ...prev,
-      [projectId]: {
-        ...(prev[projectId] ?? {}),
-        conversationMode: mode,
-      },
-    }));
+    setProjectScopes((prev) => ({ ...prev, [projectId]: { ...(prev[projectId] ?? {}), conversationMode: mode } }));
   }
 
   function addProjectExcludedSubdir(projectId: string) {
@@ -495,13 +492,7 @@ export function PrincipalAclDrawer(props: {
     setProjectScopes((prev) => {
       const existing = prev[projectId]?.excludedSubdirs ?? [];
       if (existing.some((item) => item.toLowerCase() === raw.toLowerCase()) || existing.length >= 64) return prev;
-      return {
-        ...prev,
-        [projectId]: {
-          ...(prev[projectId] ?? {}),
-          excludedSubdirs: [...existing, raw],
-        },
-      };
+      return { ...prev, [projectId]: { ...(prev[projectId] ?? {}), excludedSubdirs: [...existing, raw] } };
     });
     setExcludedDraftByProject((prev) => ({ ...prev, [projectId]: '' }));
   }
@@ -510,12 +501,11 @@ export function PrincipalAclDrawer(props: {
     setProjectScopes((prev) => {
       const current = prev[projectId];
       if (!current) return prev;
-      const nextExcluded = (current.excludedSubdirs ?? []).filter((item) => item !== relPath);
       return {
         ...prev,
         [projectId]: {
           ...current,
-          excludedSubdirs: nextExcluded,
+          excludedSubdirs: (current.excludedSubdirs ?? []).filter((item) => item !== relPath),
         },
       };
     });
@@ -527,7 +517,7 @@ export function PrincipalAclDrawer(props: {
     return displayName().trim().length > 0;
   };
 
-  async function handleSave() {
+  async function handleSave(confirmSharePrivacyIsolated = false) {
     if (!canSubmit()) return;
     if (isOwnerSelected()) {
       await props.onSave({ assignPrincipalId: 'owner' });
@@ -549,42 +539,51 @@ export function PrincipalAclDrawer(props: {
       currentCaps.approvalAuthority === 'self_including_high_risk';
 
     const existing = selectedPolicy();
-    await props.onSave({
-      ...(existing && existing.id !== props.currentPrincipalId ? { assignPrincipalId: existing.id } : {}),
-      savePrincipal: {
-        ...(existing ? { id: existing.id, expectedVersion: existing.version } : {}),
-        displayName: displayName().trim(),
-        preset: preset(),
-        bots: {
-          grants: botGrants(),
-          canCreateDedicatedBot: canCreateDedicatedBot(),
-          ...(Number.isFinite(parsedMaxBots) && parsedMaxBots > 0
-            ? { maxDedicatedBots: Math.max(1, Math.min(20, parsedMaxBots)) }
-            : {}),
+    try {
+      await props.onSave({
+        ...(existing && existing.id !== props.currentPrincipalId ? { assignPrincipalId: existing.id } : {}),
+        savePrincipal: {
+          ...(existing ? { id: existing.id, expectedVersion: existing.version } : {}),
+          displayName: displayName().trim(),
+          preset: preset(),
+          bots: {
+            grants: botGrants(),
+            canCreateDedicatedBot: canCreateDedicatedBot(),
+            ...(Number.isFinite(parsedMaxBots) && parsedMaxBots > 0
+              ? { maxDedicatedBots: Math.max(1, Math.min(20, parsedMaxBots)) }
+              : {}),
+          },
+          groups: { grants: groupGrants() },
+          flows: {
+            grants: flowGrants(),
+            canToggleSchedules: canToggleSchedules(),
+            canManagePersonalSchedules: canManagePersonalSchedules(),
+            ...(Number.isFinite(parsedMaxSchedules) && parsedMaxSchedules > 0
+              ? { maxPersonalSchedules: Math.max(1, Math.min(50, parsedMaxSchedules)) }
+              : {}),
+          },
+          projects: { grants: projectGrants(), scopes: projectScopes() },
+          capabilities: currentCaps,
+          notifications: {
+            receiveOwnRunResults: true,
+            receiveAuthorizedFlowResults: receiveAuthorizedFlowResults(),
+            receiveApprovals: canSelfApprove,
+          },
+          quota: Object.keys(quota).length > 0 ? quota : null,
+          ...(confirmSharePrivacyIsolated ? { confirmSharePrivacyIsolated: true } : {}),
         },
-        groups: { grants: groupGrants() },
-        flows: {
-          grants: flowGrants(),
-          canToggleSchedules: canToggleSchedules(),
-          canManagePersonalSchedules: canManagePersonalSchedules(),
-          ...(Number.isFinite(parsedMaxSchedules) && parsedMaxSchedules > 0
-            ? { maxPersonalSchedules: Math.max(1, Math.min(50, parsedMaxSchedules)) }
-            : {}),
-        },
-        projects: {
-          grants: projectGrants(),
-          scopes: projectScopes(),
-        },
-        capabilities: currentCaps,
-        notifications: {
-          receiveOwnRunResults: true,
-          receiveAuthorizedFlowResults: receiveAuthorizedFlowResults(),
-          receiveApprovals: canSelfApprove,
-        },
-        quota: Object.keys(quota).length > 0 ? quota : null,
-      },
-    });
-    props.onClose();
+      });
+      setPendingPrivacyShare(undefined);
+      props.onClose();
+    } catch (err) {
+      if (err instanceof HostFailure && err.code === 'PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED') {
+        const rawName = typeof err.details?.projectName === 'string' ? err.details.projectName : '';
+        const fallbackName = (props.projects ?? []).find((p) => p.id === err.details?.projectId)?.name ?? '';
+        setPendingPrivacyShare({ projectName: rawName || fallbackName });
+        return;
+      }
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function presetLabel(p: PrincipalRolePreset): string {
@@ -1175,6 +1174,16 @@ export function PrincipalAclDrawer(props: {
 
       <Show when={pendingHighRisk()}>
         {(req) => <HighRiskGrantModal pending={req()} onCancel={() => setPendingHighRisk(undefined)} />}
+      </Show>
+      <Show when={pendingPrivacyShare()}>
+        {(info) => (
+          <PrivacyIsolatedShareModal
+            projectName={info().projectName}
+            pending={props.pending}
+            onCancel={() => setPendingPrivacyShare(undefined)}
+            onConfirm={() => void handleSave(true)}
+          />
+        )}
       </Show>
     </>
   );

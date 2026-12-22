@@ -122,7 +122,9 @@ export function decorateProjectRun(
     // (no full PROJECT.md, no shared memory dump, no index bloat) so the BOT knows which secondary
     // project directories are directly readable and searchable on demand.
     if (isBot && !isNonOwner && !isExternalGroup && !isGroupChatRun && !isEphemeralSubagent) {
-      const boundProjects = findAllProjectsForExecutor(store, 'bot', run.request.executor.id);
+      const boundProjects = findAllProjectsForExecutor(store, 'bot', run.request.executor.id, {
+        excludePrivacyIsolated: true,
+      });
       if (boundProjects.length > 0 && prepared.systemSegments) {
         const lines = [
           'Linked projects (secondary read-accessible directories; use absolute paths or project_search / project_memory_read to inspect; writes require explicit absolute paths and follow permission policy):',

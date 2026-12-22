@@ -72,7 +72,11 @@ function isMacSecureInputActive(): boolean {
 }
 
 function createElectronPlatformHooks(
-  options: { getNotificationIconPath?: () => string | undefined } = {},
+  options: {
+    getNotificationIconPath?: () => string | undefined;
+    isAppLocked?: () => boolean;
+    getLanguage?: () => 'en' | 'zh-CN';
+  } = {},
 ): CoreHostPlatformHooks {
   ensureScreenLockMonitor();
 
@@ -82,6 +86,8 @@ function createElectronPlatformHooks(
     powerBlocker: powerSaveBlocker,
     settingsHooks: createElectronSettingsPlatformHooks({
       getNotificationIconPath: options.getNotificationIconPath,
+      isAppLocked: options.isAppLocked,
+      getLanguage: options.getLanguage,
     }),
     openExternalUrl: async (url) => {
       await shell.openExternal(url);
@@ -182,6 +188,8 @@ function createElectronPlatformHooks(
 export type DesktopHostAdapters = Omit<CoreHostAdapters, 'platform'> & {
   platform?: Partial<CoreHostPlatformHooks>;
   getNotificationIconPath?: () => string | undefined;
+  isAppLocked?: () => boolean;
+  getLanguage?: () => 'en' | 'zh-CN';
 };
 
 export function createDesktopHost(
@@ -190,8 +198,8 @@ export function createDesktopHost(
   onChange: (detail?: HostChangeDetail) => void,
   navigate: (path: string) => void,
 ) {
-  const { getNotificationIconPath, ...coreAdapters } = adapters;
-  const electronPlatform = createElectronPlatformHooks({ getNotificationIconPath });
+  const { getNotificationIconPath, isAppLocked, getLanguage, ...coreAdapters } = adapters;
+  const electronPlatform = createElectronPlatformHooks({ getNotificationIconPath, isAppLocked, getLanguage });
   return createCoreHost(
     root,
     {

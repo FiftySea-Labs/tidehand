@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { parseRelayConnectionInput } from '@tidehand/remote-protocol';
 import type { Accessor, Setter } from 'solid-js';
 import type { createHostAction } from '../../../app/host';
-import { invoke, refreshHostViews } from '../../../app/host';
+import { HostFailure, invoke, refreshHostViews } from '../../../app/host';
 import type { usePreferences } from '../../../i18n/preferences';
 import { toast } from '../../../ui/toast';
 import type { PrincipalAclPolicyView, PrincipalSavePayload } from '../PrincipalAclDrawer';
@@ -719,26 +719,39 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       setPreviewState((prev) => applyPreviewSaveDeviceAcl(prev, device, params));
       return;
     }
+    let blockedError: unknown;
     await action.execute(
       async () => {
-        let targetPrincipalId = params.assignPrincipalId;
-        if (params.savePrincipal) {
-          const saved = await invoke<PrincipalAclPolicyView>(
-            'remote.savePrincipal',
-            params.savePrincipal as unknown as Record<string, unknown>,
-          );
-          targetPrincipalId = saved.id;
-        }
-        if (targetPrincipalId && targetPrincipalId !== device.principalId) {
-          await invoke('remote.assignDevicePrincipal', {
-            deviceId: device.id,
-            principalId: targetPrincipalId,
-            expectedVersion: device.version,
-          });
+        try {
+          let targetPrincipalId = params.assignPrincipalId;
+          if (params.savePrincipal) {
+            const saved = await invoke<PrincipalAclPolicyView>(
+              'remote.savePrincipal',
+              params.savePrincipal as unknown as Record<string, unknown>,
+            );
+            targetPrincipalId = saved.id;
+          }
+          if (targetPrincipalId && targetPrincipalId !== device.principalId) {
+            await invoke('remote.assignDevicePrincipal', {
+              deviceId: device.id,
+              principalId: targetPrincipalId,
+              expectedVersion: device.version,
+            });
+          }
+        } catch (err) {
+          if (err instanceof HostFailure && err.code === 'PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED') {
+            blockedError = err;
+            return;
+          }
+          throw err;
         }
       },
-      () => refreshHostViews(),
+      () => {
+        if (!blockedError) refreshHostViews();
+      },
+      { refreshScopes: false },
     );
+    if (blockedError) throw blockedError;
   }
 
   async function commitRename(device: RemoteDeviceView) {

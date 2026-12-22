@@ -15,6 +15,7 @@ import type {
 } from '@tidehand/remote-protocol';
 import { HostError, type Item, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { assertPrivacyIsolatedSharingAllowed } from '../../policy/project-privacy';
 import { normalizeProjectRelPath } from '../../policy/project-scope';
 import { sanitizeUserDisplayName, syncProfileDisplayNameFromOwner } from '../../policy/user-profile-policy';
 import {
@@ -290,6 +291,15 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           projectGrants[projectId.trim()] = mode;
         }
       }
+
+      // Fence 7: block sharing any privacyIsolated Project unless explicitly confirmed by the Owner.
+      assertPrivacyIsolatedSharingAllowed(store, {
+        previousGrants: existing?.projects?.grants,
+        previousDefaultMode: existing?.projects?.defaultMode,
+        nextGrants: input.projects?.grants ?? projectGrants,
+        nextDefaultMode: input.projects?.defaultMode ?? 'none',
+        confirmSharePrivacyIsolated: input.confirmSharePrivacyIsolated === true,
+      });
 
       const hasInputProjectScopes = input.projects !== undefined && Object.hasOwn(input.projects, 'scopes');
       const projectScopes = sanitizeProjectScopes(

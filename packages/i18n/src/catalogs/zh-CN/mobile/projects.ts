@@ -352,4 +352,12 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.calendarWeekdayThu': '四',
   'mobile.projects.calendarWeekdayFri': '五',
   'mobile.projects.calendarWeekdaySat': '六',
+  'mobile.projects.privacyIsolatedLabel': '隐私隔离',
+  'mobile.projects.privacyIsolatedDesc': '阻断全局记忆提取、用户画像修改、跨会话检索、全局搜索与误操作家庭共享。',
+  'mobile.projects.privacyIsolatedShareConfirmTitle': '确认共享隐私隔离项目？',
+  'mobile.projects.privacyIsolatedShareConfirmDesc': '该项目已开启隐私隔离，确认仍要向「{name}」开放访问权限吗？',
+  'mobile.projects.privacyIsolatedShareConfirmAction': '仍要共享',
+  'mobile.projects.privacyIsolatedRevokeSharesTitle': '回收已有共享权限？',
+  'mobile.projects.privacyIsolatedRevokeSharesDesc': '该项目当前已共享给其他成员，开启隐私隔离将自动回收其访问权限。',
+  'mobile.projects.privacyIsolatedRevokeSharesAction': '回收并开启',
 });

@@ -521,8 +521,8 @@ export function createBuiltInBrowser(
     setDockHostWindow: (win: Electron.BrowserWindow | null) => {
       controller?.setDockHostWindow?.(win);
     },
-    closeDock: () => {
-      controller?.closeDock?.();
+    closeDock: (opts?: { includeDetached?: boolean }) => {
+      controller?.closeDock?.(opts);
     },
     inspectSensitivity: (toolName: string, input: Data, ctx?: BrowserRunContext) =>
       driver.inspectSensitivity(toolName, input, ctx ?? defaultContext()),

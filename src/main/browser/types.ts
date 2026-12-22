@@ -112,7 +112,7 @@ export interface BrowserWindowController {
   updateDockBounds?(bounds: BrowserDockBounds): BrowserDockState;
   setDockVisible?(visible: boolean): BrowserDockState;
   detachDock?(profile?: ResolvedBrowserProfile): Promise<BrowserDockState>;
-  closeDock?(): BrowserDockState;
+  closeDock?(options?: { includeDetached?: boolean }): BrowserDockState;
   captureDockSnapshot?(): Promise<string | null>;
   getDockState?(fallbackProfile?: ResolvedBrowserProfile): BrowserDockState;
   dockNavigate?(action: 'url' | 'back' | 'forward' | 'reload' | 'newTab', url?: string): BrowserDockState;

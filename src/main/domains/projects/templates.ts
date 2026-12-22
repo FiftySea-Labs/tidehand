@@ -31,10 +31,12 @@ export function scaffoldProjectTemplate(params: {
   icon?: string;
   color?: string;
   immutableDirs?: string[];
+  privacyIsolated?: boolean;
   registry?: ScenarioPackRegistry;
 }): {
   templateVersion?: number;
   focusMode?: string;
+  privacyIsolated?: boolean;
   createdFiles: string[];
   createdDirs: string[];
   mergedManifest?: boolean;
@@ -49,10 +51,12 @@ export function scaffoldProjectTemplate(params: {
     icon: params.icon,
     color: params.color,
     immutableDirs: params.immutableDirs,
+    ...(typeof params.privacyIsolated === 'boolean' ? { privacyIsolated: params.privacyIsolated } : {}),
   });
   return {
     ...(res.templateVersion !== undefined ? { templateVersion: res.templateVersion } : {}),
     ...(res.focusMode ? { focusMode: res.focusMode } : {}),
+    ...(res.privacyIsolated === true ? { privacyIsolated: true } : {}),
     createdFiles: res.createdFiles,
     createdDirs: res.createdDirs,
     mergedManifest: res.mergedManifest,

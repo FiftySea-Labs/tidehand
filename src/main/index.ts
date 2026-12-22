@@ -23,6 +23,7 @@ import { parseSentryDsn } from '@tidehand/telemetry';
 import { createAppearanceService, type AppearanceService } from './appearance';
 import { computeLinuxLanguageEnv, sessionBrowserUserAgent } from './browser/identity';
 import { createElectronAppIconController, type DesktopAppIconController } from './desktop/app-icon';
+import { buildDesktopApplicationMenu } from './desktop/app-menu';
 import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandbox';
 import { handlePreviewRequest, PREVIEW_SCHEME } from './desktop/preview-protocol';
 import { parseTideHandDeepLink } from './desktop/deep-link';
@@ -72,6 +73,7 @@ import { registerRuntimeFetch } from './platform/runtime-fetch';
 import { createModels } from './models';
 import { registerDefaultModelTransport, resetModelProxyCache } from './models/outbound-transport';
 import { fetchRuntimeAsset } from './models/runtimes/electron-download';
+import { isAllowedWhileAppLocked } from '../shared/app-lock';
 import { HostError } from '../shared/host';
 import type { SystemAppearanceState } from '../shared/appearance';
 
@@ -176,6 +178,7 @@ let quittingForUpdate = false;
 let idleUpdateTimer: ReturnType<typeof setInterval> | undefined;
 let pendingNavigation: string | undefined;
 let pendingPairUri: string | undefined;
+let pendingHostSelectId: string | undefined;
 const rendererFile = join(__dirname, '..', 'renderer', 'index.html');
 const boundsStore = createWindowBoundsStore(join(app.getPath('userData'), 'window-bounds-v1.json'));
 const workbench = createDesktopWorkbenchBridges({
@@ -187,6 +190,21 @@ const workbench = createDesktopWorkbenchBridges({
   openNewWindow: (initialRoute) => createWindow({ initialRoute }),
   focusMainRoute: (route) => (route ? openPath(route) : ensureAndFocusMainWindow()),
   sanitizeRoute: sanitizeWindowRoute,
+  userDataDir: app.getPath('userData'),
+  getLanguage: () => currentLanguage,
+  onAppLockStateChange: (state) => {
+    broadcastToWindows({ appLock: state });
+    if (!state.locked) {
+      if (pendingHostSelectId) {
+        const hostId = pendingHostSelectId;
+        pendingHostSelectId = undefined;
+        remoteClients?.selectHost(hostId);
+      }
+      if (pendingNavigation || pendingPairUri) {
+        notifyRenderer();
+      }
+    }
+  },
   rendererFile,
   devServerUrl: RENDERER_DEV_SERVER_URL,
   preloadPath: join(__dirname, 'preload.cjs'),
@@ -227,14 +245,23 @@ function syncNativeThemeAndWindow() {
 }
 
 function broadcastToWindows(payload: Record<string, unknown>, target?: BrowserWindow | null) {
+  let outbound = payload;
+  if (workbench.isAppLocked()) {
+    const allowed: Record<string, unknown> = {};
+    if ('appLock' in payload) allowed.appLock = payload.appLock;
+    if ('appearance' in payload) allowed.appearance = payload.appearance;
+    if ('language' in payload) allowed.language = payload.language;
+    if (Object.keys(allowed).length === 0) return;
+    outbound = allowed;
+  }
   const recipients = target ? [target] : [...windows];
   for (const win of recipients) {
     const contents = win.isDestroyed() ? undefined : win.webContents;
     if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) continue;
-    contents.send('tidehand:changed', payload);
+    contents.send('tidehand:changed', outbound);
   }
-  if (!target && ('appearance' in payload || 'language' in payload)) {
-    workbench.broadcastToAuxiliaryWindows(payload);
+  if (!target && ('appearance' in outbound || 'language' in outbound)) {
+    workbench.broadcastToAuxiliaryWindows(outbound);
   }
 }
 
@@ -295,6 +322,8 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
   if (shouldSyncTray && !extra?.remoteOnly) syncTrayState(false);
   workbench.syncOverlayForScopes(extra);
   const primary = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  const appLocked = workbench.isAppLocked();
+  if (appLocked) return;
   const navPayload = {
     ...(pendingNavigation ? { navigate: pendingNavigation } : {}),
     ...(pendingPairUri ? { pairUri: pendingPairUri } : {}),
@@ -310,7 +339,7 @@ function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[
     const isPrimary = primary ? win === primary : true;
     const payload = isPrimary ? { ...navPayload, ...sharedPayload } : sharedPayload;
     contents.send('tidehand:changed', payload);
-    if (isPrimary && (pendingNavigation || pendingPairUri)) deliveredNav = true;
+    if (isPrimary && !appLocked && (pendingNavigation || pendingPairUri)) deliveredNav = true;
   }
   // Forward sanitized scope/host-context updates to auxiliary overlays, strictly omitting navigate/pairUri.
   if (Object.keys(sharedPayload).length > 0 || (!pendingNavigation && !pendingPairUri)) {
@@ -344,7 +373,11 @@ function openDeepLink(rawUrl: string) {
       ?.getPublicState()
       .hosts.some((item: { hostId: string }) => item.hostId === link.hostId);
     if (knownRemote) {
-      remoteClients?.selectHost(link.hostId);
+      if (workbench.isAppLocked()) {
+        pendingHostSelectId = link.hostId;
+      } else {
+        remoteClients?.selectHost(link.hostId);
+      }
     }
     openPath(link.path);
     return;
@@ -392,97 +425,28 @@ function windowBackground() {
 
 function setMenu(language: 'en' | 'zh-CN') {
   currentLanguage = language;
-  const t = translateForMain(language);
   Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      {
-        label: t('main.menu.app'),
-        submenu: [
-          {
-            label: t('main.menu.checkUpdates'),
-            click: () => {
-              openPath('settings/updates');
-              void host?.updates.checkForUpdates();
-            },
-          },
-          { type: 'separator' },
-          { label: t('main.menu.quit'), role: 'quit' },
-        ],
+    buildDesktopApplicationMenu({
+      language,
+      userDataDir: app.getPath('userData'),
+      isAppLocked: () => workbench.isAppLocked(),
+      canLockApp: () => workbench.canLockApp(),
+      lockAppNow: () => workbench.lockAppNow(),
+      openPath,
+      createWindow: () => createWindow(),
+      getMainWindow: () => mainWindow,
+      checkForUpdates: () => {
+        if (workbench.isAppLocked()) {
+          ensureAndFocusMainWindow();
+          return;
+        }
+        return host?.updates.checkForUpdates();
       },
-      {
-        label: t('main.menu.edit'),
-        submenu: [
-          { label: t('main.menu.undo'), role: 'undo' },
-          { label: t('main.menu.redo'), role: 'redo' },
-          { type: 'separator' },
-          { label: t('main.menu.cut'), role: 'cut' },
-          { label: t('main.menu.copy'), role: 'copy' },
-          { label: t('main.menu.paste'), role: 'paste' },
-          { label: t('main.menu.selectAll'), role: 'selectAll' },
-        ],
-      },
-      {
-        label: t('main.menu.window'),
-        submenu: [
-          {
-            label: t('main.menu.newWindow'),
-            accelerator: 'CmdOrCtrl+Shift+N',
-            click: () => {
-              createWindow();
-            },
-          },
-          { type: 'separator' },
-          { label: t('main.menu.minimize'), role: 'minimize' },
-          { label: t('main.menu.closeWindow'), role: 'close' },
-        ],
-      },
-      {
-        label: t('main.menu.help'),
-        submenu: [
-          {
-            label: t('main.menu.checkUpdates'),
-            click: () => {
-              openPath('settings/updates');
-              void host?.updates.checkForUpdates();
-            },
-          },
-          { type: 'separator' },
-          {
-            label: t('main.menu.openLogsFolder'),
-            click: () => {
-              void (async () => {
-                const target = host
-                  ? await host.diagnostics.openLogsDir()
-                  : !(await shell.openPath(join(app.getPath('userData'), 'logs')));
-                if (!target) mainLog.warn('Could not open logs folder from menu');
-              })();
-            },
-          },
-          {
-            label: t('main.menu.exportDiagnostics'),
-            click: () => {
-              void host?.diagnostics.exportBundle({ mode: 'standard' }).catch((error) => {
-                mainLog.error('Menu diagnostic export failed', { error });
-              });
-            },
-          },
-          {
-            label: t('main.menu.diagnosticsAndLogs'),
-            click: () => openPath('settings/diagnostics'),
-          },
-          { type: 'separator' },
-          {
-            label: t('main.menu.toggleDevTools'),
-            accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
-            click: () => {
-              const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
-              if (!target || target.isDestroyed()) return;
-              target.webContents.toggleDevTools();
-            },
-          },
-        ],
-      },
-    ]),
+      openLogsDir: () => host?.diagnostics.openLogsDir(),
+      exportDiagnostics: () => host?.diagnostics.exportBundle({ mode: 'standard' }),
+      onWarn: (message, meta) => mainLog.warn(message, meta),
+      onError: (message, meta) => mainLog.error(message, meta),
+    }),
   );
   syncTrayState();
 }
@@ -547,6 +511,7 @@ function createWindow(options: { initialRoute?: string } = {}) {
   });
 
   windows.add(window);
+  workbench.applyWindowLockState(window);
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = window;
     workbench.syncDockHostWindow(mainWindow);
@@ -630,8 +595,24 @@ function createWindow(options: { initialRoute?: string } = {}) {
   });
   const windowWebContentsId = window.webContents.id;
   const syncOverlayUrgent = () => workbench.syncOverlayStatus({ urgent: true });
-  window.on('focus', syncOverlayUrgent);
-  window.on('blur', syncOverlayUrgent);
+  window.on('focus', () => {
+    workbench.onPrimaryWindowFocus();
+    syncOverlayUrgent();
+  });
+  window.on('blur', () => {
+    workbench.onPrimaryWindowBlur();
+    syncOverlayUrgent();
+  });
+  window.on('minimize', () => {
+    if (![...windows].some((w) => !w.isDestroyed() && w !== window && w.isVisible() && !w.isMinimized())) {
+      workbench.onAppHiddenOrMinimized();
+    }
+  });
+  window.on('hide', () => {
+    if (![...windows].some((w) => !w.isDestroyed() && w !== window && w.isVisible())) {
+      workbench.onAppHiddenOrMinimized();
+    }
+  });
   window.on('closed', () => {
     windows.delete(window);
     if (mainWindow === window) {
@@ -664,6 +645,9 @@ ipcMain.on('presentation:set', (event, language: unknown, theme: unknown) => {
 
 ipcMain.handle('tidehand:invoke', async (event, action, input) => {
   if (!allowedSender(event)) return { ok: false, error: { code: 'IPC_DENIED' } };
+  if (workbench.isAppLocked() && !isAllowedWhileAppLocked(action)) {
+    return { ok: false, error: { code: 'APP_LOCKED' } };
+  }
   const localRes = await workbench.tryInvokeAction(event.sender, action, input);
   if (localRes) return localRes;
   if (hostRouter) return hostRouter.invoke(action, input);
@@ -816,6 +800,8 @@ async function startDesktopApp() {
         {
           appearance,
           getNotificationIconPath: () => appIconController?.getCurrentIconPath(),
+          isAppLocked: () => workbench.isAppLocked(),
+          getLanguage: () => currentLanguage,
           loginItem,
           updateBackend,
           updateHooks: {
@@ -1046,12 +1032,20 @@ async function startDesktopApp() {
     iconPaths: trayIconPaths,
     onOpen: () => openPath('home'),
     onToggleSchedules: () => {
+      if (workbench.isAppLocked()) {
+        ensureAndFocusMainWindow();
+        return;
+      }
       if (!host) return;
       if (host.isAwake()) host.pause();
       else host.resume();
       syncTrayState();
     },
     onCheckUpdates: () => {
+      if (workbench.isAppLocked()) {
+        ensureAndFocusMainWindow();
+        return;
+      }
       openPath('settings/updates');
       void host?.updates.checkForUpdates();
     },
@@ -1090,6 +1084,7 @@ async function startDesktopApp() {
     }
   });
 
+  workbench.startAppLock();
   createWindow();
   workbench.startOverlays();
   startAttempts.markFinished();
@@ -1123,6 +1118,7 @@ async function startDesktopApp() {
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
+  (app as unknown as NodeJS.EventEmitter).on('hide', () => workbench.onAppHiddenOrMinimized());
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();

@@ -43,6 +43,7 @@ export function MobileProjectSettingsSheet(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   detail: MobileProjectDetail | null;
+  isOwner?: boolean;
   supportsV2: boolean;
   supportsV3?: boolean;
   allBots: readonly MobileBotSummary[];
@@ -58,6 +59,8 @@ export function MobileProjectSettingsSheet(props: {
     inboxDir?: string;
     immutableDirs?: string[];
     autoRolloverEnabled?: boolean;
+    privacyIsolated?: boolean;
+    revokeExistingShares?: boolean;
   }) => Promise<void>;
   onLinkEntity: (kind: 'bot' | 'group' | 'flow', entityId: string) => Promise<void>;
   onUnlinkEntity: (kind: 'bot' | 'group' | 'flow', entityId: string) => Promise<void>;
@@ -87,6 +90,7 @@ export function MobileProjectSettingsSheet(props: {
   const [inboxDir, setInboxDir] = useState('');
   const [immutableDirs, setImmutableDirs] = useState<string[]>([]);
   const [autoRollover, setAutoRollover] = useState(true);
+  const [privacyIsolated, setPrivacyIsolated] = useState(false);
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [dirPickerMode, setDirPickerMode] = useState<'inbox' | 'immutable' | null>(null);
@@ -102,11 +106,13 @@ export function MobileProjectSettingsSheet(props: {
     setInboxDir(detail?.manifest?.inboxDir ?? project.inboxDir ?? '');
     setImmutableDirs([...(detail?.manifest?.immutableDirs ?? [])]);
     setAutoRollover(detail?.manifest?.autoRolloverEnabled !== false);
+    setPrivacyIsolated(project.privacyIsolated === true || detail?.manifest?.privacyIsolated === true);
     setRemoveMetadata(false);
   }, [
     detail?.manifest?.autoRolloverEnabled,
     detail?.manifest?.immutableDirs,
     detail?.manifest?.inboxDir,
+    detail?.manifest?.privacyIsolated,
     project,
     props.visible,
   ]);
@@ -123,7 +129,9 @@ export function MobileProjectSettingsSheet(props: {
     ['advanced', tMobile(language, 'mobile.projects.settingsTabAdvanced')],
   ];
 
-  const handleSaveGeneral = async () => {
+  const canEditOwnerFields = props.isOwner !== false;
+
+  const handleSaveGeneral = async (revokeExistingShares = false) => {
     const cleanName = name.trim();
     if (!cleanName) return;
     setSavingGeneral(true);
@@ -134,12 +142,37 @@ export function MobileProjectSettingsSheet(props: {
         color,
         leadBotId,
         inboxDir,
-        immutableDirs,
         autoRolloverEnabled: autoRollover,
+        ...(canEditOwnerFields
+          ? {
+              immutableDirs,
+              privacyIsolated,
+              ...(revokeExistingShares ? { revokeExistingShares: true } : {}),
+            }
+          : {}),
       });
       mobileToast.success(tMobile(language, 'mobile.projects.saved'));
     } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.settingsTitle'), err instanceof Error ? err.message : String(err));
+      const code = (err as { code?: string })?.code;
+      if (code === 'PROJECT_PRIVACY_ISOLATED_HAS_ACTIVE_SHARES' && !revokeExistingShares) {
+        Alert.alert(
+          tMobile(language, 'mobile.projects.privacyIsolatedRevokeSharesTitle'),
+          tMobile(language, 'mobile.projects.privacyIsolatedRevokeSharesDesc'),
+          [
+            { text: tMobile(language, 'mobile.projects.cancel'), style: 'cancel' },
+            {
+              text: tMobile(language, 'mobile.projects.privacyIsolatedRevokeSharesAction'),
+              style: 'destructive',
+              onPress: () => void handleSaveGeneral(true),
+            },
+          ],
+        );
+      } else {
+        Alert.alert(
+          tMobile(language, 'mobile.projects.settingsTitle'),
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     } finally {
       setSavingGeneral(false);
     }
@@ -407,26 +440,28 @@ export function MobileProjectSettingsSheet(props: {
                       </Pressable>
                     </View>
 
-                    <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.rowTitle, { color: c.text }]}>
-                          {tMobile(language, 'mobile.projects.immutableDirsLabel')}
-                        </Text>
-                        <Text style={[styles.meta, { color: c.muted }]} numberOfLines={2}>
-                          {immutableDirs.length > 0
-                            ? immutableDirs.join(', ')
-                            : tMobile(language, 'mobile.projects.noneConfigured')}
-                        </Text>
+                    {canEditOwnerFields ? (
+                      <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.rowTitle, { color: c.text }]}>
+                            {tMobile(language, 'mobile.projects.immutableDirsLabel')}
+                          </Text>
+                          <Text style={[styles.meta, { color: c.muted }]} numberOfLines={2}>
+                            {immutableDirs.length > 0
+                              ? immutableDirs.join(', ')
+                              : tMobile(language, 'mobile.projects.noneConfigured')}
+                          </Text>
+                        </View>
+                        <Pressable
+                          onPress={() => setDirPickerMode('immutable')}
+                          style={[styles.ghostBtn, { borderColor: c.border }]}
+                        >
+                          <Text style={[styles.ghostText, { color: c.text }]}>
+                            {tMobile(language, 'mobile.projects.chooseFolder')}
+                          </Text>
+                        </Pressable>
                       </View>
-                      <Pressable
-                        onPress={() => setDirPickerMode('immutable')}
-                        style={[styles.ghostBtn, { borderColor: c.border }]}
-                      >
-                        <Text style={[styles.ghostText, { color: c.text }]}>
-                          {tMobile(language, 'mobile.projects.chooseFolder')}
-                        </Text>
-                      </Pressable>
-                    </View>
+                    ) : null}
 
                     <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
                       <Text style={[styles.rowTitle, { color: c.text, flex: 1 }]}>
@@ -434,6 +469,20 @@ export function MobileProjectSettingsSheet(props: {
                       </Text>
                       <Switch value={autoRollover} onValueChange={setAutoRollover} />
                     </View>
+
+                    {canEditOwnerFields ? (
+                      <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.rowTitle, { color: c.text }]}>
+                            {tMobile(language, 'mobile.projects.privacyIsolatedLabel')}
+                          </Text>
+                          <Text style={[styles.meta, { color: c.muted }]}>
+                            {tMobile(language, 'mobile.projects.privacyIsolatedDesc')}
+                          </Text>
+                        </View>
+                        <Switch value={privacyIsolated} onValueChange={setPrivacyIsolated} />
+                      </View>
+                    ) : null}
 
                     <Pressable
                       disabled={savingGeneral}

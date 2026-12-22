@@ -5,10 +5,19 @@ export interface PlatformCapabilities {
   cuaSupported: boolean;
   keyringAvailable: boolean;
   keyringFallbackHint?: string;
+  touchIdAvailable: boolean;
+  systemAuthAvailable: boolean;
 }
 
 export function detectPlatformCapabilities(
-  options: { platform?: NodeJS.Platform; arch?: string; safeStorageAvailable?: boolean; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    platform?: NodeJS.Platform;
+    arch?: string;
+    safeStorageAvailable?: boolean;
+    touchIdAvailable?: boolean;
+    systemAuthAvailable?: boolean;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): PlatformCapabilities {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
@@ -20,6 +29,8 @@ export function detectPlatformCapabilities(
     env.DBUS_SESSION_BUS_ADDRESS || env.GNOME_KEYRING_CONTROL || env.KDE_FULL_SESSION,
   );
   const keyringAvailable = isLinux ? safeStorageAvailable && hasLinuxSecretService : safeStorageAvailable;
+  const touchIdAvailable = options.touchIdAvailable ?? false;
+  const systemAuthAvailable = options.systemAuthAvailable ?? touchIdAvailable;
 
   return {
     platform,
@@ -27,6 +38,8 @@ export function detectPlatformCapabilities(
     windowChrome: platform === 'darwin' ? 'traffic_lights' : 'window_controls',
     cuaSupported: platform === 'darwin',
     keyringAvailable,
+    touchIdAvailable,
+    systemAuthAvailable,
     ...(!keyringAvailable && isLinux
       ? {
           keyringFallbackHint:

@@ -116,6 +116,8 @@ export async function updateRemoteProjectSettings(
     inboxDir?: string;
     immutableDirs?: string[];
     autoRolloverEnabled?: boolean;
+    privacyIsolated?: boolean;
+    revokeExistingShares?: boolean;
   },
 ): Promise<{ project: MobileProjectSummary }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);

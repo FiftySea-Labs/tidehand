@@ -76,6 +76,15 @@ const entries = defineSettingsSearch([
     synonymKeys: ['desktop.search.synonyms.background'],
     isVisible: (ctx) => ctx.isDesktop,
   },
+  {
+    id: 'general.appLock',
+    placeId: 'general',
+    anchorId: 'general.appLock',
+    titleKey: 'desktop.settingsGeneral.appLockEnable',
+    sectionKey: 'desktop.settingsGeneral.appLockSection',
+    descriptionKey: 'desktop.settingsGeneral.appLockEnableDesc',
+    isVisible: (ctx) => ctx.isDesktop,
+  },
   // Appearance
   {
     id: 'appearance.mode',

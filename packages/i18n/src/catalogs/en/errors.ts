@@ -469,6 +469,20 @@ export const enErrors = defineMessages('errors', {
   'errors.host.REGISTER_SECRET_INVALID': 'The relay rejected the access secret. Check the secret and try again.',
   'errors.host.PINNED_TRANSPORT_UNAVAILABLE':
     'Self-signed IP:port relays require an updated mobile app build. Update TideHand Mobile and try again.',
+  'errors.host.APP_LOCKED': 'TideHand is locked. Unlock the app to continue.',
+  'errors.host.APP_LOCK_INVALID_PASSCODE': 'Incorrect passcode. Please try again.',
+  'errors.host.APP_LOCK_RATE_LIMITED':
+    'Too many failed passcode attempts. Wait for the lockout timer before trying again.',
+  'errors.host.APP_LOCK_CREDENTIAL_REQUIRED':
+    'Configure a local passcode or system authentication before enabling App Lock.',
+  'errors.host.APP_LOCK_PASSCODE_POLICY': 'Passcode must be between 6 and 128 characters.',
+  'errors.host.APP_LOCK_NO_PASSCODE': 'No local passcode is configured.',
+  'errors.host.PRIVACY_ISOLATED_PROJECT':
+    'This action is blocked inside a privacy-isolated project to prevent cross-context leakage.',
+  'errors.host.PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED':
+    'This project has privacy isolation enabled. Confirm explicitly before granting remote member access.',
+  'errors.host.PROJECT_PRIVACY_ISOLATED_HAS_ACTIVE_SHARES':
+    'This project is currently shared with other members. Confirm revoking existing shares to enable privacy isolation.',
   'errors.turn.openSystemSettings': 'Open System Settings',
   'errors.turn.macPermissionHint':
     'Enable {target} access for TideHand in macOS System Settings on your Mac, then retry.',

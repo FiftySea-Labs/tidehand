@@ -132,6 +132,7 @@ export async function updateRemoteProjectSharing(
     conversationMode?: ProjectConversationMode;
     excludedSubdirs?: string[];
     syncBaseExecutors?: boolean;
+    confirmSharePrivacyIsolated?: boolean;
   },
 ): Promise<{ member: MobileProjectSharingMember }> {
   const active = assertProjectsV3Supported(rpc, hostCapabilities);

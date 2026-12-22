@@ -1,6 +1,7 @@
 import { deriveMessageTriggerMeta, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
 import { HostError, type Run, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { isSessionVisibleForActiveProject } from '../../policy/project-privacy';
 import {
   canAccessBotMemory,
   canAccessSession,
@@ -81,6 +82,7 @@ export function searchBotSessionHistory(
     after?: string;
     before?: string;
     limit?: number;
+    activeProjectId?: string;
     principalPolicy?: PrincipalAclPolicy;
   },
 ) {
@@ -96,6 +98,7 @@ export function searchBotSessionHistory(
     deps.store
       .list<Session>(STORE_TABLES.bot_sessions)
       .filter((row) => row.botId === botId && !row.archived)
+      .filter((row) => isSessionVisibleForActiveProject(deps.store, row, options?.activeProjectId))
       .filter(
         (row) => !principalPolicy || canAccessSession(principalPolicy, botMode, row, { store: deps.store, botId }),
       )
@@ -172,13 +175,15 @@ export function searchBotConversationMessages(
   query: string,
   scope: ReadonlyMap<string, Session>,
   sanitizeMessage: (session: Session, message: Message) => Message,
+  activeProjectId?: string,
 ): Array<{ session: Session | undefined; message: Message }> {
   const parsedTerms = parseFtsQuery(query).allTerms;
   const out: Array<{ session: Session | undefined; message: Message }> = [];
-  for (const row of lookupText<Message>(store, 'messages', botId, query, 'text')) {
+  for (const row of lookupText<Message>(store, STORE_TABLES.messages, botId, query, 'text')) {
     if (row.botId !== botId) continue;
     const session = scope.get(row.sessionId);
     if (!session) continue;
+    if (!isSessionVisibleForActiveProject(store, session, activeProjectId)) continue;
     let message = sanitizeMessage(session, row);
     if (message.role === 'user' && message.text.startsWith('[A2UI Action] ')) {
       const cleanText = resolveUserMessagePlainDisplayText(message);
@@ -188,6 +193,41 @@ export function searchBotConversationMessages(
     out.push({ session, message });
   }
   return out;
+}
+
+/**
+ * Searches BOT conversation titles and messages for `conversations.search` while
+ * enforcing `privacyIsolated` project session isolation.
+ */
+export function searchBotConversations(
+  store: Store,
+  botId: string,
+  query: string,
+  options: {
+    includeArchived?: boolean;
+    activeProjectId?: string;
+    sanitizeMessage: (session: Session, message: Message) => Message;
+  },
+): Array<{ session: Session | undefined; message?: Message }> {
+  const scope = new Map(
+    store
+      .list<Session>(STORE_TABLES.bot_sessions)
+      .filter((row) => row.botId === botId && (options.includeArchived === true || !row.archived))
+      .filter((row) => isSessionVisibleForActiveProject(store, row, options.activeProjectId))
+      .map((row) => [row.id, row]),
+  );
+  const titles = lookupText<Session>(store, STORE_TABLES.bot_sessions, botId, query, 'title')
+    .filter((row) => scope.has(row.id))
+    .map((session) => ({ session }));
+  const messages = searchBotConversationMessages(
+    store,
+    botId,
+    query,
+    scope,
+    options.sanitizeMessage,
+    options.activeProjectId,
+  );
+  return [...titles, ...messages].slice(0, 100);
 }
 
 /**
@@ -204,12 +244,16 @@ export function readBotSessionHistory(
     offset?: number;
     limit?: number;
     includeWorkSteps?: boolean;
+    activeProjectId?: string;
     principalPolicy?: PrincipalAclPolicy;
   },
 ) {
   deps.assertBotExists(botId);
   const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
   if (!session || session.botId !== botId || session.archived) {
+    throw new HostError('SESSION_NOT_FOUND');
+  }
+  if (!isSessionVisibleForActiveProject(deps.store, session, options?.activeProjectId)) {
     throw new HostError('SESSION_NOT_FOUND');
   }
   if (options?.principalPolicy) {

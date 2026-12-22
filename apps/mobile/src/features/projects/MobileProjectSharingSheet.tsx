@@ -29,6 +29,7 @@ export function MobileProjectSharingPanel(props: {
     conversationMode?: ProjectConversationMode;
     excludedSubdirs?: string[];
     syncBaseExecutors?: boolean;
+    confirmSharePrivacyIsolated?: boolean;
   }) => Promise<{ member: MobileProjectSharingMember }>;
 }) {
   const { theme, language, projectId } = props;
@@ -81,7 +82,7 @@ export function MobileProjectSharingPanel(props: {
     setDrafts((prev) => ({ ...prev, [m.principalId]: fn(prev[m.principalId] ?? getDraft(m)) }));
   };
 
-  const handleSave = async (m: MobileProjectSharingMember) => {
+  const handleSave = async (m: MobileProjectSharingMember, confirmSharePrivacyIsolated = false) => {
     const draft = getDraft(m);
     setSavingId(m.principalId);
     try {
@@ -92,6 +93,7 @@ export function MobileProjectSharingPanel(props: {
         conversationMode: draft.conversationMode,
         excludedSubdirs: draft.excludedSubdirs,
         syncBaseExecutors: draft.syncBaseExecutors,
+        ...(confirmSharePrivacyIsolated ? { confirmSharePrivacyIsolated: true } : {}),
       });
       setMembers((prev) => prev.map((row) => (row.principalId === m.principalId ? res.member : row)));
       setDrafts((prev) => {
@@ -102,7 +104,20 @@ export function MobileProjectSharingPanel(props: {
       mobileToast.success(tMobile(language, 'mobile.projects.sharingSavedToast', { name: m.displayName }));
     } catch (err) {
       const code = (err as { code?: string })?.code;
-      if (code === 'VERSION_CONFLICT') {
+      if (code === 'PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED' && !confirmSharePrivacyIsolated) {
+        Alert.alert(
+          tMobile(language, 'mobile.projects.privacyIsolatedShareConfirmTitle'),
+          tMobile(language, 'mobile.projects.privacyIsolatedShareConfirmDesc', { name: m.displayName }),
+          [
+            { text: tMobile(language, 'mobile.projects.cancel'), style: 'cancel' },
+            {
+              text: tMobile(language, 'mobile.projects.privacyIsolatedShareConfirmAction'),
+              style: 'destructive',
+              onPress: () => void handleSave(m, true),
+            },
+          ],
+        );
+      } else if (code === 'VERSION_CONFLICT') {
         mobileToast.info(tMobile(language, 'mobile.projects.sharingVersionConflictToast'));
         await load();
       } else {

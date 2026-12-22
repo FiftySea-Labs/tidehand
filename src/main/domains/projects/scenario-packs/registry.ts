@@ -52,6 +52,7 @@ export function toScenarioPackSummary(pack: ScenarioPackManifestV1): ScenarioPac
               description: m.description,
               ...(m.descriptionKey ? { descriptionKey: m.descriptionKey } : {}),
               ...(m.isDefault ? { isDefault: true } : {}),
+              ...(m.privacyIsolated ? { privacyIsolated: true } : {}),
               ...(m.botRoleAddendum ? { botRoleAddendum: m.botRoleAddendum } : {}),
               ...(extraDirectoriesCount > 0 ? { extraDirectoriesCount } : {}),
               ...(extraImmutableDirsCount > 0 ? { extraImmutableDirsCount } : {}),

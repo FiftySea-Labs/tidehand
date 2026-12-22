@@ -288,6 +288,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
     'general.language',
     'general.displayName',
     'general.userProfile',
+    'general.appLock',
     'general.keepRunningInBackground',
     'general.preventSleepDuringRuns',
     'general.launchAtLogin',

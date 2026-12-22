@@ -29,6 +29,7 @@ import {
   type UiBlock,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isSessionInPrivacyIsolatedProject } from '../policy/project-privacy';
 import type { Bots, Bot, Message, Session } from './bots';
 import { bool, id, optionalText, text, version } from './common';
 import { flushDuePendingBriefings } from './proactive/briefings';
@@ -583,6 +584,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId)
       : resolvePrimaryChatSession(store, botId);
     if (!isOwnerPrivateChatSession(candidateSession) || candidateSession.botId !== botId) return;
+    if (isSessionInPrivacyIsolatedProject(store, candidateSession)) return;
     const prev = store.get<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, botId);
     store.put<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, {
       id: botId,

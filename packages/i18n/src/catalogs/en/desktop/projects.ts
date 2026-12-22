@@ -533,4 +533,15 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.calendarWeekdayThu': 'Thu',
   'desktop.projects.calendarWeekdayFri': 'Fri',
   'desktop.projects.calendarWeekdaySat': 'Sat',
+  'desktop.projects.privacyIsolatedLabel': 'Privacy isolation',
+  'desktop.projects.privacyIsolatedDesc':
+    'Blocks BOT global memory extraction, global profile edits, cross-session history, unscoped 1:1 mounts, global Cmd+K search, and accidental family sharing.',
+  'desktop.projects.privacyIsolatedShareConfirmTitle': 'Share a privacy-isolated project?',
+  'desktop.projects.privacyIsolatedShareConfirmDesc':
+    '"{name}" has privacy isolation enabled. Confirm that you want to grant remote member access to this project.',
+  'desktop.projects.privacyIsolatedShareConfirmAction': 'Share anyway',
+  'desktop.projects.privacyIsolatedRevokeSharesTitle': 'Revoke existing shares?',
+  'desktop.projects.privacyIsolatedRevokeSharesDesc':
+    'This project is currently shared with other members. Turning on privacy isolation will revoke their access.',
+  'desktop.projects.privacyIsolatedRevokeSharesAction': 'Revoke shares & enable',
 });

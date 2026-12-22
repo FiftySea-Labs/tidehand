@@ -354,4 +354,15 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.calendarWeekdayThu': 'Thu',
   'mobile.projects.calendarWeekdayFri': 'Fri',
   'mobile.projects.calendarWeekdaySat': 'Sat',
+  'mobile.projects.privacyIsolatedLabel': 'Privacy isolation',
+  'mobile.projects.privacyIsolatedDesc':
+    'Excludes this project from BOT global memory, profile edits, cross-session history, global search, and accidental sharing.',
+  'mobile.projects.privacyIsolatedShareConfirmTitle': 'Share a privacy-isolated project?',
+  'mobile.projects.privacyIsolatedShareConfirmDesc':
+    'This project has privacy isolation enabled. Confirm that you want to grant access to {name}.',
+  'mobile.projects.privacyIsolatedShareConfirmAction': 'Share anyway',
+  'mobile.projects.privacyIsolatedRevokeSharesTitle': 'Revoke existing shares?',
+  'mobile.projects.privacyIsolatedRevokeSharesDesc':
+    'This project is shared with other members. Enabling privacy isolation will revoke their access.',
+  'mobile.projects.privacyIsolatedRevokeSharesAction': 'Revoke & enable',
 });

@@ -6,8 +6,9 @@ import type {
   ProjectGrantMode,
   ProjectGrantScope,
 } from '@tidehand/remote-protocol';
-import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
@@ -83,6 +84,7 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
   const principalsQuery = createHostQuery<PrincipalAclPolicyView[]>('remote.listPrincipals', () => ({}), false);
   const [drafts, setDrafts] = createSignal<Record<string, MemberSharingDraft>>({});
   const [savingId, setSavingId] = createSignal<string | undefined>();
+  const [confirmPrivacyPrincipal, setConfirmPrivacyPrincipal] = createSignal<PrincipalAclPolicyView | undefined>();
   const [pickerPrincipalId, setPickerPrincipalId] = createSignal<string | undefined>();
   const [pickerDir, setPickerDir] = createSignal('');
 
@@ -128,7 +130,7 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
     });
   }
 
-  async function saveMemberSharing(principal: PrincipalAclPolicyView) {
+  async function saveMemberSharing(principal: PrincipalAclPolicyView, confirmSharePrivacyIsolated = false) {
     const draft = getDraft(principal);
     setSavingId(principal.id);
     try {
@@ -201,9 +203,11 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
         capabilities: { ...principal.capabilities },
         notifications: { ...principal.notifications },
         quota: principal.quota ?? null,
+        ...(confirmSharePrivacyIsolated ? { confirmSharePrivacyIsolated: true } : {}),
       };
 
       await invoke('remote.savePrincipal', payload as unknown as Record<string, unknown>);
+      setConfirmPrivacyPrincipal(undefined);
       setDrafts((prev) => {
         const next = { ...prev };
         delete next[principal.id];
@@ -217,7 +221,11 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
       refreshHostViews();
       toast.success(t('desktop.projects.sharingSavedToast', { name: principal.displayName }));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      if (err instanceof HostFailure && err.code === 'PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED') {
+        setConfirmPrivacyPrincipal(principal);
+      } else {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setSavingId(undefined);
     }
@@ -467,6 +475,30 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
             }}
           </For>
         </ul>
+      </Show>
+
+      <Show when={confirmPrivacyPrincipal()}>
+        {(pendingPrincipal) => (
+          <Modal
+            title={t('desktop.projects.privacyIsolatedShareConfirmTitle')}
+            onClose={() => setConfirmPrivacyPrincipal(undefined)}
+          >
+            <p class="muted" style={{ margin: '0 0 14px', 'font-size': '13px', 'line-height': '1.5' }}>
+              {t('desktop.projects.privacyIsolatedShareConfirmDesc', { name: props.project.name })}
+            </p>
+            <div class="project-modal-actions">
+              <Action onClick={() => setConfirmPrivacyPrincipal(undefined)}>{t('common.action.cancel')}</Action>
+              <button
+                type="button"
+                class="project-neutral-cta"
+                disabled={savingId() === pendingPrincipal().id}
+                onClick={() => void saveMemberSharing(pendingPrincipal(), true)}
+              >
+                {t('desktop.projects.privacyIsolatedShareConfirmAction')}
+              </button>
+            </div>
+          </Modal>
+        )}
       </Show>
     </div>
   );

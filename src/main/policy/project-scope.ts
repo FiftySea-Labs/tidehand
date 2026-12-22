@@ -374,11 +374,22 @@ export function isExecutorBoundToProject(
  * Returns all active (non-archived) projects bound to a BOT, Group Chat, or Flow,
  * sorted deterministically by most recent activity then project name.
  */
-export function findAllProjectsForExecutor(store: Store, kind: ProjectEntityKind, entityId: string): ProjectRecord[] {
+export function findAllProjectsForExecutor(
+  store: Store,
+  kind: ProjectEntityKind,
+  entityId: string,
+  options?: { excludePrivacyIsolated?: boolean },
+): ProjectRecord[] {
   if (!entityId) return [];
+  const excludePrivacyIsolated = options?.excludePrivacyIsolated === true;
   return store
     .list<ProjectRecord>(STORE_TABLES.projects)
-    .filter((project) => !project.archived && isExecutorBoundToProject(project, kind, entityId))
+    .filter(
+      (project) =>
+        !project.archived &&
+        (!excludePrivacyIsolated || project.privacyIsolated !== true) &&
+        isExecutorBoundToProject(project, kind, entityId),
+    )
     .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.name.localeCompare(b.name));
 }
 

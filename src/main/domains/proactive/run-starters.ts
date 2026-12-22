@@ -7,6 +7,7 @@
 import { isInQuietHours, type ProactiveAuditLogPublic, type QuietHoursConfig } from '@tidehand/remote-protocol';
 import type { ModelSelection, Runs, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { isSessionInPrivacyIsolatedProject } from '../../policy/project-privacy';
 import type { Bot, Message, Session } from '../bots';
 import { id } from '../common';
 import type { LoopCaptureStateRecord, ProactiveConfigRecord } from '../proactive';
@@ -162,7 +163,11 @@ export function startProactiveLoopCapture(
     return { started: false };
   }
   const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
-  if (!isOwnerPrivateChatSession(session) || session.botId !== botId) {
+  if (
+    !isOwnerPrivateChatSession(session) ||
+    session.botId !== botId ||
+    isSessionInPrivacyIsolatedProject(store, session)
+  ) {
     store.remove(loopCaptureStateTable, botId);
     return { started: false };
   }

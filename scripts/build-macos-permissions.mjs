@@ -86,6 +86,8 @@ export function buildMacosPermissionsAddon(options = {}) {
     '-framework',
     'UserNotifications',
     '-framework',
+    'LocalAuthentication',
+    '-framework',
     'ApplicationServices',
     '-framework',
     'CoreGraphics',

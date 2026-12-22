@@ -275,8 +275,17 @@ export function createElectronDockController<TEntry extends DockableLiveViewEntr
     return getDockState(profile);
   }
 
-  function closeDock(): BrowserDockState {
-    reParkDockedViews(true);
+  function closeDock(options?: { includeDetached?: boolean }): BrowserDockState {
+    let detachedClosed = false;
+    if (options?.includeDetached) {
+      const detached = deps.getDetachedWindow();
+      if (detached.window && !detached.window.isDestroyed()) {
+        deps.closeDetachedWindowKeepingTabs();
+        detachedClosed = true;
+      }
+    }
+    reParkDockedViews(!detachedClosed);
+    if (detachedClosed) deps.onStateChanged?.();
     return getDockState();
   }
 

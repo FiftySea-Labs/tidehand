@@ -1,0 +1,5 @@
+# 2026-12-22 — P1-3 Desktop Whole-App Lock & Project `privacyIsolated` 7-Point Anti-Leakage Fence
+
+- Added main-process authoritative Desktop Whole-App Lock (`appLock.*` in `LOCAL_ALWAYS_PREFIXES`) with macOS native `LAContext` (Touch ID, Apple Watch, and login password), `promptTouchID` fallback, cross-platform salted `scrypt` local passcode with exponential backoff, zero cold-start `safeStorage` access, and 7 desktop surface gates while keeping the background host, Relay, mobile clients, IM channels, and schedules uninterrupted.
+- Added Project-level `privacyIsolated` flag (default `true` on `personal-ops-v1` `journal` focus mode, Owner-only mutation guard) backed by a 7-point fail-closed anti-leakage fence covering memory reviews, `propose_memory`/`forget_memory`, `global_user_profile`, cross-session history, unscoped 1:1 BOT secondary project mounts, global `Cmd+K` search, and dual-path family sharing (`projects.sharing.update` and `remote.savePrincipal`).
+- Updated `resources/system-skills/tidehand-personal-journaling/SKILL.md` and `src/main/capabilities/product-catalog.ts` in sync.

@@ -107,6 +107,8 @@ export interface SavePrincipalInput {
   capabilities?: Partial<PrincipalAclPolicy['capabilities']>;
   notifications?: Partial<PrincipalAclPolicy['notifications']>;
   quota?: PrincipalAclPolicy['quota'] | null;
+  /** Explicit Owner acknowledgement required to share any `privacyIsolated` Project with a non-owner principal. */
+  confirmSharePrivacyIsolated?: boolean;
 }
 
 export interface PrincipalUsageSnapshot {
