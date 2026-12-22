@@ -179,6 +179,8 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
           directories: ['01-Courses', '02-Assignments', '03-Mistakes', '04-Exams'],
           propertySchemas: {
             '02-Assignments': {
+              defaultView: 'calendar',
+              dateField: 'due',
               fields: [
                 { key: 'course', type: 'text' },
                 { key: 'due', type: 'date' },
@@ -488,6 +490,8 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
               ],
             },
             '04-Chapters': {
+              defaultView: 'calendar',
+              dateField: 'timeline_day',
               fields: [
                 { key: 'volume', type: 'number', defaultValue: 1 },
                 { key: 'chapter', type: 'number' },
@@ -657,6 +661,8 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
           },
           propertySchemas: {
             '01-Daily': {
+              defaultView: 'calendar',
+              dateField: 'date',
               fields: [
                 { key: 'date', type: 'date' },
                 {

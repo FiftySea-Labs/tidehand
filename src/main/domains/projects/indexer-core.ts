@@ -10,6 +10,7 @@ import {
   type Dirent,
 } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { computeMarkdownDocumentStats } from '@tidehand/composer-kit';
 import {
   DEFAULT_FILE_FORMAT_REGISTRY,
   isBinaryProbeBuffer,
@@ -57,6 +58,11 @@ const MAX_RECORD_BODY_CHARS = 24 * 1024;
 const MAX_FILES_PER_PROJECT_SCAN = 4_000;
 const INDEX_FRESHNESS_MS = 10_000;
 const OFFICE_INDEX_EXTS = new Set(['.docx', '.pptx']);
+const COUNTABLE_TEXT_EXTS = new Set(['.md', '.markdown', '.txt']);
+
+export function isCountableTextExt(ext: string): boolean {
+  return COUNTABLE_TEXT_EXTS.has(ext.toLowerCase());
+}
 
 const IGNORED_SCAN_DIRS = new Set([
   PROJECT_METADATA_DIR,
@@ -416,7 +422,13 @@ export function prepareIndexPayload(
         return { action: 'delete' };
       }
     } else {
-      if (!options.force && existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
+      if (
+        !options.force &&
+        existing &&
+        existing.mtimeMs === st.mtimeMs &&
+        existing.size === st.size &&
+        !(isCountableTextExt(ext) && existing.wordCount === undefined)
+      ) {
         return { action: 'skip' };
       }
       const rawBuf = readFileSync(realFile);
@@ -459,6 +471,7 @@ export function prepareIndexPayload(
         : fmBaseText;
       const ftsBody = baseBody.length > MAX_FTS_BODY_CHARS ? baseBody.slice(0, MAX_FTS_BODY_CHARS) : baseBody;
       const recordBody = baseBody.length > MAX_RECORD_BODY_CHARS ? baseBody.slice(0, MAX_RECORD_BODY_CHARS) : baseBody;
+      const docStats = isCountableTextExt(ext) ? computeMarkdownDocumentStats(baseBody) : undefined;
 
       const record: ProjectFileIndexRecord = {
         id: indexRecordId(project.id, cleanRel),
@@ -474,6 +487,7 @@ export function prepareIndexPayload(
         ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
         ...(outboundLinks.length > 0 ? { outboundLinks } : {}),
         ...(recordBody ? { bodyText: recordBody } : {}),
+        ...(docStats ? { wordCount: docStats.words, charCount: docStats.chars } : {}),
         updatedAt: options.nowMs,
       };
       return {

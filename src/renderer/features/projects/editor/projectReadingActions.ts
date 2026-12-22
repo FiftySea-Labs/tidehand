@@ -1,11 +1,14 @@
+import { createTwoFilesPatch } from 'diff';
 import {
   findOutlineHeadingByAnchor,
   splitLinkTargetAndAnchor,
   toggleMarkdownTaskCheckboxAt,
 } from '@tidehand/composer-kit';
+import type { ProjectFrontmatterValue } from '../../../../shared/projects';
 import { invoke } from '../../../app/host';
 import type { ProjectActiveSelection, ProjectFileReadResult } from '../live-types';
 import type { DocStageMode, OutlineHeading } from '../project-file-utils';
+import { applyFrontmatterPatchToDraft } from './frontmatterDraft';
 
 /**
  * Scrolls to a heading in Read mode (via `[data-heading-slug]`) or Editor mode (via line jump).
@@ -290,12 +293,26 @@ export async function checkExternalFileConflict(params: {
 }
 
 /**
- * Resolves a smart default folder view mode (`gallery` / `table` / `list`) based on entry metadata.
+ * Resolves a smart default folder view mode (`calendar` / `gallery` / `table` / `list`)
+ * honoring declared `manifest.propertySchemas[dir].defaultView` first.
  */
 export function pickSmartFolderViewMode(
   entries: readonly { kind: string; ext: string; frontmatter?: Record<string, unknown> }[],
   imageExts: ReadonlySet<string>,
-): 'list' | 'table' | 'gallery' {
+  manifest?: { propertySchemas?: Record<string, { defaultView?: 'list' | 'table' | 'gallery' | 'calendar' }> },
+  relDir?: string,
+): 'list' | 'table' | 'gallery' | 'calendar' {
+  const cleanDir = (relDir ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (manifest?.propertySchemas && cleanDir) {
+    const exact = manifest.propertySchemas[cleanDir]?.defaultView;
+    if (exact) return exact;
+    for (const [key, schema] of Object.entries(manifest.propertySchemas)) {
+      const cleanKey = key.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (cleanKey && schema.defaultView && (cleanDir === cleanKey || cleanDir.startsWith(`${cleanKey}/`))) {
+        return schema.defaultView;
+      }
+    }
+  }
   const files = entries.filter((e) => e.kind === 'file');
   if (files.length === 0) return 'list';
   const mediaCount = files.filter((e) => imageExts.has(e.ext.toLowerCase())).length;
@@ -351,6 +368,34 @@ export function attachPopoverDismissListeners(allowedSelectors: readonly string[
     window.removeEventListener('keydown', onKey);
     window.removeEventListener('pointerdown', onPointerDown);
   };
+}
+
+export async function patchProjectFrontmatterOrDraft(params: {
+  projectId: string;
+  file: ProjectFileReadResult;
+  docMode: DocStageMode;
+  dirty: boolean;
+  isMarkdown: boolean;
+  editDraft: string;
+  keptDraftBaseSha256?: string;
+  patch: Record<string, ProjectFrontmatterValue | null>;
+}): Promise<{ kind: 'draft'; content: string } | { kind: 'disk'; content: string; sha256: string }> {
+  if (params.docMode !== 'read' && params.dirty && params.isMarkdown) {
+    return { kind: 'draft', content: applyFrontmatterPatchToDraft(params.editDraft, params.patch) };
+  }
+  const res = await invoke<{ content: string; sha256: string }>('projects.files.updateFrontmatter', {
+    projectId: params.projectId,
+    relPath: params.file.relPath,
+    patch: params.patch,
+    expectedSha256: params.docMode === 'read' ? params.file.sha256 : (params.keptDraftBaseSha256 ?? params.file.sha256),
+  });
+  return { kind: 'disk', content: res.content, sha256: res.sha256 };
+}
+
+export function buildExternalConflictPatch(relPath: string, diskContent: string, myDraft: string): string {
+  return createTwoFilesPatch(`${relPath} (disk)`, `${relPath} (my draft)`, diskContent, myDraft, '', '', {
+    context: 3,
+  });
 }
 
 export function attachUnsavedBeforeUnloadGuard(): () => void {

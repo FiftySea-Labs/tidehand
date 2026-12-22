@@ -65,7 +65,7 @@ export interface ProjectListDirResponse {
 export type ProjectTopTab = 'home' | 'flows' | 'schedules';
 export type ProjectLeftRailTab = 'files' | 'conversations';
 export type ProjectChatMode = 'full' | 'split' | 'floating' | 'minimized';
-export type ProjectFolderViewMode = 'list' | 'table' | 'gallery';
+export type ProjectFolderViewMode = 'list' | 'table' | 'gallery' | 'calendar';
 
 export interface ProjectActiveSelection {
   kind: 'file' | 'dir';

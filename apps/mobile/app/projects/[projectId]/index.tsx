@@ -23,6 +23,8 @@ import {
   MobileProjectStudioViewerStage,
 } from '../../../src/features/projects/MobileProjectStudioStages';
 import { hostSupportsProjectsV3 } from '../../../src/features/projects/projectV3Client';
+import { hostSupportsProjectsV6 } from '../../../src/features/projects/projectV6Client';
+import { useProjectV6Features } from '../../../src/features/projects/useProjectV6Features';
 import {
   filterProjectQuickActionsByAcl,
   resolveMobileProjectPermissions,
@@ -98,6 +100,9 @@ export default function ProjectDetailScreen() {
     approveProjectAutomation,
     evaluateProjectCrossTopicNudge,
     startProjectWatch,
+    getProjectWordCountSummary,
+    listProjectTimeline,
+    compileProjectExport,
     runScheduleNow,
     startFlow,
   } = useRemoteActions();
@@ -128,6 +133,7 @@ export default function ProjectDetailScreen() {
   );
   const isOnline = connectionState.kind === 'online';
   const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
+  const supportsV6 = hostSupportsProjectsV6(hostCapabilities);
   const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
   const cacheFence = useMemo(
     () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
@@ -752,6 +758,23 @@ export default function ProjectDetailScreen() {
     [useWideSplit],
   );
 
+  const { wordCountSummary, activeDirDefaultView, handleCompileShare, handleCreateDailyForDate } = useProjectV6Features(
+    {
+      projectId,
+      relDir,
+      dirVersionKey: dirData,
+      detail,
+      isOnline,
+      supportsV6,
+      language,
+      getProjectWordCountSummary,
+      compileProjectExport,
+      createProjectEntry,
+      refreshDir,
+      openFileRelPath,
+    },
+  );
+
   const renderFileBrowser = (selectedPath?: string) => (
     <MobileProjectFileBrowser
       theme={theme}
@@ -768,6 +791,10 @@ export default function ProjectDetailScreen() {
       searchConversations={searchConvs}
       topTags={topTags}
       supportsSearch={supportsV2}
+      supportsV6={supportsV6 && isOnline}
+      wordCountSummary={wordCountSummary}
+      defaultFolderView={activeDirDefaultView}
+      dailyNotePathTemplate={detail?.manifest?.dailyNote?.pathTemplate}
       canEdit={canEdit}
       canAddFiles={canEdit}
       isOwner={Boolean(effectiveAcl?.isOwner)}
@@ -778,6 +805,9 @@ export default function ProjectDetailScreen() {
       onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
       onAddFiles={(src) => void handleAddProjectFiles(src)}
       onLoadThumb={projectId && isOnline ? (rel) => getProjectFileThumb(projectId, rel) : undefined}
+      onLoadTimeline={supportsV6 && isOnline ? (p) => listProjectTimeline(p) : undefined}
+      onCreateDailyForDate={canEdit ? handleCreateDailyForDate : undefined}
+      onCompileShare={supportsV6 && isOnline ? handleCompileShare : undefined}
       onPatchFrontmatter={handleTablePatchFrontmatter}
       onNavigateDir={setRelDir}
       onSelectFile={(entry) => fileEditing.confirmLeaveIfDirty(() => void handleSelectFile(entry))}

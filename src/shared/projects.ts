@@ -122,8 +122,12 @@ export interface ProjectPropertyFieldSchema {
   defaultValue?: ProjectFrontmatterValue;
 }
 
+export type ProjectFolderViewModeShared = 'list' | 'table' | 'gallery' | 'calendar';
+
 export interface ProjectDirectoryPropertySchema {
   fields: ProjectPropertyFieldSchema[];
+  defaultView?: ProjectFolderViewModeShared;
+  dateField?: string;
 }
 
 export interface ProjectManifestV1 {
@@ -213,6 +217,8 @@ export interface ProjectFileIndexRecord extends Item {
   frontmatterTokens?: string;
   outboundLinks?: string[];
   bodyText?: string;
+  wordCount?: number;
+  charCount?: number;
   sidecarRelPath?: string;
   pageCount?: number;
   updatedAt: number;
@@ -414,8 +420,62 @@ export interface ProjectFileEntry {
   hasCompanionNotes?: boolean;
   childCount?: number;
   sha256?: string;
+  wordCount?: number;
   frontmatter?: Record<string, string | string[] | number | boolean>;
   title?: string;
+}
+
+export interface ProjectWordCountSubdirItem {
+  relDir: string;
+  words: number;
+  fileCount: number;
+  targetWords?: number;
+}
+
+export interface ProjectWordCountSummary {
+  relDir: string;
+  totalWords: number;
+  totalChars: number;
+  fileCount: number;
+  targetWords?: number;
+  bySubdir: ProjectWordCountSubdirItem[];
+}
+
+export type ProjectCompileExportFormat = 'md' | 'html' | 'pdf' | 'docx';
+
+export interface ProjectCompileExportResult {
+  format: ProjectCompileExportFormat;
+  fileName: string;
+  mimeType: string;
+  bytes: number;
+  chapterCount: number;
+  outputRelPath?: string;
+  contentBase64?: string;
+  textContent?: string;
+}
+
+export type ProjectTimelineAxisKind = 'iso_date' | 'narrative';
+
+export interface ProjectTimelineItem {
+  relPath: string;
+  name: string;
+  title: string;
+  ext: string;
+  mtimeMs: number;
+  size: number;
+  wordCount?: number;
+  frontmatter?: Record<string, ProjectFrontmatterValue>;
+  resolvedDate?: string;
+  dateFieldUsed: string;
+}
+
+export interface ProjectTimelineListResult {
+  relDir: string;
+  inferredDateField: string;
+  availableDateFields: string[];
+  axisKind: ProjectTimelineAxisKind;
+  items: ProjectTimelineItem[];
+  truncated: boolean;
 }
 
 export interface ProjectCsvPreview {

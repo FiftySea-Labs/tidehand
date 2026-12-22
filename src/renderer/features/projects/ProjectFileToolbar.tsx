@@ -9,10 +9,12 @@ import type { ProjectEditorMode } from './editor/ProjectMarkdownEditor';
 import type {
   ProjectActiveSelection,
   ProjectConversationSummary,
+  ProjectFileEntry,
   ProjectFileReadResult,
   ProjectFolderViewMode,
 } from './live-types';
 import type { DocStageMode } from './project-file-utils';
+import { ProjectCompileExportModal } from './ProjectCompileExportModal';
 import { ProjectFileHistoryModal } from './ProjectFileHistoryModal';
 
 export function ProjectFileToolbar(props: {
@@ -23,7 +25,10 @@ export function ProjectFileToolbar(props: {
   csvDirty: boolean;
   saving: boolean;
   folderMode: ProjectFolderViewMode;
+  folderEntries?: readonly ProjectFileEntry[];
   onChangeFolderMode: (mode: ProjectFolderViewMode) => void;
+  zenMode?: boolean;
+  onToggleZenMode?: () => void;
   docMode: DocStageMode;
   canSplitView?: boolean;
   onSetDocModeRead: () => void;
@@ -58,6 +63,7 @@ export function ProjectFileToolbar(props: {
   const remote = useRemoteContext();
   const [exportOpen, setExportOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
+  const [compileOpen, setCompileOpen] = createSignal(false);
   let exportBtnRef: HTMLButtonElement | undefined;
   let relatedBtnRef: HTMLButtonElement | undefined;
 
@@ -98,6 +104,7 @@ export function ProjectFileToolbar(props: {
                 ['list', 'list', 'desktop.projects.viewList'],
                 ['table', 'fileSheet', 'desktop.projects.viewTable'],
                 ['gallery', 'grid', 'desktop.projects.viewGallery'],
+                ['calendar', 'calendar', 'desktop.projects.viewCalendar'],
               ] as const
             ).map(([mode, icon, labelKey]) => (
               <button
@@ -110,9 +117,30 @@ export function ProjectFileToolbar(props: {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            class="project-ghost-btn"
+            title={t('desktop.projects.compileExportTitle')}
+            onClick={() => setCompileOpen(true)}
+          >
+            <Icon name="upload" size="xs" />
+            <span>{t('desktop.projects.compileExportBtn')}</span>
+          </button>
         </Show>
 
         <Show when={props.selection.kind === 'file'}>
+          <Show when={props.onToggleZenMode}>
+            <button
+              type="button"
+              class={['icon-button', { 'is-active': Boolean(props.zenMode) }]}
+              title={t(props.zenMode ? 'desktop.projects.zenModeExit' : 'desktop.projects.zenModeEnter')}
+              aria-pressed={props.zenMode ? 'true' : 'false'}
+              onClick={() => props.onToggleZenMode?.()}
+            >
+              <Icon name="expand" size="xs" />
+            </button>
+          </Show>
+
           <Show when={props.isMarkdownFile && props.hasOutline && props.onToggleOutline}>
             <button
               type="button"
@@ -439,6 +467,14 @@ export function ProjectFileToolbar(props: {
           <Icon name="close" size="sm" />
         </button>
       </div>
+      <Show when={compileOpen() && props.selection.kind === 'dir'}>
+        <ProjectCompileExportModal
+          projectId={props.projectId}
+          relDir={props.selection.relPath}
+          fallbackEntries={props.folderEntries}
+          onClose={() => setCompileOpen(false)}
+        />
+      </Show>
       <Show when={historyOpen() && props.selection.kind === 'file'}>
         <ProjectFileHistoryModal
           projectId={props.projectId}

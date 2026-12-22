@@ -17,4 +17,5 @@ Use this Skill for personal reflection, daily diaries (`01-Daily/`), life notes,
 ## Evidence-Backed Periodic Reviews
 
 - Use `project_search` with explicit date filters (e.g., `date:2026-12`) to retrieve actual entries before drafting weekly, monthly, or annual reflections, citing specific entry dates for every pattern mentioned.
+- Keep `date`, `mood`, and `energy` YAML frontmatter consistent so the `01-Daily/` Calendar folder view (`defaultView: 'calendar'`, traversing nested `YYYY/YYYY-MM/` folders automatically) reflects every entry accurately and lets users open or create any day directly from the month grid.
 - Keep private journal details strictly inside the personal Project; never copy sensitive personal facts into shared workspaces or global preferences unless the owner explicitly asks.

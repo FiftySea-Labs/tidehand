@@ -6,9 +6,15 @@ import { SafeModal, useRetainedModalValue } from '../../components/SafeModal';
 import type { MobileScheduleSummary } from '../flows/flowStore';
 import { translateForMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import { MobileProjectCalendarView } from './MobileProjectCalendarView';
 import { MobileProjectDiffModal } from './MobileProjectDiffModal';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
 import { MobileProjectGalleryView } from './MobileProjectGalleryView';
+import type {
+  MobileProjectCompileFormat,
+  MobileProjectTimelineListResult,
+  MobileProjectWordCountSummary,
+} from './projectV6Client';
 import type {
   MobileProjectChangeDetail,
   MobileProjectChangeSummary,
@@ -102,6 +108,10 @@ export function MobileProjectFileBrowser(props: {
   searchConversations?: MobileProjectConversationSummary[];
   topTags?: Array<{ tag: string; count: number }>;
   supportsSearch?: boolean;
+  supportsV6?: boolean;
+  wordCountSummary?: MobileProjectWordCountSummary | null;
+  defaultFolderView?: 'list' | 'table' | 'gallery' | 'calendar';
+  dailyNotePathTemplate?: string;
   canEdit?: boolean;
   canAddFiles?: boolean;
   isOwner?: boolean;
@@ -112,6 +122,13 @@ export function MobileProjectFileBrowser(props: {
   onOpenCreate?: () => void;
   onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
   onLoadThumb?: (relPath: string) => Promise<{ dataUrl: string }>;
+  onLoadTimeline?: (params: {
+    projectId: string;
+    relDir: string;
+    dateField?: string;
+  }) => Promise<MobileProjectTimelineListResult>;
+  onCreateDailyForDate?: (isoDate: string) => Promise<void>;
+  onCompileShare?: (format: MobileProjectCompileFormat) => Promise<void>;
   onPatchFrontmatter?: (
     entry: MobileProjectFileEntry,
     key: string,
@@ -126,8 +143,19 @@ export function MobileProjectFileBrowser(props: {
   const { theme, language, dirData } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
-  const [viewMode, setViewMode] = useState<'list' | 'table' | 'gallery'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'table' | 'gallery' | 'calendar'>('list');
+  const [compiling, setCompiling] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+
+  useEffect(() => {
+    if (props.defaultFolderView === 'calendar' && props.supportsV6) {
+      setViewMode('calendar');
+    } else if (props.defaultFolderView) {
+      setViewMode(props.defaultFolderView);
+    } else {
+      setViewMode('list');
+    }
+  }, [props.relDir, props.defaultFolderView, props.supportsV6]);
   const [filterBarWidth, setFilterBarWidth] = useState(0);
   const compactControls = filterBarWidth > 0 && filterBarWidth < 310;
   const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
@@ -148,17 +176,21 @@ export function MobileProjectFileBrowser(props: {
   const hasGalleryImages =
     Boolean(props.onLoadThumb && props.projectId) &&
     (dirData?.entries ?? []).some((e) => e.kind === 'file' && isProjectImageExt(e.ext));
+  const hasCalendarView = Boolean(props.supportsV6 && props.projectId && props.onLoadTimeline);
   const activeMode =
-    viewMode === 'table' && hasFrontmatterTable
-      ? 'table'
-      : viewMode === 'gallery' && hasGalleryImages
-        ? 'gallery'
-        : 'list';
+    viewMode === 'calendar' && hasCalendarView
+      ? 'calendar'
+      : viewMode === 'table' && hasFrontmatterTable
+        ? 'table'
+        : viewMode === 'gallery' && hasGalleryImages
+          ? 'gallery'
+          : 'list';
   const availableModes = (
     [
       ['list', 'list', true],
       ['table', 'table', hasFrontmatterTable],
       ['gallery', 'grid', hasGalleryImages],
+      ['calendar', 'calendar', hasCalendarView],
     ] as const
   ).filter(([, , enabled]) => enabled);
   const cycleViewMode = () => {
@@ -167,7 +199,32 @@ export function MobileProjectFileBrowser(props: {
     const next = availableModes[(curIdx + 1) % availableModes.length]![0];
     setViewMode(next);
   };
-  const activeModeIcon: ReiconName = activeMode === 'table' ? 'table' : activeMode === 'gallery' ? 'grid' : 'list';
+  const activeModeIcon: ReiconName =
+    activeMode === 'calendar'
+      ? 'calendar'
+      : activeMode === 'table'
+        ? 'table'
+        : activeMode === 'gallery'
+          ? 'grid'
+          : 'list';
+  const promptCompileShare = () => {
+    if (!props.onCompileShare || compiling) return;
+    const run = (fmt: MobileProjectCompileFormat) => {
+      setCompiling(true);
+      void props.onCompileShare?.(fmt).finally(() => setCompiling(false));
+    };
+    Alert.alert(t('mobile.projects.compileAndShare'), t('mobile.projects.compileFormatTitle'), [
+      { text: t('mobile.projects.compileFormatDocx'), onPress: () => run('docx') },
+      { text: t('mobile.projects.compileFormatHtml'), onPress: () => run('html') },
+      { text: t('mobile.projects.compileFormatMd'), onPress: () => run('md') },
+      { text: t('common.action.cancel'), style: 'cancel' },
+    ]);
+  };
+  const wordSummary = props.wordCountSummary;
+  const wordTargetPercent =
+    wordSummary?.targetWords && wordSummary.targetWords > 0
+      ? Math.min(100, Math.round((wordSummary.totalWords / wordSummary.targetWords) * 100))
+      : undefined;
   const showPinnedSection = !props.relDir && (dirData?.pinnedEntries?.length ?? 0) > 0;
   const rowStyle = (relPath: string) => [
     styles.fileRow,
@@ -357,11 +414,13 @@ export function MobileProjectFileBrowser(props: {
                 <Pressable
                   onPress={cycleViewMode}
                   accessibilityLabel={t(
-                    activeMode === 'table'
-                      ? 'mobile.projects.viewTable'
-                      : activeMode === 'gallery'
-                        ? 'mobile.projects.viewGallery'
-                        : 'mobile.projects.viewList',
+                    activeMode === 'calendar'
+                      ? 'mobile.projects.viewCalendar'
+                      : activeMode === 'table'
+                        ? 'mobile.projects.viewTable'
+                        : activeMode === 'gallery'
+                          ? 'mobile.projects.viewGallery'
+                          : 'mobile.projects.viewList',
                   )}
                   style={[
                     styles.compactIconBtn,
@@ -396,6 +455,19 @@ export function MobileProjectFileBrowser(props: {
                   />
                 )
               ) : null}
+              {props.supportsV6 && props.onCompileShare ? (
+                <Pressable
+                  disabled={compiling}
+                  onPress={promptCompileShare}
+                  accessibilityLabel={t('mobile.projects.compileAndShare')}
+                  style={[
+                    styles.compactIconBtn,
+                    { borderColor: c.border, backgroundColor: c.surfaceL2, opacity: compiling ? 0.5 : 1 },
+                  ]}
+                >
+                  <Reicon name="share" color={c.textSecondary} size={13} boxSize={18} />
+                </Pressable>
+              ) : null}
               {canEdit && props.onOpenCreate ? (
                 compactControls ? (
                   <Pressable
@@ -408,6 +480,33 @@ export function MobileProjectFileBrowser(props: {
                 ) : (
                   <GhostBtn theme={theme} label="+" primary onPress={props.onOpenCreate} />
                 )
+              ) : null}
+            </View>
+          ) : null}
+
+          {wordSummary && wordSummary.fileCount > 0 ? (
+            <View style={{ gap: 5, paddingHorizontal: 2, paddingVertical: 2 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <Text style={[styles.metaText, { color: c.muted, fontVariant: ['tabular-nums'] }]}>
+                  {t('mobile.projects.wordCountSummary', {
+                    files: wordSummary.fileCount.toLocaleString(),
+                    words: wordSummary.totalWords.toLocaleString(),
+                  })}
+                </Text>
+                {wordTargetPercent !== undefined && wordSummary.targetWords ? (
+                  <Text style={[styles.metaText, { color: c.textSecondary, fontVariant: ['tabular-nums'] }]}>
+                    {t('mobile.projects.wordCountTarget', {
+                      words: wordSummary.totalWords.toLocaleString(),
+                      target: wordSummary.targetWords.toLocaleString(),
+                      percent: wordTargetPercent,
+                    })}
+                  </Text>
+                ) : null}
+              </View>
+              {wordTargetPercent !== undefined ? (
+                <View style={{ height: 2, borderRadius: 2, backgroundColor: c.border, overflow: 'hidden' }}>
+                  <View style={{ height: 2, width: `${wordTargetPercent}%`, backgroundColor: c.accent }} />
+                </View>
               ) : null}
             </View>
           ) : null}
@@ -457,7 +556,19 @@ export function MobileProjectFileBrowser(props: {
             <Text style={[styles.sectionLabel, { color: c.muted }]}>{t('mobile.projects.allFilesSection')}</Text>
           ) : null}
 
-          {(dirData?.entries?.length ?? 0) === 0 ? (
+          {activeMode === 'calendar' && props.projectId && props.onLoadTimeline ? (
+            <MobileProjectCalendarView
+              theme={theme}
+              language={language}
+              projectId={props.projectId}
+              relDir={props.relDir}
+              dailyNotePathTemplate={props.dailyNotePathTemplate}
+              canEdit={canEdit}
+              onLoadTimeline={props.onLoadTimeline}
+              onOpenFile={(relPath) => props.onOpenSearchHit?.(relPath)}
+              onCreateDailyForDate={props.onCreateDailyForDate}
+            />
+          ) : (dirData?.entries?.length ?? 0) === 0 ? (
             <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.emptyFolder')}</Text>
           ) : activeMode === 'table' ? (
             <MobileProjectFolderTable
@@ -500,8 +611,13 @@ export function MobileProjectFileBrowser(props: {
                     <Text style={[styles.rowFileName, { color: c.text }]} numberOfLines={1}>
                       {entry.name}
                     </Text>
-                    {rowBadges.length > 0 ? (
+                    {rowBadges.length > 0 || (typeof entry.wordCount === 'number' && entry.wordCount > 0) ? (
                       <View style={styles.rowBadgeLine}>
+                        {typeof entry.wordCount === 'number' && entry.wordCount > 0 ? (
+                          <Text style={[styles.metaText, { color: c.muted, fontVariant: ['tabular-nums'] }]}>
+                            {t('mobile.projects.wordCountCompact', { words: entry.wordCount.toLocaleString() })}
+                          </Text>
+                        ) : null}
                         {rowBadges.map((label) => (
                           <QuietPill key={label} theme={theme} label={label} />
                         ))}

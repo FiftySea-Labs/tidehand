@@ -15,6 +15,7 @@ import { buildUnifiedFilePreview } from '../../domains/file-preview';
 import { createElectronOffscreenRenderer } from '../../domains/html-offscreen-renderer';
 import { validateImageBuffer } from '../../domains/image-validation';
 import { PROJECT_AUDIO_EXT_MIMES } from '../../domains/projects/audio-transcribe';
+import { compileProjectDocuments } from '../../domains/projects/compile-export';
 import { buildProjectExportHtmlFromDisk } from '../../domains/projects/export';
 import { getOrCreateProjectThumb, PROJECT_IMAGE_EXT_MIMES } from '../../domains/projects/media';
 import { within } from '../../domains/skills';
@@ -452,6 +453,50 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       });
       await writeFile(filePath, pdfBytes, { mode: 0o600 });
       return { saved: true, path: filePath, bytes: pdfBytes.byteLength };
+    },
+
+    'projects.files.compileExportSave': async (input) => {
+      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+      const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+      if (!projectId) throw new HostError('INVALID_INPUT');
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      if (!project) throw new HostError('PROJECT_NOT_FOUND', { projectId });
+      const rawFormat = typeof input.format === 'string' ? input.format.trim() : 'docx';
+      if (rawFormat !== 'md' && rawFormat !== 'html' && rawFormat !== 'pdf' && rawFormat !== 'docx') {
+        throw new HostError('INVALID_FIELD', { field: 'format' });
+      }
+      const relPaths = Array.isArray(input.relPaths)
+        ? input.relPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        : undefined;
+      const compiled = await compileProjectDocuments({
+        project,
+        relDir: typeof input.relDir === 'string' ? input.relDir.trim() : undefined,
+        relPaths,
+        format: rawFormat,
+        title: typeof input.title === 'string' ? input.title.trim() : undefined,
+        includeToc: input.includeToc === true,
+        pageBreakBetweenChapters: input.pageBreakBetweenChapters !== false,
+        stripFrontmatter: input.stripFrontmatter !== false,
+        includeNotes: input.includeNotes === true,
+        isOwner: true,
+        renderHtmlToPdf:
+          rawFormat === 'pdf'
+            ? async ({ html, title }) => {
+                const renderer = createElectronOffscreenRenderer();
+                return renderer.renderHtmlToPdf({ html, title, pageSize: 'A4', printBackground: true });
+              }
+            : undefined,
+      });
+      const filePath = await platform.showSaveDialog({ defaultPath: compiled.result.fileName });
+      if (!filePath) return { saved: false };
+      await writeFile(filePath, compiled.bytes, { mode: 0o600 });
+      return {
+        saved: true,
+        path: filePath,
+        bytes: compiled.bytes.byteLength,
+        chapterCount: compiled.result.chapterCount,
+        format: compiled.result.format,
+      };
     },
 
     'previewProtocol.registerProjectThumb': async (input) => {

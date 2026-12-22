@@ -1046,6 +1046,8 @@ export function App() {
                       refreshBots={liveBots.refresh}
                       refreshFlows={liveFlows.refresh}
                       panel={panel}
+                      isGlobalSidebarCollapsed={!panels.sidebarOpen()}
+                      setGlobalSidebarCollapsed={panels.setSidebarCollapsed}
                       onCollapseGlobalSidebar={panels.collapseSidebar}
                       onNew={setDialog}
                       onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}

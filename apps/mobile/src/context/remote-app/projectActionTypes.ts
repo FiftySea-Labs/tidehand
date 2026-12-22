@@ -32,6 +32,12 @@ import type {
   MobileProjectSharingMember,
   MobileProjectTemplateItem,
 } from '../../features/projects/projectV3Client';
+import type {
+  MobileProjectCompileExportResult,
+  MobileProjectCompileFormat,
+  MobileProjectTimelineListResult,
+  MobileProjectWordCountSummary,
+} from '../../features/projects/projectV6Client';
 
 export interface ProjectRemoteAppActions {
   listProjects: () => Promise<MobileProjectSummary[]>;
@@ -275,4 +281,26 @@ export interface ProjectRemoteAppActions {
     expectedSha256?: string;
     fileName?: string;
   }) => Promise<{ sha256: string; bytes: number }>;
+  getProjectWordCountSummary: (params: {
+    projectId: string;
+    relDir?: string;
+  }) => Promise<MobileProjectWordCountSummary>;
+  listProjectTimeline: (params: {
+    projectId: string;
+    relDir?: string;
+    dateField?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    limit?: number;
+  }) => Promise<MobileProjectTimelineListResult>;
+  compileProjectExport: (params: {
+    projectId: string;
+    relDir?: string;
+    relPaths?: string[];
+    format: MobileProjectCompileFormat;
+    title?: string;
+    includeToc?: boolean;
+    pageBreakBetweenChapters?: boolean;
+    stripFrontmatter?: boolean;
+  }) => Promise<MobileProjectCompileExportResult>;
 }

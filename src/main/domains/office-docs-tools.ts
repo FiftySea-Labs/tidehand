@@ -15,6 +15,7 @@ import { strFromU8, strToU8, zipSync } from 'fflate';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
+import { buildDocxBytes } from './office-docs-docx-writer';
 import { resolveReadableDocPath, resolveSafeOfficeWriteTarget } from './office-docs-path';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
@@ -381,62 +382,6 @@ function buildXlsxBytes(
       `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${wbRels.join('')}</Relationships>`,
   );
 
-  return zipSync(entries, { level: 6 });
-}
-
-function buildDocxBytes(doc: {
-  title?: string;
-  sections: Array<{ heading?: string; paragraphs?: string[]; bullets?: string[]; table?: string[][] }>;
-}): Uint8Array {
-  const blocks: string[] = [];
-  const addPara = (text: string, bold = false, sizeHalfPt?: number) => {
-    const rPr = [bold ? '<w:b/>' : '', sizeHalfPt ? `<w:sz w:val="${sizeHalfPt}"/>` : ''].join('');
-    blocks.push(
-      `<w:p><w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`,
-    );
-  };
-
-  if (doc.title) addPara(doc.title, true, 36);
-  for (const sec of doc.sections) {
-    if (sec.heading) addPara(sec.heading, true, 28);
-    for (const p of sec.paragraphs ?? []) addPara(p, false, 22);
-    for (const b of sec.bullets ?? []) addPara(`• ${b}`, false, 22);
-    if (sec.table && sec.table.length > 0) {
-      const trXml = sec.table
-        .map((row, rIdx) => {
-          const tcXml = row
-            .map(
-              (cell) =>
-                `<w:tc><w:p><w:r>${rIdx === 0 ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>`,
-            )
-            .join('');
-          return `<w:tr>${tcXml}</w:tr>`;
-        })
-        .join('');
-      blocks.push(`<w:tbl>${trXml}</w:tbl>`);
-    }
-  }
-
-  const entries: Record<string, Uint8Array> = {
-    '[Content_Types].xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-        `<Default Extension="xml" ContentType="application/xml"/>` +
-        `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
-        `</Types>`,
-    ),
-    '_rels/.rels': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` +
-        `</Relationships>`,
-    ),
-    'word/document.xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${blocks.join('')}<w:sectPr/></w:body></w:document>`,
-    ),
-  };
   return zipSync(entries, { level: 6 });
 }
 
