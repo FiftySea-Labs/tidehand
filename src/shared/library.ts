@@ -84,20 +84,32 @@ export interface LibraryPreviewSheetData {
   truncated: boolean;
 }
 
+export type LibraryPreviewDocxBlock =
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
+  | { kind: 'paragraph'; text: string; listLevel?: number }
+  | { kind: 'table'; rows: string[][]; hasHeaderRow?: boolean }
+  | { kind: 'comment'; author?: string; text: string };
+
 export interface LibraryPreviewDocxData {
   paragraphs: string[];
   truncated: boolean;
+  totalBlocks?: number;
+  blocks?: LibraryPreviewDocxBlock[];
 }
 
 export interface LibraryPreviewPptxSlide {
   index: number;
   title: string;
   lines: string[];
+  tables?: string[][][];
+  notes?: string;
+  imageCount?: number;
 }
 
 export interface LibraryPreviewPptxData {
   slides: LibraryPreviewPptxSlide[];
   truncated: boolean;
+  totalSlides?: number;
 }
 
 export type LibraryPreviewPayload = {

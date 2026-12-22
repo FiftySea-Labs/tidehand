@@ -501,8 +501,8 @@ export function createMemory(
     return item;
   }
 
-  function searchEffective(botId: string, query: string, limit = 8) {
-    return searchEffectiveBotMemories(store, clock(), botId, query, limit);
+  function searchEffective(botId: string, query: string, limit = 8, bounds?: { after?: string; before?: string }) {
+    return searchEffectiveBotMemories(store, clock(), botId, query, limit, bounds);
   }
 
   function listEffectivePage(botId: string, cursor?: string, limit = 15) {

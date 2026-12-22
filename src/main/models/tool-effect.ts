@@ -78,6 +78,8 @@ const BUILTIN_READONLY_TOOLS = new Set([
   'android_device_state',
   'docs_inspect_pdf',
   'docs_read_sheet',
+  'docs_read_docx',
+  'docs_read_pptx',
   'terminal_read',
   'html_preview',
   'proactive_recent_activity',

@@ -168,10 +168,25 @@ export interface MobileProjectRichPreviewResult {
   docx?: {
     paragraphs: string[];
     truncated?: boolean;
+    totalBlocks?: number;
+    blocks?: Array<
+      | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
+      | { kind: 'paragraph'; text: string; listLevel?: number }
+      | { kind: 'table'; rows: string[][]; hasHeaderRow?: boolean }
+      | { kind: 'comment'; author?: string; text: string }
+    >;
   };
   pptx?: {
-    slides: Array<{ index: number; title?: string; lines: string[] }>;
+    slides: Array<{
+      index: number;
+      title?: string;
+      lines: string[];
+      tables?: string[][][];
+      notes?: string;
+      imageCount?: number;
+    }>;
     truncated?: boolean;
+    totalSlides?: number;
   };
   reason?: string;
 }

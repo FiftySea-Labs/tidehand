@@ -19,7 +19,15 @@ import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 export const memorySearchSchema = z.strictObject({
-  query: z.string().trim().min(1).max(200).describe('Lookup query.'),
+  query: z.string().trim().min(1).max(200).describe('Lookup query (whitespace-separated terms match with AND).'),
+  after: z
+    .string()
+    .trim()
+    .min(1)
+    .max(40)
+    .optional()
+    .describe('Optional lower date bound (24h, 7d, 30d, or YYYY-MM-DD).'),
+  before: z.string().trim().min(1).max(40).optional().describe('Optional upper date bound (YYYY-MM-DD or ISO date).'),
   limit: z.number().int().min(1).max(10).optional(),
 });
 
@@ -29,10 +37,11 @@ export const memoryListSchema = z.strictObject({
 });
 
 export const sessionHistorySearchSchema = z.strictObject({
-  query: z.string().trim().max(200).optional().describe('Keywords; omit for recent turns.'),
+  query: z.string().trim().max(200).optional().describe('Keywords (AND-matched); omit for recent turns.'),
   sessionId: z.string().trim().min(1).max(200).optional(),
   excludeCurrentSession: z.boolean().optional(),
-  after: z.string().trim().min(1).max(40).optional().describe('24h, 7d, 30d, or ISO date.'),
+  after: z.string().trim().min(1).max(40).optional().describe('Lower date bound: 24h, 7d, 30d, or YYYY-MM-DD.'),
+  before: z.string().trim().min(1).max(40).optional().describe('Upper date bound: YYYY-MM-DD or ISO date.'),
   limit: z.number().int().min(1).max(10).optional(),
 });
 
@@ -189,7 +198,10 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, memorySearchSchema, input, MEMORY_SEARCH_SPEC.inputSchema);
     intent();
-    const rawRes = memory.searchEffective(botId, parsed.query, parsed.limit);
+    const rawRes = memory.searchEffective(botId, parsed.query, parsed.limit, {
+      ...(parsed.after ? { after: parsed.after } : {}),
+      ...(parsed.before ? { before: parsed.before } : {}),
+    });
     const res =
       runPolicy && !isOwnerPolicy(runPolicy)
         ? { ...rawRes, memories: rawRes.memories.filter((item) => canReadMemoryRecord(runPolicy, botId, item)) }
@@ -433,6 +445,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     sessionId: parsed.sessionId,
     excludeSessionId,
     after: parsed.after,
+    before: parsed.before,
     limit: parsed.limit,
     principalPolicy: runPolicy,
   });

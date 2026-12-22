@@ -15,7 +15,12 @@ function normalizeDbStatObjectName(rawName: string): string {
   if (rawName === 'records_fts' || rawName.startsWith('records_fts_')) {
     return 'records_fts';
   }
-  if (rawName === 'project_files_fts' || rawName.startsWith('project_files_fts_')) {
+  if (
+    rawName === 'project_files_fts' ||
+    rawName.startsWith('project_files_fts_') ||
+    rawName === 'project_file_chunks_fts' ||
+    rawName.startsWith('project_file_chunks_fts_')
+  ) {
     return 'project_files_fts';
   }
   return rawName;

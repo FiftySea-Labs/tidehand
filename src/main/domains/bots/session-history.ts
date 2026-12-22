@@ -9,6 +9,7 @@ import {
   type PrincipalAclPolicy,
 } from '../../remote/acl';
 import { listAllRunSteps } from '../../runtime/run-steps-history';
+import { findFirstTermIndex, matchesAllTerms, parseFtsQuery, parseTimeBoundMs } from '../../storage/fts-query';
 import type { WorkspaceStore } from '../../storage/sqlite';
 import { lookupText } from '../common';
 import { parseHistoryAfterBound, redactSecretTokens, type Message, type Session } from './types';
@@ -78,14 +79,17 @@ export function searchBotSessionHistory(
     sessionId?: string;
     excludeSessionId?: string;
     after?: string;
+    before?: string;
     limit?: number;
     principalPolicy?: PrincipalAclPolicy;
   },
 ) {
   deps.assertBotExists(botId);
   const needle = (query ?? '').trim().slice(0, 200);
+  const parsedTerms = parseFtsQuery(needle).allTerms;
   const cap = Math.max(1, Math.min(10, Math.trunc(options?.limit ?? 6)));
-  const afterMs = parseHistoryAfterBound(options?.after);
+  const afterMs = parseTimeBoundMs(options?.after, 'start') ?? parseHistoryAfterBound(options?.after);
+  const beforeMs = parseTimeBoundMs(options?.before, 'end');
   const principalPolicy = options?.principalPolicy;
   const botMode = principalPolicy ? getBotGrantMode(principalPolicy, botId) : 'chat_shared';
   const sessions = new Map(
@@ -108,7 +112,6 @@ export function searchBotSessionHistory(
         })
         .flatMap((row) => deps.sessionMessages(botId, row.id));
 
-  const lowerNeedle = needle.toLowerCase();
   const hits = rawCandidates
     .filter((msg) => {
       if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
@@ -116,9 +119,10 @@ export function searchBotSessionHistory(
       if (options?.sessionId && msg.sessionId !== options.sessionId) return false;
       if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) return false;
       if (afterMs !== undefined && msg.createdAt < afterMs) return false;
-      if (lowerNeedle && msg.role === 'user' && msg.text.startsWith('[A2UI Action] ')) {
+      if (beforeMs !== undefined && msg.createdAt > beforeMs) return false;
+      if (parsedTerms.length > 0 && msg.role === 'user' && msg.text.startsWith('[A2UI Action] ')) {
         const clean = resolveUserMessagePlainDisplayText(msg);
-        if (!clean.toLowerCase().includes(lowerNeedle)) return false;
+        if (!matchesAllTerms(clean, parsedTerms)) return false;
       }
       return true;
     })
@@ -135,7 +139,7 @@ export function searchBotSessionHistory(
   let hasMore = hits.length > cap;
   for (const msg of hits.slice(0, cap)) {
     const clean = redactSecretTokens(resolveUserMessagePlainDisplayText(msg));
-    const pos = lowerNeedle ? clean.toLowerCase().indexOf(lowerNeedle) : -1;
+    const pos = parsedTerms.length > 0 ? findFirstTermIndex(clean, parsedTerms).index : -1;
     const start = pos >= 0 ? Math.max(0, pos - 120) : 0;
     const excerpt = clean.slice(start, start + 420);
     const item = {
@@ -169,7 +173,7 @@ export function searchBotConversationMessages(
   scope: ReadonlyMap<string, Session>,
   sanitizeMessage: (session: Session, message: Message) => Message,
 ): Array<{ session: Session | undefined; message: Message }> {
-  const lowerQuery = query.toLowerCase();
+  const parsedTerms = parseFtsQuery(query).allTerms;
   const out: Array<{ session: Session | undefined; message: Message }> = [];
   for (const row of lookupText<Message>(store, 'messages', botId, query, 'text')) {
     if (row.botId !== botId) continue;
@@ -178,7 +182,7 @@ export function searchBotConversationMessages(
     let message = sanitizeMessage(session, row);
     if (message.role === 'user' && message.text.startsWith('[A2UI Action] ')) {
       const cleanText = resolveUserMessagePlainDisplayText(message);
-      if (!cleanText.toLowerCase().includes(lowerQuery)) continue;
+      if (parsedTerms.length > 0 && !matchesAllTerms(cleanText, parsedTerms)) continue;
       message = { ...message, text: cleanText };
     }
     out.push({ session, message });

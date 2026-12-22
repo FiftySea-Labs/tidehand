@@ -183,6 +183,14 @@ export interface ProjectFileFtsEntry {
   title: string;
   frontmatterText: string;
   body: string;
+  /** 1-based line number where `body` begins in the source file (accounts for stripped YAML frontmatter). */
+  bodyStartLine?: number;
+}
+
+export interface ProjectFileSearchMatch {
+  lineNumber?: number;
+  page?: number;
+  snippet: string;
 }
 
 export interface ProjectFileFtsHit {
@@ -190,6 +198,8 @@ export interface ProjectFileFtsHit {
   relPath: string;
   title: string;
   snippet: string;
+  lineNumber?: number;
+  matches?: ProjectFileSearchMatch[];
   rank?: number;
 }
 
@@ -202,6 +212,9 @@ export interface ProjectSearchHit {
   title: string;
   ext: string;
   snippet: string;
+  score?: number;
+  lineNumber?: number;
+  matches?: ProjectFileSearchMatch[];
   page?: number;
   matchedCompanion?: boolean;
   mtimeMs?: number;
@@ -224,6 +237,7 @@ export interface ProjectSearchFileHit {
   title: string;
   snippet: string;
   lineNumber?: number;
+  matches?: ProjectFileSearchMatch[];
   page?: number;
   matchedCompanion?: boolean;
   mtimeMs: number;

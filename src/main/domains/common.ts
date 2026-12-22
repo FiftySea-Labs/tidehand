@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HostError, type Data, type Item, type ModelSelection, type Store } from '../../shared/host';
+import { matchesAllTerms, parseFtsQuery } from '../storage/fts-query';
 
 export const terminal = new Set(['succeeded', 'partial', 'failed', 'cancelled', 'interrupted']);
 export const id = randomUUID;
@@ -187,12 +188,12 @@ export function lookupText<T extends Item>(store: Store, scope: string, ownerId:
   const index = (store as Store & { search?<T extends Item>(scope: string, ownerId: string, query: string): T[] })
     .search;
   if (index) return index.call(store, scope, ownerId, query) as T[];
-  const needle = query.toLocaleLowerCase();
+  const parsed = parseFtsQuery(query);
+  if (parsed.allTerms.length === 0) return [];
   return store
     .list<T>(scope)
     .filter(
-      (row) =>
-        row.botId === ownerId && typeof row[field] === 'string' && row[field].toLocaleLowerCase().includes(needle),
+      (row) => row.botId === ownerId && typeof row[field] === 'string' && matchesAllTerms(row[field], parsed.allTerms),
     );
 }
 

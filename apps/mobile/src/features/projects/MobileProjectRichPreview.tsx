@@ -159,6 +159,30 @@ export function MobileProjectCodeView(props: { theme: MobileTheme; file: MobileP
   );
 }
 
+const OFFICE_TABLE_MIN_COL_W = 76;
+const OFFICE_TABLE_MAX_COL_W = 220;
+
+function estimateCellVisualWidth(text: string): number {
+  let px = 20;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    px += code > 0x2e7f ? 14.5 : 8.2;
+    if (px >= OFFICE_TABLE_MAX_COL_W) return OFFICE_TABLE_MAX_COL_W;
+  }
+  return Math.max(OFFICE_TABLE_MIN_COL_W, Math.ceil(px));
+}
+
+function computeOfficeTableColWidths(rows: readonly (readonly string[])[]): number[] {
+  const widths: number[] = [];
+  for (const row of rows) {
+    for (let c = 0; c < row.length; c++) {
+      const w = estimateCellVisualWidth(String(row[c] ?? ''));
+      widths[c] = Math.max(widths[c] ?? OFFICE_TABLE_MIN_COL_W, w);
+    }
+  }
+  return widths;
+}
+
 export function MobileProjectRichPreview(props: {
   theme: MobileTheme;
   language: MobileLanguage;
@@ -353,13 +377,99 @@ export function MobileProjectRichPreview(props: {
   }
 
   if (preview?.previewKind === 'docx' && preview.docx) {
+    const blocks = Array.isArray(preview.docx.blocks) && preview.docx.blocks.length > 0 ? preview.docx.blocks : null;
     return (
       <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, gap: 10 }]}>
-        {(Array.isArray(preview.docx.paragraphs) ? preview.docx.paragraphs : []).map((p, idx) => (
-          <Text key={`dp-${idx}`} selectable style={[styles.prose, { color: c.text }]}>
-            {p}
-          </Text>
-        ))}
+        {blocks
+          ? blocks.map((block, idx) => {
+              if (block.kind === 'heading') {
+                return (
+                  <Text
+                    key={`db-${idx}`}
+                    selectable
+                    style={[
+                      styles.title,
+                      {
+                        color: c.text,
+                        fontSize: block.level === 1 ? 19 : block.level === 2 ? 17 : 15,
+                        marginTop: idx > 0 ? 6 : 0,
+                      },
+                    ]}
+                  >
+                    {block.text}
+                  </Text>
+                );
+              }
+              if (block.kind === 'table') {
+                const colWidths = computeOfficeTableColWidths(block.rows);
+                return (
+                  <ScrollView key={`db-${idx}`} horizontal showsHorizontalScrollIndicator>
+                    <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                      {block.rows.map((row, rIdx) => {
+                        const isHeader = Boolean(block.hasHeaderRow && rIdx === 0);
+                        return (
+                          <View
+                            key={`dbr-${rIdx}`}
+                            style={{
+                              flexDirection: 'row',
+                              borderBottomWidth: rIdx < block.rows.length - 1 ? 1 : 0,
+                              borderBottomColor: c.border,
+                              backgroundColor: isHeader ? c.quiet : 'transparent',
+                            }}
+                          >
+                            {row.map((cell, cIdx) => (
+                              <Text
+                                key={`dbc-${cIdx}`}
+                                selectable
+                                style={[
+                                  styles.prose,
+                                  {
+                                    color: isHeader ? c.textSecondary : c.text,
+                                    width: colWidths[cIdx] ?? OFFICE_TABLE_MIN_COL_W,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 7,
+                                    fontWeight: isHeader ? '600' : '400',
+                                    fontVariant: ['tabular-nums'],
+                                  },
+                                ]}
+                              >
+                                {cell}
+                              </Text>
+                            ))}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                );
+              }
+              if (block.kind === 'comment') {
+                return (
+                  <View key={`db-${idx}`} style={{ borderLeftWidth: 2, borderLeftColor: c.border, paddingLeft: 10 }}>
+                    <Text selectable style={[styles.meta, { color: c.muted }]}>
+                      {block.author ? `[${block.author}] ${block.text}` : block.text}
+                    </Text>
+                  </View>
+                );
+              }
+              return (
+                <Text
+                  key={`db-${idx}`}
+                  selectable
+                  style={[
+                    styles.prose,
+                    { color: c.text, paddingLeft: block.listLevel !== undefined ? (block.listLevel + 1) * 10 : 0 },
+                  ]}
+                >
+                  {block.listLevel !== undefined ? `• ${block.text}` : block.text}
+                </Text>
+              );
+            })
+          : (Array.isArray(preview.docx.paragraphs) ? preview.docx.paragraphs : []).map((p, idx) => (
+              <Text key={`dp-${idx}`} selectable style={[styles.prose, { color: c.text }]}>
+                {p}
+              </Text>
+            ))}
       </View>
     );
   }
@@ -368,15 +478,71 @@ export function MobileProjectRichPreview(props: {
     return (
       <View style={styles.root}>
         {(Array.isArray(preview.pptx.slides) ? preview.pptx.slides : []).map((slide) => (
-          <View key={slide.index} style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
+          <View
+            key={slide.index}
+            style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, gap: 6 }]}
+          >
             <Text style={[styles.meta, { color: c.muted }]}>
-              #{slide.index} {slide.title ? `· ${slide.title}` : ''}
+              #{slide.index}
+              {preview.pptx?.totalSlides ? ` / ${preview.pptx.totalSlides}` : ''}
+              {slide.title ? ` · ${slide.title}` : ''}
+              {slide.imageCount ? ` · ${slide.imageCount} img` : ''}
             </Text>
             {(Array.isArray(slide.lines) ? slide.lines : []).map((line, i) => (
               <Text key={`sl-${slide.index}-${i}`} selectable style={[styles.prose, { color: c.text }]}>
                 {line}
               </Text>
             ))}
+            {(Array.isArray(slide.tables) ? slide.tables : []).map((rows, tIdx) => {
+              const colWidths = computeOfficeTableColWidths(rows);
+              return (
+                <ScrollView key={`st-${slide.index}-${tIdx}`} horizontal showsHorizontalScrollIndicator>
+                  <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                    {rows.map((row, rIdx) => {
+                      const isHeader = rIdx === 0;
+                      return (
+                        <View
+                          key={`str-${rIdx}`}
+                          style={{
+                            flexDirection: 'row',
+                            borderBottomWidth: rIdx < rows.length - 1 ? 1 : 0,
+                            borderBottomColor: c.border,
+                            backgroundColor: isHeader ? c.quiet : 'transparent',
+                          }}
+                        >
+                          {row.map((cell, cIdx) => (
+                            <Text
+                              key={`stc-${cIdx}`}
+                              selectable
+                              style={[
+                                styles.prose,
+                                {
+                                  color: isHeader ? c.textSecondary : c.text,
+                                  width: colWidths[cIdx] ?? OFFICE_TABLE_MIN_COL_W,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  fontWeight: isHeader ? '600' : '400',
+                                  fontVariant: ['tabular-nums'],
+                                },
+                              ]}
+                            >
+                              {cell}
+                            </Text>
+                          ))}
+                        </View>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              );
+            })}
+            {slide.notes ? (
+              <View style={{ borderLeftWidth: 2, borderLeftColor: c.border, paddingLeft: 10, marginTop: 4 }}>
+                <Text selectable style={[styles.meta, { color: c.muted }]}>
+                  {slide.notes}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ))}
       </View>

@@ -1,5 +1,6 @@
 import type { MemoryTier, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { parseTimeBoundMs } from '../storage/fts-query';
 import { lookupText } from './common';
 import {
   effectiveStatus,
@@ -44,6 +45,11 @@ export function getBotMemoryWithStatus(
   };
 }
 
+export interface MemorySearchBounds {
+  after?: string;
+  before?: string;
+}
+
 /**
  * Read-only FTS5 retrieval for BOT tools: strictly scoped to active non-expired
  * memories of `botId`, never exposing paused/retired entries, revisions, or cross-BOT data.
@@ -54,17 +60,26 @@ export function searchEffectiveBotMemories(
   botId: string,
   query: string,
   limit = 8,
+  bounds?: MemorySearchBounds,
 ): { memories: EffectiveMemoryLookupItem[]; hasMore: boolean } {
   const localToday = localDateString(nowMs);
   const needle = query.trim().slice(0, 200);
   const cap = Math.max(1, Math.min(10, Math.trunc(limit)));
+  const afterMs = parseTimeBoundMs(bounds?.after, 'start', nowMs);
+  const beforeMs = parseTimeBoundMs(bounds?.before, 'end', nowMs);
   const matches = needle
     ? lookupText<Memory>(store, STORE_TABLES.memories, botId, needle, 'text')
     : store.list<Memory>(STORE_TABLES.memories);
-  const filtered = matches
-    .map(normalizeMemoryRecord)
-    .filter((row) => row.botId === botId && isMemoryEffectiveForPrompt(row, localToday))
-    .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  const filtered = matches.map(normalizeMemoryRecord).filter((row) => {
+    if (row.botId !== botId || !isMemoryEffectiveForPrompt(row, localToday)) return false;
+    if (afterMs !== undefined && row.updatedAt < afterMs) return false;
+    if (beforeMs !== undefined && row.updatedAt > beforeMs) return false;
+    return true;
+  });
+  // Preserve FTS relevance order when searching with a query; sort newest-first when listing without query.
+  if (!needle) {
+    filtered.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  }
 
   const results: EffectiveMemoryLookupItem[] = [];
   let hasMore = filtered.length > cap;

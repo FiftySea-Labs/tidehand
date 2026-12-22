@@ -455,6 +455,8 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const query = optionalText(input.query, 'query', 240) ?? '';
       const dirPrefix = optionalText(input.dirPrefix, 'dirPrefix', 400);
       const ext = optionalText(input.ext, 'ext', 24);
+      const dateFrom = optionalText(input.dateFrom, 'dateFrom', 20);
+      const dateTo = optionalText(input.dateTo, 'dateTo', 20);
       const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : undefined;
       const rawKinds = Array.isArray(input.kinds)
         ? input.kinds.filter(
@@ -474,6 +476,8 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         query,
         dirPrefix,
         ext,
+        ...(dateFrom ? { dateFrom } : {}),
+        ...(dateTo ? { dateTo } : {}),
         kinds: rawKinds,
         limit,
         properties,
