@@ -478,4 +478,13 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.packImportBtn': 'Import pack',
   'desktop.projects.packImportPlaceholder': 'Paste exported Scenario Pack JSON…',
   'desktop.projects.packImportedToast': 'Imported scenario pack: {name}',
+  'desktop.projects.fileHistoryTitle': 'Local history',
+  'desktop.projects.fileHistoryEmpty': 'No local snapshots saved for this file yet.',
+  'desktop.projects.fileHistoryRestore': 'Restore this version',
+  'desktop.projects.fileHistoryRestoring': 'Restoring…',
+  'desktop.projects.fileHistoryRestoredToast': 'Restored selected snapshot',
+  'desktop.projects.fileHistorySourceDesktop': 'Desktop edit',
+  'desktop.projects.fileHistorySourceMobile': 'Mobile edit',
+  'desktop.projects.fileHistorySourceRestore': 'Restore',
+  'desktop.projects.fileHistorySourceLinkRewrite': 'Link rewrite',
 });

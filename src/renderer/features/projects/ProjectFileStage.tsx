@@ -888,6 +888,10 @@ export function ProjectFileStage(props: {
         relatedList={relatedList()}
         onOpenConversation={props.onOpenConversation}
         onQuoteFileToChat={props.onQuoteFileToChat}
+        onFileRestored={() => {
+          fileQuery.refresh();
+          props.onFileMutated();
+        }}
         onBackToChat={() => requestNavigation(undefined)}
       />
 
