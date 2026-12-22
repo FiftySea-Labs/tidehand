@@ -41,23 +41,24 @@ Extend TideHand's existing `tidehand-composer-paste` native module with a dedica
 
   Returns `null` only when the current native binary predates `readClipboardImageToFileAsync` (enabling graceful OTA fallback).
 - **iOS (`TideHandComposerPasteModule.swift`)**:
-  - `AsyncFunction("readClipboardImageToFileAsync") { (maxBytes: Double?, promise: Promise) in ... }.runOnQueue(.main)`:
-    1. Runs `UIPasteboard.general` metadata check (`pasteboardMetadataHasAttachableImage()`, image UTIs only) on the **Main Thread**; if `false`, resolves `["status": "empty"]` without triggering any OS paste prompt.
-    2. Reads `UIPasteboard.general.itemProviders` on the **Main Thread** and selects the first image-conforming `(provider, typeId)` (`jpeg`, `png`, `heic`, `webP`, `gif`, or any `UTType.conforms(to: .image)`). If empty (including when the user taps "Don't Allow Paste"), resolves `["status": "empty"]`.
-    3. Copies off-main-thread via shared helper `copyItemProviderToTempFile(...)`:
-       - Primary path: `provider.loadFileRepresentation(forTypeIdentifier: typeId)` → verifies regular file & `size <= limitBytes`, copies synchronously into `<tmp>/tidehand-paste/<uuid>/<sanitizedName>`, re-checks copied size `<= limitBytes`.
-       - Fallback path (when `loadFileRepresentation` fails or returns `nil` URL for in-memory clipboard payloads): `provider.loadDataRepresentation(forTypeIdentifier: typeId)` → verifies `data.count <= limitBytes`, writes bytes directly to `<tmp>/tidehand-paste/<uuid>/<sanitizedName>`.
-    4. Uses a thread-safe single-settlement guard so `promise.resolve(...)` runs at most once.
+  - `AsyncFunction("readClipboardImageToFileAsync") { (maxBytes: Double, promise: Promise) in ... }.runOnQueue(.main)`:
+    1. Clamps `maxBytes` safely into `[1 KiB, 100 MiB]` via `clampMaxPasteBytes` (preventing Swift `Int64` trap on `>= Int64.max` or `NaN` and preventing fractional values `< 1` from truncating to `0`).
+    2. Runs `UIPasteboard.general` metadata check (`pasteboardMetadataHasAttachableImage()`, image UTIs only) on the **Main Thread**; if `false`, resolves `["status": "empty"]` without triggering any OS paste prompt.
+    3. Reads `UIPasteboard.general.itemProviders` on the **Main Thread** and selects the first image-conforming `(provider, typeId)` (`jpeg`, `png`, `heic`, `webP`, `gif`, or any `UTType.conforms(to: .image)`). If empty (including when the user taps "Don't Allow Paste"), resolves `["status": "empty"]`.
+    4. Copies off-main-thread via shared single-settlement helper `copyItemProviderToTempFile(...)`:
+       - Recognizes user cancellation errors (`isUserCancelledError`) and settles cleanly as `empty` without re-triggering paste prompts via `loadDataRepresentation`.
+       - Primary path: `provider.loadFileRepresentation(forTypeIdentifier: typeId)` → verifies regular file, `size > 0`, and `size <= limitBytes`, copies synchronously into `<tmp>/tidehand-paste/<uuid>/<sanitizedName>` (rejecting `.`/`..`/leading `.` and bounding filename length to `<= 128` chars), re-checks `copiedSize > 0 && copiedSize <= limitBytes`, and cleans up `destDir` on any copy/write error.
+       - Fallback path (when `loadFileRepresentation` fails with a non-cancel error or returns an empty/nil URL for in-memory clipboard payloads): `provider.loadDataRepresentation(forTypeIdentifier: typeId)` → verifies `0 < data.count <= limitBytes`, writes bytes directly to `<tmp>/tidehand-paste/<uuid>/<sanitizedName>` with error cleanup.
     5. Triggers one-shot 24h stale `tidehand-paste/` pruning on module initialization as well as view initialization.
   - Guard `th_composerCanPerformAction` and `th_composerPaste` with `self.window != nil` before walking the superview hierarchy to stay resilient under React Native 0.79 Fabric view recycling.
 - **Android (`TideHandComposerPasteModule.kt`)**:
-  - `AsyncFunction("readClipboardImageToFileAsync") { maxBytes: Double?, promise: Promise -> ... }`:
-    1. Executes on `sharedIoExecutor` wrapped in an outer `try { ... } catch (err: Throwable)` so the daemon executor can never crash with an uncaught exception.
-    2. Checks `clipboardManager.primaryClipDescription?.hasMimeType("image/*") == true` (metadata-only, avoiding Android 12+ paste toast when no image is present).
-    3. Finds the first `content://` item matching `image/*` and streams `contentResolver.openInputStream(uri)` in 16 KiB chunks directly into `cacheDir/tidehand-paste/<uuid>/<safeName>` with a hard `limitBytes` cap and recursive directory cleanup on overflow or error.
-    4. Settles the promise with `status: "ok" | "empty" | "error"` via a single-settlement helper — bypassing `ImageDecoder` and `Bitmap.compress` completely.
+  - `AsyncFunction("readClipboardImageToFileAsync") { maxBytes: Double, promise: Promise -> ... }`:
+    1. Acquires `ClipboardManager` from `applicationContext` before hopping onto the looper-less `sharedIoExecutor`, clamps `maxBytes` into `[1 KiB, 100 MiB]`, and wraps the executor body in an outer `try { ... } catch (err: Throwable)` so the daemon executor can never crash with an uncaught exception.
+    2. Checks `clipboardManager.primaryClipDescription?.hasMimeType("image/*") == true` (metadata-only, avoiding Android 12+ paste toast when no image is present) and derives a concrete `clipFallbackMime` from `ClipDescription`.
+    3. Finds the first `content://` item matching `image/*` (also accepting `null` or `application/octet-stream` from custom `FileProvider`s when `ClipDescription` advertises `image/*`) and streams `contentResolver.openInputStream(uri)` in 16 KiB chunks (`n < 0` EOF, `n == 0` continue) directly into `cacheDir/tidehand-paste/<uuid>/<safeName>` (`<= 128` chars) with a hard `limitBytes` cap and recursive directory cleanup on overflow or error.
+    4. Settles the promise with `status: "ok" | "empty" | "error"` — bypassing `ImageDecoder` and `Bitmap.compress` completely.
   - Harden `TideHandComposerPasteView`:
-    1. Move `resolver.getType(uri)`, `resolveDisplayName(uri, ext)`, and `destDir.mkdirs()` inside the `try { ... } catch (err: Throwable)` block, wrap the entire `sharedIoExecutor.execute` runnable in an outer `try/catch (Throwable)`, and retain the `ContentInfoCompat` reference until background copying completes so temporary URI permissions are not prematurely GC-released.
+    1. Move `resolver.getType(uri)`, `resolveDisplayName(uri, ext)`, and `destDir.mkdirs()` inside the `try { ... } catch (err: Throwable)` block, wrap the entire `sharedIoExecutor.execute` runnable in an outer `try/catch (Throwable)`, and retain the `ContentInfoCompat` reference through a `finally` `Reference.reachabilityFence` (API 28+ / field touch fallback) so temporary URI permissions are not prematurely GC-released.
     2. Check `if (!isAttachedToWindow) return@post` inside `mainHandler.post` before emitting `onPasteFiles` / `onPasteError`.
 
 ### 2.2 Modal Dismiss Handoff & JS Clipboard Orchestration
@@ -67,6 +68,7 @@ Extend TideHand's existing `tidehand-composer-paste` native module with a dedica
 - **`apps/mobile/src/features/media/clipboardImageLogic.ts` & `clipboardImage.ts`**:
   - Extract pure orchestration (`selectImageFromClipboardWithDeps`) into `clipboardImageLogic.ts` for deterministic Node unit testing without React Native imports.
   - Guard `selectImageFromClipboard()` with a single-flight guard (`createSingleFlightPickerGuard`) to prevent concurrent pasteboard reads on rapid double-taps.
+  - Normalize all unexpected native bridge or filesystem rejections into `CLIPBOARD_READ_FAILED` (cleaning up any partially created temp slot) so raw English exception stacks never leak into user-facing Toasts.
   - Prefer `readNativeClipboardImage({ maxBytes: MAX_PASTED_FILE_BYTES })`:
     - `ok` → normalize via `normalizePastedNativeFiles`, propagate `fileSize: file.bytes`, return `PickedMobileAssetMeta` whose `uri` resides under `/tidehand-paste/` (automatically reclaimed by `cleanupPastedTempUri` and `pruneStalePastedTempFiles`).
     - `empty` → throw `CLIPBOARD_NO_IMAGE`.
@@ -75,7 +77,7 @@ Extend TideHand's existing `tidehand-composer-paste` native module with a dedica
     - Use `Clipboard.getImageAsync({ format: 'jpeg', jpegQuality: 0.92 })` instead of lossless `'png'` to shrink memory pressure 5–10× on older binaries.
     - Validate `FileSystem.cacheDirectory` is non-empty (throw `CLIPBOARD_READ_FAILED` if unavailable).
     - Write to `<cacheDirectory>tidehand-paste/<uuid>/clipboard-<ts>.<ext>` so temp cleanup covers fallback files too.
-    - Forward `img.size.width` / `img.size.height` when present to avoid redundant native dimension decoding in `preprocessMobileImageForUpload`.
+    - Omit `img.size` (`width`/`height`) because iOS `expo-clipboard` reports `UIImage.size` in logical points (`pt`) rather than pixels (`px`), letting `preprocessMobileImageForUpload` probe true pixel dimensions via `Image.getSize`.
 - **`apps/mobile/src/features/bots/useBotAttachmentMedia.ts`**:
   - Map `CLIPBOARD_IMAGE_TOO_LARGE` to `mobile.bots.pastedFileTooLarge` (`tone: 'error'`) and `CLIPBOARD_READ_FAILED` to `mobile.bots.pasteReadFailed` (`tone: 'error'`), keeping `CLIPBOARD_NO_IMAGE` as `mobile.bots.noImageFoundInClipboard` (`tone: 'info'`).
 

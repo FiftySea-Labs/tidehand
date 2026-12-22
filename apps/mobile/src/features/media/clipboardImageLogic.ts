@@ -54,14 +54,23 @@ export function allocateClipboardPasteTempSlot(
  *    which avoids full-bitmap decode, lossless PNG bloat, Base64 JS bridge copies, and
  *    Android `ImageDecoder` hardware-bitmap compression failures.
  * 2. Falls back cleanly on older OTA binaries without the native method using JPEG (`0.92`)
- *    instead of lossless PNG, validates `cacheDirectory`, and stores the output inside
- *    `tidehand-paste/<uuid>/` for automatic cleanup.
+ *    instead of lossless PNG, validates `cacheDirectory`, omits iOS point-unit `img.size`
+ *    so downstream preprocessing probes true pixels from headers, and stores the output
+ *    inside `tidehand-paste/<uuid>/` for automatic cleanup.
+ * 3. Normalizes all unexpected native/filesystem rejections into `CLIPBOARD_READ_FAILED` so
+ *    raw native exception stacks never leak into user-facing Toasts.
  */
 export async function selectImageFromClipboardWithDeps(deps: SelectClipboardImageDeps): Promise<PickedMobileAssetMeta> {
   const maxBytes = deps.maxBytes ?? MAX_PASTED_FILE_BYTES;
   const nowMs = (deps.nowMs ?? Date.now)();
 
-  const nativeResult = await deps.readNativeClipboardImage({ maxBytes });
+  let nativeResult: NativeClipboardImageResult | null;
+  try {
+    nativeResult = await deps.readNativeClipboardImage({ maxBytes });
+  } catch {
+    throw new Error('CLIPBOARD_READ_FAILED');
+  }
+
   if (nativeResult !== null) {
     if (nativeResult.status === 'empty') {
       throw new Error('CLIPBOARD_NO_IMAGE');
@@ -81,7 +90,7 @@ export async function selectImageFromClipboardWithDeps(deps: SelectClipboardImag
       throw new Error('CLIPBOARD_IMAGE_TOO_LARGE');
     }
     const accepted = normalized.accepted[0];
-    if (!accepted || !accepted.isImage) {
+    if (!accepted?.isImage) {
       if (accepted?.uri) {
         await deps.cleanupTempUri?.(accepted.uri).catch(() => {});
       }
@@ -104,7 +113,12 @@ export async function selectImageFromClipboardWithDeps(deps: SelectClipboardImag
   if (!hasImage) {
     throw new Error('CLIPBOARD_NO_IMAGE');
   }
-  const img = await deps.readLegacyClipboardImage({ format: 'jpeg', jpegQuality: 0.92 });
+  let img: LegacyClipboardImagePayload | null;
+  try {
+    img = await deps.readLegacyClipboardImage({ format: 'jpeg', jpegQuality: 0.92 });
+  } catch {
+    throw new Error('CLIPBOARD_READ_FAILED');
+  }
   if (!img?.data) {
     throw new Error('CLIPBOARD_NO_IMAGE');
   }
@@ -121,23 +135,21 @@ export async function selectImageFromClipboardWithDeps(deps: SelectClipboardImag
     throw new Error('CLIPBOARD_IMAGE_TOO_LARGE');
   }
   const slot = allocateClipboardPasteTempSlot(cacheRoot, `clipboard-${nowMs}.${normalized.ext}`, deps.generateId?.());
-  await deps.makeDirectory(slot.dir);
-  await deps.writeBase64File(slot.path, normalized.base64);
-  const width =
-    typeof img.size?.width === 'number' && Number.isFinite(img.size.width) && img.size.width > 0
-      ? img.size.width
-      : undefined;
-  const height =
-    typeof img.size?.height === 'number' && Number.isFinite(img.size.height) && img.size.height > 0
-      ? img.size.height
-      : undefined;
+  try {
+    await deps.makeDirectory(slot.dir);
+    await deps.writeBase64File(slot.path, normalized.base64);
+  } catch {
+    await deps.cleanupTempUri?.(slot.path).catch(() => {});
+    throw new Error('CLIPBOARD_READ_FAILED');
+  }
 
+  // Intentionally omit `width`/`height` here: `expo-clipboard` iOS reports `UIImage.size` in
+  // logical points (`pt`) rather than pixels (`px`), which would cause `preprocessMobileImageForUpload`
+  // to skip resizing 3x screenshots. Downstream `Image.getSize` probes true pixel headers cheaply.
   return {
     name: slot.safeName,
     mimeType: normalized.mimeType,
     uri: slot.path,
     isImage: true,
-    ...(width !== undefined ? { width } : {}),
-    ...(height !== undefined ? { height } : {}),
   };
 }

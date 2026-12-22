@@ -1,9 +1,11 @@
 package com.fiftysea.tidehand.mobile.composerpaste
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
@@ -22,6 +24,7 @@ import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.Reference
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -39,18 +42,30 @@ class TideHandComposerPasteModule : Module() {
         promise.resolve(mapOf("status" to "empty"))
         return@AsyncFunction
       }
-      val limitBytes = if (maxBytes > 0) maxBytes.toLong().coerceAtLeast(1024L) else DEFAULT_MAX_BYTES
-      TideHandComposerPasteView.pruneStaleTempFilesOnce(reactContext.applicationContext)
+      val appCtx = reactContext.applicationContext
+      val limitBytes = clampMaxBytes(maxBytes)
+      TideHandComposerPasteView.pruneStaleTempFilesOnce(appCtx)
+
+      // Acquire ClipboardManager before hopping onto the looper-less daemon I/O thread.
+      val manager = try {
+        appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      } catch (_: Throwable) {
+        null
+      }
+      if (manager == null) {
+        promise.resolve(mapOf("status" to "empty"))
+        return@AsyncFunction
+      }
 
       TideHandComposerPasteView.sharedIoExecutor.execute {
         try {
-          val manager = reactContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-          val hasImage = try {
-            manager?.primaryClipDescription?.hasMimeType("image/*") == true
+          val clipDesc = try {
+            manager.primaryClipDescription
           } catch (_: Throwable) {
-            false
+            null
           }
-          if (!hasImage || manager == null) {
+          val hasImage = clipDesc?.hasMimeType("image/*") == true
+          if (!hasImage) {
             promise.resolve(mapOf("status" to "empty"))
             return@execute
           }
@@ -74,17 +89,24 @@ class TideHandComposerPasteModule : Module() {
             return@execute
           }
 
+          val clipFallbackMime = TideHandComposerPasteView.resolveClipFallbackImageMime(clip.description ?: clipDesc)
           var targetUri: Uri? = null
           val maxInspect = minOf(clip.itemCount, TideHandComposerPasteView.MAX_PASTE_ITEMS_PER_ACTION)
           for (i in 0 until maxInspect) {
             val uri = clip.getItemAt(i)?.uri ?: continue
             if (!"content".equals(uri.scheme, ignoreCase = true)) continue
             val mime = try {
-              reactContext.contentResolver.getType(uri)?.trim()?.lowercase()
+              appCtx.contentResolver.getType(uri)?.trim()?.lowercase()
             } catch (_: Throwable) {
               null
             }
-            if (mime != null && mime.startsWith("image/")) {
+            // Accept both explicit image/* provider MIMEs and custom FileProviders that return
+            // null or application/octet-stream while primaryClipDescription advertises image/*.
+            if (
+              (mime != null && mime.startsWith("image/")) ||
+              mime.isNullOrEmpty() ||
+              mime == "application/octet-stream"
+            ) {
               targetUri = uri
               break
             }
@@ -97,9 +119,10 @@ class TideHandComposerPasteModule : Module() {
           }
 
           val (copied, error) = TideHandComposerPasteView.copySingleContentUriToCache(
-            context = reactContext,
+            context = appCtx,
             uri = imageUri,
             limitBytes = limitBytes,
+            fallbackMimeType = clipFallbackMime,
           )
           if (copied != null) {
             promise.resolve(mapOf("status" to "ok", "file" to copied))
@@ -128,7 +151,7 @@ class TideHandComposerPasteModule : Module() {
       }
 
       Prop("maxBytes") { view: TideHandComposerPasteView, maxBytes: Double? ->
-        view.setMaxBytes(if (maxBytes != null && maxBytes > 0) maxBytes.toLong() else DEFAULT_MAX_BYTES)
+        view.setMaxBytes(clampMaxBytes(maxBytes))
       }
 
       Events("onPasteFiles", "onPasteError")
@@ -136,7 +159,22 @@ class TideHandComposerPasteModule : Module() {
   }
 
   companion object {
+    const val MIN_MAX_BYTES = 1024L
     const val DEFAULT_MAX_BYTES = 20L * 1024L * 1024L
+    const val HARD_CEILING_MAX_BYTES = 100L * 1024L * 1024L
+
+    internal fun clampMaxBytes(raw: Double?): Long {
+      if (raw == null || !raw.isFinite() || raw <= 0.0) {
+        return DEFAULT_MAX_BYTES
+      }
+      if (raw >= HARD_CEILING_MAX_BYTES.toDouble()) {
+        return HARD_CEILING_MAX_BYTES
+      }
+      if (raw <= MIN_MAX_BYTES.toDouble()) {
+        return MIN_MAX_BYTES
+      }
+      return raw.toLong().coerceIn(MIN_MAX_BYTES, HARD_CEILING_MAX_BYTES)
+    }
   }
 }
 
@@ -169,7 +207,7 @@ class TideHandComposerPasteView(
     if (mediaContent != null) {
       val uris = extractContentUris(mediaContent)
       if (uris.isNotEmpty()) {
-        // Retain `mediaContent` until background copying finishes so temporary URI grants are not GC-released early.
+        // Retain `mediaContent` through background copying via reachability fence.
         copyUrisInBackground(uris, maxBytes, mediaContent)
       }
     }
@@ -187,7 +225,10 @@ class TideHandComposerPasteView(
   }
 
   fun setMaxBytes(limit: Long) {
-    maxBytes = limit.coerceAtLeast(1024L)
+    maxBytes = limit.coerceIn(
+      TideHandComposerPasteModule.MIN_MAX_BYTES,
+      TideHandComposerPasteModule.HARD_CEILING_MAX_BYTES,
+    )
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -297,9 +338,6 @@ class TideHandComposerPasteView(
       val copied = ArrayList<Map<String, Any>>()
       var firstError: Map<String, Any>? = null
       try {
-        // Keep `retainedPayload` strongly reachable for the duration of the copy.
-        @Suppress("UNUSED_VARIABLE")
-        val keepAlive = retainedPayload
         for (uri in boundedUris) {
           val (fileEntry, errEntry) = copySingleContentUriToCache(context, uri, limitBytes)
           if (fileEntry != null) {
@@ -315,6 +353,8 @@ class TideHandComposerPasteView(
             "message" to (err.message ?: "Failed to read pasted file."),
           )
         }
+      } finally {
+        keepContentInfoAlive(retainedPayload)
       }
 
       mainHandler.post {
@@ -331,6 +371,7 @@ class TideHandComposerPasteView(
 
   companion object {
     internal const val MAX_PASTE_ITEMS_PER_ACTION = 10
+    private const val MAX_PASTE_FILENAME_LENGTH = 128
     private val SUPPORTED_MIME_TYPES = arrayOf("image/*", "video/*", "audio/*", "application/*")
     private val SUPPORTED_MIME_PREFIXES = arrayOf("image/", "video/", "audio/", "application/")
     private const val STALE_TEMP_MAX_AGE_MS = 24L * 60L * 60L * 1000L
@@ -341,6 +382,29 @@ class TideHandComposerPasteView(
       Thread(runnable, "tidehand-composer-paste-io").apply {
         isDaemon = true
       }
+    }
+
+    private fun keepContentInfoAlive(payload: ContentInfoCompat?) {
+      if (payload == null) return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        Reference.reachabilityFence(payload)
+      } else {
+        // Touch a lightweight field in finally so ART/R8 keeps `payload` live through the loop.
+        @Suppress("UNUSED_EXPRESSION")
+        payload.source
+      }
+    }
+
+    internal fun resolveClipFallbackImageMime(description: ClipDescription?): String {
+      if (description != null) {
+        for (i in 0 until description.mimeTypeCount) {
+          val candidate = description.getMimeType(i)?.trim()?.lowercase()?.substringBefore(';')?.trim().orEmpty()
+          if (candidate.startsWith("image/") && candidate != "image/*") {
+            return candidate
+          }
+        }
+      }
+      return "image/png"
     }
 
     internal fun resolveDisplayName(context: Context, uri: Uri, fallbackExt: String): String {
@@ -355,7 +419,7 @@ class TideHandComposerPasteView(
       } catch (_: Throwable) {
         // Fall back to generated name.
       }
-      val safeExt = fallbackExt.replace(Regex("[^A-Za-z0-9]"), "").ifEmpty { "bin" }
+      val safeExt = fallbackExt.replace(Regex("[^A-Za-z0-9]"), "").take(12).ifEmpty { "bin" }
       val generated = "pasted-${System.currentTimeMillis()}.$safeExt"
       val raw = displayName?.trim().orEmpty()
       if (
@@ -379,19 +443,38 @@ class TideHandComposerPasteView(
       ) {
         return generated
       }
-      return if (safe.contains('.')) safe else "$safe.$safeExt"
+      val dotIdx = safe.lastIndexOf('.')
+      val extToUse = if (dotIdx > 0 && dotIdx < safe.length - 1) {
+        safe.substring(dotIdx + 1).take(12).ifEmpty { safeExt }
+      } else {
+        safeExt
+      }
+      val stemRaw = if (dotIdx > 0 && dotIdx < safe.length - 1) safe.substring(0, dotIdx) else safe
+      val maxStemLen = maxOf(1, MAX_PASTE_FILENAME_LENGTH - extToUse.length - 1)
+      val stem = stemRaw.take(maxStemLen)
+      if (stem.isEmpty() || stem.startsWith(".") || stem.all { it == '.' || it == '_' || it == '-' }) {
+        return generated
+      }
+      return "$stem.$extToUse"
     }
 
     internal fun copySingleContentUriToCache(
       context: Context,
       uri: Uri,
       limitBytes: Long,
+      fallbackMimeType: String? = null,
     ): Pair<Map<String, Any>?, Map<String, Any>?> {
       var destDir: File? = null
       var fileName = "pasted-${System.currentTimeMillis()}.bin"
       return try {
         val resolver = context.contentResolver
-        val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val rawProviderMime = resolver.getType(uri)?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val mimeType = when {
+          rawProviderMime != null && rawProviderMime != "application/octet-stream" -> rawProviderMime
+          !fallbackMimeType.isNullOrBlank() -> fallbackMimeType
+          rawProviderMime != null -> rawProviderMime
+          else -> "application/octet-stream"
+        }
         val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
           ?: if (mimeType.startsWith("image/")) "png" else "bin"
         fileName = resolveDisplayName(context, uri, ext)
@@ -418,7 +501,8 @@ class TideHandComposerPasteView(
           FileOutputStream(destFile).use { output ->
             while (true) {
               val n = input.read(buffer)
-              if (n <= 0) break
+              if (n < 0) break
+              if (n == 0) continue
               totalRead += n
               if (totalRead > limitBytes) {
                 overflow = true

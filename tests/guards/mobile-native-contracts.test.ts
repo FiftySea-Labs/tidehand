@@ -106,6 +106,9 @@ test('iOS & Android composer paste modules enforce metadata-only checks, streami
   assert.match(swift, /loadFileRepresentation\(forTypeIdentifier:/);
   assert.match(swift, /loadDataRepresentation\(forTypeIdentifier:/);
   assert.match(swift, /AsyncFunction\("readClipboardImageToFileAsync"\)[\s\S]*?\}\.runOnQueue\(\.main\)/);
+  assert.match(swift, /private func clampMaxPasteBytes\(/);
+  assert.match(swift, /private func isUserCancelledError\(/);
+  assert.match(swift, /if size <= 0 \{/);
   assert.match(swift, /if self\.window != nil,/);
   assert.match(swift, /kMaxPasteItemsPerAction\s*=\s*10/);
   assert.match(swift, /\.typeRegular/);
@@ -118,6 +121,9 @@ test('iOS & Android composer paste modules enforce metadata-only checks, streami
   assert.match(kt, /isDaemon\s*=\s*true/);
   assert.match(kt, /MAX_PASTE_ITEMS_PER_ACTION\s*=\s*10/);
   assert.match(kt, /AsyncFunction\("readClipboardImageToFileAsync"\)/);
+  assert.match(kt, /resolveClipFallbackImageMime\(/);
+  assert.match(kt, /Reference\.reachabilityFence\(payload\)/);
+  assert.match(kt, /if \(n < 0\) break/);
   assert.match(kt, /context\.contentResolver\.getType\(uri\)/);
   assert.match(kt, /return try \{[\s\S]*?resolver\.getType\(uri\)/);
   assert.match(kt, /if \(!isAttachedToWindow\) return@post/);

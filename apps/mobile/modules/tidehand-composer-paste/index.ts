@@ -3,7 +3,9 @@ import { createElement } from 'react';
 import { Platform, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core';
 
+export const MIN_COMPOSER_PASTE_MAX_BYTES = 1024;
 export const DEFAULT_COMPOSER_PASTE_MAX_BYTES = 20 * 1024 * 1024;
+export const HARD_CEILING_COMPOSER_PASTE_MAX_BYTES = 100 * 1024 * 1024;
 
 export interface PastedNativeFile {
   uri: string;
@@ -79,10 +81,14 @@ export async function readNativeClipboardImage(options?: {
   if (typeof fn !== 'function') {
     return null;
   }
-  const maxBytes =
+  const rawMax =
     typeof options?.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0
       ? options.maxBytes
       : DEFAULT_COMPOSER_PASTE_MAX_BYTES;
+  const maxBytes = Math.min(
+    HARD_CEILING_COMPOSER_PASTE_MAX_BYTES,
+    Math.max(MIN_COMPOSER_PASTE_MAX_BYTES, Math.floor(rawMax)),
+  );
   const raw = await fn(maxBytes);
   if (!raw || typeof raw !== 'object' || typeof raw.status !== 'string') {
     return { status: 'empty' };

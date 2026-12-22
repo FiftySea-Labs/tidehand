@@ -620,7 +620,8 @@ function applyPodfilePatch(source) {
 
 /**
  * Applies idempotent Expo SDK 53 iOS native crash guards via `withDangerousMod`
- * and CocoaPods `post_install` for `expo-sharing`, `expo-network`, and `expo-document-picker`.
+ * and CocoaPods `post_install` for `expo-sharing`, `expo-network`, `expo-document-picker`,
+ * and `expo-clipboard`.
  */
 function withExpoNativeGuards(config) {
   return withDangerousMod(config, [

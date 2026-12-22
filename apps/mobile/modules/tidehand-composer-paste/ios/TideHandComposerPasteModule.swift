@@ -4,8 +4,11 @@ import ObjectiveC.runtime
 import UIKit
 import UniformTypeIdentifiers
 
+private let kMinMaxPasteBytes: Int64 = 1024
 private let kDefaultMaxPasteBytes: Int64 = 20 * 1024 * 1024
+private let kHardCeilingMaxPasteBytes: Int64 = 100 * 1024 * 1024
 private let kMaxPasteItemsPerAction = 10
+private let kMaxPasteFilenameLength = 128
 private let kStalePasteTempMaxAgeSec: TimeInterval = 24 * 60 * 60
 private let kPreferredImageTypeIdentifiers: [String] = [
   UTType.jpeg.identifier,
@@ -17,6 +20,22 @@ private let kPreferredImageTypeIdentifiers: [String] = [
 private let kPreferredTypeIdentifiers: [String] = kPreferredImageTypeIdentifiers + [
   UTType.pdf.identifier,
 ]
+
+/// Safely clamps a JS-supplied floating-point byte limit into `[1 KiB, 100 MiB]` before
+/// converting to `Int64`, preventing Swift trap crashes on `>= Int64.max` or `NaN` values
+/// and preventing fractional values `< 1` from truncating to `0`.
+private func clampMaxPasteBytes(_ raw: Double?) -> Int64 {
+  guard let value = raw, value.isFinite, value > 0 else {
+    return kDefaultMaxPasteBytes
+  }
+  if value >= Double(kHardCeilingMaxPasteBytes) {
+    return kHardCeilingMaxPasteBytes
+  }
+  if value <= Double(kMinMaxPasteBytes) {
+    return kMinMaxPasteBytes
+  }
+  return Int64(value)
+}
 
 private enum ComposerPasteSwizzler {
   private static let installed: Bool = {
@@ -110,6 +129,20 @@ private func isAttachableTypeIdentifier(_ identifier: String) -> Bool {
   return utType.conforms(to: .image) || utType.conforms(to: .pdf)
 }
 
+private func isUserCancelledError(_ error: Error?) -> Bool {
+  guard let nsErr = error as NSError? else { return false }
+  if nsErr.domain == NSCocoaErrorDomain && nsErr.code == NSUserCancelledError {
+    return true
+  }
+  if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+    return true
+  }
+  if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+    return isUserCancelledError(underlying)
+  }
+  return false
+}
+
 /// Uses metadata-only `UIPasteboard.general.types(forItemSet: nil)` so iOS 16+ NEVER
 /// shows the system paste permission banner while focusing or opening the edit menu.
 private func pasteboardMetadataHasAttachableMedia() -> Bool {
@@ -179,19 +212,46 @@ private func mimeAndExtension(for typeIdentifier: String) -> (mime: String, ext:
 }
 
 private func sanitizePasteFilename(_ raw: String?, fallbackExt: String) -> String {
+  let safeExtRaw = fallbackExt.replacingOccurrences(of: "[^A-Za-z0-9]", with: "", options: .regularExpression)
+  let safeExt = safeExtRaw.isEmpty ? "bin" : String(safeExtRaw.prefix(12))
+  let generated = "pasted-\(Int(Date().timeIntervalSince1970 * 1000)).\(safeExt)"
+
   let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-  let base = trimmed.isEmpty ? "pasted-\(Int(Date().timeIntervalSince1970 * 1000))" : trimmed
-  let safe = base.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
-  if (safe as NSString).pathExtension.isEmpty {
-    return "\(safe).\(fallbackExt)"
+  if trimmed.isEmpty ||
+    trimmed == "." ||
+    trimmed == ".." ||
+    trimmed.contains("/") ||
+    trimmed.contains("\\") ||
+    trimmed.contains("\u{0}") {
+    return generated
   }
-  return safe
+
+  let replaced = trimmed.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+  if replaced.isEmpty ||
+    replaced == "." ||
+    replaced == ".." ||
+    replaced.hasPrefix(".") ||
+    replaced.contains("..") ||
+    replaced.allSatisfy({ $0 == "." || $0 == "_" || $0 == "-" }) {
+    return generated
+  }
+
+  let nsReplaced = replaced as NSString
+  let existingExt = nsReplaced.pathExtension
+  let extToUse = existingExt.isEmpty ? safeExt : String(existingExt.prefix(12))
+  let stemRaw = existingExt.isEmpty ? replaced : nsReplaced.deletingPathExtension
+  let maxStemLen = max(1, kMaxPasteFilenameLength - extToUse.count - 1)
+  let stem = String(stemRaw.prefix(maxStemLen))
+  if stem.isEmpty || stem.hasPrefix(".") || stem.allSatisfy({ $0 == "." || $0 == "_" || $0 == "-" }) {
+    return generated
+  }
+  return "\(stem).\(extToUse)"
 }
 
 /// Copies an `NSItemProvider` representation into an isolated `<tmp>/tidehand-paste/<uuid>/` slot
 /// without decoding a full `UIImage` bitmap or bridging Base64 through JS.
 /// Falls back to `loadDataRepresentation` when an app publishes raw in-memory pasteboard bytes
-/// without file-provider backing.
+/// without file-provider backing, and guarantees single-settlement of `completion`.
 private func copyItemProviderToTempFile(
   provider: NSItemProvider,
   typeId: String,
@@ -201,10 +261,29 @@ private func copyItemProviderToTempFile(
   let (mimeType, fallbackExt) = mimeAndExtension(for: typeId)
   let suggestedName = sanitizePasteFilename(provider.suggestedName, fallbackExt: fallbackExt)
 
+  let settleQueue = DispatchQueue(label: "com.fiftysea.tidehand.composerpaste.item.settle")
+  var settled = false
+  let completeOnce: ([String: Any]?, [String: Any]?) -> Void = { file, error in
+    var shouldInvoke = false
+    settleQueue.sync {
+      if !settled {
+        settled = true
+        shouldInvoke = true
+      }
+    }
+    if shouldInvoke {
+      completion(file, error)
+    }
+  }
+
   let fallbackLoadData: (_ initialError: String?) -> Void = { initialError in
     provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, dataError in
+      if isUserCancelledError(dataError) {
+        completeOnce(nil, nil)
+        return
+      }
       guard let data = data, dataError == nil, !data.isEmpty else {
-        completion(nil, [
+        completeOnce(nil, [
           "code": "READ_FAILED",
           "message": dataError?.localizedDescription ?? initialError ?? "Failed to read pasted file.",
           "fileName": suggestedName,
@@ -213,7 +292,7 @@ private func copyItemProviderToTempFile(
       }
       let dataSize = Int64(data.count)
       if dataSize > limitBytes {
-        completion(nil, [
+        completeOnce(nil, [
           "code": "FILE_TOO_LARGE",
           "message": "Pasted file exceeds size limit.",
           "fileName": suggestedName,
@@ -222,21 +301,26 @@ private func copyItemProviderToTempFile(
         ])
         return
       }
+      var createdDir: URL?
       do {
         let destDir = FileManager.default.temporaryDirectory
           .appendingPathComponent("tidehand-paste", isDirectory: true)
           .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        createdDir = destDir
         try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
         let destUrl = destDir.appendingPathComponent(suggestedName)
         try data.write(to: destUrl, options: [.atomic])
-        completion([
+        completeOnce([
           "uri": destUrl.absoluteString,
           "name": suggestedName,
           "mimeType": mimeType,
           "bytes": dataSize,
         ], nil)
       } catch let writeErr {
-        completion(nil, [
+        if let dir = createdDir {
+          try? FileManager.default.removeItem(at: dir)
+        }
+        completeOnce(nil, [
           "code": "READ_FAILED",
           "message": writeErr.localizedDescription,
           "fileName": suggestedName,
@@ -246,16 +330,21 @@ private func copyItemProviderToTempFile(
   }
 
   provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, error in
+    if isUserCancelledError(error) {
+      completeOnce(nil, nil)
+      return
+    }
     guard let sourceUrl = url, error == nil else {
       fallbackLoadData(error?.localizedDescription)
       return
     }
 
     // Copy synchronously inside the callback before iOS deletes the temporary source URL.
+    var createdDir: URL?
     do {
       let attrs = try FileManager.default.attributesOfItem(atPath: sourceUrl.path)
       guard (attrs[.type] as? FileAttributeType) == .typeRegular else {
-        completion(nil, [
+        completeOnce(nil, [
           "code": "READ_FAILED",
           "message": "Pasted item is not a regular file.",
           "fileName": suggestedName,
@@ -263,8 +352,12 @@ private func copyItemProviderToTempFile(
         return
       }
       let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+      if size <= 0 {
+        fallbackLoadData("Pasted file is empty.")
+        return
+      }
       if size > limitBytes {
-        completion(nil, [
+        completeOnce(nil, [
           "code": "FILE_TOO_LARGE",
           "message": "Pasted file exceeds size limit.",
           "fileName": suggestedName,
@@ -277,6 +370,7 @@ private func copyItemProviderToTempFile(
       let destDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("tidehand-paste", isDirectory: true)
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
+      createdDir = destDir
       try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
       let finalName = sanitizePasteFilename(sourceUrl.lastPathComponent, fallbackExt: fallbackExt)
       let destUrl = destDir.appendingPathComponent(finalName)
@@ -284,9 +378,18 @@ private func copyItemProviderToTempFile(
 
       let copiedAttrs = try FileManager.default.attributesOfItem(atPath: destUrl.path)
       let copiedSize = (copiedAttrs[.size] as? NSNumber)?.int64Value ?? size
+      if copiedSize <= 0 {
+        try? FileManager.default.removeItem(at: destDir)
+        completeOnce(nil, [
+          "code": "READ_FAILED",
+          "message": "Pasted file is empty.",
+          "fileName": finalName,
+        ])
+        return
+      }
       if copiedSize > limitBytes {
         try? FileManager.default.removeItem(at: destDir)
-        completion(nil, [
+        completeOnce(nil, [
           "code": "FILE_TOO_LARGE",
           "message": "Pasted file exceeds size limit.",
           "fileName": finalName,
@@ -296,14 +399,17 @@ private func copyItemProviderToTempFile(
         return
       }
 
-      completion([
+      completeOnce([
         "uri": destUrl.absoluteString,
         "name": finalName,
         "mimeType": mimeType,
         "bytes": copiedSize,
       ], nil)
     } catch let copyErr {
-      completion(nil, [
+      if let dir = createdDir {
+        try? FileManager.default.removeItem(at: dir)
+      }
+      completeOnce(nil, [
         "code": "READ_FAILED",
         "message": copyErr.localizedDescription,
         "fileName": suggestedName,
@@ -320,7 +426,7 @@ public final class TideHandComposerPasteModule: Module {
     // raw bytes off-main-thread into an isolated temp file without UIImage/PNG/Base64 amplification.
     AsyncFunction("readClipboardImageToFileAsync") { (maxBytes: Double, promise: Promise) in
       StalePasteTempPruner.pruneOnce()
-      let limitBytes: Int64 = maxBytes > 0 ? Int64(maxBytes) : kDefaultMaxPasteBytes
+      let limitBytes = clampMaxPasteBytes(maxBytes)
 
       guard pasteboardMetadataHasAttachableImage() else {
         promise.resolve(["status": "empty"])
@@ -341,28 +447,13 @@ public final class TideHandComposerPasteModule: Module {
         return
       }
 
-      let settleQueue = DispatchQueue(label: "com.fiftysea.tidehand.composerpaste.clipboard.settle")
-      var settled = false
-      let settleOnce: ([String: Any]) -> Void = { payload in
-        var shouldResolve = false
-        settleQueue.sync {
-          if !settled {
-            settled = true
-            shouldResolve = true
-          }
-        }
-        if shouldResolve {
-          promise.resolve(payload)
-        }
-      }
-
       copyItemProviderToTempFile(provider: provider, typeId: typeId, limitBytes: limitBytes) { file, error in
         if let file = file {
-          settleOnce(["status": "ok", "file": file])
+          promise.resolve(["status": "ok", "file": file])
         } else if let error = error {
-          settleOnce(["status": "error", "error": error])
+          promise.resolve(["status": "error", "error": error])
         } else {
-          settleOnce(["status": "empty"])
+          promise.resolve(["status": "empty"])
         }
       }
     }.runOnQueue(.main)
@@ -373,11 +464,7 @@ public final class TideHandComposerPasteModule: Module {
       }
 
       Prop("maxBytes") { (view: TideHandComposerPasteView, maxBytes: Double?) in
-        if let value = maxBytes, value > 0 {
-          view.maxBytes = Int64(value)
-        } else {
-          view.maxBytes = kDefaultMaxPasteBytes
-        }
+        view.maxBytes = clampMaxPasteBytes(maxBytes)
       }
 
       Events("onPasteFiles", "onPasteError")

@@ -41,7 +41,7 @@ test('selectImageFromClipboardWithDeps uses native streaming file copy when avai
   assert.equal(isPastedTempUri(asset.uri), true);
 });
 
-test('selectImageFromClipboardWithDeps maps native empty, oversized, and read-failed errors cleanly', async () => {
+test('selectImageFromClipboardWithDeps maps native empty, oversized, read-failed, and unexpected rejections cleanly', async () => {
   await assert.rejects(
     () =>
       selectImageFromClipboardWithDeps({
@@ -87,6 +87,22 @@ test('selectImageFromClipboardWithDeps maps native empty, oversized, and read-fa
     /^Error: CLIPBOARD_READ_FAILED$/,
   );
 
+  // Unexpected native bridge rejection must normalize to CLIPBOARD_READ_FAILED (never leak raw stack).
+  await assert.rejects(
+    () =>
+      selectImageFromClipboardWithDeps({
+        readNativeClipboardImage: async () => {
+          throw new Error("Calling the 'readClipboardImageToFileAsync' function has failed");
+        },
+        hasLegacyClipboardImage: async () => false,
+        readLegacyClipboardImage: async () => null,
+        getCacheDirectory: () => 'file:///cache/',
+        makeDirectory: async () => {},
+        writeBase64File: async () => {},
+      }),
+    /^Error: CLIPBOARD_READ_FAILED$/,
+  );
+
   // If native returns an oversized file in `ok`, JS cap cleans up temp URI and rejects cleanly.
   const cleaned: string[] = [];
   await assert.rejects(
@@ -115,7 +131,7 @@ test('selectImageFromClipboardWithDeps maps native empty, oversized, and read-fa
   assert.deepEqual(cleaned, ['file:///tmp/tidehand-paste/uuid-huge/huge.png']);
 });
 
-test('selectImageFromClipboardWithDeps falls back to JPEG in tidehand-paste/ on older binaries and guards cacheDirectory', async () => {
+test('selectImageFromClipboardWithDeps falls back to JPEG in tidehand-paste/, omits pt dimensions, normalizes native/fs errors, and cleans up failed writes', async () => {
   let requestedOptions: { format: 'jpeg'; jpegQuality: number } | null = null;
   let createdDir = '';
   let writtenPath = '';
@@ -130,7 +146,8 @@ test('selectImageFromClipboardWithDeps falls back to JPEG in tidehand-paste/ on 
       requestedOptions = opts;
       return {
         data: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
-        size: { width: 1170, height: 2532 },
+        // iOS `expo-clipboard` reports logical points (pt), not pixels (px).
+        size: { width: 390, height: 844 },
       };
     },
     getCacheDirectory: () => 'file:///var/mobile/Caches/',
@@ -149,8 +166,49 @@ test('selectImageFromClipboardWithDeps falls back to JPEG in tidehand-paste/ on 
   assert.equal(writtenBase64, '/9j/4AAQSkZJRg==');
   assert.equal(isPastedTempUri(asset.uri), true);
   assert.equal(asset.mimeType, 'image/jpeg');
-  assert.equal(asset.width, 1170);
-  assert.equal(asset.height, 2532);
+  assert.equal(asset.width, undefined);
+  assert.equal(asset.height, undefined);
+
+  // Legacy `getImageAsync` native failure (e.g. Android HARDWARE bitmap IllegalStateException) normalizes cleanly.
+  await assert.rejects(
+    () =>
+      selectImageFromClipboardWithDeps({
+        readNativeClipboardImage: async () => null,
+        hasLegacyClipboardImage: async () => true,
+        readLegacyClipboardImage: async () => {
+          throw new Error(
+            "Calling the 'getImageAsync' function has failed\n→ Caused by: java.lang.IllegalStateException: unable to compress hardware bitmap",
+          );
+        },
+        getCacheDirectory: () => 'file:///cache/',
+        makeDirectory: async () => {},
+        writeBase64File: async () => {},
+      }),
+    /^Error: CLIPBOARD_READ_FAILED$/,
+  );
+
+  // Disk write failure cleans up the allocated temp slot and normalizes to CLIPBOARD_READ_FAILED.
+  const cleanedFailed: string[] = [];
+  await assert.rejects(
+    () =>
+      selectImageFromClipboardWithDeps({
+        nowMs: () => 1_700_000_000_000,
+        generateId: () => 'slot-enospc',
+        readNativeClipboardImage: async () => null,
+        cleanupTempUri: async (uri) => {
+          cleanedFailed.push(uri);
+        },
+        hasLegacyClipboardImage: async () => true,
+        readLegacyClipboardImage: async () => ({ data: 'data:image/jpeg;base64,/9j/4AAQ==' }),
+        getCacheDirectory: () => 'file:///cache/',
+        makeDirectory: async () => {},
+        writeBase64File: async () => {
+          throw new Error('ENOSPC: no space left on device');
+        },
+      }),
+    /^Error: CLIPBOARD_READ_FAILED$/,
+  );
+  assert.deepEqual(cleanedFailed, ['file:///cache/tidehand-paste/slot-enospc/clipboard-1700000000000.jpg']);
 
   // Empty cacheDirectory fails cleanly instead of writing to `/tidehand-paste/...`.
   await assert.rejects(
