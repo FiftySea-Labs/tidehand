@@ -15,70 +15,43 @@ import {
   parseFlowCheck,
   renderFlowTemplate,
   validateFlowAnswer,
-  type FlowAnswerRecord,
   type FlowBranch,
   type FlowEdge,
   type FlowGraphStep,
+  type FlowMapProgress,
   type FlowStepExecutionState,
-  type FlowStepUsageSummary,
 } from '../../shared/flow-graph';
-import type {
-  ChildRunSummary,
-  Data,
-  Execution,
-  ExecutionResult,
-  PreparedRun,
-  PromptMessage,
-  RunUsage,
-  Store,
-} from '../../shared/host';
+import type { ChildRunSummary, Data, Execution, PreparedRun, PromptMessage, RunUsage, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createSystemSegments, promptBlock, renderSystemSegments } from '../context/segments';
 import { redactInlineSecrets } from '../policy/redact';
+import type { RemoteAclStore } from '../remote/acl';
 import { resolveStepAttachmentPayload, type FlowPreparedAttachments } from './flow-dag-attachments';
+import { buildBoundedMapOutputJson, executeMapStepNode } from './flow-dag-map-executor';
+import type { MapItemSettledOutput } from './flow-dag-map-sources';
+import {
+  MAX_STEP_OUTPUT_CHARS,
+  isCancellationCode,
+  type FlowDagStepStreamEvent,
+  type FlowDagStreamHooks,
+  type ModelStepExecutor,
+  type StepExecutionOutcome,
+  type StepRuntimeEntry,
+} from './flow-dag-types';
 import { extractUsageFromResult } from './flow-dag-usage';
 import { safeSliceUtf16 } from './flows/dag-checkpoint';
 
-export type ModelStepExecutor = (execution: Execution) => Promise<ExecutionResult>;
+export {
+  MAX_STEP_OUTPUT_CHARS,
+  isCancellationCode,
+  isCancellationError,
+  type FlowDagStepStreamEvent,
+  type FlowDagStreamHooks,
+  type ModelStepExecutor,
+  type StepExecutionOutcome,
+  type StepRuntimeEntry,
+} from './flow-dag-types';
 
-export interface FlowDagStepStreamEvent {
-  runId: string;
-  stepId: string;
-  iteration: number;
-  kind: 'delta' | 'reasoning_delta';
-  chunk: string;
-  seq: number;
-}
-
-/**
- * Optional extension hooks reserved for incremental per-step streaming telemetry
- * without coupling the core DAG execution loop to transport layers.
- */
-export interface FlowDagStreamHooks {
-  onStepDelta?: (event: FlowDagStepStreamEvent) => void;
-  /** Returns true when `onStepDelta` already forwarded streamed text to `execution.delta` (optionally for a specific stepId). */
-  hasStreamedToExecution?: (stepId?: string) => boolean;
-}
-
-export interface StepRuntimeEntry {
-  state: FlowStepExecutionState;
-  seq: number;
-  iterations: number;
-  /** Cumulative billing from earlier loop iterations preserved outside reset pending state. */
-  priorUsage?: FlowStepUsageSummary;
-  priorModelCalls?: number;
-}
-
-export type StepExecutionOutcome = {
-  status: 'succeeded' | 'failed' | 'cancelled';
-  output?: string;
-  typedAnswer?: FlowAnswerRecord;
-  branch?: FlowBranch;
-  error?: string;
-  childRunId?: string;
-};
-
-export const MAX_STEP_OUTPUT_CHARS = 32_000;
 export const MAX_FLOW_VALUES_PROMPT_CHARS = MAX_STEP_OUTPUT_CHARS;
 const OBJECT_CALLS_TABLE = 'object_calls';
 
@@ -208,20 +181,6 @@ export function redactErrorText(raw: string | undefined): string {
   return redactInlineSecrets(raw, '[REDACTED]').slice(0, 300);
 }
 
-export function isCancellationCode(code: string | undefined): boolean {
-  return code === 'EXECUTION_CANCELLED' || code === 'RUN_CANCELLED';
-}
-
-/**
- * Returns true only when the parent DAG run itself has been aborted.
- * Independent child-run cancellations or inner tool errors carrying cancellation
- * codes while the parent signal is still live must fail the step rather than
- * silently turning the parent DAG into a cancelled/succeeded run.
- */
-export function isCancellationError(_err: unknown, signal: AbortSignal): boolean {
-  return signal.aborted;
-}
-
 export function isStepDone(status: FlowStepExecutionState['status'] | undefined): boolean {
   return status === 'succeeded' || status === 'cached';
 }
@@ -255,6 +214,42 @@ export function findLatestChildRunId(store: Store, parentRunId: string, stepId: 
   return rows[0]?.childRunId;
 }
 
+const TEMPLATE_KEY_RE = /\{\{\s*(?:input\.)?([A-Za-z_][A-Za-z0-9_]{0,39})(?:\.[A-Za-z0-9_.]+)?\s*\}\}/g;
+
+function extractInterpolatedTopKeys(template: string): Set<string> {
+  const keys = new Set<string>();
+  if (!template.includes('{{')) return keys;
+  for (const match of template.matchAll(TEMPLATE_KEY_RE)) {
+    if (match[1]) keys.add(match[1]);
+  }
+  return keys;
+}
+
+function findMapOutputKey(state: FlowStepExecutionState): string | undefined {
+  if (!state.mapProgress || !state.typedAnswer) return undefined;
+  const output = (state.output ?? '').trim();
+  for (const [key, val] of Object.entries(state.typedAnswer)) {
+    if (typeof val === 'string' && val.trim() === output && output.length > 0) {
+      return key;
+    }
+  }
+  const keys = Object.keys(state.typedAnswer);
+  return keys.length === 1 ? keys[0] : undefined;
+}
+
+function recompactMapJsonToBudget(rawJson: string, maxChars: number): string {
+  if (rawJson.length <= maxChars) return rawJson;
+  try {
+    const parsed = JSON.parse(rawJson) as { items?: unknown };
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.items)) {
+      return buildBoundedMapOutputJson(parsed.items as MapItemSettledOutput[], Math.max(256, maxChars));
+    }
+  } catch {
+    // Fall through to generic truncation when payload is not valid Map JSON.
+  }
+  return truncateStringWithCount(rawJson, maxChars);
+}
+
 export function buildStepContext(
   step: FlowGraphStep,
   incomingEdges: readonly FlowEdge[],
@@ -262,7 +257,12 @@ export function buildStepContext(
   loopEdgeIds: ReadonlySet<string>,
   entries: ReadonlyMap<string, StepRuntimeEntry>,
   flowInput: Data,
-): { values: Record<string, unknown>; upstreamText: string; upstreamTypedKeys: Set<string> } {
+): {
+  values: Record<string, unknown>;
+  upstreamText: string;
+  upstreamTypedKeys: Set<string>;
+  promptValues: Record<string, unknown>;
+} {
   const values: Record<string, unknown> = { ...flowInput };
   const upstreamTypedKeys = new Set<string>();
   // Merge typed answers from all completed/cached ancestors ordered by completion sequence so
@@ -298,7 +298,10 @@ export function buildStepContext(
     }
   }
 
-  const parts: string[] = [];
+  const interpolatedKeys = step.kind === 'map' ? new Set<string>() : extractInterpolatedTopKeys(step.instruction);
+  const deduplicatedMapKeys = new Set<string>();
+
+  const rawParts: Array<{ header: string; body: string; isMapJson: boolean }> = [];
   const forwardIncoming = incomingEdges.filter((e) => !loopEdgeIds.has(e.id));
   const isJoin = forwardIncoming.length > 1;
 
@@ -307,28 +310,79 @@ export function buildStepContext(
     const typedJson = entry.state.typedAnswer ? JSON.stringify(entry.state.typedAnswer) : '';
     const body = text || typedJson;
     if (!body) continue;
-    parts.push(isJoin ? `[Input from step "${edge.from}"]\n${body}` : body);
+
+    const mapOutputKey = findMapOutputKey(entry.state);
+    if (mapOutputKey && step.kind !== 'map') {
+      // Omit the map output key from the generic `Available input & typed fields` dump because
+      // it is either already interpolated in `step.instruction` or included verbatim in `upstreamText`.
+      deduplicatedMapKeys.add(mapOutputKey);
+      if (interpolatedKeys.has(mapOutputKey)) {
+        // Already interpolated directly into `step.instruction` via `{{mapOutputKey}}`; avoid repeating in `upstreamText`.
+        continue;
+      }
+    }
+
+    rawParts.push({
+      header: isJoin ? `[Input from step "${edge.from}"]\n` : '',
+      body,
+      isMapJson: Boolean(mapOutputKey && text),
+    });
   }
 
   if (isJoin) {
     for (const edge of forwardIncoming) {
       const entry = entries.get(edge.from);
       if (entry && entry.state.status === 'failed') {
-        parts.push(`[Upstream step "${edge.from}" failed: ${redactErrorText(entry.state.error)}]`);
+        rawParts.push({
+          header: '',
+          body: `[Upstream step "${edge.from}" failed: ${redactErrorText(entry.state.error)}]`,
+          isMapJson: false,
+        });
       }
     }
   }
 
-  const joinParts =
-    isJoin && parts.length > 1
-      ? (() => {
-          const perBranchBudget = Math.floor(MAX_STEP_OUTPUT_CHARS / parts.length);
-          return parts.map((part) => truncateStringWithCount(part, perBranchBudget));
-        })()
-      : parts;
+  // Also omit ancestor map output keys that were already interpolated directly into `step.instruction`.
+  for (const { entry } of completedAncestors) {
+    const mapKey = findMapOutputKey(entry.state);
+    if (mapKey && interpolatedKeys.has(mapKey)) {
+      deduplicatedMapKeys.add(mapKey);
+    }
+  }
 
-  const upstreamText = safeSliceUtf16(joinParts.join('\n\n'), MAX_STEP_OUTPUT_CHARS);
-  return { values, upstreamText, upstreamTypedKeys };
+  const separatorBudget = Math.max(0, rawParts.length - 1) * 2;
+  const joinParts =
+    rawParts.length > 1
+      ? (() => {
+          const perBranchBudget = Math.max(
+            256,
+            Math.floor((MAX_STEP_OUTPUT_CHARS - separatorBudget) / rawParts.length),
+          );
+          return rawParts.map((part) => {
+            const bodyBudget = Math.max(128, perBranchBudget - part.header.length);
+            const boundedBody = part.isMapJson
+              ? recompactMapJsonToBudget(part.body, bodyBudget)
+              : truncateStringWithCount(part.body, bodyBudget);
+            return `${part.header}${boundedBody}`;
+          });
+        })()
+      : rawParts.map((part) => {
+          const bodyBudget = Math.max(128, MAX_STEP_OUTPUT_CHARS - part.header.length);
+          const boundedBody = part.isMapJson ? recompactMapJsonToBudget(part.body, bodyBudget) : part.body;
+          return `${part.header}${boundedBody}`;
+        });
+
+  const joinedText = joinParts.join('\n\n');
+  const upstreamText =
+    joinedText.length <= MAX_STEP_OUTPUT_CHARS ? joinedText : safeSliceUtf16(joinedText, MAX_STEP_OUTPUT_CHARS);
+
+  const promptValues: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(values)) {
+    if (deduplicatedMapKeys.has(k)) continue;
+    promptValues[k] = v;
+  }
+
+  return { values, upstreamText, upstreamTypedKeys, promptValues };
 }
 
 function makeSubExecution(
@@ -417,6 +471,10 @@ export async function executeStepNode(params: {
   streamHooks?: FlowDagStreamHooks;
   onDirectModelUsage: (usage: RunUsage | undefined) => void;
   onWaitingApproval: () => void;
+  onMapProgress?: (progress: FlowMapProgress, force?: boolean) => void;
+  aclStore?: RemoteAclStore;
+  dataRoot?: string;
+  checkMidRunBudget?: () => void;
 }): Promise<StepExecutionOutcome> {
   const {
     store,
@@ -435,12 +493,16 @@ export async function executeStepNode(params: {
     streamHooks,
     onDirectModelUsage,
     onWaitingApproval,
+    onMapProgress,
+    aclStore,
+    dataRoot,
+    checkMidRunBudget,
   } = params;
 
   const runInWorkBranch = <T>(fn: () => Promise<T>): Promise<T> =>
     execution.trackWorkBranch ? execution.trackWorkBranch(fn) : fn();
 
-  const { values, upstreamText, upstreamTypedKeys } = buildStepContext(
+  const { values, upstreamText, upstreamTypedKeys, promptValues } = buildStepContext(
     step,
     incomingEdges,
     incomingAll,
@@ -448,6 +510,26 @@ export async function executeStepNode(params: {
     entries,
     flowInput,
   );
+
+  // Bounded Map-Reduce batch step resolves per-item template variables (`{{item}}`, `{{item_path}}`, etc.)
+  // inside `executeMapStepNode`, so dispatch before top-level strict template rendering.
+  if (step.kind === 'map') {
+    return executeMapStepNode({
+      store,
+      step,
+      iteration,
+      values,
+      upstreamText,
+      entries,
+      execution,
+      executeModelStep,
+      onDirectModelUsage,
+      onMapProgress: onMapProgress ?? (() => {}),
+      aclStore,
+      dataRoot,
+      checkMidRunBudget,
+    });
+  }
   const forwardIncoming = incomingEdges.filter((e) => !loopEdgeIds.has(e.id));
   const stepAttachments = resolveStepAttachmentPayload({
     step,
@@ -489,7 +571,7 @@ export async function executeStepNode(params: {
       `Condition rule: ${expr || renderedInstruction.text}`,
       ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
       ...(upstreamText ? [`Upstream context:\n${upstreamText}`] : []),
-      ...(Object.keys(values).length > 0 ? [`Structured fields:\n${formatBoundedFlowValues(values)}`] : []),
+      ...(Object.keys(promptValues).length > 0 ? [`Structured fields:\n${formatBoundedFlowValues(promptValues)}`] : []),
     ].join('\n\n');
 
     const conditionUserMessage: PromptMessage =
@@ -730,7 +812,9 @@ export async function executeStepNode(params: {
     ...(watcherEventBlock ? [watcherEventBlock] : []),
     ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
     ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
-    ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${formatBoundedFlowValues(values)}`] : []),
+    ...(Object.keys(promptValues).length > 0
+      ? [`Available input & typed fields:\n${formatBoundedFlowValues(promptValues)}`]
+      : []),
     ...(answerSpec.fields.length > 0
       ? [
           `REQUIRED STRUCTURED OUTPUT: End your response with a valid JSON object matching these exact fields:`,

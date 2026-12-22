@@ -38,6 +38,7 @@ function stepKindIcon(kind?: FlowStepKindShared): IconName {
     case 'approval':
       return 'shield';
     case 'flow_call':
+    case 'map':
       return 'layers';
     default:
       return 'sparkles';

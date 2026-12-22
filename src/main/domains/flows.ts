@@ -547,7 +547,9 @@ export function createFlows(
         const nextMode =
           input.executionMode !== undefined
             ? normalizeExecutionMode(input.executionMode)
-            : (flow.executionMode ?? 'dag');
+            : applied.steps.some((s) => s.kind === 'map') || !flow.executionMode
+              ? 'dag'
+              : flow.executionMode;
         const validated = validateFlowDefinition(
           {
             name: flow.name,
@@ -650,17 +652,14 @@ export function createFlows(
       }
       const rawFlow = object(bundle.flow, 'flow');
       const overrideName = optionalText(input.name, 'name', 120);
-      const warnings: string[] = [];
-
-      // Strip host-bound directory defaults, presets, unsafe preRunGuard paths, and check_script guards before validation.
+      // Strip host-bound directory defaults, presets, unsafe preRunGuard/mapSource paths, and check_script guards.
       const cleanedBindings = sanitizeFlowDirectoryBindingsForImport(rawFlow);
-      warnings.push(...cleanedBindings.warnings);
-
-      // Validate strict imported schema before stripping/normalizing local bindings.
+      const warnings: string[] = [...cleanedBindings.warnings];
       const preliminary: Data = {
         ...rawFlow,
         avatar: portableAvatar('flow', rawFlow.avatar),
         ...(overrideName ? { name: overrideName } : {}),
+        ...(cleanedBindings.steps !== undefined ? { steps: cleanedBindings.steps } : {}),
         ...(cleanedBindings.inputFields !== undefined ? { inputFields: cleanedBindings.inputFields } : {}),
         ...(cleanedBindings.inputPresets !== undefined ? { inputPresets: cleanedBindings.inputPresets } : {}),
         ...(rawFlow.preRunGuard !== undefined ? { preRunGuard: cleanedBindings.preRunGuard } : {}),

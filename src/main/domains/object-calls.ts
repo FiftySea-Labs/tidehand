@@ -89,7 +89,10 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
           title: { type: 'string' },
           instruction: { type: 'string' },
           required: { type: 'boolean' },
-          kind: { type: 'string', enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call'] },
+          kind: {
+            type: 'string',
+            enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call', 'map'],
+          },
           targetBotId: { type: 'string' },
           targetFlowId: { type: 'string' },
           toolName: { type: 'string' },
@@ -100,6 +103,12 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
           approvalPrompt: { type: 'string' },
           answerSpec: { type: 'string' },
           maxIterations: { type: 'integer' },
+          mapSource: { type: 'object', properties: {}, additionalProperties: true },
+          mapConcurrency: { type: 'integer' },
+          mapMaxItems: { type: 'integer' },
+          mapErrorPolicy: { type: 'string' },
+          mapItemRetries: { type: 'integer' },
+          mapOutputKey: { type: 'string' },
         },
         required: ['instruction'],
         additionalProperties: false,
@@ -141,7 +150,7 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
         additionalProperties: false,
       },
     },
-    outputMode: { type: 'string', enum: ['markdown', 'json', 'table'] },
+    outputMode: { type: 'string' },
     inputPresets: {
       type: 'array',
       items: {
@@ -155,13 +164,13 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
         additionalProperties: false,
       },
     },
-    notifyPolicy: { type: 'string', enum: ['always', 'on_error_only', 'never'] },
+    notifyPolicy: { type: 'string' },
     silentWhenNoUpdate: { type: 'boolean' },
     allowWorkspaceWrite: { type: 'boolean' },
     preRunGuard: {
       type: 'object',
       properties: {
-        mode: { type: 'string', enum: ['none', 'workspace_changed', 'git_dirty', 'file_exists'] },
+        mode: { type: 'string' },
         path: { type: 'string' },
         applyOnManual: { type: 'boolean' },
       },
@@ -169,11 +178,11 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
       additionalProperties: false,
     },
     workspacePath: { type: 'string' },
-    permissionPolicy: { type: 'string', enum: ['ask', 'workspace_auto', 'trusted'] },
+    permissionPolicy: { type: 'string' },
     browserProfile: {
       type: 'object',
       properties: {
-        mode: { type: 'string', enum: ['default', 'own', 'named', 'disabled'] },
+        mode: { type: 'string' },
         profileId: { type: 'string' },
       },
       required: ['mode'],
@@ -182,7 +191,7 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
     selection: {
       type: 'object',
       properties: {
-        kind: { type: 'string', enum: ['direct', 'modelRoute', 'providerRoute'] },
+        kind: { type: 'string' },
         connectionId: { type: 'string' },
         modelId: { type: 'string' },
         routeId: { type: 'string' },
@@ -209,7 +218,6 @@ export const botCallTools: ToolDefinition[] = [
         skillIds: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Skill IDs.',
         },
       },
       required: ['definition'],

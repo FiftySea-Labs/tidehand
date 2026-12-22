@@ -263,4 +263,10 @@ export const enPresets = defineMessages('presets', {
   'presets.scenarioPack.field.mood': 'Mood',
   'presets.scenarioPack.field.energyScale': 'Energy (1-5)',
   'presets.scenarioPack.field.whatHappenedThoughts': 'What happened / thoughts',
+  'presets.scenarioPack.flow.batchPaperExtraction.name': 'Batch Paper Extraction Matrix',
+  'presets.scenarioPack.flow.batchPaperExtraction.description':
+    'Map across PDFs in 01-Papers/ with isolated context per paper, then reduce into a structured comparison matrix in 02-Notes/.',
+  'presets.scenarioPack.flow.batchChapterContinuity.name': 'Batch Chapter Continuity Audit',
+  'presets.scenarioPack.flow.batchChapterContinuity.description':
+    'Audit chapters in 04-Chapters/ in parallel against canon memory, world bible, and foreshadowing, then compile a unified continuity report.',
 });

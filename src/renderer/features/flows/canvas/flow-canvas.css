@@ -517,6 +517,10 @@
   white-space: nowrap;
 }
 
+.flow-node-tag.is-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
 .flow-node-status {
   display: inline-flex;
   align-items: center;

@@ -114,12 +114,25 @@ function assertNoFlowBuilderPermissionMutation(
 // P0: Flow iteration & run-history inspection tools
 // ---------------------------------------------------------------------------
 
+const flowMapSourceSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('upstream_array'),
+    field: z.string().trim().min(1).max(80).optional(),
+    fromStepId: z.string().trim().min(1).max(120).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('project_glob'),
+    glob: z.string().trim().min(1).max(256),
+    baseDir: z.string().trim().min(1).max(256).optional(),
+  }),
+]);
+
 const flowGraphOpSchema = z.strictObject({
   op: z.enum(['add', 'update', 'move', 'remove', 'connect', 'disconnect', 'tidy']),
   ref: z.string().trim().min(1).max(120).optional(),
   id: z.string().trim().min(1).max(120).optional(),
   stepId: z.string().trim().min(1).max(120).optional(),
-  kind: z.enum(['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call']).optional(),
+  kind: z.enum(['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call', 'map']).optional(),
   title: z.string().trim().min(1).max(120).optional(),
   instruction: z.string().trim().min(1).max(4000).optional(),
   required: z.boolean().optional(),
@@ -131,6 +144,12 @@ const flowGraphOpSchema = z.strictObject({
   approvalPrompt: z.string().trim().min(1).max(1000).optional(),
   answerSpec: z.string().trim().min(1).max(2000).optional(),
   maxIterations: z.number().int().min(1).max(10).optional(),
+  mapSource: flowMapSourceSchema.optional(),
+  mapConcurrency: z.number().int().min(1).max(4).optional(),
+  mapMaxItems: z.number().int().min(1).max(50).optional(),
+  mapErrorPolicy: z.enum(['continue_on_error', 'fail_fast']).optional(),
+  mapItemRetries: z.number().int().min(0).max(2).optional(),
+  mapOutputKey: z.string().trim().min(1).max(40).optional(),
   position: z.strictObject({ x: z.number(), y: z.number() }).optional(),
   patch: z.record(z.string(), z.unknown()).optional(),
   edgeId: z.string().trim().min(1).max(180).optional(),
@@ -191,7 +210,10 @@ const UPDATE_FLOW_INPUT_SCHEMA: Data = {
           ref: { type: 'string' },
           id: { type: 'string' },
           stepId: { type: 'string' },
-          kind: { type: 'string', enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call'] },
+          kind: {
+            type: 'string',
+            enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call', 'map'],
+          },
           title: { type: 'string' },
           instruction: { type: 'string' },
           required: { type: 'boolean' },
@@ -203,6 +225,23 @@ const UPDATE_FLOW_INPUT_SCHEMA: Data = {
           approvalPrompt: { type: 'string' },
           answerSpec: { type: 'string' },
           maxIterations: { type: 'integer' },
+          mapSource: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['upstream_array', 'project_glob'] },
+              field: { type: 'string' },
+              fromStepId: { type: 'string' },
+              glob: { type: 'string' },
+              baseDir: { type: 'string' },
+            },
+            required: ['kind'],
+            additionalProperties: false,
+          },
+          mapConcurrency: { type: 'integer', minimum: 1, maximum: 4 },
+          mapMaxItems: { type: 'integer', minimum: 1, maximum: 50 },
+          mapErrorPolicy: { type: 'string', enum: ['continue_on_error', 'fail_fast'] },
+          mapItemRetries: { type: 'integer', minimum: 0, maximum: 2 },
+          mapOutputKey: { type: 'string' },
           position: {
             type: 'object',
             properties: { x: { type: 'number' }, y: { type: 'number' } },
@@ -217,7 +256,7 @@ const UPDATE_FLOW_INPUT_SCHEMA: Data = {
               required: { type: 'boolean' },
               kind: {
                 type: 'string',
-                enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call'],
+                enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call', 'map'],
               },
               targetBotId: { type: 'string' },
               targetFlowId: { type: 'string' },
@@ -227,6 +266,23 @@ const UPDATE_FLOW_INPUT_SCHEMA: Data = {
               approvalPrompt: { type: 'string' },
               answerSpec: { type: 'string' },
               maxIterations: { type: 'integer' },
+              mapSource: {
+                type: 'object',
+                properties: {
+                  kind: { type: 'string', enum: ['upstream_array', 'project_glob'] },
+                  field: { type: 'string' },
+                  fromStepId: { type: 'string' },
+                  glob: { type: 'string' },
+                  baseDir: { type: 'string' },
+                },
+                required: ['kind'],
+                additionalProperties: false,
+              },
+              mapConcurrency: { type: 'integer', minimum: 1, maximum: 4 },
+              mapMaxItems: { type: 'integer', minimum: 1, maximum: 50 },
+              mapErrorPolicy: { type: 'string', enum: ['continue_on_error', 'fail_fast'] },
+              mapItemRetries: { type: 'integer', minimum: 0, maximum: 2 },
+              mapOutputKey: { type: 'string' },
             },
             additionalProperties: false,
           },
@@ -532,6 +588,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   if (isFlowBuilder) {
     assertNoFlowBuilderPermissionMutation(name, existing, definitionPatch, parsed.skillIds);
   }
+  const explicitPatchMode = Object.hasOwn(definitionPatch, 'executionMode') ? definitionPatch.executionMode : undefined;
   const mergedDefinition: Data = {
     ...flowToEditableDefinition(existing),
     ...definitionPatch,
@@ -550,6 +607,10 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
         reason: err instanceof Error ? err.message : 'Invalid graph operation.',
       });
     }
+  }
+  const mergedSteps = Array.isArray(mergedDefinition.steps) ? (mergedDefinition.steps as FlowStep[]) : existing.steps;
+  if (explicitPatchMode !== 'single_turn' && mergedSteps.some((s) => s.kind === 'map')) {
+    mergedDefinition.executionMode = 'dag';
   }
   // Preserve explicit nulls as `undefined` own-keys so validateFlowDefinition clears optional fields
   // (e.g. workspacePath, selection, browserProfile, preRunGuard) rather than inheriting from `previous`.

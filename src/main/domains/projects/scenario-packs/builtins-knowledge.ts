@@ -214,6 +214,43 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
               { from: 'build_matrix', to: 'highlight_gaps' },
             ],
           },
+          {
+            key: 'batch-paper-extraction-matrix',
+            name: 'Batch Paper Extraction Matrix',
+            nameKey: 'presets.scenarioPack.flow.batchPaperExtraction.name',
+            description:
+              'Map across PDFs in 01-Papers/ with isolated context per paper, then reduce into a structured comparison matrix in 02-Notes/.',
+            descriptionKey: 'presets.scenarioPack.flow.batchPaperExtraction.description',
+            goal: 'Batch-extract structured metadata, methods, metrics, and limitations from papers in 01-Papers/ and synthesize a comparison matrix.',
+            output: 'Structured Markdown literature comparison matrix saved in 02-Notes/ with [p.N] citations.',
+            completion: 'All matched papers extracted with isolated context and reduced into a single cited matrix.',
+            outputMode: 'markdown',
+            executionMode: 'dag',
+            steps: [
+              {
+                id: 'map_papers',
+                title: 'Extract each paper PDF',
+                kind: 'map',
+                mapSource: { kind: 'project_glob', baseDir: '01-Papers', glob: '**/*.pdf' },
+                mapConcurrency: 2,
+                mapMaxItems: 30,
+                mapErrorPolicy: 'continue_on_error',
+                mapItemRetries: 1,
+                mapOutputKey: 'paper_extractions',
+                answerSpec: 'title: text\nmethod: text\nmetrics: text\nlimitations: text',
+                instruction:
+                  'Read {{item_path}} ({{item_index}} of {{item_total}}) using PDF/project read tools without modifying the PDF. Extract the paper title, core method, benchmark metrics with [p.N] citations, and key limitations.',
+              },
+              {
+                id: 'reduce_matrix',
+                title: 'Synthesize comparison matrix',
+                kind: 'instruction',
+                instruction:
+                  'Using the batch extraction JSON in {{paper_extractions}}, build a clean GFM Markdown comparison table contrasting methods, datasets, metrics, and limitations across all succeeded papers, note any skipped/failed files, and save the matrix under 02-Notes/.',
+              },
+            ],
+            edges: [{ from: 'map_papers', to: 'reduce_matrix' }],
+          },
         ],
       },
       {
@@ -724,6 +761,44 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
               { from: 'human_review', to: 'continuity_check' },
               { from: 'continuity_check', to: 'polish_prose' },
             ],
+          },
+          {
+            key: 'novel-batch-chapter-continuity-audit',
+            name: 'Batch Chapter Continuity Audit',
+            nameKey: 'presets.scenarioPack.flow.batchChapterContinuity.name',
+            description:
+              'Audit chapters in 04-Chapters/ in parallel against canon memory, world bible, and foreshadowing, then compile a unified continuity report.',
+            descriptionKey: 'presets.scenarioPack.flow.batchChapterContinuity.description',
+            goal: 'Batch-audit novel chapters in 04-Chapters/ against established world rules, character sheets, and foreshadowing, then synthesize a unified continuity report.',
+            output:
+              'Prioritized continuity and foreshadowing audit report citing exact chapter paths and contradictions.',
+            completion: 'Every matched chapter audited in isolated context and aggregated into an actionable fix list.',
+            outputMode: 'markdown',
+            executionMode: 'dag',
+            steps: [
+              {
+                id: 'map_chapters',
+                title: 'Audit each chapter',
+                kind: 'map',
+                mapSource: { kind: 'project_glob', baseDir: '04-Chapters', glob: '**/*.md' },
+                mapConcurrency: 2,
+                mapMaxItems: 50,
+                mapErrorPolicy: 'continue_on_error',
+                mapItemRetries: 1,
+                mapOutputKey: 'chapter_audits',
+                answerSpec: 'chapter: text\nseverity: none | low | medium | high\nfindings: text',
+                instruction:
+                  'Read {{item_path}} ({{item_index}} of {{item_total}}) and cross-check against .tidehand/memory/MEMORY.md, 01-Bible/, 02-Characters/, and 03-Outline/foreshadowing.csv. Report any timeline, character-state, item-ownership, or foreshadowing contradictions with exact line references.',
+              },
+              {
+                id: 'reduce_continuity_report',
+                title: 'Compile continuity report',
+                kind: 'instruction',
+                instruction:
+                  'Aggregate the per-chapter audit JSON in {{chapter_audits}} into a single prioritized Markdown continuity report grouped by severity (high -> medium -> low), summarizing cross-chapter contradictions and unresolved foreshadowing.',
+              },
+            ],
+            edges: [{ from: 'map_chapters', to: 'reduce_continuity_report' }],
           },
         ],
       },

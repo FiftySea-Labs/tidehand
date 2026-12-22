@@ -2,11 +2,20 @@ import { formatCompactTokens } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
+  FLOW_MAP_DEFAULT_CONCURRENCY,
+  FLOW_MAP_DEFAULT_MAX_ITEMS,
+  FLOW_MAP_MAX_CONCURRENCY,
+  FLOW_MAP_MAX_ITEM_RETRIES,
+  FLOW_MAP_MAX_ITEMS,
+  FLOW_MAP_MIN_CONCURRENCY,
   FLOW_MAX_LOOP_ITERATIONS,
+  isSafeFlowMapRelPath,
   parseFlowAnswerSpec,
   parseFlowCheck,
   resolveFlowGraph,
   type FlowBranch,
+  type FlowMapErrorPolicy,
+  type FlowMapSource,
   type FlowStepExecutionState,
   type FlowStepKindShared,
 } from '../../../../shared/flow-graph';
@@ -15,6 +24,7 @@ import { usePreferences } from '../../../i18n/preferences';
 import { Action, Field } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { SelectField, SwitchControl } from '../../../ui/live';
+import { FlowMapProgressRail } from '../../../shared/execution/run-detail/FlowMapProgressRail';
 import type { Bot } from '../../bots/live-types';
 import type { Flow, FlowStep } from '../live-types';
 
@@ -44,6 +54,22 @@ export function FlowNodeInspector(props: {
   const [approvalPrompt, setApprovalPrompt] = createSignal(props.step.approvalPrompt ?? '');
   const [answerSpec, setAnswerSpec] = createSignal(props.step.answerSpec ?? '');
   const [toolName, setToolName] = createSignal(props.step.toolName ?? '');
+  const [mapGlob, setMapGlob] = createSignal(
+    props.step.mapSource?.kind === 'project_glob' ? props.step.mapSource.glob : '**/*.md',
+  );
+  const [mapBaseDir, setMapBaseDir] = createSignal(
+    props.step.mapSource?.kind === 'project_glob' ? (props.step.mapSource.baseDir ?? '') : '',
+  );
+  const [mapField, setMapField] = createSignal(
+    props.step.mapSource?.kind === 'upstream_array' ? (props.step.mapSource.field ?? '') : '',
+  );
+  const [mapFromStepId, setMapFromStepId] = createSignal(
+    props.step.mapSource?.kind === 'upstream_array' ? (props.step.mapSource.fromStepId ?? '') : '',
+  );
+  const [mapMaxItemsText, setMapMaxItemsText] = createSignal(
+    String(props.step.mapMaxItems ?? FLOW_MAP_DEFAULT_MAX_ITEMS),
+  );
+  const [mapOutputKey, setMapOutputKey] = createSignal(props.step.mapOutputKey ?? '');
   const [showAdvanced, setShowAdvanced] = createSignal(
     Boolean(props.step.answerSpec?.trim() || props.isLoopTarget || props.step.required === false),
   );
@@ -90,6 +116,9 @@ export function FlowNodeInspector(props: {
       answerSpec: props.step.answerSpec ?? '',
       toolName: props.step.toolName ?? '',
       required: props.step.required,
+      mapSource: props.step.mapSource,
+      mapMaxItems: props.step.mapMaxItems,
+      mapOutputKey: props.step.mapOutputKey ?? '',
     }),
     (next, prev) => {
       if (prev && prev.id !== next.id) {
@@ -104,6 +133,12 @@ export function FlowNodeInspector(props: {
       setApprovalPrompt(next.approvalPrompt);
       setAnswerSpec(next.answerSpec);
       setToolName(next.toolName);
+      setMapGlob(next.mapSource?.kind === 'project_glob' ? next.mapSource.glob : '**/*.md');
+      setMapBaseDir(next.mapSource?.kind === 'project_glob' ? (next.mapSource.baseDir ?? '') : '');
+      setMapField(next.mapSource?.kind === 'upstream_array' ? (next.mapSource.field ?? '') : '');
+      setMapFromStepId(next.mapSource?.kind === 'upstream_array' ? (next.mapSource.fromStepId ?? '') : '');
+      setMapMaxItemsText(String(next.mapMaxItems ?? FLOW_MAP_DEFAULT_MAX_ITEMS));
+      setMapOutputKey(next.mapOutputKey);
     },
   );
 
@@ -191,7 +226,56 @@ export function FlowNodeInspector(props: {
     { value: 'condition', label: t('desktop.flows.conditionBranch') },
     { value: 'approval', label: t('desktop.flows.humanApproval2') },
     { value: 'flow_call', label: t('desktop.flows.subFlow2') },
+    { value: 'map', label: t('desktop.flows.batchMap') },
   ];
+
+  const MAP_OUTPUT_KEY_RE = /^(?!__)[A-Za-z_][A-Za-z0-9_]{0,39}$/;
+
+  const mapSourceKind = (): FlowMapSource['kind'] => props.step.mapSource?.kind ?? 'upstream_array';
+
+  const mapGlobError = createMemo(() => {
+    if (kind() !== 'map' || mapSourceKind() !== 'project_glob') return undefined;
+    const raw = mapGlob().trim();
+    return raw && isSafeFlowMapRelPath(raw) ? undefined : t('desktop.flows.mapValidationGlob');
+  });
+
+  const mapBaseDirError = createMemo(() => {
+    if (kind() !== 'map' || mapSourceKind() !== 'project_glob') return undefined;
+    const raw = mapBaseDir().trim();
+    return !raw || isSafeFlowMapRelPath(raw) ? undefined : t('desktop.flows.mapValidationBaseDir');
+  });
+
+  const mapMaxItemsError = createMemo(() => {
+    if (kind() !== 'map') return undefined;
+    const raw = mapMaxItemsText().trim();
+    const parsed = Number.parseInt(raw, 10);
+    const valid = /^\d+$/.test(raw) && Number.isInteger(parsed) && parsed >= 1 && parsed <= FLOW_MAP_MAX_ITEMS;
+    return valid ? undefined : t('desktop.flows.mapValidationMaxItems', { max: FLOW_MAP_MAX_ITEMS });
+  });
+
+  const mapOutputKeyError = createMemo(() => {
+    if (kind() !== 'map') return undefined;
+    const raw = mapOutputKey().trim();
+    return !raw || MAP_OUTPUT_KEY_RE.test(raw) ? undefined : t('desktop.flows.mapValidationOutputKey');
+  });
+
+  const commitMapSource = (nextKind: FlowMapSource['kind']) => {
+    if (props.readOnly) return;
+    flushPendingPatch();
+    if (nextKind === 'project_glob') {
+      const rawGlob = mapGlob().trim();
+      const glob = rawGlob && isSafeFlowMapRelPath(rawGlob) ? rawGlob : '**/*.md';
+      const rawBase = mapBaseDir().trim();
+      const baseDir = rawBase && isSafeFlowMapRelPath(rawBase) ? rawBase : undefined;
+      props.onChange({ mapSource: { kind: 'project_glob', glob, ...(baseDir ? { baseDir } : {}) } });
+    } else {
+      const field = mapField().trim() || undefined;
+      const fromStepId = mapFromStepId().trim() || undefined;
+      props.onChange({
+        mapSource: { kind: 'upstream_array', ...(field ? { field } : {}), ...(fromStepId ? { fromStepId } : {}) },
+      });
+    }
+  };
 
   return (
     <div class="flow-node-inspector">
@@ -239,7 +323,18 @@ export function FlowNodeInspector(props: {
         onChange={(nextKind) => {
           if (!props.readOnly) {
             flushPendingPatch();
-            props.onChange({ kind: nextKind as FlowStepKindShared });
+            const k = nextKind as FlowStepKindShared;
+            props.onChange({
+              kind: k,
+              ...(k === 'map' && !props.step.mapSource
+                ? {
+                    mapSource: { kind: 'project_glob', glob: '**/*.md' },
+                    mapConcurrency: FLOW_MAP_DEFAULT_CONCURRENCY,
+                    mapMaxItems: FLOW_MAP_DEFAULT_MAX_ITEMS,
+                    mapErrorPolicy: 'continue_on_error',
+                  }
+                : {}),
+            });
           }
         }}
       />
@@ -412,6 +507,200 @@ export function FlowNodeInspector(props: {
         />
       </Show>
 
+      <Show when={kind() === 'map'}>
+        <SelectField
+          label={t('desktop.flows.mapSourceKind')}
+          value={mapSourceKind()}
+          disabled={props.readOnly}
+          items={[
+            { value: 'project_glob', label: t('desktop.flows.mapSourceProjectGlob') },
+            { value: 'upstream_array', label: t('desktop.flows.mapSourceUpstreamArray') },
+          ]}
+          onChange={(val) => commitMapSource(val as FlowMapSource['kind'])}
+        />
+        <Show
+          when={mapSourceKind() === 'project_glob'}
+          fallback={
+            <>
+              <Field
+                label={t('desktop.flows.mapSourceField')}
+                value={mapField()}
+                disabled={props.readOnly}
+                placeholder="items"
+                onInput={(val) => {
+                  if (props.readOnly) return;
+                  setMapField(val);
+                  queueTextPatch({
+                    mapSource: {
+                      kind: 'upstream_array',
+                      ...(val.trim() ? { field: val.trim() } : {}),
+                      ...(mapFromStepId().trim() ? { fromStepId: mapFromStepId().trim() } : {}),
+                    },
+                  });
+                }}
+                onBlur={flushPendingPatch}
+              />
+              <Field
+                label={t('desktop.flows.mapSourceFromStep')}
+                value={mapFromStepId()}
+                disabled={props.readOnly}
+                placeholder="step_1"
+                onInput={(val) => {
+                  if (props.readOnly) return;
+                  setMapFromStepId(val);
+                  queueTextPatch({
+                    mapSource: {
+                      kind: 'upstream_array',
+                      ...(mapField().trim() ? { field: mapField().trim() } : {}),
+                      ...(val.trim() ? { fromStepId: val.trim() } : {}),
+                    },
+                  });
+                }}
+                onBlur={flushPendingPatch}
+              />
+            </>
+          }
+        >
+          <div>
+            <Field
+              label={t('desktop.flows.mapSourceGlob')}
+              value={mapGlob()}
+              disabled={props.readOnly}
+              placeholder="**/*.pdf"
+              onInput={(val) => {
+                if (props.readOnly) return;
+                setMapGlob(val);
+                const trimmed = val.trim();
+                const rawBase = mapBaseDir().trim();
+                if (trimmed && isSafeFlowMapRelPath(trimmed) && (!rawBase || isSafeFlowMapRelPath(rawBase))) {
+                  queueTextPatch({
+                    mapSource: {
+                      kind: 'project_glob',
+                      glob: trimmed,
+                      ...(rawBase ? { baseDir: rawBase } : {}),
+                    },
+                  });
+                }
+              }}
+              onBlur={flushPendingPatch}
+            />
+            <Show when={mapGlobError()}>{(msg) => <p class="flow-node-validation-err">{msg()}</p>}</Show>
+          </div>
+          <div>
+            <Field
+              label={t('desktop.flows.mapSourceBaseDir')}
+              value={mapBaseDir()}
+              disabled={props.readOnly}
+              placeholder="01-Papers"
+              onInput={(val) => {
+                if (props.readOnly) return;
+                setMapBaseDir(val);
+                const trimmedBase = val.trim();
+                const currentGlob = mapGlob().trim() || '**/*.md';
+                if (isSafeFlowMapRelPath(currentGlob) && (!trimmedBase || isSafeFlowMapRelPath(trimmedBase))) {
+                  queueTextPatch({
+                    mapSource: {
+                      kind: 'project_glob',
+                      glob: currentGlob,
+                      ...(trimmedBase ? { baseDir: trimmedBase } : {}),
+                    },
+                  });
+                }
+              }}
+              onBlur={flushPendingPatch}
+            />
+            <Show when={mapBaseDirError()}>{(msg) => <p class="flow-node-validation-err">{msg()}</p>}</Show>
+          </div>
+        </Show>
+
+        <SelectField
+          label={t('desktop.flows.mapConcurrency')}
+          value={String(props.step.mapConcurrency ?? FLOW_MAP_DEFAULT_CONCURRENCY)}
+          disabled={props.readOnly}
+          items={Array.from({ length: FLOW_MAP_MAX_CONCURRENCY - FLOW_MAP_MIN_CONCURRENCY + 1 }, (_, idx) => {
+            const n = FLOW_MAP_MIN_CONCURRENCY + idx;
+            return { value: String(n), label: `×${n}` };
+          })}
+          onChange={(val) => {
+            if (!props.readOnly) {
+              flushPendingPatch();
+              props.onChange({ mapConcurrency: Number(val) });
+            }
+          }}
+        />
+
+        <div>
+          <Field
+            label={t('desktop.flows.mapMaxItems')}
+            value={mapMaxItemsText()}
+            disabled={props.readOnly}
+            placeholder="50"
+            onInput={(val) => {
+              if (props.readOnly) return;
+              setMapMaxItemsText(val);
+              const trimmed = val.trim();
+              const parsed = Number.parseInt(trimmed, 10);
+              if (/^\d+$/.test(trimmed) && Number.isInteger(parsed) && parsed >= 1 && parsed <= FLOW_MAP_MAX_ITEMS) {
+                queueTextPatch({ mapMaxItems: parsed });
+              }
+            }}
+            onBlur={flushPendingPatch}
+          />
+          <Show when={mapMaxItemsError()}>{(msg) => <p class="flow-node-validation-err">{msg()}</p>}</Show>
+        </div>
+
+        <SelectField
+          label={t('desktop.flows.mapErrorPolicy')}
+          value={props.step.mapErrorPolicy ?? 'continue_on_error'}
+          disabled={props.readOnly}
+          items={[
+            { value: 'continue_on_error', label: t('desktop.flows.mapErrorContinue') },
+            { value: 'fail_fast', label: t('desktop.flows.mapErrorFailFast') },
+          ]}
+          onChange={(val) => {
+            if (!props.readOnly) {
+              flushPendingPatch();
+              props.onChange({ mapErrorPolicy: val as FlowMapErrorPolicy });
+            }
+          }}
+        />
+
+        <SelectField
+          label={t('desktop.flows.mapItemRetries')}
+          value={String(props.step.mapItemRetries ?? 0)}
+          disabled={props.readOnly}
+          items={Array.from({ length: FLOW_MAP_MAX_ITEM_RETRIES + 1 }, (_, idx) => ({
+            value: String(idx),
+            label: String(idx),
+          }))}
+          onChange={(val) => {
+            if (!props.readOnly) {
+              flushPendingPatch();
+              props.onChange({ mapItemRetries: Number(val) });
+            }
+          }}
+        />
+
+        <div>
+          <Field
+            label={t('desktop.flows.mapOutputKey')}
+            value={mapOutputKey()}
+            disabled={props.readOnly}
+            placeholder={`${props.step.id}_items`}
+            onInput={(val) => {
+              if (props.readOnly) return;
+              setMapOutputKey(val);
+              const trimmed = val.trim();
+              if (!trimmed || MAP_OUTPUT_KEY_RE.test(trimmed)) {
+                queueTextPatch({ mapOutputKey: trimmed || undefined });
+              }
+            }}
+            onBlur={flushPendingPatch}
+          />
+          <Show when={mapOutputKeyError()}>{(msg) => <p class="flow-node-validation-err">{msg()}</p>}</Show>
+        </div>
+      </Show>
+
       {/* Outgoing Connections (Desktop parity with Mobile) */}
       <Show when={!props.readOnly && props.flow.steps.length > 1 && props.onSetConnection}>
         <div class="flow-node-connections">
@@ -529,6 +818,7 @@ export function FlowNodeInspector(props: {
                 : ''}
               {st().iteration && st().iteration! > 1 ? ` · ×${st().iteration}` : ''}
             </p>
+            <Show when={st().mapProgress}>{(mp) => <FlowMapProgressRail progress={mp()} />}</Show>
             <Show when={st().typedAnswer}>
               <pre class="flow-node-inspector-code">{JSON.stringify(st().typedAnswer, null, 2)}</pre>
             </Show>

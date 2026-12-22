@@ -113,13 +113,15 @@ describe('flow-detail-helpers', () => {
   });
 
   it('provides localized status, trigger, and step kind labels', () => {
-    assert.equal(STEP_KIND_CHOICES.length, 6);
+    assert.equal(STEP_KIND_CHOICES.length, 7);
     assert.ok(formatRunStatusLabel('succeeded', 'en').length > 0);
     assert.ok(formatRunStatusLabel('waiting_approval', 'zh-CN').length > 0);
     assert.ok(formatTriggerLabel('schedule', 'en').length > 0);
     assert.ok(formatTriggerLabel('manual', 'en').length > 0);
     assert.ok(stepKindLabel('condition', 'en').length > 0);
     assert.ok(stepKindLabel('flow_call', 'zh-CN').length > 0);
+    assert.ok(stepKindLabel('map', 'en').length > 0);
+    assert.ok(stepKindLabel('map', 'zh-CN').length > 0);
   });
 
   it('resolves flow entity live status consistently including waiting_approval and waiting_input', () => {

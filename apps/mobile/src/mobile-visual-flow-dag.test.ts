@@ -8,6 +8,8 @@ import {
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 import { createBotChatController } from './features/bots/botChatStore';
+import { buildAddStepGraphOps, stepKindLabel } from './features/flows/flow-detail-helpers';
+import { computeLiveActivitySnapshot } from './features/notifications/liveActivityPresentation';
 import {
   formatFlowCompactTokensLabel,
   formatFlowRunStatusLabel,
@@ -383,4 +385,113 @@ test('FlowStepExecutionState supports cancelled status and per-step usage teleme
   assert.equal(resolveFlowRunDisplayError('failed', 'FLOW_STEP_FAILED'), 'FLOW_STEP_FAILED');
   assert.equal(formatFlowCompactTokensLabel(0), '');
   assert.equal(formatFlowCompactTokensLabel(1250), '1.3K tok');
+});
+
+test('normalizeMobileFlow, buildAddStepGraphOps, and Live Activity support bounded map nodes as 1 DAG step', () => {
+  const normalized = normalizeMobileFlow({
+    id: 'flow-map-1',
+    version: 2,
+    name: 'Batch Paper Matrix',
+    executionMode: 'dag',
+    steps: [
+      {
+        id: 'map_papers',
+        title: 'Extract PDFs',
+        kind: 'map',
+        instruction: 'Read {{item_path}}',
+        mapSource: { kind: 'project_glob', glob: '**/*.pdf', baseDir: '01-Papers' },
+        mapConcurrency: 3,
+        mapMaxItems: 25,
+        mapErrorPolicy: 'continue_on_error',
+        mapItemRetries: 1,
+        mapOutputKey: 'paper_rows',
+      },
+      {
+        id: 'reduce_matrix',
+        title: 'Build Matrix',
+        kind: 'instruction',
+        instruction: 'Summarize {{paper_rows}}',
+      },
+    ],
+    edges: [{ id: 'e1', from: 'map_papers', to: 'reduce_matrix' }],
+  });
+  assert.ok(normalized);
+  assert.equal(normalized!.steps?.[0]?.kind, 'map');
+  assert.deepEqual(normalized!.steps?.[0]?.mapSource, {
+    kind: 'project_glob',
+    glob: '**/*.pdf',
+    baseDir: '01-Papers',
+  });
+  assert.equal(normalized!.steps?.[0]?.mapConcurrency, 3);
+  assert.equal(normalized!.steps?.[0]?.mapMaxItems, 25);
+  assert.equal(normalized!.steps?.[0]?.mapErrorPolicy, 'continue_on_error');
+  assert.equal(normalized!.steps?.[0]?.mapItemRetries, 1);
+  assert.equal(normalized!.steps?.[0]?.mapOutputKey, 'paper_rows');
+
+  assert.ok(stepKindLabel('map', 'en').length > 0);
+  assert.ok(stepKindLabel('map', 'zh-CN').length > 0);
+  const addOps = buildAddStepGraphOps({
+    steps: normalized!.steps,
+    edges: normalized!.edges,
+    kind: 'map',
+    language: 'en',
+  });
+  assert.equal(addOps[0]?.op, 'add');
+  if (addOps[0]?.op === 'add') {
+    assert.equal(addOps[0].kind, 'map');
+    assert.equal(addOps[0].mapConcurrency, 2);
+    assert.equal(addOps[0].mapMaxItems, 50);
+  }
+
+  // Live Activity MUST count the map node as 1 top-level DAG step (never inflating stepTotal to 50)
+  const snapshot = computeLiveActivitySnapshot({
+    activeRuns: {
+      'run-map-live': {
+        runId: 'run-map-live',
+        status: 'running',
+        lastSeq: 2,
+        text: '',
+        reasoningText: '',
+        startedAt: Date.now() - 5000,
+        steps: [
+          {
+            id: 'dag:map_papers:1',
+            name: 'Extract PDFs',
+            title: 'Extract PDFs',
+            status: 'running',
+            summary: '14 / 50',
+          },
+        ],
+        stepResults: {
+          map_papers: {
+            status: 'running',
+            required: true,
+            mapProgress: {
+              total: 50,
+              completed: 14,
+              succeeded: 14,
+              failed: 0,
+              skipped: 0,
+              running: 2,
+              concurrency: 2,
+              errorPolicy: 'continue_on_error',
+            },
+          },
+          reduce_matrix: { status: 'pending', required: true },
+        },
+      },
+    },
+    runTargets: { 'run-map-live': { kind: 'flow', flowId: 'flow-map-1' } },
+    bots: [],
+    flows: [normalized!],
+    groupChats: [],
+    attentions: [],
+    allPendingAttentions: [],
+    unifiedInbox: null,
+    activeHostId: 'host-1',
+    language: 'en',
+  });
+  assert.ok(snapshot);
+  assert.equal(snapshot!.stepTotal, 2);
+  assert.equal(snapshot!.stepCompleted, 0);
 });

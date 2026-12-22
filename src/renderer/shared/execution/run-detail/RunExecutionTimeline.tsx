@@ -13,6 +13,7 @@ import { formatBytes } from '../AttachmentPreviewModal';
 import { MarkdownContent } from '../MarkdownContent';
 import type { DeclaredFlowStep } from '../MessageSteps';
 import { TraceWaterfall } from '../TraceWaterfall';
+import { FlowMapProgressRail } from './FlowMapProgressRail';
 import { formatCompactDuration, formatReadableToolName, isFailedRunStatus } from './run-detail-utils';
 
 export type ToolReceiptRecord = {
@@ -35,6 +36,7 @@ function stepKindIcon(kind: FlowStepKindShared | undefined): IconName {
     case 'approval':
       return 'shield';
     case 'flow_call':
+    case 'map':
       return 'layers';
     default:
       return 'checklist';
@@ -408,7 +410,8 @@ export function RunExecutionTimeline(props: {
                             formatCompactDuration(outcome()?.startedAt, outcome()?.endedAt, outcome()?.durationMs);
                           const hasDetail = () =>
                             Boolean(
-                              outcome()?.output?.trim() ||
+                              outcome()?.mapProgress ||
+                                outcome()?.output?.trim() ||
                                 outcome()?.error ||
                                 (outcome()?.typedAnswer && Object.keys(outcome()!.typedAnswer!).length > 0) ||
                                 (item().title &&
@@ -455,6 +458,16 @@ export function RunExecutionTimeline(props: {
                                   <span class="run-step-title">
                                     {index() + 1}. {stepTitle()}
                                   </span>
+                                  <Show when={outcome()?.mapProgress}>
+                                    {(mp) => (
+                                      <span class="run-step-badge is-tabular">
+                                        {mp().completed} / {mp().total}
+                                        {mp().failed > 0
+                                          ? ` · ${t('desktop.flows.mapProgressFailed', { failed: mp().failed })}`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </Show>
                                   <Show when={outcome()?.branch}>
                                     {(br) => (
                                       <span class="run-step-badge is-branch">
@@ -506,8 +519,24 @@ export function RunExecutionTimeline(props: {
                                 </span>
                               </button>
 
+                              <Show when={outcome()?.mapProgress?.total ? outcome()!.mapProgress : undefined}>
+                                {(mp) => (
+                                  <div class="flow-map-hairline-track is-step-edge" aria-hidden="true">
+                                    <div
+                                      class={['flow-map-hairline-fill', { 'has-failures': mp().failed > 0 }]}
+                                      style={{
+                                        width: `${Math.min(100, Math.max(0, Math.round((mp().completed / mp().total) * 100)))}%`,
+                                      }}
+                                    />
+                                  </div>
+                                )}
+                              </Show>
+
                               <Show when={expanded()}>
                                 <div class="run-step-detail">
+                                  <Show when={outcome()?.mapProgress}>
+                                    {(mp) => <FlowMapProgressRail progress={mp()} showHairline={false} />}
+                                  </Show>
                                   <Show
                                     when={
                                       item().title &&

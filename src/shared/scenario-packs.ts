@@ -14,6 +14,7 @@ import {
   type SharedStaticKey,
   type SupportedLocale,
 } from '@tidehand/i18n';
+import type { FlowMapErrorPolicy, FlowMapSource } from './flow-graph';
 import type { Item } from './host';
 import type {
   ProjectAutomationsManifestV1,
@@ -76,15 +77,22 @@ export interface ScenarioPackScaffold {
 export interface ScenarioPackFlowStepBlueprint {
   readonly id: string;
   readonly title?: string;
-  readonly kind: 'instruction' | 'condition' | 'approval' | 'tool';
+  readonly kind: 'instruction' | 'condition' | 'approval' | 'tool' | 'map';
   readonly instruction: string;
   readonly required?: boolean;
   readonly conditionExpr?: string;
   readonly onTrueStepId?: string;
   readonly onFalseStepId?: string;
   readonly approvalPrompt?: string;
+  readonly answerSpec?: string;
   readonly maxIterations?: number;
   readonly repeatable?: boolean;
+  readonly mapSource?: FlowMapSource;
+  readonly mapConcurrency?: number;
+  readonly mapMaxItems?: number;
+  readonly mapErrorPolicy?: FlowMapErrorPolicy;
+  readonly mapItemRetries?: number;
+  readonly mapOutputKey?: string;
 }
 
 export interface ScenarioPackFlowEdgeBlueprint {
@@ -109,6 +117,7 @@ export interface ScenarioPackFlowBlueprint {
   readonly name: string;
   readonly nameKey?: SharedStaticKey;
   readonly description?: string;
+  readonly descriptionKey?: SharedStaticKey;
   readonly goal: string;
   readonly output?: string;
   readonly completion?: string;

@@ -7,12 +7,23 @@
  * main host and the SolidJS 2.0 visual canvas share a single source of truth.
  */
 
+import type { FlowMapErrorPolicy, FlowMapProgress, FlowMapSource } from './flow-map';
+
+export * from './flow-map';
+
 export const FLOW_FORMAT_VERSION = 1;
 export const FLOW_ANSWER_MAX_FIELDS = 20;
 export const FLOW_MAX_LOOP_ITERATIONS = 10;
 export const FLOW_DEFAULT_LOOP_ITERATIONS = 5;
 
-export type FlowStepKindShared = 'instruction' | 'object_call' | 'tool' | 'condition' | 'approval' | 'flow_call';
+export type FlowStepKindShared =
+  | 'instruction'
+  | 'object_call'
+  | 'tool'
+  | 'condition'
+  | 'approval'
+  | 'flow_call'
+  | 'map';
 
 export type FlowBranch = 'yes' | 'no';
 export type FlowExecutionMode = 'single_turn' | 'dag';
@@ -55,6 +66,12 @@ export interface FlowGraphStep {
   approvalPrompt?: string;
   answerSpec?: string;
   maxIterations?: number;
+  mapSource?: FlowMapSource;
+  mapConcurrency?: number;
+  mapMaxItems?: number;
+  mapErrorPolicy?: FlowMapErrorPolicy;
+  mapItemRetries?: number;
+  mapOutputKey?: string;
   position?: FlowPoint;
 }
 
@@ -93,6 +110,8 @@ export interface FlowStepExecutionState {
   modelCalls?: number;
   /** Linked child run ID when `step.kind` is `object_call` or `flow_call` (billed on child run, never double-counted). */
   childRunId?: string;
+  /** Compact live and settled batch execution progress when `step.kind` is `map`. */
+  mapProgress?: FlowMapProgress;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +141,8 @@ export interface ParsedFlowAnswerSpec {
 }
 
 const FIELD_NAME_RE = /^(?!__)[A-Za-z_][A-Za-z0-9_]{0,39}$/;
-const TEMPLATE_VAR_RE = /\{\{\s*((?:input\.)?[A-Za-z_][A-Za-z0-9_]{0,39})\s*\}\}/g;
+const TEMPLATE_VAR_RE = /\{\{\s*((?:(?:input|item)\.)?[A-Za-z_][A-Za-z0-9_]{0,39})\s*\}\}/g;
+const FORBIDDEN_TEMPLATE_PROPS = new Set(['__proto__', 'constructor', 'prototype']);
 const STRICT_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const STRICT_INT_RE = /^-?(?:0|[1-9]\d*)$/;
 
@@ -366,10 +386,30 @@ function resolveTemplateOrCheckValue(
   values: Readonly<Record<string, unknown>>,
   rawName: string,
 ): { found: boolean; value: unknown } {
+  if (rawName.startsWith('item.')) {
+    const prop = rawName.slice('item.'.length);
+    if (!prop || FORBIDDEN_TEMPLATE_PROPS.has(prop)) {
+      return { found: false, value: undefined };
+    }
+    const itemVal = values.item;
+    if (itemVal && typeof itemVal === 'object' && !Array.isArray(itemVal)) {
+      const itemObj = itemVal as Record<string, unknown>;
+      if (Object.hasOwn(itemObj, prop) && itemObj[prop] !== undefined && itemObj[prop] !== null) {
+        return { found: true, value: itemObj[prop] };
+      }
+    }
+    return { found: false, value: undefined };
+  }
+  if (FORBIDDEN_TEMPLATE_PROPS.has(rawName)) {
+    return { found: false, value: undefined };
+  }
   if (Object.hasOwn(values, rawName) && values[rawName] !== undefined && values[rawName] !== null) {
     return { found: true, value: values[rawName] };
   }
   const stripped = rawName.startsWith('input.') ? rawName.slice('input.'.length) : rawName;
+  if (FORBIDDEN_TEMPLATE_PROPS.has(stripped)) {
+    return { found: false, value: undefined };
+  }
   if (Object.hasOwn(values, stripped) && values[stripped] !== undefined && values[stripped] !== null) {
     return { found: true, value: values[stripped] };
   }
@@ -868,6 +908,7 @@ export function shouldUseDagExecution(flow: {
   edges?: readonly FlowEdge[];
 }): boolean {
   if (flow.executionMode === 'dag') return true;
+  if (flow.steps.some((s) => s.kind === 'map')) return true;
   if (flow.executionMode === 'single_turn') return false;
   if (Array.isArray(flow.edges) && flow.edges.length > 0) return true;
   if (flow.steps.some((s) => Boolean(s.answerSpec && s.answerSpec.trim()))) return true;
@@ -895,6 +936,12 @@ export type FlowGraphOp =
       approvalPrompt?: string;
       answerSpec?: string;
       maxIterations?: number;
+      mapSource?: FlowMapSource;
+      mapConcurrency?: number;
+      mapMaxItems?: number;
+      mapErrorPolicy?: FlowMapErrorPolicy;
+      mapItemRetries?: number;
+      mapOutputKey?: string;
       position?: FlowPoint;
     }
   | {
@@ -967,6 +1014,12 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
         ...(op.approvalPrompt ? { approvalPrompt: op.approvalPrompt } : {}),
         ...(op.answerSpec ? { answerSpec: op.answerSpec } : {}),
         ...(op.maxIterations !== undefined ? { maxIterations: op.maxIterations } : {}),
+        ...(op.mapSource ? { mapSource: op.mapSource } : {}),
+        ...(op.mapConcurrency !== undefined ? { mapConcurrency: op.mapConcurrency } : {}),
+        ...(op.mapMaxItems !== undefined ? { mapMaxItems: op.mapMaxItems } : {}),
+        ...(op.mapErrorPolicy ? { mapErrorPolicy: op.mapErrorPolicy } : {}),
+        ...(op.mapItemRetries !== undefined ? { mapItemRetries: op.mapItemRetries } : {}),
+        ...(op.mapOutputKey ? { mapOutputKey: op.mapOutputKey } : {}),
         ...(op.position ? { position: { x: Math.round(op.position.x), y: Math.round(op.position.y) } } : {}),
       } as T;
       steps.push(added);
@@ -989,6 +1042,12 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
         'approvalPrompt',
         'answerSpec',
         'maxIterations',
+        'mapSource',
+        'mapConcurrency',
+        'mapMaxItems',
+        'mapErrorPolicy',
+        'mapItemRetries',
+        'mapOutputKey',
         'position',
       ]);
       const next = { ...steps[idx]! };

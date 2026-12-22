@@ -17,6 +17,8 @@ import {
   type FlowInputFieldType,
   type FlowInputPresetItem,
   type FlowInputValidationError,
+  type FlowMapErrorPolicy,
+  type FlowMapSource,
   type FlowPoint,
   type FlowStepExecutionState,
   type FlowStepKindShared,
@@ -93,6 +95,12 @@ export interface MobileFlowStepSummary {
   approvalPrompt?: string;
   answerSpec?: string;
   maxIterations?: number;
+  mapSource?: FlowMapSource;
+  mapConcurrency?: number;
+  mapMaxItems?: number;
+  mapErrorPolicy?: FlowMapErrorPolicy;
+  mapItemRetries?: number;
+  mapOutputKey?: string;
   position?: FlowPoint;
 }
 
@@ -259,6 +267,7 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     'condition',
     'approval',
     'flow_call',
+    'map',
   ]);
   const steps: MobileFlowStepSummary[] | undefined = Array.isArray(obj.steps)
     ? obj.steps
@@ -277,6 +286,30 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
             typeof s.kind === 'string' && VALID_STEP_KINDS.has(s.kind as MobileFlowStepKind)
               ? (s.kind as MobileFlowStepKind)
               : 'instruction';
+          const rawMapSrc =
+            s.mapSource && typeof s.mapSource === 'object' && !Array.isArray(s.mapSource)
+              ? (s.mapSource as Record<string, unknown>)
+              : null;
+          const mapSource: FlowMapSource | undefined =
+            rawMapSrc?.kind === 'project_glob' && typeof rawMapSrc.glob === 'string' && rawMapSrc.glob.trim()
+              ? {
+                  kind: 'project_glob',
+                  glob: rawMapSrc.glob.trim(),
+                  ...(typeof rawMapSrc.baseDir === 'string' && rawMapSrc.baseDir.trim()
+                    ? { baseDir: rawMapSrc.baseDir.trim() }
+                    : {}),
+                }
+              : rawMapSrc?.kind === 'upstream_array'
+                ? {
+                    kind: 'upstream_array',
+                    ...(typeof rawMapSrc.field === 'string' && rawMapSrc.field.trim()
+                      ? { field: rawMapSrc.field.trim() }
+                      : {}),
+                    ...(typeof rawMapSrc.fromStepId === 'string' && rawMapSrc.fromStepId.trim()
+                      ? { fromStepId: rawMapSrc.fromStepId.trim() }
+                      : {}),
+                  }
+                : undefined;
           return {
             id: typeof s.id === 'string' ? s.id : `step-${idx}`,
             ...(typeof s.title === 'string' && s.title.trim() ? { title: s.title.trim() } : {}),
@@ -294,6 +327,22 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
             ...(typeof s.answerSpec === 'string' ? { answerSpec: s.answerSpec } : {}),
             ...(typeof s.maxIterations === 'number' && Number.isFinite(s.maxIterations)
               ? { maxIterations: s.maxIterations }
+              : {}),
+            ...(mapSource ? { mapSource } : {}),
+            ...(typeof s.mapConcurrency === 'number' && Number.isFinite(s.mapConcurrency)
+              ? { mapConcurrency: s.mapConcurrency }
+              : {}),
+            ...(typeof s.mapMaxItems === 'number' && Number.isFinite(s.mapMaxItems)
+              ? { mapMaxItems: s.mapMaxItems }
+              : {}),
+            ...(s.mapErrorPolicy === 'fail_fast' || s.mapErrorPolicy === 'continue_on_error'
+              ? { mapErrorPolicy: s.mapErrorPolicy }
+              : {}),
+            ...(typeof s.mapItemRetries === 'number' && Number.isFinite(s.mapItemRetries)
+              ? { mapItemRetries: s.mapItemRetries }
+              : {}),
+            ...(typeof s.mapOutputKey === 'string' && s.mapOutputKey.trim()
+              ? { mapOutputKey: s.mapOutputKey.trim() }
               : {}),
             ...(position ? { position } : {}),
           };
