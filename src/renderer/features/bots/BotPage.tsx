@@ -621,14 +621,15 @@ export function BotPage(props: BotPageProps) {
         shareSelectMode: share.selectMode(),
         hasActiveTextSelection: hasNonCollapsedWindowSelection(),
       });
+      const latest = latestRun();
+      const tailChrome = `${!run && latest?.error && !latest.errorDismissed ? latest.id : ''}:${hasPendingAskUser() ? '1' : ''}`;
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
         streaming: Boolean(run || interimLen > 0),
-        turnId: lastUserMessageId(),
         tailKey: last
-          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
-          : `interim:${interimLen}:${streamingMarker}`,
+          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}:${tailChrome}`
+          : `interim:${interimLen}:${streamingMarker}:${tailChrome}`,
       };
     },
     (snapshot) => {

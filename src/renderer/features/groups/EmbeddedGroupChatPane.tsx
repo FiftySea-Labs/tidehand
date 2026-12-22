@@ -382,8 +382,9 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
       const streamingKey = liveStreamingRuns()
         .map((r) => `${r.id}:${r.text.length}:${r.reasoning?.length ?? 0}:${r.steps?.length ?? 0}`)
         .join('|');
+      const sid = selectedSessionId();
       return {
-        sessionKey: `${props.groupChat.id}:${selectedSessionId() ?? ''}`,
+        sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
         count: items.length,
         streaming: liveCount > 0,
         tailKey: `${last?.id ?? ''}:${items.length}:${streamingKey}`,

@@ -73,7 +73,8 @@ import {
 } from '../../features/security/aclPermissions';
 import { sendGroupMessageWithRollback } from '../../features/groups/groupSendHelper';
 import { useAutoMarkSessionRead } from '../../features/inbox/useAutoMarkSessionRead';
-import { createInitialBottomScrollTracker } from '../../features/bots/initialScrollBottom';
+import { estimateMobileMessageHeight } from '../../features/bots/initialScrollBottom';
+import { useMobileInitialBottomScroll } from '../../features/chat/useMobileInitialBottomScroll';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../features/bots/sessionSwitchGuard';
 import { useGuardedGroupSessionCreate } from './useGuardedGroupSessionCreate';
 import { createModalTransitionController } from '../../features/ui/modalTransition';
@@ -90,6 +91,7 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 
 const groupMessageKeyExtractor = (item: MobileGroupMessage) => item.id;
 const groupMessageItemType = (item: MobileGroupMessage) => item.sender.kind;
+const estimateGroupMessageItemSize = (_index: number, item: MobileGroupMessage) => estimateMobileMessageHeight(item);
 
 /** Multi-BOT Group Chat view (virtualized LegendList, live per-member streaming, A2UI, share, and inspector). */
 export interface EmbeddedGroupChatViewProps {
@@ -192,7 +194,6 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);
   const nearBottomRef = useRef(true);
-  const initialScrollRef = useRef(createInitialBottomScrollTracker());
   const voiceCtrlRef = useRef<VoiceDictationController | null>(null);
   const postSendGuardRef = useRef<PostSendClearGuard | null>(null);
   if (!postSendGuardRef.current) {
@@ -560,31 +561,42 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     }
   }
 
-  const groupScrollKey = decodedId && activeSessionId ? `${decodedId}:${activeSessionId}` : undefined;
-
-  // Land at the latest message when opening a group chat or switching sessions.
-  useEffect(() => {
-    const tracker = initialScrollRef.current;
-    if (!tracker.onMessagesChange(groupScrollKey, messages.length)) return;
-    nearBottomRef.current = true;
-    const rafId = requestAnimationFrame(() => {
-      if (!tracker.isSettling()) return;
-      listRef.current?.scrollToEnd({ animated: false });
+  const displayMessages = useMemo(() => {
+    if (!liveGroupRunSignature) return messages;
+    const liveEntries: MobileLiveGroupRowIdentity[] = liveGroupRunSignature.split('\u0000').map((part) => {
+      const [runId, botId, roundId, startedAtRaw] = part.split('\u0001');
+      const resolvedBotId = botId || undefined;
+      const startedAt = startedAtRaw ? Number(startedAtRaw) : undefined;
+      return {
+        runId: runId!,
+        botId: resolvedBotId,
+        botName: resolvedBotId ? botsById.get(resolvedBotId)?.name : undefined,
+        roundId: roundId || undefined,
+        startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
+      };
     });
-    const t1 = setTimeout(() => {
-      if (!tracker.isSettling()) return;
-      listRef.current?.scrollToEnd({ animated: false });
-    }, 60);
-    const t2 = setTimeout(() => {
-      if (!tracker.isSettling()) return;
-      listRef.current?.scrollToEnd({ animated: false });
-    }, 180);
-    return () => {
-      cancelAnimationFrame(rafId);
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
-  }, [groupScrollKey, messages.length]);
+    return buildDisplayGroupMessages(messages, liveEntries);
+  }, [botsById, liveGroupRunSignature, messages]);
+
+  const groupScrollKey = decodedId && activeSessionId ? `${decodedId}:${activeSessionId}` : undefined;
+  const groupTailActivityKey = useMemo(() => {
+    const lastId = displayMessages.length > 0 ? displayMessages[displayMessages.length - 1]!.id : '';
+    const combined = [lastId, liveGroupRunSignature].filter(Boolean).join('|');
+    return combined || undefined;
+  }, [displayMessages, liveGroupRunSignature]);
+
+  // Land cleanly at the latest message when opening a group chat, switching sessions,
+  // or syncing newer tail messages after cached hydration.
+  const initialBottom = useMobileInitialBottomScroll({
+    entityId: decodedId || undefined,
+    sessionId: activeSessionId,
+    sessionScrollKey: groupScrollKey,
+    displayCount: displayMessages.length,
+    tailKey: groupTailActivityKey,
+    listRef,
+    nearBottomRef,
+  });
+  const initialScrollRef = initialBottom.initialScrollRef;
 
   const { controller: groupShare, handleShareMessage: handleShareGroupMessage } = useMobileGroupConversationShare({
     messages,
@@ -728,10 +740,10 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   scrollToBottomRef.current = scrollToBottom;
 
   const handleBeforeGroupNavigate = useCallback(() => {
-    initialScrollRef.current.onUserDrag();
+    initialBottom.onBeforeNavigate();
     nearBottomRef.current = false;
     scrollToBottom.onProgrammaticJumpAway();
-  }, [scrollToBottom]);
+  }, [initialBottom, scrollToBottom]);
 
   const chatNav = useMobileChatNavigation({
     sessionKey: groupScrollKey,
@@ -747,6 +759,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
 
   const handleListScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      initialBottom.onScroll(e);
       if (initialScrollRef.current.isSettling()) {
         nearBottomRef.current = true;
         scrollToBottom.onScroll(e);
@@ -757,23 +770,21 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       nearBottomRef.current = nearBottom;
       chatNav.onScroll(e);
     },
-    [chatNav, scrollToBottom],
+    [chatNav, initialBottom, initialScrollRef, scrollToBottom],
   );
 
   const handleListScrollBeginDrag = useCallback(() => {
-    initialScrollRef.current.onUserDrag();
+    initialBottom.onUserDrag();
     scrollToBottom.onScrollBeginDrag();
     chatNav.onScrollBeginDrag();
-  }, [chatNav, scrollToBottom]);
+  }, [chatNav, initialBottom, scrollToBottom]);
 
   const handleListContentSizeChange = useCallback(
     (width: number, height: number) => {
       scrollToBottom.onContentSizeChange(width, height);
-      if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
-      nearBottomRef.current = true;
-      listRef.current?.scrollToEnd({ animated: false });
+      initialBottom.onContentSizeChange(width, height);
     },
-    [messages.length, scrollToBottom],
+    [initialBottom, scrollToBottom],
   );
 
   const handleCopiedMessage = useCallback(
@@ -813,23 +824,6 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   const handleReadAloudUnavailable = useCallback(() => {
     flashNotice(tMobile(language, 'mobile.bots.readAloudUnavailable'));
   }, [flashNotice, language]);
-
-  const displayMessages = useMemo(() => {
-    if (!liveGroupRunSignature) return messages;
-    const liveEntries: MobileLiveGroupRowIdentity[] = liveGroupRunSignature.split('\u0000').map((part) => {
-      const [runId, botId, roundId, startedAtRaw] = part.split('\u0001');
-      const resolvedBotId = botId || undefined;
-      const startedAt = startedAtRaw ? Number(startedAtRaw) : undefined;
-      return {
-        runId: runId!,
-        botId: resolvedBotId,
-        botName: resolvedBotId ? botsById.get(resolvedBotId)?.name : undefined,
-        roundId: roundId || undefined,
-        startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
-      };
-    });
-    return buildDisplayGroupMessages(messages, liveEntries);
-  }, [botsById, liveGroupRunSignature, messages]);
 
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileGroupMessage }) => {
@@ -959,6 +953,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         {rolloverNoticeSlot ? <View style={{ paddingHorizontal: 14, paddingTop: 8 }}>{rolloverNoticeSlot}</View> : null}
         <View style={{ flex: 1, marginBottom: chatKeyboardHeight }}>
           <LegendList
+            key={initialBottom.listInstanceKey}
             ref={listRef}
             data={displayMessages as MobileGroupMessage[]}
             extraData={groupShare.shareSelection}
@@ -967,7 +962,8 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             renderItem={renderMessage}
             recycleItems={false}
             estimatedItemSize={96}
-            initialScrollIndex={messages.length > 0 ? messages.length - 1 : undefined}
+            getEstimatedItemSize={estimateGroupMessageItemSize}
+            initialScrollIndex={displayMessages.length > 0 ? displayMessages.length - 1 : undefined}
             drawDistance={drawDistance}
             maintainScrollAtEnd
             maintainScrollAtEndThreshold={0.2}

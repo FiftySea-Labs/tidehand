@@ -3,7 +3,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createInitialBottomScrollTracker } from './features/bots/initialScrollBottom';
+import {
+  createInitialBottomScrollTracker,
+  createMobileChatListResetKeyTracker,
+  deriveMobileBotScrollTailState,
+  estimateMobileMessageHeight,
+} from './features/bots/initialScrollBottom';
 
 const mobileRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -51,25 +56,135 @@ test('mobile initial bottom tracker yields immediately on user drag and loadOlde
   assert.equal(tracker.onContentSizeChange(34, 2300), false);
 });
 
-test('mobile BOT and group chat screens wire initialScrollIndex and initial bottom scroll callbacks', () => {
+test('mobile tail-update tracker handles cache-to-Relay sync, landing verification, and ignores older prepends', () => {
+  const tracker = createInitialBottomScrollTracker(1200);
+
+  // Cached messages render immediately on open.
+  assert.equal(tracker.onTailUpdate('bot-1:s1', 20, 'm20', { isNearBottom: true, nowMs: 1000 }), 'initial');
+  assert.equal(tracker.needsCorrection(1050), true);
+
+  // LegendList undershoots estimated bottom (offset 1200, content 3000, viewport 700 -> 1100px short).
+  tracker.onScrollMetrics({ offsetY: 1200, contentHeight: 3000, viewportHeight: 700 }, 1080);
+  assert.equal(tracker.needsCorrection(1100), true);
+
+  // Retry lands within 24px tolerance -> no further blind correction needed.
+  tracker.onScrollMetrics({ offsetY: 2290, contentHeight: 3000, viewportHeight: 700 }, 1180);
+  assert.equal(tracker.needsCorrection(1200), false);
+
+  // Async image expands content height inside settle window -> needsCorrection flips back to true.
+  assert.equal(tracker.onContentSizeChange(20, 1400, 3400), true);
+  assert.equal(tracker.needsCorrection(1420), true);
+
+  // Fresh Relay sync arrives after the initial settle window with newer tail message while pinned -> tail-append.
+  assert.equal(tracker.onTailUpdate('bot-1:s1', 22, 'm22', { isNearBottom: true, nowMs: 2600 }), 'tail-append');
+  assert.equal(tracker.isSettling(2800), true);
+
+  // Prepending older history increases count without changing tailKey -> must NOT jump to bottom.
+  assert.equal(tracker.onTailUpdate('bot-1:s1', 52, 'm22', { isNearBottom: false, nowMs: 3400 }), 'none');
+
+  // If user scrolled away, incoming tail update must NOT yank back down.
+  assert.equal(tracker.onTailUpdate('bot-1:s1', 53, 'm23', { isNearBottom: false, nowMs: 3500 }), 'none');
+});
+
+test('mobile chat list reset key keeps first-message draft stable and resets on concrete session or entity switch', () => {
+  const tracker = createMobileChatListResetKeyTracker();
+
+  const k0 = tracker.resolve('bot-1', undefined);
+  // First message binds concrete session ID on fresh draft: must keep identical key (no remount flash).
+  assert.equal(tracker.resolve('bot-1', 'sess-1'), k0);
+  assert.equal(tracker.resolve('bot-1', 'sess-1'), k0);
+
+  // Switching to a different concrete session rotates the key to reset LegendList cleanly.
+  const k1 = tracker.resolve('bot-1', 'sess-2');
+  assert.notEqual(k1, k0);
+  assert.equal(tracker.resolve('bot-1', 'sess-2'), k1);
+
+  // Switching to a new empty draft session rotates the key.
+  const k2 = tracker.resolve('bot-1', undefined);
+  assert.notEqual(k2, k1);
+
+  // Switching entity (e.g. tablet split-view bot switch) rotates the key.
+  const k3 = tracker.resolve('bot-2', 'sess-9');
+  assert.notEqual(k3, k2);
+});
+
+test('mobile message height estimator differentiates short prompts, long markdown/code replies, media, and A2UI blocks', () => {
+  const systemH = estimateMobileMessageHeight({ role: 'system', kind: 'compaction', text: 'Compacted' });
+  const shortUserH = estimateMobileMessageHeight({ role: 'user', text: 'Hi' });
+  const longAssistantH = estimateMobileMessageHeight({
+    role: 'assistant',
+    text: `${'Detailed analysis line.\n'.repeat(80)}\`\`\`ts\nconst x = 1;\n\`\`\``,
+  });
+  const mediaUserH = estimateMobileMessageHeight({
+    role: 'user',
+    text: 'Check this',
+    attachments: [{ kind: 'image', mimeType: 'image/png' }],
+  });
+  const a2uiAssistantH = estimateMobileMessageHeight({
+    role: 'assistant',
+    text: 'Please choose:',
+    uiBlocks: [{ kind: 'a2ui' }],
+  });
+
+  assert.ok(systemH < shortUserH);
+  assert.ok(longAssistantH > 500);
+  assert.ok(mediaUserH > shortUserH + 150);
+  assert.ok(a2uiAssistantH > 300);
+});
+
+test('mobile BOT scroll tail state includes unpersisted streaming row, failed run card, and inline attentions', () => {
+  const withLive = deriveMobileBotScrollTailState({
+    messages: [{ id: 'm1', role: 'user' }],
+    activeStreamRunId: 'run-9',
+    hasActiveStreamRow: true,
+    failedRunId: undefined,
+    isStreaming: true,
+    inlineAttentionIds: [],
+  });
+  assert.equal(withLive.displayCount, 2);
+  assert.equal(withLive.tailActivityKey, 'run:run-9');
+
+  const withFailed = deriveMobileBotScrollTailState({
+    messages: [{ id: 'm1', role: 'user' }],
+    activeStreamRunId: undefined,
+    hasActiveStreamRow: false,
+    failedRunId: 'run-fail-1',
+    isStreaming: false,
+    inlineAttentionIds: ['att-1'],
+  });
+  assert.equal(withFailed.displayCount, 1);
+  assert.equal(withFailed.tailActivityKey, 'm1|err:run-fail-1|att:att-1');
+});
+
+test('mobile BOT and group chat screens wire list reset keys, display-count initialScrollIndex, estimated sizes, and non-cancelling settle hook', () => {
   const streamSrc = readFileSync(join(mobileRoot, 'src/components/BotChatStreamView.tsx'), 'utf8');
   const botScreenSrc = [
     'src/features/bots/EmbeddedBotChatView.tsx',
     'src/features/bots/useEmbeddedBotChatNavigation.ts',
+    'src/features/chat/useMobileInitialBottomScroll.ts',
   ]
     .map((rel) => readFileSync(join(mobileRoot, rel), 'utf8'))
     .join('\n');
   const groupScreenSrc = readFileSync(join(mobileRoot, 'src/features/groups/EmbeddedGroupChatView.tsx'), 'utf8');
 
-  assert.match(streamSrc, /initialScrollIndex=\{props\.initialScrollIndex\}/);
+  assert.match(streamSrc, /key=\{props\.listInstanceKey\}/);
+  assert.match(streamSrc, /getEstimatedItemSize=\{estimateBotMessageItemSize\}/);
+  assert.match(streamSrc, /initialScrollIndex=\{effectiveInitialScrollIndex\}/);
   assert.match(streamSrc, /onScrollBeginDrag=\{props\.onScrollBeginDrag\}/);
   assert.match(streamSrc, /onContentSizeChange=\{props\.onContentSizeChange\}/);
 
-  assert.match(botScreenSrc, /createInitialBottomScrollTracker/);
-  assert.match(botScreenSrc, /initialScrollIndex=\{messages\.length > 0 \? messages\.length - 1 : undefined\}/);
+  assert.match(botScreenSrc, /useMobileInitialBottomScroll\(/);
+  assert.match(botScreenSrc, /listInstanceKey=\{listInstanceKey\}/);
+  assert.match(botScreenSrc, /initialScrollIndex=\{initialScrollIndex\}/);
+  assert.match(botScreenSrc, /displayMessageCount > 0 \? displayMessageCount - 1 : undefined/);
   assert.match(botScreenSrc, /scrollToEnd\(\{ animated: false \}\)/);
+  assert.match(botScreenSrc, /tracker\.needsCorrection\(\)/);
 
-  assert.match(groupScreenSrc, /createInitialBottomScrollTracker/);
-  assert.match(groupScreenSrc, /initialScrollIndex=\{messages\.length > 0 \? messages\.length - 1 : undefined\}/);
-  assert.match(groupScreenSrc, /scrollToEnd\(\{ animated: false \}\)/);
+  assert.match(groupScreenSrc, /useMobileInitialBottomScroll\(/);
+  assert.match(groupScreenSrc, /key=\{initialBottom\.listInstanceKey\}/);
+  assert.match(groupScreenSrc, /getEstimatedItemSize=\{estimateGroupMessageItemSize\}/);
+  assert.match(
+    groupScreenSrc,
+    /initialScrollIndex=\{displayMessages\.length > 0 \? displayMessages\.length - 1 : undefined\}/,
+  );
 });

@@ -2,12 +2,15 @@
  * Shared scroll-to-bottom state machine and DOM controller for Desktop chat views.
  *
  * Ensures that:
- * 1. Opening a conversation or switching sessions lands cleanly at the bottom
+ * 1. Opening a conversation or switching sessions always lands cleanly at the bottom
  *    even when messages arrive asynchronously after the container mounts, and
- *    survives multi-frame height expansion from `content-visibility: auto`.
- * 2. Any manual upward user scroll immediately cancels pending initial
+ *    survives multi-frame or post-mount height expansion from `content-visibility: auto`,
+ *    virtualizer row measurement, images, Mermaid diagrams, and tail cards.
+ * 2. Live streaming replies stay calmly pinned to the bottom while the reader is
+ *    pinned, without automatically jumping upward to the prompt top.
+ * 3. Any manual upward user scroll immediately cancels pending initial
  *    settlement and unpins auto-scroll so the app never fights the reader.
- * 3. Prepending older history messages does not trigger a jump back to bottom.
+ * 4. Prepending older history messages does not trigger a jump back to bottom.
  */
 
 export interface ChatScrollSnapshot {
@@ -16,9 +19,9 @@ export interface ChatScrollSnapshot {
   tailKey: string | undefined;
   /** True while an assistant reply is actively streaming. */
   streaming?: boolean;
-  /** Originating user prompt message ID for the active streaming turn. */
+  /** Optional originating user prompt message ID for the active streaming turn. */
   turnId?: string;
-  /** True when the active streaming turn exceeds the readable viewport height. */
+  /** Optional legacy hint retained for call-site compatibility. */
   replyExceedsViewport?: boolean;
 }
 
@@ -37,23 +40,23 @@ export interface ChatScrollState {
   onCollapseAtBottom(distanceFromBottom: number, thresholdPx?: number): boolean;
   /** True while the user is pinned near the bottom edge. */
   isPinned(): boolean;
-  /** True while anchored to the top of the active streaming turn. */
+  /** Always false: Desktop chat views stay bottom-anchored instead of jumping up mid-stream. */
   isTurnTopAnchored(): boolean;
-  /** Originating turn ID currently anchored at the top of the viewport, if any. */
+  /** Always undefined: Desktop chat views stay bottom-anchored instead of jumping up mid-stream. */
   getTurnAnchorId(): string | undefined;
   /** True while the active session has not yet settled its first non-empty batch. */
   isPendingInitial(): boolean;
 }
 
 export const DEFAULT_BOTTOM_THRESHOLD_PX = 144;
+export const INITIAL_SETTLE_RESIZE_WINDOW_MS = 2000;
+const SCROLLBAR_GUTTER_PX = 20;
 
 export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESHOLD_PX): ChatScrollState {
   let activeSessionKey: string | undefined;
   let pendingInitial = false;
   let pinnedToBottom = true;
   let lastTailKey: string | undefined;
-  let turnTopAnchoredId: string | undefined;
-  let releasedAnchorTurnId: string | undefined;
 
   return {
     onUpdate(snapshot) {
@@ -62,17 +65,10 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
         pendingInitial = Boolean(snapshot.sessionKey);
         pinnedToBottom = true;
         lastTailKey = undefined;
-        turnTopAnchoredId = undefined;
-        releasedAnchorTurnId = undefined;
       }
 
       if (!activeSessionKey) {
         return 'none';
-      }
-
-      if (!snapshot.streaming) {
-        turnTopAnchoredId = undefined;
-        releasedAnchorTurnId = undefined;
       }
 
       if (pendingInitial) {
@@ -91,24 +87,6 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
         return 'none';
       }
 
-      if (
-        snapshot.streaming &&
-        snapshot.replyExceedsViewport &&
-        snapshot.turnId &&
-        releasedAnchorTurnId !== snapshot.turnId
-      ) {
-        if (turnTopAnchoredId === snapshot.turnId) {
-          // Stay calmly anchored at the originating prompt top instead of pulling the reader down.
-          return 'none';
-        }
-        if (pinnedToBottom) {
-          turnTopAnchoredId = snapshot.turnId;
-          pinnedToBottom = false;
-          return 'turn-top-anchor';
-        }
-        return 'none';
-      }
-
       if (pinnedToBottom) {
         return 'follow-tail';
       }
@@ -116,12 +94,7 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
     },
 
     onUserScrollPosition(distanceFromBottom, thresholdPx = defaultThresholdPx) {
-      const atBottom = distanceFromBottom <= thresholdPx;
-      pinnedToBottom = atBottom;
-      if (atBottom && turnTopAnchoredId) {
-        releasedAnchorTurnId = turnTopAnchoredId;
-        turnTopAnchoredId = undefined;
-      }
+      pinnedToBottom = distanceFromBottom <= thresholdPx;
     },
 
     onUserInterrupt() {
@@ -130,19 +103,11 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
 
     pinToBottom() {
       pinnedToBottom = true;
-      if (turnTopAnchoredId) {
-        releasedAnchorTurnId = turnTopAnchoredId;
-        turnTopAnchoredId = undefined;
-      }
     },
 
     onCollapseAtBottom(distanceFromBottom, thresholdPx = defaultThresholdPx) {
       if (distanceFromBottom <= thresholdPx) {
         pinnedToBottom = true;
-        if (turnTopAnchoredId) {
-          releasedAnchorTurnId = turnTopAnchoredId;
-          turnTopAnchoredId = undefined;
-        }
         return true;
       }
       return false;
@@ -153,11 +118,11 @@ export function createChatScrollState(defaultThresholdPx = DEFAULT_BOTTOM_THRESH
     },
 
     isTurnTopAnchored() {
-      return Boolean(turnTopAnchoredId);
+      return false;
     },
 
     getTurnAnchorId() {
-      return turnTopAnchoredId;
+      return undefined;
     },
 
     isPendingInitial() {
@@ -176,41 +141,42 @@ export interface ChatScrollController {
   restoreFollowTailIfAtBottom(): void;
   /** Adjusts `scrollTop` inside the programmatic-scroll guard so scroll anchoring never trips user-scroll detection. */
   adjustScrollTopProgrammatically(computeNextTop: (target: HTMLElement) => number): void;
-  /** Registers an optional virtual-offset resolver used when an anchored prompt is currently unmounted. */
+  /** Retains compatibility with callers that register a virtual-offset resolver. */
   setVirtualOffsetResolver(resolver: ((messageId: string) => number | undefined) | undefined): void;
   /** True while the controller is currently pinned near the bottom edge. */
   isPinned(): boolean;
-  /** Returns the currently turn-top-anchored prompt message ID, if any. */
+  /** Always undefined now that Desktop stays bottom-anchored instead of jumping to prompt top. */
   getTurnAnchorId(): string | undefined;
   dispose(): void;
 }
 
 /**
  * DOM-backed scroll controller for SolidJS chat streams (`BotPage`, `GroupChatPage`,
- * `SecondarySessionPane`). Safely handles late ref attachment, multi-frame
- * `content-visibility: auto` height expansion, turn-top anchoring for tall streaming
- * replies, and user scroll-up cancellation.
+ * `EmbeddedBotChatPane`, `EmbeddedGroupChatPane`). Safely handles late ref attachment,
+ * split-view container swaps, post-mount height expansion (`content-visibility: auto`,
+ * virtualizer measurement, images, Mermaid, and tail cards), and user scroll-up cancellation.
  */
 export function createChatScrollController(options?: {
   thresholdPx?: number;
+  initialSettleResizeWindowMs?: number;
   onPinnedChange?: (pinned: boolean) => void;
 }): ChatScrollController {
   const thresholdPx = options?.thresholdPx ?? DEFAULT_BOTTOM_THRESHOLD_PX;
+  const initialSettleResizeWindowMs = options?.initialSettleResizeWindowMs ?? INITIAL_SETTLE_RESIZE_WINDOW_MS;
   const state = createChatScrollState(thresholdPx);
 
   let element: HTMLElement | undefined;
   let pendingDecision: ChatScrollDecision = 'none';
-  let pendingTurnAnchorId: string | undefined;
   let settleToken = 0;
   let programmaticDepth = 0;
   let programmaticUntil = 0;
   let rafIds: number[] = [];
   let timerIds: ReturnType<typeof setTimeout>[] = [];
   let detachListeners: (() => void) | undefined;
-  let virtualOffsetResolver: ((messageId: string) => number | undefined) | undefined;
   let lastNotifiedPinned = state.isPinned();
   let streamingActiveUntil = 0;
-  let syncObservedContentChild: (() => void) | undefined;
+  let initialSettleUntil = 0;
+  let syncObservedContentChildren: (() => void) | undefined;
 
   function notifyPinned() {
     const nextPinned = state.isPinned();
@@ -288,77 +254,29 @@ export function createChatScrollController(options?: {
     rafIds.push(id);
   }
 
-  function findTurnPromptElement(target: HTMLElement, turnId?: string): HTMLElement | null {
-    if (turnId) {
-      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(turnId) : turnId;
-      const byId = target.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
-      if (byId) return byId;
-    }
-    const userNodes = target.querySelectorAll<HTMLElement>('.message-user, [data-role="user"]');
-    return userNodes.length > 0 ? userNodes[userNodes.length - 1]! : null;
+  function isScrollbarPointerDown(target: HTMLElement, event: PointerEvent): boolean {
+    if (event.target !== target) return false;
+    if (target.scrollHeight <= target.clientHeight + 1) return false;
+    if (typeof target.getBoundingClientRect !== 'function') return false;
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0) return false;
+    // Detect clicks on the vertical scrollbar gutter (both classic and macOS overlay scrollbars)
+    // without treating normal clicks on empty transcript whitespace as scroll interrupts.
+    return event.clientX >= rect.right - SCROLLBAR_GUTTER_PX;
   }
 
-  function resolveTurnPromptTopInScroll(target: HTMLElement, turnId?: string): number | undefined {
-    const promptEl = findTurnPromptElement(target, turnId);
-    if (promptEl) {
-      const containerRect = target.getBoundingClientRect();
-      const promptRect = promptEl.getBoundingClientRect();
-      return target.scrollTop + (promptRect.top - containerRect.top);
-    }
-    if (turnId && virtualOffsetResolver) {
-      const virtualTop = virtualOffsetResolver(turnId);
-      if (typeof virtualTop === 'number' && Number.isFinite(virtualTop)) {
-        return virtualTop;
-      }
-    }
-    return undefined;
-  }
-
-  function scrollToTurnTopNow(target: HTMLElement, turnId?: string) {
-    const promptTopInScroll = resolveTurnPromptTopInScroll(target, turnId);
-    if (promptTopInScroll === undefined) return;
-    const nextTop = Math.max(0, promptTopInScroll - 16);
-    programmaticDepth += 1;
-    programmaticUntil = Date.now() + 120;
-    try {
-      target.scrollTop = nextTop;
-    } finally {
-      programmaticDepth = Math.max(0, programmaticDepth - 1);
-    }
-  }
-
-  function measureReplyExceedsViewport(target: HTMLElement, turnId?: string): boolean {
-    if (target.clientHeight <= 0) return false;
-    const promptTopInScroll = resolveTurnPromptTopInScroll(target, turnId);
-    if (promptTopInScroll === undefined) return false;
-    const activeTurnHeight = target.scrollHeight - promptTopInScroll;
-    return activeTurnHeight > target.clientHeight * 0.92;
-  }
-
-  function runDecision(decision: ChatScrollDecision, turnId?: string, smoothFollow = false) {
+  function runDecision(decision: ChatScrollDecision, smoothFollow = false) {
     if (decision === 'none') return;
     if (!element) {
       pendingDecision =
         decision === 'initial-settle' || pendingDecision === 'initial-settle' ? 'initial-settle' : decision;
-      pendingTurnAnchorId = turnId;
       return;
     }
 
     const target = element;
     pendingDecision = 'none';
-    pendingTurnAnchorId = undefined;
     clearScheduled();
     const token = ++settleToken;
-
-    if (decision === 'turn-top-anchor') {
-      const anchorId = turnId ?? state.getTurnAnchorId();
-      const id = requestAnimationFrame(() => {
-        if (token !== settleToken || element !== target || !state.isTurnTopAnchored()) return;
-        scrollToTurnTopNow(target, anchorId);
-      });
-      rafIds.push(id);
-      return;
-    }
 
     if (decision === 'follow-tail') {
       if (smoothFollow && !isReducedMotionPreferred()) {
@@ -373,23 +291,29 @@ export function createChatScrollController(options?: {
       return;
     }
 
-    // Initial settlement: jump immediately and re-settle across frames as
-    // `content-visibility: auto` items and fenced code blocks resolve heights.
+    // Initial settlement: jump immediately, keep ResizeObserver active across the
+    // initial hydration window (images, Mermaid, virtualizer measurements, tail cards),
+    // and run bounded frame/timer guards as `content-visibility: auto` resolves heights.
+    initialSettleUntil = Date.now() + initialSettleResizeWindowMs;
+    syncObservedContentChildren?.();
+
     scrollToBottomNow(target);
     const raf1 = requestAnimationFrame(() => {
-      if (token !== settleToken || element !== target) return;
+      if (token !== settleToken || element !== target || !state.isPinned()) return;
+      syncObservedContentChildren?.();
       scrollToBottomNow(target);
       const raf2 = requestAnimationFrame(() => {
-        if (token !== settleToken || element !== target) return;
+        if (token !== settleToken || element !== target || !state.isPinned()) return;
         scrollToBottomNow(target);
       });
       rafIds.push(raf2);
     });
     rafIds.push(raf1);
 
-    for (const delay of [80, 180]) {
+    for (const delay of [80, 180, 400]) {
       const tid = setTimeout(() => {
-        if (token !== settleToken || element !== target) return;
+        if (token !== settleToken || element !== target || !state.isPinned()) return;
+        syncObservedContentChildren?.();
         if (target.scrollHeight - target.scrollTop - target.clientHeight > 2) {
           scrollToBottomNow(target);
         }
@@ -402,6 +326,7 @@ export function createChatScrollController(options?: {
     settleToken += 1;
     clearScheduled();
     programmaticUntil = 0;
+    initialSettleUntil = 0;
     state.onUserInterrupt();
     const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
     state.onUserScrollPosition(distance, thresholdPx);
@@ -411,6 +336,7 @@ export function createChatScrollController(options?: {
   return {
     attach(next) {
       if (next === element) return;
+      const hadPreviousElement = element !== undefined;
       detachListeners?.();
       detachListeners = undefined;
       element = next;
@@ -424,6 +350,11 @@ export function createChatScrollController(options?: {
         if (programmaticDepth > 0 || Date.now() < programmaticUntil) return;
         const distance = next.scrollHeight - next.scrollTop - next.clientHeight;
         state.onUserScrollPosition(distance, thresholdPx);
+        if (!state.isPinned()) {
+          initialSettleUntil = 0;
+          settleToken += 1;
+          clearScheduled();
+        }
         notifyPinned();
       };
 
@@ -431,12 +362,16 @@ export function createChatScrollController(options?: {
         if (event.deltaY < 0) cancelSettlementFromUser(next);
       };
 
-      const onPointerDown = () => {
-        cancelSettlementFromUser(next);
+      const onPointerDown = (event: PointerEvent) => {
+        if (isScrollbarPointerDown(next, event)) {
+          cancelSettlementFromUser(next);
+        }
       };
 
       const onTouchStart = () => {
-        cancelSettlementFromUser(next);
+        if (next.scrollHeight > next.clientHeight + 1) {
+          cancelSettlementFromUser(next);
+        }
       };
 
       const onKeyDown = (event: KeyboardEvent) => {
@@ -451,29 +386,49 @@ export function createChatScrollController(options?: {
       next.addEventListener('touchstart', onTouchStart, { passive: true });
       next.addEventListener('keydown', onKeyDown, { passive: true });
 
-      // Follow buffered reveal / 120ms end-drain height growth smoothly while pinned at bottom.
+      // Follow post-open height growth (images, Mermaid, virtualizer measurements,
+      // tail cards) during the initial settle window, and buffered streaming height
+      // growth smoothly while pinned at bottom. Observe every direct element child
+      // so an optional `.cold-start-banner` above `.transcript` never hides growth.
       let resizeObserver: ResizeObserver | undefined;
-      let observedContentChild: Element | null = null;
-      const syncObservedChild = () => {
+      const observedChildren = new Set<Element>();
+      const syncObservedChildren = () => {
         if (!resizeObserver) return;
-        const firstChild = next.firstElementChild;
-        if (firstChild && firstChild !== observedContentChild) {
-          if (observedContentChild) resizeObserver.unobserve(observedContentChild);
-          observedContentChild = firstChild;
-          resizeObserver.observe(firstChild);
+        const currentChildren = new Set<Element>();
+        for (let i = 0; i < next.children.length; i += 1) {
+          const child = next.children[i];
+          if (child) currentChildren.add(child);
+        }
+        for (const existing of observedChildren) {
+          if (!currentChildren.has(existing)) {
+            resizeObserver.unobserve(existing);
+            observedChildren.delete(existing);
+          }
+        }
+        for (const child of currentChildren) {
+          if (!observedChildren.has(child)) {
+            resizeObserver.observe(child);
+            observedChildren.add(child);
+          }
         }
       };
       if (typeof ResizeObserver === 'function') {
         resizeObserver = new ResizeObserver(() => {
           if (element !== next || !state.isPinned()) return;
-          if (Date.now() > streamingActiveUntil) return;
+          const now = Date.now();
+          const inInitialSettle = now <= initialSettleUntil;
+          const inStreaming = now <= streamingActiveUntil;
+          if (!inInitialSettle && !inStreaming) return;
           const remaining = Math.max(0, next.scrollHeight - next.clientHeight) - next.scrollTop;
-          if (remaining > 1.5) {
-            runDecision('follow-tail', undefined, true);
+          if (remaining <= 1.5) return;
+          if (inInitialSettle) {
+            scrollToBottomNow(next);
+          } else {
+            runDecision('follow-tail', true);
           }
         });
-        syncObservedContentChild = syncObservedChild;
-        syncObservedChild();
+        syncObservedContentChildren = syncObservedChildren;
+        syncObservedChildren();
       }
 
       detachListeners = () => {
@@ -483,27 +438,28 @@ export function createChatScrollController(options?: {
         next.removeEventListener('touchstart', onTouchStart);
         next.removeEventListener('keydown', onKeyDown);
         resizeObserver?.disconnect();
-        syncObservedContentChild = undefined;
+        observedChildren.clear();
+        syncObservedContentChildren = undefined;
       };
 
       if (pendingDecision !== 'none') {
-        runDecision(pendingDecision, pendingTurnAnchorId);
+        runDecision(pendingDecision);
+      } else if (hadPreviousElement && !state.isPendingInitial() && state.isPinned()) {
+        // Re-settle when swapping scroll containers on an already-loaded pinned session
+        // (for example, toggling split-pane view on Desktop); children may mount after `ref` runs.
+        runDecision('initial-settle');
       }
     },
 
     update(snapshot) {
       if (snapshot.streaming) {
         streamingActiveUntil = Date.now() + 500;
-        syncObservedContentChild?.();
       }
-      const enrichedSnapshot: ChatScrollSnapshot =
-        snapshot.streaming && snapshot.replyExceedsViewport === undefined && element
-          ? { ...snapshot, replyExceedsViewport: measureReplyExceedsViewport(element, snapshot.turnId) }
-          : snapshot;
-      const decision = state.onUpdate(enrichedSnapshot);
+      syncObservedContentChildren?.();
+      const decision = state.onUpdate(snapshot);
       notifyPinned();
       if (decision !== 'none') {
-        runDecision(decision, enrichedSnapshot.turnId, Boolean(enrichedSnapshot.streaming));
+        runDecision(decision, Boolean(snapshot.streaming));
       }
     },
 
@@ -519,6 +475,7 @@ export function createChatScrollController(options?: {
       settleToken += 1;
       clearScheduled();
       programmaticUntil = 0;
+      initialSettleUntil = 0;
       state.onUserInterrupt();
       state.onUserScrollPosition(Number.POSITIVE_INFINITY, thresholdPx);
       notifyPinned();
@@ -545,8 +502,8 @@ export function createChatScrollController(options?: {
       }
     },
 
-    setVirtualOffsetResolver(resolver) {
-      virtualOffsetResolver = resolver;
+    setVirtualOffsetResolver() {
+      // Retained as a no-op for caller compatibility.
     },
 
     isPinned() {
@@ -560,9 +517,9 @@ export function createChatScrollController(options?: {
     dispose() {
       settleToken += 1;
       clearScheduled();
+      initialSettleUntil = 0;
       detachListeners?.();
       detachListeners = undefined;
-      virtualOffsetResolver = undefined;
       element = undefined;
     },
   };

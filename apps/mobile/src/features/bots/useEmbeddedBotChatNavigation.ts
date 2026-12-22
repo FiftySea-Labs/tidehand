@@ -6,13 +6,17 @@ import { mobileToast } from '../../components/toast';
 import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useChatStore } from '../../stores/remoteStores';
+import { useMobileInitialBottomScroll } from '../chat/useMobileInitialBottomScroll';
 import { useMobileScrollToBottom } from '../chat/useMobileScrollToBottom';
 import { shouldSettleRouteInit } from '../../context/remote-app/activeRunSyncHelpers';
 import { useKeyCommand } from '../keyboard/useKeyCommand';
 import { isSessionEmptyForCreation } from '../projects/projectConversationHelpers';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
+import { useSessionFailedRun } from '../../stores/remoteStores';
+import type { MobileAttentionItem } from '../attention/attentionStore';
 import type { MobileAsyncBotTask, MobileChatMessage, MobileConversationItem, MobileModelCatalog } from './botChatStore';
-import { createInitialBottomScrollTracker } from './initialScrollBottom';
+import { deriveMobileBotScrollTailState } from './initialScrollBottom';
+import { isMobileActiveStreamingStatus } from './streamSettleProjection';
 import type { SessionSwitchGuard } from './sessionSwitchGuard';
 import { useMobileChatNavigation } from './useMobileChatNavigation';
 
@@ -30,6 +34,8 @@ export function useEmbeddedBotChatNavigation(params: {
   connectionKind: string;
   allowManageV1: boolean;
   messages: readonly MobileChatMessage[];
+  activeStreamMeta: { readonly runId?: string; readonly status?: string };
+  inlineAttentions: readonly MobileAttentionItem[];
   hasMore: boolean;
   isStreaming: boolean;
   anyModalOpen: boolean;
@@ -44,6 +50,10 @@ export function useEmbeddedBotChatNavigation(params: {
   nearBottomRef: { current: boolean };
   sessionGuardRef: { current: SessionSwitchGuard | null };
   setSessionId: (id: string | undefined) => void;
+  openFilesParam?: string;
+  canReadWorkspace: boolean;
+  setShowWorkspaceFiles: (v: boolean) => void;
+  setShowSearchModal: (v: boolean) => void;
   setShowSessions: (v: boolean) => void;
   setShowModels: (v: boolean) => void;
   setModelCatalog: (v: MobileModelCatalog | null) => void;
@@ -70,6 +80,8 @@ export function useEmbeddedBotChatNavigation(params: {
     connectionKind,
     allowManageV1,
     messages,
+    activeStreamMeta,
+    inlineAttentions,
     hasMore,
     isStreaming,
     anyModalOpen,
@@ -84,6 +96,10 @@ export function useEmbeddedBotChatNavigation(params: {
     nearBottomRef,
     sessionGuardRef,
     setSessionId,
+    openFilesParam,
+    canReadWorkspace,
+    setShowWorkspaceFiles,
+    setShowSearchModal,
     setShowSessions,
     setShowModels,
     setModelCatalog,
@@ -180,7 +196,6 @@ export function useEmbeddedBotChatNavigation(params: {
   const [searchResults, setSearchResults] = useState<
     Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>
   >([]);
-  const initialScrollRef = useRef(createInitialBottomScrollTracker());
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
 
@@ -220,29 +235,31 @@ export function useEmbeddedBotChatNavigation(params: {
   );
 
   const sessionScrollKey = botId && resolvedSessionId ? `${botId}:${resolvedSessionId}` : undefined;
+  const sessionFailedRun = useSessionFailedRun(resolvedSessionId);
+  const { displayCount: displayMessageCount, tailActivityKey } = useMemo(
+    () =>
+      deriveMobileBotScrollTailState({
+        messages,
+        activeStreamRunId: activeStreamMeta.runId,
+        hasActiveStreamRow: isMobileActiveStreamingStatus(activeStreamMeta.status),
+        failedRunId: sessionFailedRun?.runId,
+        isStreaming,
+        inlineAttentionIds: inlineAttentions.map((a) => a.id),
+      }),
+    [activeStreamMeta.runId, activeStreamMeta.status, inlineAttentions, isStreaming, messages, sessionFailedRun?.runId],
+  );
+  const initialScrollIndex = displayMessageCount > 0 ? displayMessageCount - 1 : undefined;
 
-  useEffect(() => {
-    const tracker = initialScrollRef.current;
-    if (!tracker.onMessagesChange(sessionScrollKey, messages.length)) return;
-    nearBottomRef.current = true;
-    const rafId = requestAnimationFrame(() => {
-      if (!tracker.isSettling()) return;
-      listRef.current?.scrollToEnd({ animated: false });
-    });
-    const t1 = setTimeout(() => {
-      if (!tracker.isSettling()) return;
-      listRef.current?.scrollToEnd({ animated: false });
-    }, 60);
-    const t2 = setTimeout(() => {
-      if (!tracker.isSettling()) return;
-      listRef.current?.scrollToEnd({ animated: false });
-    }, 180);
-    return () => {
-      cancelAnimationFrame(rafId);
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
-  }, [listRef, messages.length, nearBottomRef, sessionScrollKey]);
+  const initialBottom = useMobileInitialBottomScroll({
+    entityId: botId || undefined,
+    sessionId: resolvedSessionId,
+    sessionScrollKey,
+    displayCount: displayMessageCount,
+    tailKey: tailActivityKey,
+    listRef,
+    nearBottomRef,
+  });
+  const initialScrollRef = initialBottom.initialScrollRef;
 
   const navSourceMessages = useMemo(
     () =>
@@ -290,10 +307,10 @@ export function useEmbeddedBotChatNavigation(params: {
   }, [chatKeyboardHeight, listRef, nearBottomRef]);
 
   const handleBeforeChatNavigate = useCallback(() => {
-    initialScrollRef.current.onUserDrag();
+    initialBottom.onBeforeNavigate();
     nearBottomRef.current = false;
     scrollToBottom.onProgrammaticJumpAway();
-  }, [nearBottomRef, scrollToBottom]);
+  }, [initialBottom, nearBottomRef, scrollToBottom]);
 
   const chatNav = useMobileChatNavigation({
     sessionKey: sessionScrollKey,
@@ -329,6 +346,7 @@ export function useEmbeddedBotChatNavigation(params: {
 
   const handleScroll = useCallback(
     (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+      initialBottom.onScroll(ev);
       if (initialScrollRef.current.isSettling()) {
         nearBottomRef.current = true;
         scrollToBottom.onScroll(ev);
@@ -339,35 +357,33 @@ export function useEmbeddedBotChatNavigation(params: {
       nearBottomRef.current = nearBottom;
       chatNav.onScroll(ev);
     },
-    [chatNav, nearBottomRef, scrollToBottom],
+    [chatNav, initialBottom, initialScrollRef, nearBottomRef, scrollToBottom],
   );
 
   const handleScrollBeginDrag = useCallback(() => {
-    initialScrollRef.current.onUserDrag();
+    initialBottom.onUserDrag();
     scrollToBottom.onScrollBeginDrag();
     chatNav.onScrollBeginDrag();
-  }, [chatNav, scrollToBottom]);
+  }, [chatNav, initialBottom, scrollToBottom]);
 
   const handleContentSizeChange = useCallback(
     (width: number, height: number) => {
       scrollToBottom.onContentSizeChange(width, height);
-      if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
-      nearBottomRef.current = true;
-      listRef.current?.scrollToEnd({ animated: false });
+      initialBottom.onContentSizeChange(width, height);
     },
-    [listRef, messages.length, nearBottomRef, scrollToBottom],
+    [initialBottom, scrollToBottom],
   );
 
   const handleLoadOlder = useCallback(async () => {
     if (!botId || !resolvedSessionId || loadingOlder || !hasMore) return;
-    initialScrollRef.current.onLoadOlder();
+    initialBottom.onLoadOlder();
     setLoadingOlder(true);
     try {
       await loadBotConversation(botId, resolvedSessionId, { loadOlder: true });
     } finally {
       setLoadingOlder(false);
     }
-  }, [botId, hasMore, loadBotConversation, loadingOlder, resolvedSessionId]);
+  }, [botId, hasMore, initialBottom, loadBotConversation, loadingOlder, resolvedSessionId]);
 
   const handleSelectSession = useCallback(
     async (targetSessionId: string) => {
@@ -442,8 +458,26 @@ export function useEmbeddedBotChatNavigation(params: {
     sessionGuardRef,
     setDraftModelOverride,
     setSessionId,
+    openFilesParam,
+    canReadWorkspace,
+    setShowWorkspaceFiles,
+    setShowSearchModal,
     setShowSessions,
   ]);
+
+  // Open workspace files sheet once when navigated from Library L2 provenance.
+  const openFilesHandledRef = useRef(false);
+  useEffect(() => {
+    if (openFilesParam !== '1' || openFilesHandledRef.current || !canReadWorkspace) return;
+    openFilesHandledRef.current = true;
+    setShowWorkspaceFiles(true);
+  }, [canReadWorkspace, openFilesParam, setShowWorkspaceFiles]);
+
+  const openSearchModal = useCallback(() => {
+    setSearchQuery('');
+    setSearchResults([]);
+    setShowSearchModal(true);
+  }, [setShowSearchModal]);
 
   const handleOpenModelPicker = useCallback(async () => {
     setShowModels(true);
@@ -452,6 +486,8 @@ export function useEmbeddedBotChatNavigation(params: {
   }, [listModels, setModelCatalog, setShowModels]);
 
   return {
+    listInstanceKey: initialBottom.listInstanceKey,
+    initialScrollIndex,
     loadingOlder,
     searchQuery,
     setSearchQuery,
@@ -467,5 +503,6 @@ export function useEmbeddedBotChatNavigation(params: {
     handleSelectSession,
     handleCreateSession,
     handleOpenModelPicker,
+    openSearchModal,
   };
 }

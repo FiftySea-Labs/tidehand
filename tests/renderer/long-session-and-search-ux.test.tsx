@@ -13,7 +13,7 @@ import {
   reclaimOlderPagesWithoutJump,
 } from '../../src/renderer/features/bots/page/older-pages-reclaim';
 import { UnifiedSearchModal } from '../../src/renderer/features/search/UnifiedSearchModal';
-import { createChatScrollState } from '../../src/renderer/shared/execution/chat-scroll';
+import { createChatScrollController, createChatScrollState } from '../../src/renderer/shared/execution/chat-scroll';
 import { HtmlArtifactFrame } from '../../src/renderer/shared/execution/HtmlArtifactFrame';
 import {
   cleanupOrphanMermaidErrorNode,
@@ -22,22 +22,13 @@ import {
 import { DEFAULT_APPEARANCE_PREFERENCE, listAllThemeSummaries } from '../../src/shared/appearance';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
-describe('P1-20a: chat-scroll turn-top-anchor mode for tall streaming replies', () => {
-  it('switches to turn-top-anchor when a streaming reply exceeds viewport height and restores follow-tail at bottom', () => {
+describe('P1-20a: chat-scroll always stays bottom-anchored unless the user scrolls up', () => {
+  it('stays in follow-tail when a streaming reply exceeds viewport height and yields on user scroll-up', () => {
     const state = createChatScrollState(144);
     expect(state.onUpdate({ sessionKey: 'b1:s1', count: 2, tailKey: 'm2:2:0:' })).toBe('initial-settle');
 
-    const updateWithViewport = state.onUpdate as unknown as (snap: {
-      sessionKey: string;
-      count: number;
-      tailKey: string;
-      streaming?: boolean;
-      turnId?: string;
-      replyExceedsViewport?: boolean;
-    }) => string;
-
-    // Streaming reply grows taller than the readable viewport -> anchor to originating prompt top
-    const decision = updateWithViewport({
+    // Tall streaming reply stays calmly pinned to the bottom instead of jumping to prompt top.
+    const decision = state.onUpdate({
       sessionKey: 'b1:s1',
       count: 3,
       tailKey: 'm2:2:1200:run1',
@@ -45,19 +36,145 @@ describe('P1-20a: chat-scroll turn-top-anchor mode for tall streaming replies', 
       turnId: 'm2',
       replyExceedsViewport: true,
     });
-    expect(decision).toBe('turn-top-anchor');
+    expect(decision).toBe('follow-tail');
+    expect(state.isTurnTopAnchored()).toBe(false);
+    expect(state.getTurnAnchorId()).toBeUndefined();
 
-    // User scrolls back to bottom -> restores follow-tail
+    // User scrolls up to read earlier content -> immediately unpins without fighting the reader.
+    state.onUserScrollPosition(360, 144);
+    expect(state.isPinned()).toBe(false);
+    expect(
+      state.onUpdate({
+        sessionKey: 'b1:s1',
+        count: 3,
+        tailKey: 'm2:2:1600:run1',
+        streaming: true,
+        turnId: 'm2',
+        replyExceedsViewport: true,
+      }),
+    ).toBe('none');
+
+    // User returns to bottom -> restores follow-tail cleanly.
     state.onUserScrollPosition(0, 144);
-    const resumed = updateWithViewport({
-      sessionKey: 'b1:s1',
-      count: 3,
-      tailKey: 'm2:2:1600:run1',
-      streaming: true,
-      turnId: 'm2',
-      replyExceedsViewport: true,
+    expect(
+      state.onUpdate({
+        sessionKey: 'b1:s1',
+        count: 3,
+        tailKey: 'm2:2:2000:run1',
+        streaming: true,
+        turnId: 'm2',
+        replyExceedsViewport: true,
+      }),
+    ).toBe('follow-tail');
+  });
+
+  it('keeps ResizeObserver active across initial settle (even with a cold-start banner), ignores non-scrollbar clicks, and re-settles on split-view container swap', () => {
+    const observed = new Set<Element>();
+    let roCallback: (() => void) | undefined;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          roCallback = cb;
+        }
+        observe(el: Element) {
+          observed.add(el);
+        }
+        unobserve(el: Element) {
+          observed.delete(el);
+        }
+        disconnect() {
+          observed.clear();
+        }
+      },
+    );
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(performance.now());
+      return 1;
     });
-    expect(resumed).toBe('follow-tail');
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+
+    const makeScroller = (initialScrollHeight: number) => {
+      const scroller = document.createElement('div');
+      let scrollHeightVal = initialScrollHeight;
+      let scrollTopVal = 0;
+      Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true });
+      Object.defineProperty(scroller, 'scrollHeight', {
+        get: () => scrollHeightVal,
+        set: (v: number) => {
+          scrollHeightVal = v;
+        },
+        configurable: true,
+      });
+      Object.defineProperty(scroller, 'scrollTop', {
+        get: () => scrollTopVal,
+        set: (v: number) => {
+          scrollTopVal = v;
+        },
+        configurable: true,
+      });
+      scroller.getBoundingClientRect = () =>
+        ({
+          top: 0,
+          left: 0,
+          right: 800,
+          bottom: 600,
+          width: 800,
+          height: 600,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      return {
+        scroller,
+        setScrollHeight: (h: number) => {
+          scrollHeightVal = h;
+        },
+      };
+    };
+
+    const { scroller, setScrollHeight } = makeScroller(0);
+    const banner = document.createElement('div');
+    banner.className = 'cold-start-banner';
+    const transcript = document.createElement('div');
+    transcript.className = 'transcript';
+    scroller.appendChild(banner);
+    scroller.appendChild(transcript);
+
+    const controller = createChatScrollController({ initialSettleResizeWindowMs: 2000 });
+    controller.attach(scroller);
+
+    // Session selected while still loading (0 items): clicking inside empty transcript must NOT cancel pendingInitial.
+    controller.update({ sessionKey: 'b1:s1', count: 0, tailKey: 'interim:0:' });
+    transcript.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 200 }));
+    scroller.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 200 }));
+
+    // Messages arrive asynchronously -> settles to bottom and observes `.transcript` despite `.cold-start-banner`.
+    setScrollHeight(1800);
+    controller.update({ sessionKey: 'b1:s1', count: 15, tailKey: 'm15:15:0:' });
+    expect(scroller.scrollTop).toBe(1800);
+    expect(observed.has(transcript)).toBe(true);
+
+    // Async image / Mermaid / tail card expands `.transcript` height after mount (non-streaming).
+    setScrollHeight(2450);
+    roCallback?.();
+    expect(scroller.scrollTop).toBe(2450);
+
+    // Toggling split view swaps to a freshly mounted scroll container starting at scrollTop = 0 -> re-settles to bottom.
+    const splitPane = makeScroller(2450);
+    controller.attach(splitPane.scroller);
+    expect(splitPane.scroller.scrollTop).toBe(2450);
+
+    // Dragging the scrollbar gutter cancels further automatic re-settling.
+    splitPane.scroller.scrollTop = 900;
+    splitPane.scroller.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 792 }));
+    expect(controller.isPinned()).toBe(false);
+    splitPane.setScrollHeight(3100);
+    roCallback?.();
+    expect(splitPane.scroller.scrollTop).toBe(900);
+
+    controller.dispose();
+    vi.unstubAllGlobals();
   });
 });
 
