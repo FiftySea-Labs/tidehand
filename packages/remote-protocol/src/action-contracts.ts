@@ -305,6 +305,9 @@ const REMOTE_ACTION_SPECS = {
   'projects.files.wordCountSummary': capRead('projects-v6', { timeoutMs: 12_000 }),
   'projects.files.listTimeline': capRead('projects-v6', { timeoutMs: 12_000 }),
   'projects.files.compileExport': capWrite('projects-v6', { timeoutMs: 60_000 }),
+  // Projects Scanned PDF & Gallery Batch OCR (projects-v7; projects-v6 reserved for writing/compile/calendar)
+  'projects.files.ocrPdfPages': capWrite('projects-v7', { timeoutMs: 120_000 }),
+  'projects.files.analyzeImagesBatch': capWrite('projects-v7', { timeoutMs: 120_000 }),
 
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),

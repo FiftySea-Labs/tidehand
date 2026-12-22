@@ -205,7 +205,15 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         filePath: absPath,
       });
       void projectIndexer.indexFileNow(project, relPath).catch(() => {});
-      return { relPath, pageCount: sidecar.pageCount, outline: sidecar.outline, sha256: sidecar.sha256 };
+      return {
+        relPath,
+        pageCount: sidecar.pageCount,
+        outline: sidecar.outline,
+        sha256: sidecar.sha256,
+        lowTextPages: sidecar.lowTextPages ?? [],
+        isScannedSuspected: sidecar.isScannedSuspected === true,
+        ocrPageNumbers: sidecar.ocrPageNumbers ?? [],
+      };
     },
     'projects.files.downloadInit': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));

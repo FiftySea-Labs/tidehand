@@ -350,7 +350,7 @@ function OutlineList(props: {
  *   Vision Table Extraction, and L3 text-selection floating micro-bar (`Copy` / `Clip to notes` / `Ask Lead BOT`).
  */
 export function ProjectPdfReader(props: ProjectPdfReaderProps) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string>();
   const [pdfDoc, setPdfDoc] = createSignal<PdfjsDocProxy>();
@@ -365,6 +365,9 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
   });
   const [outlineOpen, setOutlineOpen] = createSignal(false);
   const [outline, setOutline] = createSignal<ProjectPdfOutlineItem[]>([]);
+  const [lowTextPages, setLowTextPages] = createSignal<number[]>([]);
+  const [isScannedSuspected, setIsScannedSuspected] = createSignal(false);
+  const [ocrProgress, setOcrProgress] = createSignal<{ done: number; total: number }>();
   const [findOpen, setFindOpen] = createSignal(false);
   const [findQuery, setFindQuery] = createSignal('');
   const [findMatches, setFindMatches] = createSignal<number[]>([]);
@@ -379,8 +382,10 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
   const pageTextCache = new Map<number, string>();
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let lastHandledJumpSeq = 0;
+  let ocrCancelRequested = false;
 
   onCleanup(() => {
+    ocrCancelRequested = true;
     if (pulseTimer) clearTimeout(pulseTimer);
   });
 
@@ -514,6 +519,10 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
       setCurrentPage(1);
       setPageInput('1');
       setOutline([]);
+      setLowTextPages([]);
+      setIsScannedSuspected(false);
+      setOcrProgress(undefined);
+      ocrCancelRequested = true;
       setFindMatches([]);
       setSelectionPopover(undefined);
       pageEls.clear();
@@ -521,7 +530,12 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
       lastHandledJumpSeq = 0;
 
       // Always fetch sidecar TOC/pageCount metadata asynchronously (works in jsdom tests too).
-      void invoke<{ pageCount?: number; outline?: ProjectPdfOutlineItem[] }>('projects.files.pdfInfo', {
+      void invoke<{
+        pageCount?: number;
+        outline?: ProjectPdfOutlineItem[];
+        lowTextPages?: number[];
+        isScannedSuspected?: boolean;
+      }>('projects.files.pdfInfo', {
         projectId,
         relPath,
       })
@@ -533,6 +547,10 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
           if (typeof info.pageCount === 'number' && info.pageCount > 0 && totalPages() === 0) {
             setTotalPages(info.pageCount);
           }
+          if (Array.isArray(info.lowTextPages)) {
+            setLowTextPages(info.lowTextPages);
+          }
+          setIsScannedSuspected(info.isScannedSuspected === true);
         })
         .catch(() => {
           // Non-fatal: PDF.js itself also reads page count and outline.
@@ -760,6 +778,56 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
     }
   }
 
+  async function runScannedPdfOcr() {
+    if (ocrProgress()) return;
+    const targets =
+      lowTextPages().length > 0
+        ? [...lowTextPages()]
+        : Array.from({ length: Math.max(0, totalPages()) }, (_, idx) => idx + 1);
+    if (targets.length === 0) return;
+
+    ocrCancelRequested = false;
+    setOcrProgress({ done: 0, total: targets.length });
+    let totalDone = 0;
+    let totalFailed = 0;
+    const CHUNK = 4;
+
+    try {
+      for (let i = 0; i < targets.length; i += CHUNK) {
+        if (ocrCancelRequested) break;
+        const batch = targets.slice(i, i + CHUNK);
+        const res = await invoke<{
+          processedPages: number[];
+          failedPages: Array<{ page: number; error: string }>;
+          lowTextPages: number[];
+          isScannedSuspected: boolean;
+        }>('projects.files.ocrPdfPages', {
+          projectId: props.projectId,
+          relPath: props.relPath,
+          pages: batch,
+          syncCompanionNotes: true,
+          language: language(),
+        });
+        totalDone += res.processedPages?.length ?? 0;
+        totalFailed += res.failedPages?.length ?? 0;
+        if (Array.isArray(res.lowTextPages)) setLowTextPages(res.lowTextPages);
+        setIsScannedSuspected(res.isScannedSuspected === true);
+        setOcrProgress({ done: Math.min(targets.length, i + batch.length), total: targets.length });
+      }
+      if (ocrCancelRequested) {
+        toast.info(t('desktop.projects.pdfOcrCancelledToast'));
+      } else if (totalFailed > 0) {
+        toast.warning(t('desktop.projects.pdfOcrPartialToast', { done: totalDone, failed: totalFailed }));
+      } else {
+        toast.success(t('desktop.projects.pdfOcrDoneToast', { count: totalDone }));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOcrProgress(undefined);
+    }
+  }
+
   return (
     <div ref={setRootEl} class="project-pdf-reader" tabindex={-1} onKeyDown={handleKeyDown}>
       <div class="project-pdf-toolbar">
@@ -875,6 +943,44 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
           </Show>
         </div>
       </div>
+
+      <Show when={props.canWrite && (isScannedSuspected() || Boolean(ocrProgress()))}>
+        <div class="project-pdf-ocr-strip" role="status">
+          <Icon name="sparkles" size="xs" />
+          <span class="project-pdf-ocr-text">
+            {ocrProgress()
+              ? t('desktop.projects.pdfOcrProgress', {
+                  done: ocrProgress()!.done,
+                  total: ocrProgress()!.total,
+                })
+              : t('desktop.projects.pdfScannedNotice', {
+                  count: lowTextPages().length || totalPages(),
+                })}
+          </span>
+          <Show
+            when={ocrProgress()}
+            fallback={
+              <button
+                type="button"
+                class="project-ghost-btn project-pdf-ocr-action"
+                onClick={() => void runScannedPdfOcr()}
+              >
+                {t('desktop.projects.pdfRunOcr')}
+              </button>
+            }
+          >
+            <button
+              type="button"
+              class="project-ghost-btn project-pdf-ocr-action"
+              onClick={() => {
+                ocrCancelRequested = true;
+              }}
+            >
+              {t('common.action.cancel')}
+            </button>
+          </Show>
+        </div>
+      </Show>
 
       <Show when={findOpen()}>
         <div class="project-pdf-find-bar">

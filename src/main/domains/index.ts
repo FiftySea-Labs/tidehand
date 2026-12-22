@@ -408,7 +408,11 @@ export function createDomains(
     ...(options.now ? { now: options.now } : {}),
   });
   const waits = createWaitsDomain(store, runs, bots, options.now);
-  const watchers = createWatchersDomain(store, runs, bots, { proactive, ...(options.now ? { now: options.now } : {}) });
+  const watchers = createWatchersDomain(store, runs, bots, {
+    proactive,
+    startFlow: (input, origin) => flows.start(input, origin),
+    ...(options.now ? { now: options.now } : {}),
+  });
   watchersRef = watchers;
   const webhooks = createInboundWebhooks(store, secrets, {
     dataRoot: root,

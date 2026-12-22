@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ProjectFileEntry } from '../../../shared/projects';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -7,6 +7,7 @@ import { toast } from '../../ui/toast';
 import type { ProjectActiveSelection } from './live-types';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.heic']);
+const BATCH_CHUNK_SIZE = 6;
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -24,15 +25,27 @@ export function ProjectGalleryView(props: {
   const { t, language } = usePreferences();
   const [thumbs, setThumbs] = createSignal<Record<string, string>>({});
   const [analyzingPath, setAnalyzingPath] = createSignal<string>();
+  const [selectMode, setSelectMode] = createSignal(false);
+  const [selectedPaths, setSelectedPaths] = createSignal<string[]>([]);
+  const [batchProgress, setBatchProgress] = createSignal<{ done: number; total: number }>();
+  let batchCancelRequested = false;
+
+  onCleanup(() => {
+    batchCancelRequested = true;
+  });
+
+  const imageEntries = createMemo(() =>
+    props.entries.filter((e) => e.kind === 'file' && IMAGE_EXTS.has(e.ext.toLowerCase())),
+  );
 
   createEffect(
     () => ({
       projectId: props.projectId,
-      imageRelPaths: props.entries
-        .filter((e) => e.kind === 'file' && IMAGE_EXTS.has(e.ext.toLowerCase()))
-        .map((e) => e.relPath),
+      imageRelPaths: imageEntries().map((e) => e.relPath),
     }),
     ({ projectId, imageRelPaths }) => {
+      const validSet = new Set(imageRelPaths);
+      setSelectedPaths((prev) => prev.filter((p) => validSet.has(p)));
       if (imageRelPaths.length === 0) return;
       let cancelled = false;
       const missing = imageRelPaths.filter((rel) => !thumbs()[rel]);
@@ -77,9 +90,13 @@ export function ProjectGalleryView(props: {
     },
   );
 
+  function togglePathSelection(relPath: string) {
+    setSelectedPaths((prev) => (prev.includes(relPath) ? prev.filter((p) => p !== relPath) : [...prev, relPath]));
+  }
+
   async function runVisionOcr(entry: ProjectFileEntry, e: MouseEvent) {
     e.stopPropagation();
-    if (analyzingPath()) return;
+    if (analyzingPath() || batchProgress()) return;
     setAnalyzingPath(entry.relPath);
     try {
       const res = await invoke<{ companionNotesRelPath: string }>('projects.files.analyzeImage', {
@@ -101,75 +118,222 @@ export function ProjectGalleryView(props: {
     }
   }
 
+  async function runBatchOcr(outputMode: 'per_image' | 'merged_note') {
+    const targets = selectedPaths();
+    if (targets.length === 0 || batchProgress() || analyzingPath()) return;
+    batchCancelRequested = false;
+    setBatchProgress({ done: 0, total: targets.length });
+    let totalDone = 0;
+    let totalFailed = 0;
+    let mergedNoteRelPath: string | undefined;
+
+    try {
+      for (let i = 0; i < targets.length; i += BATCH_CHUNK_SIZE) {
+        if (batchCancelRequested) break;
+        const chunk = targets.slice(i, i + BATCH_CHUNK_SIZE);
+        const res = await invoke<{
+          succeededCount: number;
+          failedCount: number;
+          createdNoteRelPath?: string;
+        }>('projects.files.analyzeImagesBatch', {
+          projectId: props.projectId,
+          relPaths: chunk,
+          outputMode,
+          ...(mergedNoteRelPath ? { mergedNoteRelPath } : {}),
+          ...(outputMode === 'merged_note'
+            ? {
+                mergeStrategy: i === 0 ? 'replace_block' : 'append_block',
+                startIndex: i + 1,
+              }
+            : {}),
+          language: language(),
+        });
+        totalDone += res.succeededCount ?? 0;
+        totalFailed += res.failedCount ?? 0;
+        if (res.createdNoteRelPath) mergedNoteRelPath = res.createdNoteRelPath;
+        setBatchProgress({ done: Math.min(targets.length, i + chunk.length), total: targets.length });
+      }
+      props.onMutated();
+      if (batchCancelRequested) {
+        toast.info(t('desktop.projects.galleryBatchOcrCancelledToast'));
+      } else if (totalFailed > 0) {
+        toast.warning(t('desktop.projects.galleryBatchOcrPartialToast', { done: totalDone, failed: totalFailed }));
+      } else if (outputMode === 'merged_note' && mergedNoteRelPath) {
+        toast.success(
+          t('desktop.projects.galleryBatchOcrMergedToast', {
+            file: mergedNoteRelPath.split('/').pop() ?? mergedNoteRelPath,
+          }),
+        );
+        setSelectMode(false);
+        setSelectedPaths([]);
+        props.onSelectEntry({ kind: 'file', relPath: mergedNoteRelPath });
+      } else {
+        toast.success(t('desktop.projects.galleryBatchOcrDoneToast', { count: totalDone }));
+        setSelectMode(false);
+        setSelectedPaths([]);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatchProgress(undefined);
+    }
+  }
+
   return (
-    <div class="project-folder-gallery">
-      <For each={props.entries}>
-        {(entry) => {
-          const isImage = () => entry.kind === 'file' && IMAGE_EXTS.has(entry.ext.toLowerCase());
-          const thumbSrc = () => thumbs()[entry.relPath];
-          const isBusy = () => analyzingPath() === entry.relPath;
-          return (
-            <div
-              class="project-gallery-card"
-              role="button"
-              tabindex={0}
-              onClick={() => props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath });
-                }
-              }}
-            >
-              <div class="project-gallery-thumb">
-                <Show
-                  when={thumbSrc()}
-                  fallback={
-                    <Icon
-                      name={
-                        entry.kind === 'dir'
-                          ? 'folder'
-                          : entry.ext === '.pdf'
-                            ? 'filePdf'
-                            : isImage()
-                              ? 'image'
-                              : 'file'
-                      }
-                      size="lg"
-                    />
-                  }
-                >
-                  {(src) => <img class="project-gallery-img" src={src()} alt={entry.name} loading="lazy" />}
-                </Show>
-                <Show when={isImage() && props.canWrite}>
+    <div class="project-folder-gallery-wrap">
+      <Show when={props.canWrite && imageEntries().length > 0}>
+        <div class="project-gallery-batch-bar">
+          <button
+            type="button"
+            class={['project-ghost-btn', { 'is-active': selectMode() }]}
+            disabled={Boolean(batchProgress())}
+            onClick={() => {
+              const next = !selectMode();
+              setSelectMode(next);
+              if (!next) setSelectedPaths([]);
+            }}
+          >
+            <Icon name={selectMode() ? 'check' : 'layers'} size="xs" />
+            <span>
+              {t(selectMode() ? 'desktop.projects.gallerySelectDone' : 'desktop.projects.gallerySelectToggle')}
+            </span>
+          </button>
+
+          <Show when={selectMode()}>
+            <span class="project-gallery-batch-count">
+              {batchProgress()
+                ? t('desktop.projects.galleryBatchOcrProgress', {
+                    done: batchProgress()!.done,
+                    total: batchProgress()!.total,
+                  })
+                : t('desktop.projects.gallerySelectedCount', { count: selectedPaths().length })}
+            </span>
+            <Show
+              when={batchProgress()}
+              fallback={
+                <div class="project-gallery-batch-actions">
                   <button
                     type="button"
-                    class="project-gallery-ocr-btn"
-                    disabled={Boolean(analyzingPath())}
-                    onClick={(e) => void runVisionOcr(entry, e)}
+                    class="project-ghost-btn"
+                    disabled={selectedPaths().length === 0}
+                    onClick={() => void runBatchOcr('per_image')}
                   >
                     <Icon name="sparkles" size="xs" />
-                    <span>
-                      {t(isBusy() ? 'desktop.projects.extractingImageOcr' : 'desktop.projects.extractImageOcr')}
-                    </span>
+                    <span>{t('desktop.projects.galleryBatchOcrPerImage')}</span>
                   </button>
-                </Show>
-              </div>
-              <div class="project-gallery-meta">
-                <span class="project-tree-name">{entry.name}</span>
-                <div class="project-gallery-meta-row">
-                  <span class="project-conv-meta">
-                    {entry.kind === 'dir' ? `${entry.childCount ?? 0}` : formatBytes(entry.size)}
-                  </span>
-                  <Show when={entry.hasCompanionNotes}>
-                    <span class="project-tree-tag">{t('desktop.projects.hasNotesBadge')}</span>
+                  <button
+                    type="button"
+                    class="project-ghost-btn"
+                    disabled={selectedPaths().length === 0}
+                    onClick={() => void runBatchOcr('merged_note')}
+                  >
+                    <Icon name="file" size="xs" />
+                    <span>{t('desktop.projects.galleryBatchOcrMerged')}</span>
+                  </button>
+                </div>
+              }
+            >
+              <button
+                type="button"
+                class="project-ghost-btn"
+                onClick={() => {
+                  batchCancelRequested = true;
+                }}
+              >
+                {t('common.action.cancel')}
+              </button>
+            </Show>
+          </Show>
+        </div>
+      </Show>
+
+      <div class="project-folder-gallery">
+        <For each={props.entries}>
+          {(entry) => {
+            const isImage = () => entry.kind === 'file' && IMAGE_EXTS.has(entry.ext.toLowerCase());
+            const thumbSrc = () => thumbs()[entry.relPath];
+            const isBusy = () => analyzingPath() === entry.relPath;
+            const isSelected = () => selectedPaths().includes(entry.relPath);
+            return (
+              <div
+                class={['project-gallery-card', { 'is-selected': isSelected() }]}
+                role="button"
+                tabindex={0}
+                onClick={() => {
+                  if (selectMode() && isImage()) {
+                    togglePathSelection(entry.relPath);
+                    return;
+                  }
+                  props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (selectMode() && isImage()) {
+                      togglePathSelection(entry.relPath);
+                    } else {
+                      props.onSelectEntry({ kind: entry.kind, relPath: entry.relPath });
+                    }
+                  }
+                }}
+              >
+                <div class="project-gallery-thumb">
+                  <Show
+                    when={thumbSrc()}
+                    fallback={
+                      <Icon
+                        name={
+                          entry.kind === 'dir'
+                            ? 'folder'
+                            : entry.ext === '.pdf'
+                              ? 'filePdf'
+                              : isImage()
+                                ? 'image'
+                                : 'file'
+                        }
+                        size="lg"
+                      />
+                    }
+                  >
+                    {(src) => <img class="project-gallery-img" src={src()} alt={entry.name} loading="lazy" />}
+                  </Show>
+                  <Show when={selectMode() && isImage()}>
+                    <span class={['project-gallery-select-dot', { 'is-checked': isSelected() }]} aria-hidden="true">
+                      <Show when={isSelected()}>
+                        <Icon name="check" size="xs" />
+                      </Show>
+                    </span>
+                  </Show>
+                  <Show when={!selectMode() && isImage() && props.canWrite}>
+                    <button
+                      type="button"
+                      class="project-gallery-ocr-btn"
+                      disabled={Boolean(analyzingPath() || batchProgress())}
+                      onClick={(e) => void runVisionOcr(entry, e)}
+                    >
+                      <Icon name="sparkles" size="xs" />
+                      <span>
+                        {t(isBusy() ? 'desktop.projects.extractingImageOcr' : 'desktop.projects.extractImageOcr')}
+                      </span>
+                    </button>
                   </Show>
                 </div>
+                <div class="project-gallery-meta">
+                  <span class="project-tree-name">{entry.name}</span>
+                  <div class="project-gallery-meta-row">
+                    <span class="project-conv-meta">
+                      {entry.kind === 'dir' ? `${entry.childCount ?? 0}` : formatBytes(entry.size)}
+                    </span>
+                    <Show when={entry.hasCompanionNotes}>
+                      <span class="project-tree-tag">{t('desktop.projects.hasNotesBadge')}</span>
+                    </Show>
+                  </div>
+                </div>
               </div>
-            </div>
-          );
-        }}
-      </For>
+            );
+          }}
+        </For>
+      </div>
     </div>
   );
 }

@@ -20,7 +20,9 @@ import type {
 import type {
   MobileProjectAiInlineEditResult,
   MobileProjectAnalyzeImageResult,
+  MobileProjectBatchImageOcrResult,
   MobileProjectHtmlRenderResult,
+  MobileProjectOcrPdfPagesResult,
   MobileProjectPdfInfoResult,
   MobileProjectRichPreviewResult,
   MobileProjectThumbResult,
@@ -126,6 +128,23 @@ export interface ProjectRemoteAppActions {
     relPath: string;
     language?: string;
   }) => Promise<MobileProjectAnalyzeImageResult>;
+  ocrProjectPdfPages: (params: {
+    projectId: string;
+    relPath: string;
+    pages: number[];
+    syncCompanionNotes?: boolean;
+    language?: string;
+  }) => Promise<MobileProjectOcrPdfPagesResult>;
+  analyzeProjectImagesBatch: (params: {
+    projectId: string;
+    relPaths: string[];
+    outputMode?: 'per_image' | 'merged_note';
+    mergedNoteRelPath?: string;
+    mergeStrategy?: 'replace_block' | 'append_block';
+    startIndex?: number;
+    title?: string;
+    language?: string;
+  }) => Promise<MobileProjectBatchImageOcrResult>;
   transcribeProjectAudio: (params: {
     projectId: string;
     relPath: string;

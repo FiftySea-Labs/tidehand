@@ -40,5 +40,7 @@ export interface ToolPackCatalogItem {
   envFields: ToolPackEnvField[];
   binaries: ToolPackBinaryProbeStatus[];
   installed: boolean;
+  installedVersion?: string;
+  updateAvailable?: boolean;
   mcpServerId?: string;
 }

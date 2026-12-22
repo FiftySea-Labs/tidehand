@@ -168,6 +168,53 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
         descriptionKey: 'presets.scenarioPack.academicResearch.mode.research.description',
         isDefault: true,
         overlayScaffold: {},
+        overlayFlows: [
+          {
+            key: 'literature-comparison-matrix',
+            name: 'Literature Comparison Matrix',
+            description: 'Synthesize recent papers in 01-Papers and 02-Notes into a structured comparison table.',
+            goal: 'Build an evidence-backed multi-paper comparison matrix covering methods, datasets, metrics, and research gaps.',
+            output: 'Markdown comparison matrix saved under 02-Notes/ with [p.N] citations.',
+            completion: 'All selected literature notes compared with explicit citations and open gaps.',
+            outputMode: 'markdown',
+            executionMode: 'dag',
+            inputFields: [
+              {
+                name: 'topic',
+                type: 'text',
+                required: false,
+                placeholder: 'e.g. Long-context attention methods',
+              },
+            ],
+            steps: [
+              {
+                id: 'gather_notes',
+                title: 'Collect literature notes',
+                kind: 'instruction',
+                instruction:
+                  'Search 02-Notes/ and sibling *.notes.md files in 01-Papers/ matching the requested topic (or the 5-10 most recent papers). Extract each paper title, year, method, benchmark datasets, headline metrics, and limitations with [p.N] anchors.',
+              },
+              {
+                id: 'build_matrix',
+                title: 'Synthesize comparison matrix',
+                kind: 'instruction',
+                instruction:
+                  'Construct a clean GFM Markdown comparison table contrasting methods, datasets, metrics, strengths, and limitations across the gathered papers. Never fabricate numbers or citations.',
+              },
+              {
+                id: 'highlight_gaps',
+                title: 'Identify open research gaps',
+                kind: 'instruction',
+                instruction:
+                  'Summarize 3-5 concrete open research gaps and follow-up experiment hypotheses grounded in the matrix, and save the finished synthesis into 02-Notes/.',
+              },
+            ],
+            edges: [
+              { from: 'gather_notes', to: 'build_matrix' },
+              { from: 'build_matrix', to: 'highlight_gaps' },
+            ],
+          },
+        ],
       },
       {
         id: 'semester',
@@ -321,6 +368,53 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
         },
         botRoleAddendum:
           'When coaching coursework or exam prep, prefer Socratic hints grounded in course slides and mistake notes instead of handing out full homework answers immediately.',
+        overlayFlows: [
+          {
+            key: 'exam-review-mistake-quiz',
+            name: 'Exam Review & Mistake Quiz',
+            description: 'Compile core course concepts and weak mistakes into a Socratic exam prep quiz.',
+            goal: 'Prepare a targeted exam review sheet and Socratic self-test quiz from 01-Courses/ and 03-Mistakes/.',
+            output: 'Concise exam review summary and interactive practice questions with hidden solution hints.',
+            completion: 'All weak mistake cards and core lecture formulas covered with citations.',
+            outputMode: 'markdown',
+            executionMode: 'dag',
+            inputFields: [
+              {
+                name: 'course',
+                type: 'text',
+                required: false,
+                placeholder: 'Optional course name filter',
+              },
+            ],
+            steps: [
+              {
+                id: 'collect_weak_spots',
+                title: 'Gather weak mistakes & slides',
+                kind: 'instruction',
+                instruction:
+                  'Search 03-Mistakes/ for notes with confidence:low or confidence:mid and cross-reference corresponding lecture outlines in 01-Courses/ (filtering by course if provided).',
+              },
+              {
+                id: 'distill_concepts',
+                title: 'Distill high-yield concepts',
+                kind: 'instruction',
+                instruction:
+                  'Organize key definitions, formulas (LaTeX), common pitfalls, and proof strategies into a focused review guide in 04-Exams/.',
+              },
+              {
+                id: 'generate_quiz',
+                title: 'Generate Socratic self-test quiz',
+                kind: 'instruction',
+                instruction:
+                  'Write 5-8 graduated practice questions targeting the weakest topics, providing Socratic first-step hints before full worked solutions.',
+              },
+            ],
+            edges: [
+              { from: 'collect_weak_spots', to: 'distill_concepts' },
+              { from: 'distill_concepts', to: 'generate_quiz' },
+            ],
+          },
+        ],
       },
     ],
     automations: {
@@ -565,6 +659,73 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
         },
         botRoleAddendum:
           'For long-form fiction, always check `.tidehand/memory/` and multi-term `project_search` before drafting or reviewing chapters; propose canon changes via `project_memory_propose` rather than silently altering established lore.',
+        overlayFlows: [
+          {
+            key: 'novel-chapter-editorial-loop',
+            name: 'Outline → Draft → Human Review → Continuity Check → Polish',
+            description: 'Structured chapter drafting and canon-safe editorial loop with explicit human review gate.',
+            goal: 'Take a chapter from beat outline through drafting, human review approval, continuity verification, and final prose polish.',
+            output: 'Revised chapter draft in 04-Chapters/ plus continuity verification checklist.',
+            completion: 'Human reviewer approved the draft, continuity checks passed, and prose is polished.',
+            outputMode: 'markdown',
+            executionMode: 'dag',
+            inputFields: [
+              {
+                name: 'chapterBrief',
+                type: 'textarea',
+                required: false,
+                placeholder: 'Chapter number, POV character, scene goal, and key beats',
+              },
+            ],
+            steps: [
+              {
+                id: 'outline_beats',
+                title: 'Outline chapter beats',
+                kind: 'instruction',
+                instruction:
+                  'Read .tidehand/memory/MEMORY.md, relevant 01-Bible/ lore, 02-Characters/ sheets, and 03-Outline/foreshadowing.csv. Produce a tight scene-by-scene beat sheet for the target chapter.',
+              },
+              {
+                id: 'draft_chapter',
+                title: 'Draft chapter prose',
+                kind: 'instruction',
+                instruction:
+                  'Draft or revise the chapter in 04-Chapters/ following the approved beats, POV constraints, and established character voices.',
+                repeatable: true,
+                maxIterations: 3,
+              },
+              {
+                id: 'human_review',
+                title: 'Human editorial review',
+                kind: 'approval',
+                instruction:
+                  'Pause for the author to review pacing, dialogue, and scene direction before continuity check and polish.',
+                approvalPrompt:
+                  'Review the chapter draft. Approve to continue to Continuity Check & Polish, or request revisions.',
+              },
+              {
+                id: 'continuity_check',
+                title: 'Continuity & canon audit',
+                kind: 'instruction',
+                instruction:
+                  'Audit the drafted chapter against 01-Bible/, 02-Characters/, timeline, and 03-Outline/foreshadowing.csv. Flag any contradictions and propose canon updates via project_memory_propose.',
+              },
+              {
+                id: 'polish_prose',
+                title: 'Final editorial polish',
+                kind: 'instruction',
+                instruction:
+                  'Tighten rhythm, sensory precision, and clarity while preserving the author voice and resolving any flagged continuity issues.',
+              },
+            ],
+            edges: [
+              { from: 'outline_beats', to: 'draft_chapter' },
+              { from: 'draft_chapter', to: 'human_review' },
+              { from: 'human_review', to: 'continuity_check' },
+              { from: 'continuity_check', to: 'polish_prose' },
+            ],
+          },
+        ],
       },
     ],
     recommendedBot: {
@@ -764,6 +925,55 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
         },
         botRoleAddendum:
           'When accompanying personal journaling, keep tone warm, restrained, and non-judgmental; preserve the user’s authentic voice, never invent memories, and never act as medical or psychological therapy.',
+        overlayFlows: [
+          {
+            key: 'monthly-reflection-theme-digest',
+            name: 'Monthly Reflection & Theme Digest',
+            description:
+              'Synthesize a month of daily journal entries into recurring themes, energy shifts, and grounded highlights.',
+            goal: 'Draft an evidence-backed monthly reflection from 01-Daily/ entries citing specific dates without inventing events.',
+            output: 'Monthly reflection note saved under 03-Reviews/.',
+            completion:
+              'All entries for the target month summarized with date citations and gentle next-month intentions.',
+            outputMode: 'markdown',
+            executionMode: 'dag',
+            inputFields: [
+              {
+                name: 'month',
+                type: 'text',
+                required: false,
+                placeholder: 'YYYY-MM (defaults to current month)',
+              },
+            ],
+            steps: [
+              {
+                id: 'gather_entries',
+                title: 'Gather monthly diary entries',
+                kind: 'instruction',
+                instruction:
+                  'Search 01-Daily/ for entries matching the target YYYY-MM month (defaulting to the current month). Record dates, mood/energy frontmatter values, and notable moments.',
+              },
+              {
+                id: 'extract_themes',
+                title: 'Identify themes & energy patterns',
+                kind: 'instruction',
+                instruction:
+                  'Group recurring themes, energizing habits, recurring drains, and meaningful turning points, citing exact entry dates.',
+              },
+              {
+                id: 'draft_reflection',
+                title: 'Write monthly reflection digest',
+                kind: 'instruction',
+                instruction:
+                  'Save a calm, restrained monthly reflection under 03-Reviews/ highlighting wins, lessons, and 2-3 gentle focus intentions for next month.',
+              },
+            ],
+            edges: [
+              { from: 'gather_entries', to: 'extract_themes' },
+              { from: 'extract_themes', to: 'draft_reflection' },
+            ],
+          },
+        ],
       },
     ],
     automations: {

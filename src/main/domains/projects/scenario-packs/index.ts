@@ -6,6 +6,13 @@ export {
   validateScenarioPackImportBundle,
 } from './executor';
 export {
+  exportSanitizedPackFlows,
+  materializeScenarioPackFlows,
+  resolveEffectivePackFlows,
+  validateImportFlowBlueprints,
+  type StoredPackFlowRecord,
+} from './flow-blueprints';
+export {
   createScenarioPackRegistry,
   toScenarioPackSummary,
   type ScenarioPackRegistry,

@@ -11,6 +11,7 @@ import {
 } from '../pdf-extract';
 
 export const PDF_SIDECAR_SCHEMA_VERSION = 1;
+export const PDF_LOW_TEXT_CHAR_THRESHOLD = 40;
 
 export interface PdfSidecarPagesV1 {
   version: 1;
@@ -21,6 +22,54 @@ export interface PdfSidecarPagesV1 {
   engine: 'pdftotext' | 'pdfjs' | 'builtin';
   truncated: boolean;
   extractedAt: number;
+  lowTextPages?: number[];
+  isScannedSuspected?: boolean;
+  ocrPageNumbers?: number[];
+  ocrUpdatedAt?: number;
+}
+
+export interface PdfOcrPageEntry {
+  page: number;
+  text: string;
+  engine: string;
+  ocrAt: number;
+}
+
+export interface PdfOcrPagesSidecarV1 {
+  version: 1;
+  sha256: string;
+  pages: Record<string, PdfOcrPageEntry>;
+  updatedAt: number;
+}
+
+/**
+ * Computes which 1-indexed pages have fewer than `PDF_LOW_TEXT_CHAR_THRESHOLD` non-whitespace
+ * characters and whether the PDF is likely a scanned document (>= 50% low-text pages).
+ */
+export function computePdfLowTextMetrics(
+  pages: readonly PdfPageEntry[],
+  pageCount: number,
+): { lowTextPages: number[]; isScannedSuspected: boolean } {
+  const totalPages = Math.max(0, Math.floor(pageCount));
+  if (totalPages === 0) {
+    return { lowTextPages: [], isScannedSuspected: false };
+  }
+  const byPage = new Map<number, PdfPageEntry>();
+  for (const p of pages) {
+    if (p && typeof p.page === 'number') byPage.set(p.page, p);
+  }
+  const lowTextPages: number[] = [];
+  for (let p = 1; p <= totalPages; p += 1) {
+    const entry = byPage.get(p);
+    const trimmedLen = entry ? entry.text.replace(/\s+/g, '').length : 0;
+    if (trimmedLen < PDF_LOW_TEXT_CHAR_THRESHOLD) {
+      lowTextPages.push(p);
+    }
+  }
+  return {
+    lowTextPages,
+    isScannedSuspected: lowTextPages.length / totalPages >= 0.5,
+  };
 }
 
 function sanitizePathSegment(raw: string, label: string): string {
@@ -48,6 +97,14 @@ export function projectPdfParsedDir(dataRoot: string, projectId: string, fileSha
  */
 export function projectPdfPagesJsonPath(dataRoot: string, projectId: string, fileSha256: string): string {
   return join(projectPdfParsedDir(dataRoot, projectId, fileSha256), 'pages.json');
+}
+
+/**
+ * Returns the host-only `ocr-pages.json` path for cached Vision OCR text of scanned PDF pages.
+ * Strictly stored under host `dataRoot` — never inside the user's project directory.
+ */
+export function projectPdfOcrPagesJsonPath(dataRoot: string, projectId: string, fileSha256: string): string {
+  return join(projectPdfParsedDir(dataRoot, projectId, fileSha256), 'ocr-pages.json');
 }
 
 /**
@@ -125,6 +182,105 @@ export function readCachedProjectPdfSidecar(
   }
 }
 
+export function readCachedProjectPdfOcrSidecar(
+  dataRoot: string,
+  projectId: string,
+  fileSha256: string,
+): PdfOcrPagesSidecarV1 | null {
+  try {
+    const filePath = projectPdfOcrPagesJsonPath(dataRoot, projectId, fileSha256);
+    if (!existsSync(filePath)) return null;
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (
+      obj.version !== PDF_SIDECAR_SCHEMA_VERSION ||
+      typeof obj.sha256 !== 'string' ||
+      obj.sha256.toLowerCase() !== fileSha256.toLowerCase() ||
+      !obj.pages ||
+      typeof obj.pages !== 'object' ||
+      Array.isArray(obj.pages)
+    ) {
+      return null;
+    }
+    return parsed as PdfOcrPagesSidecarV1;
+  } catch {
+    return null;
+  }
+}
+
+export function writeProjectPdfOcrPagesAtomic(
+  dataRoot: string,
+  projectId: string,
+  fileSha256: string,
+  ocrSidecar: PdfOcrPagesSidecarV1,
+): string {
+  const targetPath = projectPdfOcrPagesJsonPath(dataRoot, projectId, fileSha256);
+  const dir = join(targetPath, '..');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmpPath, JSON.stringify(ocrSidecar), { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+    return targetPath;
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort tmp cleanup.
+    }
+    throw err;
+  }
+}
+
+/**
+ * Overlays cached OCR page text onto a base PDF sidecar and refreshes `lowTextPages` /
+ * `isScannedSuspected` metrics so FTS5 and `docs_inspect_pdf` immediately see OCR content.
+ */
+export function mergePdfSidecarWithOcr(
+  sidecar: PdfSidecarPagesV1,
+  ocrSidecar: PdfOcrPagesSidecarV1 | null | undefined,
+): PdfSidecarPagesV1 {
+  const byPage = new Map<number, PdfPageEntry>();
+  for (const p of sidecar.pages) {
+    byPage.set(p.page, { ...p });
+  }
+  const ocrPageNumbers: number[] = [];
+  if (ocrSidecar?.pages) {
+    for (const entry of Object.values(ocrSidecar.pages)) {
+      if (!entry || typeof entry.page !== 'number' || typeof entry.text !== 'string') continue;
+      const cleanOcr = entry.text.trim();
+      if (!cleanOcr) continue;
+      ocrPageNumbers.push(entry.page);
+      const prev = byPage.get(entry.page);
+      const prevTrimmed = prev?.text.trim() ?? '';
+      // Prefer OCR text when the raw PDF text layer is sparse; append otherwise so no native text is lost.
+      const mergedText =
+        prevTrimmed.replace(/\s+/g, '').length < PDF_LOW_TEXT_CHAR_THRESHOLD
+          ? cleanOcr
+          : prevTrimmed.includes(cleanOcr)
+            ? prevTrimmed
+            : `${prevTrimmed}\n\n${cleanOcr}`;
+      byPage.set(entry.page, {
+        page: entry.page,
+        text: mergedText,
+        charCount: mergedText.length,
+      });
+    }
+  }
+  ocrPageNumbers.sort((a, b) => a - b);
+  const mergedPages = [...byPage.values()].sort((a, b) => a.page - b.page);
+  const metrics = computePdfLowTextMetrics(mergedPages, sidecar.pageCount);
+  return {
+    ...sidecar,
+    pages: mergedPages,
+    lowTextPages: metrics.lowTextPages,
+    isScannedSuspected: metrics.isScannedSuspected,
+    ...(ocrPageNumbers.length > 0 ? { ocrPageNumbers } : {}),
+    ...(ocrSidecar?.updatedAt ? { ocrUpdatedAt: ocrSidecar.updatedAt } : {}),
+  };
+}
+
 function writeSidecarAtomic(targetPath: string, sidecar: PdfSidecarPagesV1): void {
   const dir = join(targetPath, '..');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -152,9 +308,13 @@ export async function getOrExtractProjectPdfSidecar(params: {
   extractOptions?: ExtractPdfPagesOptions;
 }): Promise<PdfSidecarPagesV1> {
   const fileSha256 = computeBoundedPdfSha256(params.filePath);
+  const ocrSidecar =
+    params.dataRoot && params.projectId
+      ? readCachedProjectPdfOcrSidecar(params.dataRoot, params.projectId, fileSha256)
+      : null;
   if (params.dataRoot && params.projectId) {
     const cached = readCachedProjectPdfSidecar(params.dataRoot, params.projectId, fileSha256);
-    if (cached) return cached;
+    if (cached) return mergePdfSidecarWithOcr(cached, ocrSidecar);
   }
 
   const extracted = await extractPdfPages(params.filePath, {
@@ -162,6 +322,7 @@ export async function getOrExtractProjectPdfSidecar(params: {
     ...params.extractOptions,
   });
 
+  const baseMetrics = computePdfLowTextMetrics(extracted.pages, extracted.pageCount);
   const sidecar: PdfSidecarPagesV1 = {
     version: PDF_SIDECAR_SCHEMA_VERSION,
     sha256: extracted.sha256,
@@ -171,6 +332,8 @@ export async function getOrExtractProjectPdfSidecar(params: {
     engine: extracted.engine,
     truncated: extracted.truncated,
     extractedAt: Date.now(),
+    lowTextPages: baseMetrics.lowTextPages,
+    isScannedSuspected: baseMetrics.isScannedSuspected,
   };
 
   if (params.dataRoot && params.projectId) {
@@ -182,5 +345,5 @@ export async function getOrExtractProjectPdfSidecar(params: {
     }
   }
 
-  return sidecar;
+  return mergePdfSidecarWithOcr(sidecar, ocrSidecar);
 }

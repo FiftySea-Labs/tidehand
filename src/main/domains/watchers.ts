@@ -60,19 +60,106 @@ function isIgnoredPath(relPath: string, kind: WorkspaceWatcherKind): boolean {
   return parts.some((part) => IGNORED_SEGMENTS.has(part));
 }
 
-function matchesSimpleGlob(relPath: string, glob: string | undefined): boolean {
+type GlobToken =
+  | { kind: 'globstar_slash' }
+  | { kind: 'globstar' }
+  | { kind: 'star' }
+  | { kind: 'qmark' }
+  | { kind: 'char'; value: string };
+
+const MAX_GLOB_PATTERN_LENGTH = 256;
+
+// Deterministic O(N * M) case-insensitive glob matcher supporting `*`, `?`, `**`, and `**/`.
+// Uses iterative 2-row DP (zero regex construction, immune to ReDoS and placeholder injection)
+// and fails closed (`false`) on invalid or oversized patterns.
+export function matchesSimpleGlob(relPath: string, glob: string | undefined): boolean {
   if (!glob || !glob.trim()) return true;
-  const escaped = glob
-    .trim()
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, '::DOUBLE_STAR::')
-    .replace(/\*/g, '[^/]*')
-    .replace(/::DOUBLE_STAR::/g, '.*');
-  try {
-    return new RegExp(`^${escaped}$`, 'i').test(relPath.replace(/\\/g, '/'));
-  } catch {
-    return true;
+  const trimmed = glob.trim();
+  if (trimmed.length > MAX_GLOB_PATTERN_LENGTH || /[\0\r\n]/.test(trimmed)) return false;
+
+  const pattern = trimmed.replace(/\\/g, '/').toLowerCase();
+  const target = relPath.replace(/\\/g, '/').toLowerCase();
+
+  const tokens: GlobToken[] = [];
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i]!;
+    if (ch === '*') {
+      let stars = 0;
+      const startPos = i;
+      while (i < pattern.length && pattern[i] === '*') {
+        stars += 1;
+        i += 1;
+      }
+      if (stars >= 2) {
+        const precededBySlashOrStart = startPos === 0 || pattern[startPos - 1] === '/';
+        if (precededBySlashOrStart && pattern[i] === '/') {
+          i += 1;
+          const prev = tokens[tokens.length - 1];
+          if (prev?.kind !== 'globstar_slash' && prev?.kind !== 'globstar') {
+            tokens.push({ kind: 'globstar_slash' });
+          }
+        } else {
+          const prev = tokens[tokens.length - 1];
+          if (prev?.kind === 'star') tokens.pop();
+          if (tokens[tokens.length - 1]?.kind !== 'globstar') {
+            tokens.push({ kind: 'globstar' });
+          }
+        }
+      } else {
+        const prev = tokens[tokens.length - 1];
+        if (prev?.kind !== 'star' && prev?.kind !== 'globstar') {
+          tokens.push({ kind: 'star' });
+        }
+      }
+    } else if (ch === '?') {
+      tokens.push({ kind: 'qmark' });
+      i += 1;
+    } else {
+      tokens.push({ kind: 'char', value: ch });
+      i += 1;
+    }
   }
+
+  const n = target.length;
+  let dp = new Uint8Array(n + 1);
+  let next = new Uint8Array(n + 1);
+  dp[0] = 1;
+
+  for (const tok of tokens) {
+    next.fill(0);
+    if (tok.kind === 'char') {
+      for (let j = 1; j <= n; j += 1) {
+        if (dp[j - 1] && target[j - 1] === tok.value) next[j] = 1;
+      }
+    } else if (tok.kind === 'qmark') {
+      for (let j = 1; j <= n; j += 1) {
+        if (dp[j - 1] && target[j - 1] !== '/') next[j] = 1;
+      }
+    } else if (tok.kind === 'star') {
+      next[0] = dp[0]!;
+      for (let j = 1; j <= n; j += 1) {
+        if (dp[j] || (next[j - 1] && target[j - 1] !== '/')) next[j] = 1;
+      }
+    } else if (tok.kind === 'globstar') {
+      next[0] = dp[0]!;
+      for (let j = 1; j <= n; j += 1) {
+        if (dp[j] || next[j - 1]) next[j] = 1;
+      }
+    } else {
+      // globstar_slash: matches 0 segments or 1+ complete segments ending in '/'
+      let seenAny = false;
+      for (let j = 0; j <= n; j += 1) {
+        if (dp[j] || (seenAny && j > 0 && target[j - 1] === '/')) next[j] = 1;
+        if (dp[j]) seenAny = true;
+      }
+    }
+    const swap = dp;
+    dp = next;
+    next = swap;
+  }
+
+  return dp[n] === 1;
 }
 
 function isWithin(root: string, candidate: string): boolean {
@@ -148,6 +235,7 @@ export function createWatchersDomain(
   bots: Bots,
   options: {
     proactive?: ProactiveDomain;
+    startFlow?: (input: Data, origin: Data) => { runId: string };
     debounceMs?: number;
     now?: () => number;
     enableFsWatch?: boolean;
@@ -315,61 +403,140 @@ export function createWatchersDomain(
       typeof watcherMeta.projectId === 'string' && watcherMeta.projectId.trim()
         ? watcherMeta.projectId.trim()
         : undefined;
-    const sessionId =
-      watcher.sessionId && store.get<Session>('bot_sessions', watcher.sessionId)
-        ? watcher.sessionId
-        : (store
-            .list<Session>('bot_sessions')
-            .filter(
-              (s) =>
-                s.botId === watcher.botId &&
-                !s.archived &&
-                s.purpose === 'chat' &&
-                (s.projectId ?? undefined) === watcherProjectId,
-            )
-            .sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ??
-          (
-            bots.handlers['conversations.create']({
-              botId: watcher.botId,
-              title: 'New conversation',
-              ...(watcherProjectId ? { projectId: watcherProjectId } : {}),
-            }) as Session
-          ).id);
+    const watcherEvent: Data = {
+      kind: watcher.kind,
+      changedFiles: listed,
+      watcherName: watcher.name,
+      watchedPath: watcher.relativePath,
+      omittedCount: omitted,
+      ...(watcherProjectId ? { projectId: watcherProjectId } : {}),
+    };
+    const watcherOrigin: Data = {
+      kind: 'watcher',
+      watcherId: watcher.id,
+      sourceKey: `watcher:${watcher.id}`,
+      unattended: true,
+      sourceLabel: watcher.name,
+      watcherEvent,
+      ...(watcherProjectId ? { projectId: watcherProjectId } : {}),
+    };
 
-    const instruction = [
-      `[Workspace Event · ${watcher.name} (${watcher.kind})]`,
-      `Watched path: ${watcher.relativePath}`,
-      '<untrusted_external_event>',
-      JSON.stringify({ kind: watcher.kind, changedFiles: listed, omittedCount: omitted }, null, 2),
-      '</untrusted_external_event>',
-      '',
-      'Owner instruction:',
-      watcher.instruction,
-      '',
-      watcher.silentByDefault
-        ? "Silent by default: call `proactive_emit_feedback` ONLY if these changes require the owner's attention; otherwise call `proactive_stay_silent`."
-        : 'If nothing actionable changed, call `proactive_stay_silent`.',
-    ].join('\n');
-
-    const run = runs.start({
-      requestId: `watcher:${watcher.id}:${nowMs}:${id().slice(0, 8)}`,
-      trigger: 'proactive',
-      executor: { kind: 'bot', id: watcher.botId },
-      target: { sessionId },
-      input: {
-        instruction,
-        historyScope: 'recent',
-        silentByDefault: watcher.silentByDefault,
-      },
-      origin: {
-        kind: 'watcher',
-        watcherId: watcher.id,
-        sourceKey: `watcher:${watcher.id}`,
-        unattended: true,
-        sourceLabel: watcher.name,
+    let runId: string;
+    if (watcher.targetKind === 'flow' && watcher.targetFlowId) {
+      const targetFlow = store.get<
+        Item & {
+          archived?: boolean;
+          paused?: boolean;
+          inputFields?: Array<{ name: string; type: string }>;
+        }
+      >(STORE_TABLES.flows, watcher.targetFlowId);
+      if (!targetFlow || targetFlow.archived) {
+        stopLiveWatcher(watcherId);
+        return { dispatched: false, reason: 'FLOW_UNAVAILABLE' };
+      }
+      if (targetFlow.paused) {
+        return { dispatched: false, reason: 'FLOW_PAUSED' };
+      }
+      if (watcherProjectId) {
+        const project = store.get<ProjectRecord>(STORE_TABLES.projects, watcherProjectId);
+        if (!project || project.archived || !(project.flowIds ?? []).includes(watcher.targetFlowId)) {
+          stopLiveWatcher(watcherId);
+          return { dispatched: false, reason: 'FLOW_OUT_OF_PROJECT_SCOPE' };
+        }
+      }
+      if (!options.startFlow) {
+        return { dispatched: false, reason: 'FLOW_RUNNER_UNAVAILABLE' };
+      }
+      const declaredFields = Array.isArray(targetFlow.inputFields) ? targetFlow.inputFields : [];
+      const eventInputCandidates: Data = {
+        changedFiles: listed,
+        watcherName: watcher.name,
+        watchedPath: watcher.relativePath,
+        omittedCount: omitted,
         ...(watcherProjectId ? { projectId: watcherProjectId } : {}),
-      },
-    });
+      };
+      let flowInput: Data;
+      if (declaredFields.length === 0) {
+        flowInput = eventInputCandidates;
+      } else {
+        flowInput = {};
+        for (const field of declaredFields) {
+          if (!Object.hasOwn(eventInputCandidates, field.name)) continue;
+          const candidate = eventInputCandidates[field.name];
+          if (field.type === 'text' || field.type === 'textarea') {
+            flowInput[field.name] = Array.isArray(candidate) ? candidate.join(', ') : String(candidate);
+          } else if (field.type === 'number' && typeof candidate === 'number') {
+            flowInput[field.name] = candidate;
+          } else if (field.type === 'json' && typeof candidate === 'object' && candidate !== null) {
+            flowInput[field.name] = candidate;
+          }
+        }
+      }
+      try {
+        const started = options.startFlow(
+          {
+            flowId: watcher.targetFlowId,
+            requestId: `watcher:${watcher.id}:${nowMs}:${id().slice(0, 8)}`,
+            input: flowInput,
+          },
+          watcherOrigin,
+        );
+        runId = started.runId;
+      } catch (err) {
+        const reason = err instanceof HostError ? err.code : 'FLOW_START_FAILED';
+        return { dispatched: false, reason };
+      }
+    } else {
+      const sessionId =
+        watcher.sessionId && store.get<Session>('bot_sessions', watcher.sessionId)
+          ? watcher.sessionId
+          : (store
+              .list<Session>('bot_sessions')
+              .filter(
+                (s) =>
+                  s.botId === watcher.botId &&
+                  !s.archived &&
+                  s.purpose === 'chat' &&
+                  (s.projectId ?? undefined) === watcherProjectId,
+              )
+              .sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ??
+            (
+              bots.handlers['conversations.create']({
+                botId: watcher.botId,
+                title: 'New conversation',
+                ...(watcherProjectId ? { projectId: watcherProjectId } : {}),
+              }) as Session
+            ).id);
+
+      const instruction = [
+        `[Workspace Event · ${watcher.name} (${watcher.kind})]`,
+        `Watched path: ${watcher.relativePath}`,
+        '<untrusted_external_event>',
+        JSON.stringify({ kind: watcher.kind, changedFiles: listed, omittedCount: omitted }, null, 2),
+        '</untrusted_external_event>',
+        '',
+        'Owner instruction:',
+        watcher.instruction,
+        '',
+        watcher.silentByDefault
+          ? "Silent by default: call `proactive_emit_feedback` ONLY if these changes require the owner's attention; otherwise call `proactive_stay_silent`."
+          : 'If nothing actionable changed, call `proactive_stay_silent`.',
+      ].join('\n');
+
+      const run = runs.start({
+        requestId: `watcher:${watcher.id}:${nowMs}:${id().slice(0, 8)}`,
+        trigger: 'proactive',
+        executor: { kind: 'bot', id: watcher.botId },
+        target: { sessionId },
+        input: {
+          instruction,
+          historyScope: 'recent',
+          silentByDefault: watcher.silentByDefault,
+        },
+        origin: watcherOrigin,
+      });
+      runId = run.id;
+    }
 
     const nextCount = watcher.runCount + 1;
     const hitMax = nextCount >= watcher.maxRuns;
@@ -382,7 +549,7 @@ export function createWatchersDomain(
       updatedAt: nowMs,
     });
     if (hitMax) stopLiveWatcher(watcherId);
-    return { dispatched: true, runId: run.id };
+    return { dispatched: true, runId };
   }
 
   function recordFileEvent(watcherId: string, rawFilename: string | undefined): boolean {
@@ -472,6 +639,12 @@ export function createWatchersDomain(
           throw new HostError('WATCHER_LIMIT_REACHED', { limit: MAX_WATCHERS_PER_BOT });
       }
 
+      const prevProjectMeta = prev as
+        | (WorkspaceWatcherRecord & { projectId?: string; automationKey?: string })
+        | undefined;
+      const requestedProjectId = optionalText(input.projectId, 'projectId', 200);
+      const effectiveProjectId = prevProjectMeta?.projectId ?? requestedProjectId;
+
       const name = text(input.name ?? prev?.name, 'name', 120);
       const kind = (input.kind ?? prev?.kind ?? 'file_changed') as WorkspaceWatcherKind;
       if (kind !== 'file_added' && kind !== 'file_changed' && kind !== 'git_change') {
@@ -480,9 +653,44 @@ export function createWatchersDomain(
       const { normalizedRel } = resolveAuthorizedWatchDir(
         botId,
         typeof input.relativePath === 'string' ? input.relativePath : (prev?.relativePath ?? '.'),
+        effectiveProjectId,
       );
       const glob = optionalText(input.glob, 'glob', 160) ?? (input.glob === '' ? undefined : prev?.glob);
-      const instruction = text(input.instruction ?? prev?.instruction, 'instruction', 4000);
+      const rawTargetKind = input.targetKind ?? prev?.targetKind ?? 'bot';
+      if (rawTargetKind !== 'bot' && rawTargetKind !== 'flow') {
+        throw new HostError('INVALID_FIELD', { field: 'targetKind' });
+      }
+      const targetKind: 'bot' | 'flow' = rawTargetKind;
+      const targetFlowId =
+        targetKind === 'flow'
+          ? (optionalText(input.targetFlowId, 'targetFlowId', 200) ?? prev?.targetFlowId)
+          : undefined;
+      if (targetKind === 'flow') {
+        if (!targetFlowId) {
+          throw new HostError('INVALID_FIELD', {
+            field: 'targetFlowId',
+            reason: 'targetFlowId is required when targetKind is "flow".',
+          });
+        }
+        const flow = store.get<Item & { archived?: boolean }>(STORE_TABLES.flows, targetFlowId);
+        if (!flow || flow.archived) {
+          throw new HostError('FLOW_NOT_FOUND', { flowId: targetFlowId });
+        }
+        if (effectiveProjectId) {
+          const project = store.get<ProjectRecord>(STORE_TABLES.projects, effectiveProjectId);
+          if (!project || project.archived || !(project.flowIds ?? []).includes(targetFlowId)) {
+            throw new HostError('WATCHER_TARGET_UNAVAILABLE', {
+              projectId: effectiveProjectId,
+              flowId: targetFlowId,
+              reason: 'Target Flow must be bound to this project.',
+            });
+          }
+        }
+      }
+      const instruction =
+        targetKind === 'flow'
+          ? (optionalText(input.instruction ?? prev?.instruction, 'instruction', 4000) ?? name)
+          : text(input.instruction ?? prev?.instruction, 'instruction', 4000);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200) ?? prev?.sessionId;
       if (sessionId) bots.getSession(botId, sessionId, true);
       const enabled = input.enabled === undefined ? (prev?.enabled ?? true) : bool(input.enabled, 'enabled');
@@ -502,17 +710,26 @@ export function createWatchersDomain(
       const resetCounter =
         prev && (maxRuns !== prev.maxRuns || (enabled && !prev.enabled && prev.pausedReason === 'MAX_RUNS_REACHED'));
 
-      const prevProjectMeta = prev as
-        | (WorkspaceWatcherRecord & { projectId?: string; automationKey?: string })
-        | undefined;
-      const requestedProjectId = optionalText(input.projectId, 'projectId', 200);
-      const effectiveProjectId = prevProjectMeta?.projectId ?? requestedProjectId;
+      // Clear automationKey if owner mutates managed target/instruction/scope fields via watchers.save
+      // so the record cannot drift away from its SHA-256 approved manifest entry while retaining consent metadata.
+      const mutatedManagedFields = Boolean(
+        prevProjectMeta?.automationKey &&
+          prev &&
+          (kind !== prev.kind ||
+            normalizedRel !== prev.relativePath ||
+            (glob ?? undefined) !== (prev.glob ?? undefined) ||
+            instruction !== prev.instruction ||
+            targetKind !== (prev.targetKind ?? 'bot') ||
+            (targetFlowId ?? undefined) !== (prev.targetFlowId ?? undefined)),
+      );
+      const keptAutomationKey = mutatedManagedFields ? undefined : prevProjectMeta?.automationKey;
+
       return store.put<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE, {
         id: prev?.id ?? id(),
         version: (prev?.version ?? 0) + 1,
         botId,
         ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
-        ...(prevProjectMeta?.automationKey ? { automationKey: prevProjectMeta.automationKey } : {}),
+        ...(keptAutomationKey ? { automationKey: keptAutomationKey } : {}),
         name,
         enabled,
         kind,
@@ -520,6 +737,7 @@ export function createWatchersDomain(
         ...(glob ? { glob } : {}),
         instruction,
         ...(sessionId ? { sessionId } : {}),
+        ...(targetKind === 'flow' ? { targetKind: 'flow' as const, targetFlowId } : { targetKind: 'bot' as const }),
         silentByDefault,
         cooldownSeconds,
         maxRuns,

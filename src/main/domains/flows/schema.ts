@@ -39,8 +39,31 @@ export function isScheduledOrWebhookFlowRun(run: Pick<Run, 'request'>): boolean 
   return (
     run.request.trigger === 'schedule' ||
     run.request.origin?.kind === 'schedule' ||
-    run.request.origin?.kind === 'webhook'
+    run.request.origin?.kind === 'webhook' ||
+    run.request.origin?.kind === 'watcher'
   );
+}
+
+export function isUnattendedFlowStart(trigger: unknown, origin?: Data): boolean {
+  return (
+    trigger === 'schedule' || origin?.kind === 'schedule' || origin?.kind === 'webhook' || origin?.kind === 'watcher'
+  );
+}
+
+export function formatWatcherEventBlock(origin?: Data): string | undefined {
+  if (
+    origin?.kind !== 'watcher' ||
+    !origin.watcherEvent ||
+    typeof origin.watcherEvent !== 'object' ||
+    Array.isArray(origin.watcherEvent)
+  ) {
+    return undefined;
+  }
+  const serialized = JSON.stringify(origin.watcherEvent, null, 2).replace(
+    /<\/untrusted_external_event>/gi,
+    '</untrusted_external_event_escaped>',
+  );
+  return `Triggered by workspace watcher:\n<untrusted_external_event>\n${serialized}\n</untrusted_external_event>`;
 }
 
 export function normalizeWorkspacePath(value: unknown, options?: { dataRoot?: string }): string | undefined {
@@ -184,6 +207,7 @@ export function prepareFlowInputFields(
   const allowExternalDirectory =
     options?.isNonOwner !== true &&
     origin?.kind !== 'webhook' &&
+    origin?.kind !== 'watcher' &&
     !(origin?.kind === 'channel' && origin?.isOwner !== true);
   const entries = flow.inputFields
     .map((field) => {
