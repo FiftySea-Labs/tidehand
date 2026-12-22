@@ -110,7 +110,9 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  min-width: min(520px, 82vw);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .project-compile-row {
@@ -434,4 +436,44 @@
   padding-left: 10px;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* Prevent split-view file toolbar overflow into adjacent ProjectChatPane */
+.project-file-stage {
+  overflow: hidden;
+}
+
+.project-file-toolbar {
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.project-file-crumb {
+  min-width: 56px;
+}
+
+@container (max-width: 760px) {
+  .project-file-actions {
+    gap: 3px;
+  }
+
+  .project-file-actions .icon-button {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+  }
+
+  .project-file-actions .project-ghost-btn {
+    padding: 4px 6px;
+    gap: 3px;
+  }
+
+  .project-file-actions .project-ghost-btn > span:not(.icon) {
+    display: none;
+  }
+
+  .project-file-actions .project-tab-btn {
+    padding: 3px 7px;
+    font-size: 11.5px;
+  }
 }
