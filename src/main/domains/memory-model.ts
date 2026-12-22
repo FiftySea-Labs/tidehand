@@ -127,6 +127,33 @@ export function findActiveDuplicateMemory(
     );
 }
 
+export function buildMemberScopedMemoryBudget(
+  snap: {
+    items: Memory[];
+    allEssentialItems: Memory[];
+    essentialLimit: number;
+    pinnedLimit: number;
+  },
+  originPrincipalId: string,
+) {
+  const ownItems = snap.items.filter((r) => matchesMemoryOwnerScope(r, originPrincipalId));
+  const ownEssentials = snap.allEssentialItems.filter((r) => matchesMemoryOwnerScope(r, originPrincipalId));
+  const ownPinned = ownEssentials.filter((r) => r.pinned === true);
+  return {
+    essentialBytes: byteLengthOfMemories(ownEssentials),
+    essentialLimit: snap.essentialLimit,
+    essentialCount: ownEssentials.length,
+    pinnedBytes: byteLengthOfMemories(ownPinned),
+    pinnedLimit: snap.pinnedLimit,
+    pinnedCount: ownPinned.length,
+    expiredActiveCount: 0,
+    retiredCount: 0,
+    searchableCount: ownItems.length - ownEssentials.length,
+    totalActiveCount: ownItems.length,
+    latestUndoableBatch: null,
+  };
+}
+
 export type MemoryRevision = Memory & { memoryId: string };
 
 export type Candidate = Item & {

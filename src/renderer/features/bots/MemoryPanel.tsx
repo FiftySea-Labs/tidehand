@@ -685,6 +685,43 @@ export function MemoryPanel(props: { bot: Bot }) {
                       {tier() === 'essential' ? t('desktop.bots.moveToOnDemand') : t('desktop.bots.pinAlwaysOn')}
                     </span>
                   </button>
+                  <Show
+                    when={
+                      lifecycleSupported() &&
+                      (!remote.isRemote() || remote.activeHost()?.effectiveAcl?.isOwner === true) &&
+                      (!mem().ownerPrincipalId || mem().ownerPrincipalId === 'owner')
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="nav-link"
+                      data-testid="memory-share-toggle-btn"
+                      onClick={() => {
+                        const target = mem();
+                        const nextVis = target.visibility === 'shared' ? 'private' : 'shared';
+                        setRowMenu(undefined);
+                        void runRowAction(
+                          () =>
+                            invoke('memory.setVisibility', {
+                              botId: props.bot.id,
+                              id: target.id,
+                              expectedVersion: target.version,
+                              visibility: nextVis,
+                            }),
+                          t(
+                            nextVis === 'shared' ? 'desktop.bots.memorySharedToast' : 'desktop.bots.memoryPrivateToast',
+                          ),
+                        );
+                      }}
+                    >
+                      <Icon name="users" size="sm" />
+                      <span>
+                        {mem().visibility === 'shared'
+                          ? t('desktop.bots.memoryMakePrivate')
+                          : t('desktop.bots.memoryShareWithMembers')}
+                      </span>
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="nav-link"

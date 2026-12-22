@@ -66,13 +66,14 @@ export function createDelegatedRpcResultFilters(): Readonly<Record<string, RpcRe
     'settings.getOverview': {
       filter: (_ctx, _policy, _input, value) => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-        // Scrub owner-only provider/channel/data-path metadata when delegated strictly for `allowHostUpdates`.
+        // Strict allowlist projection for non-owners granted `allowHostUpdates`:
+        // never leak owner schedule names, host spend (`usage7d`), provider models, channels, or attention alerts.
         const raw = value as Record<string, unknown>;
         return {
-          ...raw,
-          providers: undefined,
-          channels: undefined,
-          dataRoot: undefined,
+          generatedAt: raw.generatedAt,
+          hostScope: raw.hostScope,
+          updates: raw.updates,
+          attention: [],
         };
       },
     },

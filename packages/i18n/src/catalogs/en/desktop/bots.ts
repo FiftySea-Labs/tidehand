@@ -460,4 +460,9 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.filesPreviewTruncated': 'Showing the first portion of this file (read-only).',
   'desktop.bots.worktreeActiveCount': '{count} active worktree(s)',
   'desktop.bots.newGitWorktree': 'New Git worktree',
+  'desktop.bots.memorySharedTag': 'Shared',
+  'desktop.bots.memoryShareWithMembers': 'Share with authorized members',
+  'desktop.bots.memoryMakePrivate': 'Make private',
+  'desktop.bots.memorySharedToast': 'Memory shared with authorized members',
+  'desktop.bots.memoryPrivateToast': 'Memory set to private',
 });

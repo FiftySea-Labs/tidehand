@@ -303,14 +303,14 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         VALID_APPROVAL_AUTHORITIES.has(rawCaps.approvalAuthority) &&
         rawCaps.approvalAuthority !== 'owner_full'
           ? rawCaps.approvalAuthority
-          : existing && input.preset === existing.preset && !input.capabilities
+          : existing && input.preset === existing.preset && !Object.hasOwn(rawCaps, 'approvalAuthority')
             ? existing.capabilities.approvalAuthority
             : base.capabilities.approvalAuthority;
 
       const memoryAccess: MemoryAccessMode =
         rawCaps.memoryAccess && VALID_MEMORY_ACCESS.has(rawCaps.memoryAccess)
           ? rawCaps.memoryAccess
-          : existing && input.preset === existing.preset && !input.capabilities
+          : existing && input.preset === existing.preset && !Object.hasOwn(rawCaps, 'memoryAccess')
             ? existing.capabilities.memoryAccess
             : base.capabilities.memoryAccess;
 
@@ -339,11 +339,13 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           | 'allowTrustedMode'
           | 'allowOverlayDirect'
           | 'allowHostUpdates',
-      ): boolean =>
-        rawCaps[key] ??
-        (input.capabilities
-          ? (base.capabilities[key] ?? false)
-          : (existing?.capabilities[key] ?? base.capabilities[key] ?? false));
+      ): boolean => {
+        if (Object.hasOwn(rawCaps, key) && typeof rawCaps[key] === 'boolean') return rawCaps[key] as boolean;
+        if (existing && input.preset === existing.preset) {
+          return existing.capabilities[key] ?? base.capabilities[key] ?? false;
+        }
+        return base.capabilities[key] ?? false;
+      };
 
       const capabilities: PrincipalAclPolicy['capabilities'] = {
         approvalAuthority,

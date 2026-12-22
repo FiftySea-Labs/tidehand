@@ -408,8 +408,8 @@ export async function prepareShellExecution(params: {
     ? (execution.prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
     : undefined;
 
-  // Under Owner 1:1 `trusted` mode (or non-owner explicitly granted BOTH `unsandboxed` Shell
-  // and `allowTrustedMode`), run directly in the host environment without process sandboxing.
+  // Under Owner 1:1 `trusted` mode, or when a non-owner is explicitly granted `shellAccess: 'unsandboxed'`,
+  // run directly in the host environment without process sandboxing.
   // Enabling `allowTrustedMode` alone NEVER disables `macos-seatbelt` when `shellAccess === 'sandboxed'`.
   const secondaryReadDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
   const skipProcessSandbox = (!nonOwner && trustedOwnerBypass) || (nonOwner && shellAccess === 'unsandboxed');

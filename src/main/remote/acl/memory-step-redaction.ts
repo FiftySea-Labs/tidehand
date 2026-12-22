@@ -1,5 +1,5 @@
 import type { Run } from '../../../shared/host';
-import { canAccessBotMemory, isOwnerPolicy } from './grants';
+import { canAccessBotMemory, isOwnerPolicy, resolveRunPrincipalId } from './grants';
 import type { PrincipalAclPolicy } from './types';
 
 const MEMORY_TOOL_NAMES = new Set([
@@ -74,7 +74,12 @@ export function canPolicyAccessRunMemory(
   if (isOwnerPolicy(policy)) return true;
   if (!run?.request?.executor) return false;
   if (run.request.executor.kind === 'bot' && typeof run.request.executor.id === 'string' && run.request.executor.id) {
-    return canAccessBotMemory(policy, run.request.executor.id);
+    if (!canAccessBotMemory(policy, run.request.executor.id)) return false;
+    // Under `member_isolated`, never expose Owner or other members' memory steps in shared sessions.
+    if (policy.capabilities.memoryAccess === 'member_isolated') {
+      return resolveRunPrincipalId(run as Run) === policy.id;
+    }
+    return true;
   }
   return false;
 }

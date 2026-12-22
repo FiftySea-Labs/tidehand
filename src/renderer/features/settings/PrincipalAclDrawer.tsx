@@ -1134,6 +1134,7 @@ export function PrincipalAclDrawer(props: {
 
               {/* Collapsible Advanced & High-Risk Permissions */}
               <AdvancedHighRiskSection
+                principalKey={selectedPrincipalId()}
                 capabilities={capabilities()}
                 onPatchCapabilities={patchCapabilities}
                 onRequestConfirm={(req) =>

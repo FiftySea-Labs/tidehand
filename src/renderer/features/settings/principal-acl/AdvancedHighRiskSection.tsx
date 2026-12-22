@@ -1,4 +1,4 @@
-import { createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import type { DelegatedEntityManagementGrants, ShellAccessMode } from '@tidehand/remote-protocol';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
@@ -12,6 +12,7 @@ import { countActiveHighRiskGrants, type PendingHighRiskConfirmation } from './a
  * All options default to OFF and require Tier 1 or Tier 2 modal confirmation when enabled.
  */
 export function AdvancedHighRiskSection(props: {
+  principalKey: string;
   capabilities: PrincipalAclPolicyView['capabilities'];
   onPatchCapabilities: (patch: Partial<PrincipalAclPolicyView['capabilities']>) => void;
   onRequestConfirm: (req: PendingHighRiskConfirmation) => void;
@@ -19,6 +20,12 @@ export function AdvancedHighRiskSection(props: {
   const { t } = usePreferences();
   const activeCount = () => countActiveHighRiskGrants(props.capabilities);
   const [expanded, setExpanded] = createSignal(activeCount() > 0);
+  createEffect(
+    () => props.principalKey,
+    () => {
+      setExpanded(countActiveHighRiskGrants(props.capabilities) > 0);
+    },
+  );
 
   const shellMode = (): ShellAccessMode => props.capabilities.shellAccess ?? 'none';
   const entityMgmt = (): DelegatedEntityManagementGrants => props.capabilities.entityManagement ?? {};
@@ -213,9 +220,11 @@ export function AdvancedHighRiskSection(props: {
                 <input
                   type="checkbox"
                   checked={entityMgmt().flows === true}
-                  onChange={(e) =>
-                    handleEntityMgmtToggle('flows', t('desktop.settingsRemote.manageFlows'), e.currentTarget.checked)
-                  }
+                  onChange={(e) => {
+                    const next = e.currentTarget.checked;
+                    if (next) e.currentTarget.checked = false;
+                    handleEntityMgmtToggle('flows', t('desktop.settingsRemote.manageFlows'), next);
+                  }}
                 />
                 <span>{t('desktop.settingsRemote.manageFlows')}</span>
               </label>
@@ -223,13 +232,11 @@ export function AdvancedHighRiskSection(props: {
                 <input
                   type="checkbox"
                   checked={entityMgmt().schedules === true}
-                  onChange={(e) =>
-                    handleEntityMgmtToggle(
-                      'schedules',
-                      t('desktop.settingsRemote.manageSchedules'),
-                      e.currentTarget.checked,
-                    )
-                  }
+                  onChange={(e) => {
+                    const next = e.currentTarget.checked;
+                    if (next) e.currentTarget.checked = false;
+                    handleEntityMgmtToggle('schedules', t('desktop.settingsRemote.manageSchedules'), next);
+                  }}
                 />
                 <span>{t('desktop.settingsRemote.manageSchedules')}</span>
               </label>
@@ -237,13 +244,11 @@ export function AdvancedHighRiskSection(props: {
                 <input
                   type="checkbox"
                   checked={entityMgmt().projects === true}
-                  onChange={(e) =>
-                    handleEntityMgmtToggle(
-                      'projects',
-                      t('desktop.settingsRemote.manageProjects'),
-                      e.currentTarget.checked,
-                    )
-                  }
+                  onChange={(e) => {
+                    const next = e.currentTarget.checked;
+                    if (next) e.currentTarget.checked = false;
+                    handleEntityMgmtToggle('projects', t('desktop.settingsRemote.manageProjects'), next);
+                  }}
                 />
                 <span>{t('desktop.settingsRemote.manageProjects')}</span>
               </label>
@@ -251,9 +256,11 @@ export function AdvancedHighRiskSection(props: {
                 <input
                   type="checkbox"
                   checked={entityMgmt().groups === true}
-                  onChange={(e) =>
-                    handleEntityMgmtToggle('groups', t('desktop.settingsRemote.manageGroups'), e.currentTarget.checked)
-                  }
+                  onChange={(e) => {
+                    const next = e.currentTarget.checked;
+                    if (next) e.currentTarget.checked = false;
+                    handleEntityMgmtToggle('groups', t('desktop.settingsRemote.manageGroups'), next);
+                  }}
                 />
                 <span>{t('desktop.settingsRemote.manageGroups')}</span>
               </label>

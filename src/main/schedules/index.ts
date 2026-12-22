@@ -354,8 +354,10 @@ export function createScheduler(
       ...(urgent ? { urgent: true } : {}),
       ...(channelDelivery ? { channelDelivery } : {}),
       ...(endAt !== undefined ? { endAt } : {}),
-      ...(previous?.ownerPrincipalId
-        ? { ownerPrincipalId: previous.ownerPrincipalId }
+      ...(previous
+        ? previous.ownerPrincipalId
+          ? { ownerPrincipalId: previous.ownerPrincipalId }
+          : {}
         : typeof (input.origin as { principalId?: unknown } | undefined)?.principalId === 'string' &&
             String((input.origin as { principalId: string }).principalId).trim() &&
             String((input.origin as { principalId: string }).principalId).trim() !== OWNER_PRINCIPAL_ID

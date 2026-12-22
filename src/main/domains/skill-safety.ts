@@ -40,6 +40,7 @@ export function isExecutableSkillCompanion(skillRoot: string, relPath: string): 
   if (ext && EXECUTABLE_SKILL_EXTENSIONS.has(ext)) return true;
   try {
     const stat = lstatSync(join(skillRoot, relPath));
+    if (stat.isSymbolicLink()) return true;
     if (stat.isFile() && (stat.mode & 0o111) !== 0) return true;
   } catch {
     // Fail closed if companion metadata cannot be inspected.
@@ -163,7 +164,13 @@ export function resolveNonOwnerSkillCandidates<
       .filter((b) => b.executor.kind === params.executor.kind && b.executor.id === params.executor.id)
       .map((b) => b.skillId),
   );
-  const requiredPins = params.requiredPins.filter((p) => boundIds.has(p.skillId));
+  const rootById = new Map(params.activeSkills.map((s) => [s.id, s.root]));
+  const requiredPins = params.requiredPins.filter((p) => {
+    if (!boundIds.has(p.skillId)) return false;
+    if (params.skillAccess === 'bound_all') return true;
+    const root = rootById.get(p.skillId);
+    return Boolean(root && isSafeSkillForNonOwner(p.skillId, root));
+  });
   const reqIds = new Set(requiredPins.map((p) => p.skillId));
   const catalogCandidates = params.activeSkills.filter(
     (r) =>

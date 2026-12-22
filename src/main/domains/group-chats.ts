@@ -885,7 +885,8 @@ export function createGroupChats(
         store.put<GroupChat>(GROUP_CHATS_TABLE, next);
 
         if (!previous) {
-          createSessionRecord(next.id, name, OWNER_PRINCIPAL_ID, 'shared');
+          const pid = resolveOriginPrincipal(input.origin as Data | undefined);
+          createSessionRecord(next.id, name, pid, pid === OWNER_PRINCIPAL_ID ? 'shared' : 'private');
         } else {
           if (previous.instructions !== next.instructions) bumpSessionEpochs(next.id);
           for (const id of removedMembers) groupTurnCtx.clearMember(next.id, id);
@@ -1010,9 +1011,8 @@ export function createGroupChats(
           lastActivityAt: now,
         });
 
-        const session = createSessionRecord(groupChat.id, name, OWNER_PRINCIPAL_ID, 'shared');
-
-        // Optional seed from recent 1:1 session messages without altering the original 1:1 session.
+        const pid = resolveOriginPrincipal(input.origin as Data | undefined);
+        const session = createSessionRecord(groupChat.id, name, pid, pid === OWNER_PRINCIPAL_ID ? 'shared' : 'private');
         const sourceSessionId = optionalText(input.sourceSessionId, 'sourceSessionId', 200);
         if (input.includeRecentSummary === true && sourceSessionId) {
           const origSess = store.get<BotSession>('bot_sessions', sourceSessionId);

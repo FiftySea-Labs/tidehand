@@ -24,6 +24,11 @@ function readTrimmed(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+function readStringArray(val: unknown): string[] | undefined {
+  if (!Array.isArray(val)) return undefined;
+  return val.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
+}
+
 function readScheduleOwner(rule: { ownerPrincipalId?: unknown } | undefined): string {
   return typeof rule?.ownerPrincipalId === 'string' && rule.ownerPrincipalId.trim()
     ? rule.ownerPrincipalId.trim()
@@ -37,7 +42,7 @@ export function isScheduleOwnedByPrincipal(
   return Boolean(rule && readScheduleOwner(rule) === policy.id);
 }
 
-export const evalSkillListForExecutorPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+export const evalSkillListForExecutorPolicy: RpcAclEvaluator = (_ctx, policy, input) => {
   if (resolveEffectiveSkillAccess(policy) === 'none') {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'skillAccess' } };
   }
@@ -61,12 +66,21 @@ export const evalHostUpdatesPolicy: RpcAclEvaluator = (_ctx, policy) => {
   return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'allowHostUpdates' } };
 };
 
-export const evalMemoryRecordReadPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+export const evalMemoryRecordReadPolicy: RpcAclEvaluator = (ctx, policy, input, action) => {
   const botId = ctx.readBotId(input);
   if (!botId || !isBotReadable(getBotGrantMode(policy, botId))) {
     return { allowed: false, code: 'BOT_NOT_FOUND' };
   }
   if (!canAccessBotMemory(policy, botId)) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'memoryAccess' } };
+  }
+  // Curation history & undo preview contain Owner BOT-wide memory text; never expose under `member_isolated`.
+  if (
+    policy.capabilities.memoryAccess === 'member_isolated' &&
+    (action === 'memory.curationHistory' ||
+      action === 'memory.previewUndoCurationBatch' ||
+      action === 'memory.curationSettings')
+  ) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'memoryAccess' } };
   }
   const memoryId = readTrimmed(input.memoryId) || readTrimmed(input.id);
@@ -149,14 +163,26 @@ export const evalScheduleSavePolicy: RpcAclEvaluator = (ctx, policy, input) => {
     : undefined;
   if (existing) {
     if (existing.deleted) return { allowed: false, code: 'SCHEDULE_NOT_FOUND' };
-    if (!canManageAllAuthorized && !isScheduleOwnedByPrincipal(policy, existing)) {
-      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SCHEDULE_OWNER_REQUIRED' } };
-    }
     if (!ctx.isScheduleReadable(policy, existing)) {
       return { allowed: false, code: 'SCHEDULE_NOT_FOUND' };
     }
+    const existingOwner = readScheduleOwner(existing);
+    if (!canManageAllAuthorized && existingOwner !== policy.id) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SCHEDULE_OWNER_REQUIRED' } };
+    }
+    // Even with `entityManagement.schedules`, non-owners cannot rewrite Owner-owned schedule instructions/inputs
+    // (which would execute with Owner privileges on the next cron tick).
+    if (existingOwner === OWNER_PRINCIPAL_ID) {
+      const nextInstr = typeof input.instruction === 'string' ? input.instruction.trim() : undefined;
+      const prevInstr = typeof existing.instruction === 'string' ? existing.instruction.trim() : undefined;
+      if (nextInstr !== undefined && nextInstr !== prevInstr) {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'OWNER_SCHEDULE_PAYLOAD_LOCKED' } };
+      }
+      if (Object.hasOwn(input, 'input') && JSON.stringify(input.input ?? {}) !== JSON.stringify(existing.input ?? {})) {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'OWNER_SCHEDULE_PAYLOAD_LOCKED' } };
+      }
+    }
   } else if (!canManageAllAuthorized) {
-    // Enforce personal schedule slot quota on creation.
     const limit = policy.flows.maxPersonalSchedules ?? DEFAULT_MAX_PERSONAL_SCHEDULES;
     const activeCount = ctx.store
       .list<Item & { ownerPrincipalId?: string; deleted?: boolean }>(STORE_TABLES.schedules)
@@ -222,14 +248,7 @@ export const evalDelegatedFlowManagePolicy: RpcAclEvaluator = (ctx, policy, inpu
   if (policy.capabilities.entityManagement?.flows !== true) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'entityManagement.flows' } };
   }
-  if (
-    action === 'flows.templates' ||
-    action === 'flows.importFile' ||
-    action === 'flowGroups.create' ||
-    action === 'flowGroups.rename' ||
-    action === 'flowGroups.reorder' ||
-    action === 'flowGroups.delete'
-  ) {
+  if (action === 'flows.templates' || action === 'flows.importFile' || action === 'flowGroups.create') {
     return { allowed: true };
   }
   if (action === 'flowGroups.assign') {
@@ -241,7 +260,7 @@ export const evalDelegatedFlowManagePolicy: RpcAclEvaluator = (ctx, policy, inpu
   }
   if (action === 'remote.flowSave') {
     const flowId = ctx.readFlowId(input);
-    if (!flowId) return { allowed: true }; // Creating a new flow (auto-granted 'run' to creator).
+    if (!flowId) return { allowed: true };
     return getFlowGrantMode(policy, flowId) === 'run' ? { allowed: true } : { allowed: false, code: 'FLOW_NOT_FOUND' };
   }
   if (action.startsWith('flows.retrospective.')) {
@@ -256,8 +275,22 @@ export const evalDelegatedFlowManagePolicy: RpcAclEvaluator = (ctx, policy, inpu
       }
     } else {
       const flowId = ctx.readFlowId(input);
-      if (flowId && getFlowGrantMode(policy, flowId) !== 'run') {
+      if (!flowId || getFlowGrantMode(policy, flowId) !== 'run') {
         return { allowed: false, code: 'FLOW_NOT_FOUND' };
+      }
+    }
+    if (action === 'flows.retrospective.handoffToBot') {
+      const targetBotId = readTrimmed(input.botId);
+      if (!targetBotId || !isBotReadable(getBotGrantMode(policy, targetBotId))) {
+        return { allowed: false, code: 'BOT_NOT_FOUND' };
+      }
+      if (!isBotWritable(getBotGrantMode(policy, targetBotId))) {
+        return { allowed: false, code: 'ACL_FORBIDDEN' };
+      }
+      const targetSessionId = readTrimmed(input.sessionId);
+      if (targetSessionId) {
+        const sessCheck = ctx.checkSessionAccess(policy, targetBotId, targetSessionId, true);
+        if (!sessCheck.allowed) return sessCheck;
       }
     }
     if (action === 'flows.retrospective.trigger' || action === 'flows.retrospective.handoffToBot') {
@@ -279,22 +312,46 @@ export const evalDelegatedGroupManagePolicy: RpcAclEvaluator = (ctx, policy, inp
   if (policy.capabilities.entityManagement?.groups !== true) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'entityManagement.groups' } };
   }
-  const rawMembers = Array.isArray(input.memberBotIds)
-    ? input.memberBotIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-    : undefined;
-  if (rawMembers && rawMembers.some((botId) => !isBotReadable(getBotGrantMode(policy, botId)))) {
+  const rawMembers = readStringArray(input.memberBotIds);
+  if (rawMembers?.some((botId) => !isBotWritable(getBotGrantMode(policy, botId)))) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'UNAUTHORIZED_MEMBER_BOT' } };
   }
+  const addBotIds = readStringArray(input.addBotIds);
+  if (addBotIds?.some((botId) => !isBotWritable(getBotGrantMode(policy, botId)))) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'UNAUTHORIZED_MEMBER_BOT' } };
+  }
+  const removeBotIds = readStringArray(input.removeBotIds);
+  if (removeBotIds?.some((botId) => !isBotReadable(getBotGrantMode(policy, botId)))) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'UNAUTHORIZED_MEMBER_BOT' } };
+  }
+  const requestedLeadBotId = readTrimmed(input.leadBotId);
+  if (requestedLeadBotId && !isBotReadable(getBotGrantMode(policy, requestedLeadBotId))) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'UNAUTHORIZED_MEMBER_BOT' } };
+  }
+
   if (action === 'groupChats.createFromBot') {
-    const botId = ctx.readBotId(input);
-    if (!botId || !isBotWritable(getBotGrantMode(policy, botId))) {
+    const sourceBotId = readTrimmed(input.sourceBotId);
+    const aliasBotId = readTrimmed(input.botId);
+    if (sourceBotId && aliasBotId && sourceBotId !== aliasBotId) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CONFLICTING_BOT_IDS' } };
+    }
+    const targetBotId = sourceBotId || aliasBotId;
+    if (!targetBotId || !isBotReadable(getBotGrantMode(policy, targetBotId))) {
       return { allowed: false, code: 'BOT_NOT_FOUND' };
+    }
+    if (!isBotWritable(getBotGrantMode(policy, targetBotId))) {
+      return { allowed: false, code: 'ACL_FORBIDDEN' };
+    }
+    const sourceSessionId = readTrimmed(input.sourceSessionId);
+    if (sourceSessionId) {
+      const sessCheck = ctx.checkSessionAccess(policy, targetBotId, sourceSessionId, false);
+      if (!sessCheck.allowed) return sessCheck;
     }
     return { allowed: true };
   }
+
   const groupChatId = ctx.readGroupChatId(input);
   if (action === 'groupChats.save' && !groupChatId) {
-    // Creating a new group chat: require at least one authorized member BOT.
     if (!rawMembers || filterAuthorizedGroupMembers(policy, rawMembers, true).length === 0) {
       return { allowed: false, code: 'ACL_FORBIDDEN' };
     }
@@ -304,6 +361,17 @@ export const evalDelegatedGroupManagePolicy: RpcAclEvaluator = (ctx, policy, inp
   if (!base.allowed) return base;
   const mode = getGroupGrantMode(policy, groupChatId);
   if (!isGroupWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+
+  // Prevent overwriting/removing hidden Owner BOTs when editing an existing group chat via `groupChats.save`.
+  if (action === 'groupChats.save' && rawMembers) {
+    const existingGroup = ctx.store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, groupChatId);
+    const hiddenExisting = (existingGroup?.memberBotIds ?? []).filter(
+      (botId) => !isBotReadable(getBotGrantMode(policy, botId)),
+    );
+    if (hiddenExisting.length > 0) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'HIDDEN_GROUP_MEMBERS_PRESENT' } };
+    }
+  }
   return { allowed: true };
 };
 
@@ -315,18 +383,43 @@ export const evalDelegatedProjectManagePolicy: RpcAclEvaluator = (ctx, policy, i
   const mode = projectId ? getProjectGrantMode(policy, projectId) : 'none';
   if (!projectId || mode === 'none') return { allowed: false, code: 'PROJECT_NOT_FOUND' };
   if (!isProjectManager(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-  // Never allow binding unauthorized BOTs/Groups/Flows into a managed project.
-  if (action === 'projects.linkEntity' || action === 'projects.unlinkEntity') {
-    const entityKind = readTrimmed(input.entityKind);
-    const entityId = readTrimmed(input.entityId);
-    if (entityKind === 'bot' && (!entityId || !isBotReadable(getBotGrantMode(policy, entityId)))) {
+
+  if (action === 'projects.update') {
+    const patch = (input.patch && typeof input.patch === 'object' ? input.patch : input) as Data;
+    if (Object.hasOwn(patch, 'extraReadPaths') || Object.hasOwn(input, 'extraReadPaths')) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { field: 'extraReadPaths' } };
+    }
+    if (Object.hasOwn(patch, 'immutableDirs') || Object.hasOwn(input, 'immutableDirs')) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { field: 'immutableDirs' } };
+    }
+    const leadBotId = readTrimmed(patch.leadBotId) || readTrimmed(input.leadBotId);
+    if (leadBotId && !isBotReadable(getBotGrantMode(policy, leadBotId))) {
       return { allowed: false, code: 'BOT_NOT_FOUND' };
     }
-    if (entityKind === 'group' && (!entityId || !isGroupReadable(getGroupGrantMode(policy, entityId)))) {
-      return { allowed: false, code: 'GROUP_NOT_FOUND' };
+  }
+
+  if (action === 'projects.linkEntity' || action === 'projects.unlinkEntity') {
+    const primaryKind = readTrimmed(input.entityKind);
+    const aliasKind = readTrimmed(input.kind);
+    if (primaryKind && aliasKind && primaryKind !== aliasKind) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { field: 'entityKind' } };
     }
-    if (entityKind === 'flow' && (!entityId || getFlowGrantMode(policy, entityId) === 'none')) {
-      return { allowed: false, code: 'FLOW_NOT_FOUND' };
+    const entityKind = primaryKind || aliasKind;
+    const entityId = readTrimmed(input.entityId);
+    if (entityKind === 'bot') {
+      if (!entityId || !isBotReadable(getBotGrantMode(policy, entityId))) {
+        return { allowed: false, code: 'BOT_NOT_FOUND' };
+      }
+    } else if (entityKind === 'group') {
+      if (!entityId || !isGroupReadable(getGroupGrantMode(policy, entityId))) {
+        return { allowed: false, code: 'GROUP_NOT_FOUND' };
+      }
+    } else if (entityKind === 'flow') {
+      if (!entityId || getFlowGrantMode(policy, entityId) === 'none') {
+        return { allowed: false, code: 'FLOW_NOT_FOUND' };
+      }
+    } else {
+      return { allowed: false, code: 'INVALID_INPUT', details: { field: 'entityKind' } };
     }
   }
   return { allowed: true };
@@ -334,10 +427,7 @@ export const evalDelegatedProjectManagePolicy: RpcAclEvaluator = (ctx, policy, i
 
 export const DELEGATED_FLOW_MANAGE_ACTIONS = [
   'flowGroups.create',
-  'flowGroups.rename',
-  'flowGroups.reorder',
   'flowGroups.assign',
-  'flowGroups.delete',
   'flows.templates',
   'flows.setPaused',
   'flows.saveLayout',
@@ -427,9 +517,89 @@ export const DELEGATED_MANAGEMENT_RPC_RULES: Readonly<Record<string, RpcAclRule>
 
 export function isScheduleOwnedOrReadableByPolicy(store: Store, policy: PrincipalAclPolicy, rule: Data): boolean {
   if (isScheduleOwnedByPrincipal(policy, rule)) return true;
-  // Shared schedules visibility still delegates to existing bot/flow grant checks.
   const ownerId = readScheduleOwner(rule);
   if (ownerId !== OWNER_PRINCIPAL_ID && ownerId !== policy.id) return false;
   void store;
   return true;
+}
+
+/**
+ * Automatically grants the creating non-owner principal access to a newly created
+ * Group Chat (`groupChats.save` / `groupChats.createFromBot`) or imported Flow
+ * (`flows.importFile`) so the creator never loses access to their own new entity.
+ */
+export function autoGrantCreatedDelegatedEntity(params: {
+  action: string;
+  input: Data;
+  value: unknown;
+  policy: PrincipalAclPolicy;
+  aclStore: {
+    resolvePolicy(id: string): PrincipalAclPolicy;
+    savePrincipal(input: {
+      id: string;
+      expectedVersion: number;
+      displayName: string;
+      preset: PrincipalAclPolicy['preset'];
+      groups?: PrincipalAclPolicy['groups'];
+      flows?: PrincipalAclPolicy['flows'];
+    }): PrincipalAclPolicy;
+  };
+  notifyAclChanged: (principalId: string) => void;
+}): void {
+  const { action, input, value, policy, aclStore, notifyAclChanged } = params;
+  if (policy.id === OWNER_PRINCIPAL_ID || policy.preset === 'owner') return;
+  if (!value || typeof value !== 'object') return;
+  const val = value as { id?: unknown; groupChat?: { id?: unknown }; flow?: { id?: unknown } };
+
+  const grantGroup =
+    (action === 'groupChats.save' && !readTrimmed(input.id) && !readTrimmed(input.groupChatId)) ||
+    action === 'groupChats.createFromBot';
+  if (grantGroup) {
+    const newGroupId = readTrimmed(val.id) || readTrimmed(val.groupChat?.id);
+    if (!newGroupId) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const latest = aclStore.resolvePolicy(policy.id);
+        aclStore.savePrincipal({
+          id: latest.id,
+          expectedVersion: latest.version,
+          displayName: latest.displayName,
+          preset: latest.preset,
+          groups: {
+            defaultMode: latest.groups?.defaultMode ?? 'none',
+            grants: { ...(latest.groups?.grants ?? {}), [newGroupId]: 'chat_shared' },
+          },
+        });
+        notifyAclChanged(policy.id);
+        return;
+      } catch {
+        // Retry optimistic version conflict up to 3 attempts.
+      }
+    }
+    return;
+  }
+
+  if (action === 'flows.importFile') {
+    const newFlowId = readTrimmed(val.id) || readTrimmed(val.flow?.id);
+    if (!newFlowId) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const latest = aclStore.resolvePolicy(policy.id);
+        aclStore.savePrincipal({
+          id: latest.id,
+          expectedVersion: latest.version,
+          displayName: latest.displayName,
+          preset: latest.preset,
+          flows: {
+            ...latest.flows,
+            grants: { ...latest.flows.grants, [newFlowId]: 'run' },
+          },
+        });
+        notifyAclChanged(policy.id);
+        return;
+      } catch {
+        // Retry optimistic version conflict up to 3 attempts.
+      }
+    }
+  }
 }

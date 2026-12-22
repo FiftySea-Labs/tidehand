@@ -452,4 +452,9 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.filesPreviewTruncated': '文件较大，当前仅展示前段内容（只读）。',
   'desktop.bots.worktreeActiveCount': '{count} 个活跃工作树',
   'desktop.bots.newGitWorktree': '新建 Git 工作树',
+  'desktop.bots.memorySharedTag': '已共享',
+  'desktop.bots.memoryShareWithMembers': '共享给已授权成员',
+  'desktop.bots.memoryMakePrivate': '设为仅自己可见',
+  'desktop.bots.memorySharedToast': '已共享给已授权成员',
+  'desktop.bots.memoryPrivateToast': '已设为仅自己可见',
 });

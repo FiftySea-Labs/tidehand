@@ -24,6 +24,7 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   isBotReadable,
+  isBotWritable,
   isOwnerPolicy,
   type PrincipalAclPolicy,
 } from '../remote/acl';
@@ -513,4 +514,21 @@ export function assertNonOwnerCanMutateRule(
   if (ruleOwner !== policy.id) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName, reason: 'SCHEDULE_OWNER_REQUIRED' });
   }
+}
+
+export function canNonOwnerToggleRule(policy: PrincipalAclPolicy, rule: ScheduleRuleRecord): boolean {
+  const ruleOwner = rule.ownerPrincipalId?.trim() || 'owner';
+  const isPersonalOwner = policy.flows.canManagePersonalSchedules === true && ruleOwner === policy.id;
+  const hasDelegated = policy.capabilities.entityManagement?.schedules === true;
+  if (!policy.flows.canToggleSchedules && !isPersonalOwner && !hasDelegated) return false;
+  return rule.mode === 'flow'
+    ? getFlowGrantMode(policy, rule.targetId) === 'run'
+    : isBotWritable(getBotGrantMode(policy, rule.targetId));
+}
+
+export function assertNonOwnerFlowScheduleTarget(policy: PrincipalAclPolicy | undefined, flowId: string): void {
+  if (!policy || isOwnerPolicy(policy)) return;
+  const mode = getFlowGrantMode(policy, flowId);
+  if (mode === 'none') throw new HostError('FLOW_NOT_FOUND', { flowId });
+  if (mode !== 'run') throw new HostError('ACL_FORBIDDEN', { flowId });
 }

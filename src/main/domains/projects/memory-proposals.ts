@@ -390,6 +390,7 @@ export function createProjectMemoryProposalHandlers(deps: {
   store: Store;
   getProject: (projectId: string) => ProjectRecord;
   assertOwnerDirectOrigin: (input: Data) => string;
+  assertProjectManagerDirectOrigin: (input: Data, projectId: string) => string;
   resolveCallerAccess: (input: Data, projectId: string) => { isOwner: boolean };
   nowFn: () => number;
   markInternalWrite: (projectId: string, relPath: string) => void;
@@ -399,7 +400,7 @@ export function createProjectMemoryProposalHandlers(deps: {
   const {
     store,
     getProject,
-    assertOwnerDirectOrigin,
+    assertProjectManagerDirectOrigin,
     resolveCallerAccess,
     nowFn,
     markInternalWrite,
@@ -420,8 +421,9 @@ export function createProjectMemoryProposalHandlers(deps: {
       return { proposals: listProjectMemoryProposals(store, project.id, { status, limit }) };
     },
     'projects.memory.proposals.apply': (input) => {
-      assertOwnerDirectOrigin(input);
-      const project = getProject(text(input.projectId, 'projectId', 200));
+      const projectId = text(input.projectId, 'projectId', 200);
+      assertProjectManagerDirectOrigin(input, projectId);
+      const project = getProject(projectId);
       const proposalId = text(input.proposalId ?? input.id, 'proposalId', 200);
       const editedContent = typeof input.editedContent === 'string' ? input.editedContent : undefined;
       const forceOverwrite = input.forceOverwrite === true;
@@ -435,8 +437,9 @@ export function createProjectMemoryProposalHandlers(deps: {
       return res;
     },
     'projects.memory.proposals.reject': (input) => {
-      const principalId = assertOwnerDirectOrigin(input);
-      const project = getProject(text(input.projectId, 'projectId', 200));
+      const projectId = text(input.projectId, 'projectId', 200);
+      const principalId = assertProjectManagerDirectOrigin(input, projectId);
+      const project = getProject(projectId);
       const proposalId = text(input.proposalId ?? input.id, 'proposalId', 200);
       const res = rejectProjectMemoryProposal(store, project, proposalId, { nowMs: nowFn() });
       const undoToken = registerRejectUndo?.(proposalId, principalId);

@@ -65,6 +65,7 @@ export interface ProjectFileHandlersDeps {
     excludedSubdirs: string[];
   };
   assertOwnerDirectOrigin: (input: Data) => string;
+  assertProjectManagerDirectOrigin: (input: Data, projectId: string) => string;
   nowFn: () => number;
   notify: () => void;
   trashItem?: (targetPath: string) => Promise<void>;
@@ -83,6 +84,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
     getProject,
     resolveCallerAccess,
     assertOwnerDirectOrigin,
+    assertProjectManagerDirectOrigin,
     nowFn,
     notify,
     trashItem,
@@ -316,8 +318,9 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       return res;
     },
     'projects.files.togglePin': (input) => {
-      assertOwnerDirectOrigin(input);
-      const project = getProject(text(input.projectId, 'projectId', 200));
+      const projectId = text(input.projectId, 'projectId', 200);
+      assertProjectManagerDirectOrigin(input, projectId);
+      const project = getProject(projectId);
       const res = togglePinnedProjectFile(project, text(input.relPath, 'relPath', 600));
       notify();
       return res;
@@ -478,8 +481,9 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       });
     },
     'projects.index.rebuild': (input) => {
-      assertOwnerDirectOrigin(input);
-      const project = getProject(text(input.projectId, 'projectId', 200));
+      const projectId = text(input.projectId, 'projectId', 200);
+      assertProjectManagerDirectOrigin(input, projectId);
+      const project = getProject(projectId);
       return syncProjectIndex(store, project, { force: true, nowMs: nowFn(), dataRoot });
     },
     'projects.watchStart': (input) => {

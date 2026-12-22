@@ -3,6 +3,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import type { Bots } from './bots';
 import { bool, digest, id, integer, lookupText, optionalText, read, text, version } from './common';
 import {
+  buildMemberScopedMemoryBudget,
   buildVisibilityUpdatedMemory,
   byteLengthOfMemories,
   byteLengthOfText,
@@ -644,7 +645,14 @@ export function createMemory(
     'memory.budget': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
+      const originPid =
+        typeof (input.origin as { principalId?: unknown } | undefined)?.principalId === 'string'
+          ? String((input.origin as { principalId: string }).principalId).trim()
+          : '';
       const snap = snapshot(botId);
+      if (originPid && originPid !== 'owner') {
+        return buildMemberScopedMemoryBudget(snap, originPid);
+      }
       const latestBatch = latestUndoableBatchReader?.(botId) ?? null;
       return {
         essentialBytes: snap.essentialBytes,
@@ -684,7 +692,7 @@ export function createMemory(
 
         if (effectiveStatus(row) === 'active' && nextTier === 'essential') {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
             incoming: { id: row.id, text: row.text, pinned: false },
             localToday,
           });
@@ -727,7 +735,7 @@ export function createMemory(
 
         if (nextPinned) {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
             incoming: { id: row.id, text: row.text, pinned: true },
             localToday,
           });
@@ -797,7 +805,7 @@ export function createMemory(
         let overflowed: MemoryOverflowNotice[] = [];
         if (nextTier === 'essential') {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
             incoming: { id: row.id, text: row.text, pinned: false },
             localToday,
           });
@@ -859,7 +867,7 @@ export function createMemory(
 
         if (nextEnabled && nextTier === 'essential') {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
             incoming: { id: row.id, text: row.text, pinned: false },
             localToday,
           });
@@ -909,7 +917,7 @@ export function createMemory(
 
         if (revStatus === 'active' && nextTier === 'essential') {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
             incoming: { id: row.id, text: revision.text, pinned: nextPinned },
             localToday,
           });
@@ -1209,7 +1217,7 @@ export function createMemory(
         });
         if (restoredStatus === 'active' && restoredTier === 'essential') {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
             incoming: { id: row.id, text: restoredText, pinned: false },
             localToday,
           });
@@ -1293,7 +1301,7 @@ export function createMemory(
       let nextTier = effectiveTier(row);
       if (nextTier === 'essential') {
         const plan = planEssentialOverflow({
-          existingActiveEssentials: activeEssentialRows(botId),
+          existingActiveEssentials: activeEssentialRows(botId, row.ownerPrincipalId),
           incoming: { id: row.id, text: row.text, pinned: false },
           localToday,
         });

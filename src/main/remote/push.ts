@@ -506,9 +506,20 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       return `tidehand://host/${encodeURIComponent(host.hostId)}/runs/${encodeURIComponent(params.runId)}`;
     })();
 
+    const personalScheduleOwner = (() => {
+      const sid = typeof run?.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '';
+      if (!sid) return undefined;
+      const rule = options.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.schedules, sid);
+      const owner = typeof rule?.ownerPrincipalId === 'string' ? rule.ownerPrincipalId.trim() : '';
+      return owner && owner !== OWNER_PRINCIPAL_ID ? owner : undefined;
+    })();
+
     return sendSealedToEligible(
       (_reg, policy) => {
         if (!run) return isOwnerPolicy(policy);
+        if (personalScheduleOwner) {
+          return policy.id === personalScheduleOwner && policy.notifications.receiveOwnRunResults;
+        }
         if (groupChatId) {
           return isOwnerPolicy(policy) || (policy.id === originPrincipal && policy.notifications.receiveOwnRunResults);
         }

@@ -36,6 +36,7 @@ import {
   type PrincipalUsageReader,
   type RemoteAclStore,
 } from './acl';
+import { autoGrantCreatedDelegatedEntity } from './acl/delegated-management-policies';
 import type { RemoteAuditStore } from './audit';
 import { createAttachmentPreviewService } from './attachment-preview';
 import { createVideoPreviewService } from './video-preview';
@@ -476,6 +477,16 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       }
 
       if (kind === 'write') {
+        if (response.ok) {
+          autoGrantCreatedDelegatedEntity({
+            action,
+            input: sanitizedInput,
+            value: response.value,
+            policy,
+            aclStore,
+            notifyAclChanged,
+          });
+        }
         if (action === 'attention.respond') {
           const decision = sanitizedInput.decision === 'deny' ? 'deny' : 'allow';
           const highRisk = sanitizedInput.confirmedHighRisk === true;

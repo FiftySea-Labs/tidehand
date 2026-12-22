@@ -3,6 +3,7 @@ import { HostError, type Data, type Execution, type Item, type Store } from '../
 import {
   canMutateMemoryRecord,
   canReadMemoryRecord,
+  getBotGrantMode,
   isOwnerPolicy,
   isRunMemoryAllowed,
   isRunSessionHistoryAllowed,
@@ -273,8 +274,17 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const targetProtectedFromDirectEdit =
       existingTarget?.botId === botId && (existingTarget.userEdited === true || existingTarget.pinned === true);
-    const directApply = !targetProtectedFromDirectEdit && ctx.directApplyAllowed;
     const ownerPidForWrite = runPolicy && !isOwnerPolicy(runPolicy) ? runPolicy.id : undefined;
+    // Scoped non-owner members (`member_isolated`, or `dedicated_only` on their own dedicated BOT)
+    // persist directly into their isolated `ownerPrincipalId` memory slot rather than into Owner's candidate review queue.
+    const memberPersonalDirectWrite = Boolean(
+      ownerPidForWrite &&
+        runPolicy &&
+        (runPolicy.capabilities.memoryAccess === 'member_isolated' ||
+          (runPolicy.capabilities.memoryAccess === 'dedicated_only' &&
+            getBotGrantMode(runPolicy, botId) === 'dedicated')),
+    );
+    const directApply = !targetProtectedFromDirectEdit && (ctx.directApplyAllowed || memberPersonalDirectWrite);
     intent();
     if (directApply) {
       const saved = memory.saveDirect(botId, parsed, sourceRefs, ownerPidForWrite);

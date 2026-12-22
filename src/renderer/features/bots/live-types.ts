@@ -194,6 +194,8 @@ export interface Memory {
   tier?: MemoryTier;
   enabled: boolean;
   status?: 'active' | 'paused' | 'retired';
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
   pinned?: boolean;
   pinnedAt?: number;
   until?: string;
