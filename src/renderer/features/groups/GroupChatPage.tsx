@@ -377,25 +377,6 @@ export function GroupChatPage(props: {
   onCleanup(unregisterGroupJump);
 
   createEffect(
-    () => transcript().length,
-    (count) => {
-      if (count === 0 || !groupScrollEl) return;
-      const targetMsgId = consumeJumpMessage();
-      if (!targetMsgId) return;
-      jumpToVirtualizedMessage({
-        scroller: groupScrollEl,
-        messageId: targetMsgId,
-        index: unifiedIndexById().get(targetMsgId) ?? -1,
-        isVirtualized: groupVirtualizer.isVirtualized(),
-        pinMessageId: pinJumpTarget,
-        scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
-        unpinForNavigation: () => scrollController.unpinForNavigation(),
-        highlight: true,
-      });
-    },
-  );
-
-  createEffect(
     () => {
       const sid = selectedSessionId();
       const items = transcript();
@@ -415,6 +396,26 @@ export function GroupChatPage(props: {
       };
     },
     (snapshot) => scrollController.update(snapshot),
+  );
+
+  // Honor message jump after scrollController.update so cross-session cached jumps unpin cleanly.
+  createEffect(
+    () => transcript().length,
+    (count) => {
+      if (count === 0 || !groupScrollEl) return;
+      const targetMsgId = consumeJumpMessage();
+      if (!targetMsgId) return;
+      jumpToVirtualizedMessage({
+        scroller: groupScrollEl,
+        messageId: targetMsgId,
+        index: unifiedIndexById().get(targetMsgId) ?? -1,
+        isVirtualized: groupVirtualizer.isVirtualized(),
+        pinMessageId: pinJumpTarget,
+        scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+        unpinForNavigation: () => scrollController.unpinForNavigation(),
+        highlight: true,
+      });
+    },
   );
 
   const windowFocused = useDocumentVisibleFocused();

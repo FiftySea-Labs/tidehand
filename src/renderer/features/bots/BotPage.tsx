@@ -480,17 +480,6 @@ export function BotPage(props: BotPageProps) {
     { skipInitial: false },
   );
 
-  // Honor Library or Read Aloud message jump only once the target session has loaded
-  // and its transcript contains the target message, avoiding premature consumption during switches.
-  createEffect(
-    () => ({ sessionId: selected() ?? '', loading: messages.loading(), items: transcript() }),
-    ({ loading, items }) => {
-      if (loading || items.length === 0 || !scroll) return;
-      const targetMsgId = consumeJumpMessageIf((id) => items.some((m) => m.id === id));
-      if (targetMsgId) virtualHandle?.jumpToMessage(targetMsgId, { highlight: true });
-    },
-  );
-
   const modelSetupBannerMode = createMemo(() =>
     resolveBotModelSetupBannerMode({
       directory: models.data(),
@@ -621,18 +610,30 @@ export function BotPage(props: BotPageProps) {
         shareSelectMode: share.selectMode(),
         hasActiveTextSelection: hasNonCollapsedWindowSelection(),
       });
+      const latest = latestRun();
+      const tailChrome = `${!run && latest?.error && !latest.errorDismissed ? latest.id : ''}:${hasPendingAskUser() ? '1' : ''}`;
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
         streaming: Boolean(run || interimLen > 0),
-        turnId: lastUserMessageId(),
         tailKey: last
-          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
-          : `interim:${interimLen}:${streamingMarker}`,
+          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}:${tailChrome}`
+          : `interim:${interimLen}:${streamingMarker}:${tailChrome}`,
       };
     },
     (snapshot) => {
       scrollController.update(snapshot);
+    },
+  );
+
+  // Honor Library or Read Aloud message jump only once the target session has loaded
+  // (placed after scrollController.update so cross-session cached jumps unpin after sessionKey resets).
+  createEffect(
+    () => ({ sessionId: selected() ?? '', loading: messages.loading(), items: transcript() }),
+    ({ loading, items }) => {
+      if (loading || items.length === 0 || !scroll) return;
+      const targetMsgId = consumeJumpMessageIf((id) => items.some((m) => m.id === id));
+      if (targetMsgId) virtualHandle?.jumpToMessage(targetMsgId, { highlight: true });
     },
   );
 

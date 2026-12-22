@@ -15,6 +15,7 @@ import type { MobileChatNavController } from './useMobileChatNavigation';
 
 export interface BotChatMessageListProps {
   listRef: React.RefObject<LegendListRef | null>;
+  listInstanceKey?: string;
   botId: string;
   botName?: string;
   sessionId: string | undefined;

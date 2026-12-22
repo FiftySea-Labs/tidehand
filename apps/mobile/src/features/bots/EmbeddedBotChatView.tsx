@@ -646,11 +646,11 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const isOnline = connectionState.kind === 'online';
 
   const {
+    listInstanceKey,
+    initialScrollIndex,
     loadingOlder,
     searchQuery,
-    setSearchQuery,
     searchResults,
-    setSearchResults,
     handleSearchQueryChange,
     scrollToBottom,
     chatNav,
@@ -661,6 +661,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     handleSelectSession,
     handleCreateSession,
     handleOpenModelPicker,
+    openSearchModal,
   } = useEmbeddedBotChatNavigation({
     botId: botId ?? '',
     initialSessionParam,
@@ -674,6 +675,8 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     connectionKind: connectionState.kind,
     allowManageV1,
     messages,
+    activeStreamMeta,
+    inlineAttentions,
     hasMore,
     isStreaming,
     anyModalOpen,
@@ -688,6 +691,10 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     nearBottomRef,
     sessionGuardRef,
     setSessionId,
+    openFilesParam,
+    canReadWorkspace,
+    setShowWorkspaceFiles,
+    setShowSearchModal,
     setShowSessions,
     setShowModels,
     setModelCatalog,
@@ -722,15 +729,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const handleLoadOlderCb = useCallback(() => void handleLoadOlder(), [handleLoadOlder]);
   const handleRetryOutboxMessageCb = useCallback((id: string) => void retryOutboxMessage(id), [retryOutboxMessage]);
   const handleCancelOutboxMessageCb = useCallback((id: string) => void cancelOutboxMessage(id), [cancelOutboxMessage]);
-
-  // Open workspace files sheet once when navigated from Library L2 provenance.
-  const openFilesHandledRef = useRef(false);
-  useEffect(() => {
-    if (openFilesParam === '1' && !openFilesHandledRef.current && canReadBotWorkspace(effectiveAcl, botId)) {
-      openFilesHandledRef.current = true;
-      setShowWorkspaceFiles(true);
-    }
-  }, [botId, effectiveAcl, openFilesParam]);
 
   const {
     handleSelectSlashCommand,
@@ -825,12 +823,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setShowAddSchedule(true);
   }, []);
 
-  const openSearchModal = useCallback(() => {
-    setSearchQuery('');
-    setSearchResults([]);
-    setShowSearchModal(true);
-  }, []);
-
   useBotChatKeyCommands({
     isFocused,
     anyModalOpen,
@@ -856,11 +848,12 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         <View style={{ flex: 1, marginBottom: chatKeyboardHeight }}>
           <BotChatMessageList
             listRef={listRef}
+            listInstanceKey={listInstanceKey}
             botId={botId}
             botName={bot?.name}
             sessionId={resolvedSessionId}
             messages={messages}
-            initialScrollIndex={messages.length > 0 ? messages.length - 1 : undefined}
+            initialScrollIndex={initialScrollIndex}
             hasMore={hasMore}
             loadingOlder={loadingOlder}
             starterPrompts={bot?.starterPrompts}

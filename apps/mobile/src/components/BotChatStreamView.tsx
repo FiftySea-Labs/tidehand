@@ -13,6 +13,7 @@ import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import { resolveBotAttentionUpgradeTargetId } from '../features/attention/trustUpgradeEligibility';
 import type { MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import { resolveMobileFailedTurnEditableUserMessage } from '../features/bots/failedTurnRecovery';
+import { estimateMobileMessageHeight } from '../features/bots/initialScrollBottom';
 import {
   buildDisplayBotMessages,
   isMobileActiveStreamingStatus,
@@ -36,6 +37,8 @@ import { BotChatMessageRow } from './bot-chat/BotChatMessageRow';
 import { BotChatTriggerBoundary } from './bot-chat/BotChatTriggerBoundary';
 
 const messageKeyExtractor = (item: MobileChatMessage) => item.id;
+
+const estimateBotMessageItemSize = (_index: number, item: MobileChatMessage) => estimateMobileMessageHeight(item);
 
 const messageItemType = (item: MobileChatMessage): string => {
   if (item.kind === 'delegation_result') return 'delegation-result';
@@ -736,8 +739,12 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     ],
   );
 
+  const effectiveInitialScrollIndex =
+    displayMessages.length > 0 ? displayMessages.length - 1 : props.initialScrollIndex;
+
   return (
     <LegendList
+      key={props.listInstanceKey}
       ref={props.listRef}
       data={displayMessages as MobileChatMessage[]}
       extraData={props.shareSelection}
@@ -746,7 +753,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       renderItem={renderMessage}
       recycleItems={false}
       estimatedItemSize={96}
-      initialScrollIndex={props.initialScrollIndex}
+      getEstimatedItemSize={estimateBotMessageItemSize}
+      initialScrollIndex={effectiveInitialScrollIndex}
       drawDistance={drawDistance}
       maintainScrollAtEnd
       maintainScrollAtEndThreshold={0.2}

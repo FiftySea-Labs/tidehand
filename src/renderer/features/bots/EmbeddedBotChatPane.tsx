@@ -440,20 +440,28 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
 
   createEffect(
     () => {
+      const sid = resolvedSessionId();
       const items = transcript();
       const last = items.at(-1);
       const interimLen = interim().length;
       const run = activeRun();
+      const latest = latestRun();
       const streamingMarker = run
         ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
         : '';
+      const tailChromeMarker = [
+        !run && latest?.error && !latest.errorDismissed ? `err:${latest.id}` : '',
+        hasPendingAskUser() ? 'ask:1' : '',
+      ]
+        .filter(Boolean)
+        .join('|');
       return {
-        sessionKey: `${props.bot.id}:${resolvedSessionId() ?? ''}`,
+        sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
         count: items.length + (interimLen > 0 || run ? 1 : 0),
         streaming: Boolean(run || interimLen > 0),
         tailKey: last
-          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
-          : `interim:${interimLen}:${streamingMarker}`,
+          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}:${tailChromeMarker}`
+          : `interim:${interimLen}:${streamingMarker}:${tailChromeMarker}`,
       };
     },
     (snapshot) => {
