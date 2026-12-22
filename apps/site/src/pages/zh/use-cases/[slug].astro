@@ -1,0 +1,15 @@
+---
+import ScenarioPage from '../../../components/ScenarioPage.astro';
+import { SCENARIO_IDS, type ScenarioId } from '../../../data/scenarios';
+
+export function getStaticPaths() {
+  return SCENARIO_IDS.map((slug) => ({
+    params: { slug },
+  }));
+}
+
+const { slug } = Astro.params;
+const scenarioId = slug as ScenarioId;
+---
+
+<ScenarioPage lang="zh" scenarioId={scenarioId} />

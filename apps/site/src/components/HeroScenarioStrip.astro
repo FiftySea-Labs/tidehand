@@ -1,0 +1,53 @@
+---
+import { COPY, type Lang } from '../data/copy';
+import { getScenarioHref, getScenarioList, getUseCasesIndexHref } from '../data/scenarios';
+import ScenarioIcon from './ScenarioIcon.astro';
+
+interface Props {
+  lang: Lang;
+}
+
+const { lang } = Astro.props;
+const c = COPY[lang];
+const scenarios = getScenarioList(lang);
+const allHref = getUseCasesIndexHref(lang);
+---
+
+<nav class="hero-scenarios hero-reveal hero-reveal--5" aria-label={c.hero.scenariosLabel}>
+  <div class="hero-scenarios__head">
+    <span class="hero-scenarios__line" aria-hidden="true"></span>
+    <span class="hero-scenarios__label">
+      <span class="hero-scenarios__pulse" aria-hidden="true"></span>
+      <span>{c.hero.scenariosLabel}</span>
+    </span>
+    <span class="hero-scenarios__line" aria-hidden="true"></span>
+  </div>
+
+  <div class="hero-scenarios__grid">
+    {
+      scenarios.map((sc, idx) => (
+        <a
+          href={getScenarioHref(lang, sc.id)}
+          class={`hero-scenario-chip hero-scenario-chip--${sc.tone}`}
+          style={`--chip-index: ${idx};`}
+        >
+          <span class="hero-scenario-chip__icon">
+            <ScenarioIcon icon={sc.icon} size={15} />
+          </span>
+          <span class="hero-scenario-chip__body">
+            <span class="hero-scenario-chip__title">{sc.chipLabel}</span>
+            <span class="hero-scenario-chip__hint">{sc.chipHint}</span>
+          </span>
+          <span class="hero-scenario-chip__arrow" aria-hidden="true">→</span>
+        </a>
+      ))
+    }
+  </div>
+
+  <div class="hero-scenarios__footer">
+    <a href={allHref} class="hero-scenarios__all">
+      <span>{c.hero.scenariosAllLabel}</span>
+      <span aria-hidden="true">↗</span>
+    </a>
+  </div>
+</nav>

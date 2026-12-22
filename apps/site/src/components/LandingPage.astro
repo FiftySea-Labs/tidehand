@@ -1,6 +1,9 @@
 ---
 import { COPY, type Lang } from '../data/copy';
 import BaseLayout from '../layouts/BaseLayout.astro';
+import HeroScenarioStrip from './HeroScenarioStrip.astro';
+import SiteFooter from './SiteFooter.astro';
+import SiteHeader from './SiteHeader.astro';
 import AppearancePlayground from './islands/AppearancePlayground';
 import CraftBento from './islands/CraftBento';
 import DownloadMatrix from './islands/DownloadMatrix';
@@ -19,46 +22,15 @@ const c = COPY[lang];
 const isZh = lang === 'zh';
 ---
 
-<BaseLayout lang={lang} title={c.title} description={c.description}>
-  <!-- Sticky Minimal Header -->
-  <header class="site-header">
-    <div class="container site-header__inner">
-      <a href={isZh ? '/zh/' : '/'} class="brand-link" aria-label={c.brandName}>
-        <img src="/brand/mark-light.svg" alt="" class="brand-mark brand-mark--light" width="24" height="24" />
-        <img src="/brand/mark-dark.svg" alt="" class="brand-mark brand-mark--dark" width="24" height="24" />
-        <span>{c.brandName}</span>
-      </a>
-
-      <nav class="site-nav" aria-label="Primary">
-        <a href="#features">{c.nav.features}</a>
-        <a href="#projects">{c.nav.projects}</a>
-        <a href="#workflows">{c.nav.workflows}</a>
-        <a href="#everywhere">{c.nav.everywhere}</a>
-        <a href="#security">{c.nav.security}</a>
-        <a href="https://github.com/FiftySea-Labs/tidehand#readme" target="_blank" rel="noreferrer">{c.nav.docs}</a>
-      </nav>
-
-      <div class="header-actions">
-        <a href={c.nav.switchLangHref} class="icon-btn" aria-label="Switch language">
-          {c.nav.switchLangLabel}
-        </a>
-        <button type="button" class="icon-btn" data-theme-toggle aria-label="Toggle light and dark theme" title="Light / Dark">
-          <span class="theme-icon--moon">☾</span>
-          <span class="theme-icon--sun">☀</span>
-        </button>
-        <a
-          href="https://github.com/FiftySea-Labs/tidehand"
-          target="_blank"
-          rel="noreferrer"
-          class="icon-btn header-github-btn"
-          aria-label="GitHub Repository"
-        >
-          GitHub
-        </a>
-        <a href="#download" class="btn btn--primary btn--sm">{c.nav.download}</a>
-      </div>
-    </div>
-  </header>
+<BaseLayout
+  lang={lang}
+  title={c.title}
+  description={c.description}
+  canonicalPath={isZh ? '/zh/' : '/'}
+  alternateEnPath="/"
+  alternateZhPath="/zh/"
+>
+  <SiteHeader lang={lang} isHome={true} activeNav="home" />
 
   <main>
     <!-- S1 · HERO SECTION -->
@@ -129,6 +101,8 @@ const isZh = lang === 'zh';
               ))
             }
           </div>
+
+          <HeroScenarioStrip lang={lang} />
         </div>
 
         <!-- PC Tier: Full Interactive 4-Mode Hero Stage (0 KB on mobile via client:media) -->
@@ -590,46 +564,5 @@ const isZh = lang === 'zh';
     </section>
   </main>
 
-  <!-- Footer -->
-  <footer class="site-footer">
-    <div class="container">
-      <div class="footer-grid">
-        <div class="footer-brand">
-          <a href={isZh ? '/zh/' : '/'} class="brand-link" style="margin-bottom: 12px;">
-            <img src="/brand/mark-light.svg" alt="" class="brand-mark brand-mark--light" width="22" height="22" />
-            <img src="/brand/mark-dark.svg" alt="" class="brand-mark brand-mark--dark" width="22" height="22" />
-            <span>{c.brandName}</span>
-          </a>
-          <p style="margin: 0; font-size: 13.5px; color: var(--muted); max-width: 280px;">{c.footer.tagline}</p>
-        </div>
-
-        {
-          c.footer.cols.map((col) => (
-            <div class="footer-col">
-              <h4>{col.title}</h4>
-              <ul>
-                {col.links.map((l) => (
-                  <li>
-                    <a href={l.href} target={l.external ? '_blank' : undefined} rel={l.external ? 'noreferrer' : undefined}>
-                      {l.label}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))
-        }
-      </div>
-
-      <div class="footer-bottom">
-        <span>{c.footer.copyright}</span>
-        <div style="display: flex; align-items: center; gap: 14px;">
-          <a href={c.nav.switchLangHref}>{isZh ? 'English (TideHand)' : '简体中文（搭把手）'}</a>
-          <button type="button" class="icon-btn" data-theme-toggle>
-            {isZh ? '切换浅/深色' : 'Light / Dark'}
-          </button>
-        </div>
-      </div>
-    </div>
-  </footer>
+  <SiteFooter lang={lang} isHome={true} />
 </BaseLayout>

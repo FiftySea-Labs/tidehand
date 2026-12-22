@@ -1,19 +1,36 @@
 ---
 import '../styles/global.css';
 import '../styles/islands.css';
+import '../styles/scenarios.css';
 import type { Lang } from '../data/copy';
 
 interface Props {
   lang: Lang;
   title: string;
   description: string;
+  canonicalPath?: string;
+  alternateEnPath?: string;
+  alternateZhPath?: string;
+  extraJsonLd?: Record<string, unknown>;
 }
 
-const { lang, title, description } = Astro.props;
-const htmlLang = lang === 'zh' ? 'zh-CN' : 'en';
-const canonicalUrl = lang === 'zh' ? 'https://tidehand.app/zh/' : 'https://tidehand.app/';
+const {
+  lang,
+  title,
+  description,
+  canonicalPath = lang === 'zh' ? '/zh/' : '/',
+  alternateEnPath = '/',
+  alternateZhPath = '/zh/',
+  extraJsonLd,
+} = Astro.props;
 
-const jsonLd = {
+const htmlLang = lang === 'zh' ? 'zh-CN' : 'en';
+const toAbsolute = (path: string) => (path.startsWith('http') ? path : `https://tidehand.app${path}`);
+const canonicalUrl = toAbsolute(canonicalPath);
+const enUrl = toAbsolute(alternateEnPath);
+const zhUrl = toAbsolute(alternateZhPath);
+
+const appJsonLd = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
   name: lang === 'zh' ? '搭把手 (TideHand)' : 'TideHand',
@@ -39,9 +56,9 @@ const jsonLd = {
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonicalUrl} />
-    <link rel="alternate" hreflang="en" href="https://tidehand.app/" />
-    <link rel="alternate" hreflang="zh-Hans" href="https://tidehand.app/zh/" />
-    <link rel="alternate" hreflang="x-default" href="https://tidehand.app/" />
+    <link rel="alternate" hreflang="en" href={enUrl} />
+    <link rel="alternate" hreflang="zh-Hans" href={zhUrl} />
+    <link rel="alternate" hreflang="x-default" href={enUrl} />
     <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
 
     <!-- Open Graph / Social Preview -->
@@ -56,7 +73,8 @@ const jsonLd = {
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content="https://tidehand.app/brand/social-preview.png" />
 
-    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+    <script type="application/ld+json" set:html={JSON.stringify(appJsonLd)} />
+    {extraJsonLd && <script type="application/ld+json" set:html={JSON.stringify(extraJsonLd)} />}
 
     <!-- Flash-free theme preference restore (defaults to TideHand Stone Light per D2=A) -->
     <script is:inline>
@@ -66,6 +84,10 @@ const jsonLd = {
           if (saved === 'dark' || saved === 'light') {
             document.documentElement.dataset.theme = saved;
           }
+          const preset = localStorage.getItem('tidehand-site-preset');
+          if (preset) document.documentElement.dataset.preset = preset;
+          const accent = localStorage.getItem('tidehand-site-accent');
+          if (accent) document.documentElement.dataset.accent = accent;
         } catch {}
       })();
     </script>
@@ -73,7 +95,7 @@ const jsonLd = {
   <body>
     <slot />
 
-    <!-- Ultra-lightweight (<2KB) runtime: Header scroll, theme toggle, mobile tabs, and PC-only pointer spotlight -->
+    <!-- Ultra-lightweight (<2.5KB) runtime: Header scroll, theme toggle, mobile tabs, copy prompts, and PC-only pointer spotlight -->
     <script is:inline>
       (() => {
         const root = document.documentElement;
@@ -110,6 +132,27 @@ const jsonLd = {
           });
         });
 
+        // Zero-framework prompt copy buttons on scenario pages
+        document.querySelectorAll('[data-copy-prompt]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const text = btn.getAttribute('data-copy-prompt') || '';
+            const defaultLabel = btn.getAttribute('data-copy-label') || 'Copy';
+            const copiedLabel = btn.getAttribute('data-copied-label') || 'Copied';
+            const labelNode = btn.querySelector('[data-copy-text]');
+            const setDone = () => {
+              btn.classList.add('is-copied');
+              if (labelNode) labelNode.textContent = copiedLabel;
+              window.setTimeout(() => {
+                btn.classList.remove('is-copied');
+                if (labelNode) labelNode.textContent = defaultLabel;
+              }, 1800);
+            };
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+              navigator.clipboard.writeText(text).then(setDone).catch(() => {});
+            }
+          });
+        });
+
         // PC-only visual choreography: pointer spotlight, hero ambient drift & scroll reveals
         const isDesktopRich =
           window.matchMedia('(min-width: 1024px) and (hover: hover) and (pointer: fine)').matches &&
@@ -134,8 +177,8 @@ const jsonLd = {
         );
         document.querySelectorAll('.reveal-on-scroll').forEach((el) => io.observe(el));
 
-        // Pointer spotlight on cards (throttled via rAF)
-        document.querySelectorAll('.spotlight-card').forEach((card) => {
+        // Pointer spotlight on cards & interactive scenario chips
+        document.querySelectorAll('.spotlight-card, .hero-scenario-chip').forEach((card) => {
           card.addEventListener(
             'pointermove',
             (e) => {
