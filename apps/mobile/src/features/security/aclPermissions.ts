@@ -25,6 +25,14 @@ export function getAclRoleLabel(acl: EffectiveAclView | null | undefined, lang: 
   return tMobile(lang, 'mobile.settings.sharedMember2');
 }
 
+export function getAclPresetLabel(preset: string | null | undefined, lang: MobileLanguage): string {
+  if (preset === 'owner') return tMobile(lang, 'mobile.settings.hostOwner');
+  if (preset === 'collaborator') return tMobile(lang, 'mobile.settings.presetCollaborator');
+  if (preset === 'viewer') return tMobile(lang, 'common.state.readOnly');
+  if (preset === 'custom') return tMobile(lang, 'mobile.settings.presetCustom');
+  return tMobile(lang, 'mobile.settings.presetFamily');
+}
+
 export function getBotAclMode(acl: EffectiveAclView | null | undefined, botId?: string): MobileBotAclMode {
   if (!acl || acl.isOwner) return 'dedicated';
   if (!botId) return 'none';
@@ -93,15 +101,44 @@ export function canSelectFlowModel(acl: EffectiveAclView | null | undefined, flo
 
 export function canManageSchedules(acl: EffectiveAclView | null | undefined): boolean {
   if (!acl || acl.isOwner) return true;
-  return Boolean(
-    acl.capabilities?.canToggleSchedules ||
-      acl.capabilities?.canManagePersonalSchedules ||
-      acl.capabilities?.canManageSchedules,
-  );
+  return Boolean(acl.capabilities?.canToggleSchedules || acl.capabilities?.canManageSchedules);
+}
+
+export function isOwnPersonalSchedule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+): boolean {
+  if (!acl || acl.isOwner) return false;
+  return Boolean(rule?.ownerPrincipalId && rule.ownerPrincipalId === acl.principalId);
+}
+
+export function canToggleScheduleRule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+): boolean {
+  if (canManageSchedules(acl)) return true;
+  return Boolean(acl?.capabilities?.canManagePersonalSchedules && isOwnPersonalSchedule(acl, rule));
 }
 
 export function canTriggerScheduleTrial(acl: EffectiveAclView | null | undefined): boolean {
   return canManageSchedules(acl);
+}
+
+export function canTrialScheduleRule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+): boolean {
+  return canToggleScheduleRule(acl, rule);
+}
+
+export function canEditScheduleRule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+  hostCapabilities: ReadonlySet<string>,
+): boolean {
+  if (!hostCapabilities.has('mobile-manage-v1')) return false;
+  if (!acl || acl.isOwner || acl.capabilities?.canManageSchedules === true) return true;
+  return Boolean(acl.capabilities?.canManagePersonalSchedules && isOwnPersonalSchedule(acl, rule));
 }
 
 export function canCreateBotOnHost(

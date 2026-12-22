@@ -374,4 +374,7 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.remoteHostUpdates': 'Host updates',
   'mobile.settings.shellSandboxRequired':
     'Sandboxed Shell requires macOS Seatbelt on the host computer and is unavailable right now.',
+  'mobile.settings.presetFamily': 'Family',
+  'mobile.settings.presetCollaborator': 'Collaborator',
+  'mobile.settings.presetCustom': 'Custom',
 });

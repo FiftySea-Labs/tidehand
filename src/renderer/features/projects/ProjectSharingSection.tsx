@@ -231,6 +231,14 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
     setPickerDir(parts.join('/'));
   }
 
+  function formatPresetLabel(preset: PrincipalAclPolicyView['preset']): string {
+    if (preset === 'owner') return t('desktop.nav.owner');
+    if (preset === 'collaborator') return t('desktop.settingsRemote.presetCollaborator');
+    if (preset === 'viewer') return t('common.state.readOnly');
+    if (preset === 'custom') return t('desktop.settingsGeneral.custom');
+    return t('desktop.nav.family');
+  }
+
   return (
     <div class="project-sharing-section" data-testid="project-sharing-section">
       <div class="project-sharing-head">
@@ -255,7 +263,7 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
                   <div class="project-sharing-row-top">
                     <div class="project-sharing-identity">
                       <span class="project-sharing-name">{principal.displayName}</span>
-                      <span class="project-sharing-preset">{principal.preset}</span>
+                      <span class="project-sharing-preset">{formatPresetLabel(principal.preset)}</span>
                     </div>
                     <SelectMenu
                       variant="compact"

@@ -172,7 +172,8 @@ export default function FlowDetailScreen() {
   const allowSelectFlowModel = canSelectFlowModel(effectiveAcl, flowId) && !isArchived;
   const allowManageFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities) && !isArchived;
   const allowElevatePrivilege = canElevateRemotePrivilege(effectiveAcl, hostCapabilities) && !isArchived;
-  const allowEditSchedule = canEditSchedulesOnHost(effectiveAcl, hostCapabilities) && !isArchived;
+  const allowEditSchedule =
+    canEditSchedulesOnHost(effectiveAcl, hostCapabilities) && (ownerAccess || canExecuteFlow) && !isArchived;
   const allowToggleSchedule = canManageSchedules(effectiveAcl) && !isArchived;
   const [history, setHistory] = useState<MobileFlowRunRecord[]>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);

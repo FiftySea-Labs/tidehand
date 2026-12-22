@@ -25,7 +25,7 @@ import {
 import {
   canEditSchedulesOnHost,
   canGlobalSearchOnHost,
-  canManageSchedules,
+  canToggleScheduleRule,
   formatRemoteErrorMessage,
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
@@ -80,7 +80,6 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
 
   const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
-  const allowToggleSchedules = canManageSchedules(effectiveAcl);
 
   const safeSchedules = useMemo(() => (Array.isArray(schedules) ? schedules : []), [schedules]);
   const botsById = useMemo(() => new Map((Array.isArray(bots) ? bots : []).map((b) => [b.id, b])), [bots]);
@@ -140,13 +139,13 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
         language={language}
         variant="sidebar"
         selected={activeScheduleId === item.rule.id}
-        allowToggle={allowToggleSchedules}
+        allowToggle={canToggleScheduleRule(effectiveAcl, item.rule)}
         toggleDisabled={togglingIds.has(item.rule.id)}
         onPress={handleSelect}
         onToggle={handleToggle}
       />
     ),
-    [activeScheduleId, allowToggleSchedules, handleSelect, handleToggle, language, togglingIds],
+    [activeScheduleId, effectiveAcl, handleSelect, handleToggle, language, togglingIds],
   );
 
   const emptyMessage =

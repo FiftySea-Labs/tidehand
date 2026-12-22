@@ -130,6 +130,7 @@ export interface CachedScheduleSkeleton {
   id: string;
   version?: number;
   name?: string;
+  ownerPrincipalId?: string;
   mode: 'bot' | 'flow';
   targetId?: string;
   sessionId?: string;
@@ -448,6 +449,9 @@ function sanitizeSchedules(schedules: readonly CachedScheduleSkeleton[]): Cached
       id: s.id,
       ...(typeof s.version === 'number' ? { version: s.version } : {}),
       ...(s.name ? { name: s.name.slice(0, 100) } : {}),
+      ...(typeof s.ownerPrincipalId === 'string' && s.ownerPrincipalId.trim()
+        ? { ownerPrincipalId: s.ownerPrincipalId.trim().slice(0, 120) }
+        : {}),
       mode: s.mode === 'bot' ? 'bot' : 'flow',
       ...(s.targetId ? { targetId: s.targetId } : {}),
       ...(s.sessionId ? { sessionId: s.sessionId.slice(0, 80) } : {}),

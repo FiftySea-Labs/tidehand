@@ -356,4 +356,7 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.personalSchedules': '个人定时提醒',
   'mobile.settings.remoteHostUpdates': '宿主远程更新',
   'mobile.settings.shellSandboxRequired': '沙盒 Shell 需要宿主机启用 macOS Seatbelt，当前环境不可用。',
+  'mobile.settings.presetFamily': '家人共享',
+  'mobile.settings.presetCollaborator': '亲密协作者',
+  'mobile.settings.presetCustom': '自定义',
 });

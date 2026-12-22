@@ -74,7 +74,7 @@ export function HighRiskGrantModal(props: { pending: PendingHighRiskConfirmation
         <footer class="remote-acl-highrisk-footer">
           <Action onClick={props.onCancel}>{t('desktop.base.cancel')}</Action>
           <Action
-            primary={!isTier2()}
+            neutral={!isTier2()}
             danger={isTier2()}
             disabled={!canConfirm()}
             onClick={() => props.pending.onConfirm()}

@@ -5,7 +5,7 @@ import { useMobileUpdates } from '../../../context/MobileUpdateContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
 import { formatMobileClientBuild, formatRemoteHostBuild } from '../../diagnostics/buildInfo';
-import { isOwnerAcl } from '../../security/aclPermissions';
+import { canManageHostUpdatesOnHost } from '../../security/aclPermissions';
 import { isHostUpdateRestarting, useHostUpdateStore } from '../../updates/hostUpdateStore';
 import {
   formatApkInstallStageLabel,
@@ -32,7 +32,9 @@ export function UpdatesSectionContent() {
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const hostUpdateEntry = useHostUpdateStore((s) => (activeHost?.hostId ? s.byHost[activeHost.hostId] : undefined));
   const canManageHostUpdate =
-    Boolean(activeHost?.hostId) && isOwnerAcl(effectiveAcl) && hostCapabilities.has(HOST_UPDATE_CAPABILITY);
+    Boolean(activeHost?.hostId) &&
+    canManageHostUpdatesOnHost(effectiveAcl) &&
+    hostCapabilities.has(HOST_UPDATE_CAPABILITY);
   const {
     snapshot: updateSnapshot,
     checkNow: checkMobileUpdates,

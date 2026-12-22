@@ -186,6 +186,7 @@ export function PrincipalAclDrawer(props: {
   const [dailyTokenDraft, setDailyTokenDraft] = createSignal('');
   const [monthlyUsdDraft, setMonthlyUsdDraft] = createSignal('');
   const [pendingHighRisk, setPendingHighRisk] = createSignal<PendingHighRiskConfirmation | undefined>();
+  const [aclResetSeq, setAclResetSeq] = createSignal(0);
 
   const selectedPolicy = createMemo(() => props.principals.find((p) => p.id === selectedPrincipalId()));
   const cloneableMembers = createMemo(() => props.principals.filter((p) => p.id !== 'owner'));
@@ -216,6 +217,7 @@ export function PrincipalAclDrawer(props: {
         setReceiveAuthorizedFlowResults(false);
         setDailyTokenDraft('');
         setMonthlyUsdDraft('');
+        setAclResetSeq((n) => n + 1);
         return;
       }
       const existing = props.principals.find((p) => p.id === pid);
@@ -254,6 +256,7 @@ export function PrincipalAclDrawer(props: {
       setReceiveAuthorizedFlowResults(existing.notifications.receiveAuthorizedFlowResults);
       setDailyTokenDraft(existing.quota?.dailyTokenLimit ? String(existing.quota.dailyTokenLimit) : '');
       setMonthlyUsdDraft(existing.quota?.monthlyUsdHardCap ? String(existing.quota.monthlyUsdHardCap) : '');
+      setAclResetSeq((n) => n + 1);
     },
   );
 
@@ -309,6 +312,7 @@ export function PrincipalAclDrawer(props: {
     setReceiveAuthorizedFlowResults(cloned.receiveAuthorizedFlowResults);
     setDailyTokenDraft(cloned.dailyTokenDraft);
     setMonthlyUsdDraft(cloned.monthlyUsdDraft);
+    setAclResetSeq((n) => n + 1);
     toast.info(t('desktop.settingsRemote.copyPermissionsHighRiskStripped', { name: source.displayName }));
   }
 
@@ -583,6 +587,14 @@ export function PrincipalAclDrawer(props: {
     props.onClose();
   }
 
+  function presetLabel(p: PrincipalRolePreset): string {
+    if (p === 'owner') return t('desktop.nav.owner');
+    if (p === 'collaborator') return t('desktop.settingsRemote.presetCollaborator');
+    if (p === 'viewer') return t('common.state.readOnly');
+    if (p === 'custom') return t('desktop.settingsGeneral.custom');
+    return t('desktop.nav.family');
+  }
+
   return (
     <>
       <Modal
@@ -594,7 +606,7 @@ export function PrincipalAclDrawer(props: {
           <div class="remote-acl-body">
             {/* Assignment target */}
             <div class="remote-acl-section">
-              <div class="setting-row">
+              <div class="setting-row" data-testid="acl-assigned-member-row">
                 <div class="setting-label">
                   <span>{t('desktop.settingsRemote.assignedMember')}</span>
                   <small class="muted">{t('desktop.settingsRemote.devicesUnderTheSameMember')}</small>
@@ -611,7 +623,7 @@ export function PrincipalAclDrawer(props: {
                       label:
                         p.id === 'owner'
                           ? t('desktop.settingsRemote.fullHostAccess', { displayName: p.displayName })
-                          : `${p.displayName} (${p.preset})`,
+                          : `${p.displayName} (${presetLabel(p.preset)})`,
                     })),
                     { value: NEW_MEMBER_SENTINEL, label: t('desktop.settingsRemote.newMember') },
                   ]}
@@ -643,7 +655,7 @@ export function PrincipalAclDrawer(props: {
                 </div>
 
                 <Show when={isNewMember() && cloneableMembers().length > 0}>
-                  <div class="setting-row">
+                  <div class="setting-row" data-testid="acl-copy-from-row">
                     <div class="setting-label">
                       <span>{t('desktop.settingsRemote.copyPermissionsFrom')}</span>
                     </div>
@@ -657,7 +669,7 @@ export function PrincipalAclDrawer(props: {
                         { value: '', label: t('desktop.settingsRemote.copyPermissionsPlaceholder') },
                         ...cloneableMembers().map((p) => ({
                           value: p.id,
-                          label: `${p.displayName} (${p.preset})`,
+                          label: `${p.displayName} (${presetLabel(p.preset)})`,
                         })),
                       ]}
                       onChange={(next) => {
@@ -1134,7 +1146,7 @@ export function PrincipalAclDrawer(props: {
 
               {/* Collapsible Advanced & High-Risk Permissions */}
               <AdvancedHighRiskSection
-                principalKey={selectedPrincipalId()}
+                principalKey={`${selectedPrincipalId()}:${aclResetSeq()}`}
                 capabilities={capabilities()}
                 onPatchCapabilities={patchCapabilities}
                 onRequestConfirm={(req) =>

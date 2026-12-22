@@ -34,9 +34,10 @@ import {
   type ScheduleTargetResolution,
 } from '../../src/features/schedules/schedulePresentation';
 import {
+  canEditScheduleRule,
   canEditSchedulesOnHost,
-  canManageSchedules,
-  canTriggerScheduleTrial,
+  canToggleScheduleRule,
+  canTrialScheduleRule,
   formatRemoteErrorMessage,
 } from '../../src/features/security/aclPermissions';
 import { createModalTransitionController } from '../../src/features/ui/modalTransition';
@@ -106,8 +107,6 @@ export default function SchedulesScreen() {
   }, [params.scheduleId, router]);
 
   const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
-  const allowToggleSchedules = canManageSchedules(effectiveAcl);
-  const allowTrialSchedules = canTriggerScheduleTrial(effectiveAcl);
 
   const safeSchedules = useMemo(() => (Array.isArray(schedules) ? schedules : []), [schedules]);
   const activeFlows = useMemo(() => (Array.isArray(flows) ? flows.filter((f) => !f.archived) : []), [flows]);
@@ -215,14 +214,14 @@ export default function SchedulesScreen() {
         variant="card"
         isFirst={index === 0}
         isLast={index === filteredRows.length - 1}
-        allowToggle={allowToggleSchedules}
+        allowToggle={canToggleScheduleRule(effectiveAcl, item.rule)}
         toggleDisabled={togglingIds.has(item.rule.id)}
         onPress={handleOpenSchedule}
         onLongPress={setActionSchedule}
         onToggle={handleToggle}
       />
     ),
-    [allowToggleSchedules, filteredRows.length, handleOpenSchedule, handleToggle, language, togglingIds],
+    [effectiveAcl, filteredRows.length, handleOpenSchedule, handleToggle, language, togglingIds],
   );
 
   const retainedTarget = useMemo(
@@ -495,7 +494,7 @@ export default function SchedulesScreen() {
               </Pressable>
             </View>
 
-            {allowTrialSchedules && !retainedTarget.missing ? (
+            {canTrialScheduleRule(effectiveAcl, retainedAction) && !retainedTarget.missing ? (
               <Pressable
                 onPress={() => {
                   const rule = retainedAction;
@@ -533,7 +532,7 @@ export default function SchedulesScreen() {
               </Pressable>
             ) : null}
 
-            {allowEditSchedules ? (
+            {canEditScheduleRule(effectiveAcl, retainedAction, hostCapabilities) ? (
               <Pressable
                 onPress={() => {
                   const rule = retainedAction;
@@ -553,7 +552,7 @@ export default function SchedulesScreen() {
               </Pressable>
             ) : null}
 
-            {allowEditSchedules ? (
+            {canEditScheduleRule(effectiveAcl, retainedAction, hostCapabilities) ? (
               <Pressable
                 onPress={() => {
                   const rule = retainedAction;

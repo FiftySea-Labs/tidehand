@@ -202,6 +202,7 @@ export interface MobileScheduleSummary extends RemoteScheduleSummaryInput {
   id: string;
   version: number;
   name: string;
+  ownerPrincipalId?: string;
   owner?: { kind: 'bot' | 'flow'; id: string };
   mode?: 'bot' | 'flow';
   targetId?: string;
