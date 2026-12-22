@@ -17,7 +17,12 @@ import {
 } from '../../policy/project-scope';
 import { classifyAttachment } from '../attachments';
 import { optionalText, text } from '../common';
-import { diffProjectFileHistorySnapshot, listProjectFileHistory, readProjectFileHistorySnapshot } from './file-history';
+import {
+  diffProjectFileHistorySnapshot,
+  listProjectFileHistory,
+  migrateProjectFileHistoryPath,
+  readProjectFileHistorySnapshot,
+} from './file-history';
 import {
   importLocalProjectFiles,
   moveProjectEntry,
@@ -281,6 +286,12 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
       projectWatcher.markInternalWrite(project.id, res.newRelPath);
+      migrateProjectFileHistoryPath({
+        dataRoot,
+        projectId: project.id,
+        oldRelPath: res.oldRelPath,
+        newRelPath: res.newRelPath,
+      });
       const updatedLinks =
         input.updateLinks === false
           ? undefined
@@ -291,10 +302,10 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
               dataRoot,
               excludedSubdirs: access.excludedSubdirs,
               nowMs: nowFn(),
+              onBeforeWrite: (touchedRel) => projectWatcher.markInternalWrite(project.id, touchedRel),
             });
       if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
         for (const touched of updatedLinks.touchedFiles) {
-          projectWatcher.markInternalWrite(project.id, touched);
           indexSingleProjectFile(store, project, touched, nowFn(), dataRoot);
         }
       }
@@ -314,6 +325,12 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
       projectWatcher.markInternalWrite(project.id, res.newRelPath);
+      migrateProjectFileHistoryPath({
+        dataRoot,
+        projectId: project.id,
+        oldRelPath: res.oldRelPath,
+        newRelPath: res.newRelPath,
+      });
       const updatedLinks =
         input.updateLinks === false
           ? undefined
@@ -324,10 +341,10 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
               dataRoot,
               excludedSubdirs: access.excludedSubdirs,
               nowMs: nowFn(),
+              onBeforeWrite: (touchedRel) => projectWatcher.markInternalWrite(project.id, touchedRel),
             });
       if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
         for (const touched of updatedLinks.touchedFiles) {
-          projectWatcher.markInternalWrite(project.id, touched);
           indexSingleProjectFile(store, project, touched, nowFn(), dataRoot);
         }
       }
@@ -345,6 +362,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         dataRoot,
         project,
         relPath,
+        resolveSafePath: resolveSafeProjectPath,
         limit,
         excludedSubdirs: access.excludedSubdirs,
       });
@@ -359,12 +377,17 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         project,
         relPath,
         snapshotId,
+        resolveSafePath: resolveSafeProjectPath,
+        isRemote: access.isRemote,
         excludedSubdirs: access.excludedSubdirs,
       });
     },
     'projects.files.history.restore': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const access = resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', { reason: 'Project write permission is required to restore file history.' });
+      }
       const relPath = text(input.relPath, 'relPath', 600);
       const snapshotId = text(input.snapshotId, 'snapshotId', 120);
       const expectedSha256 =
@@ -374,6 +397,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         project,
         relPath,
         snapshotId,
+        resolveSafePath: resolveSafeProjectPath,
         excludedSubdirs: access.excludedSubdirs,
       });
       projectWatcher.markInternalWrite(project.id, snap.relPath);
