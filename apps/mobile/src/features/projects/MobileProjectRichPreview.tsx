@@ -159,6 +159,30 @@ export function MobileProjectCodeView(props: { theme: MobileTheme; file: MobileP
   );
 }
 
+const OFFICE_TABLE_MIN_COL_W = 76;
+const OFFICE_TABLE_MAX_COL_W = 220;
+
+function estimateCellVisualWidth(text: string): number {
+  let px = 20;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    px += code > 0x2e7f ? 14.5 : 8.2;
+    if (px >= OFFICE_TABLE_MAX_COL_W) return OFFICE_TABLE_MAX_COL_W;
+  }
+  return Math.max(OFFICE_TABLE_MIN_COL_W, Math.ceil(px));
+}
+
+function computeOfficeTableColWidths(rows: readonly (readonly string[])[]): number[] {
+  const widths: number[] = [];
+  for (const row of rows) {
+    for (let c = 0; c < row.length; c++) {
+      const w = estimateCellVisualWidth(String(row[c] ?? ''));
+      widths[c] = Math.max(widths[c] ?? OFFICE_TABLE_MIN_COL_W, w);
+    }
+  }
+  return widths;
+}
+
 export function MobileProjectRichPreview(props: {
   theme: MobileTheme;
   language: MobileLanguage;
@@ -377,38 +401,44 @@ export function MobileProjectRichPreview(props: {
                 );
               }
               if (block.kind === 'table') {
+                const colWidths = computeOfficeTableColWidths(block.rows);
                 return (
-                  <ScrollView key={`db-${idx}`} horizontal showsHorizontalScrollIndicator={false}>
-                    <View style={{ gap: 4 }}>
-                      {block.rows.map((row, rIdx) => (
-                        <View
-                          key={`dbr-${rIdx}`}
-                          style={{
-                            flexDirection: 'row',
-                            borderBottomWidth: 1,
-                            borderBottomColor: c.border,
-                            paddingVertical: 4,
-                            gap: 12,
-                          }}
-                        >
-                          {row.map((cell, cIdx) => (
-                            <Text
-                              key={`dbc-${cIdx}`}
-                              selectable
-                              style={[
-                                styles.prose,
-                                {
-                                  color: c.text,
-                                  minWidth: 72,
-                                  fontWeight: block.hasHeaderRow && rIdx === 0 ? '600' : '400',
-                                },
-                              ]}
-                            >
-                              {cell}
-                            </Text>
-                          ))}
-                        </View>
-                      ))}
+                  <ScrollView key={`db-${idx}`} horizontal showsHorizontalScrollIndicator>
+                    <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                      {block.rows.map((row, rIdx) => {
+                        const isHeader = Boolean(block.hasHeaderRow && rIdx === 0);
+                        return (
+                          <View
+                            key={`dbr-${rIdx}`}
+                            style={{
+                              flexDirection: 'row',
+                              borderBottomWidth: rIdx < block.rows.length - 1 ? 1 : 0,
+                              borderBottomColor: c.border,
+                              backgroundColor: isHeader ? c.quiet : 'transparent',
+                            }}
+                          >
+                            {row.map((cell, cIdx) => (
+                              <Text
+                                key={`dbc-${cIdx}`}
+                                selectable
+                                style={[
+                                  styles.prose,
+                                  {
+                                    color: isHeader ? c.textSecondary : c.text,
+                                    width: colWidths[cIdx] ?? OFFICE_TABLE_MIN_COL_W,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 7,
+                                    fontWeight: isHeader ? '600' : '400',
+                                    fontVariant: ['tabular-nums'],
+                                  },
+                                ]}
+                              >
+                                {cell}
+                              </Text>
+                            ))}
+                          </View>
+                        );
+                      })}
                     </View>
                   </ScrollView>
                 );
@@ -463,30 +493,49 @@ export function MobileProjectRichPreview(props: {
                 {line}
               </Text>
             ))}
-            {(Array.isArray(slide.tables) ? slide.tables : []).map((rows, tIdx) => (
-              <ScrollView key={`st-${slide.index}-${tIdx}`} horizontal showsHorizontalScrollIndicator={false}>
-                <View style={{ gap: 4 }}>
-                  {rows.map((row, rIdx) => (
-                    <View
-                      key={`str-${rIdx}`}
-                      style={{
-                        flexDirection: 'row',
-                        borderBottomWidth: 1,
-                        borderBottomColor: c.border,
-                        paddingVertical: 4,
-                        gap: 12,
-                      }}
-                    >
-                      {row.map((cell, cIdx) => (
-                        <Text key={`stc-${cIdx}`} selectable style={[styles.prose, { color: c.text, minWidth: 68 }]}>
-                          {cell}
-                        </Text>
-                      ))}
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            ))}
+            {(Array.isArray(slide.tables) ? slide.tables : []).map((rows, tIdx) => {
+              const colWidths = computeOfficeTableColWidths(rows);
+              return (
+                <ScrollView key={`st-${slide.index}-${tIdx}`} horizontal showsHorizontalScrollIndicator>
+                  <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                    {rows.map((row, rIdx) => {
+                      const isHeader = rIdx === 0;
+                      return (
+                        <View
+                          key={`str-${rIdx}`}
+                          style={{
+                            flexDirection: 'row',
+                            borderBottomWidth: rIdx < rows.length - 1 ? 1 : 0,
+                            borderBottomColor: c.border,
+                            backgroundColor: isHeader ? c.quiet : 'transparent',
+                          }}
+                        >
+                          {row.map((cell, cIdx) => (
+                            <Text
+                              key={`stc-${cIdx}`}
+                              selectable
+                              style={[
+                                styles.prose,
+                                {
+                                  color: isHeader ? c.textSecondary : c.text,
+                                  width: colWidths[cIdx] ?? OFFICE_TABLE_MIN_COL_W,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  fontWeight: isHeader ? '600' : '400',
+                                  fontVariant: ['tabular-nums'],
+                                },
+                              ]}
+                            >
+                              {cell}
+                            </Text>
+                          ))}
+                        </View>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              );
+            })}
             {slide.notes ? (
               <View style={{ borderLeftWidth: 2, borderLeftColor: c.border, paddingLeft: 10, marginTop: 4 }}>
                 <Text selectable style={[styles.meta, { color: c.muted }]}>
