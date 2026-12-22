@@ -34,43 +34,78 @@ function escapeHtml(raw: string): string {
   return escapeExportHtml(raw);
 }
 
+function transformLineOutsideInlineCode(line: string, transformSegment: (segment: string) => string): string {
+  let out = '';
+  let segStart = 0;
+  let idx = 0;
+
+  while (idx < line.length) {
+    if (line[idx] === '\\' && idx + 1 < line.length) {
+      const nextCh = line[idx + 1];
+      if (nextCh === '\\' || nextCh === '`') {
+        idx += 2;
+        continue;
+      }
+      idx += 1;
+      continue;
+    }
+
+    if (line[idx] === '`') {
+      let ticks = 1;
+      while (idx + ticks < line.length && line[idx + ticks] === '`') ticks += 1;
+
+      // CommonMark inline code spans close ONLY on a backtick run of exact length `ticks`.
+      // Inside a code span, backslashes are literal and do not escape backticks.
+      let closeStart = -1;
+      let scan = idx + ticks;
+      while (scan < line.length) {
+        if (line[scan] === '`') {
+          let run = 1;
+          while (scan + run < line.length && line[scan + run] === '`') run += 1;
+          if (run === ticks) {
+            closeStart = scan;
+            break;
+          }
+          scan += run;
+        } else {
+          scan += 1;
+        }
+      }
+
+      if (idx > segStart) {
+        out += transformSegment(line.slice(segStart, idx));
+      }
+
+      if (closeStart >= 0) {
+        out += line.slice(idx, closeStart + ticks);
+        idx = closeStart + ticks;
+      } else {
+        // Unmatched backtick run: emit only the delimiter run and continue scanning the rest of the line.
+        out += line.slice(idx, idx + ticks);
+        idx += ticks;
+      }
+      segStart = idx;
+      continue;
+    }
+
+    idx += 1;
+  }
+
+  if (segStart < line.length) {
+    out += transformSegment(line.slice(segStart));
+  }
+  return out;
+}
+
 /**
- * Replaces `[[target|label]]` / `[[target]]` wiki-links with styled bold labels while
- * preserving fenced code blocks (`` ``` `` / `~~~`) and inline code spans verbatim.
+ * Transforms Markdown prose outside CommonMark fenced code blocks (`` ``` `` / `~~~`)
+ * and inline code spans, respecting backtick info-string rules, backslash-escaped
+ * backticks, and exact-length inline code delimiters.
  */
-export function replaceWikiLinksOutsideCodeFences(markdown: string, format: 'bold' | 'plain' = 'bold'): string {
+export function transformMarkdownOutsideCode(markdown: string, transformSegment: (segment: string) => string): string {
   const lines = markdown.split(/\r?\n/);
   let fenceChar: '`' | '~' | null = null;
   let fenceLen = 0;
-
-  const replaceInline = (line: string): string => {
-    let out = '';
-    let idx = 0;
-    while (idx < line.length) {
-      if (line[idx] === '`') {
-        let ticks = 1;
-        while (idx + ticks < line.length && line[idx + ticks] === '`') ticks += 1;
-        const delim = '`'.repeat(ticks);
-        const closeIdx = line.indexOf(delim, idx + ticks);
-        if (closeIdx >= 0) {
-          out += line.slice(idx, closeIdx + ticks);
-          idx = closeIdx + ticks;
-          continue;
-        }
-        out += line.slice(idx);
-        break;
-      }
-      const nextTick = line.indexOf('`', idx);
-      const chunk = nextTick >= 0 ? line.slice(idx, nextTick) : line.slice(idx);
-      out += chunk.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, target: string, label?: string) => {
-        const display = (label ?? target).trim();
-        return format === 'plain' ? display : `**${display}**`;
-      });
-      if (nextTick < 0) break;
-      idx = nextTick;
-    }
-    return out;
-  };
 
   return lines
     .map((line) => {
@@ -78,21 +113,37 @@ export function replaceWikiLinksOutsideCodeFences(markdown: string, format: 'bol
       if (fenceMatch?.[1]) {
         const ch = fenceMatch[1][0] as '`' | '~';
         const len = fenceMatch[1].length;
+        const matchEnd = fenceMatch[0].length;
         if (!fenceChar) {
-          fenceChar = ch;
-          fenceLen = len;
-          return line;
-        }
-        if (fenceChar === ch && len >= fenceLen && line.trim().length === len) {
+          // CommonMark: a backtick code fence info string cannot contain backticks.
+          if (!(ch === '`' && line.slice(matchEnd).includes('`'))) {
+            fenceChar = ch;
+            fenceLen = len;
+            return line;
+          }
+        } else if (fenceChar === ch && len >= fenceLen && line.slice(matchEnd).trim() === '') {
           fenceChar = null;
           fenceLen = 0;
           return line;
         }
       }
       if (fenceChar) return line;
-      return replaceInline(line);
+      return transformLineOutsideInlineCode(line, transformSegment);
     })
     .join('\n');
+}
+
+/**
+ * Replaces `[[target|label]]` / `[[target]]` wiki-links with styled bold labels while
+ * preserving fenced code blocks (`` ``` `` / `~~~`) and inline code spans verbatim.
+ */
+export function replaceWikiLinksOutsideCodeFences(markdown: string, format: 'bold' | 'plain' = 'bold'): string {
+  return transformMarkdownOutsideCode(markdown, (chunk) =>
+    chunk.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, target: string, label?: string) => {
+      const display = (label ?? target).trim();
+      return format === 'plain' ? display : `**${display}**`;
+    }),
+  );
 }
 
 export function stripMarkdownFrontmatter(content: string): string {

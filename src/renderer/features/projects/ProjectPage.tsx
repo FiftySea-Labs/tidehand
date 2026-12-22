@@ -232,10 +232,19 @@ export function ProjectPage(props: {
     if (settingsOpen() || switcherOpen() || searchState().open || pendingSwitchAction()) return true;
     return Boolean(
       document.querySelector(
-        'dialog[open], .modal, .anchored-menu-portal, .select-menu-popup, .cm-search, .cm-tooltip-autocomplete, .project-inline-ai-bar',
+        'dialog[open], .dialog, .anchored-menu-portal, .select-menu-popover, .cm-search, .cm-tooltip-autocomplete, .cm-ai-diff-card, .project-ai-selection-bar, .project-ai-custom-form',
       ),
     );
   }
+
+  // Never trap the user in a blank Zen canvas if the active file/folder closes or topTab leaves Home.
+  createKeyedEffect(
+    () => Boolean(zenMode() && (!selection() || topTab() !== 'home')),
+    (shouldExit) => {
+      if (shouldExit) exitZenMode();
+    },
+    { skipInitial: false },
+  );
 
   // Reset active state cleanly only when switching to a different project ID.
   createKeyedEffect(
@@ -588,7 +597,6 @@ export function ProjectPage(props: {
   return (
     <main id="main-content" class={['project-shell', { 'is-zen': zenMode() }]} tabindex={-1}>
       <Show when={zenMode()}>
-        <div class="project-zen-drag-strip" aria-hidden="true" />
         <button
           type="button"
           class="project-zen-exit-pill"

@@ -61,6 +61,8 @@ export function ProjectFileToolbar(props: {
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
+  const supportsProjectsV6 = () =>
+    !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('projects-v6'));
   const [exportOpen, setExportOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [compileOpen, setCompileOpen] = createSignal(false);
@@ -117,15 +119,17 @@ export function ProjectFileToolbar(props: {
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            class="project-ghost-btn"
-            title={t('desktop.projects.compileExportTitle')}
-            onClick={() => setCompileOpen(true)}
-          >
-            <Icon name="upload" size="xs" />
-            <span>{t('desktop.projects.compileExportBtn')}</span>
-          </button>
+          <Show when={supportsProjectsV6()}>
+            <button
+              type="button"
+              class="project-ghost-btn"
+              title={t('desktop.projects.compileExportTitle')}
+              onClick={() => setCompileOpen(true)}
+            >
+              <Icon name="upload" size="xs" />
+              <span>{t('desktop.projects.compileExportBtn')}</span>
+            </button>
+          </Show>
         </Show>
 
         <Show when={props.selection.kind === 'file'}>

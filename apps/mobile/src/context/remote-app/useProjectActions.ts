@@ -339,6 +339,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       name: string;
       kind: 'md' | 'thesis' | 'csv' | 'folder';
       initialContent?: string;
+      onExists?: 'error' | 'open_or_append';
     }) => {
       return createRemoteProjectEntry(getActiveRpc(), caps(), params);
     },
@@ -661,7 +662,11 @@ export function useProjectActions(deps: ProjectActionDeps) {
       includeToc?: boolean;
       pageBreakBetweenChapters?: boolean;
       stripFrontmatter?: boolean;
-    }) => compileRemoteProjectExport(getActiveRpc(), caps(), params),
+    }) => {
+      const conn = useHostSessionStore.getState().connectionState;
+      const transport = conn.kind === 'online' ? conn.route : undefined;
+      return compileRemoteProjectExport(getActiveRpc(), caps(), { ...params, transport });
+    },
     [getActiveRpc],
   );
 

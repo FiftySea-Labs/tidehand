@@ -152,7 +152,7 @@ async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
   return computeMobileSha256Hex(bytes);
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
   // Chunked `fromCharCode` avoids O(N^2) string concatenation in Hermes on 256 KiB chunks.
   const parts: string[] = [];
@@ -597,51 +597,48 @@ export async function uploadProjectFileChunked(
   }
 }
 
+export interface PullTransferDownloadInit {
+  transferId: string;
+  name: string;
+  mimeType: string;
+  bytes: number;
+  sha256: string;
+  chunkSize: number;
+  totalChunks: number;
+}
+
 /**
- * E2EE chunked download for a project file (e.g. PDF up to 30 MiB) via
- * `projects.files.downloadInit` + `remote.transferPullChunk` with SHA-256 verification.
+ * Pulls an already-staged host download session via `remote.transferPullChunk`
+ * with bounded concurrency and per-chunk + whole-file SHA-256 verification.
  */
-export async function downloadProjectFileChunked(
+export async function pullTransferDownloadChunks(
   client: RemoteRpcClient,
-  params: {
-    projectId: string;
-    relPath: string;
+  init: PullTransferDownloadInit,
+  options: {
     transport?: TransportMode | string;
     signal?: AbortSignal;
     onProgress?: (percent: number) => void;
-  },
+  } = {},
 ): Promise<MobileProjectFileDownloadResult> {
-  const init = await client.invoke<{
-    transferId: string;
-    name: string;
-    mimeType: string;
-    bytes: number;
-    sha256: string;
-    chunkSize: number;
-    totalChunks: number;
-  }>('projects.files.downloadInit', {
-    projectId: params.projectId,
-    relPath: params.relPath,
-  });
-
   const cancelOnHost = () => {
     void client.invoke('remote.transferCancel', { transferId: init.transferId }).catch(() => {});
   };
 
-  if (params.signal?.aborted) {
+  if (options.signal?.aborted) {
     cancelOnHost();
     throw new RemoteProtocolError('TRANSFER_CANCELLED');
   }
 
-  const chunks: Array<Uint8Array | undefined> = new Array(init.totalChunks);
+  const totalChunks = Math.max(1, init.totalChunks);
+  const chunks: Array<Uint8Array | undefined> = new Array(totalChunks);
   let totalLen = 0;
   let completed = 0;
   let nextIdx = 0;
-  const concurrency = Math.min(resolveMobileDownloadConcurrency(params.transport), Math.max(1, init.totalChunks));
+  const concurrency = Math.min(resolveMobileDownloadConcurrency(options.transport), totalChunks);
 
   const worker = async () => {
-    while (nextIdx < init.totalChunks) {
-      if (params.signal?.aborted) {
+    while (nextIdx < totalChunks) {
+      if (options.signal?.aborted) {
         cancelOnHost();
         throw new RemoteProtocolError('TRANSFER_CANCELLED');
       }
@@ -661,11 +658,16 @@ export async function downloadProjectFileChunked(
       chunks[index] = data;
       totalLen += data.byteLength;
       completed += 1;
-      params.onProgress?.(Math.round((completed / Math.max(1, init.totalChunks)) * 100));
+      options.onProgress?.(Math.round((completed / totalChunks) * 100));
     }
   };
 
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  try {
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  } catch (err) {
+    cancelOnHost();
+    throw err;
+  }
 
   const combined = new Uint8Array(totalLen);
   let offset = 0;
@@ -676,7 +678,7 @@ export async function downloadProjectFileChunked(
   }
 
   const fullHash = await computeSha256Hex(combined);
-  if (combined.byteLength !== init.bytes || fullHash !== init.sha256.toLowerCase()) {
+  if (combined.byteLength !== init.bytes || (init.sha256 && fullHash !== init.sha256.toLowerCase())) {
     throw new RemoteProtocolError('CHECKSUM_MISMATCH');
   }
 
@@ -686,4 +688,30 @@ export async function downloadProjectFileChunked(
     bytes: combined,
     sha256: fullHash,
   };
+}
+
+/**
+ * E2EE chunked download for a project file (e.g. PDF up to 30 MiB) via
+ * `projects.files.downloadInit` + `remote.transferPullChunk` with SHA-256 verification.
+ */
+export async function downloadProjectFileChunked(
+  client: RemoteRpcClient,
+  params: {
+    projectId: string;
+    relPath: string;
+    transport?: TransportMode | string;
+    signal?: AbortSignal;
+    onProgress?: (percent: number) => void;
+  },
+): Promise<MobileProjectFileDownloadResult> {
+  const init = await client.invoke<PullTransferDownloadInit>('projects.files.downloadInit', {
+    projectId: params.projectId,
+    relPath: params.relPath,
+  });
+
+  return pullTransferDownloadChunks(client, init, {
+    transport: params.transport,
+    signal: params.signal,
+    onProgress: params.onProgress,
+  });
 }

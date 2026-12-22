@@ -22,20 +22,99 @@ interface ChapterItem {
 
 const COMPILABLE_EXTS = new Set(['.md', '.markdown', '.txt']);
 
+function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function sha256HexBrowser(bytes: Uint8Array): Promise<string | undefined> {
+  if (!globalThis.crypto?.subtle) return undefined;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function pullRemoteCompiledBytes(res: ProjectCompileExportResult): Promise<Uint8Array> {
+  const transferId = res.transferId!;
+  const totalBytes = res.totalBytes ?? res.bytes;
+  const chunkSize = res.chunkSize && res.chunkSize > 0 ? res.chunkSize : 256 * 1024;
+  const totalChunks = res.totalChunks ?? Math.max(1, Math.ceil(totalBytes / chunkSize));
+  const chunks: Array<Uint8Array | undefined> = new Array(totalChunks);
+  let nextIdx = 0;
+  let totalLen = 0;
+  const concurrency = Math.min(2, Math.max(1, totalChunks));
+
+  const cancelOnHost = () => {
+    void invoke('remote.transferCancel', { transferId }).catch(() => {});
+  };
+
+  try {
+    const worker = async () => {
+      while (nextIdx < totalChunks) {
+        const index = nextIdx++;
+        const part = await invoke<{ dataB64: string; sha256?: string }>('remote.transferPullChunk', {
+          transferId,
+          index,
+        });
+        const data = base64ToUint8Array(part.dataB64);
+        if (part.sha256) {
+          const actualHash = await sha256HexBrowser(data);
+          if (actualHash && actualHash !== part.sha256.toLowerCase()) {
+            throw new Error('Compiled download chunk checksum mismatch.');
+          }
+        }
+        chunks[index] = data;
+        totalLen += data.byteLength;
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  } catch (err) {
+    cancelOnHost();
+    throw err;
+  }
+
+  const combined = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  if (totalBytes > 0 && combined.byteLength !== totalBytes) {
+    throw new Error('Compiled download size mismatch.');
+  }
+  if (res.sha256) {
+    const fullHash = await sha256HexBrowser(combined);
+    if (fullHash && fullHash !== res.sha256.toLowerCase()) {
+      throw new Error('Compiled download checksum mismatch.');
+    }
+  }
+  return combined;
+}
+
 function triggerBrowserDownload(
   fileName: string,
   mimeType: string,
-  contentBase64?: string,
-  textContent?: string,
+  payload: { bytes?: Uint8Array; contentBase64?: string; textContent?: string },
 ): void {
   let blob: Blob;
-  if (contentBase64) {
-    const bin = atob(contentBase64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    blob = new Blob([bytes], { type: mimeType });
+  if (payload.bytes) {
+    const copy = new Uint8Array(payload.bytes.byteLength);
+    copy.set(payload.bytes);
+    blob = new Blob([copy], { type: mimeType });
+  } else if (payload.contentBase64) {
+    const raw = base64ToUint8Array(payload.contentBase64);
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    blob = new Blob([copy], { type: mimeType });
   } else {
-    blob = new Blob([textContent ?? ''], { type: mimeType });
+    blob = new Blob([payload.textContent ?? ''], { type: mimeType });
   }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -71,8 +150,8 @@ export function ProjectCompileExportModal(props: {
   );
 
   createEffect(
-    () => timelineQuery.data(),
-    (data) => {
+    () => ({ data: timelineQuery.data(), loading: timelineQuery.loading() }),
+    ({ data, loading }) => {
       if (initialized()) return;
       if (data && data.items.length > 0) {
         setChapters(
@@ -86,7 +165,7 @@ export function ProjectCompileExportModal(props: {
         setInitialized(true);
         return;
       }
-      if (!timelineQuery.loading() && (props.fallbackEntries?.length ?? 0) > 0) {
+      if (!loading && (props.fallbackEntries?.length ?? 0) > 0) {
         const list = (props.fallbackEntries ?? [])
           .filter((e) => e.kind === 'file' && COMPILABLE_EXTS.has(e.ext.toLowerCase()))
           .map((e) => ({
@@ -157,7 +236,15 @@ export function ProjectCompileExportModal(props: {
         }
       } else {
         const res = await invoke<ProjectCompileExportResult>('projects.files.compileExport', payload);
-        triggerBrowserDownload(res.fileName, res.mimeType, res.contentBase64, res.textContent);
+        if (res.transferId) {
+          const bytes = await pullRemoteCompiledBytes(res);
+          triggerBrowserDownload(res.fileName, res.mimeType, { bytes });
+        } else {
+          triggerBrowserDownload(res.fileName, res.mimeType, {
+            contentBase64: res.contentBase64,
+            textContent: res.textContent,
+          });
+        }
         toast.success(
           t('desktop.projects.compileExportSuccess', {
             count: res.chapterCount,

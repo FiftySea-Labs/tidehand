@@ -60,7 +60,7 @@
 }
 
 .project-shell.is-zen .project-body {
-  padding-top: 38px;
+  padding-top: 56px;
 }
 
 .project-shell.is-zen .project-doc-measure {
@@ -68,16 +68,6 @@
   margin-inline: auto;
   padding-top: 12px;
   padding-bottom: 64px;
-}
-
-.project-zen-drag-strip {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 38px;
-  -webkit-app-region: drag;
-  z-index: 25;
 }
 
 .project-zen-exit-pill {
@@ -102,6 +92,10 @@
     opacity var(--motion-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out),
     background-color var(--motion-fast) var(--ease-out);
+}
+
+.app-shell.has-window-controls .project-zen-exit-pill {
+  right: 138px;
 }
 
 .project-zen-exit-pill:hover,
@@ -433,4 +427,11 @@
   font-weight: 500;
   color: var(--muted);
   padding-left: 10px;
+}
+
+.project-calendar-truncated-note {
+  margin: 4px 0 0;
+  padding-left: 10px;
+  font-size: 12px;
+  color: var(--muted);
 }

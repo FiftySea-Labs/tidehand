@@ -1067,6 +1067,16 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
       entries: Array.isArray(raw.entries) ? raw.entries.map(projectHostDirEntry).filter(Boolean) : [],
     };
   }
+  if (action === 'projects.files.compileExport' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const raw = value as Record<string, unknown>;
+    const { contentBase64, textContent: _omitTextContent, _rawBytes: _omitRawBytes, ...rest } = raw;
+    const projected = sanitizeGenericValue(rest) as Record<string, unknown>;
+    if (typeof contentBase64 === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(contentBase64)) {
+      projected.contentBase64 = contentBase64;
+    }
+    return projected;
+  }
+
   if (action === 'projects.files.renderHtml' && value && typeof value === 'object' && !Array.isArray(value)) {
     const raw = value as Record<string, unknown>;
     const { html, ...rest } = raw;

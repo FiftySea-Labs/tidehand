@@ -8,8 +8,14 @@
 import { strToU8, zipSync } from 'fflate';
 import { Marked, type Token, type Tokens } from 'marked';
 
-function escapeXml(value: string): string {
-  return value
+const ILLEGAL_XML_10_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
+
+function escapeXml(value: unknown): string {
+  const normalized = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(ILLEGAL_XML_10_RE, '');
+  const wellFormed = typeof normalized.toWellFormed === 'function' ? normalized.toWellFormed() : normalized;
+  return wellFormed
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -55,9 +61,10 @@ function renderRunXml(text: string, style: InlineRunStyle = {}): string {
     rPrParts.push(`<w:color w:val="${style.colorHex}"/>`);
   }
   const rPr = rPrParts.length > 0 ? `<w:rPr>${rPrParts.join('')}</w:rPr>` : '';
-  const lines = text.split('\n');
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
   if (lines.length === 1) {
-    return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
+    return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(normalized)}</w:t></w:r>`;
   }
   return lines
     .map((segment, idx) => {
@@ -175,6 +182,9 @@ function renderTableXml(headerCells: readonly string[], bodyRows: readonly (read
   for (const row of bodyRows) allRows.push({ isHeader: false, cells: row });
   if (allRows.length === 0) return '';
 
+  const colCount = allRows.reduce((max, row) => Math.max(max, row.cells.length), 0);
+  if (colCount === 0) return '';
+
   const tblPr =
     '<w:tblPr>' +
     '<w:tblW w:w="9000" w:type="dxa"/>' +
@@ -188,24 +198,123 @@ function renderTableXml(headerCells: readonly string[], bodyRows: readonly (read
     '</w:tblBorders>' +
     '</w:tblPr>';
 
+  const colWidth = Math.max(1, Math.floor(9000 / colCount));
+  const tblGrid = `<w:tblGrid>${`<w:gridCol w:w="${colWidth}"/>`.repeat(colCount)}</w:tblGrid>`;
+
   const rowsXml = allRows
     .map(({ isHeader, cells }) => {
-      const tcXml = cells
-        .map((cellRunsXml) => {
+      const tcParts: string[] = [];
+      for (let i = 0; i < colCount; i += 1) {
+        if (i < cells.length) {
           const tcPr = isHeader
             ? '<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="F5F3F0"/></w:tcPr>'
             : '<w:tcPr/>';
-          return `<w:tc>${tcPr}<w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr>${cellRunsXml}</w:p></w:tc>`;
-        })
-        .join('');
-      return `<w:tr>${tcXml}</w:tr>`;
+          tcParts.push(
+            `<w:tc>${tcPr}<w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr>${cells[i]}</w:p></w:tc>`,
+          );
+        } else {
+          tcParts.push('<w:tc><w:p/></w:tc>');
+        }
+      }
+      return `<w:tr>${tcParts.join('')}</w:tr>`;
     })
     .join('');
 
-  return `<w:tbl>${tblPr}${rowsXml}</w:tbl>`;
+  return `<w:tbl>${tblPr}${tblGrid}${rowsXml}</w:tbl>`;
+}
+
+const MAX_LIST_DEPTH = 8;
+
+function renderBlockquoteTokens(tokens: readonly Token[], out: string[], depth: number): void {
+  const clampedDepth = Math.min(depth, MAX_LIST_DEPTH);
+  const indentLeft = 360 * (clampedDepth + 1);
+  const quoteStyle: InlineRunStyle = { italic: true, sizeHalfPt: 22, colorHex: '55524E' };
+
+  for (const child of tokens) {
+    switch (child.type) {
+      case 'paragraph': {
+        const p = child as Tokens.Paragraph;
+        const runs = renderInlineTokens(p.tokens, quoteStyle) || renderRunXml(p.text, quoteStyle);
+        out.push(paragraphXml(runs, { indentLeft, borderLeft: true, spaceBefore: 60, spaceAfter: 100 }));
+        break;
+      }
+      case 'text': {
+        const t = child as Tokens.Text;
+        const runs = t.tokens ? renderInlineTokens(t.tokens, quoteStyle) : renderRunXml(t.text, quoteStyle);
+        out.push(paragraphXml(runs, { indentLeft, borderLeft: true, spaceBefore: 60, spaceAfter: 100 }));
+        break;
+      }
+      case 'heading': {
+        const h = child as Tokens.Heading;
+        const runs =
+          renderInlineTokens(h.tokens, { ...quoteStyle, bold: true }) ||
+          renderRunXml(h.text, { ...quoteStyle, bold: true });
+        out.push(
+          paragraphXml(runs, { indentLeft, borderLeft: true, spaceBefore: 80, spaceAfter: 100, keepNext: true }),
+        );
+        break;
+      }
+      case 'blockquote': {
+        const nested = child as Tokens.Blockquote;
+        renderBlockquoteTokens(nested.tokens ?? [], out, Math.min(clampedDepth + 1, MAX_LIST_DEPTH));
+        break;
+      }
+      case 'list': {
+        const list = child as Tokens.List;
+        const start = typeof list.start === 'number' && Number.isFinite(list.start) ? list.start : 1;
+        list.items.forEach((item, idx) => {
+          const prefix = list.ordered ? `${start + idx}. ` : '• ';
+          const prefixRun = renderRunXml(prefix, { ...quoteStyle, bold: list.ordered });
+          const bodyRuns = item.tokens
+            ? renderInlineTokens(
+                item.tokens.flatMap((t) => ('tokens' in t && Array.isArray(t.tokens) ? t.tokens : [t])),
+                quoteStyle,
+              )
+            : renderRunXml(item.text, quoteStyle);
+          out.push(
+            paragraphXml(`${prefixRun}${bodyRuns || renderRunXml(item.text, quoteStyle)}`, {
+              indentLeft: indentLeft + 240,
+              borderLeft: true,
+              spaceAfter: 60,
+            }),
+          );
+        });
+        break;
+      }
+      case 'code': {
+        const code = child as Tokens.Code;
+        out.push(
+          paragraphXml(renderRunXml(code.text, { code: true, sizeHalfPt: 19, colorHex: '55524E' }), {
+            indentLeft,
+            borderLeft: true,
+            shadingFill: 'F6F4F0',
+            spaceBefore: 60,
+            spaceAfter: 100,
+          }),
+        );
+        break;
+      }
+      case 'space':
+        break;
+      default: {
+        if ('text' in child && typeof child.text === 'string' && child.text.trim()) {
+          out.push(
+            paragraphXml(renderRunXml(child.text.trim(), quoteStyle), {
+              indentLeft,
+              borderLeft: true,
+              spaceBefore: 60,
+              spaceAfter: 100,
+            }),
+          );
+        }
+        break;
+      }
+    }
+  }
 }
 
 function renderBlockTokens(tokens: readonly Token[], out: string[], listDepth = 0): void {
+  const clampedDepth = Math.min(listDepth, MAX_LIST_DEPTH);
   for (const token of tokens) {
     switch (token.type) {
       case 'heading': {
@@ -243,7 +352,7 @@ function renderBlockTokens(tokens: readonly Token[], out: string[], listDepth = 
         const start = typeof list.start === 'number' && Number.isFinite(list.start) ? list.start : 1;
         list.items.forEach((item, idx) => {
           const prefix = list.ordered ? `${start + idx}. ` : '• ';
-          const indentLeft = 360 * (listDepth + 1);
+          const indentLeft = 360 * (clampedDepth + 1);
           const itemTokens = item.tokens ?? [];
           const inlineParts: string[] = [];
           const nestedBlocks: Token[] = [];
@@ -270,38 +379,26 @@ function renderBlockTokens(tokens: readonly Token[], out: string[], listDepth = 
           const bodyRuns = inlineParts.join('') || renderRunXml(item.text, { sizeHalfPt: 22 });
           out.push(paragraphXml(`${prefixRun}${bodyRuns}`, { indentLeft, spaceAfter: 60 }));
           if (nestedBlocks.length > 0) {
-            renderBlockTokens(nestedBlocks, out, listDepth + 1);
+            renderBlockTokens(nestedBlocks, out, Math.min(clampedDepth + 1, MAX_LIST_DEPTH));
           }
         });
         break;
       }
       case 'blockquote': {
         const bq = token as Tokens.Blockquote;
-        const inner: string[] = [];
-        renderBlockTokens(bq.tokens ?? [], inner, listDepth);
-        if (inner.length === 0) {
+        const beforeLen = out.length;
+        if (bq.tokens && bq.tokens.length > 0) {
+          renderBlockquoteTokens(bq.tokens, out, clampedDepth);
+        }
+        if (out.length === beforeLen && bq.text.trim()) {
           out.push(
-            paragraphXml(renderRunXml(bq.text, { italic: true, sizeHalfPt: 22, colorHex: '55524E' }), {
-              indentLeft: 360,
+            paragraphXml(renderRunXml(bq.text.trim(), { italic: true, sizeHalfPt: 22, colorHex: '55524E' }), {
+              indentLeft: 360 * (clampedDepth + 1),
               borderLeft: true,
               spaceBefore: 80,
               spaceAfter: 120,
             }),
           );
-        } else {
-          // Wrap blockquote text in styled left-bordered paragraphs.
-          const plainText = bq.text.trim();
-          for (const para of plainText.split(/\n{2,}/)) {
-            if (!para.trim()) continue;
-            out.push(
-              paragraphXml(renderRunXml(para.trim(), { italic: true, sizeHalfPt: 22, colorHex: '55524E' }), {
-                indentLeft: 360,
-                borderLeft: true,
-                spaceBefore: 60,
-                spaceAfter: 100,
-              }),
-            );
-          }
         }
         break;
       }

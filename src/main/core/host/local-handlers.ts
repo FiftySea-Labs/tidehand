@@ -478,6 +478,7 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
         pageBreakBetweenChapters: input.pageBreakBetweenChapters !== false,
         stripFrontmatter: input.stripFrontmatter !== false,
         includeNotes: input.includeNotes === true,
+        omitInlinePayload: true,
         isOwner: true,
         renderHtmlToPdf:
           rawFormat === 'pdf'

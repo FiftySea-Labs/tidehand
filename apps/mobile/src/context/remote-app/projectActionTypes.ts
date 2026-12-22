@@ -75,7 +75,8 @@ export interface ProjectRemoteAppActions {
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
-  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
+    onExists?: 'error' | 'open_or_append';
+  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }>;
   appendProjectFile: (params: {
     projectId: string;
     relPath: string;

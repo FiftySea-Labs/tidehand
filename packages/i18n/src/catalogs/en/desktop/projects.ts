@@ -524,6 +524,7 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.calendarCreateDailyHint': 'Create daily note for {date}',
   'desktop.projects.calendarOverdue': 'Overdue',
   'desktop.projects.calendarUndated': 'Undated ({count})',
+  'desktop.projects.calendarTruncated': 'Showing the most recent {count} entries.',
   'desktop.projects.calendarEmpty': 'No dated or ordered notes in this folder yet.',
   'desktop.projects.calendarWeekdaySun': 'Sun',
   'desktop.projects.calendarWeekdayMon': 'Mon',

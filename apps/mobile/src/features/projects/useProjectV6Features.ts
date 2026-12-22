@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileProjectDetail } from './projectClient';
@@ -43,6 +43,7 @@ export function useProjectV6Features(params: {
     name: string;
     kind: 'md';
     initialContent?: string;
+    onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string }>;
   refreshDir: () => Promise<void>;
   openFileRelPath: (relPath: string, openInEdit?: boolean) => Promise<void>;
@@ -63,6 +64,7 @@ export function useProjectV6Features(params: {
   } = params;
 
   const [wordCountSummary, setWordCountSummary] = useState<MobileProjectWordCountSummary | null>(null);
+  const creatingDailyRef = useRef(false);
 
   useEffect(() => {
     if (!projectId || !isOnline || !supportsV6) {
@@ -119,20 +121,28 @@ export function useProjectV6Features(params: {
   const handleCreateDailyForDate = useCallback(
     async (isoDate: string) => {
       const tpl = detail?.manifest?.dailyNote?.pathTemplate;
-      if (!projectId || !tpl) return;
-      const targetRel = resolveDailyNoteTemplatePath(tpl, isoDate);
-      const slash = targetRel.lastIndexOf('/');
-      const res = await createProjectEntry({
-        projectId,
-        parentRelDir: slash > 0 ? targetRel.slice(0, slash) : '',
-        name: slash >= 0 ? targetRel.slice(slash + 1) : targetRel,
-        kind: 'md',
-        initialContent: `---\ndate: ${isoDate}\n---\n\n# ${isoDate}\n\n`,
-      });
-      await refreshDir();
-      void openFileRelPath(res.relPath, false);
+      if (!projectId || !tpl || creatingDailyRef.current) return;
+      creatingDailyRef.current = true;
+      try {
+        const targetRel = resolveDailyNoteTemplatePath(tpl, isoDate);
+        const slash = targetRel.lastIndexOf('/');
+        const res = await createProjectEntry({
+          projectId,
+          parentRelDir: slash > 0 ? targetRel.slice(0, slash) : '',
+          name: slash >= 0 ? targetRel.slice(slash + 1) : targetRel,
+          kind: 'md',
+          initialContent: `---\ndate: ${isoDate}\n---\n\n# ${isoDate}\n\n`,
+          onExists: 'open_or_append',
+        });
+        await refreshDir();
+        void openFileRelPath(res.relPath, false);
+      } catch (err) {
+        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
+      } finally {
+        creatingDailyRef.current = false;
+      }
     },
-    [projectId, detail?.manifest?.dailyNote?.pathTemplate, createProjectEntry, refreshDir, openFileRelPath],
+    [projectId, detail?.manifest?.dailyNote?.pathTemplate, createProjectEntry, refreshDir, openFileRelPath, language],
   );
 
   return {

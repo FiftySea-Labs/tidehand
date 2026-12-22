@@ -512,6 +512,7 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.calendarCreateDailyHint': '创建 {date} 日记',
   'desktop.projects.calendarOverdue': '已逾期',
   'desktop.projects.calendarUndated': '未标注日期（{count}）',
+  'desktop.projects.calendarTruncated': '仅显示最近 {count} 篇记录。',
   'desktop.projects.calendarEmpty': '当前目录暂无可按日期或时间轴排布的文档。',
   'desktop.projects.calendarWeekdaySun': '日',
   'desktop.projects.calendarWeekdayMon': '一',

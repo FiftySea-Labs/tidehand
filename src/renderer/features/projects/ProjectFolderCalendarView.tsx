@@ -3,6 +3,7 @@ import type { ProjectManifestV1, ProjectTimelineItem, ProjectTimelineListResult 
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import type { ProjectActiveSelection } from './live-types';
@@ -90,13 +91,31 @@ export function ProjectFolderCalendarView(props: {
   const [subMode, setSubMode] = createSignal<'auto' | 'month' | 'timeline'>('auto');
   const [creatingDate, setCreatingDate] = createSignal<string | undefined>();
 
+  createKeyedEffect(
+    () => props.relDir,
+    () => {
+      setSelectedField(undefined);
+      setSubMode('auto');
+    },
+  );
+
+  const monthCells = createMemo(() => buildMonthGrid(year(), month()));
+  const monthLabel = createMemo(() => `${year()}-${String(month() + 1).padStart(2, '0')}`);
+
   const timelineQuery = createHostQuery<ProjectTimelineListResult>(
     'projects.files.listTimeline',
-    () => ({
-      projectId: props.projectId,
-      relDir: props.relDir,
-      ...(selectedField() ? { dateField: selectedField() } : {}),
-    }),
+    () => {
+      const cells = monthCells();
+      const useMonthBounds = subMode() !== 'timeline';
+      return {
+        projectId: props.projectId,
+        relDir: props.relDir,
+        ...(selectedField() ? { dateField: selectedField() } : {}),
+        ...(useMonthBounds && cells.length > 0
+          ? { dateFrom: cells[0]!.iso, dateTo: cells[cells.length - 1]!.iso }
+          : {}),
+      };
+    },
     true,
   );
 
@@ -137,9 +156,6 @@ export function ProjectFolderCalendarView(props: {
   const undatedItems = createMemo(() =>
     (data()?.items ?? []).filter((item) => !item.resolvedDate || !/^\d{4}-\d{2}-\d{2}$/.test(item.resolvedDate)),
   );
-
-  const monthCells = createMemo(() => buildMonthGrid(year(), month()));
-  const monthLabel = createMemo(() => `${year()}-${String(month() + 1).padStart(2, '0')}`);
 
   function shiftMonth(delta: number) {
     const d = new Date(year(), month() + delta, 1);
@@ -391,6 +407,11 @@ export function ProjectFolderCalendarView(props: {
           </Show>
         </Match>
       </Switch>
+      <Show when={data()?.truncated}>
+        <p class="project-calendar-truncated-note">
+          {t('desktop.projects.calendarTruncated', { count: (data()?.items?.length ?? 500).toLocaleString() })}
+        </p>
+      </Show>
     </div>
   );
 }

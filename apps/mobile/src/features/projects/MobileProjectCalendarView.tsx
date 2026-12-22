@@ -68,6 +68,8 @@ export function MobileProjectCalendarView(props: {
     projectId: string;
     relDir: string;
     dateField?: string;
+    dateFrom?: string;
+    dateTo?: string;
   }) => Promise<MobileProjectTimelineListResult>;
   onOpenFile: (relPath: string) => void;
   onCreateDailyForDate?: (isoDate: string) => Promise<void>;
@@ -85,6 +87,11 @@ export function MobileProjectCalendarView(props: {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<MobileProjectTimelineListResult | null>(null);
 
+  const cells = useMemo(() => buildCompactMonthDays(year, month), [year, month]);
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const visibleDateFrom = cells[0]?.iso;
+  const visibleDateTo = cells[cells.length - 1]?.iso;
+
   useEffect(() => {
     setSelectedField(undefined);
     setSelectedIso(null);
@@ -93,7 +100,13 @@ export function MobileProjectCalendarView(props: {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void onLoadTimeline({ projectId, relDir, dateField: selectedField })
+    void onLoadTimeline({
+      projectId,
+      relDir,
+      dateField: selectedField,
+      ...(visibleDateFrom ? { dateFrom: visibleDateFrom } : {}),
+      ...(visibleDateTo ? { dateTo: visibleDateTo } : {}),
+    })
       .then((res) => {
         if (!cancelled) setData(res);
       })
@@ -106,7 +119,7 @@ export function MobileProjectCalendarView(props: {
     return () => {
       cancelled = true;
     };
-  }, [projectId, relDir, selectedField, onLoadTimeline]);
+  }, [projectId, relDir, selectedField, visibleDateFrom, visibleDateTo, onLoadTimeline]);
 
   const itemsByIso = useMemo(() => {
     const map = new Map<string, MobileProjectTimelineItem[]>();
@@ -118,9 +131,6 @@ export function MobileProjectCalendarView(props: {
     }
     return map;
   }, [data]);
-
-  const cells = useMemo(() => buildCompactMonthDays(year, month), [year, month]);
-  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
 
   const visibleItems = useMemo(() => {
     const all = data?.items ?? [];
@@ -136,7 +146,26 @@ export function MobileProjectCalendarView(props: {
     setSelectedIso(null);
   };
 
-  const canCreateDaily = Boolean(props.canEdit && props.dailyNotePathTemplate && props.onCreateDailyForDate);
+  const isDailyNoteDir = useMemo(() => {
+    const tpl = props.dailyNotePathTemplate;
+    if (!tpl) return false;
+    const cleanDir = relDir.replace(/^\/+|\/+$/g, '');
+    if (!cleanDir) return true;
+    const tplRoot = tpl.replace(/^\/+/, '').split('/')[0] ?? '';
+    return cleanDir === tplRoot || cleanDir.startsWith(`${tplRoot}/`);
+  }, [props.dailyNotePathTemplate, relDir]);
+
+  const canCreateDaily = Boolean(props.canEdit && isDailyNoteDir && props.onCreateDailyForDate);
+
+  const weekdayKeys = [
+    'mobile.projects.calendarWeekdaySun',
+    'mobile.projects.calendarWeekdayMon',
+    'mobile.projects.calendarWeekdayTue',
+    'mobile.projects.calendarWeekdayWed',
+    'mobile.projects.calendarWeekdayThu',
+    'mobile.projects.calendarWeekdayFri',
+    'mobile.projects.calendarWeekdaySat',
+  ] as const;
 
   if (loading && !data) {
     return (
@@ -186,6 +215,13 @@ export function MobileProjectCalendarView(props: {
             <Pressable onPress={() => shiftMonth(1)} hitSlop={10}>
               <Reicon name="chevronRight" color={c.textSecondary} size={14} boxSize={24} />
             </Pressable>
+          </View>
+          <View style={styles.weekdayRow}>
+            {weekdayKeys.map((wk) => (
+              <Text key={wk} style={[styles.weekdayLabel, { color: c.muted }]}>
+                {t(wk)}
+              </Text>
+            ))}
           </View>
           <View style={styles.grid}>
             {cells.map((cell) => {
@@ -261,6 +297,11 @@ export function MobileProjectCalendarView(props: {
           })}
         </View>
       )}
+      {data?.truncated ? (
+        <Text style={[styles.truncatedNote, { color: c.muted }]}>
+          {t('mobile.projects.calendarTruncated', { count: data.items.length.toLocaleString() })}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -274,6 +315,8 @@ const styles = StyleSheet.create({
   monthBlock: { paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, gap: 8 },
   monthHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 },
   monthTitle: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  weekdayRow: { flexDirection: 'row' },
+  weekdayLabel: { width: '14.285%', textAlign: 'center', fontSize: 11, fontWeight: '500', paddingVertical: 2 },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   dayCell: {
     width: '14.285%',
@@ -303,4 +346,5 @@ const styles = StyleSheet.create({
   itemMeta: { fontSize: 12, fontVariant: ['tabular-nums'] },
   wordNum: { fontSize: 12, fontVariant: ['tabular-nums'] },
   empty: { textAlign: 'center', paddingVertical: 24, fontSize: 13 },
+  truncatedNote: { fontSize: 12, paddingLeft: 10 },
 });

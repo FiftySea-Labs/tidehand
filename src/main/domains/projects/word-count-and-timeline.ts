@@ -4,7 +4,7 @@
  */
 
 import { basename } from 'node:path';
-import type { Store } from '../../../shared/host';
+import { HostError, type Store } from '../../../shared/host';
 import type {
   ProjectDirectoryPropertySchema,
   ProjectFileEntry,
@@ -19,6 +19,7 @@ import type {
 } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isCompanionNotesPath, isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
+import { resolveSafeProjectPath } from './files';
 import { isCountableTextExt, syncProjectIndex } from './indexer-core';
 import { readProjectManifest } from './manifest';
 
@@ -28,6 +29,45 @@ const ISO_DATE_RE = /^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/;
 const FILENAME_ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
 const NARRATIVE_FIELD_NAMES = new Set(['timeline_day', 'chapter', 'arc', 'scene', 'episode']);
 const PREFERRED_DATE_FIELD_NAMES = ['date', 'due', 'next_review', 'timeline_day', 'updated', 'created', 'chapter'];
+
+/**
+ * Validates that a `YYYY-MM-DD` string represents a real Gregorian calendar date
+ * (rejecting impossible dates such as `2026-02-31` or `2026-99-99`).
+ */
+export function isValidIsoDate(yyyyMmDd: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yyyyMmDd);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+function validateAndResolveQueryDir(
+  project: ProjectRecord,
+  rawRelDir: string | undefined,
+  excludedSubdirs?: readonly string[],
+): string {
+  const cleanDir = normalizeProjectRelPath(rawRelDir ?? '');
+  if (
+    cleanDir &&
+    excludedSubdirs &&
+    excludedSubdirs.length > 0 &&
+    isPathInExcludedSubdir(project.rootPath, cleanDir, excludedSubdirs)
+  ) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: cleanDir });
+  }
+  const resolved = resolveSafeProjectPath(project.rootPath, cleanDir, {
+    allowEmpty: true,
+    mustExist: false,
+  });
+  if (resolved.relPath && isPathInExcludedSubdir(resolved.realRoot, resolved.absPath, excludedSubdirs)) {
+    throw new HostError('FILE_NOT_FOUND', { relPath: resolved.relPath });
+  }
+  return resolved.relPath;
+}
 
 function isUnderRelDir(relPath: string, relDir: string): boolean {
   if (!relDir) return true;
@@ -129,8 +169,8 @@ export function getProjectWordCountSummary(
   project: ProjectRecord,
   options: { relDir?: string; excludedSubdirs?: readonly string[]; dataRoot?: string; nowMs?: number } = {},
 ): ProjectWordCountSummary {
-  const cleanDir = normalizeProjectRelPath(options.relDir ?? '');
-  const rows = listAccessibleIndexedRecords(store, project, options);
+  const cleanDir = validateAndResolveQueryDir(project, options.relDir, options.excludedSubdirs);
+  const rows = listAccessibleIndexedRecords(store, project, { ...options, relDir: cleanDir });
 
   let totalWords = 0;
   let totalChars = 0;
@@ -213,12 +253,16 @@ function resolveSchemaForDir(
 function extractValueForField(row: ProjectFileIndexRecord, field: string): string | undefined {
   if (field === 'filename_date') {
     const m = (row.name ?? basename(row.relPath)).match(FILENAME_ISO_DATE_RE);
-    return m?.[1];
+    return m?.[1] && isValidIsoDate(m[1]) ? m[1] : undefined;
   }
   const raw = row.frontmatter?.[field];
   if (typeof raw === 'string' && raw.trim()) {
-    const iso = raw.trim().match(ISO_DATE_RE);
-    return iso?.[1] ?? raw.trim();
+    const trimmed = raw.trim();
+    const iso = trimmed.match(ISO_DATE_RE);
+    if (iso?.[1]) {
+      return isValidIsoDate(iso[1]) ? iso[1] : undefined;
+    }
+    return trimmed;
   }
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     return String(raw);
@@ -226,7 +270,7 @@ function extractValueForField(row: ProjectFileIndexRecord, field: string): strin
   // Fallback for `date` field: check filename YYYY-MM-DD so nested daily notes without frontmatter still appear.
   if (field === 'date') {
     const m = (row.name ?? basename(row.relPath)).match(FILENAME_ISO_DATE_RE);
-    if (m?.[1]) return m[1];
+    if (m?.[1] && isValidIsoDate(m[1])) return m[1];
   }
   return undefined;
 }
@@ -250,7 +294,7 @@ export function listProjectTimeline(
     nowMs?: number;
   } = {},
 ): ProjectTimelineListResult {
-  const cleanDir = normalizeProjectRelPath(options.relDir ?? '');
+  const cleanDir = validateAndResolveQueryDir(project, options.relDir, options.excludedSubdirs);
   const limit = Math.max(1, Math.min(options.limit ?? MAX_TIMELINE_ITEMS, MAX_TIMELINE_ITEMS));
   const manifest = readProjectManifest(project.rootPath).data;
   const schema = resolveSchemaForDir(manifest?.propertySchemas, cleanDir);
@@ -282,14 +326,22 @@ export function listProjectTimeline(
   let filenameDateHits = 0;
 
   for (const row of allRows) {
-    if (FILENAME_ISO_DATE_RE.test(row.name ?? basename(row.relPath))) {
+    const fnMatch = (row.name ?? basename(row.relPath)).match(FILENAME_ISO_DATE_RE);
+    if (fnMatch?.[1] && isValidIsoDate(fnMatch[1])) {
       filenameDateHits += 1;
     }
     if (!row.frontmatter) continue;
     for (const [k, v] of Object.entries(row.frontmatter)) {
-      if (typeof v === 'string' && ISO_DATE_RE.test(v.trim())) {
-        isoFieldHits.set(k, (isoFieldHits.get(k) ?? 0) + 1);
-      } else if (NARRATIVE_FIELD_NAMES.has(k) && v !== undefined && String(v).trim() !== '') {
+      if (typeof v === 'string') {
+        const isoMatch = v.trim().match(ISO_DATE_RE);
+        if (isoMatch?.[1]) {
+          if (isValidIsoDate(isoMatch[1])) {
+            isoFieldHits.set(k, (isoFieldHits.get(k) ?? 0) + 1);
+          }
+          continue;
+        }
+      }
+      if (NARRATIVE_FIELD_NAMES.has(k) && v !== undefined && String(v).trim() !== '') {
         narrativeFieldHits.set(k, (narrativeFieldHits.get(k) ?? 0) + 1);
       }
     }
@@ -325,7 +377,7 @@ export function listProjectTimeline(
   for (const row of allRows) {
     const resolvedDate = extractValueForField(row, inferredDateField);
     if (resolvedDate) {
-      if (ISO_DATE_RE.test(resolvedDate)) isoCount += 1;
+      if (isValidIsoDate(resolvedDate)) isoCount += 1;
       else nonIsoCount += 1;
     }
     resolvedItems.push({
@@ -348,12 +400,13 @@ export function listProjectTimeline(
       ? 'narrative'
       : 'iso_date';
 
+  const from = options.dateFrom?.trim();
+  const to = options.dateTo?.trim();
+  const hasDateBounds = Boolean(from || to);
   let filtered = resolvedItems;
-  if (axisKind === 'iso_date' && (options.dateFrom || options.dateTo)) {
-    const from = options.dateFrom?.trim();
-    const to = options.dateTo?.trim();
+  if (axisKind === 'iso_date' && hasDateBounds) {
     filtered = resolvedItems.filter((item) => {
-      if (!item.resolvedDate || !ISO_DATE_RE.test(item.resolvedDate)) return false;
+      if (!item.resolvedDate || !isValidIsoDate(item.resolvedDate)) return false;
       if (from && item.resolvedDate < from) return false;
       if (to && item.resolvedDate > to) return false;
       return true;
@@ -362,12 +415,17 @@ export function listProjectTimeline(
 
   if (axisKind === 'iso_date') {
     filtered.sort((a, b) => {
-      if (a.resolvedDate && b.resolvedDate) {
-        const cmp = a.resolvedDate.localeCompare(b.resolvedDate);
+      const aValid = Boolean(a.resolvedDate && isValidIsoDate(a.resolvedDate));
+      const bValid = Boolean(b.resolvedDate && isValidIsoDate(b.resolvedDate));
+      if (aValid && bValid) {
+        // Bounded ranges (e.g. Month Grid) sort ascending; unbounded timelines sort newest-first so >500-item vaults surface recent notes.
+        const cmp = hasDateBounds
+          ? a.resolvedDate!.localeCompare(b.resolvedDate!)
+          : b.resolvedDate!.localeCompare(a.resolvedDate!);
         if (cmp !== 0) return cmp;
-      } else if (a.resolvedDate) {
+      } else if (aValid) {
         return -1;
-      } else if (b.resolvedDate) {
+      } else if (bValid) {
         return 1;
       }
       return b.mtimeMs - a.mtimeMs || a.relPath.localeCompare(b.relPath, undefined, { numeric: true });

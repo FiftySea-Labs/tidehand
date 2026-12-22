@@ -1,6 +1,7 @@
-import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import { RemoteProtocolError, type RemoteRpcClient, type TransportMode } from '@tidehand/remote-protocol';
 import * as FileSystem from 'expo-file-system';
 import { shareFileSafely } from '../media/safeSharing';
+import { bytesToBase64, pullTransferDownloadChunks } from '../media/transferClient';
 import {
   assertProjectsSupported,
   type MobileCapabilitiesCollection,
@@ -25,10 +26,15 @@ export interface MobileProjectCompileExportResult {
   fileName: string;
   mimeType: string;
   bytes: number;
+  totalBytes?: number;
   chapterCount: number;
   outputRelPath?: string;
   contentBase64?: string;
   textContent?: string;
+  transferId?: string;
+  chunkSize?: number;
+  totalChunks?: number;
+  sha256?: string;
 }
 
 export interface MobileProjectTimelineItem {
@@ -107,10 +113,37 @@ export async function compileRemoteProjectExport(
     includeToc?: boolean;
     pageBreakBetweenChapters?: boolean;
     stripFrontmatter?: boolean;
+    transport?: TransportMode | string;
   },
 ): Promise<MobileProjectCompileExportResult> {
   const active = assertProjectsV6Supported(rpc, hostCapabilities);
-  return active.invoke<MobileProjectCompileExportResult>('projects.files.compileExport', params);
+  const { transport, ...rpcParams } = params;
+  const res = await active.invoke<MobileProjectCompileExportResult>('projects.files.compileExport', rpcParams);
+  if (res.transferId) {
+    const totalBytes = res.totalBytes ?? res.bytes;
+    const chunkSize = res.chunkSize && res.chunkSize > 0 ? res.chunkSize : 256 * 1024;
+    const totalChunks = res.totalChunks ?? Math.max(1, Math.ceil(totalBytes / chunkSize));
+    const downloaded = await pullTransferDownloadChunks(
+      active,
+      {
+        transferId: res.transferId,
+        name: res.fileName,
+        mimeType: res.mimeType,
+        bytes: totalBytes,
+        sha256: res.sha256 ?? '',
+        chunkSize,
+        totalChunks,
+      },
+      { transport },
+    );
+    return {
+      ...res,
+      bytes: downloaded.bytes.byteLength,
+      totalBytes: downloaded.bytes.byteLength,
+      contentBase64: bytesToBase64(downloaded.bytes),
+    };
+  }
+  return res;
 }
 
 export async function shareCompiledProjectExport(res: MobileProjectCompileExportResult): Promise<boolean> {

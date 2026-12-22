@@ -526,8 +526,9 @@ export async function createRemoteProjectEntry(
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
+    onExists?: 'error' | 'open_or_append';
   },
-): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }> {
+): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.createEntry', params);
 }

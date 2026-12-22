@@ -126,6 +126,8 @@ export function MobileProjectFileBrowser(props: {
     projectId: string;
     relDir: string;
     dateField?: string;
+    dateFrom?: string;
+    dateTo?: string;
   }) => Promise<MobileProjectTimelineListResult>;
   onCreateDailyForDate?: (isoDate: string) => Promise<void>;
   onCompileShare?: (format: MobileProjectCompileFormat) => Promise<void>;

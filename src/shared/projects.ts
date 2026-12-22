@@ -15,6 +15,7 @@ export const MAX_PROJECT_EXTRA_READ_PATHS = 8;
 export const MAX_PROJECT_PINNED_FILES = 12;
 export const MAX_PROJECT_REMOTE_EDIT_BYTES = 1024 * 1024; // 1 MiB
 export const MAX_PROJECT_BINARY_STREAM_BYTES = 30 * 1024 * 1024; // 30 MiB (PDF deep reading & preview streaming)
+export const MAX_PROJECT_COMPILE_OUTPUT_BYTES = 25 * 1024 * 1024; // 25 MiB (multi-chapter compile export cap)
 
 export type ProjectStatus = 'active' | 'archived';
 export type ProjectGrantMode = 'none' | 'view_only' | 'collaborate' | 'manage';
@@ -448,10 +449,15 @@ export interface ProjectCompileExportResult {
   fileName: string;
   mimeType: string;
   bytes: number;
+  totalBytes?: number;
   chapterCount: number;
   outputRelPath?: string;
   contentBase64?: string;
   textContent?: string;
+  transferId?: string;
+  chunkSize?: number;
+  totalChunks?: number;
+  sha256?: string;
 }
 
 export type ProjectTimelineAxisKind = 'iso_date' | 'narrative';

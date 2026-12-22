@@ -73,6 +73,7 @@ export function createProjectWritingAndCalendarHandlers(deps: ProjectWritingCale
         ? input.relPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
         : undefined;
 
+      const returnRawBytes = input._returnRawBytes === true && !outputRelPath;
       const compiled = await compileProjectDocuments({
         project,
         relDir: optionalText(input.relDir, 'relDir', 600),
@@ -84,6 +85,8 @@ export function createProjectWritingAndCalendarHandlers(deps: ProjectWritingCale
         stripFrontmatter: input.stripFrontmatter !== false,
         includeNotes: input.includeNotes === true,
         outputRelPath,
+        omitInlinePayload: returnRawBytes,
+        onBeforeWrite: (writtenRelPath) => deps.markInternalWrite(project.id, writtenRelPath),
         excludedSubdirs: access.excludedSubdirs,
         isOwner: access.isOwner,
         renderHtmlToPdf:
@@ -96,9 +99,11 @@ export function createProjectWritingAndCalendarHandlers(deps: ProjectWritingCale
       });
 
       if (compiled.result.outputRelPath) {
-        deps.markInternalWrite(project.id, compiled.result.outputRelPath);
         await deps.indexer.indexFileNow(project, compiled.result.outputRelPath);
         deps.notify();
+      }
+      if (returnRawBytes) {
+        return { ...compiled.result, _rawBytes: compiled.bytes };
       }
       return compiled.result;
     },
