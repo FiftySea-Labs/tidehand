@@ -1,9 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  queryGroupSessionMessages,
-  queryPendingAttentionRecords,
-  queryRunsForGroupChat,
-} from '../storage/indexed-queries';
+import { queryGroupSessionMessages } from '../storage/indexed-queries';
 import {
   HostError,
   type Data,
@@ -35,7 +31,6 @@ import {
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import * as entityEnrichment from './entity-list-enrichment';
-import { selectLatestGroupRoundMemberRuns } from './inbox-group-and-flow-failures';
 import { assertGuestGroupWriteAccess } from './group-chat-security';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleGroupSystemContext } from '../context/assemblers';
@@ -63,23 +58,19 @@ import {
   resolveOriginPrincipal,
   resolveTriggerCardAction,
   selectGroupDeltaWindow,
-  stripInternalGroupSessionFields,
   type GroupBotCursor,
   type GroupDeliveredTurn,
 } from './group-chat-history';
 import { assertGroupRetryEligible, createGroupAutoCompactor, type GroupBotCompaction } from './group-chat-compaction';
+import { createGroupChatSessionHandlers } from './group-chat-session-handlers';
 
 export { resolveGroupUserDisplayName, type GroupBotCompaction, type GroupBotCursor, type GroupDeliveredTurn };
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
-import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
+import { digest, heading, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow, type CompactionSummarizer } from './context';
 import { localDateString } from './memory-model';
 import { removeSessionMemorySnapshots } from './memory-prompt';
-import {
-  resolveConversationRuntimeState,
-  type ConversationRuntimeSummary,
-  type StructuredContextRef,
-} from '@tidehand/composer-kit';
+import type { StructuredContextRef } from '@tidehand/composer-kit';
 import {
   formatGroupTranscriptJsonlRow,
   neutralizeGroupFence,
@@ -95,12 +86,24 @@ import {
   GROUP_SESSIONS_TABLE,
   type GroupChat,
   type GroupDefaultResponder,
+  type GroupDispatchMode,
   type GroupMessage,
   type GroupRequestReceipt,
   type GroupRound,
   type GroupRoutingReason,
   type GroupSession,
 } from './group-chat-types';
+import {
+  buildGroupHandoffContextGuidance,
+  buildGroupHandoffTurnNote,
+  clearRunGroupHandoff,
+  consumeRunGroupHandoff,
+  dispatchNextGroupHandoffHop,
+  effectiveRoundMaxHops,
+  GROUP_HANDOFF_DEFAULT_MAX_HOPS,
+  normalizeGroupDispatchMode,
+  normalizeGroupMaxHops,
+} from './group-chat-handoff';
 
 export {
   GROUP_CHATS_TABLE,
@@ -110,6 +113,7 @@ export {
   GROUP_SESSIONS_TABLE,
   type GroupChat,
   type GroupDefaultResponder,
+  type GroupDispatchMode,
   type GroupMessage,
   type GroupRound,
   type GroupRoutingReason,
@@ -325,10 +329,15 @@ export function createGroupChats(
     const stillActive = allRuns.filter((r) => !terminal.has(r.status)).map((r) => r.id);
     const done = allRuns.filter((r) => terminal.has(r.status)).map((r) => r.id);
     let status: GroupRound['status'] = round.status;
-    if (stillActive.length === 0) {
-      const anySucceeded = allRuns.some((r) => r.status === 'succeeded' || r.status === 'partial');
-      const allCancelled = allRuns.length > 0 && allRuns.every((r) => r.status === 'cancelled');
-      status = anySucceeded ? 'completed' : allCancelled ? 'cancelled' : 'failed';
+    const hasPendingHops = !round.cancelled && (round.pendingBotIds?.length ?? 0) > 0;
+    if (stillActive.length === 0 && !hasPendingHops) {
+      if (round.cancelled) {
+        status = 'cancelled';
+      } else {
+        const anySucceeded = allRuns.some((r) => r.status === 'succeeded' || r.status === 'partial');
+        const allCancelled = allRuns.length > 0 && allRuns.every((r) => r.status === 'cancelled');
+        status = anySucceeded ? 'completed' : allCancelled ? 'cancelled' : 'failed';
+      }
     } else {
       status = 'running';
     }
@@ -399,7 +408,10 @@ export function createGroupChats(
     });
 
     const round = groupRoundId ? store.get<GroupRound>(GROUP_ROUNDS_TABLE, groupRoundId) : undefined;
-    const siblingTargetIds = (round?.targetBotIds ?? []).filter((id) => id !== bot.id);
+    const includePriorRoundHops = run.request.input?.includePriorRoundHops === true;
+    const handoffTurnNote = buildGroupHandoffTurnNote({ store, runInput: run.request.input });
+    const isSequentialTurn = includePriorRoundHops || round?.dispatchMode === 'sequential';
+    const siblingTargetIds = isSequentialTurn ? [] : (round?.targetBotIds ?? []).filter((id) => id !== bot.id);
     const siblingNames = siblingTargetIds
       .map((id) => store.get<Bot>('bots', id)?.name)
       .filter((name): name is string => Boolean(name));
@@ -462,6 +474,11 @@ export function createGroupChats(
 
     const canUseSharedCompaction = !nonOwnerRun || visibleMemberBots.length >= groupChat.memberBotIds.length;
     const initialCompaction = canUseSharedCompaction ? session.botCompactions?.[bot.id] : undefined;
+    const handoffGuidance = buildGroupHandoffContextGuidance({
+      groupChat,
+      selfBotId: bot.id,
+      eligibleMembers: visibleMemberBots,
+    });
     const buildGroupSystem = (compactionSummary?: string) =>
       assembleGroupSystemContext({
         botName: bot.name,
@@ -472,6 +489,7 @@ export function createGroupChats(
         groupInstructionsXml: groupChat.instructions
           ? `<group_instructions readonly="true">\n${neutralizeGroupFence(groupChat.instructions)}\n</group_instructions>`
           : undefined,
+        ...(handoffGuidance ? { handoffGuidance } : {}),
         workspacePath: effectiveWorkspacePath,
         workspaceDoc,
         frozenMemoryBlock: frozenGroupMemory?.snapshot.renderedBlock,
@@ -486,6 +504,13 @@ export function createGroupChats(
     // Dynamic User Turn Delta (placed in user message to preserve System Prompt cache).
     const triggerMessageId = typeof run.request.input?.messageId === 'string' ? run.request.input.messageId : undefined;
     const triggerMessage = triggerMessageId ? allMessages.find((m) => m.id === triggerMessageId) : undefined;
+    const originalUserMessageId =
+      typeof run.request.input?.originalUserMessageId === 'string'
+        ? run.request.input.originalUserMessageId
+        : undefined;
+    const originalUserMessage = originalUserMessageId
+      ? allMessages.find((m) => m.id === originalUserMessageId)
+      : triggerMessage;
 
     const visibleBotIds = new Set(visibleMemberBots.map((b) => b.id));
     const { windowed, nextCursorSeq } = selectGroupDeltaWindow({
@@ -494,33 +519,36 @@ export function createGroupChats(
       botId: bot.id,
       groupRoundId,
       maxSeq: triggerMessage?.seq,
+      includePriorRoundHops,
       callerPolicy,
       visibleBotIds,
       maxMessages: MAX_TRANSCRIPT_MESSAGES,
       maxChars: MAX_TRANSCRIPT_CHARS,
     });
 
-    // Exclude the triggering message from `<group_transcript>` since it is rendered
-    // directly under `Latest request`, while keeping `windowed` intact for `deliveredSeqs`
-    // and cursor advancement.
-    const transcriptMessages = triggerMessage ? windowed.filter((m) => m.seq !== triggerMessage.seq) : windowed;
+    // Exclude the original user request message from `<group_transcript>` since it is rendered
+    // directly under `Latest request`, while keeping prior-hop BOT replies visible in sequential rounds.
+    const excludedPromptSeq = includePriorRoundHops ? originalUserMessage?.seq : triggerMessage?.seq;
+    const transcriptMessages =
+      excludedPromptSeq !== undefined ? windowed.filter((m) => m.seq !== excludedPromptSeq) : windowed;
     const transcriptLines = transcriptMessages.map((m) => formatGroupTranscriptJsonlRow(m));
     const rosterFingerprint = digest(rosterLines);
     const rawInstruction =
-      typeof run.request.input?.text === 'string' ? run.request.input.text : (triggerMessage?.text ?? '');
+      typeof run.request.input?.text === 'string' ? run.request.input.text : (originalUserMessage?.text ?? '');
     const { resolved: resolvedAttachments, runReadFilePaths } = resolveGroupTurnAttachments(
       attachments,
       { groupChatId, groupSessionId, botId: bot.id },
       run.request.inputRefs,
-      triggerMessage,
+      originalUserMessage,
     );
     const buildCurrentUserMessage = (targetCursor: GroupBotCursor) =>
       renderGroupUserMessageWithAttachments({
         lastDeliveredSeq: targetCursor.lastDeliveredSeq,
         transcriptLines,
         siblingNames,
+        ...(handoffTurnNote ? { handoffTurnNote } : {}),
         rawInstruction,
-        cardAction: resolveTriggerCardAction(triggerMessage, run.request.input),
+        cardAction: resolveTriggerCardAction(originalUserMessage, run.request.input),
         replyPreview: typeof run.request.input?.replyPreview === 'string' ? run.request.input.replyPreview : undefined,
         referencedContextBlock: options?.referencedContextBlock,
         resolvedAttachments,
@@ -594,6 +622,7 @@ export function createGroupChats(
       cursor: effectiveCursor,
       botId: bot.id,
       groupRoundId,
+      includePriorRoundHops,
       coveredUntilSeq: activeCompaction?.coveredUntilSeq,
       callerPolicy,
       visibleBotIds,
@@ -656,6 +685,10 @@ export function createGroupChats(
           estimateTokens(renderedSystem + current) +
           historyTurns.reduce((sum, turn) => sum + estimateTokens(turn.content), 0),
         routingReason: run.request.input?.routingReason,
+        ...(typeof run.request.input?.fromBotId === 'string' ? { fromBotId: run.request.input.fromBotId } : {}),
+        ...(typeof run.request.input?.hopIndex === 'number' ? { hopIndex: run.request.input.hopIndex } : {}),
+        ...(typeof run.request.input?.maxHops === 'number' ? { maxHops: run.request.input.maxHops } : {}),
+        ...(typeof run.request.input?.handoffNote === 'string' ? { handoffNote: run.request.input.handoffNote } : {}),
         allowWebSearch: true,
         ...(!nonOwnerRun && explicitSelection?.kind === 'direct' ? { explicitModelSwitch: true } : {}),
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
@@ -687,6 +720,7 @@ export function createGroupChats(
     const session = groupSessionId ? store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) : undefined;
     const bot = store.get<Bot>('bots', run.request.executor.id);
     if (!groupChatId || !groupSessionId || !session || session.groupChatId !== groupChatId || !bot) {
+      clearRunGroupHandoff(store, run.id);
       groupTurnCtx.settle(run.id, 'failed');
       if (groupRoundId) refreshRoundState(groupRoundId);
       return;
@@ -694,15 +728,33 @@ export function createGroupChats(
 
     const msgId = `run:${run.id}`;
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
+    const stagedHandoff = consumeRunGroupHandoff(store, run.id);
     const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0 || stagedAttachments.length > 0);
     const isDeliveredTurn = run.status === 'succeeded' || (run.status === 'partial' && hasContent);
     groupTurnCtx.settle(run.id, isDeliveredTurn ? run.status : 'failed');
     const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length && !stagedAttachments.length);
+    let writtenMessage: GroupMessage | undefined;
     let writtenReplySeq: number | undefined;
     if (isDeliveredTurn && hasContent && !store.get<GroupMessage>(GROUP_MESSAGES_TABLE, msgId)) {
       const routingReason = (prepared?.metadata?.routingReason ??
         run.request.input?.routingReason ??
         'lead') as GroupRoutingReason;
+      const fromBotId =
+        typeof (prepared?.metadata?.fromBotId ?? run.request.input?.fromBotId) === 'string'
+          ? String(prepared?.metadata?.fromBotId ?? run.request.input?.fromBotId)
+          : undefined;
+      const hopIndex =
+        typeof (prepared?.metadata?.hopIndex ?? run.request.input?.hopIndex) === 'number'
+          ? Number(prepared?.metadata?.hopIndex ?? run.request.input?.hopIndex)
+          : undefined;
+      const maxHops =
+        typeof (prepared?.metadata?.maxHops ?? run.request.input?.maxHops) === 'number'
+          ? Number(prepared?.metadata?.maxHops ?? run.request.input?.maxHops)
+          : undefined;
+      const handoffNote =
+        typeof (prepared?.metadata?.handoffNote ?? run.request.input?.handoffNote) === 'string'
+          ? String(prepared?.metadata?.handoffNote ?? run.request.input?.handoffNote)
+          : undefined;
       bindGroupMessageDeliverables(attachments, stagedAttachments, groupChatId, groupSessionId, msgId);
       const written = writeGroupMessage(
         session,
@@ -712,12 +764,19 @@ export function createGroupChats(
           id: msgId,
           roundId: groupRoundId,
           runId: run.id,
-          routingMeta: { reason: routingReason },
+          routingMeta: {
+            reason: routingReason,
+            ...(fromBotId ? { fromBotId } : {}),
+            ...(hopIndex !== undefined ? { hopIndex } : {}),
+            ...(maxHops !== undefined ? { maxHops } : {}),
+            ...(handoffNote ? { handoffNote } : {}),
+          },
           ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
           ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
           ...(silent ? { hiddenNoReply: true } : {}),
         },
       );
+      writtenMessage = written;
       if (!silent) writtenReplySeq = written.seq;
     }
 
@@ -734,7 +793,41 @@ export function createGroupChats(
       });
     }
 
+    const canDispatchNextHop = Boolean(run.status === 'succeeded' && !silent && writtenMessage && groupRoundId);
+    if (!canDispatchNextHop && groupRoundId) {
+      const stalledRound = store.get<GroupRound>(GROUP_ROUNDS_TABLE, groupRoundId);
+      if (stalledRound && (stalledRound.pendingBotIds?.length ?? 0) > 0) {
+        store.put<GroupRound>(GROUP_ROUNDS_TABLE, {
+          ...stalledRound,
+          pendingBotIds: [],
+          updatedAt: clockNow(),
+        });
+      }
+    }
     if (groupRoundId) refreshRoundState(groupRoundId);
+
+    if (canDispatchNextHop && groupRoundId && writtenMessage) {
+      const settledMsg = writtenMessage;
+      const scheduleNextHop = () =>
+        dispatchNextGroupHandoffHop({
+          store,
+          runs,
+          groupChatId,
+          groupSessionId,
+          groupRoundId,
+          settledRun: run,
+          settledMessage: settledMsg,
+          stagedHandoff,
+          resolveCallerPolicy,
+          writeSystemMessage: (sess, msgText, extra) =>
+            writeGroupMessage(sess, { kind: 'system', displayName: 'System' }, msgText, extra),
+          refreshRoundState,
+          onGroupChanged: extras?.onGroupChanged,
+          nowMs: clockNow(),
+        });
+      if (typeof store.afterCommit === 'function') store.afterCommit(scheduleNextHop);
+      else scheduleNextHop();
+    }
 
     extras?.onGroupChanged?.(groupChatId, groupSessionId);
   }
@@ -743,8 +836,19 @@ export function createGroupChats(
     groupChat: GroupChat;
     session: GroupSession;
     triggerMessage: GroupMessage;
+    promptText?: string;
     targets: Bot[];
     routingReason: GroupRoutingReason;
+    dispatchModeOverride?: GroupDispatchMode;
+    handoffInputMeta?: {
+      fromBotId?: string;
+      hopIndex?: number;
+      maxHops?: number;
+      handoffNote?: string;
+      originalUserMessageId?: string;
+      includePriorRoundHops?: boolean;
+      visitedBotIds?: string[];
+    };
     origin: Data;
     principalId: string;
     requestKeyPrefix: string;
@@ -755,9 +859,20 @@ export function createGroupChats(
     if (params.targets.length === 0) return { runIds: [] };
     const now = Date.now();
     const roundId = `ground_${randomUUID()}`;
+    const effectiveMode: GroupDispatchMode = params.dispatchModeOverride ?? params.groupChat.dispatchMode ?? 'parallel';
+    const roundMaxHops = effectiveRoundMaxHops(undefined, params.groupChat);
+    const isSequentialPipeline = effectiveMode === 'sequential' && params.targets.length > 1;
+    const immediateTargets = isSequentialPipeline ? [params.targets[0]!] : params.targets;
+    const pendingBotIds = isSequentialPipeline ? params.targets.slice(1).map((b) => b.id) : [];
+    const displayMaxHops = isSequentialPipeline
+      ? params.groupChat.allowHandoff
+        ? roundMaxHops
+        : Math.min(params.targets.length, roundMaxHops)
+      : params.handoffInputMeta?.maxHops;
     const runIds: string[] = [];
+    const runBotIds: Record<string, string> = {};
 
-    for (const bot of params.targets) {
+    for (const bot of immediateTargets) {
       const run = runs.start({
         requestId: `${params.requestKeyPrefix}:${bot.id}`,
         trigger: 'group_message',
@@ -769,9 +884,18 @@ export function createGroupChats(
           groupRoundId: roundId,
         },
         input: {
-          text: params.triggerMessage.text,
+          text: params.promptText ?? params.triggerMessage.text,
           messageId: params.triggerMessage.id,
           routingReason: params.routingReason,
+          ...(isSequentialPipeline ? { hopIndex: 1, maxHops: displayMaxHops } : {}),
+          ...(params.handoffInputMeta?.fromBotId ? { fromBotId: params.handoffInputMeta.fromBotId } : {}),
+          ...(params.handoffInputMeta?.hopIndex !== undefined ? { hopIndex: params.handoffInputMeta.hopIndex } : {}),
+          ...(params.handoffInputMeta?.maxHops !== undefined ? { maxHops: params.handoffInputMeta.maxHops } : {}),
+          ...(params.handoffInputMeta?.handoffNote ? { handoffNote: params.handoffInputMeta.handoffNote } : {}),
+          ...(params.handoffInputMeta?.originalUserMessageId
+            ? { originalUserMessageId: params.handoffInputMeta.originalUserMessageId }
+            : {}),
+          ...(params.handoffInputMeta?.includePriorRoundHops ? { includePriorRoundHops: true } : {}),
           ...(params.contextRefs?.length ? { contextRefs: params.contextRefs } : {}),
           ...(params.replyPreview ? { replyPreview: params.replyPreview } : {}),
         },
@@ -787,20 +911,31 @@ export function createGroupChats(
         },
       });
       runIds.push(run.id);
+      runBotIds[run.id] = bot.id;
     }
+
+    const initialVisitedBotIds = params.handoffInputMeta?.visitedBotIds?.length
+      ? [...new Set([...params.handoffInputMeta.visitedBotIds, ...immediateTargets.map((b) => b.id)])]
+      : immediateTargets.map((b) => b.id);
 
     const round = store.put<GroupRound>(GROUP_ROUNDS_TABLE, {
       id: roundId,
       groupChatId: params.groupChat.id,
       groupSessionId: params.session.id,
-      triggerMessageId: params.triggerMessage.id,
+      triggerMessageId: params.handoffInputMeta?.originalUserMessageId ?? params.triggerMessage.id,
       originPrincipalId: params.principalId,
       status: 'running',
+      dispatchMode: effectiveMode,
       targetBotIds: params.targets.map((b) => b.id),
       activeRunIds: runIds,
       completedRunIds: [],
-      hopCount: 0,
+      runBotIds,
+      pendingBotIds,
+      visitedBotIds: initialVisitedBotIds,
+      hopCount: params.handoffInputMeta?.hopIndex ?? 1,
+      maxHops: roundMaxHops,
       replyCount: 0,
+      cancelled: false,
       createdAt: now,
       updatedAt: now,
     });
@@ -864,6 +999,12 @@ export function createGroupChats(
         const allowHandoff = Object.hasOwn(input, 'allowHandoff')
           ? input.allowHandoff === true
           : (previous?.allowHandoff ?? false);
+        const dispatchMode = Object.hasOwn(input, 'dispatchMode')
+          ? normalizeGroupDispatchMode(input.dispatchMode, previous?.dispatchMode ?? 'parallel')
+          : previous?.dispatchMode;
+        const maxHops = Object.hasOwn(input, 'maxHops')
+          ? normalizeGroupMaxHops(input.maxHops, previous?.maxHops ?? GROUP_HANDOFF_DEFAULT_MAX_HOPS)
+          : previous?.maxHops;
 
         const now = Date.now();
         const next: GroupChat = {
@@ -876,6 +1017,8 @@ export function createGroupChats(
           leadBotId,
           defaultResponder,
           allowHandoff,
+          ...(dispatchMode !== undefined ? { dispatchMode } : {}),
+          ...(maxHops !== undefined ? { maxHops } : {}),
           ...(instructions !== undefined ? { instructions } : {}),
           archived: previous?.archived ?? false,
           createdAt: previous?.createdAt ?? now,
@@ -888,7 +1031,14 @@ export function createGroupChats(
           const pid = resolveOriginPrincipal(input.origin as Data | undefined);
           createSessionRecord(next.id, name, pid, pid === OWNER_PRINCIPAL_ID ? 'shared' : 'private');
         } else {
-          if (previous.instructions !== next.instructions) bumpSessionEpochs(next.id);
+          if (
+            previous.instructions !== next.instructions ||
+            previous.allowHandoff !== next.allowHandoff ||
+            previous.dispatchMode !== next.dispatchMode ||
+            previous.maxHops !== next.maxHops
+          ) {
+            bumpSessionEpochs(next.id);
+          }
           for (const id of removedMembers) groupTurnCtx.clearMember(next.id, id);
         }
         return next;
@@ -993,6 +1143,13 @@ export function createGroupChats(
         const instructions = optionalText(input.instructions, 'instructions', MAX_GROUP_INSTRUCTIONS_CHARS);
         const groupId = optionalText(input.groupId, 'groupId', 200) ?? sourceBot.groupId;
         const defaultResponder = normalizeDefaultResponder(input.defaultResponder, 'lead');
+        const allowHandoff = input.allowHandoff === true;
+        const dispatchMode = Object.hasOwn(input, 'dispatchMode')
+          ? normalizeGroupDispatchMode(input.dispatchMode, 'parallel')
+          : undefined;
+        const maxHops = Object.hasOwn(input, 'maxHops')
+          ? normalizeGroupMaxHops(input.maxHops, GROUP_HANDOFF_DEFAULT_MAX_HOPS)
+          : undefined;
 
         const now = Date.now();
         const groupChat = store.put<GroupChat>(GROUP_CHATS_TABLE, {
@@ -1003,7 +1160,9 @@ export function createGroupChats(
           memberBotIds: combinedIds,
           leadBotId: sourceBotId,
           defaultResponder,
-          allowHandoff: false,
+          allowHandoff,
+          ...(dispatchMode !== undefined ? { dispatchMode } : {}),
+          ...(maxHops !== undefined ? { maxHops } : {}),
           ...(instructions ? { instructions } : {}),
           archived: false,
           createdAt: now,
@@ -1144,241 +1303,18 @@ export function createGroupChats(
       return { deleted: true, id: groupChatId };
     },
 
-    'groupChats.sessions.list': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      getGroupChat(groupChatId);
-      const origin = resolveOriginData(input.origin, {});
-      const callerPrincipalId = resolveOriginPrincipal(origin);
-      const groupRuns = queryRunsForGroupChat(store, groupChatId);
-      const runsBySession = new Map<string, Run[]>();
-      for (const r of groupRuns) {
-        const sid = r.request.target.groupSessionId ?? r.request.target.sessionId;
-        if (!sid) continue;
-        const arr = runsBySession.get(sid);
-        if (arr) arr.push(r);
-        else runsBySession.set(sid, [r]);
-      }
-      const pendingAttentionByRun = new Map<string, number>();
-      for (const att of queryPendingAttentionRecords<Item & { runId?: string; status: string; createdAt: number }>(
-        store,
-      )) {
-        if (typeof att.runId !== 'string') continue;
-        pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
-      }
-      return store
-        .list<GroupSession>(GROUP_SESSIONS_TABLE)
-        .filter((s) => s.groupChatId === groupChatId && (input.includeArchived === true || !s.archived))
-        .map((s) => {
-          const sRuns = runsBySession.get(s.id) ?? [];
-          const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
-          const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
-          const isRunning = activeRuns.length > 0;
-          let pendingAttentionCount = 0;
-          for (const r of activeRuns) {
-            const mapped = pendingAttentionByRun.get(r.id) ?? 0;
-            const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
-            pendingAttentionCount += Math.max(mapped, waitingFallback);
-          }
-          const principalLastReadAt = entityEnrichment.resolveSessionReadCursor(s, callerPrincipalId);
-          const recentFailedRun = selectLatestGroupRoundMemberRuns(sRuns).runs.find(
-            (r) =>
-              (r.status === 'failed' || r.status === 'interrupted') &&
-              (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
-          );
-          const hasRecentError = Boolean(recentFailedRun);
-          const hasUnreadMessage = typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > principalLastReadAt;
-          const unreadDone = !isRunning && hasUnreadMessage;
-          const runtimeSummary: ConversationRuntimeSummary = {
-            state: resolveConversationRuntimeState({
-              pendingAttentionCount,
-              hasRecentError,
-              isRunning,
-              unreadDone,
-            }),
-            queuedCount,
-            pendingAttentionCount,
-            unreadDone,
-            hasUnreadMessage,
-            ...(s.pinned ? { pinned: true } : {}),
-            ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
-          };
-          return { ...stripInternalGroupSessionFields(s), runtimeSummary };
-        })
-        .sort((a, b) => {
-          const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
-          if (pinDiff !== 0) return pinDiff;
-          return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-        });
-    },
-
-    'groupChats.sessions.rename': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      const title = text(input.title, 'title', 120);
-      const updated = store.transaction(() => {
-        const session = getGroupSession(groupChatId, groupSessionId);
-        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
-          ...session,
-          title,
-          version: session.version + 1,
-          updatedAt: Date.now(),
-        });
-      });
-      extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return stripInternalGroupSessionFields(updated);
-    },
-
-    'groupChats.sessions.setPinned': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      if (typeof input.pinned !== 'boolean') {
-        throw new HostError('INVALID_FIELD', { field: 'pinned', reason: 'Expected boolean.' });
-      }
-      const updated = store.transaction(() => {
-        const session = getGroupSession(groupChatId, groupSessionId);
-        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
-          ...session,
-          pinned: input.pinned as boolean,
-          version: session.version + 1,
-          updatedAt: Date.now(),
-        });
-      });
-      extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return stripInternalGroupSessionFields(updated);
-    },
-
-    ...entityEnrichment.createGroupSessionReadHandlers(
+    ...createGroupChatSessionHandlers({
       store,
-      GROUP_SESSIONS_TABLE,
-      text,
+      attachments,
+      getGroupChat,
+      getActiveGroupChat,
       getGroupSession,
-      stripInternalGroupSessionFields,
-      extras?.onGroupChanged,
-    ),
-
-    'groupChats.sessions.archive': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      const updated = store.transaction(() => {
-        const session = getGroupSession(groupChatId, groupSessionId);
-        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
-          ...session,
-          archived: true,
-          pinned: false,
-          version: session.version + 1,
-          updatedAt: Date.now(),
-        });
-      });
-      extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return stripInternalGroupSessionFields(updated);
-    },
-
-    'groupChats.sessions.restore': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      const updated = store.transaction(() => {
-        getActiveGroupChat(groupChatId);
-        const session = getGroupSession(groupChatId, groupSessionId);
-        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
-          ...session,
-          archived: false,
-          version: session.version + 1,
-          updatedAt: Date.now(),
-        });
-      });
-      extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return stripInternalGroupSessionFields(updated);
-    },
-
-    'groupChats.sessions.delete': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      if (input.confirmed !== true) throw new HostError('CONFIRM_REQUIRED');
-      store.transaction(() => {
-        const session = getGroupSession(groupChatId, groupSessionId);
-        const activeRuns = store
-          .list<Run>('runs')
-          .filter(
-            (r) =>
-              r.request.trigger === 'group_message' &&
-              (r.request.target.groupSessionId === session.id || r.request.target.sessionId === session.id) &&
-              !terminal.has(r.status),
-          );
-        if (activeRuns.length > 0) throw new HostError('CONVERSATION_BUSY');
-        for (const msg of listSessionMessages(groupChatId, session.id)) {
-          store.remove(GROUP_MESSAGES_TABLE, msg.id);
-        }
-        for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
-          if (round.groupSessionId === session.id) store.remove(GROUP_ROUNDS_TABLE, round.id);
-        }
-        removeSessionMemorySnapshots(store, session.id);
-        removeSessionWorkspaceDocSnapshots(store, session.id);
-        groupTurnCtx.clearSession(groupChatId, session.id);
-        attachments?.removeGroupSessionAttachments(groupChatId, session.id);
-        store.remove(GROUP_SESSIONS_TABLE, session.id);
-      });
-      extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return { deleted: true, groupSessionId };
-    },
-
-    'groupChats.sessions.create': (input) => {
-      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
-      const gc = getActiveGroupChat(groupChatId);
-      const origin = resolveOriginData(input.origin, {});
-      const principalId = resolveOriginPrincipal(origin);
-      const policy = resolveCallerPolicy(principalId);
-      const groupMode = policy ? getGroupGrantMode(policy, groupChatId) : 'chat_shared';
-      const { projectId, canCreateShared } = validateExplicitProjectSessionCreate({
-        store,
-        projectId: optionalText(input.projectId, 'projectId', 200),
-        targetKind: 'group',
-        targetId: groupChatId,
-        callerPolicy: policy,
-        defaultCanCreateShared: principalId === OWNER_PRINCIPAL_ID || groupMode === 'chat_shared',
-      });
-      const title = optionalText(input.title, 'title', 120) ?? gc.name;
-      const visibility: 'private' | 'shared' =
-        principalId === OWNER_PRINCIPAL_ID
-          ? input.visibility === 'private'
-            ? 'private'
-            : 'shared'
-          : canCreateShared
-            ? 'shared'
-            : 'private';
-      const created = createSessionRecord(
-        groupChatId,
-        title,
-        principalId,
-        visibility,
-        projectId ? { projectId } : undefined,
-      );
-      extras?.onGroupChanged?.(groupChatId, created.id);
-      return stripInternalGroupSessionFields(created);
-    },
-
-    'groupChats.messages.page': (input) => {
-      const groupChatId = text(input.groupChatId, 'groupChatId', 200);
-      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      getGroupSession(groupChatId, groupSessionId);
-      const before =
-        input.beforeSeq === undefined ? undefined : integer(input.beforeSeq, 'beforeSeq', 1, Number.MAX_SAFE_INTEGER);
-      const limit = input.limit === undefined ? 50 : integer(input.limit, 'limit', 1, 200);
-      const all = listSessionMessages(groupChatId, groupSessionId).filter(
-        (m) => !m.hiddenNoReply && (before === undefined || m.seq < before),
-      );
-      const items = all.slice(-limit);
-      return {
-        items,
-        nextBeforeSeq: all.length > items.length ? items[0]?.seq : undefined,
-      };
-    },
-
-    'groupChats.rounds.get': (input) => {
-      const roundId = text(input.roundId ?? input.id, 'roundId', 200);
-      const found = store.get<GroupRound>(GROUP_ROUNDS_TABLE, roundId);
-      if (!found) throw new HostError('ROUND_NOT_FOUND');
-      return found;
-    },
+      listSessionMessages,
+      createSessionRecord,
+      resolveCallerPolicy,
+      clearTurnContextSession: (groupChatId, groupSessionId) => groupTurnCtx.clearSession(groupChatId, groupSessionId),
+      onGroupChanged: extras?.onGroupChanged,
+    }),
 
     'groupChats.send': (input) => {
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
@@ -1391,6 +1327,9 @@ export function createGroupChats(
       const senderDisplayName = resolveGroupUserDisplayName(callerPolicy, origin);
       const replyToMessageId = optionalText(input.replyToMessageId, 'replyToMessageId', 200);
       const { cardAction, attachmentIds } = parseGroupSendInputs(input);
+      const dispatchModeOverride = Object.hasOwn(input, 'dispatchMode')
+        ? normalizeGroupDispatchMode(input.dispatchMode, 'parallel')
+        : undefined;
 
       const result = store.transaction(() => {
         const groupChat = getActiveGroupChat(groupChatId);
@@ -1404,6 +1343,7 @@ export function createGroupChats(
           replyToMessageId,
           attachmentIds,
           cardAction,
+          ...(dispatchModeOverride ? { dispatchMode: dispatchModeOverride } : {}),
         });
         const previous = store.get<GroupRequestReceipt>(GROUP_REQUESTS_TABLE, receiptKey);
         if (previous) {
@@ -1543,6 +1483,7 @@ export function createGroupChats(
           triggerMessage: userMsg,
           targets,
           routingReason,
+          ...(dispatchModeOverride ? { dispatchModeOverride } : {}),
           origin,
           principalId,
           requestKeyPrefix: `group:${groupChatId}:${reqId}`,
@@ -1571,8 +1512,18 @@ export function createGroupChats(
 
     'groupChats.cancelRound': (input) => {
       const roundId = text(input.roundId ?? input.id, 'roundId', 200);
-      const round = store.get<GroupRound>(GROUP_ROUNDS_TABLE, roundId);
-      if (!round) throw new HostError('ROUND_NOT_FOUND');
+      // Atomically mark cancelled and clear pendingBotIds BEFORE cancelling runs so no next hop can race in.
+      const round = store.transaction(() => {
+        const found = store.get<GroupRound>(GROUP_ROUNDS_TABLE, roundId);
+        if (!found) throw new HostError('ROUND_NOT_FOUND');
+        return store.put<GroupRound>(GROUP_ROUNDS_TABLE, {
+          ...found,
+          cancelled: true,
+          pendingBotIds: [],
+          status: 'cancelled',
+          updatedAt: clockNow(),
+        });
+      });
       for (const runId of round.activeRunIds) {
         const run = store.get<Run>('runs', runId);
         if (run && !terminal.has(run.status)) {
@@ -1628,17 +1579,58 @@ export function createGroupChats(
         assertGroupRetryEligible(failedRun, triggerMessage, session.botCursors?.[bot.id]);
         const reason = (failedRun.request.input?.routingReason as GroupRoutingReason | undefined) ?? 'lead';
         const contextRefs = parseGroupContextRefs(failedRun.request.input?.contextRefs);
+        const originalUserMessageId =
+          typeof failedRun.request.input?.originalUserMessageId === 'string'
+            ? failedRun.request.input.originalUserMessageId
+            : undefined;
+        const originalUserMessage = originalUserMessageId
+          ? store.get<GroupMessage>(GROUP_MESSAGES_TABLE, originalUserMessageId)
+          : triggerMessage;
+        const retryAttachments = failedRun.request.inputRefs?.length
+          ? failedRun.request.inputRefs
+          : originalUserMessage?.attachments?.map((a) => a.id);
+        const retryReplyPreview =
+          typeof failedRun.request.input?.replyPreview === 'string'
+            ? failedRun.request.input.replyPreview
+            : originalUserMessage?.replyPreview;
+        const origRoundId = failedRun.request.target.groupRoundId;
+        const origRound = origRoundId ? store.get<GroupRound>(GROUP_ROUNDS_TABLE, origRoundId) : undefined;
+        const fromBotId =
+          typeof failedRun.request.input?.fromBotId === 'string' ? failedRun.request.input.fromBotId : undefined;
+        const preservedVisitedBotIds = [
+          ...new Set([...(origRound?.visitedBotIds ?? []), ...(fromBotId ? [fromBotId] : []), bot.id]),
+        ];
         const { round, runIds } = dispatchMemberRuns({
           groupChat,
           session,
           triggerMessage,
+          promptText:
+            typeof failedRun.request.input?.text === 'string'
+              ? failedRun.request.input.text
+              : originalUserMessage?.text,
           targets: [bot],
           routingReason: reason,
+          dispatchModeOverride: 'parallel',
+          handoffInputMeta: {
+            ...(fromBotId ? { fromBotId } : {}),
+            ...(typeof failedRun.request.input?.hopIndex === 'number'
+              ? { hopIndex: failedRun.request.input.hopIndex }
+              : {}),
+            ...(typeof failedRun.request.input?.maxHops === 'number'
+              ? { maxHops: failedRun.request.input.maxHops }
+              : {}),
+            ...(typeof failedRun.request.input?.handoffNote === 'string'
+              ? { handoffNote: failedRun.request.input.handoffNote }
+              : {}),
+            ...(originalUserMessageId ? { originalUserMessageId } : {}),
+            ...(failedRun.request.input?.includePriorRoundHops === true ? { includePriorRoundHops: true } : {}),
+            visitedBotIds: preservedVisitedBotIds,
+          },
           origin,
           principalId,
           requestKeyPrefix: `group-retry:${groupChatId}:${reqId}`,
-          ...(triggerMessage.replyPreview ? { replyPreview: triggerMessage.replyPreview } : {}),
-          ...(triggerMessage.attachments?.length ? { attachmentIds: triggerMessage.attachments.map((a) => a.id) } : {}),
+          ...(retryReplyPreview ? { replyPreview: retryReplyPreview } : {}),
+          ...(retryAttachments?.length ? { attachmentIds: retryAttachments } : {}),
           ...(contextRefs.length ? { contextRefs } : {}),
         });
         return {

@@ -9,7 +9,7 @@ import { ErrorNotice, Loading, timestamp } from '../../ui/live';
 import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
-import type { BotGroup, GroupChat, GroupDefaultResponder, GroupSession } from './live-types';
+import type { BotGroup, GroupChat, GroupDefaultResponder, GroupDispatchMode, GroupSession } from './live-types';
 
 /**
  * Calm right-rail Group Chat Inspector (~320px) modeled after BotInspector.
@@ -61,6 +61,9 @@ export function GroupInspector(props: {
       name: string;
       instructions: string;
       defaultResponder: GroupDefaultResponder;
+      dispatchMode: GroupDispatchMode;
+      maxHops: number;
+      allowHandoff: boolean;
       groupId: string | null;
       leadBotId: string;
     }>,
@@ -138,6 +141,7 @@ export function GroupInspector(props: {
           <label class="group-inspector-label">{t('desktop.nav.whenNobodyIsMentioned2')}</label>
           <ChoiceGroup
             label={t('desktop.nav.defaultResponder')}
+            disabled={!props.canManage || props.groupChat.archived}
             items={[
               { value: 'lead' as const, label: t('desktop.nav.lead2') },
               { value: 'mentions_only' as const, label: t('desktop.nav.mentionsOnly') },
@@ -147,6 +151,51 @@ export function GroupInspector(props: {
               if (props.canManage && !props.groupChat.archived) savePatch({ defaultResponder: next });
             }}
           />
+        </div>
+
+        <div class="group-inspector-section">
+          <label class="group-inspector-label">{t('desktop.nav.turnOrder')}</label>
+          <ChoiceGroup
+            label={t('desktop.nav.turnOrder')}
+            disabled={!props.canManage || props.groupChat.archived}
+            items={[
+              { value: 'parallel' as const, label: t('desktop.nav.dispatchParallel') },
+              { value: 'sequential' as const, label: t('desktop.nav.dispatchSequential') },
+            ]}
+            value={props.groupChat.dispatchMode === 'sequential' ? 'sequential' : 'parallel'}
+            onChange={(next) => {
+              if (props.canManage && !props.groupChat.archived) savePatch({ dispatchMode: next });
+            }}
+          />
+          <div class="group-inspector-inline-row">
+            <span class="group-inspector-label">{t('desktop.nav.maxHops')}</span>
+            <SelectMenu
+              variant="compact"
+              ariaLabel={t('desktop.nav.maxHops')}
+              disabled={!props.canManage || props.groupChat.archived}
+              value={String(Math.min(5, Math.max(2, props.groupChat.maxHops ?? 4)))}
+              options={[2, 3, 4, 5].map((n) => ({
+                value: String(n),
+                label: t('desktop.nav.maxHopsOption', { count: n }),
+              }))}
+              onChange={(next) => {
+                if (props.canManage && !props.groupChat.archived) savePatch({ maxHops: Number(next) || 4 });
+              }}
+            />
+          </div>
+          <label class="group-seed-checkbox">
+            <input
+              type="checkbox"
+              disabled={!props.canManage || props.groupChat.archived}
+              checked={props.groupChat.allowHandoff === true}
+              onChange={(e) => {
+                if (props.canManage && !props.groupChat.archived) {
+                  savePatch({ allowHandoff: e.currentTarget.checked });
+                }
+              }}
+            />
+            <span>{t('desktop.nav.allowBotHandoff')}</span>
+          </label>
         </div>
 
         <Show when={props.canManage && props.botGroups.length > 0}>

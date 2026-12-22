@@ -28,6 +28,7 @@ export interface MobileProjectQuickAction {
   targetDir?: string;
   flowKey?: string;
   groupKey?: string;
+  dispatchMode?: 'parallel' | 'sequential';
   formId?: string;
   automationKey?: string;
   promptTemplate?: string;

@@ -58,6 +58,7 @@ import {
 import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
 import { GroupInspector } from './GroupInspector';
+import { GroupSequentialTrail } from './GroupSequentialTrail';
 import { GroupSessionPopover } from './GroupSessionPopover';
 import { GroupTranscriptRow } from './GroupTranscriptRow';
 import {
@@ -66,6 +67,7 @@ import {
   type GroupChat,
   type GroupMessage,
   type GroupMessagePage,
+  type GroupRound,
   type GroupSession,
 } from './live-types';
 import type { ProjectListItem } from '../projects/live-types';
@@ -225,6 +227,12 @@ export function GroupChatPage(props: {
   const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
   const activeRuns = createMemo(() => sessionRuns().filter((r) => activeRunStatuses.has(r.status)));
   const activeRoundId = createMemo(() => activeRuns()[0]?.request.target.groupRoundId);
+  const activeRound = createHostQuery<GroupRound>(
+    'groupChats.rounds.get',
+    () => (activeRoundId() ? { roundId: activeRoundId() } : undefined),
+    true,
+    { scopes: ['group_rounds', 'runs'] },
+  );
 
   const liveStreamingRuns = createMemo(() => {
     const settledRunIds = new Set(
@@ -768,6 +776,14 @@ export function GroupChatPage(props: {
               </For>
             </div>
           </Show>
+
+          {/* Quiet L1 sequential step trail while a sequential handoff round is active */}
+          <GroupSequentialTrail
+            round={activeRound.data()}
+            activeRuns={activeRuns()}
+            botsById={botsById()}
+            onStop={cancelRound}
+          />
 
           {/* Inline F10 approval & input cards scoped to this group session's active runs */}
           <InlineAttentionCard

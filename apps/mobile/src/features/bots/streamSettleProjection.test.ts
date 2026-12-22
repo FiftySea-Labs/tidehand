@@ -13,6 +13,7 @@ import { projectGroupMessages, projectStreamMessages } from './streamProjection'
 import type { MobileActiveRunStream, MobileChatMessage } from './botChatStore';
 import type { MobileGroupMessage } from '../groups/groupChatStore';
 import {
+  handleGroupSessionsChangedTopicEvent,
   handleSettledRunTargetRefresh,
   materializeOptimisticSettledTarget,
   type HostTopicEventContext,
@@ -458,4 +459,130 @@ test('orderMobileBotMessagesByTurnAnchor keeps no-seq pending and settled messag
     reordered.map((m) => m.id),
     ['u51', 'run:r51', 'u52', 'local-u53'],
   );
+});
+
+test('P1-2: handleSettledRunTargetRefresh and handleGroupSessionsChangedTopicEvent subscribe to sequential Hop 2 streams', async () => {
+  resetAllRemoteStores();
+  try {
+    const registeredCalls: Array<{
+      groupChatId: string;
+      groupSessionId: string;
+      runIds: string[];
+      roundId?: string;
+      runBotIds?: Record<string, string>;
+    }> = [];
+    const roundHop2 = {
+      id: 'round-seq-1',
+      groupChatId: 'gc-1',
+      groupSessionId: 'gs-1',
+      status: 'running',
+      dispatchMode: 'sequential' as const,
+      targetBotIds: ['bot-a', 'bot-b'],
+      activeRunIds: ['run-hop-2'],
+      completedRunIds: ['run-hop-1'],
+      runBotIds: { 'run-hop-1': 'bot-a', 'run-hop-2': 'bot-b' },
+      visitedBotIds: ['bot-a', 'bot-b'],
+      pendingBotIds: [],
+      hopCount: 2,
+      maxHops: 4,
+    };
+    const ctx = {
+      hostId: 'host-1',
+      activeHostRef: { current: { hostId: 'host-1' } },
+      activeGroupSessionRef: { current: new Map([['gc-1', 'gs-1']]) },
+      pageEtagBySessionRef: { current: new Map() },
+      nextBeforeSeqRef: { current: {} },
+      setHasMoreBySession: () => {},
+      setGroupChats: () => {},
+      setProjectedGroupSessions: () => {},
+      setProjectedSessionMessages: () => {},
+      setProjectedGroupMessages: () => {},
+      runPageCacheWrite: () => {},
+      workspaceCache: { saveSessionSnapshot: async () => {}, saveGroupSessionSnapshot: async () => {} },
+      rpc: {
+        invoke: async (action: string) => {
+          if (action === 'groupChats.rounds.get') return roundHop2;
+          if (action === 'groupChats.messages.page') {
+            return {
+              items: [
+                {
+                  id: 'run:run-hop-1',
+                  seq: 2,
+                  roundId: 'round-seq-1',
+                  sender: { kind: 'bot', botId: 'bot-a', displayName: 'Bot A' },
+                  text: 'Hop 1 done',
+                  createdAt: 1000,
+                },
+              ],
+            };
+          }
+          if (action === 'groupChats.list') return [];
+          if (action === 'groupChats.sessions.list') {
+            return [
+              {
+                id: 'gs-1',
+                groupChatId: 'gc-1',
+                title: 'Seq Session',
+                runtimeSummary: { state: 'running' },
+              },
+            ];
+          }
+          return null;
+        },
+      },
+      registerGroupRunStreams: async (
+        _rpc: unknown,
+        groupChatId: string,
+        groupSessionId: string,
+        runIds: string[],
+        roundId?: string,
+        preloadedRound?: { runBotIds?: Record<string, string> } | null,
+      ) => {
+        registeredCalls.push({
+          groupChatId,
+          groupSessionId,
+          runIds,
+          roundId,
+          runBotIds: preloadedRound?.runBotIds,
+        });
+      },
+    } as unknown as HostTopicEventContext;
+
+    // 1. Hop 1 settles -> discovers Hop 2 via groupChats.rounds.get and registers its stream.
+    handleSettledRunTargetRefresh({
+      ctx,
+      runId: 'run-hop-1',
+      target: {
+        kind: 'group',
+        groupChatId: 'gc-1',
+        groupSessionId: 'gs-1',
+        roundId: 'round-seq-1',
+        botId: 'bot-a',
+      },
+      payload: { status: 'succeeded' },
+      snap: makeStream({ runId: 'run-hop-1', status: 'succeeded', text: 'Hop 1 done' }),
+      clearRunTarget: () => {},
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(registeredCalls.length, 1);
+    assert.deepEqual(registeredCalls[0], {
+      groupChatId: 'gc-1',
+      groupSessionId: 'gs-1',
+      runIds: ['run-hop-2'],
+      roundId: 'round-seq-1',
+      runBotIds: { 'run-hop-1': 'bot-a', 'run-hop-2': 'bot-b' },
+    });
+
+    // 2. group.sessions.changed with running session also catches up untracked Hop 2.
+    handleGroupSessionsChangedTopicEvent(ctx, {
+      topic: 'group:gc-1:sessions',
+      type: 'group.sessions.changed',
+      payload: { groupChatId: 'gc-1', sessionIds: ['gs-1'] },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(registeredCalls.length, 2);
+    assert.deepEqual(registeredCalls[1]?.runIds, ['run-hop-2']);
+  } finally {
+    resetAllRemoteStores();
+  }
 });

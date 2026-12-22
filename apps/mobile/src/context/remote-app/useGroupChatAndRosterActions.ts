@@ -363,6 +363,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       contextRefs?: StructuredContextRef[],
       cardAction?: MessageCardActionMeta,
       projectId?: string,
+      dispatchMode?: 'parallel' | 'sequential',
     ) => {
       const rpc = requireOnlineHandle(getActiveRpc());
       const reqId = `mob_grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -379,6 +380,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         requestId: reqId,
         text,
         ...(!sessionId && projectId ? { projectId } : {}),
+        ...(dispatchMode ? { dispatchMode } : {}),
         ...(replyToMessageId ? { replyToMessageId } : {}),
         ...(contextRefs?.length ? { contextRefs } : {}),
         ...(cardAction ? { cardAction } : {}),
@@ -530,6 +532,9 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       memberBotIds: string[];
       leadBotId?: string;
       defaultResponder: 'lead' | 'mentions_only';
+      dispatchMode?: 'parallel' | 'sequential';
+      maxHops?: number;
+      allowHandoff?: boolean;
       groupId?: string;
       instructions?: string;
     }): Promise<MobileGroupChat | undefined> => {
@@ -550,6 +555,9 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       memberBotIds: string[];
       name: string;
       defaultResponder: 'lead' | 'mentions_only';
+      dispatchMode?: 'parallel' | 'sequential';
+      maxHops?: number;
+      allowHandoff?: boolean;
       groupId?: string;
       instructions?: string;
       includeRecentSummary: boolean;
@@ -575,6 +583,9 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
         name?: string;
         instructions?: string;
         defaultResponder?: 'lead' | 'mentions_only';
+        dispatchMode?: 'parallel' | 'sequential';
+        maxHops?: number;
+        allowHandoff?: boolean;
         groupId?: string | null;
       },
     ) => {

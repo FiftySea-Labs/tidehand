@@ -31,7 +31,7 @@ import { useStreamingReveal } from '../../features/bots/useStreamingReveal';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
 import { toggleMobileSpeakMessage, useMobileSpeechTtsStore } from '../../features/media/mobileSpeechTts';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { useRunStreamStore } from '../../stores/remoteStores';
+import { useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { InteractiveUiBlockCard } from '../AttentionCard';
 import { MessageActionBar } from '../bot-chat/MessageActionBar';
@@ -107,6 +107,10 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   const effectiveLiveVisual = isLiveRow || revealed.draining;
   const activitySource = isLiveRow && liveStream ? liveStream : settledActivity;
   const isSpeaking = useMobileSpeechTtsStore((s) => s.status !== 'idle' && s.messageId === msg.id);
+  const fromBotName = useRosterStore((s) => {
+    const id = msg.routingMeta?.fromBotId;
+    return id ? (s.bots.find((b) => b.id === id)?.name ?? id) : undefined;
+  });
 
   const handleToggleBotFolded = useCallback(
     (next: boolean) => {
@@ -456,12 +460,44 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
                   {msg.sender.displayName}
                 </Text>
-                {!isLiveRow && msg.routingMeta?.reason === 'lead' ? (
+                {!isLiveRow && msg.routingMeta?.reason === 'handoff' ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+                    {fromBotName && msg.routingMeta.hopIndex && msg.routingMeta.maxHops
+                      ? tMobile(language, 'mobile.bots.handedOffFromStep', {
+                          name: fromBotName,
+                          step: msg.routingMeta.hopIndex,
+                          total: msg.routingMeta.maxHops,
+                        })
+                      : fromBotName
+                        ? tMobile(language, 'mobile.bots.handedOffFrom', { name: fromBotName })
+                        : msg.routingMeta.hopIndex && msg.routingMeta.maxHops
+                          ? tMobile(language, 'mobile.bots.handoffStep', {
+                              step: msg.routingMeta.hopIndex,
+                              total: msg.routingMeta.maxHops,
+                            })
+                          : tMobile(language, 'mobile.bots.handoff')}
+                  </Text>
+                ) : !isLiveRow && msg.routingMeta?.reason === 'lead' ? (
                   <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                    {tMobile(language, 'mobile.bots.lead')}
+                    {msg.routingMeta.hopIndex && msg.routingMeta.maxHops && msg.routingMeta.maxHops > 1
+                      ? `${tMobile(language, 'mobile.bots.lead')} · ${tMobile(language, 'mobile.bots.handoffStep', {
+                          step: msg.routingMeta.hopIndex,
+                          total: msg.routingMeta.maxHops,
+                        })}`
+                      : tMobile(language, 'mobile.bots.lead')}
                   </Text>
                 ) : !isLiveRow && msg.routingMeta?.reason === 'mention' ? (
                   <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
+                ) : !isLiveRow &&
+                  msg.routingMeta?.hopIndex &&
+                  msg.routingMeta?.maxHops &&
+                  msg.routingMeta.maxHops > 1 ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                    {tMobile(language, 'mobile.bots.handoffStep', {
+                      step: msg.routingMeta.hopIndex,
+                      total: msg.routingMeta.maxHops,
+                    })}
+                  </Text>
                 ) : null}
                 {isLiveRow && msg.runId && props.onCancelMemberRun ? (
                   <Pressable

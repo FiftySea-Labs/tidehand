@@ -34,7 +34,7 @@ import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
 import { MentionInlineText } from '../bots/MentionInlineText';
 import { isOptimisticMessageId } from '../bots/page/optimistic-send';
-import { routingReasonLabel } from './group-chat-actions';
+import { formatGroupRoutingAttribution } from './group-chat-actions';
 import { renderMentionDisplayText, type GroupMessage } from './live-types';
 
 export interface GroupTranscriptDisplayEntry {
@@ -271,7 +271,7 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
       }
     );
   });
-  const badge = () => routingReasonLabel(msg().routingMeta?.reason, t);
+  const badge = () => formatGroupRoutingAttribution(msg().routingMeta, props.botsById, t);
   const canFoldBot = createMemo(() => !isStreaming() && isAssistantMessageCollapsible(msg().text));
   const isFoldedBot = () => canFoldBot() && Boolean(props.foldedBotIds[msg().id]);
   const botSummary = createMemo(() => (canFoldBot() ? buildAssistantFoldSummary(msg().text) : undefined));

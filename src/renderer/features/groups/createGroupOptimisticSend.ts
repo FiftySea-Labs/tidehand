@@ -11,7 +11,7 @@ import {
   isOptimisticGroupEntryPersisted,
   mergeOptimisticGroupMessages,
 } from '../bots/page/optimistic-send';
-import type { GroupMessage } from './live-types';
+import type { GroupDispatchMode, GroupMessage } from './live-types';
 
 export const GROUP_SEND_REFRESH_SCOPES = ['group_messages', 'group_sessions', 'group_rounds', 'runs'] as const;
 
@@ -27,6 +27,7 @@ export interface CreateGroupOptimisticSendOptions {
   setReplyTo: (value: GroupMessage | undefined) => void;
   pinToBottom: () => void;
   extraContextRefs?: () => StructuredContextRef[];
+  consumeDispatchModeOverride?: () => GroupDispatchMode | undefined;
   onSessionResolved: (
     groupChatId: string,
     resolvedSessionId: string,
@@ -135,6 +136,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
 
     try {
       const scopedProjectId = options.projectId?.();
+      const dispatchModeOverride = options.consumeDispatchModeOverride?.();
       const res = await invoke<{
         groupSessionId: string;
         sessionId?: string;
@@ -149,6 +151,7 @@ export function createGroupOptimisticSend(options: CreateGroupOptimisticSendOpti
         requestId: clientReqId,
         text: wireText,
         ...(!effectiveSessionId && scopedProjectId ? { projectId: scopedProjectId } : {}),
+        ...(dispatchModeOverride ? { dispatchMode: dispatchModeOverride } : {}),
         ...(mergedContextRefs.length ? { contextRefs: mergedContextRefs } : {}),
         ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
       });

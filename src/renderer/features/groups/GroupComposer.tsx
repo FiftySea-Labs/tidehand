@@ -70,6 +70,7 @@ export function GroupComposer(props: {
   composerCollarSlot?: JSX.Element;
   quickActionsSlot?: JSX.Element;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
+  onDraftCleared?: () => void;
 }) {
   const { t, language } = usePreferences();
   const [draft, setDraft] = createSignal('');
@@ -689,6 +690,7 @@ export function GroupComposer(props: {
                   setTrackedMentions(nextTracked);
                   setCaretPos(sel.start);
                   setSelEndPos(sel.end);
+                  if (!nextText.trim()) props.onDraftCleared?.();
                 }}
                 onSelectionChange={(sel) => {
                   setCaretPos(sel.start);

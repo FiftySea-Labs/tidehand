@@ -97,6 +97,7 @@ const BUILTIN_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   message_side_task: { zh: '向后台任务追加消息', en: 'Follow up on side task' },
   run_subagent: { zh: '运行动态子代理', en: 'Run subagent' },
   manage_group_chat: { zh: '管理群聊', en: 'Manage group chat' },
+  group_handoff: { zh: '群聊顺序接力', en: 'Hand off in group chat' },
   channel_list_targets: { zh: '查看外部 IM 会话目标', en: 'List external IM targets' },
   channel_send_message: { zh: '发送外部 IM 消息', en: 'Send external IM message' },
   channel_send_file: { zh: '发送外部 IM 文件', en: 'Send external IM file' },

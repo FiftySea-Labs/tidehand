@@ -1254,10 +1254,25 @@ test('chat_shared ownership, cross-principal retry, group round redaction, inbox
         targetBotIds: ['bot-1', 'bot-secret'],
         activeRunIds: [ownerGroupRun.id, secretGroupRun.id],
         completedRunIds: [],
+        runBotIds: { [ownerGroupRun.id]: 'bot-1', [secretGroupRun.id]: 'bot-secret' },
+        visitedBotIds: ['bot-secret', 'bot-1'],
+        pendingBotIds: ['bot-secret'],
+        handoffNote: 'Secret handoff context',
       },
-    ) as { targetBotIds: string[]; activeRunIds: string[] };
+    ) as {
+      targetBotIds: string[];
+      activeRunIds: string[];
+      runBotIds: Record<string, string>;
+      visitedBotIds: string[];
+      pendingBotIds: string[];
+      handoffNote?: string;
+    };
     assert.deepEqual(filteredRound.targetBotIds, ['bot-1']);
     assert.deepEqual(filteredRound.activeRunIds, [ownerGroupRun.id]);
+    assert.deepEqual(filteredRound.runBotIds, { [ownerGroupRun.id]: 'bot-1' });
+    assert.deepEqual(filteredRound.visitedBotIds, ['bot-1']);
+    assert.deepEqual(filteredRound.pendingBotIds, []);
+    assert.equal('handoffNote' in filteredRound, false);
 
     const filteredFollowUps = enforcer.filterRpcResult(member, 'followUps.list', { botId: 'bot-1' }, [
       { id: 'fu-empty', botId: 'bot-1', sessionId: '' },

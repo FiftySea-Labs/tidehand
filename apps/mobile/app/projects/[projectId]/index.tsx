@@ -8,8 +8,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import type { MobileFlowSummary } from '../../../src/features/flows/flowStore';
-import { hasActiveModalKeyScope } from '../../../src/features/keyboard/keyCommands';
-import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
+import { useProjectScreenKeyboardShortcuts } from '../../../src/features/projects/useProjectScreenKeyboardShortcuts';
 import { useMobileProjectFileEditing } from '../../../src/features/projects/editor/useMobileProjectFileEditing';
 import { MobileProjectConversationsList } from '../../../src/features/projects/MobileProjectConversationsSheet';
 import { MobileProjectDetailHeader } from '../../../src/features/projects/MobileProjectDetailHeader';
@@ -189,6 +188,9 @@ export default function ProjectDetailScreen() {
   const [savingFile, setSavingFile] = useState(false);
   const [loading, setLoading] = useState(() => !rosterSummary);
   const draftSetterRef = useRef<((value: string) => void) | null>(null);
+  const pendingGroupDispatchRef = useRef<
+    { mode: 'parallel' | 'sequential'; groupId?: string; armedAtSessionId?: string } | undefined
+  >(undefined);
   const prevProjectIdRef = useRef(projectId);
   const metaSeqRef = useRef(0);
   const dirSeqRef = useRef(0);
@@ -212,6 +214,7 @@ export default function ProjectDetailScreen() {
     setNudge(null);
     setFocusDismissedFor(undefined);
     setNudgeDismissedFor(undefined);
+    pendingGroupDispatchRef.current = undefined;
     setActiveEntity(rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null);
   }, [projectId, rosterSummary]);
 
@@ -614,6 +617,15 @@ export default function ProjectDetailScreen() {
           setActiveSessionId(undefined);
         }
       }
+      const targetGroupId =
+        dispatch.targetEntity?.kind === 'group'
+          ? dispatch.targetEntity.id
+          : activeEntity?.kind === 'group'
+            ? activeEntity.id
+            : undefined;
+      pendingGroupDispatchRef.current = dispatch.dispatchMode
+        ? { mode: dispatch.dispatchMode, groupId: targetGroupId }
+        : undefined;
       if (useWideSplit) setPadShowSplitChat(true);
       else setPhoneTab('chat');
       setTimeout(() => draftSetterRef.current?.(dispatch.prompt), 40);
@@ -715,6 +727,24 @@ export default function ProjectDetailScreen() {
 
   const hasNudge = Boolean(nudge?.shouldNudge && nudgeDismissedFor !== nudge.newFileRelPath);
 
+  useEffect(() => {
+    const pending = pendingGroupDispatchRef.current;
+    if (!pending) return;
+    if (
+      activeEntity?.kind !== 'group' ||
+      (pending.groupId && activeEntity.id !== pending.groupId) ||
+      (effectiveSessionId && pending.armedAtSessionId && effectiveSessionId !== pending.armedAtSessionId)
+    ) {
+      pendingGroupDispatchRef.current = undefined;
+    } else if (effectiveSessionId && !pending.armedAtSessionId) {
+      pendingGroupDispatchRef.current = { ...pending, armedAtSessionId: effectiveSessionId };
+    }
+  }, [activeEntity?.id, activeEntity?.kind, effectiveSessionId]);
+
+  const handleGroupDraftCleared = useCallback(() => {
+    pendingGroupDispatchRef.current = undefined;
+  }, []);
+
   const renderChatPane = () => (
     <MobileProjectStudioChatStage
       theme={theme}
@@ -746,6 +776,12 @@ export default function ProjectDetailScreen() {
       onRegisterDraftSetter={(setter) => {
         draftSetterRef.current = setter;
       }}
+      consumeDispatchModeOverride={() => {
+        const next = pendingGroupDispatchRef.current?.mode;
+        pendingGroupDispatchRef.current = undefined;
+        return next;
+      }}
+      onDraftCleared={handleGroupDraftCleared}
     />
   );
 
@@ -909,39 +945,15 @@ export default function ProjectDetailScreen() {
     />
   );
 
-  useKeyCommand(
-    'newSession',
-    () => {
-      if (hasActiveModalKeyScope() || !canChatInProject) return false;
-      void handleCreateFreshSession();
-      return true;
-    },
+  useProjectScreenKeyboardShortcuts({
     isFocused,
-  );
-
-  useKeyCommand(
-    'search',
-    () => {
-      if (hasActiveModalKeyScope()) return false;
-      if (useWideSplit) setPadRailTab('files');
-      else setPhoneTab('files');
-      return true;
-    },
-    isFocused,
-  );
-
-  useKeyCommand(
-    'escape',
-    () => {
-      if (hasActiveModalKeyScope()) return false;
-      if (openedFile) {
-        fileEditing.confirmLeaveIfDirty(() => setOpenedFile(null));
-        return true;
-      }
-      return false;
-    },
-    isFocused && Boolean(openedFile),
-  );
+    canChatInProject,
+    useWideSplit,
+    hasOpenedFile: Boolean(openedFile),
+    onNewSession: () => void handleCreateFreshSession(),
+    onFocusFiles: () => (useWideSplit ? setPadRailTab('files') : setPhoneTab('files')),
+    onCloseOpenedFile: () => fileEditing.confirmLeaveIfDirty(() => setOpenedFile(null)),
+  });
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>

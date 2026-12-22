@@ -135,4 +135,14 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.collapsedGroupUnread': '{count} unread',
   'desktop.nav.groupTrustedDowngradeNotice':
     'Group safety: Members do not inherit Full access auto-approval inside group chats; write and sensitive tools still require approval.',
+  'desktop.nav.turnOrder': 'Turn order',
+  'desktop.nav.dispatchParallel': 'Parallel',
+  'desktop.nav.dispatchSequential': 'Sequential handoff',
+  'desktop.nav.maxHops': 'Max hops',
+  'desktop.nav.maxHopsOption': '{count} steps',
+  'desktop.nav.allowBotHandoff': 'Allow BOTs to hand off dynamically',
+  'desktop.nav.handedOffFrom': 'Handed off from @{name}',
+  'desktop.nav.handedOffFromStep': 'Handed off from @{name} · Step {step}/{total}',
+  'desktop.nav.handoffStep': 'Step {step}/{total}',
+  'desktop.nav.sequentialStop': 'Stop',
 });

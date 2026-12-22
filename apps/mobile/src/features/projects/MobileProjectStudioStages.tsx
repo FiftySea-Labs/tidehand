@@ -349,6 +349,8 @@ export function MobileProjectStudioChatStage(props: {
   ) => void;
   onOpenPdfCitation: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onRegisterDraftSetter: (setter: (value: string) => void) => void;
+  consumeDispatchModeOverride?: () => 'parallel' | 'sequential' | undefined;
+  onDraftCleared?: () => void;
 }) {
   const { theme, language, activeEntity, projectId } = props;
   if (!activeEntity) {
@@ -424,7 +426,13 @@ export function MobileProjectStudioChatStage(props: {
     onRegisterDraftSetter: props.onRegisterDraftSetter,
   };
   return activeEntity.kind === 'group' ? (
-    <EmbeddedGroupChatView key={`${projectId ?? ''}:group:${activeEntity.id}`} groupId={activeEntity.id} {...shared} />
+    <EmbeddedGroupChatView
+      key={`${projectId ?? ''}:group:${activeEntity.id}`}
+      groupId={activeEntity.id}
+      consumeDispatchModeOverride={props.consumeDispatchModeOverride}
+      onDraftCleared={props.onDraftCleared}
+      {...shared}
+    />
   ) : (
     <EmbeddedBotChatView key={`${projectId ?? ''}:bot:${activeEntity.id}`} botId={activeEntity.id} {...shared} />
   );

@@ -1,7 +1,12 @@
 import type { MobileProjectQuickAction } from './projectClient';
 
 export type ProjectQuickActionDispatch =
-  | { type: 'prefill_chat'; prompt: string; targetEntity?: { kind: 'bot' | 'group'; id: string } }
+  | {
+      type: 'prefill_chat';
+      prompt: string;
+      targetEntity?: { kind: 'bot' | 'group'; id: string };
+      dispatchMode?: 'parallel' | 'sequential';
+    }
   | { type: 'open_capture'; title: string; targetDir: string }
   | { type: 'open_flows'; flowId?: string }
   | { type: 'open_tasks' };
@@ -51,6 +56,7 @@ export function resolveProjectQuickActionDispatch(params: {
         type: 'prefill_chat',
         prompt,
         targetEntity: { kind: 'group', id: matchedGroup.id },
+        ...(action.dispatchMode ? { dispatchMode: action.dispatchMode } : {}),
       };
     }
     return {

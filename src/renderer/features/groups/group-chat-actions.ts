@@ -6,7 +6,7 @@ import {
   type MessageCardActionMeta,
 } from '../../shared/execution/a2ui';
 import type { HostInvoker } from '../bots/page/bot-page-actions';
-import type { GroupRoutingReason } from './live-types';
+import type { GroupMessage, GroupRoutingReason } from './live-types';
 
 export function routingReasonLabel(reason: GroupRoutingReason | undefined, t: DesktopTranslate): string | undefined {
   switch (reason) {
@@ -23,6 +23,34 @@ export function routingReasonLabel(reason: GroupRoutingReason | undefined, t: De
     default:
       return undefined;
   }
+}
+
+export function formatGroupRoutingAttribution(
+  routingMeta: GroupMessage['routingMeta'] | undefined,
+  botsById: ReadonlyMap<string, { name: string }>,
+  t: DesktopTranslate,
+): string | undefined {
+  if (!routingMeta) return undefined;
+  const { reason, fromBotId, hopIndex, maxHops } = routingMeta;
+  if (reason === 'handoff') {
+    const fromName = fromBotId ? (botsById.get(fromBotId)?.name ?? fromBotId) : undefined;
+    if (fromName && hopIndex && maxHops) {
+      return t('desktop.nav.handedOffFromStep', { name: fromName, step: hopIndex, total: maxHops });
+    }
+    if (fromName) {
+      return t('desktop.nav.handedOffFrom', { name: fromName });
+    }
+    if (hopIndex && maxHops) {
+      return `${t('desktop.nav.handoff')} · ${t('desktop.nav.handoffStep', { step: hopIndex, total: maxHops })}`;
+    }
+    return t('desktop.nav.handoff');
+  }
+  const base = routingReasonLabel(reason, t);
+  if (hopIndex && maxHops && maxHops > 1) {
+    const stepText = t('desktop.nav.handoffStep', { step: hopIndex, total: maxHops });
+    return base ? `${base} · ${stepText}` : stepText;
+  }
+  return base;
 }
 
 /**

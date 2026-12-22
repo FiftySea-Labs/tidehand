@@ -25,6 +25,7 @@ import {
 import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { CODE_NAV_SPECS } from '../engineering-tools';
 import { GET_FLOW_RUN_SPEC, LIST_FLOW_RUNS_SPEC, UPDATE_FLOW_SPEC } from '../flow-lifecycle-tools';
+import { GROUP_HANDOFF_SPEC } from '../group-chat-handoff';
 import { HTTP_REQUEST_SPEC } from '../http-request-tool';
 import { GENERATE_IMAGE_SPEC } from '../image-gen-tool';
 import { OFFER_MOBILE_ACTIONS_SPEC } from '../mobile-action-tools';
@@ -148,6 +149,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     ARCHIVE_BOT_SPEC,
     MANAGE_BOT_GROUP_SPEC,
     MANAGE_GROUP_CHAT_SPEC,
+    GROUP_HANDOFF_SPEC,
     DELEGATE_TO_BOT_SPEC,
     START_BOT_TASK_SPEC,
     GET_BOT_TASK_SPEC,

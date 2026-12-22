@@ -24,6 +24,7 @@ import {
   resolveRunAccess,
 } from './grants';
 import { createDelegatedRpcResultFilters } from './delegated-result-filters';
+import { filterGroupMessagesPageForPolicy, filterGroupRoundForPolicy } from './group-result-filters';
 import {
   canPolicyAccessRunMemory,
   isMemoryStepLike,
@@ -123,32 +124,6 @@ function isTurnChangeSetReadable(
     return Boolean(run && resolveRunAccess(ctx.store, policy, run).readable);
   }
   return false;
-}
-
-function filterGroupRoundForPolicy(ctx: RpcResultFilterContext, policy: PrincipalAclPolicy, value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const round = value as Record<string, unknown>;
-  const filterRunIds = (raw: unknown): string[] =>
-    Array.isArray(raw)
-      ? raw.filter((rid): rid is string => {
-          if (typeof rid !== 'string' || !rid.trim()) return false;
-          const run = ctx.store.get<Run>(STORE_TABLES.runs, rid.trim());
-          if (!run) return false;
-          if (!resolveRunAccess(ctx.store, policy, run).readable) return false;
-          return run.request.executor.kind !== 'bot' || isBotReadable(getBotGrantMode(policy, run.request.executor.id));
-        })
-      : [];
-  const targetBotIds = Array.isArray(round.targetBotIds)
-    ? round.targetBotIds.filter(
-        (bid): bid is string => typeof bid === 'string' && isBotReadable(getBotGrantMode(policy, bid)),
-      )
-    : [];
-  return {
-    ...round,
-    targetBotIds,
-    activeRunIds: filterRunIds(round.activeRunIds),
-    completedRunIds: filterRunIds(round.completedRunIds),
-  };
 }
 
 const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
@@ -452,31 +427,15 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
   },
 
   'groupChats.messages.page': {
-    filter: (_ctx, policy, _input, value) => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-      const page = value as { items?: unknown[]; nextBeforeSeq?: number };
-      const filteredItems = Array.isArray(page.items)
-        ? page.items
-            .filter((entry) => {
-              if (!entry || typeof entry !== 'object') return false;
-              const sender = (entry as { sender?: { kind?: string; botId?: string } }).sender;
-              if (sender?.kind === 'bot' && sender.botId && !isBotReadable(getBotGrantMode(policy, sender.botId))) {
-                return false;
-              }
-              return true;
-            })
-            .map(stripMemoryReadsFromMessage)
-        : [];
-      return { ...page, items: filteredItems };
-    },
+    filter: (_ctx, policy, _input, value) => filterGroupMessagesPageForPolicy(policy, value),
   },
 
   'groupChats.rounds.get': {
-    filter: (ctx, policy, _input, value) => filterGroupRoundForPolicy(ctx, policy, value),
+    filter: (ctx, policy, _input, value) => filterGroupRoundForPolicy(ctx.store, policy, value),
   },
 
   'groupChats.cancelRound': {
-    filter: (ctx, policy, _input, value) => filterGroupRoundForPolicy(ctx, policy, value),
+    filter: (ctx, policy, _input, value) => filterGroupRoundForPolicy(ctx.store, policy, value),
   },
 
   'conversations.page': {

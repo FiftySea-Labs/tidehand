@@ -81,6 +81,7 @@ import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { CODE_NAV_SPECS } from '../engineering-tools';
 import { GET_FLOW_RUN_SPEC, LIST_FLOW_RUNS_SPEC, UPDATE_FLOW_SPEC } from '../flow-lifecycle-tools';
 import type { FlowStep } from '../flows';
+import { GROUP_HANDOFF_SPEC, isGroupHandoffToolEligible } from '../group-chat-handoff';
 import { HTTP_REQUEST_SPEC } from '../http-request-tool';
 import { GENERATE_IMAGE_SPEC } from '../image-gen-tool';
 import type { createMcp, McpServerRecord } from '../mcp';
@@ -473,6 +474,9 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         registerSpec(START_BOT_TASK_SPEC);
         registerSpec(GET_BOT_TASK_SPEC);
         registerSpec(CANCEL_BOT_TASK_SPEC);
+      }
+      if (!isReadOnlyRun && !planMode && isGroupHandoffToolEligible(store, run, policy)) {
+        registerSpec(GROUP_HANDOFF_SPEC);
       }
       if (extras?.proactive && isBackgroundProactiveEligibleRun(run)) {
         registerSpec(PROACTIVE_EMIT_FEEDBACK_SPEC);

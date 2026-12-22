@@ -36,6 +36,7 @@ import {
 } from '@tidehand/composer-kit';
 
 export type GroupDefaultResponder = 'lead' | 'mentions_only' | 'auto';
+export type GroupDispatchMode = 'parallel' | 'sequential';
 export type GroupRoutingReason = 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
 
 export interface GroupChat {
@@ -48,6 +49,8 @@ export interface GroupChat {
   leadBotId: string;
   defaultResponder: GroupDefaultResponder;
   allowHandoff: boolean;
+  dispatchMode?: GroupDispatchMode;
+  maxHops?: number;
   instructions?: string;
   archived: boolean;
   createdAt: number;
@@ -99,6 +102,9 @@ export interface GroupMessage {
     reason: GroupRoutingReason;
     fromBotId?: string;
     confidence?: number;
+    hopIndex?: number;
+    maxHops?: number;
+    handoffNote?: string;
   };
   attachments?: AttachmentMeta[];
   cardAction?: MessageCardActionMeta;
@@ -120,11 +126,18 @@ export interface GroupRound {
   triggerMessageId: string;
   originPrincipalId: string;
   status: 'running' | 'completed' | 'cancelled' | 'failed';
+  dispatchMode?: GroupDispatchMode;
   targetBotIds: string[];
   activeRunIds: string[];
   completedRunIds: string[];
+  runBotIds?: Record<string, string>;
+  pendingBotIds?: string[];
+  visitedBotIds?: string[];
   hopCount: number;
+  maxHops?: number;
   replyCount: number;
+  cancelled?: boolean;
+  handoffNote?: string;
   createdAt: number;
   updatedAt: number;
 }

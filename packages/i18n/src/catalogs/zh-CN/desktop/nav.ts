@@ -136,4 +136,14 @@ export const zhCNDesktopNav = defineTranslation(enDesktopNav, {
   'desktop.nav.collapsedGroupUnread': '{count} 条未读',
   'desktop.nav.groupTrustedDowngradeNotice':
     '群聊安全保护：为防多助手上下文互相影响，群聊内成员不继承完全访问免确认，写操作与敏感工具统一走审批。',
+  'desktop.nav.turnOrder': '发言顺序',
+  'desktop.nav.dispatchParallel': '并行回复',
+  'desktop.nav.dispatchSequential': '按序接力',
+  'desktop.nav.maxHops': '最多步数',
+  'desktop.nav.maxHopsOption': '{count} 步',
+  'desktop.nav.allowBotHandoff': '允许助手按需主动接力',
+  'desktop.nav.handedOffFrom': '接力自 @{name}',
+  'desktop.nav.handedOffFromStep': '接力自 @{name} · 第 {step}/{total} 步',
+  'desktop.nav.handoffStep': '第 {step}/{total} 步',
+  'desktop.nav.sequentialStop': '停止',
 });

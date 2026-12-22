@@ -351,6 +351,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     contextRefs?: StructuredContextRef[],
     cardAction?: MessageCardActionMeta,
     projectId?: string,
+    dispatchMode?: 'parallel' | 'sequential',
   ) => Promise<
     | {
         groupSessionId?: string;
@@ -367,6 +368,9 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     memberBotIds: string[];
     leadBotId?: string;
     defaultResponder: 'lead' | 'mentions_only';
+    dispatchMode?: 'parallel' | 'sequential';
+    maxHops?: number;
+    allowHandoff?: boolean;
     groupId?: string;
     instructions?: string;
   }) => Promise<MobileGroupChat | undefined>;
@@ -376,6 +380,9 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     memberBotIds: string[];
     name: string;
     defaultResponder: 'lead' | 'mentions_only';
+    dispatchMode?: 'parallel' | 'sequential';
+    maxHops?: number;
+    allowHandoff?: boolean;
     groupId?: string;
     instructions?: string;
     includeRecentSummary: boolean;
@@ -387,6 +394,9 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
       name?: string;
       instructions?: string;
       defaultResponder?: 'lead' | 'mentions_only';
+      dispatchMode?: 'parallel' | 'sequential';
+      maxHops?: number;
+      allowHandoff?: boolean;
       groupId?: string | null;
     },
   ) => Promise<void>;

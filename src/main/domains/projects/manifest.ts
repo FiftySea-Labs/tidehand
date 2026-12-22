@@ -289,6 +289,7 @@ function sanitizeQuickActions(raw: unknown): ProjectManifestV1['actions'] {
       ...(fields && fields.length > 0 ? { fields } : {}),
       ...(typeof a.flowKey === 'string' && a.flowKey.trim() ? { flowKey: a.flowKey.trim().slice(0, 80) } : {}),
       ...(typeof a.groupKey === 'string' && a.groupKey.trim() ? { groupKey: a.groupKey.trim().slice(0, 80) } : {}),
+      ...(a.dispatchMode === 'parallel' || a.dispatchMode === 'sequential' ? { dispatchMode: a.dispatchMode } : {}),
       ...(typeof a.formId === 'string' && a.formId.trim() ? { formId: a.formId.trim().slice(0, 80) } : {}),
       ...(typeof a.automationKey === 'string' && a.automationKey.trim()
         ? { automationKey: a.automationKey.trim().slice(0, 80) }
