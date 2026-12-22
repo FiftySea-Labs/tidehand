@@ -20,7 +20,7 @@ export const PROJECT_MEDIA_CACHE_SUBDIR = 'tidehand-project-media/';
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.aac', '.webm', '.opus']);
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.heic', '.svg']);
-const OFFICE_OR_HTML_EXTS = new Set(['.html', '.htm', '.xlsx', '.xls', '.docx', '.doc', '.pptx', '.ppt']);
+const OFFICE_OR_HTML_EXTS = new Set(['.html', '.htm', '.xlsx', '.xls', '.docx', '.doc', '.pptx', '.ppt', '.epub']);
 const HTML_EXTS = new Set(['.html', '.htm']);
 const CODE_EXTS = new Set([
   '.html',
@@ -178,13 +178,70 @@ export function hasProjectsV7Capability(hostCapabilities: MobileCapabilitiesColl
     : Array.isArray(hostCapabilities) && hostCapabilities.includes('projects-v7');
 }
 
+export function hasProjectsV8Capability(hostCapabilities: MobileCapabilitiesCollection): boolean {
+  if (!hostCapabilities) return false;
+  return hostCapabilities instanceof Set
+    ? hostCapabilities.has('projects-v8')
+    : Array.isArray(hostCapabilities) && hostCapabilities.includes('projects-v8');
+}
+
+export type MobileProjectPdfHighlightColor = 'amber' | 'coral' | 'sage' | 'sky' | 'lavender';
+
+export interface MobileProjectPdfHighlightRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface MobileProjectPdfAnnotation {
+  id: string;
+  page: number;
+  color: MobileProjectPdfHighlightColor;
+  rects: MobileProjectPdfHighlightRect[];
+  quote: string;
+  note?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MobileProjectRichPreviewEpubData {
+  title: string;
+  author?: string;
+  language?: string;
+  totalChapters: number;
+  activeChapter: number;
+  chapterTitle: string;
+  toc: Array<{ title: string; chapterIndex: number; depth: number }>;
+  blocks: Array<
+    | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
+    | { kind: 'paragraph'; text: string }
+    | { kind: 'blockquote'; text: string }
+    | { kind: 'list_item'; text: string; depth?: number }
+    | { kind: 'table'; rows: string[][]; hasHeaderRow?: boolean }
+    | { kind: 'code'; text: string }
+  >;
+  truncated: boolean;
+}
+
 export interface MobileProjectRichPreviewResult {
   relPath: string;
   name: string;
   ext: string;
   mimeType: string;
   bytes: number;
-  previewKind: 'image' | 'video' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
+  previewKind:
+    | 'image'
+    | 'video'
+    | 'pdf'
+    | 'epub'
+    | 'markdown'
+    | 'text'
+    | 'html'
+    | 'sheet'
+    | 'docx'
+    | 'pptx'
+    | 'unsupported';
   dataUrl?: string;
   text?: string;
   sheet?: {
@@ -217,6 +274,7 @@ export interface MobileProjectRichPreviewResult {
     truncated?: boolean;
     totalSlides?: number;
   };
+  epub?: MobileProjectRichPreviewEpubData;
   reason?: string;
 }
 
@@ -491,10 +549,65 @@ export async function transcribeRemoteProjectAudio(
 export async function previewRemoteProjectFile(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,
-  params: { projectId: string; relPath: string; sheet?: string },
+  params: { projectId: string; relPath: string; sheet?: string; chapter?: number },
 ): Promise<MobileProjectRichPreviewResult> {
   const active = assertProjectsV2Supported(rpc, hostCapabilities);
   return active.invoke('projects.files.preview', params);
+}
+
+export async function listRemoteProjectPdfAnnotations(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  projectId: string,
+  relPath: string,
+): Promise<{ relPath: string; sha256: string; annotations: MobileProjectPdfAnnotation[] }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV8Capability(hostCapabilities)) {
+    return { relPath, sha256: '', annotations: [] };
+  }
+  return active.invoke('projects.files.pdfAnnotations.list', { projectId, relPath });
+}
+
+export async function upsertRemoteProjectPdfAnnotation(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relPath: string;
+    annotation: {
+      id?: string;
+      page: number;
+      color: MobileProjectPdfHighlightColor;
+      rects: MobileProjectPdfHighlightRect[];
+      quote: string;
+      note?: string;
+    };
+    syncToCompanionNotes?: boolean;
+  },
+): Promise<{
+  relPath: string;
+  sha256: string;
+  annotation: MobileProjectPdfAnnotation;
+  annotations: MobileProjectPdfAnnotation[];
+  syncedCompanionRelPath?: string;
+}> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV8Capability(hostCapabilities)) {
+    throw new Error('HOST_UPGRADE_REQUIRED');
+  }
+  return active.invoke('projects.files.pdfAnnotations.upsert', params);
+}
+
+export async function deleteRemoteProjectPdfAnnotation(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; annotationId: string },
+): Promise<{ relPath: string; sha256: string; deleted: boolean; annotations: MobileProjectPdfAnnotation[] }> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV8Capability(hostCapabilities)) {
+    throw new Error('HOST_UPGRADE_REQUIRED');
+  }
+  return active.invoke('projects.files.pdfAnnotations.delete', params);
 }
 
 export async function renderRemoteProjectHtml(

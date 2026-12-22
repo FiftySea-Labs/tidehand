@@ -313,6 +313,11 @@ const REMOTE_ACTION_SPECS = {
   'projects.files.ocrPdfPages': capWrite('projects-v7', { timeoutMs: 120_000 }),
   'projects.files.analyzeImagesBatch': capWrite('projects-v7', { timeoutMs: 120_000 }),
 
+  // Projects Sidecar Normalized Coordinate PDF Highlights & Annotations (projects-v8)
+  'projects.files.pdfAnnotations.list': capRead('projects-v8', { timeoutMs: 12_000 }),
+  'projects.files.pdfAnnotations.upsert': capWrite('projects-v8', { timeoutMs: 12_000 }),
+  'projects.files.pdfAnnotations.delete': capWrite('projects-v8', { timeoutMs: 12_000 }),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),

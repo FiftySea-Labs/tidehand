@@ -1,5 +1,5 @@
 import type { Href } from 'expo-router';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { normalizeLocale } from '@tidehand/i18n';
 import { enSharedCatalog, translateForShared, type SharedStaticKey } from '@tidehand/i18n/shared';
@@ -28,7 +28,12 @@ import type {
   MobileProjectQuickAction,
   MobileProjectSchedulesSummary,
 } from './projectClient';
-import { persistFencedProjectMediaBytes } from './projectMediaClient';
+import {
+  persistFencedProjectMediaBytes,
+  type MobileProjectPdfAnnotation,
+  type MobileProjectPdfHighlightColor,
+  type MobileProjectPdfHighlightRect,
+} from './projectMediaClient';
 import type { ProjectCacheSecurityFence } from './projectOfflineCache';
 
 export function MobileProjectStudioViewerStage(props: {
@@ -109,16 +114,112 @@ export function MobileProjectStudioViewerStage(props: {
     analyzeProjectImage,
     transcribeProjectAudio,
     previewProjectFile,
+    listProjectPdfAnnotations,
+    upsertProjectPdfAnnotation,
+    deleteProjectPdfAnnotation,
     renderProjectHtml,
     searchProject,
     runProjectAiInlineEdit,
     cancelProjectAiInlineEdit,
   } = useRemoteActions();
 
+  const [pdfAnnotations, setPdfAnnotations] = useState<MobileProjectPdfAnnotation[]>([]);
+  const isPdfFile = file.ext.toLowerCase() === '.pdf';
+
+  useEffect(() => {
+    if (!projectId || !isPdfFile || !isOnline) {
+      setPdfAnnotations([]);
+      return;
+    }
+    let cancelled = false;
+    void listProjectPdfAnnotations(projectId, file.relPath)
+      .then((res) => {
+        if (!cancelled) setPdfAnnotations(res.annotations ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setPdfAnnotations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [file.relPath, isOnline, isPdfFile, listProjectPdfAnnotations, projectId]);
+
+  const handleCreatePdfHighlight = useCallback(
+    async (p: {
+      page: number;
+      quote: string;
+      rects: MobileProjectPdfHighlightRect[];
+      color: MobileProjectPdfHighlightColor;
+    }) => {
+      if (!projectId) return;
+      try {
+        const res = await upsertProjectPdfAnnotation({
+          projectId,
+          relPath: file.relPath,
+          annotation: p,
+        });
+        setPdfAnnotations(res.annotations ?? []);
+        mobileToast.success(tMobile(language, 'mobile.projects.pdfHighlightSaved'));
+      } catch (err) {
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [file.relPath, language, projectId, upsertProjectPdfAnnotation],
+  );
+
+  const handleUpdatePdfHighlight = useCallback(
+    async (
+      ann: MobileProjectPdfAnnotation,
+      patch: { color?: MobileProjectPdfHighlightColor; note?: string; syncToCompanionNotes?: boolean },
+    ) => {
+      if (!projectId) return;
+      try {
+        const res = await upsertProjectPdfAnnotation({
+          projectId,
+          relPath: file.relPath,
+          annotation: {
+            id: ann.id,
+            page: ann.page,
+            color: patch.color ?? ann.color,
+            rects: ann.rects,
+            quote: ann.quote,
+            note: patch.note !== undefined ? patch.note : ann.note,
+          },
+          ...(patch.syncToCompanionNotes ? { syncToCompanionNotes: true } : {}),
+        });
+        setPdfAnnotations(res.annotations ?? []);
+        if (res.syncedCompanionRelPath) {
+          await onRefreshDir();
+          mobileToast.success(tMobile(language, 'mobile.projects.pdfAnnotationSyncedToast'));
+        }
+      } catch (err) {
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [file.relPath, language, onRefreshDir, projectId, upsertProjectPdfAnnotation],
+  );
+
+  const handleDeletePdfHighlight = useCallback(
+    async (ann: MobileProjectPdfAnnotation) => {
+      if (!projectId) return;
+      try {
+        const res = await deleteProjectPdfAnnotation({
+          projectId,
+          relPath: file.relPath,
+          annotationId: ann.id,
+        });
+        setPdfAnnotations(res.annotations ?? []);
+      } catch (err) {
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [deleteProjectPdfAnnotation, file.relPath, projectId],
+  );
+
   const handleLoadRichPreview = useCallback(
-    (rel: string, sheet?: string) => {
+    (rel: string, sheet?: string, chapter?: number) => {
       if (!projectId) return Promise.reject(new Error('Missing projectId'));
-      return previewProjectFile({ projectId, relPath: rel, sheet });
+      return previewProjectFile({ projectId, relPath: rel, sheet, chapter });
     },
     [previewProjectFile, projectId],
   );
@@ -196,6 +297,10 @@ export function MobileProjectStudioViewerStage(props: {
       onDownloadProjectPdf={props.onDownloadProjectPdf}
       onDownloadProjectMedia={handleDownloadProjectMedia}
       onLoadPdfInfo={projectId && isOnline ? (rel) => getProjectPdfInfo(projectId, rel) : undefined}
+      pdfAnnotations={pdfAnnotations}
+      onCreatePdfHighlight={projectId && isOnline ? handleCreatePdfHighlight : undefined}
+      onUpdatePdfHighlight={projectId && isOnline ? handleUpdatePdfHighlight : undefined}
+      onDeletePdfHighlight={projectId && isOnline ? handleDeletePdfHighlight : undefined}
       onOcrPdfPages={
         projectId && isOnline && props.supportsV7
           ? async (rel, pages) => {

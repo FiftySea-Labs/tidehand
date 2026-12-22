@@ -162,4 +162,17 @@ export const mobileProjectPdfViewStyles = StyleSheet.create({
   ghostBtnText: { fontSize: 12, fontWeight: '500' },
   neutralCta: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999 },
   neutralCtaText: { fontSize: 12, fontWeight: '600' },
+  ocrBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderLeftWidth: 2,
+  },
+  ocrBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
 });

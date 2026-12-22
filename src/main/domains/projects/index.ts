@@ -125,6 +125,7 @@ export interface CreateProjectsDomainOptions {
   indexerDebounceMs?: number;
   getModels?: () => Models | undefined;
   getSecrets?: () => Secrets | undefined;
+  getLanguage?: () => string | undefined;
   localAudioRunner?: TranscribeProjectAudioOptions['localRunner'];
   cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
   pdfPageRenderer?: PdfPageRendererFn;
@@ -329,6 +330,18 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     return out;
   }
 
+  function resolveEffectiveLocale(input: Data): string {
+    const explicit = optionalText(input.locale, 'locale', 16);
+    if (explicit) return explicit;
+    const fromOpt = options.getLanguage?.();
+    if (fromOpt) return fromOpt;
+    const desktopSettings = store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop');
+    if (typeof desktopSettings?.language === 'string' && desktopSettings.language.trim()) {
+      return desktopSettings.language.trim();
+    }
+    return 'en';
+  }
+
   function createProject(input: Data): ProjectRecord {
     assertOwnerDirectOrigin(input);
     if (list(false).length >= MAX_PROJECTS) {
@@ -403,13 +416,29 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
 
     const projectId = `prj_${randomUUID()}`;
     const selectedPack = templateId ? DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId) : undefined;
+    const locale = resolveEffectiveLocale(input);
     const materializedFlows = materializeScenarioPackFlows({
       store,
       project: { id: projectId, rootPath, flowIds },
       pack: selectedPack,
       focusMode: scaffolded.focusMode ?? focusMode,
+      locale,
       nowMs: now,
     });
+    const secondaryLock = input.secondaryLock === true;
+    if (secondaryLock) {
+      patchProjectManifestForUpdate({
+        rootPath,
+        patch: { secondaryLock: true },
+        nextName: name,
+        nextIcon: icon,
+        nextColor: color,
+        hasPrivacyPatch: false,
+        hasSecondaryLockPatch: true,
+        nextSecondaryLock: true,
+        hasInboxDirPatch: false,
+      });
+    }
 
     const record: ProjectRecord = {
       id: projectId,
@@ -426,6 +455,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       groupChatIds,
       flowIds: materializedFlows.boundFlowIds,
       ...(privacyIsolated ? { privacyIsolated: true } : {}),
+      ...(secondaryLock ? { secondaryLock: true } : {}),
       archived: false,
       lastActivityAt: now,
       createdAt: now,
@@ -453,6 +483,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         'immutableDirs',
         'privacyIsolated',
         'allowCloudEmbeddingsOnIsolated',
+        'secondaryLock',
       ] as const) {
         if (Object.hasOwn(patch, ownerField) || Object.hasOwn(input, ownerField)) {
           throw new HostError('FORBIDDEN', { field: ownerField });
@@ -465,6 +496,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     const nextAllowCloudEmbeddingsOnIsolated = hasAllowCloudEmbeddingsPatch
       ? (patch.allowCloudEmbeddingsOnIsolated as boolean)
       : current.allowCloudEmbeddingsOnIsolated;
+    const hasSecondaryLockPatch = typeof patch.secondaryLock === 'boolean';
+    const nextSecondaryLock = hasSecondaryLockPatch ? (patch.secondaryLock as boolean) : current.secondaryLock;
     const enablingPrivacyIsolated = nextPrivacyIsolated === true && current.privacyIsolated !== true;
     const revokeExistingShares = input.revokeExistingShares === true || patch.revokeExistingShares === true;
     const confirmKeepExistingShares =
@@ -517,6 +550,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       nextPrivacyIsolated,
       hasAllowCloudEmbeddingsPatch,
       nextAllowCloudEmbeddingsOnIsolated,
+      hasSecondaryLockPatch,
+      nextSecondaryLock,
       hasInboxDirPatch,
       validatedInboxDir,
     });
@@ -535,11 +570,13 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       ...(nextAllowCloudEmbeddingsOnIsolated
         ? { allowCloudEmbeddingsOnIsolated: true }
         : { allowCloudEmbeddingsOnIsolated: undefined }),
+      ...(nextSecondaryLock ? { secondaryLock: true } : { secondaryLock: undefined }),
       syncEnvFlags: detectProjectSyncEnvironment(current.rootPath),
       updatedAt: now,
     };
     if (!updated.privacyIsolated) delete updated.privacyIsolated;
     if (!updated.allowCloudEmbeddingsOnIsolated) delete updated.allowCloudEmbeddingsOnIsolated;
+    if (!updated.secondaryLock) delete updated.secondaryLock;
     let revokedPrincipalIds: string[] = [];
     store.transaction(() => {
       if (enablingPrivacyIsolated && fullAclStore) {
@@ -1016,11 +1053,13 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         color: project.color ?? pack.color,
       });
       const now = nowFn();
+      const locale = resolveEffectiveLocale(input);
       const materializedFlows = materializeScenarioPackFlows({
         store,
         project,
         pack,
         focusMode: result.focusMode ?? focusMode,
+        locale,
         nowMs: now,
       });
       const nextTemplateId = !project.templateId || project.templateId === 'blank' ? pack.id : project.templateId;

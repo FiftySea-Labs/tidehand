@@ -184,6 +184,7 @@ export function ProjectCompileExportModal(props: {
 
   const formatOptions = createMemo(() => [
     { value: 'docx', label: t('desktop.projects.compileExportFormatDocx') },
+    { value: 'epub', label: t('desktop.projects.compileExportFormatEpub') },
     { value: 'pdf', label: t('desktop.projects.compileExportFormatPdf'), disabled: remote.isRemote() },
     { value: 'html', label: t('desktop.projects.compileExportFormatHtml') },
     { value: 'md', label: t('desktop.projects.compileExportFormatMd') },

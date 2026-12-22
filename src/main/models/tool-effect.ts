@@ -80,6 +80,7 @@ const BUILTIN_READONLY_TOOLS = new Set([
   'docs_read_sheet',
   'docs_read_docx',
   'docs_read_pptx',
+  'docs_read_epub',
   'terminal_read',
   'html_preview',
   'proactive_recent_activity',

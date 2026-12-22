@@ -9,7 +9,7 @@ import type { ProjectFileReadResult } from './live-types';
 export const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.flac', '.aac']);
 export const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.heic']);
 export const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.m4v', '.mkv']);
-export const RICH_PREVIEW_EXTS = new Set(['.docx', '.xlsx', '.xls', '.pptx', ...VIDEO_EXTS]);
+export const RICH_PREVIEW_EXTS = new Set(['.docx', '.xlsx', '.xls', '.pptx', '.epub', ...VIDEO_EXTS]);
 
 export function isHtmlFileExt(ext?: string): boolean {
   const lower = (ext ?? '').toLowerCase();
@@ -114,12 +114,14 @@ export function preprocessProjectReadingMarkdown(content: string, currentRelPath
     : body;
 
   return replaceOutsideCode(withNormalizedImages, (segment) =>
-    segment.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
-      const target = rawTarget.trim();
-      const label = (rawLabel ?? target).trim();
-      const encoded = encodeURIComponent(target).replace(/\(/g, '%28').replace(/\)/g, '%29');
-      return `[${label}](#project-link:${encoded})`;
-    }),
+    segment
+      .replace(/^[ \t]*<!--\s*\/?tidehand:hl:[a-zA-Z0-9_-]+\s*-->[ \t]*(?:\r?\n|$)/gm, '')
+      .replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, rawTarget: string, rawLabel?: string) => {
+        const target = rawTarget.trim();
+        const label = (rawLabel ?? target).trim();
+        const encoded = encodeURIComponent(target).replace(/\(/g, '%28').replace(/\)/g, '%29');
+        return `[${label}](#project-link:${encoded})`;
+      }),
   );
 }
 

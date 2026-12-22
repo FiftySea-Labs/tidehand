@@ -1,6 +1,4 @@
 import { RemoteProtocolError, type RemoteRpcClient, type TransportMode } from '@tidehand/remote-protocol';
-import * as FileSystem from 'expo-file-system';
-import { shareFileSafely } from '../media/safeSharing';
 import { bytesToBase64, pullTransferDownloadChunks } from '../media/transferClient';
 import {
   assertProjectsSupported,
@@ -19,10 +17,10 @@ export interface MobileProjectWordCountSummary {
   bySubdir: Array<{ relDir: string; words: number; fileCount: number; targetWords?: number }>;
 }
 
-export type MobileProjectCompileFormat = 'md' | 'html' | 'docx';
+export type MobileProjectCompileFormat = 'md' | 'html' | 'docx' | 'epub';
 
 export interface MobileProjectCompileExportResult {
-  format: 'md' | 'html' | 'pdf' | 'docx';
+  format: 'md' | 'html' | 'pdf' | 'docx' | 'epub';
   fileName: string;
   mimeType: string;
   bytes: number;
@@ -147,6 +145,8 @@ export async function compileRemoteProjectExport(
 }
 
 export async function shareCompiledProjectExport(res: MobileProjectCompileExportResult): Promise<boolean> {
+  const FileSystem = require('expo-file-system') as typeof import('expo-file-system');
+  const { shareFileSafely } = require('../media/safeSharing') as typeof import('../media/safeSharing');
   const cacheDir = FileSystem.cacheDirectory;
   if (!cacheDir) return false;
   const safeName = (res.fileName || `compiled.${res.format}`).replace(/[/\\\0]/g, '_');

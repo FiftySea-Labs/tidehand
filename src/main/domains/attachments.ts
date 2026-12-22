@@ -126,6 +126,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.gif': 'image/gif',
   '.avif': 'image/avif',
   '.pdf': 'application/pdf',
+  '.epub': 'application/epub+zip',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
   '.json': 'application/json',

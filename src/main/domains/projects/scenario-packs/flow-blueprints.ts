@@ -12,12 +12,13 @@ import {
 } from '../../../../shared/flow-graph';
 import { HostError, type Item, type Store } from '../../../../shared/host';
 import type { ProjectRecord } from '../../../../shared/projects';
-import type {
-  ScenarioPackFlowBlueprint,
-  ScenarioPackFlowEdgeBlueprint,
-  ScenarioPackFlowInputFieldBlueprint,
-  ScenarioPackFlowStepBlueprint,
-  ScenarioPackManifestV1,
+import {
+  resolveScenarioPackLabel,
+  type ScenarioPackFlowBlueprint,
+  type ScenarioPackFlowEdgeBlueprint,
+  type ScenarioPackFlowInputFieldBlueprint,
+  type ScenarioPackFlowStepBlueprint,
+  type ScenarioPackManifestV1,
 } from '../../../../shared/scenario-packs';
 import { STORE_TABLES } from '../../../../shared/store-tables';
 import { redactInlineSecrets } from '../../../policy/redact';
@@ -683,6 +684,7 @@ export function materializeScenarioPackFlows(params: {
   project: Pick<ProjectRecord, 'id' | 'rootPath' | 'flowIds'>;
   pack: ScenarioPackManifestV1 | undefined;
   focusMode?: string;
+  locale?: string;
   nowMs?: number;
 }): { createdFlowIds: string[]; boundFlowIds: string[] } {
   const blueprints = resolveEffectivePackFlows(params.pack, params.focusMode);
@@ -760,10 +762,13 @@ export function materializeScenarioPackFlows(params: {
     }));
 
     const isBuiltinPack = params.pack?.source === 'builtin';
+    const localizedName = isBuiltinPack
+      ? resolveScenarioPackLabel(params.locale ?? 'en', bp.nameKey, bp.name)
+      : bp.name;
     const record: StoredPackFlowRecord = {
       id: flowId,
       version: 1,
-      name: bp.name,
+      name: localizedName,
       goal: bp.goal,
       steps,
       inputFields,

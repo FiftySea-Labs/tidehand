@@ -53,6 +53,7 @@ import {
   syncProjectIndex,
   type ProjectIndexer,
 } from './indexer';
+import { deleteProjectPdfAnnotation, listProjectPdfAnnotations, upsertProjectPdfAnnotation } from './pdf-annotations';
 import { getOrExtractProjectPdfSidecar } from './pdf-sidecar';
 import type { ProjectWatcher } from './watcher';
 import { enrichDirEntriesWithWordCount } from './word-count-and-timeline';
@@ -220,6 +221,74 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         isScannedSuspected: sidecar.isScannedSuspected === true,
         ocrPageNumbers: sidecar.ocrPageNumbers ?? [],
       };
+    },
+    'projects.files.pdfAnnotations.list': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = resolveCallerAccess(input, project.id);
+      return listProjectPdfAnnotations({
+        dataRoot,
+        project,
+        relPath,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+    },
+    'projects.files.pdfAnnotations.upsert': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', {
+          reason: 'Project collaborate permission is required to save PDF highlights.',
+        });
+      }
+      const rawAnn =
+        input.annotation && typeof input.annotation === 'object' && !Array.isArray(input.annotation)
+          ? (input.annotation as Record<string, unknown>)
+          : input;
+      const res = upsertProjectPdfAnnotation({
+        dataRoot,
+        project,
+        relPath,
+        annotation: {
+          ...(typeof rawAnn.id === 'string' && rawAnn.id.trim() ? { id: rawAnn.id.trim() } : {}),
+          page: Number(rawAnn.page),
+          ...(typeof rawAnn.color === 'string' ? { color: rawAnn.color } : {}),
+          rects: rawAnn.rects,
+          quote: typeof rawAnn.quote === 'string' ? rawAnn.quote : '',
+          ...(typeof rawAnn.note === 'string' ? { note: rawAnn.note } : {}),
+        },
+        syncToCompanionNotes: input.syncToCompanionNotes === true,
+        excludedSubdirs: access.excludedSubdirs,
+        nowMs: nowFn(),
+        onBeforeCompanionWrite: (companionRel) => projectWatcher.markInternalWrite(project.id, companionRel),
+      });
+      if (res.syncedCompanionRelPath) {
+        indexSingleProjectFile(store, project, res.syncedCompanionRelPath, nowFn(), dataRoot);
+      }
+      notify();
+      return res;
+    },
+    'projects.files.pdfAnnotations.delete': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const annotationId = text(input.annotationId ?? input.id, 'annotationId', 120);
+      const access = resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', {
+          reason: 'Project collaborate permission is required to delete PDF highlights.',
+        });
+      }
+      const res = deleteProjectPdfAnnotation({
+        dataRoot,
+        project,
+        relPath,
+        annotationId,
+        excludedSubdirs: access.excludedSubdirs,
+        nowMs: nowFn(),
+      });
+      if (res.deleted) notify();
+      return res;
     },
     'projects.files.downloadInit': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
@@ -595,8 +664,13 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const project = getProject(text(input.projectId, 'projectId', 200));
       const relPath = text(input.relPath, 'relPath', 600);
       const access = resolveCallerAccess(input, project.id);
+      const requestedChapter =
+        typeof input.chapter === 'number' && Number.isFinite(input.chapter) && input.chapter >= 1
+          ? Math.floor(input.chapter)
+          : undefined;
       return previewProjectFile(project, relPath, {
         requestedSheet: optionalText(input.sheet, 'sheet', 160),
+        ...(requestedChapter !== undefined ? { requestedChapter } : {}),
         isRemote: access.isRemote,
         excludedSubdirs: access.excludedSubdirs,
       });

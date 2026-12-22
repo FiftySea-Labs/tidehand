@@ -118,6 +118,7 @@ export async function updateRemoteProjectSettings(
     autoRolloverEnabled?: boolean;
     privacyIsolated?: boolean;
     revokeExistingShares?: boolean;
+    secondaryLock?: boolean;
   },
 ): Promise<{ project: MobileProjectSummary }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);

@@ -9,10 +9,13 @@ import {
   MAX_MOBILE_PDF_PREVIEW_BYTES,
   parsePdfWebViewMessage,
   splitPdfBase64Chunks,
+  type PdfWebViewHighlightItem,
+  type PdfWebViewHighlightRect,
 } from '../../features/media/pdfWebViewHtml';
 import { shareFileSafely } from '../../features/media/safeSharing';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { MOBILE_PDF_HIGHLIGHT_TOKENS } from '../../theme/tokens';
 import { Reicon } from '../Reicon';
 import { mobileToast } from '../toast';
 import { deleteCachedPdfBase64, readCachedPdfBase64, writeCachedPdfBase64 } from './pdfBase64MemoryCache';
@@ -39,6 +42,14 @@ export function MobilePdfPreview(props: {
   onExpandFullscreen?: () => void;
   onClipSelection?: (params: { page: number; quote: string }) => void;
   onAskSelection?: (params: { page: number; quote: string }) => void;
+  highlights?: readonly PdfWebViewHighlightItem[];
+  onHighlightSelection?: (params: {
+    page: number;
+    quote: string;
+    rects: PdfWebViewHighlightRect[];
+    color: 'amber' | 'coral' | 'sage' | 'sky' | 'lavender';
+  }) => void;
+  onTapHighlight?: (params: { id: string; page: number }) => void;
 }) {
   const {
     localUri,
@@ -54,6 +65,9 @@ export function MobilePdfPreview(props: {
     onExpandFullscreen,
     onClipSelection,
     onAskSelection,
+    highlights,
+    onHighlightSelection,
+    onTapHighlight,
   } = props;
   const { theme } = useMobileTheme();
   const webViewRef = useRef<SandboxedWebViewHandle | null>(null);
@@ -103,7 +117,11 @@ export function MobilePdfPreview(props: {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState(0);
   const [activeMatchIndex, setActiveMatchIndex] = useState(-1);
-  const [selectedQuote, setSelectedQuote] = useState<{ text: string; page: number } | null>(null);
+  const [selectedQuote, setSelectedQuote] = useState<{
+    text: string;
+    page: number;
+    rects: PdfWebViewHighlightRect[];
+  } | null>(null);
 
   const [sharing, setSharing] = useState(false);
 
@@ -233,6 +251,11 @@ export function MobilePdfPreview(props: {
     sendCommand({ type: 'loadPdfCommit', transferId });
   }, [localUri, pdfBase64, readyTick, sendCommand, webViewInstanceKey]);
 
+  useEffect(() => {
+    if (readyTick <= 0) return;
+    sendCommand({ type: 'setHighlights', highlights: highlights ?? [] });
+  }, [highlights, localUri, pdfBase64, readyTick, sendCommand, totalPages]);
+
   // Sync visibility to WebView (pausing hidden ResizeObserver reflows) and clear active selection/search on hide.
   useEffect(() => {
     if (readyTick > 0) {
@@ -304,7 +327,13 @@ export function MobilePdfPreview(props: {
         return;
       }
       if (msg.type === 'selection') {
-        setSelectedQuote(msg.text.trim().length >= 2 ? { text: msg.text, page: msg.page || 1 } : null);
+        setSelectedQuote(
+          msg.text.trim().length >= 2 ? { text: msg.text, page: msg.page || 1, rects: msg.rects ?? [] } : null,
+        );
+        return;
+      }
+      if (msg.type === 'highlightTap') {
+        onTapHighlight?.({ id: msg.id, page: msg.page });
         return;
       }
       if (msg.type === 'cmapRequest') {
@@ -652,6 +681,37 @@ export function MobilePdfPreview(props: {
                 {tMobile(language, 'mobile.projects.pdfClipToNotes')}
               </Text>
             </Pressable>
+          ) : null}
+          {onHighlightSelection && selectedQuote.rects.length > 0 ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 }}>
+              {(
+                [
+                  ['amber', MOBILE_PDF_HIGHLIGHT_TOKENS.swatches.amber],
+                  ['coral', MOBILE_PDF_HIGHLIGHT_TOKENS.swatches.coral],
+                  ['sage', MOBILE_PDF_HIGHLIGHT_TOKENS.swatches.sage],
+                  ['sky', MOBILE_PDF_HIGHLIGHT_TOKENS.swatches.sky],
+                  ['lavender', MOBILE_PDF_HIGHLIGHT_TOKENS.swatches.lavender],
+                ] as const
+              ).map(([color, hex]) => (
+                <Pressable
+                  key={color}
+                  onPress={() => {
+                    const cur = selectedQuote;
+                    handleClearSelection();
+                    onHighlightSelection({ page: cur.page, quote: cur.text, rects: cur.rects, color });
+                  }}
+                  accessibilityLabel={color}
+                  style={{
+                    width: 18,
+                    height: 18,
+                    borderRadius: 9,
+                    backgroundColor: hex,
+                    borderWidth: 1,
+                    borderColor: MOBILE_PDF_HIGHLIGHT_TOKENS.swatchBorder,
+                  }}
+                />
+              ))}
+            </View>
           ) : null}
           {onAskSelection ? (
             <Pressable

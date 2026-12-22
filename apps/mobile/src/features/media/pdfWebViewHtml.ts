@@ -2,6 +2,7 @@
  * Zero-egress HTML builder and message protocol for the cross-platform PDF.js WebView viewer.
  */
 
+import { MOBILE_PDF_HIGHLIGHT_TOKENS } from '../../theme/tokens';
 import type { PdfWebViewRuntime } from './pdfRuntimeAsset';
 
 export const PDF_WEBVIEW_CSP =
@@ -30,12 +31,27 @@ export interface PdfWebViewThemeVars {
   accent: string;
 }
 
+export interface PdfWebViewHighlightRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PdfWebViewHighlightItem {
+  id: string;
+  page: number;
+  color: 'amber' | 'coral' | 'sage' | 'sky' | 'lavender';
+  rects: PdfWebViewHighlightRect[];
+}
+
 export type PdfWebViewInboundMessage =
   | { type: 'ready' }
   | { type: 'status'; page: number; pages: number; zoom: number }
   | { type: 'password'; reason: 'needed' | 'incorrect' }
   | { type: 'searchResult'; query: string; matches: number; activeMatchIndex: number }
-  | { type: 'selection'; text: string; page: number }
+  | { type: 'selection'; text: string; page: number; rects?: PdfWebViewHighlightRect[] }
+  | { type: 'highlightTap'; id: string; page: number }
   | { type: 'cmapRequest'; reqId: number; filename: string }
   | { type: 'error'; message: string };
 
@@ -115,10 +131,39 @@ export function parsePdfWebViewMessage(raw: string): PdfWebViewInboundMessage | 
       typeof parsed.page === 'number' &&
       Number.isFinite(parsed.page)
     ) {
+      const rawRects = Array.isArray(parsed.rects) ? parsed.rects : undefined;
+      const rects: PdfWebViewHighlightRect[] = [];
+      if (rawRects) {
+        for (const item of rawRects.slice(0, 64)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const r = item as Record<string, unknown>;
+          const x = Number(r.x);
+          const y = Number(r.y);
+          const w = Number(r.w);
+          const h = Number(r.h);
+          if ([x, y, w, h].every((n) => Number.isFinite(n)) && w > 0 && h > 0 && x >= 0 && y >= 0 && x <= 1 && y <= 1) {
+            rects.push({ x, y, w: Math.min(w, 1 - x), h: Math.min(h, 1 - y) });
+          }
+        }
+      }
       return {
         type: 'selection',
         text: parsed.text.slice(0, 1200),
         page: Math.max(0, Math.floor(parsed.page)),
+        ...(rects.length > 0 ? { rects } : {}),
+      };
+    }
+    if (
+      parsed.type === 'highlightTap' &&
+      typeof parsed.id === 'string' &&
+      parsed.id.trim().length > 0 &&
+      typeof parsed.page === 'number' &&
+      Number.isFinite(parsed.page)
+    ) {
+      return {
+        type: 'highlightTap',
+        id: parsed.id.trim().slice(0, 120),
+        page: Math.max(1, Math.floor(parsed.page)),
       };
     }
     if (
@@ -240,6 +285,7 @@ export function buildPdfWebViewHtml(params: {
   var renderEpochs = {};
   var renderedZoom = {};
   var textCache = {};
+  var pageHighlights = {};
   var searchHits = [];
   var activeHitIdx = -1;
   var currentSearchQuery = "";
@@ -315,6 +361,62 @@ export function buildPdfWebViewHtml(params: {
     for (var i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
     return bytes;
   }
+
+  var VALID_HL_COLORS = { amber: 1, coral: 1, sage: 1, sky: 1, lavender: 1 };
+  function isFiniteRect(r){ return Boolean(r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.w) && Number.isFinite(r.h) && r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 && r.x <= 1 && r.y <= 1); }
+  function renderHighlightsForSlot(slot, pageNum){
+    if (!slot) return;
+    var oldLayers = slot.querySelectorAll(".pdf-highlight-layer");
+    for (var i = 0; i < oldLayers.length; i++) oldLayers[i].remove();
+    var items = pageHighlights[pageNum];
+    if (!items || items.length === 0) return;
+    var layer = document.createElement("div");
+    layer.className = "pdf-highlight-layer";
+    for (var j = 0; j < items.length; j++) {
+      var hl = items[j];
+      if (!hl || !Array.isArray(hl.rects)) continue;
+      var colorKey = VALID_HL_COLORS[hl.color] ? hl.color : "amber";
+      for (var k = 0; k < hl.rects.length; k++) {
+        var r = hl.rects[k];
+        if (!isFiniteRect(r)) continue;
+        var box = document.createElement("div");
+        box.className = "pdf-hl-rect is-color-" + colorKey;
+        box.style.cssText = "left:" + (r.x * 100) + "%;top:" + (r.y * 100) + "%;width:" + (r.w * 100) + "%;height:" + (r.h * 100) + "%";
+        layer.appendChild(box);
+      }
+    }
+    slot.appendChild(layer);
+  }
+  function bindSlotHighlightTap(slot, pg){
+    if (!slot || typeof slot.addEventListener !== "function") return;
+    slot.addEventListener("click", function(ev){
+      var sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+      if (sel && sel.isCollapsed === false) return;
+      var items = pageHighlights[pg];
+      if (!items || !items.length) return;
+      var box = typeof slot.getBoundingClientRect === "function" ? slot.getBoundingClientRect() : null;
+      if (!box || box.width <= 1 || box.height <= 1) return;
+      var nx = (ev.clientX - box.left) / box.width, ny = (ev.clientY - box.top) / box.height;
+      var padX = Math.max(0.008, 6 / box.width), padY = Math.max(0.012, 10 / box.height);
+      var bestId = null, bestDist = Infinity;
+      for (var i = items.length - 1; i >= 0; i--) {
+        var hl = items[i];
+        if (!hl || !Array.isArray(hl.rects)) continue;
+        for (var k = 0; k < hl.rects.length; k++) {
+          var r = hl.rects[k];
+          if (!isFiniteRect(r)) continue;
+          if (nx >= r.x && nx <= r.x + r.w && ny >= r.y && ny <= r.y + r.h) { post({ type: "highlightTap", id: String(hl.id), page: pg }); return; }
+          if (nx >= r.x - padX && nx <= r.x + r.w + padX && ny >= r.y - padY && ny <= r.y + r.h + padY) {
+            var cx = r.x + r.w * 0.5, cy = r.y + r.h * 0.5;
+            var dist = Math.hypot(nx - cx, ny - cy);
+            if (dist < bestDist) { bestDist = dist; bestId = String(hl.id); }
+          }
+        }
+      }
+      if (bestId) { post({ type: "highlightTap", id: bestId, page: pg }); }
+    });
+  }
+  function applyAllHighlights(){ for (var p = 1; p <= totalPages; p++) { if (pageSlots[p]) renderHighlightsForSlot(pageSlots[p], p); } }
 
   function removeSlotNodes(slot){
     if (!slot) return;
@@ -594,44 +696,15 @@ export function buildPdfWebViewHtml(params: {
 
   function resetDocument(){
     rejectPendingCMapRequests();
-    if (observer) {
-      observer.disconnect();
-      observer = null;
-    }
-    if (resizeTimer) {
-      clearTimeout(resizeTimer);
-      resizeTimer = 0;
-    }
-    if (selTimer) {
-      clearTimeout(selTimer);
-      selTimer = 0;
-    }
-    for (var p in pageSlots) {
-      clearPageCanvas(Number(p));
-    }
-    if (loadingTask && typeof loadingTask.destroy === "function") {
-      try { loadingTask.destroy(); } catch(e) {}
-    }
-    loadingTask = null;
-    pdfDoc = null;
-    pageSlots = {};
-    basePageWidths = {};
-    basePageHeights = {};
-    renderTasks = {};
-    textLayerTasks = {};
-    renderEpochs = {};
-    renderedZoom = {};
-    textCache = {};
-    searchHits = [];
-    activeHitIdx = -1;
-    currentSearchQuery = "";
-    lastSelKey = "";
-    pendingGoToPage = 0;
-    programmaticScrollUntil = 0;
-    wasViewportCollapsed = false;
-    totalPages = 0;
-    currentPage = 1;
-    zoomScale = 1;
+    if (observer) { observer.disconnect(); observer = null; }
+    if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = 0; }
+    if (selTimer) { clearTimeout(selTimer); selTimer = 0; }
+    for (var p in pageSlots) { clearPageCanvas(Number(p)); }
+    if (loadingTask && typeof loadingTask.destroy === "function") { try { loadingTask.destroy(); } catch(e) {} }
+    loadingTask = null; pdfDoc = null; pageSlots = {}; basePageWidths = {}; basePageHeights = {};
+    renderTasks = {}; textLayerTasks = {}; renderEpochs = {}; renderedZoom = {}; textCache = {}; pageHighlights = {};
+    searchHits = []; activeHitIdx = -1; currentSearchQuery = ""; lastSelKey = "";
+    pendingGoToPage = 0; programmaticScrollUntil = 0; wasViewportCollapsed = false; totalPages = 0; currentPage = 1; zoomScale = 1;
     pagesEl.innerHTML = "";
   }
 
@@ -719,10 +792,12 @@ export function buildPdfWebViewHtml(params: {
           badge.className = "pdf-page-num";
           badge.textContent = String(p);
           slot.appendChild(badge);
+          bindSlotHighlightTap(slot, p);
           pageSlots[p] = slot;
           frag.appendChild(slot);
         }
         pagesEl.appendChild(frag);
+        applyAllHighlights();
         for (var p2 = 1; p2 <= totalPages; p2++) {
           observer.observe(pageSlots[p2]);
         }
@@ -891,11 +966,40 @@ export function buildPdfWebViewHtml(params: {
     var el = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
     var pageSlot = el && typeof el.closest === "function" ? el.closest(".pdf-page[data-page]") : null;
     var pageNum = pageSlot ? (parseInt(pageSlot.getAttribute("data-page") || "1", 10) || currentPage) : currentPage;
+    var rects = [];
+    try {
+      if (pageSlot && sel.rangeCount > 0) {
+        var pb = pageSlot.getBoundingClientRect();
+        if (pb.width > 1 && pb.height > 1) {
+          var rl = sel.getRangeAt(0).getClientRects(), norm = [];
+          for (var i = 0; i < rl.length; i++) {
+            var rr = rl[i];
+            if (!rr || rr.width < 1 || rr.height < 1) continue;
+            var cy = rr.top + rr.height / 2, cx = rr.left + rr.width / 2;
+            if (cy < pb.top - 2 || cy > pb.bottom + 2 || cx < pb.left - 2 || cx > pb.right + 2) continue;
+            var l = Math.max(pb.left, rr.left), r2 = Math.min(pb.right, rr.right), t = Math.max(pb.top, rr.top), b = Math.min(pb.bottom, rr.bottom);
+            if (r2 <= l || b <= t) continue;
+            var nx = Math.round(((l - pb.left) / pb.width) * 10000) / 10000, ny = Math.round(((t - pb.top) / pb.height) * 10000) / 10000;
+            var nw = Math.round(((r2 - l) / pb.width) * 10000) / 10000, nh = Math.round(((b - t) / pb.height) * 10000) / 10000;
+            if (nw > 0 && nh > 0) norm.push({ x: nx, y: ny, w: nw, h: nh });
+          }
+          norm.sort(function(a, b2){ return Math.abs(a.y - b2.y) <= 0.004 ? a.x - b2.x : a.y - b2.y; });
+          for (var j = 0; j < norm.length && rects.length < 64; j++) {
+            var cur = norm[j], prev = rects[rects.length - 1];
+            if (prev && Math.abs(prev.y - cur.y) <= 0.004 && Math.abs(prev.h - cur.h) <= 0.008 && cur.x <= prev.x + prev.w + 0.008) {
+              var nr = Math.max(prev.x + prev.w, cur.x + cur.w), nb = Math.max(prev.y + prev.h, cur.y + cur.h);
+              prev.x = Math.min(prev.x, cur.x); prev.y = Math.min(prev.y, cur.y);
+              prev.w = Math.round((nr - prev.x) * 10000) / 10000; prev.h = Math.round((nb - prev.y) * 10000) / 10000;
+            } else { rects.push(cur); }
+          }
+        }
+      }
+    } catch(e) {}
     var clipped = quote.slice(0, 1200);
-    var nextKey = pageNum + ":" + clipped;
+    var nextKey = pageNum + ":" + clipped + ":" + rects.length;
     if (nextKey !== lastSelKey) {
       lastSelKey = nextKey;
-      post({ type: "selection", text: clipped, page: pageNum });
+      post({ type: "selection", text: clipped, page: pageNum, rects: rects });
     }
   }
 
@@ -1014,6 +1118,20 @@ export function buildPdfWebViewHtml(params: {
       post({ type: "selection", text: "", page: 0 });
       return;
     }
+    if (cmd.type === "setHighlights") {
+      pageHighlights = {};
+      if (Array.isArray(cmd.highlights)) {
+        for (var hi = 0; hi < cmd.highlights.length; hi++) {
+          var item = cmd.highlights[hi];
+          if (!item || typeof item.page !== "number") continue;
+          var pg = Math.floor(item.page);
+          if (!pageHighlights[pg]) pageHighlights[pg] = [];
+          pageHighlights[pg].push(item);
+        }
+      }
+      applyAllHighlights();
+      return;
+    }
     if (cmd.type === "search") {
       runSearch(cmd.query || "");
       return;
@@ -1052,6 +1170,13 @@ ${params.runtime.css}
 .pdf-text-layer ::selection{background:color-mix(in srgb,var(--accent) 26%,transparent);color:transparent;}
 .pdf-text-layer br::selection{background:transparent;color:transparent;}
 .pdf-text-layer .endOfContent{display:block;position:absolute;inset:100% 0 0;z-index:0;cursor:default;-webkit-user-select:none;user-select:none;}
+.pdf-highlight-layer{position:absolute;inset:0;z-index:1;pointer-events:none;mix-blend-mode:multiply;}
+.pdf-hl-rect{position:absolute;border-radius:2px;pointer-events:none;background:${MOBILE_PDF_HIGHLIGHT_TOKENS.overlay.amber};}
+.pdf-hl-rect.is-color-amber{background:${MOBILE_PDF_HIGHLIGHT_TOKENS.overlay.amber};}
+.pdf-hl-rect.is-color-coral{background:${MOBILE_PDF_HIGHLIGHT_TOKENS.overlay.coral};}
+.pdf-hl-rect.is-color-sage{background:${MOBILE_PDF_HIGHLIGHT_TOKENS.overlay.sage};}
+.pdf-hl-rect.is-color-sky{background:${MOBILE_PDF_HIGHLIGHT_TOKENS.overlay.sky};}
+.pdf-hl-rect.is-color-lavender{background:${MOBILE_PDF_HIGHLIGHT_TOKENS.overlay.lavender};}
 </style>
 </head>
 <body>

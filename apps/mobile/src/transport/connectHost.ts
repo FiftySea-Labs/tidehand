@@ -48,6 +48,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'projects-v5',
   'projects-v6',
   'projects-v7',
+  'projects-v8',
   'mobile-manage-v1',
   'attachment-download-v1',
   ATTACHMENT_PREVIEW_CAPABILITY,

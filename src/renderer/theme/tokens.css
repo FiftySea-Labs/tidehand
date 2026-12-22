@@ -26,6 +26,19 @@
   --coast-bulb: #ffda83;
   --coast-sail: #fff8df;
   --coast-fold: #ad412c;
+
+  /* PDF highlight annotation palette */
+  --pdf-hl-amber: #f2be42;
+  --pdf-hl-amber-bg: rgba(245, 196, 81, 0.42);
+  --pdf-hl-coral: #e87a64;
+  --pdf-hl-coral-bg: rgba(235, 128, 108, 0.38);
+  --pdf-hl-sage: #77b785;
+  --pdf-hl-sage-bg: rgba(126, 189, 138, 0.38);
+  --pdf-hl-sky: #6baee5;
+  --pdf-hl-sky-bg: rgba(114, 178, 232, 0.38);
+  --pdf-hl-lavender: #a88cdd;
+  --pdf-hl-lavender-bg: rgba(173, 146, 224, 0.38);
+  --pdf-hl-swatch-border: rgba(0, 0, 0, 0.14);
   color-scheme: light;
   --font-sans: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "Cascadia Code", monospace;

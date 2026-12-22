@@ -198,7 +198,7 @@ export function formatProjectWikiLinksForPreview(content: string): string {
     });
 
   return lines
-    .map((line) => {
+    .flatMap((line) => {
       const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
       if (fenceMatch?.[1]) {
         const ch = fenceMatch[1][0] as '`' | '~';
@@ -206,15 +206,19 @@ export function formatProjectWikiLinksForPreview(content: string): string {
         if (!fenceChar) {
           fenceChar = ch;
           fenceLen = len;
-          return line;
+          return [line];
         }
         if (fenceChar === ch && len >= fenceLen && /^[ \t]*$/.test(line.slice(fenceMatch[0].length))) {
           fenceChar = null;
           fenceLen = 0;
         }
-        return line;
+        return [line];
       }
-      if (fenceChar) return line;
+      if (fenceChar) return [line];
+      // Strip TideHand PDF highlight sync HTML comment anchors from display preview while keeping raw Markdown intact.
+      if (/^[ \t]*<!--\s*\/?tidehand:hl:[a-zA-Z0-9_-]+\s*-->[ \t]*$/.test(line)) {
+        return [];
+      }
       let out = '';
       let cursor = 0;
       while (cursor < line.length) {
@@ -235,7 +239,7 @@ export function formatProjectWikiLinksForPreview(content: string): string {
         out += line.slice(tickStart, closeIdx + delim.length);
         cursor = closeIdx + delim.length;
       }
-      return out;
+      return [out];
     })
     .join('\n');
 }

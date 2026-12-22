@@ -57,7 +57,10 @@ import {
 import { resolveProjectQuickActionDispatch } from '../../../src/features/projects/useProjectQuickActions';
 import { useProjectLiveWatch } from '../../../src/features/projects/useProjectLiveWatch';
 import { useProjectMediaDrop } from '../../../src/features/projects/useProjectMediaDrop';
+import { MobileProjectSecondaryLockScreen } from '../../../src/features/projects/MobileProjectLockGate';
 import { useProjectPdfCitations } from '../../../src/features/projects/useProjectPdfCitations';
+import { executeMobileProjectEntryDialog } from '../../../src/features/projects/projectEntrySubmit';
+import { useProjectDetailOperations } from '../../../src/features/projects/useProjectDetailOperations';
 import { useProjectWikiResolver } from '../../../src/features/projects/useProjectWikiResolver';
 import { tMobile } from '../../../src/i18n';
 import {
@@ -430,23 +433,35 @@ export default function ProjectDetailScreen() {
 
   const submitEntryDialog = useCallback(async () => {
     if (!projectId || !entryDialog) return;
-    const val = entryDialog.value.trim();
-    if (entryDialog.mode !== 'move' && !val) return;
     const cur = entryDialog;
+    if (cur.mode !== 'move' && !(cur.mode === 'create' && cur.templateId) && !cur.value.trim()) return;
     setEntryDialog(null);
     try {
-      if (cur.mode === 'create') {
-        await createProjectEntry({ projectId, parentRelDir: relDir, name: val, kind: cur.kind });
-      } else if (cur.mode === 'rename') {
-        await renameProjectEntry({ projectId, relPath: cur.entry.relPath, newName: val });
-      } else {
-        await moveProjectEntry({ projectId, relPath: cur.entry.relPath, targetParentRelDir: val });
-      }
+      const outcome = await executeMobileProjectEntryDialog({
+        projectId,
+        relDir,
+        dialog: cur,
+        createProjectEntry,
+        renameProjectEntry,
+        moveProjectEntry,
+      });
       await refreshDir();
+      if (outcome?.createdRelPath && outcome.createdKind === 'file')
+        void openFileRelPath(outcome.createdRelPath, false);
     } catch (err) {
       Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
     }
-  }, [createProjectEntry, entryDialog, language, moveProjectEntry, projectId, refreshDir, relDir, renameProjectEntry]);
+  }, [
+    createProjectEntry,
+    entryDialog,
+    language,
+    moveProjectEntry,
+    openFileRelPath,
+    projectId,
+    refreshDir,
+    relDir,
+    renameProjectEntry,
+  ]);
 
   const handleSelectFile = useCallback(
     (entry: MobileProjectFileEntry) => {
@@ -559,17 +574,21 @@ export default function ProjectDetailScreen() {
     [detail?.project.flowIds, flows],
   );
 
-  const handleRunProjectFlow = useCallback(
-    async (fid: string) => {
-      const targetFlow = projectFlows.find((f) => f.id === fid);
-      if (targetFlow && ((targetFlow.inputFields?.length ?? 0) > 0 || targetFlow.cachedHasInputs)) {
-        setRunInputFlow(targetFlow);
-        return;
-      }
-      await startFlow(fid, {});
-    },
-    [projectFlows, startFlow],
-  );
+  const { handleRunProjectFlow, submitCapture, handleApproveAutomation, handleRunScheduleNow } =
+    useProjectDetailOperations({
+      projectId,
+      language,
+      projectFlows,
+      captureSheet,
+      setCaptureSheet,
+      setRunInputFlow,
+      createProjectEntry,
+      approveProjectAutomation,
+      runScheduleNow,
+      startFlow,
+      refreshDir,
+      refreshMetadata,
+    });
 
   const handleOpenWikiLink = useProjectWikiResolver({
     projectId,
@@ -647,51 +666,6 @@ export default function ProjectDetailScreen() {
       projectFlows,
       useWideSplit,
     ],
-  );
-
-  const submitCapture = useCallback(async () => {
-    if (!projectId || !captureSheet) return;
-    const text = captureSheet.text.trim();
-    if (!text) return;
-    setCaptureSheet(null);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
-    try {
-      await createProjectEntry({
-        projectId,
-        parentRelDir: captureSheet.targetDir,
-        name: `capture-${stamp}.md`,
-        kind: 'md',
-        initialContent: `# Capture ${stamp}\n\n${text}\n`,
-      });
-      await refreshDir();
-    } catch (err) {
-      Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-    }
-  }, [captureSheet, createProjectEntry, language, projectId, refreshDir]);
-
-  const handleApproveAutomation = useCallback(
-    async (key: string, sha256: string) => {
-      if (!projectId) return;
-      try {
-        await approveProjectAutomation({ projectId, key, sha256 });
-        await refreshMetadata();
-      } catch (err) {
-        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-      }
-    },
-    [approveProjectAutomation, language, projectId, refreshMetadata],
-  );
-
-  const handleRunScheduleNow = useCallback(
-    async (scheduleId: string, expectedVersion?: number) => {
-      try {
-        await runScheduleNow(scheduleId, expectedVersion);
-        await refreshMetadata();
-      } catch (err) {
-        Alert.alert(tMobile(language, 'mobile.projects.title'), err instanceof Error ? err.message : String(err));
-      }
-    },
-    [language, refreshMetadata, runScheduleNow],
   );
 
   const actions = useMemo(
@@ -979,214 +953,227 @@ export default function ProjectDetailScreen() {
     onCloseOpenedFile: () => fileEditing.confirmLeaveIfDirty(() => setOpenedFile(null)),
   });
 
+  const rosterProject = projects.find((p) => p.id === projectId);
+
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
-      <MobileProjectDetailHeader
-        theme={theme}
-        language={language}
-        detail={detail}
-        pendingConsentCount={pendingConsentCount}
-        useWideSplit={useWideSplit}
-        showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
-        showHistory={!useWideSplit && boundMembers.length > 0}
-        showSettings={showSettings}
-        hasMembers={boundMembers.length > 0}
-        activeBot={activeBot}
-        activeGroup={activeGroup}
-        activeGroupMembers={activeGroupMembers}
-        activeName={activeName}
-        onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
-        onSwitchProject={projects.length > 1 ? () => setProjectSwitcherOpen(true) : undefined}
-        onCreateFreshSession={() => void handleCreateFreshSession()}
-        onOpenHistory={() => {
-          setHistorySheetOpen(true);
-          void refreshMetadata();
-        }}
-        onOpenSwitcher={() => setSwitcherOpen(true)}
-        onOpenSettings={openSettingsSheet}
-      />
+    <MobileProjectSecondaryLockScreen
+      projectId={projectId}
+      projectName={detail?.project.name ?? rosterProject?.name ?? ''}
+      enabled={Boolean(
+        rosterProject?.secondaryLock || detail?.project.secondaryLock || detail?.manifest?.secondaryLock,
+      )}
+      theme={theme}
+      language={language}
+      onBack={() => router.back()}
+    >
+      <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
+        <MobileProjectDetailHeader
+          theme={theme}
+          language={language}
+          detail={detail}
+          pendingConsentCount={pendingConsentCount}
+          useWideSplit={useWideSplit}
+          showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
+          showHistory={!useWideSplit && boundMembers.length > 0}
+          showSettings={showSettings}
+          hasMembers={boundMembers.length > 0}
+          activeBot={activeBot}
+          activeGroup={activeGroup}
+          activeGroupMembers={activeGroupMembers}
+          activeName={activeName}
+          onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
+          onSwitchProject={projects.length > 1 ? () => setProjectSwitcherOpen(true) : undefined}
+          onCreateFreshSession={() => void handleCreateFreshSession()}
+          onOpenHistory={() => {
+            setHistorySheetOpen(true);
+            void refreshMetadata();
+          }}
+          onOpenSwitcher={() => setSwitcherOpen(true)}
+          onOpenSettings={openSettingsSheet}
+        />
 
-      {!isOnline ? (
-        <View style={[styles.offlineBanner, { borderBottomColor: theme.colors.border }]}>
-          <View style={[styles.offlineRail, { borderLeftColor: theme.colors.fieldBorder }]}>
-            <Text style={[styles.offlineText, { color: theme.colors.muted }]}>
-              {tMobile(language, 'mobile.projects.offlineReadOnlyBanner')}
-            </Text>
+        {!isOnline ? (
+          <View style={[styles.offlineBanner, { borderBottomColor: theme.colors.border }]}>
+            <View style={[styles.offlineRail, { borderLeftColor: theme.colors.fieldBorder }]}>
+              <Text style={[styles.offlineText, { color: theme.colors.muted }]}>
+                {tMobile(language, 'mobile.projects.offlineReadOnlyBanner')}
+              </Text>
+            </View>
           </View>
-        </View>
-      ) : null}
+        ) : null}
 
-      {loading ? (
-        <View style={styles.centerWrap}>
-          <ActivityIndicator color={theme.colors.accent} />
-        </View>
-      ) : useWideSplit ? (
-        <View style={styles.padBody}>
-          <View
-            style={[
-              styles.padRail,
-              {
-                width: padRailWidth,
-                backgroundColor: theme.colors.surface,
-                borderRightColor: theme.colors.border,
-              },
-            ]}
-          >
-            <View style={styles.padSegMargin}>
+        {loading ? (
+          <View style={styles.centerWrap}>
+            <ActivityIndicator color={theme.colors.accent} />
+          </View>
+        ) : useWideSplit ? (
+          <View style={styles.padBody}>
+            <View
+              style={[
+                styles.padRail,
+                {
+                  width: padRailWidth,
+                  backgroundColor: theme.colors.surface,
+                  borderRightColor: theme.colors.border,
+                },
+              ]}
+            >
+              <View style={styles.padSegMargin}>
+                <MobileSlidingSegmentedControl
+                  theme={theme}
+                  options={padRailOptions}
+                  value={padRailTab}
+                  onChange={(nextTab) => {
+                    setPadRailTab(nextTab);
+                    if (nextTab === 'history') void refreshMetadata();
+                  }}
+                />
+              </View>
+              {padRailTab === 'files' ? (
+                renderFileBrowser(openedFile?.relPath)
+              ) : padRailTab === 'history' ? (
+                <MobileProjectConversationsList
+                  theme={theme}
+                  language={language}
+                  conversations={enrichedConvs}
+                  boundMembers={boundMembers}
+                  activeSessionId={effectiveSessionId}
+                  openedFileRelPath={openedFile?.relPath}
+                  canManageSessions={canChatInProject}
+                  canExportSessions={isOnline}
+                  canSaveToNote={canEdit && isOnline}
+                  onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
+                  onSearchConversations={convActions.handleSearchProjectConversations}
+                  onStop={convActions.handleStopConversation}
+                  onTogglePin={convActions.handleTogglePinConversation}
+                  onRename={convActions.handleRenameConversation}
+                  onMarkRead={convActions.handleMarkConversationRead}
+                  onCompact={convActions.handleCompactConversation}
+                  onExport={convActions.handleExportConversation}
+                  onSaveToNote={convActions.handleSaveConversationToNote}
+                  onOpenInFullPage={convActions.handleOpenInFullPage}
+                  onOpenRefFile={openProjectFileFromSheet}
+                  onArchive={convActions.handleArchiveConversation}
+                  onRestore={convActions.handleRestoreConversation}
+                  onDelete={convActions.handleDeleteConversation}
+                  onCleanupEmpty={convActions.handleCleanupEmptyConversations}
+                />
+              ) : padRailTab === 'flows' ? (
+                renderFlowsView()
+              ) : (
+                renderTasksView()
+              )}
+            </View>
+
+            <View style={styles.padStage}>
+              {openedFile ? (
+                <View style={[styles.padDocPane, { borderRightColor: theme.colors.border }]}>
+                  {renderFileViewer(true)}
+                </View>
+              ) : null}
+              {!openedFile || padShowSplitChat ? (
+                <View style={openedFile ? [styles.padChatSplit, { width: padChatWidth }] : styles.padChatFull}>
+                  {renderChatPane()}
+                </View>
+              ) : null}
+            </View>
+          </View>
+        ) : (
+          <View style={styles.root}>
+            <View style={[styles.phoneSegBar, { borderBottomColor: theme.colors.border }]}>
               <MobileSlidingSegmentedControl
                 theme={theme}
-                options={padRailOptions}
-                value={padRailTab}
-                onChange={(nextTab) => {
-                  setPadRailTab(nextTab);
-                  if (nextTab === 'history') void refreshMetadata();
-                }}
+                options={phoneTabOptions}
+                value={phoneTab}
+                onChange={(nextTab) => fileEditing.confirmLeaveIfDirty(() => setPhoneTab(nextTab))}
               />
             </View>
-            {padRailTab === 'files' ? (
-              renderFileBrowser(openedFile?.relPath)
-            ) : padRailTab === 'history' ? (
-              <MobileProjectConversationsList
-                theme={theme}
-                language={language}
-                conversations={enrichedConvs}
-                boundMembers={boundMembers}
-                activeSessionId={effectiveSessionId}
-                openedFileRelPath={openedFile?.relPath}
-                canManageSessions={canChatInProject}
-                canExportSessions={isOnline}
-                canSaveToNote={canEdit && isOnline}
-                onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
-                onSearchConversations={convActions.handleSearchProjectConversations}
-                onStop={convActions.handleStopConversation}
-                onTogglePin={convActions.handleTogglePinConversation}
-                onRename={convActions.handleRenameConversation}
-                onMarkRead={convActions.handleMarkConversationRead}
-                onCompact={convActions.handleCompactConversation}
-                onExport={convActions.handleExportConversation}
-                onSaveToNote={convActions.handleSaveConversationToNote}
-                onOpenInFullPage={convActions.handleOpenInFullPage}
-                onOpenRefFile={openProjectFileFromSheet}
-                onArchive={convActions.handleArchiveConversation}
-                onRestore={convActions.handleRestoreConversation}
-                onDelete={convActions.handleDeleteConversation}
-                onCleanupEmpty={convActions.handleCleanupEmptyConversations}
-              />
-            ) : padRailTab === 'flows' ? (
-              renderFlowsView()
-            ) : (
-              renderTasksView()
-            )}
-          </View>
 
-          <View style={styles.padStage}>
-            {openedFile ? (
-              <View style={[styles.padDocPane, { borderRightColor: theme.colors.border }]}>
-                {renderFileViewer(true)}
-              </View>
-            ) : null}
-            {!openedFile || padShowSplitChat ? (
-              <View style={openedFile ? [styles.padChatSplit, { width: padChatWidth }] : styles.padChatFull}>
-                {renderChatPane()}
-              </View>
-            ) : null}
+            {phoneTab === 'chat' ? renderChatPane() : null}
+            {phoneTab === 'files' ? (openedFile ? renderFileViewer(false) : renderFileBrowser()) : null}
+            {phoneTab === 'flows' ? renderFlowsView() : null}
+            {phoneTab === 'tasks' ? renderTasksView() : null}
           </View>
-        </View>
-      ) : (
-        <View style={styles.root}>
-          <View style={[styles.phoneSegBar, { borderBottomColor: theme.colors.border }]}>
-            <MobileSlidingSegmentedControl
-              theme={theme}
-              options={phoneTabOptions}
-              value={phoneTab}
-              onChange={(nextTab) => fileEditing.confirmLeaveIfDirty(() => setPhoneTab(nextTab))}
-            />
-          </View>
+        )}
 
-          {phoneTab === 'chat' ? renderChatPane() : null}
-          {phoneTab === 'files' ? (openedFile ? renderFileViewer(false) : renderFileBrowser()) : null}
-          {phoneTab === 'flows' ? renderFlowsView() : null}
-          {phoneTab === 'tasks' ? renderTasksView() : null}
-        </View>
-      )}
-
-      <MobileProjectStudioOverlays
-        theme={theme}
-        language={language}
-        activeHostId={activeHostId}
-        cacheFence={cacheFence}
-        relDir={relDir}
-        projectId={projectId}
-        detail={detail}
-        isOwner={Boolean(effectiveAcl?.isOwner)}
-        isOnline={isOnline}
-        supportsV2={supportsV2}
-        supportsV3={supportsV3}
-        canChatInProject={canChatInProject}
-        savingFile={savingFile}
-        bots={bots}
-        groupChats={groupChats}
-        flows={flows}
-        projects={projects}
-        boundMembers={boundMembers}
-        activeEntity={activeEntity}
-        allConvs={enrichedConvs}
-        effectiveSessionId={effectiveSessionId}
-        openedFile={openedFile}
-        switcherOpen={switcherOpen}
-        projectSwitcherOpen={projectSwitcherOpen}
-        settingsOpen={settingsOpen}
-        historySheetOpen={historySheetOpen}
-        scheduleEditorOpen={scheduleEditorOpen}
-        runInputFlow={runInputFlow}
-        captureSheet={captureSheet}
-        entryMenuTarget={entryMenuTarget}
-        entryDialog={entryDialog}
-        conflictSheetProps={fileEditing.conflictSheetProps}
-        onCloseSwitcher={() => setSwitcherOpen(false)}
-        onSelectMember={(m) => {
-          setActiveEntity({ kind: m.kind, id: m.id });
-          setActiveSessionId(undefined);
-          setSwitcherOpen(false);
-        }}
-        onCloseProjectSwitcher={() => setProjectSwitcherOpen(false)}
-        onSelectProject={(nextId) =>
-          fileEditing.confirmLeaveIfDirty(() => router.replace(`/projects/${encodeURIComponent(nextId)}` as Href))
-        }
-        onChangeCaptureText={(text) => setCaptureSheet((cur) => (cur ? { ...cur, text } : null))}
-        onCloseCapture={() => setCaptureSheet(null)}
-        onSubmitCapture={() => void submitCapture()}
-        onCloseEntryMenu={() => setEntryMenuTarget(null)}
-        onStartRename={(target) => setEntryDialog({ mode: 'rename', entry: target, value: target.name })}
-        onStartMove={(target) =>
-          setEntryDialog({
-            mode: 'move',
-            entry: target,
-            value: target.relPath.includes('/') ? target.relPath.slice(0, target.relPath.lastIndexOf('/')) : '',
-          })
-        }
-        onClearOpenedFile={() => setOpenedFile(null)}
-        onChangeEntryDialog={setEntryDialog}
-        onSubmitEntryDialog={() => void submitEntryDialog()}
-        onCloseSettings={() => setSettingsOpen(false)}
-        onCloseRunInputFlow={() => setRunInputFlow(null)}
-        onCloseScheduleEditor={() => setScheduleEditorOpen(false)}
-        onCloseHistorySheet={() => setHistorySheetOpen(false)}
-        onSelectHistoryConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
-        onCreateFreshSession={() => void handleCreateFreshSession()}
-        canEditFiles={canEdit}
-        onAddFiles={canEdit && isOnline ? handleAddProjectFiles : undefined}
-        audioRecorderOpen={audioRecorderOpen}
-        onOpenAudioRecorder={() => setAudioRecorderOpen(true)}
-        onCloseAudioRecorder={() => setAudioRecorderOpen(false)}
-        uploadingFiles={Boolean(uploadingProgress)}
-        convActions={convActions}
-        onOpenRefFile={openProjectFileFromSheet}
-        onRefreshMetadata={refreshMetadata}
-        onRefreshDir={refreshDir}
-        onNavigateBack={() => router.back()}
-        onPushRoute={(href) => router.push(href)}
-      />
-    </SafeAreaView>
+        <MobileProjectStudioOverlays
+          theme={theme}
+          language={language}
+          activeHostId={activeHostId}
+          cacheFence={cacheFence}
+          relDir={relDir}
+          projectId={projectId}
+          detail={detail}
+          isOwner={Boolean(effectiveAcl?.isOwner)}
+          isOnline={isOnline}
+          supportsV2={supportsV2}
+          supportsV3={supportsV3}
+          canChatInProject={canChatInProject}
+          savingFile={savingFile}
+          bots={bots}
+          groupChats={groupChats}
+          flows={flows}
+          projects={projects}
+          boundMembers={boundMembers}
+          activeEntity={activeEntity}
+          allConvs={enrichedConvs}
+          effectiveSessionId={effectiveSessionId}
+          openedFile={openedFile}
+          switcherOpen={switcherOpen}
+          projectSwitcherOpen={projectSwitcherOpen}
+          settingsOpen={settingsOpen}
+          historySheetOpen={historySheetOpen}
+          scheduleEditorOpen={scheduleEditorOpen}
+          runInputFlow={runInputFlow}
+          captureSheet={captureSheet}
+          entryMenuTarget={entryMenuTarget}
+          entryDialog={entryDialog}
+          conflictSheetProps={fileEditing.conflictSheetProps}
+          onCloseSwitcher={() => setSwitcherOpen(false)}
+          onSelectMember={(m) => {
+            setActiveEntity({ kind: m.kind, id: m.id });
+            setActiveSessionId(undefined);
+            setSwitcherOpen(false);
+          }}
+          onCloseProjectSwitcher={() => setProjectSwitcherOpen(false)}
+          onSelectProject={(nextId) =>
+            fileEditing.confirmLeaveIfDirty(() => router.replace(`/projects/${encodeURIComponent(nextId)}` as Href))
+          }
+          onChangeCaptureText={(text) => setCaptureSheet((cur) => (cur ? { ...cur, text } : null))}
+          onCloseCapture={() => setCaptureSheet(null)}
+          onSubmitCapture={() => void submitCapture()}
+          onCloseEntryMenu={() => setEntryMenuTarget(null)}
+          onStartRename={(target) => setEntryDialog({ mode: 'rename', entry: target, value: target.name })}
+          onStartMove={(target) =>
+            setEntryDialog({
+              mode: 'move',
+              entry: target,
+              value: target.relPath.includes('/') ? target.relPath.slice(0, target.relPath.lastIndexOf('/')) : '',
+            })
+          }
+          onClearOpenedFile={() => setOpenedFile(null)}
+          onChangeEntryDialog={setEntryDialog}
+          onSubmitEntryDialog={() => void submitEntryDialog()}
+          onCloseSettings={() => setSettingsOpen(false)}
+          onCloseRunInputFlow={() => setRunInputFlow(null)}
+          onCloseScheduleEditor={() => setScheduleEditorOpen(false)}
+          onCloseHistorySheet={() => setHistorySheetOpen(false)}
+          onSelectHistoryConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
+          onCreateFreshSession={() => void handleCreateFreshSession()}
+          canEditFiles={canEdit}
+          onAddFiles={canEdit && isOnline ? handleAddProjectFiles : undefined}
+          audioRecorderOpen={audioRecorderOpen}
+          onOpenAudioRecorder={() => setAudioRecorderOpen(true)}
+          onCloseAudioRecorder={() => setAudioRecorderOpen(false)}
+          uploadingFiles={Boolean(uploadingProgress)}
+          convActions={convActions}
+          onOpenRefFile={openProjectFileFromSheet}
+          onRefreshMetadata={refreshMetadata}
+          onRefreshDir={refreshDir}
+          onNavigateBack={() => router.back()}
+          onPushRoute={(href) => router.push(href)}
+        />
+      </SafeAreaView>
+    </MobileProjectSecondaryLockScreen>
   );
 }

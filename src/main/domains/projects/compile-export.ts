@@ -37,6 +37,7 @@ import {
   normalizeProjectRelPath,
   readProjectImmutableDirsSync,
 } from '../../policy/project-scope';
+import { buildEpubBytes } from '../epub-writer';
 import { buildMarkdownDocxBytes } from '../office-docs-docx-writer';
 import {
   escapeExportHtml,
@@ -61,6 +62,7 @@ const MIME_BY_FORMAT: Record<ProjectCompileExportFormat, string> = {
   html: 'text/html; charset=utf-8',
   pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  epub: 'application/epub+zip',
 };
 
 interface LoadedChapter {
@@ -418,6 +420,7 @@ const ALLOWED_OUTPUT_EXTS: Record<ProjectCompileExportFormat, readonly string[]>
   html: ['.html', '.htm'],
   pdf: ['.pdf'],
   docx: ['.docx'],
+  epub: ['.epub'],
 };
 
 export interface CompileProjectDocumentsParams {
@@ -580,6 +583,20 @@ export async function compileProjectDocuments(params: CompileProjectDocumentsPar
       }
       outputBytes = await params.renderHtmlToPdf({ html: fullHtml, title: baseTitle });
     }
+  } else if (params.format === 'epub') {
+    const epubChapters = chapters.map((ch) => ({
+      relPath: ch.relPath,
+      title: ch.title,
+      markdown: ch.bodyContent,
+    }));
+    const bytes = buildEpubBytes({
+      title: baseTitle,
+      includeToc: params.includeToc,
+      chapters: epubChapters,
+      project: params.project,
+      excludedSubdirs: params.excludedSubdirs,
+    });
+    outputBytes = Buffer.from(bytes);
   } else {
     const docxChapters = chapters.map((ch) => ({
       title: ch.title,

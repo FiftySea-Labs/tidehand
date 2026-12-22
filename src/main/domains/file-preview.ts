@@ -6,10 +6,12 @@ import {
   classifyLibraryCategory,
   type LibraryCategory,
   type LibraryPreviewDocxData,
+  type LibraryPreviewEpubData,
   type LibraryPreviewPptxData,
   type LibraryPreviewSheetData,
 } from '../../shared/library';
 import { INLINE_PLAYABLE_VIDEO_MIMES } from '../desktop/preview-protocol';
+import { MAX_EPUB_READ_BYTES, previewEpubBuffer } from './epub-reader';
 import { previewDocxBuffer, previewPptxBuffer, previewSpreadsheetBuffer } from './office-docs-tools';
 
 const INLINE_PLAYABLE_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv']);
@@ -38,6 +40,7 @@ export const MAX_INLINE_BINARY_PREVIEW_BYTES = 15 * 1024 * 1024;
 export const MAX_LOCAL_PDF_PREVIEW_BYTES = 30 * 1024 * 1024;
 export const MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES = 450 * 1024;
 export const MAX_OFFICE_PREVIEW_BYTES = 16 * 1024 * 1024;
+export const MAX_EPUB_PREVIEW_BYTES = MAX_EPUB_READ_BYTES;
 
 export const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = Object.freeze(
   Object.fromEntries(
@@ -51,6 +54,7 @@ export type UnifiedFilePreviewKind =
   | 'image'
   | 'video'
   | 'pdf'
+  | 'epub'
   | 'markdown'
   | 'text'
   | 'html'
@@ -69,6 +73,7 @@ export interface UnifiedFilePreviewBody {
   sheet?: LibraryPreviewSheetData;
   docx?: LibraryPreviewDocxData;
   pptx?: LibraryPreviewPptxData;
+  epub?: LibraryPreviewEpubData;
   blockedExternalCount?: number;
   blockedExternalOrigins?: string[];
   reason?: string;
@@ -87,6 +92,7 @@ export function buildUnifiedFilePreview(
   bytes: Buffer,
   options?: {
     requestedSheet?: string;
+    requestedChapter?: number;
     isRemote?: boolean;
     thumbnail?: boolean;
   },
@@ -96,6 +102,7 @@ export function buildUnifiedFilePreview(
   const isRemote = Boolean(options?.isRemote);
   const thumbnail = Boolean(options?.thumbnail);
   const requestedSheet = options?.requestedSheet;
+  const requestedChapter = options?.requestedChapter;
 
   const maxBinaryBytes = isRemote ? MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES : MAX_INLINE_BINARY_PREVIEW_BYTES;
   const maxTextBytes = thumbnail
@@ -307,6 +314,27 @@ export function buildUnifiedFilePreview(
       return { previewKind: 'pptx', pptx };
     } catch {
       return { previewKind: 'unsupported', reason: 'OFFICE_PREVIEW_FAILED' };
+    }
+  }
+
+  if (ext === '.epub') {
+    if (bytes.byteLength > MAX_EPUB_PREVIEW_BYTES) {
+      return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+    }
+    try {
+      const epub = previewEpubBuffer(new Uint8Array(bytes), {
+        chapter: requestedChapter,
+        maxBlocks: thumbnail ? 8 : isRemote ? 300 : 600,
+        remoteUtf8BudgetBytes: isRemote ? 420_000 : undefined,
+        thumbnail,
+      });
+      return { previewKind: 'epub', epub };
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : 'EPUB_PREVIEW_FAILED';
+      return { previewKind: 'unsupported', reason: code };
     }
   }
 

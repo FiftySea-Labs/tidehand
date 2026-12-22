@@ -33,6 +33,7 @@ import {
   isSensitiveWorkspacePath,
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
+import { MAX_EPUB_READ_BYTES, parseEpubDocument, renderEpubBookToIndexText } from '../epub-reader';
 import {
   MAX_OFFICE_READ_BYTES,
   parseDocxDocument,
@@ -322,6 +323,66 @@ export function expandCompanionParentRelPaths(realRoot: string, relPaths: readon
   return expanded;
 }
 
+function getEpubParsedSidecarPath(dataRoot: string, projectId: string, sha256: string): string {
+  return join(dataRoot, 'projects', projectId, 'sidecars', `${sha256}.epub.json`);
+}
+
+function getOrExtractEpubIndexPayload(params: {
+  dataRoot?: string;
+  projectId: string;
+  realFile: string;
+  sha256: string;
+}): { title?: string; text?: string; chapterCount?: number } | undefined {
+  const { dataRoot, projectId, realFile, sha256 } = params;
+  const cachePath = dataRoot ? getEpubParsedSidecarPath(dataRoot, projectId, sha256) : undefined;
+  if (cachePath && existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        version?: number;
+        title?: string;
+        text?: string;
+        chapterCount?: number;
+      };
+      if (parsed?.version === 1 && typeof parsed.text === 'string') {
+        return { title: parsed.title, text: parsed.text, chapterCount: parsed.chapterCount };
+      }
+    } catch {
+      // Fall through to re-extract.
+    }
+  }
+  try {
+    const raw = new Uint8Array(readFileSync(realFile));
+    const book = parseEpubDocument(raw);
+    let text = renderEpubBookToIndexText(book);
+    if (text.length > MAX_FTS_BODY_CHARS) {
+      text = text.slice(0, MAX_FTS_BODY_CHARS);
+    }
+    if (cachePath) {
+      try {
+        mkdirSync(dirname(cachePath), { recursive: true, mode: 0o700 });
+        writeFileSync(
+          cachePath,
+          JSON.stringify({
+            version: 1,
+            sha256,
+            title: book.title,
+            ...(book.author ? { author: book.author } : {}),
+            toc: book.toc,
+            chapterCount: book.chapters.length,
+            text,
+          }),
+          { mode: 0o600 },
+        );
+      } catch {
+        // Sidecar cache write is best-effort.
+      }
+    }
+    return { title: book.title, text: text || undefined, chapterCount: book.chapters.length };
+  } catch {
+    return undefined;
+  }
+}
+
 function getOfficeParsedSidecarPath(dataRoot: string, projectId: string, sha256: string, ext: string): string {
   const kind = ext === '.pptx' ? 'pptx' : 'docx';
   return join(dataRoot, 'projects', projectId, 'sidecars', `${sha256}.office-${kind}.json`);
@@ -412,6 +473,7 @@ export function prepareIndexPayload(
   const isCsv = ext === '.csv' || ext === '.tsv';
   const isCode = isIndexableCodeExt(ext);
   const isPdf = ext === '.pdf';
+  const isEpub = ext === '.epub';
   const isMedia = MEDIA_EXTS.has(ext);
   const isOfficeDoc = OFFICE_INDEX_EXTS.has(ext);
   const canProbeFallbackText =
@@ -420,6 +482,7 @@ export function prepareIndexPayload(
     !isCsv &&
     !isCode &&
     !isPdf &&
+    !isEpub &&
     !isMedia &&
     !isOfficeDoc &&
     !SHEET_EXTS.has(ext) &&
@@ -606,6 +669,83 @@ export function prepareIndexPayload(
       ...(companionRel ? { sidecarRelPath: companionRel } : {}),
       ...(pageCount ? { pageCount } : {}),
       ...(pdfOcrUpdatedAt !== undefined ? { ocrUpdatedAt: pdfOcrUpdatedAt } : {}),
+      updatedAt: options.nowMs,
+    };
+    return {
+      action: 'upsert',
+      record,
+      fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: fmFtsText, body: ftsBody },
+    };
+  }
+
+  if (isEpub) {
+    const combinedMtime = Math.max(st.mtimeMs, companionMtimeMs);
+    if (
+      !options.force &&
+      existing &&
+      existing.mtimeMs === combinedMtime &&
+      existing.size === st.size &&
+      existing.sidecarRelPath === companionRel &&
+      existing.sha256
+    ) {
+      return { action: 'skip' };
+    }
+    let sha256 = existing?.sha256;
+    if (
+      st.size <= MAX_EPUB_READ_BYTES &&
+      (options.force || !existing || existing.mtimeMs !== combinedMtime || existing.size !== st.size || !sha256)
+    ) {
+      sha256 = sha256Buffer(readFileSync(realFile));
+    }
+    const bodyParts: string[] = [];
+    let fm: Record<string, ProjectFrontmatterValue> | undefined;
+    if (companionAbs) {
+      try {
+        const notesText = readFileSync(companionAbs, 'utf8');
+        fm = parseMarkdownFrontmatterYaml(notesText) ?? parseMarkdownFrontmatter(notesText);
+        bodyParts.push(extractFrontmatterSlices(notesText).body);
+      } catch {
+        // Best effort.
+      }
+    }
+    let epubTitle: string | undefined;
+    let chapterCount: number | undefined;
+    if (sha256 && st.size <= MAX_EPUB_READ_BYTES) {
+      const epubPayload = getOrExtractEpubIndexPayload({
+        dataRoot: options.dataRoot,
+        projectId: project.id,
+        realFile,
+        sha256,
+      });
+      if (epubPayload?.title) epubTitle = epubPayload.title;
+      if (epubPayload?.chapterCount) chapterCount = epubPayload.chapterCount;
+      if (epubPayload?.text) bodyParts.push(epubPayload.text);
+    }
+    const bodyJoined = bodyParts.join('\n\n');
+    const ftsBody = bodyJoined.length > MAX_FTS_BODY_CHARS ? bodyJoined.slice(0, MAX_FTS_BODY_CHARS) : bodyJoined;
+    const recordBody =
+      bodyJoined.length > MAX_RECORD_BODY_CHARS ? bodyJoined.slice(0, MAX_RECORD_BODY_CHARS) : bodyJoined;
+    const fmTokens = flattenFrontmatterTokens(fm) || undefined;
+    const fmFtsText = flattenFrontmatterForFts(fm);
+    const title =
+      typeof fm?.title === 'string' && fm.title.trim()
+        ? fm.title.trim()
+        : epubTitle || name.replace(/\.[^.]+$/, '') || name;
+    const record: ProjectFileIndexRecord = {
+      id: indexRecordId(project.id, cleanRel),
+      projectId: project.id,
+      relPath: cleanRel,
+      name,
+      mtimeMs: combinedMtime,
+      size: st.size,
+      ...(sha256 ? { sha256 } : {}),
+      ext,
+      title,
+      ...(fm ? { frontmatter: fm } : {}),
+      ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
+      ...(recordBody ? { bodyText: recordBody } : {}),
+      ...(companionRel ? { sidecarRelPath: companionRel } : {}),
+      ...(chapterCount ? { pageCount: chapterCount } : {}),
       updatedAt: options.nowMs,
     };
     return {

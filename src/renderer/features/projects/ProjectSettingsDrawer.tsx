@@ -28,6 +28,7 @@ import {
 } from './project-identity';
 import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectPluginsAndLanSection } from './ProjectPluginsAndLanSection';
+import { ProjectSecondaryLockSetting } from './ProjectSecondaryLockGate';
 import { ProjectSharingSection } from './ProjectSharingSection';
 import { ProjectMarkdownEditor } from './editor/ProjectMarkdownEditor';
 
@@ -815,6 +816,11 @@ export function ProjectSettingsDrawer(props: {
                       onChange={(checked) => void togglePrivacyIsolated(checked)}
                     />
                   </div>
+                  <ProjectSecondaryLockSetting
+                    projectId={props.project.id}
+                    projectVersion={props.project.version}
+                    enabled={Boolean(props.project.secondaryLock)}
+                  />
                 </Show>
 
                 <div

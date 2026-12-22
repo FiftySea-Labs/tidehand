@@ -269,4 +269,17 @@ export const enPresets = defineMessages('presets', {
   'presets.scenarioPack.flow.batchChapterContinuity.name': 'Batch Chapter Continuity Audit',
   'presets.scenarioPack.flow.batchChapterContinuity.description':
     'Audit chapters in 04-Chapters/ in parallel against canon memory, world bible, and foreshadowing, then compile a unified continuity report.',
+  'presets.scenarioPack.flow.literatureComparisonMatrix.name': 'Literature Comparison Matrix',
+  'presets.scenarioPack.flow.literatureComparisonMatrix.description':
+    'Synthesize recent papers in 01-Papers and 02-Notes into a structured comparison table.',
+  'presets.scenarioPack.flow.examReviewMistakeQuiz.name': 'Exam Review & Mistake Quiz',
+  'presets.scenarioPack.flow.examReviewMistakeQuiz.description':
+    'Compile core course concepts and weak mistakes into a Socratic exam prep quiz.',
+  'presets.scenarioPack.flow.novelChapterEditorialLoop.name':
+    'Outline → Draft → Human Review → Continuity Check → Polish',
+  'presets.scenarioPack.flow.novelChapterEditorialLoop.description':
+    'Structured chapter drafting and canon-safe editorial loop with explicit human review gate.',
+  'presets.scenarioPack.flow.monthlyReflectionThemeDigest.name': 'Monthly Reflection & Theme Digest',
+  'presets.scenarioPack.flow.monthlyReflectionThemeDigest.description':
+    'Synthesize a month of daily journal entries into recurring themes, energy shifts, and grounded highlights.',
 });

@@ -84,6 +84,10 @@ export interface DesktopAppLockService {
   clearPasscode(input: { currentPasscode: string }): AppLockState;
   unlockBiometric(): Promise<{ unlocked: boolean; cancelled?: boolean; error?: string; state: AppLockState }>;
   unlockPasscode(passcode: string): { unlocked: boolean; state: AppLockState };
+  verifyLocalAuth(input?: {
+    passcode?: string;
+    reason?: string;
+  }): Promise<{ verified: boolean; cancelled?: boolean; error?: string; state: AppLockState }>;
   handleIpcAction(action: string, input: unknown): Promise<HostResponse | undefined>;
 }
 
@@ -619,6 +623,72 @@ export function createDesktopAppLock(deps: DesktopAppLockDeps): DesktopAppLockSe
     return { unlocked: true, state: buildState() };
   }
 
+  /**
+   * Verifies local user identity (biometric/system auth or local passcode) for secondary
+   * gates such as per-project locks without altering whole-app lock state.
+   */
+  async function verifyLocalAuth(input?: {
+    passcode?: string;
+    reason?: string;
+  }): Promise<{ verified: boolean; cancelled?: boolean; error?: string; state: AppLockState }> {
+    if (input?.passcode !== undefined) {
+      if (!secret) {
+        throw new HostError('APP_LOCK_NO_PASSCODE', { reason: 'No local passcode is configured.' });
+      }
+      assertNotRateLimited();
+      const candidate = typeof input.passcode === 'string' ? input.passcode.trim() : '';
+      if (!candidate || !verifyAppLockPasscode(candidate, secret)) {
+        recordFailedPasscodeAttempt();
+      }
+      resetLockout();
+      return { verified: true, state: buildState() };
+    }
+
+    if (biometricInProgress) {
+      return { verified: false, state: buildState() };
+    }
+    const reason =
+      (typeof input?.reason === 'string' && input.reason.trim()) || deps.getUnlockReason?.() || 'Verify your identity';
+    biometricInProgress = true;
+    try {
+      if (deps.evaluateSystemAuth) {
+        const nativeOutcome = await deps.evaluateSystemAuth(reason);
+        if (nativeOutcome.ok) {
+          resetLockout();
+          return { verified: true, state: buildState() };
+        }
+        if (!nativeOutcome.fallback) {
+          return {
+            verified: false,
+            ...(nativeOutcome.cancelled ? { cancelled: true } : {}),
+            ...(nativeOutcome.error ? { error: nativeOutcome.error } : {}),
+            state: buildState(),
+          };
+        }
+      }
+
+      if (probeTouchId() && deps.promptTouchID) {
+        try {
+          await deps.promptTouchID(reason);
+          resetLockout();
+          return { verified: true, state: buildState() };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const cancelled = /cancel/i.test(message);
+          return {
+            verified: false,
+            ...(cancelled ? { cancelled: true } : { error: message }),
+            state: buildState(),
+          };
+        }
+      }
+
+      return { verified: false, error: 'System authentication is unavailable.', state: buildState() };
+    } finally {
+      biometricInProgress = false;
+    }
+  }
+
   async function handleIpcAction(action: string, input: unknown): Promise<HostResponse | undefined> {
     if (!action.startsWith('appLock.')) return undefined;
     const data = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
@@ -658,6 +728,13 @@ export function createDesktopAppLock(deps: DesktopAppLockDeps): DesktopAppLockSe
       }
       if (action === 'appLock.unlockPasscode') {
         const res = unlockPasscode(typeof data.passcode === 'string' ? data.passcode : '');
+        return { ok: true, value: res };
+      }
+      if (action === 'appLock.verifyLocalAuth') {
+        const res = await verifyLocalAuth({
+          ...(typeof data.passcode === 'string' ? { passcode: data.passcode } : {}),
+          ...(typeof data.reason === 'string' ? { reason: data.reason } : {}),
+        });
         return { ok: true, value: res };
       }
       return { ok: false, error: { code: 'UNKNOWN_ACTION', details: { action } } };
@@ -716,6 +793,7 @@ export function createDesktopAppLock(deps: DesktopAppLockDeps): DesktopAppLockSe
     clearPasscode,
     unlockBiometric,
     unlockPasscode,
+    verifyLocalAuth,
     handleIpcAction,
   };
 }

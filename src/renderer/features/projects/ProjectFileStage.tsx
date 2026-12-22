@@ -83,6 +83,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
   const [folderModePickedFor, setFolderModePickedFor] = createSignal<string>();
   const [videoStreamUrl, setVideoStreamUrl] = createSignal<string>();
   const [selectedSheet, setSelectedSheet] = createSignal<string>();
+  const [selectedChapter, setSelectedChapter] = createSignal<number>(1);
   const [relatedOpen, setRelatedOpen] = createSignal(false);
   const [localOutlineOpen, setLocalOutlineOpen] = createSignal(false);
   const outlineOpen = () => props.outlineOpen ?? localOutlineOpen();
@@ -156,6 +157,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
             projectId: props.project.id,
             relPath: props.selection.relPath,
             ...(selectedSheet() ? { sheet: selectedSheet() } : {}),
+            ...(fileQuery.data()?.ext.toLowerCase() === '.epub' ? { chapter: selectedChapter() } : {}),
           }
         : undefined,
     false,
@@ -215,6 +217,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
       setBacklinksOpen(false);
       setVideoStreamUrl(undefined);
       setSelectedSheet(undefined);
+      setSelectedChapter(1);
       setExternalConflict(undefined);
       setKeptDraftBaseSha256(undefined);
       setConflictState(undefined);
@@ -1074,6 +1077,8 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
                           richPreview={richPreviewQuery.data()}
                           selectedSheet={selectedSheet()}
                           onSelectSheet={setSelectedSheet}
+                          selectedChapter={selectedChapter()}
+                          onSelectChapter={setSelectedChapter}
                           analyzingImage={analyzingImage()}
                           onAnalyzeImage={() => void handleAnalyzeOpenImage()}
                           companionNotes={companionNotes}

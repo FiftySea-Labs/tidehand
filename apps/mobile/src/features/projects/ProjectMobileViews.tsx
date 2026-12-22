@@ -225,6 +225,7 @@ export function MobileProjectFileBrowser(props: {
     };
     Alert.alert(t('mobile.projects.compileAndShare'), t('mobile.projects.compileFormatTitle'), [
       { text: t('mobile.projects.compileFormatDocx'), onPress: () => run('docx') },
+      { text: t('mobile.projects.compileFormatEpub'), onPress: () => run('epub') },
       { text: t('mobile.projects.compileFormatHtml'), onPress: () => run('html') },
       { text: t('mobile.projects.compileFormatMd'), onPress: () => run('md') },
       { text: t('common.action.cancel'), style: 'cancel' },

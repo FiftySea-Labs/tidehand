@@ -1,11 +1,17 @@
 import { For, Match, Show, Switch } from 'solid-js';
-import type { LibraryPreviewDocxData, LibraryPreviewPptxData, LibraryPreviewSheetData } from '../../../shared/library';
+import type {
+  LibraryPreviewDocxData,
+  LibraryPreviewEpubData,
+  LibraryPreviewPptxData,
+  LibraryPreviewSheetData,
+} from '../../../shared/library';
 import { usePreferences } from '../../i18n/preferences';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { Icon } from '../../ui/icons';
 import { ProjectMarkdownEditor } from './editor/ProjectMarkdownEditor';
 import type { ProjectFileReadResult } from './live-types';
+import { ProjectEpubPreview } from './ProjectEpubPreview';
 
 export interface ProjectRichPreviewPayload {
   relPath: string;
@@ -13,12 +19,24 @@ export interface ProjectRichPreviewPayload {
   ext: string;
   mimeType: string;
   bytes: number;
-  previewKind: 'image' | 'video' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
+  previewKind:
+    | 'image'
+    | 'video'
+    | 'pdf'
+    | 'epub'
+    | 'markdown'
+    | 'text'
+    | 'html'
+    | 'sheet'
+    | 'docx'
+    | 'pptx'
+    | 'unsupported';
   dataUrl?: string;
   text?: string;
   sheet?: LibraryPreviewSheetData;
   docx?: LibraryPreviewDocxData;
   pptx?: LibraryPreviewPptxData;
+  epub?: LibraryPreviewEpubData;
   reason?: string;
 }
 
@@ -42,6 +60,8 @@ export function ProjectRichPreview(props: {
   richPreview?: ProjectRichPreviewPayload;
   selectedSheet?: string;
   onSelectSheet: (sheet: string) => void;
+  selectedChapter?: number;
+  onSelectChapter?: (chapter: number) => void;
   companionNotesRelPath?: string;
   companionNotesContent?: string;
   notesEditing: boolean;
@@ -403,6 +423,11 @@ export function ProjectRichPreview(props: {
             )}
           </For>
         </div>
+      </Match>
+
+      {/* EPUB 2/3 Chapter Reader */}
+      <Match when={props.richPreview?.previewKind === 'epub' && props.richPreview?.epub}>
+        <ProjectEpubPreview epub={props.richPreview!.epub!} onSelectChapter={(ch) => props.onSelectChapter?.(ch)} />
       </Match>
 
       {/* View-only Image */}

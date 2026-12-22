@@ -99,6 +99,7 @@ import {
   DOCS_MAKE_PPTX_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_READ_DOCX_SPEC,
+  DOCS_READ_EPUB_SPEC,
   DOCS_READ_PPTX_SPEC,
   DOCS_READ_SHEET_SPEC,
   DOCS_RENDER_PDF_SPEC,
@@ -573,6 +574,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         registerSpec(DOCS_READ_SHEET_SPEC);
         registerSpec(DOCS_READ_DOCX_SPEC);
         registerSpec(DOCS_READ_PPTX_SPEC);
+        registerSpec(DOCS_READ_EPUB_SPEC);
       }
       if (!isGroupChannel) {
         for (const spec of CODE_NAV_SPECS) registerSpec(spec);

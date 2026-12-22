@@ -172,7 +172,9 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
           {
             key: 'literature-comparison-matrix',
             name: 'Literature Comparison Matrix',
+            nameKey: 'presets.scenarioPack.flow.literatureComparisonMatrix.name',
             description: 'Synthesize recent papers in 01-Papers and 02-Notes into a structured comparison table.',
+            descriptionKey: 'presets.scenarioPack.flow.literatureComparisonMatrix.description',
             goal: 'Build an evidence-backed multi-paper comparison matrix covering methods, datasets, metrics, and research gaps.',
             output: 'Markdown comparison matrix saved under 02-Notes/ with [p.N] citations.',
             completion: 'All selected literature notes compared with explicit citations and open gaps.',
@@ -409,7 +411,9 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
           {
             key: 'exam-review-mistake-quiz',
             name: 'Exam Review & Mistake Quiz',
+            nameKey: 'presets.scenarioPack.flow.examReviewMistakeQuiz.name',
             description: 'Compile core course concepts and weak mistakes into a Socratic exam prep quiz.',
+            descriptionKey: 'presets.scenarioPack.flow.examReviewMistakeQuiz.description',
             goal: 'Prepare a targeted exam review sheet and Socratic self-test quiz from 01-Courses/ and 03-Mistakes/.',
             output: 'Concise exam review summary and interactive practice questions with hidden solution hints.',
             completion: 'All weak mistake cards and core lecture formulas covered with citations.',
@@ -700,7 +704,9 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
           {
             key: 'novel-chapter-editorial-loop',
             name: 'Outline → Draft → Human Review → Continuity Check → Polish',
+            nameKey: 'presets.scenarioPack.flow.novelChapterEditorialLoop.name',
             description: 'Structured chapter drafting and canon-safe editorial loop with explicit human review gate.',
+            descriptionKey: 'presets.scenarioPack.flow.novelChapterEditorialLoop.description',
             goal: 'Take a chapter from beat outline through drafting, human review approval, continuity verification, and final prose polish.',
             output: 'Revised chapter draft in 04-Chapters/ plus continuity verification checklist.',
             completion: 'Human reviewer approved the draft, continuity checks passed, and prose is polished.',
@@ -1004,8 +1010,10 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
           {
             key: 'monthly-reflection-theme-digest',
             name: 'Monthly Reflection & Theme Digest',
+            nameKey: 'presets.scenarioPack.flow.monthlyReflectionThemeDigest.name',
             description:
               'Synthesize a month of daily journal entries into recurring themes, energy shifts, and grounded highlights.',
+            descriptionKey: 'presets.scenarioPack.flow.monthlyReflectionThemeDigest.description',
             goal: 'Draft an evidence-backed monthly reflection from 01-Daily/ entries citing specific dates without inventing events.',
             output: 'Monthly reflection note saved under 03-Reviews/.',
             completion:

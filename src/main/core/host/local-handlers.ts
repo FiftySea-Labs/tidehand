@@ -462,7 +462,13 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
       if (!project) throw new HostError('PROJECT_NOT_FOUND', { projectId });
       const rawFormat = typeof input.format === 'string' ? input.format.trim() : 'docx';
-      if (rawFormat !== 'md' && rawFormat !== 'html' && rawFormat !== 'pdf' && rawFormat !== 'docx') {
+      if (
+        rawFormat !== 'md' &&
+        rawFormat !== 'html' &&
+        rawFormat !== 'pdf' &&
+        rawFormat !== 'docx' &&
+        rawFormat !== 'epub'
+      ) {
         throw new HostError('INVALID_FIELD', { field: 'format' });
       }
       const relPaths = Array.isArray(input.relPaths)

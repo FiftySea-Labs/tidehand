@@ -294,6 +294,7 @@ const STEP_LABEL_REGISTRY = new Map<string, ToolStepLabelFormatter>([
   ['docs_read_sheet', () => 'Read spreadsheet'],
   ['docs_read_docx', () => 'Read Word document'],
   ['docs_read_pptx', () => 'Read PowerPoint deck'],
+  ['docs_read_epub', () => 'Read EPUB ebook'],
   ['docs_make_xlsx', () => 'Create Excel spreadsheet'],
   ['docs_make_docx', () => 'Create Word document'],
   ['docs_make_pptx', () => 'Create PowerPoint deck'],

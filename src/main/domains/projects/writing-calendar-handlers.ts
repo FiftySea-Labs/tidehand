@@ -14,7 +14,7 @@ import type { ProjectIndexer } from './indexer';
 import type { ProjectCallerAccess } from './search-media-handlers';
 import { getProjectWordCountSummary, listProjectTimeline } from './word-count-and-timeline';
 
-const VALID_COMPILE_FORMATS = new Set<ProjectCompileExportFormat>(['md', 'html', 'pdf', 'docx']);
+const VALID_COMPILE_FORMATS = new Set<ProjectCompileExportFormat>(['md', 'html', 'pdf', 'docx', 'epub']);
 
 export interface ProjectWritingCalendarHandlerDeps {
   store: Store;
@@ -60,7 +60,7 @@ export function createProjectWritingAndCalendarHandlers(deps: ProjectWritingCale
       const access = deps.resolveCallerAccess(input, project.id);
       const rawFormat = optionalText(input.format, 'format', 16) ?? 'md';
       if (!VALID_COMPILE_FORMATS.has(rawFormat as ProjectCompileExportFormat)) {
-        throw new HostError('INVALID_FIELD', { field: 'format', reason: 'Expected md, html, pdf, or docx.' });
+        throw new HostError('INVALID_FIELD', { field: 'format', reason: 'Expected md, html, pdf, docx, or epub.' });
       }
       const format = rawFormat as ProjectCompileExportFormat;
       const outputRelPath = optionalText(input.outputRelPath, 'outputRelPath', 600);

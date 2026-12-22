@@ -1,16 +1,26 @@
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import type { ProjectPdfHighlightRect } from '../../../shared/projects';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
+import {
+  extractNormalizedSelectionRects,
+  ProjectPdfAnnotationsPanel,
+  ProjectPdfColorSwatches,
+  useProjectPdfAnnotations,
+} from './ProjectPdfAnnotationsPanel';
+import {
+  OutlineList,
+  PdfPageCanvas,
+  type PdfjsDocProxy,
+  type PdfjsRuntimeModule,
+  type ProjectPdfOutlineItem,
+} from './ProjectPdfPageCanvas';
 
-export interface ProjectPdfOutlineItem {
-  title: string;
-  page: number;
-  children?: ProjectPdfOutlineItem[];
-}
+export type { ProjectPdfOutlineItem };
 
 export interface ProjectPdfReaderProps {
   projectId: string;
@@ -45,47 +55,6 @@ export function normalizePdfSelectionText(raw: string): string {
   return collapsed.replace(CJK_INTER_SPACE_RE, '$1$2').replace(CJK_INTER_SPACE_RE, '$1$2');
 }
 
-interface PdfjsViewport {
-  width: number;
-  height: number;
-  scale: number;
-}
-
-interface PdfjsPageProxy {
-  getViewport(params: { scale: number }): PdfjsViewport;
-  render(params: { canvasContext: CanvasRenderingContext2D; viewport: PdfjsViewport }): {
-    promise: Promise<void>;
-    cancel?(): void;
-  };
-  getTextContent(): Promise<{ items: Array<{ str?: string }> }>;
-  cleanup?(): void;
-}
-
-interface PdfjsDocProxy {
-  numPages: number;
-  getPage(pageNum: number): Promise<PdfjsPageProxy>;
-  getOutline(): Promise<Array<{ title?: string; dest?: string | unknown[] | null; items?: unknown[] }> | null>;
-  getDestination(id: string): Promise<unknown[] | null>;
-  getPageIndex(ref: unknown): Promise<number>;
-  cleanup?(): Promise<void> | void;
-}
-
-interface PdfjsRuntimeModule {
-  GlobalWorkerOptions?: { workerSrc?: string };
-  getDocument(params: Record<string, unknown>): {
-    promise: Promise<PdfjsDocProxy>;
-    destroy?(): Promise<void> | void;
-  };
-  TextLayer?: new (params: {
-    textContentSource: unknown;
-    container: HTMLElement;
-    viewport: PdfjsViewport;
-  }) => {
-    render(): Promise<void>;
-    cancel?(): void;
-  };
-}
-
 function isJsdomEnvironment(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return true;
   return /jsdom/i.test(navigator.userAgent);
@@ -118,227 +87,10 @@ function resolveLocalPdfjsDirUrl(subDir: 'cmaps' | 'standard_fonts'): string | u
 interface SelectionPopoverState {
   quote: string;
   page: number;
+  rects: ProjectPdfHighlightRect[];
   left: number;
   top: number;
   placement: 'above' | 'below';
-}
-
-function PdfPageCanvas(props: {
-  pageNumber: number;
-  doc: PdfjsDocProxy;
-  scale: number;
-  active: boolean;
-  baseWidth: number;
-  baseHeight: number;
-  pulsing: boolean;
-  findQuery: string;
-  onMountEl: (page: number, el: HTMLDivElement | undefined) => void;
-}) {
-  let canvasEl: HTMLCanvasElement | undefined;
-  let textLayerEl: HTMLDivElement | undefined;
-  const [intrinsicSize, setIntrinsicSize] = createSignal<{ width: number; height: number }>();
-  const [textLayerVersion, setTextLayerVersion] = createSignal(0);
-
-  const dims = createMemo(() => {
-    const base = intrinsicSize() ?? { width: props.baseWidth, height: props.baseHeight };
-    return {
-      width: Math.max(120, Math.floor(base.width * props.scale)),
-      height: Math.max(160, Math.floor(base.height * props.scale)),
-    };
-  });
-
-  createEffect(
-    () => ({
-      doc: props.doc,
-      pageNum: props.pageNumber,
-      scale: props.scale,
-      active: props.active,
-    }),
-    ({ doc, pageNum, scale, active }) => {
-      if (!active) return;
-      let cancelled = false;
-      let renderTask: { promise: Promise<void>; cancel?(): void } | undefined;
-      let textLayerInstance: { render(): Promise<void>; cancel?(): void } | undefined;
-
-      void (async () => {
-        try {
-          const pdfjs = await loadPdfjsBrowserRuntime();
-          const page = await doc.getPage(pageNum);
-          if (cancelled) return;
-
-          const baseVp = page.getViewport({ scale: 1 });
-          setIntrinsicSize({ width: baseVp.width, height: baseVp.height });
-
-          const viewport = page.getViewport({ scale });
-          const cssW = Math.max(120, Math.floor(viewport.width));
-          const cssH = Math.max(160, Math.floor(viewport.height));
-
-          const canvas = canvasEl;
-          if (!canvas) return;
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          canvas.width = Math.max(1, Math.round(cssW * dpr));
-          canvas.height = Math.max(1, Math.round(cssH * dpr));
-          canvas.style.width = `${cssW}px`;
-          canvas.style.height = `${cssH}px`;
-
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return;
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, cssW, cssH);
-
-          renderTask = page.render({ canvasContext: ctx, viewport });
-          await renderTask.promise;
-          if (cancelled) return;
-
-          if (textLayerEl && pdfjs.TextLayer) {
-            textLayerEl.innerHTML = '';
-            const scaleStr = String(viewport.scale);
-            textLayerEl.style.setProperty('--scale-factor', scaleStr);
-            textLayerEl.style.setProperty('--total-scale-factor', scaleStr);
-            textLayerEl.style.setProperty('--scale-round-x', '1px');
-            textLayerEl.style.setProperty('--scale-round-y', '1px');
-            const textContent = await page.getTextContent();
-            if (cancelled) return;
-            textLayerInstance = new pdfjs.TextLayer({
-              textContentSource: textContent,
-              container: textLayerEl,
-              viewport,
-            });
-            await textLayerInstance.render();
-            if (cancelled) return;
-
-            const endOfContent = document.createElement('div');
-            endOfContent.className = 'endOfContent';
-            textLayerEl.append(endOfContent);
-            setTextLayerVersion((v) => v + 1);
-          }
-        } catch {
-          // Ignore cancelled renders on rapid scroll/zoom.
-        }
-      })();
-
-      return () => {
-        cancelled = true;
-        try {
-          renderTask?.cancel?.();
-        } catch {
-          // Ignore cancel error.
-        }
-        try {
-          textLayerInstance?.cancel?.();
-        } catch {
-          // Ignore cancel error.
-        }
-      };
-    },
-  );
-
-  // Highlight matching text spans during in-PDF find (supporting multi-span CJK/phrase hits).
-  createEffect(
-    () => ({
-      q: normalizePdfSelectionText(props.findQuery).toLowerCase(),
-      version: textLayerVersion(),
-      active: props.active,
-    }),
-    ({ q, active }) => {
-      if (!active || !textLayerEl) return;
-      const spans = Array.from(textLayerEl.querySelectorAll<HTMLSpanElement>('span'));
-      for (const span of spans) span.classList.remove('is-find-match');
-      if (!q || spans.length === 0) return;
-
-      let matchedDirect = false;
-      for (const span of spans) {
-        const text = normalizePdfSelectionText(span.textContent ?? '').toLowerCase();
-        if (text.includes(q)) {
-          span.classList.add('is-find-match');
-          matchedDirect = true;
-        }
-      }
-      if (matchedDirect) return;
-
-      // Cross-span phrase highlight fallback (common in CJK PDFs where words split across spans).
-      const segments: Array<{ span: HTMLSpanElement; start: number; end: number }> = [];
-      let combined = '';
-      for (const span of spans) {
-        const raw = (span.textContent ?? '').trim();
-        if (!raw) continue;
-        const start = combined.length;
-        combined += raw.toLowerCase();
-        segments.push({ span, start, end: combined.length });
-      }
-      const needleCompact = q.replace(/\s+/g, '');
-      if (!needleCompact) return;
-      let idx = combined.indexOf(needleCompact);
-      while (idx >= 0) {
-        const end = idx + needleCompact.length;
-        for (const seg of segments) {
-          if (seg.end > idx && seg.start < end) seg.span.classList.add('is-find-match');
-        }
-        idx = combined.indexOf(needleCompact, idx + needleCompact.length);
-      }
-    },
-  );
-
-  let stopSelectingListeners: (() => void) | undefined;
-  onCleanup(() => stopSelectingListeners?.());
-
-  function handleTextLayerMouseDown() {
-    if (!textLayerEl) return;
-    stopSelectingListeners?.();
-    const layer = textLayerEl;
-    layer.classList.add('selecting');
-    const clear = () => {
-      layer.classList.remove('selecting');
-      window.removeEventListener('mouseup', clear);
-      window.removeEventListener('blur', clear);
-      window.removeEventListener('dragend', clear);
-      stopSelectingListeners = undefined;
-    };
-    stopSelectingListeners = clear;
-    window.addEventListener('mouseup', clear);
-    window.addEventListener('blur', clear);
-    window.addEventListener('dragend', clear);
-  }
-
-  return (
-    <div
-      ref={(el) => props.onMountEl(props.pageNumber, el)}
-      class={['project-pdf-page', { 'is-pulsing': props.pulsing }]}
-      data-page={props.pageNumber}
-      style={{ width: `${dims().width}px`, height: `${dims().height}px` }}
-    >
-      <Show when={props.active} fallback={<div class="project-pdf-page-placeholder">{`p.${props.pageNumber}`}</div>}>
-        <canvas ref={canvasEl} class="project-pdf-canvas" />
-        <div ref={textLayerEl} class="project-pdf-text-layer" onMouseDown={handleTextLayerMouseDown} />
-      </Show>
-      <span class={['project-pdf-page-badge', { 'is-pulsing': props.pulsing }]}>{props.pageNumber}</span>
-    </div>
-  );
-}
-
-function OutlineList(props: {
-  items: readonly ProjectPdfOutlineItem[];
-  depth?: number;
-  onJump: (page: number) => void;
-}) {
-  const depth = () => props.depth ?? 0;
-  return (
-    <ul class="project-pdf-outline-list" style={{ 'padding-left': depth() > 0 ? '12px' : '0' }}>
-      <For each={props.items}>
-        {(item) => (
-          <li>
-            <button type="button" class="project-pdf-outline-item" onClick={() => props.onJump(item.page)}>
-              <span class="project-pdf-outline-title">{item.title}</span>
-              <span class="project-pdf-outline-page">{item.page}</span>
-            </button>
-            <Show when={item.children && item.children.length > 0}>
-              <OutlineList items={item.children!} depth={depth() + 1} onJump={props.onJump} />
-            </Show>
-          </li>
-        )}
-      </For>
-    </ul>
-  );
 }
 
 /**
@@ -364,7 +116,12 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
     height: 792,
   });
   const [outlineOpen, setOutlineOpen] = createSignal(false);
+  const [drawerTab, setDrawerTab] = createSignal<'outline' | 'annotations'>('outline');
   const [outline, setOutline] = createSignal<ProjectPdfOutlineItem[]>([]);
+  const pdfAnn = useProjectPdfAnnotations({
+    projectId: () => props.projectId,
+    relPath: () => props.relPath,
+  });
   const [lowTextPages, setLowTextPages] = createSignal<number[]>([]);
   const [isScannedSuspected, setIsScannedSuspected] = createSignal(false);
   const [ocrProgress, setOcrProgress] = createSignal<{ done: number; total: number }>();
@@ -747,16 +504,17 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
     if (rect.width === 0 && rect.height === 0) return;
 
     const scrollTopOffset = Math.max(42, (scrollEl()?.getBoundingClientRect().top ?? rootRect.top + 42) - rootRect.top);
-    const halfMargin = Math.min(168, Math.max(84, Math.floor(rootRect.width / 2) - 8));
+    const halfMargin = Math.min(188, Math.max(84, Math.floor(rootRect.width / 2) - 8));
     const rawCenter = rect.left - rootRect.left + rect.width / 2;
     const left = Math.max(halfMargin, Math.min(rootRect.width - halfMargin, rawCenter));
+    const rects = extractNormalizedSelectionRects(range, pageEl);
     const spaceAbove = rect.top - rootRect.top - scrollTopOffset;
     if (spaceAbove < 46) {
       const top = Math.max(scrollTopOffset + 6, Math.min(rootRect.height - 48, rect.bottom - rootRect.top + 8));
-      setSelectionPopover({ quote: quote.slice(0, 1200), page: pageNum, left, top, placement: 'below' });
+      setSelectionPopover({ quote: quote.slice(0, 1200), page: pageNum, rects, left, top, placement: 'below' });
     } else {
       const top = Math.max(scrollTopOffset + 44, rect.top - rootRect.top - 8);
-      setSelectionPopover({ quote: quote.slice(0, 1200), page: pageNum, left, top, placement: 'above' });
+      setSelectionPopover({ quote: quote.slice(0, 1200), page: pageNum, rects, left, top, placement: 'above' });
     }
   }
 
@@ -1030,16 +788,52 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
       <div class="project-pdf-body">
         <Show when={outlineOpen()}>
           <aside class="project-pdf-outline-drawer">
+            <div class="project-pdf-drawer-tabs">
+              <button
+                type="button"
+                class={['project-pdf-drawer-tab', { 'is-active': drawerTab() === 'outline' }]}
+                onClick={() => setDrawerTab('outline')}
+              >
+                {t('desktop.projects.pdfOutline')}
+              </button>
+              <button
+                type="button"
+                class={['project-pdf-drawer-tab', { 'is-active': drawerTab() === 'annotations' }]}
+                onClick={() => setDrawerTab('annotations')}
+              >
+                {t('desktop.projects.pdfAnnotationsTab')}
+                <Show when={pdfAnn.annotations().length > 0}>
+                  <span class="project-pdf-drawer-count">{pdfAnn.annotations().length}</span>
+                </Show>
+              </button>
+            </div>
             <Show
-              when={outline().length > 0}
-              fallback={<p class="sidebar-empty">{t('desktop.projects.pdfNoOutline')}</p>}
+              when={drawerTab() === 'outline'}
+              fallback={
+                <ProjectPdfAnnotationsPanel
+                  annotations={pdfAnn.annotations()}
+                  activeId={pdfAnn.activeId()}
+                  canWrite={props.canWrite}
+                  onJump={(ann) => {
+                    pdfAnn.setActiveId(ann.id);
+                    jumpToPage(ann.page, true);
+                  }}
+                  onUpdate={pdfAnn.updateHighlight}
+                  onDelete={pdfAnn.deleteHighlight}
+                />
+              }
             >
-              <OutlineList
-                items={outline()}
-                onJump={(pg) => {
-                  jumpToPage(pg, true);
-                }}
-              />
+              <Show
+                when={outline().length > 0}
+                fallback={<p class="sidebar-empty">{t('desktop.projects.pdfNoOutline')}</p>}
+              >
+                <OutlineList
+                  items={outline()}
+                  onJump={(pg) => {
+                    jumpToPage(pg, true);
+                  }}
+                />
+              </Show>
             </Show>
           </aside>
         </Show>
@@ -1078,6 +872,15 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
                       baseHeight={basePageSize().height}
                       pulsing={pulsingPage() === pageNum}
                       findQuery={findOpen() ? findQuery() : ''}
+                      normalizeText={normalizePdfSelectionText}
+                      loadPdfjs={loadPdfjsBrowserRuntime}
+                      annotations={pdfAnn.byPage().get(pageNum)}
+                      activeAnnotationId={pdfAnn.activeId()}
+                      onSelectAnnotation={(ann) => {
+                        pdfAnn.setActiveId(ann.id);
+                        setDrawerTab('annotations');
+                        setOutlineOpen(true);
+                      }}
                       onMountEl={(pg, el) => {
                         if (el) pageEls.set(pg, el);
                         else pageEls.delete(pg);
@@ -1106,6 +909,15 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
             style={{ left: `${pop().left}px`, top: `${pop().top}px` }}
             onMouseDown={(e) => e.preventDefault()}
           >
+            <Show when={props.canWrite && pop().rects.length > 0}>
+              <ProjectPdfColorSwatches
+                onPick={(color) => {
+                  const cur = pop();
+                  clearBrowserSelection();
+                  void pdfAnn.createHighlight({ page: cur.page, color, rects: cur.rects, quote: cur.quote });
+                }}
+              />
+            </Show>
             <button
               type="button"
               class="project-pdf-selection-btn"

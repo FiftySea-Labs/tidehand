@@ -12,6 +12,7 @@ export type FileViewStrategy =
   | 'markdown'
   | 'html'
   | 'pdf'
+  | 'epub'
   | 'image'
   | 'video'
   | 'audio'
@@ -258,6 +259,7 @@ export const BUILTIN_FILE_FORMAT_DESCRIPTORS: readonly FileFormatDescriptor[] = 
 
   // View-only documents & rich media
   viewDesc('.pdf', 'pdf'),
+  viewDesc('.epub', 'epub'),
   viewDesc('.docx', 'office_doc'),
   viewDesc('.doc', 'office_doc'),
   viewDesc('.pptx', 'office_doc'),

@@ -5,11 +5,24 @@ import { SafeModal } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
 import { createModalTransitionController, type ModalTransitionController } from '../ui/modalTransition';
-import type { MobileProjectDirResponse, MobileProjectFileEntry, MobileProjectSummary } from './projectClient';
+import type {
+  MobileProjectDirResponse,
+  MobileProjectDocumentTemplate,
+  MobileProjectFileEntry,
+  MobileProjectSummary,
+} from './projectClient';
 import { MobileProjectDirectoryPickerContent } from './MobileProjectDirectoryPickerSheet';
 
 export type MobileProjectEntryDialogState =
-  | { mode: 'create'; kind: 'md' | 'thesis' | 'csv' | 'folder'; value: string }
+  | {
+      mode: 'create';
+      kind: 'md' | 'thesis' | 'csv' | 'folder';
+      value: string;
+      templateId?: string;
+      templateDir?: string;
+      templateOnExists?: 'error' | 'open_or_append';
+      templateLabel?: string;
+    }
   | { mode: 'rename'; entry: MobileProjectFileEntry; value: string }
   | { mode: 'move'; entry: MobileProjectFileEntry; value: string }
   | null;
@@ -41,6 +54,7 @@ export function MobileProjectModals(props: {
   onListDir?: (relDir: string) => Promise<MobileProjectDirResponse>;
   onDeleteEntry: (entry: MobileProjectFileEntry) => void;
   entryDialog: MobileProjectEntryDialogState;
+  documentTemplates?: readonly MobileProjectDocumentTemplate[];
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
   onSubmitEntryDialog: () => void;
   onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
@@ -427,36 +441,68 @@ export function MobileProjectModals(props: {
                       {(
                         [
                           ['md', 'mobile.projects.newMarkdown', 'note.md'],
-                          ['thesis', 'mobile.projects.newThesis', 'thesis.md'],
                           ['csv', 'mobile.projects.newCsv', 'table.csv'],
                           ['folder', 'mobile.projects.newFolder', 'New-Folder'],
                         ] as const
-                      ).map(([k, labelKey, defaultName]) => (
-                        <Pressable
-                          key={k}
-                          onPress={() =>
-                            props.onChangeEntryDialog({
-                              mode: 'create',
-                              kind: k,
-                              value: defaultName,
-                            })
-                          }
-                          style={[
-                            styles.chipBtn,
-                            {
-                              borderColor: theme.colors.border,
-                              backgroundColor:
-                                props.entryDialog?.mode === 'create' && props.entryDialog.kind === k
-                                  ? theme.colors.selected
-                                  : theme.colors.surfaceL2,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.chipText, { color: theme.colors.text }]}>
-                            {tMobile(language, labelKey)}
-                          </Text>
-                        </Pressable>
-                      ))}
+                      ).map(([k, labelKey, defaultName]) => {
+                        const isActive =
+                          props.entryDialog?.mode === 'create' &&
+                          !props.entryDialog.templateId &&
+                          props.entryDialog.kind === k;
+                        return (
+                          <Pressable
+                            key={k}
+                            onPress={() =>
+                              props.onChangeEntryDialog({
+                                mode: 'create',
+                                kind: k,
+                                value: defaultName,
+                              })
+                            }
+                            style={[
+                              styles.chipBtn,
+                              {
+                                borderColor: theme.colors.border,
+                                backgroundColor: isActive ? theme.colors.selected : theme.colors.surfaceL2,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.chipText, { color: theme.colors.text }]}>
+                              {tMobile(language, labelKey)}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                      {(props.documentTemplates ?? []).map((tpl) => {
+                        const isActive =
+                          props.entryDialog?.mode === 'create' && props.entryDialog.templateId === tpl.id;
+                        return (
+                          <Pressable
+                            key={`tpl:${tpl.id}`}
+                            testID={`projectFiles.createTemplate.${tpl.id}`}
+                            onPress={() =>
+                              props.onChangeEntryDialog({
+                                mode: 'create',
+                                kind: 'md',
+                                value: '',
+                                templateId: tpl.id,
+                                templateDir: tpl.defaultDir,
+                                templateOnExists: tpl.onExists,
+                                templateLabel: tpl.label,
+                              })
+                            }
+                            style={[
+                              styles.chipBtn,
+                              {
+                                borderColor: theme.colors.border,
+                                backgroundColor: isActive ? theme.colors.selected : theme.colors.surfaceL2,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.chipText, { color: theme.colors.text }]}>{tpl.label}</Text>
+                          </Pressable>
+                        );
+                      })}
                     </View>
                   </>
                 ) : null}

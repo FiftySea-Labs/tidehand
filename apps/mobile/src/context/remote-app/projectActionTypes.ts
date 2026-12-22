@@ -23,6 +23,9 @@ import type {
   MobileProjectBatchImageOcrResult,
   MobileProjectHtmlRenderResult,
   MobileProjectOcrPdfPagesResult,
+  MobileProjectPdfAnnotation,
+  MobileProjectPdfHighlightColor,
+  MobileProjectPdfHighlightRect,
   MobileProjectPdfInfoResult,
   MobileProjectRichPreviewResult,
   MobileProjectThumbResult,
@@ -77,6 +80,8 @@ export interface ProjectRemoteAppActions {
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
+    templateId?: string;
+    templateVars?: Record<string, string>;
     onExists?: 'error' | 'open_or_append';
   }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }>;
   appendProjectFile: (params: {
@@ -155,7 +160,36 @@ export interface ProjectRemoteAppActions {
     projectId: string;
     relPath: string;
     sheet?: string;
+    chapter?: number;
   }) => Promise<MobileProjectRichPreviewResult>;
+  listProjectPdfAnnotations: (
+    projectId: string,
+    relPath: string,
+  ) => Promise<{ relPath: string; sha256: string; annotations: MobileProjectPdfAnnotation[] }>;
+  upsertProjectPdfAnnotation: (params: {
+    projectId: string;
+    relPath: string;
+    annotation: {
+      id?: string;
+      page: number;
+      color: MobileProjectPdfHighlightColor;
+      rects: MobileProjectPdfHighlightRect[];
+      quote: string;
+      note?: string;
+    };
+    syncToCompanionNotes?: boolean;
+  }) => Promise<{
+    relPath: string;
+    sha256: string;
+    annotation: MobileProjectPdfAnnotation;
+    annotations: MobileProjectPdfAnnotation[];
+    syncedCompanionRelPath?: string;
+  }>;
+  deleteProjectPdfAnnotation: (params: {
+    projectId: string;
+    relPath: string;
+    annotationId: string;
+  }) => Promise<{ relPath: string; sha256: string; deleted: boolean; annotations: MobileProjectPdfAnnotation[] }>;
   renderProjectHtml: (params: {
     projectId: string;
     relPath: string;
@@ -198,6 +232,9 @@ export interface ProjectRemoteAppActions {
     inboxDir?: string;
     immutableDirs?: string[];
     autoRolloverEnabled?: boolean;
+    privacyIsolated?: boolean;
+    revokeExistingShares?: boolean;
+    secondaryLock?: boolean;
   }) => Promise<{ project: MobileProjectSummary }>;
   archiveProject: (params: { projectId: string; archived: boolean }) => Promise<{ project: MobileProjectSummary }>;
   deleteProject: (params: { projectId: string; removeMetadataDir?: boolean }) => Promise<{ deleted: boolean }>;

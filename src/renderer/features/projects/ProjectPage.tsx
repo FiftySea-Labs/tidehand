@@ -29,6 +29,12 @@ import { ProjectIdentityBadge } from './ProjectIdentityBadge';
 import { ProjectLeftRail } from './ProjectLeftRail';
 import { ProjectSchedulesView } from './ProjectSchedulesView';
 import { ProjectSearchModal } from './ProjectSearchModal';
+import {
+  clearAllUnlockedProjectsInSession,
+  isProjectUnlockedInSession,
+  lockProjectInSession,
+  ProjectSecondaryLockGate,
+} from './ProjectSecondaryLockGate';
 import { ProjectSettingsDrawer } from './ProjectSettingsDrawer';
 import { SlidingSegmentedControl } from './SlidingSegmentedControl';
 import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from './project-conversations';
@@ -152,6 +158,10 @@ export function ProjectPage(props: {
             }
           | undefined;
         if (!rt) return;
+        if (rt.kind === 'app_lock_state' && (rt as { state?: { locked?: boolean } }).state?.locked) {
+          clearAllUnlockedProjectsInSession();
+          return;
+        }
         let delta: ProjectFsDeltaEvent | undefined;
         if (rt.kind === 'project_fs_changed' && rt.projectId === projectId) {
           delta = {
@@ -606,6 +616,8 @@ export function ProjectPage(props: {
   const pendingProposalCount = () => pendingProposals.data()?.proposals?.length ?? 0;
 
   const currentProject = () => detail.data()?.project ?? props.project;
+  const isSecondaryLocked = () =>
+    Boolean(currentProject().secondaryLock) && !isProjectUnlockedInSession(currentProject().id);
   const leadBot = () => props.bots.find((b) => b.id === currentProject().leadBotId);
   const allProjects = () => props.projects ?? [props.project];
 
@@ -620,236 +632,200 @@ export function ProjectPage(props: {
   ]);
 
   return (
-    <main id="main-content" class={['project-shell', { 'is-zen': zenMode() }]} tabindex={-1}>
-      <Show when={zenMode()}>
-        <button
-          type="button"
-          class="project-zen-exit-pill"
-          title={t('desktop.projects.zenModeExit')}
-          onClick={exitZenMode}
-        >
-          <Icon name="close" size="xs" />
-          <span>{t('desktop.projects.zenModeExit')}</span>
-        </button>
-      </Show>
-      <header class="project-header">
-        <div class="project-header-left">
+    <Show
+      when={!isSecondaryLocked()}
+      fallback={<ProjectSecondaryLockGate projectId={currentProject().id} projectName={currentProject().name} />}
+    >
+      <main id="main-content" class={['project-shell', { 'is-zen': zenMode() }]} tabindex={-1}>
+        <Show when={zenMode()}>
           <button
-            ref={switcherBtnRef}
             type="button"
-            class="project-switcher-trigger"
-            aria-expanded={switcherOpen() ? 'true' : 'false'}
-            title={t('desktop.projects.switchProject')}
-            onClick={() => setSwitcherOpen((v) => !v)}
+            class="project-zen-exit-pill"
+            title={t('desktop.projects.zenModeExit')}
+            onClick={exitZenMode}
           >
-            <ProjectIdentityBadge
-              projectId={currentProject().id}
-              icon={currentProject().icon}
-              color={currentProject().color}
-              templateId={currentProject().templateId}
-              leadBot={leadBot()}
-              status={pendingConsents() > 0 ? 'pending' : 'idle'}
-              size="sm"
-            />
-            <span class="project-title-name">{currentProject().name}</span>
-            <Show
-              when={
-                props.project.folderLabel &&
-                props.project.folderLabel.toLowerCase().replace(/[-_\s]+/g, '') !==
-                  currentProject()
-                    .name.toLowerCase()
-                    .replace(/[-_\s]+/g, '')
-              }
-            >
-              <span class="project-title-sep">·</span>
-              <span class="project-title-folder">{props.project.folderLabel}</span>
-            </Show>
-            <Icon name="down" size="xs" />
+            <Icon name="close" size="xs" />
+            <span>{t('desktop.projects.zenModeExit')}</span>
           </button>
-
-          <AnchoredMenuPortal
-            open={switcherOpen()}
-            anchorEl={switcherBtnRef}
-            align="start"
-            minWidth={248}
-            class="project-portal-menu"
-            onClose={() => setSwitcherOpen(false)}
-          >
-            <For each={allProjects()}>
-              {(prj) => (
-                <button
-                  type="button"
-                  class={['project-popover-item', { 'is-selected': prj.id === props.project.id }]}
-                  onClick={() => {
-                    setSwitcherOpen(false);
-                    if (prj.id !== props.project.id) runWithUnsavedGuard(() => go(`projects/${prj.id}`));
-                  }}
-                >
-                  <ProjectIdentityBadge
-                    projectId={prj.id}
-                    icon={prj.icon}
-                    color={prj.color}
-                    templateId={prj.templateId}
-                    size="sm"
-                  />
-                  <span class="project-tree-name">{prj.name}</span>
-                  <Show when={prj.id === props.project.id}>
-                    <Icon name="check" size="xs" />
-                  </Show>
-                </button>
-              )}
-            </For>
-            <div class="project-popover-divider" />
+        </Show>
+        <header class="project-header">
+          <div class="project-header-left">
             <button
+              ref={switcherBtnRef}
               type="button"
-              class="project-popover-item"
-              onClick={() => {
-                setSwitcherOpen(false);
-                setSettingsOpen(true);
-              }}
+              class="project-switcher-trigger"
+              aria-expanded={switcherOpen() ? 'true' : 'false'}
+              title={t('desktop.projects.switchProject')}
+              onClick={() => setSwitcherOpen((v) => !v)}
             >
-              <Icon name="settings" size="sm" />
-              <span>{t('desktop.projects.settingsTitle')}</span>
+              <ProjectIdentityBadge
+                projectId={currentProject().id}
+                icon={currentProject().icon}
+                color={currentProject().color}
+                templateId={currentProject().templateId}
+                leadBot={leadBot()}
+                status={pendingConsents() > 0 ? 'pending' : 'idle'}
+                size="sm"
+              />
+              <span class="project-title-name">{currentProject().name}</span>
+              <Show
+                when={
+                  props.project.folderLabel &&
+                  props.project.folderLabel.toLowerCase().replace(/[-_\s]+/g, '') !==
+                    currentProject()
+                      .name.toLowerCase()
+                      .replace(/[-_\s]+/g, '')
+                }
+              >
+                <span class="project-title-sep">·</span>
+                <span class="project-title-folder">{props.project.folderLabel}</span>
+              </Show>
+              <Icon name="down" size="xs" />
             </button>
-          </AnchoredMenuPortal>
-        </div>
 
-        <div class="project-header-center">
-          <SlidingSegmentedControl
-            options={topTabOptions()}
-            value={topTab()}
-            onChange={(tab) => runWithUnsavedGuard(() => setTopTab(tab))}
-            ariaLabel={currentProject().name}
-          />
-        </div>
+            <AnchoredMenuPortal
+              open={switcherOpen()}
+              anchorEl={switcherBtnRef}
+              align="start"
+              minWidth={248}
+              class="project-portal-menu"
+              onClose={() => setSwitcherOpen(false)}
+            >
+              <For each={allProjects()}>
+                {(prj) => (
+                  <button
+                    type="button"
+                    class={['project-popover-item', { 'is-selected': prj.id === props.project.id }]}
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      if (prj.id !== props.project.id) runWithUnsavedGuard(() => go(`projects/${prj.id}`));
+                    }}
+                  >
+                    <ProjectIdentityBadge
+                      projectId={prj.id}
+                      icon={prj.icon}
+                      color={prj.color}
+                      templateId={prj.templateId}
+                      size="sm"
+                    />
+                    <span class="project-tree-name">{prj.name}</span>
+                    <Show when={prj.id === props.project.id}>
+                      <Icon name="check" size="xs" />
+                    </Show>
+                  </button>
+                )}
+              </For>
+              <div class="project-popover-divider" />
+              <button
+                type="button"
+                class="project-popover-item"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setSettingsOpen(true);
+                }}
+              >
+                <Icon name="settings" size="sm" />
+                <span>{t('desktop.projects.settingsTitle')}</span>
+              </button>
+            </AnchoredMenuPortal>
+          </div>
 
-        <div class="project-header-right">
-          <button
-            type="button"
-            class="icon-button"
-            title={t('desktop.projects.searchProjectTitle')}
-            onClick={() => setSearchState({ open: true })}
-          >
-            <Icon name="search" size="md" />
-          </button>
-          <Show when={topTab() === 'home'}>
+          <div class="project-header-center">
+            <SlidingSegmentedControl
+              options={topTabOptions()}
+              value={topTab()}
+              onChange={(tab) => runWithUnsavedGuard(() => setTopTab(tab))}
+              ariaLabel={currentProject().name}
+            />
+          </div>
+
+          <div class="project-header-right">
+            <Show when={Boolean(currentProject().secondaryLock)}>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.secondaryLockRelockBtn')}
+                onClick={() => lockProjectInSession(currentProject().id)}
+              >
+                <Icon name="shield" size="md" />
+              </button>
+            </Show>
             <button
               type="button"
               class="icon-button"
-              title={t('desktop.projects.toggleRail')}
-              aria-pressed={railOpen() ? 'true' : 'false'}
-              onClick={() => setRailOpen((v) => !v)}
+              title={t('desktop.projects.searchProjectTitle')}
+              onClick={() => setSearchState({ open: true })}
             >
-              <Icon name="sidebarLeft" size="md" />
+              <Icon name="search" size="md" />
             </button>
-          </Show>
-          <button
-            type="button"
-            class="icon-button project-settings-btn"
-            title={t('desktop.projects.settingsTitle')}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Icon name="sliders" size="md" />
-            <Show when={props.canManage && pendingProposalCount() > 0}>
-              <span class="project-tab-dot" aria-hidden="true" />
+            <Show when={topTab() === 'home'}>
+              <button
+                type="button"
+                class="icon-button"
+                title={t('desktop.projects.toggleRail')}
+                aria-pressed={railOpen() ? 'true' : 'false'}
+                onClick={() => setRailOpen((v) => !v)}
+              >
+                <Icon name="sidebarLeft" size="md" />
+              </button>
             </Show>
-          </button>
-        </div>
-      </header>
-
-      <div class="project-body">
-        <Switch>
-          <Match when={topTab() === 'home'}>
-            <div
-              class={[
-                'project-rail-shell',
-                { 'is-collapsed': !railOpen(), 'is-resizing': resizingTarget() === 'rail' },
-              ]}
-              style={{ width: railOpen() ? `${railWidth()}px` : '0px' }}
+            <button
+              type="button"
+              class="icon-button project-settings-btn"
+              title={t('desktop.projects.settingsTitle')}
+              onClick={() => setSettingsOpen(true)}
             >
-              <ProjectLeftRail
-                project={currentProject()}
-                bots={props.bots}
-                groupChats={props.groupChats}
-                railTab={railTab()}
-                onRailTabChange={setRailTab}
-                selection={selection()}
-                onSelectEntry={handleSelectEntry}
-                activeEntity={activeEntity()}
-                activeSessionId={activeSessionId()}
-                inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
-                onSelectConversation={handleSelectConversation}
-                onNewConversation={(targetEntity) => void handleNewConversation(targetEntity)}
-                onConversationRemoved={handleConversationRemoved}
-                onPromoteToFlow={handlePromoteConversationToFlow}
-                onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
-                onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
-                canWrite={canWrite()}
-                canManage={props.canManage}
-                fileRefreshTick={fileRefreshTick()}
-                onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
-              />
-            </div>
-
-            <Show when={railOpen()}>
-              <div
-                class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'rail' }]}
-                onPointerDown={(e) => startPaneResize('rail', e)}
-                onDblClick={() => {
-                  setRailWidth(272);
-                  try {
-                    window.localStorage.setItem(RAIL_WIDTH_KEY, '272');
-                  } catch {
-                    // Ignore storage errors.
-                  }
-                }}
-              />
-            </Show>
-
-            <div class="project-stage">
-              <Show when={selection()}>
-                {(sel) => (
-                  <ProjectFileStage
-                    project={currentProject()}
-                    manifest={detail.data()?.manifest}
-                    selection={sel()}
-                    isFullWidth={chatMode() !== 'split'}
-                    canWrite={canWrite()}
-                    canManage={props.canManage}
-                    zenMode={zenMode()}
-                    outlineOpen={outlineOpen()}
-                    onOutlineOpenChange={setOutlineOpen}
-                    onToggleZenMode={toggleZenMode}
-                    lastFsDelta={lastFsDelta()}
-                    pdfTargetPage={pdfJump()?.page}
-                    pdfTargetPageSeq={pdfJump()?.seq}
-                    onSelectEntry={handleSelectEntry}
-                    onOpenConversation={handleSelectConversation}
-                    onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}
-                    onAskAiSelection={({ relPath, selectedText, promptPrefix }) =>
-                      setExternalInsert({
-                        nonce: Date.now(),
-                        fileRelPath: relPath,
-                        text: `${promptPrefix}\n\n> ${selectedText}`,
-                      })
-                    }
-                    onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
-                    onDirtyChange={setFileStageDirty}
-                    onFileMutated={() => setFileRefreshTick((v) => v + 1)}
-                    onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
-                    onAskPdfPrompt={handleAskPdfPrompt}
-                  />
-                )}
+              <Icon name="sliders" size="md" />
+              <Show when={props.canManage && pendingProposalCount() > 0}>
+                <span class="project-tab-dot" aria-hidden="true" />
               </Show>
+            </button>
+          </div>
+        </header>
 
-              <Show when={selection() && chatMode() === 'split'}>
+        <div class="project-body">
+          <Switch>
+            <Match when={topTab() === 'home'}>
+              <div
+                class={[
+                  'project-rail-shell',
+                  { 'is-collapsed': !railOpen(), 'is-resizing': resizingTarget() === 'rail' },
+                ]}
+                style={{ width: railOpen() ? `${railWidth()}px` : '0px' }}
+              >
+                <ProjectLeftRail
+                  project={currentProject()}
+                  manifest={detail.data()?.manifest}
+                  bots={props.bots}
+                  groupChats={props.groupChats}
+                  railTab={railTab()}
+                  onRailTabChange={setRailTab}
+                  selection={selection()}
+                  onSelectEntry={handleSelectEntry}
+                  activeEntity={activeEntity()}
+                  activeSessionId={activeSessionId()}
+                  inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
+                  onSelectConversation={handleSelectConversation}
+                  onNewConversation={(targetEntity) => void handleNewConversation(targetEntity)}
+                  onConversationRemoved={handleConversationRemoved}
+                  onPromoteToFlow={handlePromoteConversationToFlow}
+                  onOpenSearch={(q) => setSearchState({ open: true, initialQuery: q })}
+                  onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
+                  canWrite={canWrite()}
+                  canManage={props.canManage}
+                  fileRefreshTick={fileRefreshTick()}
+                  onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
+                />
+              </div>
+
+              <Show when={railOpen()}>
                 <div
-                  class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'split' }]}
-                  onPointerDown={(e) => startPaneResize('split', e)}
+                  class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'rail' }]}
+                  onPointerDown={(e) => startPaneResize('rail', e)}
                   onDblClick={() => {
-                    setSplitChatWidth(440);
+                    setRailWidth(272);
                     try {
-                      window.localStorage.setItem(SPLIT_WIDTH_KEY, '440');
+                      window.localStorage.setItem(RAIL_WIDTH_KEY, '272');
                     } catch {
                       // Ignore storage errors.
                     }
@@ -857,108 +833,160 @@ export function ProjectPage(props: {
                 />
               </Show>
 
-              <ProjectChatPane
-                project={currentProject()}
-                detail={detail.data()}
-                bots={props.bots}
-                groupChats={props.groupChats}
-                activeEntity={activeEntity()}
-                onChangeEntity={setActiveEntity}
-                activeSessionId={activeSessionId()}
-                onChangeSession={setActiveSessionId}
-                onOpenSettings={() => setSettingsOpen(true)}
-                onCreateFreshSession={() => void handleNewConversation()}
-                selection={selection()}
-                actions={detail.data()?.manifest?.actions ?? []}
-                inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
-                externalInsert={externalInsert()}
-                onOpenTab={setTopTab}
-                onSelectEntry={handleSelectEntry}
-                onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
-                onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
-                pendingPrompt={pendingPdfPrompt()}
-                chatMode={selection() ? chatMode() : 'full'}
-                onChangeChatMode={setChatMode}
-                splitWidth={splitChatWidth()}
+              <div class="project-stage">
+                <Show when={selection()}>
+                  {(sel) => (
+                    <ProjectFileStage
+                      project={currentProject()}
+                      manifest={detail.data()?.manifest}
+                      selection={sel()}
+                      isFullWidth={chatMode() !== 'split'}
+                      canWrite={canWrite()}
+                      canManage={props.canManage}
+                      zenMode={zenMode()}
+                      outlineOpen={outlineOpen()}
+                      onOutlineOpenChange={setOutlineOpen}
+                      onToggleZenMode={toggleZenMode}
+                      lastFsDelta={lastFsDelta()}
+                      pdfTargetPage={pdfJump()?.page}
+                      pdfTargetPageSeq={pdfJump()?.seq}
+                      onSelectEntry={handleSelectEntry}
+                      onOpenConversation={handleSelectConversation}
+                      onOpenSearchWithQuery={(q) => setSearchState({ open: true, initialQuery: q })}
+                      onAskAiSelection={({ relPath, selectedText, promptPrefix }) =>
+                        setExternalInsert({
+                          nonce: Date.now(),
+                          fileRelPath: relPath,
+                          text: `${promptPrefix}\n\n> ${selectedText}`,
+                        })
+                      }
+                      onQuoteFileToChat={(relPath) => setExternalInsert({ nonce: Date.now(), fileRelPath: relPath })}
+                      onDirtyChange={setFileStageDirty}
+                      onFileMutated={() => setFileRefreshTick((v) => v + 1)}
+                      onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+                      onAskPdfPrompt={handleAskPdfPrompt}
+                    />
+                  )}
+                </Show>
+
+                <Show when={selection() && chatMode() === 'split'}>
+                  <div
+                    class={['project-split-resizer', { 'is-dragging': resizingTarget() === 'split' }]}
+                    onPointerDown={(e) => startPaneResize('split', e)}
+                    onDblClick={() => {
+                      setSplitChatWidth(440);
+                      try {
+                        window.localStorage.setItem(SPLIT_WIDTH_KEY, '440');
+                      } catch {
+                        // Ignore storage errors.
+                      }
+                    }}
+                  />
+                </Show>
+
+                <ProjectChatPane
+                  project={currentProject()}
+                  detail={detail.data()}
+                  bots={props.bots}
+                  groupChats={props.groupChats}
+                  activeEntity={activeEntity()}
+                  onChangeEntity={setActiveEntity}
+                  activeSessionId={activeSessionId()}
+                  onChangeSession={setActiveSessionId}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onCreateFreshSession={() => void handleNewConversation()}
+                  selection={selection()}
+                  actions={detail.data()?.manifest?.actions ?? []}
+                  inboxDir={detail.data()?.manifest?.inboxDir ?? ''}
+                  externalInsert={externalInsert()}
+                  onOpenTab={setTopTab}
+                  onSelectEntry={handleSelectEntry}
+                  onFilesMutated={() => setFileRefreshTick((v) => v + 1)}
+                  onOpenPdfCitation={(cite) => void handleOpenPdfCitation(cite)}
+                  pendingPrompt={pendingPdfPrompt()}
+                  chatMode={selection() ? chatMode() : 'full'}
+                  onChangeChatMode={setChatMode}
+                  splitWidth={splitChatWidth()}
+                />
+              </div>
+            </Match>
+
+            <Match when={topTab() === 'flows'}>
+              <ProjectFlowsView
+                project={detail.data()?.project ?? props.project}
+                flows={props.flows}
+                canManage={props.canManage}
               />
-            </div>
-          </Match>
+            </Match>
 
-          <Match when={topTab() === 'flows'}>
-            <ProjectFlowsView
-              project={detail.data()?.project ?? props.project}
-              flows={props.flows}
-              canManage={props.canManage}
-            />
-          </Match>
+            <Match when={topTab() === 'schedules'}>
+              <ProjectSchedulesView project={detail.data()?.project ?? props.project} canManage={props.canManage} />
+            </Match>
+          </Switch>
+        </div>
 
-          <Match when={topTab() === 'schedules'}>
-            <ProjectSchedulesView project={detail.data()?.project ?? props.project} canManage={props.canManage} />
-          </Match>
-        </Switch>
-      </div>
+        <Show when={settingsOpen()}>
+          <ProjectSettingsDrawer
+            project={detail.data()?.project ?? props.project}
+            detail={detail.data()}
+            bots={props.bots}
+            groupChats={props.groupChats}
+            canManage={props.canManage}
+            onOpenProjectRules={(relPath) => {
+              setSettingsOpen(false);
+              setTopTab('home');
+              handleSelectEntry({ kind: 'file', relPath });
+            }}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Show>
 
-      <Show when={settingsOpen()}>
-        <ProjectSettingsDrawer
-          project={detail.data()?.project ?? props.project}
-          detail={detail.data()}
-          bots={props.bots}
-          groupChats={props.groupChats}
-          canManage={props.canManage}
-          onOpenProjectRules={(relPath) => {
-            setSettingsOpen(false);
-            setTopTab('home');
-            handleSelectEntry({ kind: 'file', relPath });
-          }}
-          onClose={() => setSettingsOpen(false)}
-        />
-      </Show>
-
-      <Show when={searchState().open}>
-        <ProjectSearchModal
-          projectId={props.project.id}
-          initialQuery={searchState().initialQuery}
-          onOpenFile={(relPath, lineNumber) => {
-            setTopTab('home');
-            handleSelectEntry({ kind: 'file', relPath, lineNumber });
-          }}
-          onOpenConversation={(conv) => {
-            setTopTab('home');
-            handleSelectConversation(conv);
-          }}
-          onClose={() => setSearchState({ open: false })}
-        />
-      </Show>
-      <Show when={pendingSwitchAction()}>
-        {(action) => (
-          <Modal title={t('desktop.projects.unsavedTitle')} onClose={() => setPendingSwitchAction(undefined)}>
-            <p>{t('desktop.projects.unsavedDesc')}</p>
-            <div class="project-modal-actions">
-              <Action onClick={() => setPendingSwitchAction(undefined)}>{t('desktop.projects.unsavedStay')}</Action>
-              <button
-                type="button"
-                class="project-neutral-cta"
-                onClick={() => {
-                  const fn = action();
-                  setPendingSwitchAction(undefined);
-                  setFileStageDirty(false);
-                  const rel = selection()?.relPath;
-                  if (rel) {
-                    try {
-                      sessionStorage.removeItem(`tidehand:proj-draft:${props.project.id}:${rel}`);
-                    } catch {
-                      // Ignore storage errors.
+        <Show when={searchState().open}>
+          <ProjectSearchModal
+            projectId={props.project.id}
+            initialQuery={searchState().initialQuery}
+            onOpenFile={(relPath, lineNumber) => {
+              setTopTab('home');
+              handleSelectEntry({ kind: 'file', relPath, lineNumber });
+            }}
+            onOpenConversation={(conv) => {
+              setTopTab('home');
+              handleSelectConversation(conv);
+            }}
+            onClose={() => setSearchState({ open: false })}
+          />
+        </Show>
+        <Show when={pendingSwitchAction()}>
+          {(action) => (
+            <Modal title={t('desktop.projects.unsavedTitle')} onClose={() => setPendingSwitchAction(undefined)}>
+              <p>{t('desktop.projects.unsavedDesc')}</p>
+              <div class="project-modal-actions">
+                <Action onClick={() => setPendingSwitchAction(undefined)}>{t('desktop.projects.unsavedStay')}</Action>
+                <button
+                  type="button"
+                  class="project-neutral-cta"
+                  onClick={() => {
+                    const fn = action();
+                    setPendingSwitchAction(undefined);
+                    setFileStageDirty(false);
+                    const rel = selection()?.relPath;
+                    if (rel) {
+                      try {
+                        sessionStorage.removeItem(`tidehand:proj-draft:${props.project.id}:${rel}`);
+                      } catch {
+                        // Ignore storage errors.
+                      }
                     }
-                  }
-                  fn();
-                }}
-              >
-                {t('desktop.projects.unsavedDiscard')}
-              </button>
-            </div>
-          </Modal>
-        )}
-      </Show>
-    </main>
+                    fn();
+                  }}
+                >
+                  {t('desktop.projects.unsavedDiscard')}
+                </button>
+              </div>
+            </Modal>
+          )}
+        </Show>
+      </main>
+    </Show>
   );
 }

@@ -81,7 +81,10 @@ export function useMobileProjectFileEditing(params: {
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
-  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
+    templateId?: string;
+    templateVars?: Record<string, string>;
+    onExists?: 'error' | 'open_or_append';
+  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }>;
   saveProjectAsset: (input: {
     projectId: string;
     currentRelPath?: string;
