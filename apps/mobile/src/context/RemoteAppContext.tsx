@@ -59,6 +59,7 @@ import type {
 import type { createMultiHostPool, HostPoolEntryState } from '../features/hosts/hostPool';
 import type { MobileProjectSummary } from '../features/projects/projectClient';
 import { createMobileProjectOfflineCache } from '../features/projects/useProjectPdfCitations';
+import { flushProjectOfflineQueueOnConnect } from '../features/projects/projectOfflineQueueRuntime';
 import { createNativePushSealBridge } from '../features/notifications/nativePushToken';
 import { bindLiveActivityPrefsStorage } from '../features/notifications/liveActivityController';
 import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
@@ -173,7 +174,7 @@ const encryptedPagesStorage = createEncryptedKeyValueStorage({
   secrets: secretStorage,
 });
 const workspaceCache = new WorkspaceFrameCache(encryptedMetaStorage, Date.now, encryptedPagesStorage);
-const projectOfflineCache = createMobileProjectOfflineCache(encryptedPagesStorage);
+const projectOfflineCache = createMobileProjectOfflineCache(encryptedPagesStorage, encryptedMetaStorage);
 const draftStore = bindSharedMobileDraftStore(() => encryptedMetaStorage);
 const durableOutbox = createDurableOutboxStore({ storage: encryptedMetaStorage });
 const durableReadQueue = createDurableReadQueueStore({ storage: encryptedMetaStorage });
@@ -862,6 +863,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         }
       }
       void flushHostOutboxRef.current?.(hostId);
+      void flushProjectOfflineQueueOnConnect(encryptedMetaStorage, hostId, rpc).catch(() => {});
     },
     [
       clearRunTarget,

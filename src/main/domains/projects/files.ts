@@ -15,6 +15,7 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError } from '../../../shared/host';
 import {
+  MAX_PROJECT_BINARY_STREAM_BYTES,
   MAX_PROJECT_PINNED_FILES,
   MAX_PROJECT_REMOTE_EDIT_BYTES,
   PROJECT_METADATA_DIR,
@@ -460,6 +461,30 @@ export function listProjectDir(
   return { relDir, entries, pinnedEntries, aiReadOnlyDir, truncated };
 }
 
+const pdfSha256Cache = new Map<string, { mtimeMs: number; size: number; sha256: string }>();
+const MAX_PDF_SHA_CACHE_ENTRIES = 512;
+
+function computeCachedPdfSha256(absPath: string, mtimeMs: number, size: number): string | undefined {
+  const cached = pdfSha256Cache.get(absPath);
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+    pdfSha256Cache.delete(absPath);
+    pdfSha256Cache.set(absPath, cached);
+    return cached.sha256;
+  }
+  try {
+    const sha256 = createHash('sha256').update(readFileSync(absPath)).digest('hex');
+    pdfSha256Cache.set(absPath, { mtimeMs, size, sha256 });
+    while (pdfSha256Cache.size > MAX_PDF_SHA_CACHE_ENTRIES) {
+      const oldest = pdfSha256Cache.keys().next().value;
+      if (!oldest) break;
+      pdfSha256Cache.delete(oldest);
+    }
+    return sha256;
+  } catch {
+    return undefined;
+  }
+}
+
 export function readProjectFile(
   project: ProjectRecord,
   rawRelPath: string,
@@ -548,6 +573,11 @@ export function readProjectFile(
       })
     : undefined;
 
+  const pdfSha256 =
+    ext === '.pdf' && st.size <= MAX_PROJECT_BINARY_STREAM_BYTES
+      ? computeCachedPdfSha256(absPath, st.mtimeMs, st.size)
+      : undefined;
+
   return {
     relPath,
     name,
@@ -555,6 +585,7 @@ export function readProjectFile(
     size: st.size,
     mtimeMs: st.mtimeMs,
     binary: true,
+    ...(pdfSha256 ? { sha256: pdfSha256 } : {}),
     ...(ext === '.pdf' ? { mimeType: 'application/pdf' } : {}),
     ...(sidecar?.summaryMarkdown ? { sidecarSummary: sidecar.summaryMarkdown } : {}),
     capability,

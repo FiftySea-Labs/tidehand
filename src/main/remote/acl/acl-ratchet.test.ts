@@ -118,6 +118,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'inbox.markAllRead',
   'inbox.undo',
   'projects.files.write',
+  'projects.files.append',
   'projects.files.patchFrontmatter',
   'projects.files.createEntry',
   'projects.files.rename',

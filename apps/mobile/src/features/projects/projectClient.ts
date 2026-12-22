@@ -370,6 +370,110 @@ export async function writeRemoteProjectFile(
   return active.invoke('projects.files.write', params);
 }
 
+export async function appendRemoteProjectFile(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relPath: string;
+    content: string;
+    sectionHeading?: string;
+    createIfMissing?: boolean;
+    initialTitle?: string;
+    initialFrontmatter?: Record<string, MobileProjectFrontmatterValue>;
+    clientMutationId?: string;
+  },
+): Promise<{
+  relPath: string;
+  sha256: string;
+  bytes: number;
+  mtimeMs: number;
+  created?: boolean;
+  deduplicated?: boolean;
+}> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  const supportsV5 =
+    hostCapabilities instanceof Set
+      ? hostCapabilities.has('projects-v5')
+      : Array.isArray(hostCapabilities) && hostCapabilities.includes('projects-v5');
+  if (supportsV5) {
+    return active.invoke('projects.files.append', params);
+  }
+  // Fallback for pre-projects-v5 hosts: expand date placeholders locally + Read-Modify-Write with conflict retries.
+  const now = new Date();
+  const YYYY = String(now.getFullYear());
+  const MM = String(now.getMonth() + 1).padStart(2, '0');
+  const DD = String(now.getDate()).padStart(2, '0');
+  const resolvedRelPath = params.relPath
+    .replace(/\{\{\s*YYYY-MM-DD\s*\}\}/g, `${YYYY}-${MM}-${DD}`)
+    .replace(/\{\{\s*YYYY-MM\s*\}\}/g, `${YYYY}-${MM}`)
+    .replace(/\{\{\s*date\s*\}\}/g, `${YYYY}-${MM}-${DD}`)
+    .replace(/\{\{\s*YYYY\s*\}\}/g, YYYY)
+    .replace(/\{\{\s*MM\s*\}\}/g, MM)
+    .replace(/\{\{\s*DD\s*\}\}/g, DD);
+  const block = params.sectionHeading?.trim()
+    ? `${params.sectionHeading.trim()}\n\n${params.content.trim()}\n`
+    : `${params.content.trim()}\n`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const current = await readRemoteProjectFile(active, hostCapabilities, params.projectId, resolvedRelPath);
+      if (current.binary || current.truncated) {
+        throw new RemoteProtocolError('FILE_NOT_EDITABLE');
+      }
+      const prev = current.content ?? '';
+      const sep = prev.length === 0 ? '' : prev.endsWith('\n\n') ? '' : prev.endsWith('\n') ? '\n' : '\n\n';
+      const written = await writeRemoteProjectFile(active, hostCapabilities, {
+        projectId: params.projectId,
+        relPath: resolvedRelPath,
+        content: `${prev}${sep}${block}`,
+        expectedSha256: current.sha256,
+      });
+      return { ...written, created: false };
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'FILE_NOT_FOUND' && params.createIfMissing !== false) {
+        const segs = resolvedRelPath.split('/').filter(Boolean);
+        const fileName = segs.pop() ?? 'note.md';
+        const parentRelDir = segs.join('/');
+        const title = params.initialTitle?.trim() || fileName.replace(/\.(md|markdown)$/i, '');
+        const fmLines: string[] = [];
+        if (params.initialFrontmatter) {
+          for (const [k, v] of Object.entries(params.initialFrontmatter)) {
+            if (!/^[a-zA-Z0-9_-]{1,64}$/.test(k)) continue;
+            if (Array.isArray(v)) fmLines.push(`${k}: [${v.map((x) => JSON.stringify(String(x))).join(', ')}]`);
+            else if (typeof v === 'string') fmLines.push(`${k}: ${JSON.stringify(v)}`);
+            else fmLines.push(`${k}: ${String(v)}`);
+          }
+        }
+        const initialContent =
+          fmLines.length > 0 ? `---\n${fmLines.join('\n')}\n---\n\n# ${title}\n\n${block}` : `# ${title}\n\n${block}`;
+        try {
+          const created = await createRemoteProjectEntry(active, hostCapabilities, {
+            projectId: params.projectId,
+            parentRelDir,
+            name: fileName,
+            kind: 'md',
+            initialContent,
+          });
+          return {
+            relPath: created.relPath,
+            sha256: created.sha256 ?? '',
+            bytes: new TextEncoder().encode(initialContent).byteLength,
+            mtimeMs: Date.now(),
+            created: true,
+          };
+        } catch (createErr) {
+          if ((createErr as { code?: string })?.code === 'FILE_ALREADY_EXISTS' && attempt < 2) continue;
+          throw createErr;
+        }
+      }
+      if (code === 'FILE_CONFLICT' && attempt < 2) continue;
+      throw err;
+    }
+  }
+  throw new Error('Failed to append project file after retries.');
+}
+
 export async function patchRemoteProjectFrontmatter(
   rpc: RemoteRpcClient | null,
   hostCapabilities: MobileCapabilitiesCollection,

@@ -14,6 +14,12 @@ import {
   hostSupportsProjects,
   type MobileProjectSummary,
 } from '../src/features/projects/projectClient';
+import { resolveProjectCacheFence } from '../src/features/projects/projectOfflineCache';
+import {
+  getSharedProjectOfflineQueue,
+  rollbackStagedOfflineEntryDir,
+  stageOfflineShareFilesToDocumentDir,
+} from '../src/features/projects/projectOfflineQueueRuntime';
 import { canChatWithBot } from '../src/features/security/aclPermissions';
 import {
   clearIncomingShareBatch,
@@ -79,7 +85,8 @@ export default function IncomingShareScreen() {
   const router = useRouter();
   const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
-  const { createProjectEntry, uploadProjectFile, createBotConversation, sendBotMessage } = useRemoteActions();
+  const { createProjectEntry, appendProjectFile, uploadProjectFile, createBotConversation, sendBotMessage } =
+    useRemoteActions();
   const { language, activeHost, effectiveAcl, hostCapabilities, connectionState } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
@@ -95,6 +102,7 @@ export default function IncomingShareScreen() {
   const [query, setQuery] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [dropNote, setDropNote] = useState('');
+  const [appendDaily, setAppendDaily] = useState(false);
   const [askLeadBot, setAskLeadBot] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number; percent: number } | null>(
@@ -162,20 +170,98 @@ export default function IncomingShareScreen() {
 
   async function handleConfirmProjectDrop() {
     if (!batch || !selectedProject || submitting) return;
+
+    const targetRelDir = selectedProject.inboxDir ?? '';
+    const trimmedNote = dropNote.trim();
+    const shouldTriggerLead = askLeadBot && canAskLeadBot;
+    const isAppendDaily = batch.files.length === 0 && appendDaily;
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const dailyRelPath = '01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md';
+    const appendBody = [trimmedNote, batch.text?.trim(), batch.url?.trim()].filter(Boolean).join('\n\n');
+
     if (!isOnline) {
-      mobileToast.info(tMobile(language, 'mobile.projects.shareOfflineHint'));
+      const queue = getSharedProjectOfflineQueue();
+      const fence = resolveProjectCacheFence(activeHost?.hostId, effectiveAcl);
+      if (!queue || !fence) {
+        mobileToast.info(tMobile(language, 'mobile.projects.shareOfflineHint'));
+        return;
+      }
+      setSubmitting(true);
+      const entryKey = `share-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      let didStageFiles = false;
+      try {
+        if (isAppendDaily) {
+          await queue.enqueue({
+            hostId: fence.hostId,
+            principalId: fence.principalId,
+            aclVersion: fence.aclVersion,
+            projectId: selectedProject.id,
+            projectName: selectedProject.name,
+            kind: 'append_note',
+            relPath: dailyRelPath,
+            sectionHeading: `### ${hhmm}`,
+            content: appendBody || previewText || trimmedNote,
+          });
+        } else {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
+          const stagedFiles = await stageOfflineShareFilesToDocumentDir({
+            hostId: fence.hostId,
+            entryKey,
+            files: batch.files,
+          });
+          didStageFiles = stagedFiles.length > 0;
+          const doc =
+            stagedFiles.length === 0
+              ? buildSharedMarkdownDocument({ text: batch.text, url: batch.url, note: trimmedNote, stamp })
+              : undefined;
+          const combinedNote = [trimmedNote, previewText].filter(Boolean).join('\n\n').slice(0, 1000);
+          await queue.enqueue({
+            hostId: fence.hostId,
+            principalId: fence.principalId,
+            aclVersion: fence.aclVersion,
+            projectId: selectedProject.id,
+            projectName: selectedProject.name,
+            kind: 'share_drop',
+            parentRelDir: targetRelDir,
+            ...(doc ? { fileName: doc.fileName, content: doc.content } : {}),
+            ...(combinedNote ? { note: combinedNote } : {}),
+            ...(stagedFiles.length > 0 ? { files: stagedFiles } : {}),
+            askLeadBot: shouldTriggerLead,
+            leadBotId: selectedProject.leadBotId,
+          });
+        }
+        const removed = clearIncomingShareBatch(batch.id);
+        await cleanupShareBatchFiles(removed);
+        mobileToast.success(tMobile(language, 'mobile.projects.shareQueuedOffline'));
+        if (router.canGoBack()) router.back();
+        else router.replace(`/projects/${encodeURIComponent(selectedProject.id)}` as Href);
+      } catch (err) {
+        if (didStageFiles) {
+          await rollbackStagedOfflineEntryDir(fence.hostId, entryKey);
+        }
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
     setSubmitting(true);
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    const targetRelDir = selectedProject.inboxDir ?? '';
-    const trimmedNote = dropNote.trim();
-    const shouldTriggerLead = askLeadBot && canAskLeadBot;
 
     try {
-      if (batch.files.length === 0) {
+      if (isAppendDaily) {
+        await appendProjectFile({
+          projectId: selectedProject.id,
+          relPath: dailyRelPath,
+          sectionHeading: `### ${hhmm}`,
+          content: appendBody || previewText || trimmedNote,
+          createIfMissing: true,
+          clientMutationId: `share-daily-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+      } else if (batch.files.length === 0) {
         // Pure text/URL capture: zero transfer overhead via direct Markdown creation.
         const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
         const doc = buildSharedMarkdownDocument({
@@ -371,6 +457,20 @@ export default function IncomingShareScreen() {
                 ]}
               />
 
+              {batch.files.length === 0 ? (
+                <View style={styles.toggleRow}>
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
+                    {tMobile(language, 'mobile.projects.shareAppendDaily')}
+                  </Text>
+                  <Switch
+                    value={appendDaily}
+                    onValueChange={setAppendDaily}
+                    disabled={submitting}
+                    trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
+                  />
+                </View>
+              ) : null}
+
               {canAskLeadBot ? (
                 <View style={styles.toggleRow}>
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
@@ -409,13 +509,13 @@ export default function IncomingShareScreen() {
               ) : null}
 
               <Pressable
-                disabled={submitting || !isOnline}
+                disabled={submitting}
                 onPress={() => void handleConfirmProjectDrop()}
                 style={[
                   styles.primaryCta,
                   {
                     backgroundColor: theme.colors.ctaNeutral,
-                    opacity: submitting || !isOnline ? 0.5 : 1,
+                    opacity: submitting ? 0.5 : 1,
                   },
                 ]}
                 testID="incomingShare.confirmProjectDrop"

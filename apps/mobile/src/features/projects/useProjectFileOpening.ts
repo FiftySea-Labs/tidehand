@@ -1,3 +1,4 @@
+import * as FileSystem from 'expo-file-system';
 import {
   useCallback,
   useEffect,
@@ -356,9 +357,20 @@ export function useProjectFileOpener(params: {
       if (!projectId) return;
       const cache = getSharedProjectOfflineCache();
       if (!isOnline) {
-        const cachedFile = createNotesIfMissing
+        let cachedFile = createNotesIfMissing
           ? null
           : await readFencedOfflineProjectFile({ cache, fence: cacheFence, projectId, relPath });
+        if (!cachedFile && !createNotesIfMissing && cache && cacheFence && relPath.toLowerCase().endsWith('.pdf')) {
+          const pdfMeta = await cache.readPdfMeta(cacheFence, projectId, relPath).catch(() => null);
+          if (pdfMeta) {
+            const diskInfo = await FileSystem.getInfoAsync(pdfMeta.localUri).catch(() => ({ exists: false }));
+            if (diskInfo.exists) {
+              cachedFile = pdfMeta.file;
+            } else {
+              await cache.removePdfMeta(cacheFence, projectId, relPath).catch(() => {});
+            }
+          }
+        }
         if (cachedFile) {
           setOpenedFile(cachedFile);
           setOpenedOffline(true);
@@ -403,6 +415,10 @@ export function useProjectFileOpener(params: {
           hostId: activeHostId,
           projectId,
           relPath,
+          verifyPdfDiskExists: async (localUri) => {
+            const info = await FileSystem.getInfoAsync(localUri).catch(() => ({ exists: false }));
+            return info.exists;
+          },
         });
         if (outcome.action === 'fallback') {
           setOpenedFile(outcome.file);

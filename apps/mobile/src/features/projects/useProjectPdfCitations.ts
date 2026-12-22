@@ -12,21 +12,36 @@ import { clearProjectMediaDiskCache } from './projectMediaClient';
 import {
   bindSharedProjectOfflineCache,
   createProjectOfflineCache,
+  getSharedProjectOfflineCache,
+  isExplicitProjectAccessOrNotFoundError,
+  readFencedOfflineProjectFile,
   type ProjectCacheSecurityFence,
   type ProjectOfflineCache,
 } from './projectOfflineCache';
+import { createMobileProjectOfflineQueue, getSharedProjectOfflineQueue } from './projectOfflineQueueRuntime';
 
-export function createMobileProjectOfflineCache(storage: KeyValueStorage): ProjectOfflineCache {
+export function createMobileProjectOfflineCache(
+  storage: KeyValueStorage,
+  queueStorage: KeyValueStorage = storage,
+): ProjectOfflineCache {
   bindMobileProjectDraftStorage(storage);
+  // Eagerly initialize the offline mutation queue so cold-start offline captures work before any reconnect.
+  createMobileProjectOfflineQueue(queueStorage);
   return bindSharedProjectOfflineCache(
     createProjectOfflineCache({
       storage,
+      onRemovePdfFile: async (localUri) => {
+        if (localUri && localUri.includes(PROJECT_PDF_CACHE_SUBDIR)) {
+          await FileSystem.deleteAsync(localUri, { idempotent: true }).catch(() => {});
+        }
+      },
       onWipeHost: async (hostId) => {
         await Promise.all([
           clearProjectPdfDiskCache(hostId),
           clearProjectImageDiskCache(hostId),
           clearProjectMediaDiskCache(hostId),
           clearMobileProjectDrafts(hostId),
+          getSharedProjectOfflineQueue()?.clearHost(hostId),
         ]);
       },
     }),
@@ -110,9 +125,11 @@ export function useProjectPdfCitations(params: {
   const handleDownloadProjectPdf = useCallback(
     async (relPath: string, onProgress: (percent: number) => void): Promise<{ localUri: string }> => {
       if (!projectId) throw new Error('Missing projectId');
+      const cache = getSharedProjectOfflineCache();
       const scopedHostId = cacheFence?.hostId ?? hostId?.trim() ?? 'default';
       const scopedPrincipalId = cacheFence?.principalId ?? '_ephemeral';
-      const cacheRoot = `${FileSystem.cacheDirectory ?? ''}${PROJECT_PDF_CACHE_SUBDIR}${encodeURIComponent(scopedHostId)}/${encodeURIComponent(scopedPrincipalId)}/`;
+      const versionSeg = cacheFence ? `v${cacheFence.aclVersion}` : 'v0';
+      const cacheRoot = `${FileSystem.cacheDirectory ?? ''}${PROJECT_PDF_CACHE_SUBDIR}${encodeURIComponent(scopedHostId)}/${encodeURIComponent(scopedPrincipalId)}/${versionSeg}/`;
       const existingSha = openedFile?.relPath === relPath ? openedFile.sha256 : undefined;
       // Only reuse a cached PDF on disk when an active ACL security fence is established.
       if (cacheFence && existingSha && /^[0-9a-f]{64}$/i.test(existingSha)) {
@@ -121,6 +138,17 @@ export function useProjectPdfCitations(params: {
         if (info.exists) {
           onProgress(100);
           return { localUri: candidateUri };
+        }
+      }
+      if (cache && cacheFence) {
+        const fencedMeta = await cache.readPdfMeta(cacheFence, projectId, relPath).catch(() => null);
+        if (fencedMeta && (!existingSha || fencedMeta.sha256 === existingSha.toLowerCase())) {
+          const info = await FileSystem.getInfoAsync(fencedMeta.localUri).catch(() => ({ exists: false }));
+          if (info.exists) {
+            onProgress(100);
+            return { localUri: fencedMeta.localUri };
+          }
+          await cache.removePdfMeta(cacheFence, projectId, relPath).catch(() => {});
         }
       }
       const downloaded = await downloadProjectFile({ projectId, relPath, onProgress });
@@ -136,21 +164,42 @@ export function useProjectPdfCitations(params: {
       }
       const b64 = typeof Buffer !== 'undefined' ? Buffer.from(downloaded.bytes).toString('base64') : btoa(binary);
       await FileSystem.writeAsStringAsync(targetUri, b64, { encoding: FileSystem.EncodingType.Base64 });
+      if (cache && cacheFence && openedFile && openedFile.relPath === relPath) {
+        void cache
+          .savePdfMeta(cacheFence, projectId, {
+            file: openedFile,
+            sha256: downloaded.sha256.toLowerCase(),
+            localUri: targetUri,
+            bytes: downloaded.bytes.byteLength,
+          })
+          .catch(() => {});
+      }
       return { localUri: targetUri };
     },
-    [cacheFence, downloadProjectFile, hostId, openedFile?.relPath, openedFile?.sha256, projectId],
+    [cacheFence, downloadProjectFile, hostId, openedFile, projectId],
   );
 
   const handleReadCompanionNotes = useCallback(
     async (relPath: string): Promise<MobileProjectFileReadResult | null> => {
       if (!projectId) return null;
+      const cache = getSharedProjectOfflineCache();
       try {
-        return await readProjectFile(projectId, relPath);
-      } catch {
-        return null;
+        const res = await readProjectFile(projectId, relPath);
+        if (cache && cacheFence && res) {
+          void cache.saveFile(cacheFence, projectId, res).catch(() => {});
+        }
+        return res;
+      } catch (err) {
+        if (isExplicitProjectAccessOrNotFoundError(err)) {
+          if (cache && cacheFence) {
+            void cache.removeFile(cacheFence, projectId, relPath).catch(() => {});
+          }
+          return null;
+        }
+        return readFencedOfflineProjectFile({ cache, fence: cacheFence, projectId, relPath }).catch(() => null);
       }
     },
-    [projectId, readProjectFile],
+    [cacheFence, projectId, readProjectFile],
   );
 
   const handleSaveCompanionNotes = useCallback(
