@@ -13,6 +13,7 @@ import type {
   ProjectFolderViewMode,
 } from './live-types';
 import type { DocStageMode } from './project-file-utils';
+import { ProjectFileHistoryModal } from './ProjectFileHistoryModal';
 
 export function ProjectFileToolbar(props: {
   projectId: string;
@@ -50,11 +51,13 @@ export function ProjectFileToolbar(props: {
   relatedList: readonly ProjectConversationSummary[];
   onOpenConversation: (conv: ProjectConversationSummary) => void;
   onQuoteFileToChat?: (relPath: string) => void;
+  onFileRestored?: () => void;
   onBackToChat: () => void;
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [exportOpen, setExportOpen] = createSignal(false);
+  const [historyOpen, setHistoryOpen] = createSignal(false);
   let exportBtnRef: HTMLButtonElement | undefined;
   let relatedBtnRef: HTMLButtonElement | undefined;
 
@@ -259,6 +262,18 @@ export function ProjectFileToolbar(props: {
             </button>
           </Show>
 
+          <Show when={props.file?.capability.tier === 'editable'}>
+            <button
+              type="button"
+              class={['icon-button', { 'is-active': historyOpen() }]}
+              title={t('desktop.projects.fileHistoryTitle')}
+              aria-label={t('desktop.projects.fileHistoryTitle')}
+              onClick={() => setHistoryOpen(true)}
+            >
+              <Icon name="clock" size="xs" />
+            </button>
+          </Show>
+
           <button
             ref={relatedBtnRef}
             type="button"
@@ -424,6 +439,16 @@ export function ProjectFileToolbar(props: {
           <Icon name="close" size="sm" />
         </button>
       </div>
+      <Show when={historyOpen() && props.selection.kind === 'file'}>
+        <ProjectFileHistoryModal
+          projectId={props.projectId}
+          relPath={props.selection.relPath}
+          currentSha256={props.file?.sha256}
+          canWrite={props.canEditCurrentFile}
+          onRestored={props.onFileRestored}
+          onClose={() => setHistoryOpen(false)}
+        />
+      </Show>
     </div>
   );
 }

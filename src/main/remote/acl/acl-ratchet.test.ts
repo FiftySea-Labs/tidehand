@@ -129,6 +129,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'projects.files.updateFrontmatter',
   'projects.files.saveAsset',
   'projects.files.aiInlineEditCancel',
+  'projects.files.history.restore',
   'flowGroups.create',
   'flowGroups.assign',
   'groupChats.save',
@@ -287,6 +288,8 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'projects.files.renderHtml',
   'projects.files.backlinks',
   'projects.files.propertiesSummary',
+  'projects.files.history.list',
+  'projects.files.history.diff',
   'projects.watchStart',
   'projects.watchStop',
 ]);

@@ -18,6 +18,12 @@ import {
 import { classifyAttachment } from '../attachments';
 import { optionalText, text } from '../common';
 import {
+  diffProjectFileHistorySnapshot,
+  listProjectFileHistory,
+  migrateProjectFileHistoryPath,
+  readProjectFileHistorySnapshot,
+} from './file-history';
+import {
   importLocalProjectFiles,
   moveProjectEntry,
   previewProjectFile,
@@ -25,6 +31,7 @@ import {
   updateProjectFileFrontmatter,
 } from './file-ops';
 import { bundleProjectHtmlPreview } from './html-preview-bundle';
+import { rewriteProjectLinksAfterMove } from './link-rewriter';
 import {
   createProjectEntry,
   listProjectDir,
@@ -238,6 +245,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         isRemote: access.isRemote,
         isOwner: access.isOwner,
         excludedSubdirs: access.excludedSubdirs,
+        dataRoot,
       });
       indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
       notify();
@@ -278,9 +286,32 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
       projectWatcher.markInternalWrite(project.id, res.newRelPath);
+      migrateProjectFileHistoryPath({
+        dataRoot,
+        projectId: project.id,
+        oldRelPath: res.oldRelPath,
+        newRelPath: res.newRelPath,
+      });
+      const updatedLinks =
+        input.updateLinks === false
+          ? undefined
+          : rewriteProjectLinksAfterMove({
+              project,
+              oldRelPath: res.oldRelPath,
+              newRelPath: res.newRelPath,
+              dataRoot,
+              excludedSubdirs: access.excludedSubdirs,
+              nowMs: nowFn(),
+              onBeforeWrite: (touchedRel) => projectWatcher.markInternalWrite(project.id, touchedRel),
+            });
+      if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
+        for (const touched of updatedLinks.touchedFiles) {
+          indexSingleProjectFile(store, project, touched, nowFn(), dataRoot);
+        }
+      }
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
-      return res;
+      return { ...res, ...(updatedLinks ? { updatedLinks } : {}) };
     },
     'projects.files.move': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
@@ -294,9 +325,96 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
       projectWatcher.markInternalWrite(project.id, res.newRelPath);
+      migrateProjectFileHistoryPath({
+        dataRoot,
+        projectId: project.id,
+        oldRelPath: res.oldRelPath,
+        newRelPath: res.newRelPath,
+      });
+      const updatedLinks =
+        input.updateLinks === false
+          ? undefined
+          : rewriteProjectLinksAfterMove({
+              project,
+              oldRelPath: res.oldRelPath,
+              newRelPath: res.newRelPath,
+              dataRoot,
+              excludedSubdirs: access.excludedSubdirs,
+              nowMs: nowFn(),
+              onBeforeWrite: (touchedRel) => projectWatcher.markInternalWrite(project.id, touchedRel),
+            });
+      if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
+        for (const touched of updatedLinks.touchedFiles) {
+          indexSingleProjectFile(store, project, touched, nowFn(), dataRoot);
+        }
+      }
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
       notify();
-      return res;
+      return { ...res, ...(updatedLinks ? { updatedLinks } : {}) };
+    },
+    'projects.files.history.list': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const access = resolveCallerAccess(input, project.id);
+      const relPath = text(input.relPath, 'relPath', 600);
+      const limit =
+        typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.floor(input.limit) : undefined;
+      return listProjectFileHistory({
+        dataRoot,
+        project,
+        relPath,
+        resolveSafePath: resolveSafeProjectPath,
+        limit,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+    },
+    'projects.files.history.diff': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const access = resolveCallerAccess(input, project.id);
+      const relPath = text(input.relPath, 'relPath', 600);
+      const snapshotId = text(input.snapshotId, 'snapshotId', 120);
+      return diffProjectFileHistorySnapshot({
+        dataRoot,
+        project,
+        relPath,
+        snapshotId,
+        resolveSafePath: resolveSafeProjectPath,
+        isRemote: access.isRemote,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+    },
+    'projects.files.history.restore': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const access = resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', { reason: 'Project write permission is required to restore file history.' });
+      }
+      const relPath = text(input.relPath, 'relPath', 600);
+      const snapshotId = text(input.snapshotId, 'snapshotId', 120);
+      const expectedSha256 =
+        input.expectedSha256 === '' ? '' : optionalText(input.expectedSha256, 'expectedSha256', 128);
+      const snap = readProjectFileHistorySnapshot({
+        dataRoot,
+        project,
+        relPath,
+        snapshotId,
+        resolveSafePath: resolveSafeProjectPath,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+      projectWatcher.markInternalWrite(project.id, snap.relPath);
+      const written = writeProjectFile(project, {
+        relPath: snap.relPath,
+        content: snap.content,
+        expectedSha256,
+        isRemote: access.isRemote,
+        isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
+        dataRoot,
+        historySource: 'restore',
+        forceNewSnapshot: true,
+      });
+      indexSingleProjectFile(store, project, written.relPath, nowFn(), dataRoot);
+      notify();
+      return { ...written, restoredFromSnapshotId: snap.entry.id };
     },
     'projects.files.trash': async (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
@@ -365,6 +483,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         isRemote: access.isRemote,
         isOwner: access.isOwner,
         excludedSubdirs: access.excludedSubdirs,
+        dataRoot,
       });
       indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
       notify();

@@ -857,6 +857,8 @@ export const PROJECT_READ_ACTIONS = [
   'projects.files.renderHtml',
   'projects.files.backlinks',
   'projects.files.propertiesSummary',
+  'projects.files.history.list',
+  'projects.files.history.diff',
 ] as const;
 
 export const PROJECT_COLLABORATE_ACTIONS = [
@@ -876,6 +878,7 @@ export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.saveAsset',
   'projects.files.aiInlineEdit',
   'projects.files.aiInlineEditCancel',
+  'projects.files.history.restore',
 ] as const;
 
 const PROJECT_CUSTOM_EVAL_ACTIONS = new Set<string>([

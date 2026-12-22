@@ -466,4 +466,13 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.packImportBtn': '导入场景包',
   'desktop.projects.packImportPlaceholder': '粘贴导出的场景包 JSON…',
   'desktop.projects.packImportedToast': '已导入场景包：{name}',
+  'desktop.projects.fileHistoryTitle': '本地历史版本',
+  'desktop.projects.fileHistoryEmpty': '该文件暂无本地历史快照。',
+  'desktop.projects.fileHistoryRestore': '恢复此版本',
+  'desktop.projects.fileHistoryRestoring': '正在恢复…',
+  'desktop.projects.fileHistoryRestoredToast': '已恢复至所选历史快照',
+  'desktop.projects.fileHistorySourceDesktop': '桌面编辑',
+  'desktop.projects.fileHistorySourceMobile': '移动端编辑',
+  'desktop.projects.fileHistorySourceRestore': '版本恢复',
+  'desktop.projects.fileHistorySourceLinkRewrite': '双链更新',
 });

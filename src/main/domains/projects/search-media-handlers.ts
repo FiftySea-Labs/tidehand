@@ -13,6 +13,7 @@ import {
 import { optionalText, text } from '../common';
 import { cancelProjectAiInlineEdit, runProjectAiInlineEdit } from './ai-inline-edit';
 import { transcribeProjectAudio, type TranscribeProjectAudioOptions } from './audio-transcribe';
+import { captureProjectFileSnapshot } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { parseMarkdownFrontmatter, patchMarkdownFrontmatter, type DisplayFrontmatterMap } from './frontmatter';
 import type { ProjectIndexer } from './indexer';
@@ -28,6 +29,7 @@ export function patchProjectFileFrontmatter(
     isRemote?: boolean;
     isOwner?: boolean;
     excludedSubdirs?: readonly string[];
+    dataRoot?: string;
   },
 ): {
   relPath: string;
@@ -85,6 +87,16 @@ export function patchProjectFileFrontmatter(
   const currentContent = readFileSync(absPath, 'utf8');
   const nextContent = patchMarkdownFrontmatter(currentContent, params.patch);
   const written = writeFileAtomicChecked(absPath, nextContent, params.expectedSha256);
+  if (params.dataRoot) {
+    captureProjectFileSnapshot({
+      dataRoot: params.dataRoot,
+      project,
+      relPath,
+      beforeContent: currentContent,
+      afterContent: nextContent,
+      source: params.isRemote ? 'mobile' : 'desktop',
+    });
+  }
   const st = statSync(absPath);
   const frontmatter = parseMarkdownFrontmatter(nextContent);
   return {
@@ -140,6 +152,7 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
         isRemote: access.isRemote,
         isOwner: access.isOwner,
         excludedSubdirs: access.excludedSubdirs,
+        dataRoot: deps.dataRoot,
       });
       await deps.indexer.indexFileNow(project, res.relPath);
       deps.notify();

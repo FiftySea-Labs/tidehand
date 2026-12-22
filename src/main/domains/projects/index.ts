@@ -49,6 +49,7 @@ import { resolveCallerPrincipalId } from '../entity-list-enrichment';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import { decorateProjectRun, resolveProjectPromptContext } from './decorate';
 import { createProjectFileHandlers } from './file-handlers';
+import { deleteProjectFileHistory } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { createProjectIndexer, invalidateProjectIndexCache, type ProjectIndexer } from './indexer';
 import {
@@ -678,6 +679,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     }
     projectWatcher.stopForProject(projectId);
     projectIndexer.removeProjectIndex(projectId);
+    deleteProjectFileHistory(options.dataRoot, projectId);
     deleteOwnerFileHistory(store, 'project', projectId);
     removeProjectMemoryProposalsForProject(store, projectId);
     store.remove(STORE_TABLES.projects, projectId);
