@@ -27,6 +27,8 @@ export interface MobileSidebarPrefs {
   itemOrder: MobileSidebarItemRef[];
 }
 
+export type MobileGroupDispatchMode = 'parallel' | 'sequential';
+
 export interface MobileGroupChat {
   id: string;
   version: number;
@@ -36,6 +38,9 @@ export interface MobileGroupChat {
   memberBotIds: string[];
   leadBotId: string;
   defaultResponder: 'lead' | 'mentions_only' | 'auto';
+  allowHandoff?: boolean;
+  dispatchMode?: MobileGroupDispatchMode;
+  maxHops?: number;
   instructions?: string;
   archived?: boolean;
   lastActivityAt?: number;
@@ -62,8 +67,17 @@ export interface MobileGroupRound {
   id: string;
   groupChatId: string;
   groupSessionId: string;
+  dispatchMode?: MobileGroupDispatchMode;
   targetBotIds: string[];
   activeRunIds: string[];
+  completedRunIds?: string[];
+  runBotIds?: Record<string, string>;
+  pendingBotIds?: string[];
+  visitedBotIds?: string[];
+  hopCount?: number;
+  maxHops?: number;
+  cancelled?: boolean;
+  handoffNote?: string;
   status?: string;
 }
 
@@ -85,6 +99,10 @@ export interface MobileGroupMessage {
   runId?: string;
   routingMeta?: {
     reason: 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
+    fromBotId?: string;
+    hopIndex?: number;
+    maxHops?: number;
+    handoffNote?: string;
   };
   systemEvent?: 'member_joined' | 'member_left' | 'lead_changed' | 'context_seed' | 'round_capped' | 'handoff';
   createdAt: number;

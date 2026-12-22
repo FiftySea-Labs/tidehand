@@ -74,18 +74,64 @@ export function useRunStreamControllers(params: {
   );
 
   const registerGroupRunStreams = useCallback(
-    async (rpc: RemoteRpcClient, groupChatId: string, groupSessionId: string, runIds: string[], roundId?: string) => {
+    async (
+      rpc: RemoteRpcClient,
+      groupChatId: string,
+      groupSessionId: string,
+      runIds: string[],
+      roundId?: string,
+      preloadedRound?: MobileGroupRound | null,
+    ) => {
       activeGroupSessionRef.current.set(groupChatId, groupSessionId);
       const ctrl = chatCtrlRef.current;
       const botIdByRunId = new Map<string, string>();
-      if (roundId && runIds.length > 0) {
-        const round = await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null);
-        if (round && Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {
+      const round =
+        preloadedRound !== undefined
+          ? preloadedRound
+          : roundId && runIds.length > 0
+            ? await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null)
+            : null;
+      if (round) {
+        if (round.runBotIds && typeof round.runBotIds === 'object') {
+          for (const [rid, bid] of Object.entries(round.runBotIds)) {
+            if (typeof bid === 'string' && bid) botIdByRunId.set(rid, bid);
+          }
+        }
+        const isSequentialRound =
+          round.dispatchMode === 'sequential' || (round.hopCount ?? 0) > 1 || (round.pendingBotIds?.length ?? 0) > 0;
+        if (isSequentialRound) {
+          const latestVisited = round.visitedBotIds?.[round.visitedBotIds.length - 1];
+          if (latestVisited && Array.isArray(round.activeRunIds) && round.activeRunIds.length === 1) {
+            const soleRid = round.activeRunIds[0];
+            if (soleRid && !botIdByRunId.has(soleRid)) {
+              botIdByRunId.set(soleRid, latestVisited);
+            }
+          }
+        } else if (Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {
           round.activeRunIds.forEach((rid, idx) => {
             const bid = round.targetBotIds[idx];
-            if (bid) botIdByRunId.set(rid, bid);
+            if (bid && !botIdByRunId.has(rid)) botIdByRunId.set(rid, bid);
           });
         }
+      }
+      // Best-effort fallback for older hosts without `runBotIds` when a run's speaker is still unresolved.
+      const missingRunIds = runIds.filter((rid) => !botIdByRunId.has(rid));
+      if (missingRunIds.length > 0 && missingRunIds.length <= 4) {
+        const existingTargets = useRunStreamStore.getState().runTargets;
+        await Promise.all(
+          missingRunIds.map(async (rid) => {
+            const existingTarget = existingTargets[rid];
+            if (existingTarget?.kind === 'group' && existingTarget.botId) {
+              botIdByRunId.set(rid, existingTarget.botId);
+              return;
+            }
+            const fetched = await rpc
+              .invoke<{ request?: { executor?: { kind?: string; id?: string } } }>('runs.get', { runId: rid })
+              .catch(() => null);
+            const execId = fetched?.request?.executor?.kind === 'bot' ? fetched.request.executor.id : undefined;
+            if (typeof execId === 'string' && execId) botIdByRunId.set(rid, execId);
+          }),
+        );
       }
       const activeTopics: RemoteTopic[] = [`group:${groupChatId}:sessions` as RemoteTopic];
       const terminalTopics: RemoteTopic[] = [];
@@ -109,7 +155,7 @@ export function useRunStreamControllers(params: {
           kind: 'group',
           groupChatId,
           groupSessionId,
-          roundId,
+          roundId: round?.id ?? roundId,
           botId: botIdByRunId.get(rid),
         });
         seeded.push(merged);

@@ -51,8 +51,16 @@ import { createGroupOptimisticSend } from './createGroupOptimisticSend';
 import { dispatchGroupA2uiAction } from './group-chat-actions';
 import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
+import { GroupSequentialTrail } from './GroupSequentialTrail';
 import { GroupTranscriptRow } from './GroupTranscriptRow';
-import type { GroupChat, GroupMessage, GroupMessagePage, GroupSession } from './live-types';
+import type {
+  GroupChat,
+  GroupDispatchMode,
+  GroupMessage,
+  GroupMessagePage,
+  GroupRound,
+  GroupSession,
+} from './live-types';
 import '../../shared/execution/execution.css';
 import '../bots/bots.css';
 import './groups.css';
@@ -65,6 +73,8 @@ export interface EmbeddedGroupChatPaneProps extends EmbeddedChatSlots {
   onNotice?: (text: string) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onRegisterEmptyStateCheck?: (checker: () => boolean) => void;
+  consumeDispatchModeOverride?: () => GroupDispatchMode | undefined;
+  onDraftCleared?: () => void;
 }
 
 /**
@@ -169,6 +179,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
     setReplyTo,
     pinToBottom: () => scrollController.pinToBottom(),
     extraContextRefs: props.extraContextRefs,
+    consumeDispatchModeOverride: props.consumeDispatchModeOverride,
     onSessionResolved: (_groupChatIdAtSend, resolvedSessionId, meta) => {
       props.onSessionResolved?.(resolvedSessionId, meta);
       if (resolvedSessionId !== props.sessionId) {
@@ -205,6 +216,12 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
   const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
   const activeRuns = createMemo(() => sessionRuns().filter((r) => activeRunStatuses.has(r.status)));
   const activeRoundId = createMemo(() => activeRuns()[0]?.request.target.groupRoundId);
+  const activeRound = createHostQuery<GroupRound>(
+    'groupChats.rounds.get',
+    () => (activeRoundId() ? { roundId: activeRoundId() } : undefined),
+    true,
+    { scopes: ['group_rounds', 'runs'] },
+  );
 
   const liveStreamingRuns = createMemo(() => {
     const settledRunIds = new Set(
@@ -642,6 +659,13 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
                 </div>
               </Show>
 
+              <GroupSequentialTrail
+                round={activeRound.data()}
+                activeRuns={activeRuns()}
+                botsById={botsById()}
+                onStop={cancelRound}
+              />
+
               <InlineAttentionCard
                 runs={sessionRuns()}
                 sessionRuns={sessionRuns()}
@@ -670,6 +694,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
           composerCollarSlot={props.composerCollarSlot}
           quickActionsSlot={props.quickActionsSlot}
           onRegisterDraftSetter={props.onRegisterDraftSetter}
+          onDraftCleared={props.onDraftCleared}
           onClearReply={() => setReplyTo(undefined)}
           onSend={optimisticSend.sendMessage}
           onNewConversation={createSession}

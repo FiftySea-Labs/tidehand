@@ -2,11 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { matchesSessionFilter, type SessionFilterTab } from '@tidehand/composer-kit';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
-import type { MobileBotGroup, MobileGroupChat, MobileGroupSession } from '../features/groups/groupChatStore';
+import type {
+  MobileBotGroup,
+  MobileGroupChat,
+  MobileGroupDispatchMode,
+  MobileGroupSession,
+} from '../features/groups/groupChatStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { GroupDispatchModeControls } from './group-chat/GroupDispatchModeControls';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { SessionProjectBadge } from './SessionProjectBadge';
@@ -27,6 +32,9 @@ export function GroupCreateModal(props: {
     memberBotIds: string[];
     leadBotId?: string;
     defaultResponder: 'lead' | 'mentions_only';
+    dispatchMode?: MobileGroupDispatchMode;
+    maxHops?: number;
+    allowHandoff?: boolean;
     groupId?: string;
     instructions?: string;
   }) => Promise<MobileGroupChat | undefined>;
@@ -36,6 +44,9 @@ export function GroupCreateModal(props: {
     memberBotIds: string[];
     name: string;
     defaultResponder: 'lead' | 'mentions_only';
+    dispatchMode?: MobileGroupDispatchMode;
+    maxHops?: number;
+    allowHandoff?: boolean;
     groupId?: string;
     instructions?: string;
     includeRecentSummary: boolean;
@@ -48,6 +59,9 @@ export function GroupCreateModal(props: {
   const [name, setName] = useState('');
   const [leadBotId, setLeadBotId] = useState<string>(props.sourceBotId ?? '');
   const [defaultResponder, setDefaultResponder] = useState<'lead' | 'mentions_only'>('lead');
+  const [dispatchMode, setDispatchMode] = useState<MobileGroupDispatchMode>('parallel');
+  const [maxHops, setMaxHops] = useState<number>(4);
+  const [allowHandoff, setAllowHandoff] = useState<boolean>(false);
   const [groupId, setGroupId] = useState<string>('');
   const [instructions, setInstructions] = useState('');
   const [includeRecentSummary, setIncludeRecentSummary] = useState<boolean>(Boolean(props.sourceSessionId));
@@ -60,6 +74,9 @@ export function GroupCreateModal(props: {
     setName('');
     setLeadBotId(props.sourceBotId ?? '');
     setDefaultResponder('lead');
+    setDispatchMode('parallel');
+    setMaxHops(4);
+    setAllowHandoff(false);
     const sourceBot = props.sourceBotId ? props.bots.find((b) => b.id === props.sourceBotId) : undefined;
     setGroupId(sourceBot?.groupId ?? '');
     setInstructions('');
@@ -104,6 +121,9 @@ export function GroupCreateModal(props: {
           memberBotIds: selectedIds.filter((id) => id !== props.sourceBotId),
           name: finalName,
           defaultResponder,
+          dispatchMode,
+          maxHops,
+          allowHandoff,
           groupId: groupId || undefined,
           instructions: instructions.trim() || undefined,
           includeRecentSummary,
@@ -114,6 +134,9 @@ export function GroupCreateModal(props: {
           memberBotIds: selectedIds,
           leadBotId: effectiveLeadId || undefined,
           defaultResponder,
+          dispatchMode,
+          maxHops,
+          allowHandoff,
           groupId: groupId || undefined,
           instructions: instructions.trim() || undefined,
         });
@@ -276,6 +299,16 @@ export function GroupCreateModal(props: {
           </View>
         </View>
 
+        <GroupDispatchModeControls
+          language={props.language}
+          dispatchMode={dispatchMode}
+          maxHops={maxHops}
+          allowHandoff={allowHandoff}
+          onChangeDispatchMode={setDispatchMode}
+          onChangeMaxHops={setMaxHops}
+          onChangeAllowHandoff={setAllowHandoff}
+        />
+
         {props.botGroups.length > 0 ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
@@ -400,6 +433,9 @@ export function GroupInspectorModal(props: {
     name?: string;
     instructions?: string;
     defaultResponder?: 'lead' | 'mentions_only';
+    dispatchMode?: MobileGroupDispatchMode;
+    maxHops?: number;
+    allowHandoff?: boolean;
     groupId?: string | null;
   }) => Promise<void>;
   onUpdateMembers: (patch: { addBotIds?: string[]; removeBotIds?: string[]; leadBotId?: string }) => Promise<void>;
@@ -576,6 +612,17 @@ export function GroupInspectorModal(props: {
                 })}
               </View>
             </View>
+
+            <GroupDispatchModeControls
+              language={props.language}
+              dispatchMode={gc.dispatchMode === 'sequential' ? 'sequential' : 'parallel'}
+              maxHops={gc.maxHops ?? 4}
+              allowHandoff={gc.allowHandoff === true}
+              disabled={!props.canManage || gc.archived || busy}
+              onChangeDispatchMode={(next) => void run(() => props.onSavePatch({ dispatchMode: next }))}
+              onChangeMaxHops={(next) => void run(() => props.onSavePatch({ maxHops: next }))}
+              onChangeAllowHandoff={(next) => void run(() => props.onSavePatch({ allowHandoff: next }))}
+            />
 
             {props.canManage && props.botGroups.length > 0 ? (
               <View style={{ gap: 6 }}>
@@ -1093,18 +1140,6 @@ export function GroupInspectorModal(props: {
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
   sheetHead: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1114,10 +1149,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
-  errorBar: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
+  errorBar: { paddingHorizontal: 16, paddingVertical: 10 },
   input: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
@@ -1125,11 +1157,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 14,
   },
-  pickerList: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
+  pickerList: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
   memberRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1139,35 +1167,11 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  segTrack: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: 999,
-  },
-  segBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  primaryBtn: {
-    paddingVertical: 12,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderWidth: 1 },
+  segTrack: { flexDirection: 'row', padding: 4, borderRadius: 999 },
+  segBtn: { flex: 1, paddingVertical: 8, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  primaryBtn: { paddingVertical: 12, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   secondaryBtn: {
     paddingVertical: 12,
     borderRadius: 999,
@@ -1175,10 +1179,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  savePill: {
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  savePill: { paddingHorizontal: 14, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
 });

@@ -8,6 +8,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import { useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { AttentionCard } from '../AttentionCard';
+import { GroupSequentialStepTrail } from './GroupSequentialStepTrail';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
 
 type GroupFooterActions = ReturnType<typeof useRemoteActions>;
@@ -74,65 +75,68 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
     prevAttentionIdsRef.current = attentionIdsKey;
   }, [attentionIdsKey]);
 
-  if (inlineAttentions.length === 0) return null;
+  if (inlineAttentions.length === 0 && !liveRunIdsKey) return null;
 
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
-      <View style={{ gap: 8 }}>
-        <Pressable
-          onPress={() => setAttentionsCollapsed((v) => !v)}
-          style={[
-            styles.liveCard,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              paddingVertical: 8,
-            },
-          ]}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
-              {attentionsCollapsed
-                ? tMobile(props.language, 'attention.ui.expandQueue', { count: attentionCount })
-                : tMobile(props.language, 'attention.ui.queueSummary', {
-                    current: clampedIdx + 1,
-                    total: attentionCount,
-                  })}
+      <GroupSequentialStepTrail sessionId={props.sessionId} liveRunIdsKey={liveRunIdsKey} language={props.language} />
+      {inlineAttentions.length > 0 ? (
+        <View style={{ gap: 8 }}>
+          <Pressable
+            onPress={() => setAttentionsCollapsed((v) => !v)}
+            style={[
+              styles.liveCard,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingVertical: 8,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                {attentionsCollapsed
+                  ? tMobile(props.language, 'attention.ui.expandQueue', { count: attentionCount })
+                  : tMobile(props.language, 'attention.ui.queueSummary', {
+                      current: clampedIdx + 1,
+                      total: attentionCount,
+                    })}
+              </Text>
+              {!attentionsCollapsed && attentionCount > 1 ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => setActiveAttentionIdx((idx) => (idx - 1 + attentionCount) % attentionCount)}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>‹</Text>
+                  </Pressable>
+                  <Pressable hitSlop={8} onPress={() => setActiveAttentionIdx((idx) => (idx + 1) % attentionCount)}>
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>›</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+            </View>
+            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+              {attentionsCollapsed ? '⌃' : `${tMobile(props.language, 'attention.ui.collapseQueue')} ⌄`}
             </Text>
-            {!attentionsCollapsed && attentionCount > 1 ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Pressable
-                  hitSlop={8}
-                  onPress={() => setActiveAttentionIdx((idx) => (idx - 1 + attentionCount) % attentionCount)}
-                >
-                  <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>‹</Text>
-                </Pressable>
-                <Pressable hitSlop={8} onPress={() => setActiveAttentionIdx((idx) => (idx + 1) % attentionCount)}>
-                  <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>›</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
-          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-            {attentionsCollapsed ? '⌃' : `${tMobile(props.language, 'attention.ui.collapseQueue')} ⌄`}
-          </Text>
-        </Pressable>
+          </Pressable>
 
-        {!attentionsCollapsed && activeAttention ? (
-          <AttentionCard
-            key={activeAttention.id}
-            item={activeAttention}
-            language={props.language}
-            compact
-            onRespond={props.onRespondAttention}
-            onLoadFullPayload={props.onLoadFullPayload}
-            onRespondSwitchOffer={props.onRespondSwitchOffer}
-          />
-        ) : null}
-      </View>
+          {!attentionsCollapsed && activeAttention ? (
+            <AttentionCard
+              key={activeAttention.id}
+              item={activeAttention}
+              language={props.language}
+              compact
+              onRespond={props.onRespondAttention}
+              onLoadFullPayload={props.onLoadFullPayload}
+              onRespondSwitchOffer={props.onRespondSwitchOffer}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 });

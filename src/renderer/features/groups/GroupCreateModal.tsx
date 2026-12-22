@@ -6,7 +6,7 @@ import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice } from '../../ui/live';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
-import type { BotGroup, GroupChat, GroupDefaultResponder } from './live-types';
+import type { BotGroup, GroupChat, GroupDefaultResponder, GroupDispatchMode } from './live-types';
 
 /**
  * Create a new multi-BOT Group Chat, or invite additional BOTs starting from a 1:1 BOT.
@@ -26,6 +26,9 @@ export function GroupCreateForm(props: {
   const [name, setName] = createSignal('');
   const [leadBotId, setLeadBotId] = createSignal<string>(props.sourceBotId ?? '');
   const [defaultResponder, setDefaultResponder] = createSignal<GroupDefaultResponder>('lead');
+  const [dispatchMode, setDispatchMode] = createSignal<GroupDispatchMode>('parallel');
+  const [maxHops, setMaxHops] = createSignal<number>(4);
+  const [allowHandoff, setAllowHandoff] = createSignal<boolean>(false);
   const [groupId, setGroupId] = createSignal<string>(
     props.sourceBotId ? (activeBots().find((b) => b.id === props.sourceBotId)?.groupId ?? '') : '',
   );
@@ -79,6 +82,9 @@ export function GroupCreateForm(props: {
             memberBotIds: members.filter((id) => id !== props.sourceBotId),
             name: finalName,
             defaultResponder: defaultResponder(),
+            dispatchMode: dispatchMode(),
+            maxHops: maxHops(),
+            allowHandoff: allowHandoff(),
             groupId: groupId() || undefined,
             instructions: instructions().trim() || undefined,
             includeRecentSummary: includeRecentSummary(),
@@ -98,6 +104,9 @@ export function GroupCreateForm(props: {
           memberBotIds: members,
           leadBotId: effectiveLeadId() || undefined,
           defaultResponder: defaultResponder(),
+          dispatchMode: dispatchMode(),
+          maxHops: maxHops(),
+          allowHandoff: allowHandoff(),
           groupId: groupId() || undefined,
           instructions: instructions().trim() || undefined,
         }),
@@ -175,6 +184,39 @@ export function GroupCreateForm(props: {
           onChange={(next) => setDefaultResponder(next)}
         />
       </div>
+
+      <div class="group-handoff-row">
+        <div class="field group-handoff-mode">
+          <span>{t('desktop.nav.turnOrder')}</span>
+          <ChoiceGroup
+            label={t('desktop.nav.turnOrder')}
+            items={[
+              { value: 'parallel' as const, label: t('desktop.nav.dispatchParallel') },
+              { value: 'sequential' as const, label: t('desktop.nav.dispatchSequential') },
+            ]}
+            value={dispatchMode()}
+            onChange={(next) => setDispatchMode(next)}
+          />
+        </div>
+        <div class="field group-handoff-hops">
+          <span>{t('desktop.nav.maxHops')}</span>
+          <SelectMenu
+            variant="field"
+            ariaLabel={t('desktop.nav.maxHops')}
+            value={String(maxHops())}
+            options={[2, 3, 4, 5].map((n) => ({
+              value: String(n),
+              label: t('desktop.nav.maxHopsOption', { count: n }),
+            }))}
+            onChange={(next) => setMaxHops(Number(next) || 4)}
+          />
+        </div>
+      </div>
+
+      <label class="group-seed-checkbox">
+        <input type="checkbox" checked={allowHandoff()} onChange={(e) => setAllowHandoff(e.currentTarget.checked)} />
+        <span>{t('desktop.nav.allowBotHandoff')}</span>
+      </label>
 
       <Show when={(props.botGroups ?? []).length > 0}>
         <div class="field">

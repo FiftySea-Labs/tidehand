@@ -111,6 +111,8 @@ export interface EmbeddedGroupChatViewProps {
   ) => void;
   onRegisterDraftSetter?: (setter: (value: string) => void) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  consumeDispatchModeOverride?: () => 'parallel' | 'sequential' | undefined;
+  onDraftCleared?: () => void;
 }
 
 export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
@@ -292,6 +294,12 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const prevNonEmptyDraftRef = useRef(false);
+  useEffect(() => {
+    const hasDraft = draft.trim().length > 0;
+    if (prevNonEmptyDraftRef.current && !hasDraft && !sending) props.onDraftCleared?.();
+    prevNonEmptyDraftRef.current = hasDraft;
+  }, [draft, props.onDraftCleared, sending]);
   const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId), [activeSessionId, sessions]);
   const messages = useGroupMessages(activeSessionId);
   // Select only the primitive roundId so token deltas never re-render GroupChatScreen.
@@ -530,6 +538,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
               mergedRefs.length ? mergedRefs : undefined,
               undefined,
               projectId,
+              props.consumeDispatchModeOverride?.(),
             );
             const nextSid = sent?.groupSessionId ?? sent?.sessionId ?? sessionIdAtSend;
             if (nextSid && nextSid !== sessionIdAtSend) {

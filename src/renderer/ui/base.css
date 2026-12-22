@@ -488,11 +488,15 @@ strong {
     box-shadow var(--motion-fast) var(--ease-out),
     transform var(--motion-instant) var(--ease-out);
 }
-.choices button:active {
+.choices button:active:not(:disabled) {
   transform: scale(0.98);
 }
-.choices button:hover {
+.choices button:hover:not(:disabled) {
   color: var(--text);
+}
+.choices button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .choices button[aria-pressed="true"] {
   color: var(--text);

@@ -87,16 +87,20 @@ export function ChoiceGroup<T extends string>(props: {
   label: string;
   items: readonly { value: T; label: string; icon?: IconName }[];
   value: T;
+  disabled?: boolean;
   onChange: (value: T) => void;
 }) {
   return (
-    <div class="choices" role="group" aria-label={props.label}>
+    <div class="choices" role="group" aria-label={props.label} aria-disabled={props.disabled ? 'true' : undefined}>
       <For each={props.items}>
         {(item) => (
           <button
             type="button"
+            disabled={props.disabled}
             aria-pressed={item.value === props.value ? 'true' : 'false'}
-            onClick={() => props.onChange(item.value)}
+            onClick={() => {
+              if (!props.disabled) props.onChange(item.value);
+            }}
           >
             <Show when={item.icon}>{(icon) => <Icon name={icon()} />}</Show>
             {item.label}

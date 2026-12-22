@@ -245,6 +245,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const [flows, setFlows] = useState<MobileFlowSummary[]>([]);
   const syncCursorByHostRef = useRef<Map<string, PersistedSyncCursor>>(new Map());
   const pendingAttentionIdsByHostRef = useRef<Map<string, Set<string>>>(new Map());
+  const registerGroupRunStreamsRef = useRef<HostTopicEventContext['registerGroupRunStreams'] | null>(null);
 
   const reconcileAttentionNotifications = useCallback((hostId: string, list: readonly MobileAttentionItem[]) => {
     const nextPending = new Set<string>();
@@ -683,6 +684,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         workspaceCache,
         ...resilienceDeps,
         hydrateBotActiveRuns,
+        registerGroupRunStreamsRef,
         deleteBatchedRun,
         reconcileCaughtTerminalRun: (rid, caught) => {
           reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, rid, caught);
@@ -1137,6 +1139,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     registerRunTarget,
     clearRunTarget,
   });
+  registerGroupRunStreamsRef.current = registerGroupRunStreams;
 
   useEffect(() => {
     foregroundCatchUpRef.current = () => {

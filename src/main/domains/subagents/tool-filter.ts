@@ -15,6 +15,7 @@ export const SUBAGENT_HARD_DENYLIST: ReadonlySet<string> = new Set([
   'archive_bot',
   'manage_bot_group',
   'manage_group_chat',
+  'group_handoff',
   'create_flow',
   'update_flow',
   'delete_flow',

@@ -430,6 +430,7 @@ export interface AssembleGroupSystemContextInput {
   rosterLines: readonly string[];
   snapshot: CapabilitySnapshot;
   groupInstructionsXml?: string;
+  handoffGuidance?: string;
   workspacePath?: string;
   workspaceDoc?: { fileName: string; content: string };
   frozenMemoryBlock?: string;
@@ -465,6 +466,9 @@ export function assembleGroupSystemContext(input: AssembleGroupSystemContextInpu
   const context: Array<PromptSegmentBlock | undefined> = [];
   if (input.groupInstructionsXml) {
     context.push(promptBlock('group:instructions', 'group_rules', input.groupInstructionsXml));
+  }
+  if (input.handoffGuidance) {
+    context.push(promptBlock('group:handoff_guidance', 'group_rules', input.handoffGuidance));
   }
   if (input.workspacePath) {
     context.push(

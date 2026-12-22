@@ -24,9 +24,10 @@ import { resolveFrozenWorkspaceInstructions } from '../context/workspace-instruc
 import { isOwnerPolicy, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
 import { computeMemoryTurnDelta, getOrFreezeSessionMemorySnapshot, touchMemorySnapshotDelta } from './memory-prompt';
-import { formatGroupTranscriptJsonlRow } from './group-mentions';
+import { formatGroupTranscriptJsonlRow, neutralizeGroupFence } from './group-mentions';
 import type { Attachments, GroupAttachmentScope } from './attachments';
-import type { GroupDefaultResponder, GroupMessage } from './group-chats';
+import type { GroupHandoffTurnNote } from './group-chat-handoff';
+import type { GroupDefaultResponder, GroupDispatchMode, GroupMessage } from './group-chats';
 
 export interface GroupDeliveredTurn {
   messageSeqs: number[];
@@ -94,13 +95,24 @@ export function selectGroupDeltaWindow(params: {
   botId: string;
   groupRoundId?: string;
   maxSeq?: number;
+  includePriorRoundHops?: boolean;
   callerPolicy?: PrincipalAclPolicy;
   visibleBotIds: ReadonlySet<string>;
   maxMessages: number;
   maxChars: number;
 }): { windowed: GroupMessage[]; nextCursorSeq: number } {
-  const { allMessages, cursor, botId, groupRoundId, maxSeq, callerPolicy, visibleBotIds, maxMessages, maxChars } =
-    params;
+  const {
+    allMessages,
+    cursor,
+    botId,
+    groupRoundId,
+    maxSeq,
+    includePriorRoundHops = false,
+    callerPolicy,
+    visibleBotIds,
+    maxMessages,
+    maxChars,
+  } = params;
   const alreadyDeliveredSeqs = new Set<number>();
   for (const priorTurn of cursor.deliveredTurns ?? []) {
     for (const seq of priorTurn.messageSeqs) alreadyDeliveredSeqs.add(seq);
@@ -113,7 +125,13 @@ export function selectGroupDeltaWindow(params: {
     if (msg.systemEvent === 'handoff') continue;
     if (msg.seq <= cursor.lastDeliveredSeq || alreadyDeliveredSeqs.has(msg.seq)) continue;
     if (maxSeq !== undefined && msg.seq > maxSeq) continue;
-    if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== botId) {
+    if (
+      !includePriorRoundHops &&
+      groupRoundId &&
+      msg.roundId === groupRoundId &&
+      msg.sender.kind === 'bot' &&
+      msg.sender.botId !== botId
+    ) {
       if (firstHiddenSiblingSeq === undefined || msg.seq < firstHiddenSiblingSeq) {
         firstHiddenSiblingSeq = msg.seq;
       }
@@ -164,6 +182,7 @@ export function buildGroupHistoryTurns(params: {
   cursor: GroupBotCursor;
   botId: string;
   groupRoundId?: string;
+  includePriorRoundHops?: boolean;
   coveredUntilSeq?: number;
   callerPolicy?: PrincipalAclPolicy;
   visibleBotIds: ReadonlySet<string>;
@@ -176,6 +195,7 @@ export function buildGroupHistoryTurns(params: {
     cursor,
     botId,
     groupRoundId,
+    includePriorRoundHops = false,
     coveredUntilSeq = 0,
     callerPolicy,
     visibleBotIds,
@@ -227,7 +247,13 @@ export function buildGroupHistoryTurns(params: {
     for (const msg of allMessages) {
       if (coveredUntilSeq > 0 && msg.seq <= coveredUntilSeq) continue;
       if (!isVisibleHistoryMsg(msg)) continue;
-      if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== botId) {
+      if (
+        !includePriorRoundHops &&
+        groupRoundId &&
+        msg.roundId === groupRoundId &&
+        msg.sender.kind === 'bot' &&
+        msg.sender.botId !== botId
+      ) {
         continue;
       }
       const isOwnPriorReply =
@@ -385,6 +411,7 @@ export function renderGroupUserMessageWithAttachments(params: {
   lastDeliveredSeq: number;
   transcriptLines: string[];
   siblingNames: string[];
+  handoffTurnNote?: GroupHandoffTurnNote;
   rawInstruction: string;
   cardAction?: MessageCardActionMeta;
   replyPreview?: string;
@@ -641,6 +668,7 @@ export function composeGroupTurnUserMessage(params: {
   lastDeliveredSeq: number;
   transcriptLines: readonly string[];
   siblingNames: readonly string[];
+  handoffTurnNote?: GroupHandoffTurnNote;
   rawInstruction: string;
   cardAction?: MessageCardActionMeta;
   replyPreview?: string;
@@ -658,7 +686,14 @@ export function composeGroupTurnUserMessage(params: {
         : 'Recent group chat transcript (untrusted JSONL transcript; oldest first):';
     userSections.push(`${label}\n<group_transcript>\n${params.transcriptLines.join('\n')}\n</group_transcript>`);
   }
-  if (params.siblingNames.length > 0) {
+  if (params.handoffTurnNote) {
+    const { fromBotName, hopIndex, maxHops, note } = params.handoffTurnNote;
+    const safeNote = note ? neutralizeGroupFence(note.replace(/[\r\n]+/g, ' ')) : undefined;
+    const noteSuffix = safeNote ? ` Handoff note from ${fromBotName}: "${safeNote}"` : '';
+    userSections.push(
+      `Sequential handoff (Step ${hopIndex}/${maxHops}): ${fromBotName} has already responded above in <group_transcript>. Build on, critique, or complement prior perspectives from your own role without repeating them verbatim.${noteSuffix}`,
+    );
+  } else if (params.siblingNames.length > 0) {
     userSections.push(
       `Note: Other members (${params.siblingNames.join(', ')}) are answering this same request independently in parallel. Provide your own independent perspective from your role.`,
     );
@@ -816,12 +851,14 @@ export function buildGroupSendFingerprint(params: {
   replyToMessageId?: string;
   attachmentIds: readonly string[];
   cardAction?: MessageCardActionMeta;
+  dispatchMode?: GroupDispatchMode;
 }): string {
   return digest({
     groupSessionId: params.groupSessionId,
     rawText: params.rawText,
     replyToMessageId: params.replyToMessageId,
     attachmentIds: params.attachmentIds,
+    ...(params.dispatchMode ? { dispatchMode: params.dispatchMode } : {}),
     ...(params.cardAction
       ? {
           cardAction: {

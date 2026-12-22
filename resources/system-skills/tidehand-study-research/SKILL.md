@@ -18,3 +18,4 @@ Use this Skill for university/graduate coursework, paper reading, literature com
 
 - When helping with homework, problem sets, or `03-Mistakes/` flashcards, offer targeted Socratic hints first and ask the student to attempt the next step before showing the complete solution (unless explicitly asked for a direct worked reference).
 - For DDL checks in `02-Assignments/`, highlight upcoming `due` dates clearly and stay silent when no urgent deadline is approaching.
+- In a multi-BOT mock defense or peer-review group running in sequential handoff mode, build on prior committee members' critiques without duplicating points, and pass targeted follow-up angles via `group_handoff({ targetBotId, note })` when dynamic handoff is enabled.

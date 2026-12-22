@@ -42,6 +42,7 @@ import type {
   MobileBotGroup,
   MobileGroupChat,
   MobileGroupMessage,
+  MobileGroupRound,
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
@@ -85,6 +86,27 @@ export interface HostTopicEventContext {
     rpcOverride?: RemoteRpcClient | null,
     options?: HydrateBotActiveRunsOptions,
   ) => void;
+  registerGroupRunStreams?: (
+    rpc: RemoteRpcClient,
+    groupChatId: string,
+    groupSessionId: string,
+    runIds: string[],
+    roundId?: string,
+    preloadedRound?: MobileGroupRound | null,
+  ) => Promise<void>;
+  registerGroupRunStreamsRef?: {
+    current:
+      | ((
+          rpc: RemoteRpcClient,
+          groupChatId: string,
+          groupSessionId: string,
+          runIds: string[],
+          roundId?: string,
+          preloadedRound?: MobileGroupRound | null,
+        ) => Promise<void>)
+      | null
+      | undefined;
+  };
   deleteBatchedRun?: (runId: string) => void;
   reconcileCaughtTerminalRun?: (runId: string, caught: MobileActiveRunStream) => void;
   setEffectiveAcl: (v: EffectiveAclView | null) => void;
@@ -366,6 +388,35 @@ export function handleBotSessionsChangedTopicEvent(
     .catch(() => {});
 }
 
+function syncActiveGroupRoundStreams(params: {
+  ctx: HostTopicEventContext;
+  groupChatId: string;
+  groupSessionId: string;
+  roundId: string;
+  excludeRunId?: string;
+}): void {
+  const { ctx, groupChatId, groupSessionId, roundId, excludeRunId } = params;
+  const registerFn = ctx.registerGroupRunStreams ?? ctx.registerGroupRunStreamsRef?.current;
+  if (!roundId || !registerFn) return;
+  void ctx.rpc
+    .invoke<MobileGroupRound>('groupChats.rounds.get', { roundId })
+    .then((round) => {
+      if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+      if (!round || round.cancelled || !Array.isArray(round.activeRunIds) || round.activeRunIds.length === 0) return;
+      const store = useRunStreamStore.getState();
+      const untrackedRunIds = round.activeRunIds.filter((rid) => {
+        if (!rid || rid === excludeRunId) return false;
+        const target = store.runTargets[rid];
+        const active = store.activeRuns[rid];
+        return !(target?.kind === 'group' && active && isRunStatusActive(active.status));
+      });
+      if (untrackedRunIds.length > 0) {
+        void registerFn(ctx.rpc, groupChatId, groupSessionId, untrackedRunIds, round.id, round);
+      }
+    })
+    .catch(() => {});
+}
+
 export function handleGroupSessionsChangedTopicEvent(
   ctx: HostTopicEventContext,
   ev: { topic: string; type: string; payload: Record<string, unknown> },
@@ -391,7 +442,11 @@ export function handleGroupSessionsChangedTopicEvent(
     if (Array.isArray(nextSessions)) {
       ctx.setProjectedGroupSessions(payloadGroupId, nextSessions);
       const activeByGroupSession = useRunStreamStore.getState().activeRunsByGroupSession;
-      const hasActiveGroupRun = nextSessions.some((s) => (activeByGroupSession[s.id]?.length ?? 0) > 0);
+      const anySessionSummaryRunning = nextSessions.some(
+        (s) => s.runtimeSummary?.state === 'running' || s.runtimeSummary?.state === 'awaiting',
+      );
+      const hasActiveGroupRun =
+        anySessionSummaryRunning || nextSessions.some((s) => (activeByGroupSession[s.id]?.length ?? 0) > 0);
       if (!hasActiveGroupRun) {
         useRunStreamStore.getState().removeActiveEntityRunByEntity('group', payloadGroupId);
       }
@@ -400,6 +455,10 @@ export function handleGroupSessionsChangedTopicEvent(
       }
     }
     for (const sid of sessionIdsToReload) {
+      const matchedSession = nextSessions?.find((s) => s.id === sid);
+      const trackedRoundId = useRunStreamStore
+        .getState()
+        .activeRunsByGroupSession[sid]?.find((entry) => entry.roundId)?.roundId;
       void ctx.rpc
         .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
           groupChatId: payloadGroupId,
@@ -408,9 +467,16 @@ export function handleGroupSessionsChangedTopicEvent(
         })
         .then((page) => {
           if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+          let latestMessageRoundId: string | undefined;
           if (page?.items) {
+            for (let i = page.items.length - 1; i >= 0; i -= 1) {
+              const candidate = page.items[i]?.roundId;
+              if (candidate) {
+                latestMessageRoundId = candidate;
+                break;
+              }
+            }
             ctx.setProjectedGroupMessages(sid, page.items);
-            const matchedSession = nextSessions?.find((s) => s.id === sid);
             ctx.runPageCacheWrite(ctx.hostId, () =>
               ctx.workspaceCache.saveGroupSessionSnapshot(ctx.hostId, {
                 groupChatId: payloadGroupId,
@@ -420,6 +486,17 @@ export function handleGroupSessionsChangedTopicEvent(
                 messages: toCacheableGroupMessages(page.items),
               }),
             );
+          }
+          const sessionLooksRunning =
+            matchedSession?.runtimeSummary?.state === 'running' || matchedSession?.runtimeSummary?.state === 'awaiting';
+          const roundIdToSync = trackedRoundId ?? (sessionLooksRunning ? latestMessageRoundId : undefined);
+          if (roundIdToSync) {
+            syncActiveGroupRoundStreams({
+              ctx,
+              groupChatId: payloadGroupId,
+              groupSessionId: sid,
+              roundId: roundIdToSync,
+            });
           }
         })
         .catch(() => {});
@@ -605,6 +682,15 @@ export function handleSettledRunTargetRefresh(params: {
         if (deferClear) clearRunTarget(runId);
       });
   } else if (target.kind === 'group') {
+    if (target.roundId) {
+      syncActiveGroupRoundStreams({
+        ctx,
+        groupChatId: target.groupChatId,
+        groupSessionId: target.groupSessionId,
+        roundId: target.roundId,
+        excludeRunId: runId,
+      });
+    }
     void ctx.rpc
       .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
         groupChatId: target.groupChatId,
