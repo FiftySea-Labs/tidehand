@@ -159,7 +159,7 @@ export function MobileProjectFileBrowser(props: {
     }
   }, [props.relDir, props.defaultFolderView, props.supportsV6]);
   const [filterBarWidth, setFilterBarWidth] = useState(0);
-  const compactControls = filterBarWidth > 0 && filterBarWidth < 310;
+  const compactControls = filterBarWidth > 0 && filterBarWidth < 380;
   const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
   const searchQuery = props.searchQuery ?? '';
   const isSearching = searchQuery.trim().length > 0;
