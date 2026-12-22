@@ -24,6 +24,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'projects-v3',
   'projects-v4',
   'projects-v5',
+  'projects-v6',
   'mobile-manage-v1',
   'attachment-download-v1',
   ATTACHMENT_PREVIEW_CAPABILITY,

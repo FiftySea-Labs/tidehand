@@ -38,6 +38,8 @@ export function DesktopContent(props: {
   refreshBots: () => void;
   refreshFlows: () => void;
   panel: WorkspacePanel;
+  isGlobalSidebarCollapsed?: boolean;
+  setGlobalSidebarCollapsed?: (collapsed: boolean) => void;
   onCollapseGlobalSidebar?: () => void;
   onNew: (
     kind: 'newGuided' | 'newProject' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule',
@@ -158,6 +160,8 @@ export function DesktopContent(props: {
             groupChats={props.groupChats}
             flows={props.flows}
             canManage={props.canManage !== false}
+            isGlobalSidebarCollapsed={props.isGlobalSidebarCollapsed}
+            setGlobalSidebarCollapsed={props.setGlobalSidebarCollapsed}
             onCollapseGlobalSidebar={props.onCollapseGlobalSidebar}
           />
         )}

@@ -17,17 +17,140 @@ import { resolveSafeProjectPath } from './files';
 import { bundleProjectHtmlPreview } from './html-preview-bundle';
 import { PROJECT_IMAGE_EXT_MIMES } from './media';
 
-const MAX_EXPORT_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
-const MAX_SINGLE_EXPORT_IMAGE_BYTES = 6 * 1024 * 1024;
+export const MAX_EXPORT_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
+export const MAX_SINGLE_EXPORT_IMAGE_BYTES = 6 * 1024 * 1024;
 export const MAX_EXPORT_MARKDOWN_BYTES = 10 * 1024 * 1024;
 
-function escapeHtml(raw: string): string {
+export function escapeExportHtml(raw: string): string {
   return raw
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function escapeHtml(raw: string): string {
+  return escapeExportHtml(raw);
+}
+
+function transformLineOutsideInlineCode(line: string, transformSegment: (segment: string) => string): string {
+  let out = '';
+  let segStart = 0;
+  let idx = 0;
+
+  while (idx < line.length) {
+    if (line[idx] === '\\' && idx + 1 < line.length) {
+      const nextCh = line[idx + 1];
+      if (nextCh === '\\' || nextCh === '`') {
+        idx += 2;
+        continue;
+      }
+      idx += 1;
+      continue;
+    }
+
+    if (line[idx] === '`') {
+      let ticks = 1;
+      while (idx + ticks < line.length && line[idx + ticks] === '`') ticks += 1;
+
+      // CommonMark inline code spans close ONLY on a backtick run of exact length `ticks`.
+      // Inside a code span, backslashes are literal and do not escape backticks.
+      let closeStart = -1;
+      let scan = idx + ticks;
+      while (scan < line.length) {
+        if (line[scan] === '`') {
+          let run = 1;
+          while (scan + run < line.length && line[scan + run] === '`') run += 1;
+          if (run === ticks) {
+            closeStart = scan;
+            break;
+          }
+          scan += run;
+        } else {
+          scan += 1;
+        }
+      }
+
+      if (idx > segStart) {
+        out += transformSegment(line.slice(segStart, idx));
+      }
+
+      if (closeStart >= 0) {
+        out += line.slice(idx, closeStart + ticks);
+        idx = closeStart + ticks;
+      } else {
+        // Unmatched backtick run: emit only the delimiter run and continue scanning the rest of the line.
+        out += line.slice(idx, idx + ticks);
+        idx += ticks;
+      }
+      segStart = idx;
+      continue;
+    }
+
+    idx += 1;
+  }
+
+  if (segStart < line.length) {
+    out += transformSegment(line.slice(segStart));
+  }
+  return out;
+}
+
+/**
+ * Transforms Markdown prose outside CommonMark fenced code blocks (`` ``` `` / `~~~`)
+ * and inline code spans, respecting backtick info-string rules, backslash-escaped
+ * backticks, and exact-length inline code delimiters.
+ */
+export function transformMarkdownOutsideCode(markdown: string, transformSegment: (segment: string) => string): string {
+  const lines = markdown.split(/\r?\n/);
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+
+  return lines
+    .map((line) => {
+      const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (fenceMatch?.[1]) {
+        const ch = fenceMatch[1][0] as '`' | '~';
+        const len = fenceMatch[1].length;
+        const matchEnd = fenceMatch[0].length;
+        if (!fenceChar) {
+          // CommonMark: a backtick code fence info string cannot contain backticks.
+          if (!(ch === '`' && line.slice(matchEnd).includes('`'))) {
+            fenceChar = ch;
+            fenceLen = len;
+            return line;
+          }
+        } else if (fenceChar === ch && len >= fenceLen && line.slice(matchEnd).trim() === '') {
+          fenceChar = null;
+          fenceLen = 0;
+          return line;
+        }
+      }
+      if (fenceChar) return line;
+      return transformLineOutsideInlineCode(line, transformSegment);
+    })
+    .join('\n');
+}
+
+/**
+ * Replaces `[[target|label]]` / `[[target]]` wiki-links with styled bold labels while
+ * preserving fenced code blocks (`` ``` `` / `~~~`) and inline code spans verbatim.
+ */
+export function replaceWikiLinksOutsideCodeFences(markdown: string, format: 'bold' | 'plain' = 'bold'): string {
+  return transformMarkdownOutsideCode(markdown, (chunk) =>
+    chunk.replace(/\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g, (_m, target: string, label?: string) => {
+      const display = (label ?? target).trim();
+      return format === 'plain' ? display : `**${display}**`;
+    }),
+  );
+}
+
+export function stripMarkdownFrontmatter(content: string): string {
+  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return content;
+  const end = content.slice(3).match(/\r?\n---(?:\r?\n|$)/);
+  if (!end || end.index === undefined) return content;
+  return content.slice(3 + end.index + end[0].length);
 }
 
 function safeExportHref(raw: string | null | undefined): string | null {
@@ -46,10 +169,7 @@ function safeExportHref(raw: string | null | undefined): string | null {
 }
 
 function stripFrontmatter(content: string): string {
-  if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return content;
-  const end = content.slice(3).match(/\r?\n---(?:\r?\n|$)/);
-  if (!end || end.index === undefined) return content;
-  return content.slice(3 + end.index + end[0].length);
+  return stripMarkdownFrontmatter(content);
 }
 
 function renderKatexMathmlSafe(tex: string, raw: string, display: boolean): string {
@@ -79,19 +199,15 @@ function renderKatexMathmlSafe(tex: string, raw: string, display: boolean): stri
  * - Math is tokenized inside `marked` (skipping fenced code blocks) and rendered as native MathML
  *   so standalone exports need zero external font CDN requests and never duplicate visual/a11y math.
  */
-export function buildProjectMarkdownExportHtml(params: {
+export function renderProjectMarkdownFragmentHtml(params: {
   project: ProjectRecord;
   relPath: string;
-  content: string;
+  markdownBody: string;
   excludedSubdirs?: readonly string[];
-}): { title: string; html: string; suggestedBaseName: string } {
+  imageBudget?: { embeddedBytes: number };
+}): string {
   const { project, relPath, excludedSubdirs } = params;
-  if (Buffer.byteLength(params.content, 'utf8') > MAX_EXPORT_MARKDOWN_BYTES) {
-    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_EXPORT_MARKDOWN_BYTES });
-  }
-  const body = stripFrontmatter(params.content);
-  const title = basename(relPath).replace(/\.(md|markdown)$/i, '') || 'Document';
-  let embeddedImageBytes = 0;
+  const budget = params.imageBudget ?? { embeddedBytes: 0 };
 
   const parser = new Marked();
   parser.use(markedCjkFriendly());
@@ -187,12 +303,12 @@ export function buildProjectMarkdownExportHtml(params: {
             !st.isFile() ||
             st.size === 0 ||
             st.size > MAX_SINGLE_EXPORT_IMAGE_BYTES ||
-            embeddedImageBytes + st.size > MAX_EXPORT_INLINE_IMAGE_BYTES
+            budget.embeddedBytes + st.size > MAX_EXPORT_INLINE_IMAGE_BYTES
           ) {
             return `<span>${escapeHtml(alt || basename(resolved.absPath))}</span>`;
           }
           const bytes = readFileSync(resolved.absPath);
-          embeddedImageBytes += bytes.byteLength;
+          budget.embeddedBytes += bytes.byteLength;
           const dataUrl = `data:${mime};base64,${bytes.toString('base64')}`;
           return `<figure><img src="${dataUrl}" alt="${escapeHtml(alt)}" />${alt ? `<figcaption>${escapeHtml(alt)}</figcaption>` : ''}</figure>`;
         } catch {
@@ -202,15 +318,13 @@ export function buildProjectMarkdownExportHtml(params: {
     },
   });
 
-  // Convert [[wiki-links]] outside code fences into clean styled labels before rendering.
-  const normalizedBody = body.replace(
-    /\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g,
-    (_m, target: string, label?: string) => `**${(label ?? target).trim()}**`,
-  );
+  // Convert [[wiki-links]] outside code fences and inline code into clean styled labels before rendering.
+  const normalizedBody = replaceWikiLinksOutsideCodeFences(params.markdownBody, 'bold');
+  return String(parser.parse(normalizedBody));
+}
 
-  const rendered = String(parser.parse(normalizedBody));
-
-  const standaloneHtml = `<!doctype html>
+export function wrapProjectExportStandaloneHtml(title: string, bodyHtml: string): string {
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -278,12 +392,38 @@ export function buildProjectMarkdownExportHtml(params: {
     .math-block { margin: 1em 0; text-align: center; overflow-x: auto; font-size: 1.12em; }
     .math-inline { font-size: 1.04em; }
     .ext-img-placeholder { color: #6a6a6a; font-size: 12.5px; }
+    .compile-toc { margin: 1.2em 0 2em; padding: 14px 18px; background: #f8f6f2; border: 1px solid #e6e2dc; border-radius: 10px; }
+    .compile-toc h2 { margin-top: 0; font-size: 1.15em; }
+    .compile-toc ol { margin: 0.5em 0 0; padding-left: 1.4em; }
+    .compile-toc li { margin: 0.25em 0; }
+    .compile-page-break { page-break-before: always; break-before: page; height: 0; }
   </style>
 </head>
 <body>
-${rendered}
+${bodyHtml}
 </body>
 </html>`;
+}
+
+export function buildProjectMarkdownExportHtml(params: {
+  project: ProjectRecord;
+  relPath: string;
+  content: string;
+  excludedSubdirs?: readonly string[];
+}): { title: string; html: string; suggestedBaseName: string } {
+  const { project, relPath, excludedSubdirs } = params;
+  if (Buffer.byteLength(params.content, 'utf8') > MAX_EXPORT_MARKDOWN_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_EXPORT_MARKDOWN_BYTES });
+  }
+  const body = stripFrontmatter(params.content);
+  const title = basename(relPath).replace(/\.(md|markdown)$/i, '') || 'Document';
+  const rendered = renderProjectMarkdownFragmentHtml({
+    project,
+    relPath,
+    markdownBody: body,
+    excludedSubdirs,
+  });
+  const standaloneHtml = wrapProjectExportStandaloneHtml(title, rendered);
 
   const safeStem =
     title

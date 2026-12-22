@@ -788,6 +788,18 @@ export function createProjectEntry(
   }
 
   if (existsSync(absPath)) {
+    if (params.onExists === 'open_or_append' && params.kind !== 'folder') {
+      const st = statSync(absPath);
+      if (st.isFile()) {
+        const existingSha = st.size <= MAX_LOCAL_READ_BYTES ? sha256Utf8(readFileSync(absPath, 'utf8')) : undefined;
+        return {
+          relPath: canonicalRelPath,
+          kind: 'file',
+          ...(existingSha ? { sha256: existingSha } : {}),
+          existed: true,
+        };
+      }
+    }
     throw new HostError('FILE_ALREADY_EXISTS', { relPath: canonicalRelPath });
   }
 

@@ -32,6 +32,12 @@ import type {
   MobileProjectSharingMember,
   MobileProjectTemplateItem,
 } from '../../features/projects/projectV3Client';
+import type {
+  MobileProjectCompileExportResult,
+  MobileProjectCompileFormat,
+  MobileProjectTimelineListResult,
+  MobileProjectWordCountSummary,
+} from '../../features/projects/projectV6Client';
 
 export interface ProjectRemoteAppActions {
   listProjects: () => Promise<MobileProjectSummary[]>;
@@ -69,7 +75,8 @@ export interface ProjectRemoteAppActions {
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
-  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
+    onExists?: 'error' | 'open_or_append';
+  }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }>;
   appendProjectFile: (params: {
     projectId: string;
     relPath: string;
@@ -275,4 +282,26 @@ export interface ProjectRemoteAppActions {
     expectedSha256?: string;
     fileName?: string;
   }) => Promise<{ sha256: string; bytes: number }>;
+  getProjectWordCountSummary: (params: {
+    projectId: string;
+    relDir?: string;
+  }) => Promise<MobileProjectWordCountSummary>;
+  listProjectTimeline: (params: {
+    projectId: string;
+    relDir?: string;
+    dateField?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    limit?: number;
+  }) => Promise<MobileProjectTimelineListResult>;
+  compileProjectExport: (params: {
+    projectId: string;
+    relDir?: string;
+    relPaths?: string[];
+    format: MobileProjectCompileFormat;
+    title?: string;
+    includeToc?: boolean;
+    pageBreakBetweenChapters?: boolean;
+    stripFrontmatter?: boolean;
+  }) => Promise<MobileProjectCompileExportResult>;
 }

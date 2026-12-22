@@ -9,6 +9,12 @@ import {
   updateRemoteProjectSharing,
 } from '../../features/projects/projectV3Client';
 import {
+  compileRemoteProjectExport,
+  getRemoteProjectWordCountSummary,
+  listRemoteProjectTimeline,
+  type MobileProjectCompileFormat,
+} from '../../features/projects/projectV6Client';
+import {
   applyRemoteProjectMemoryProposal,
   archiveRemoteProject,
   deleteRemoteProject,
@@ -333,6 +339,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       name: string;
       kind: 'md' | 'thesis' | 'csv' | 'folder';
       initialContent?: string;
+      onExists?: 'error' | 'open_or_append';
     }) => {
       return createRemoteProjectEntry(getActiveRpc(), caps(), params);
     },
@@ -627,6 +634,42 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const getProjectWordCountSummary = useCallback(
+    async (params: { projectId: string; relDir?: string }) =>
+      getRemoteProjectWordCountSummary(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const listProjectTimeline = useCallback(
+    async (params: {
+      projectId: string;
+      relDir?: string;
+      dateField?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      limit?: number;
+    }) => listRemoteProjectTimeline(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const compileProjectExport = useCallback(
+    async (params: {
+      projectId: string;
+      relDir?: string;
+      relPaths?: string[];
+      format: MobileProjectCompileFormat;
+      title?: string;
+      includeToc?: boolean;
+      pageBreakBetweenChapters?: boolean;
+      stripFrontmatter?: boolean;
+    }) => {
+      const conn = useHostSessionStore.getState().connectionState;
+      const transport = conn.kind === 'online' ? conn.route : undefined;
+      return compileRemoteProjectExport(getActiveRpc(), caps(), { ...params, transport });
+    },
+    [getActiveRpc],
+  );
+
   return useMemo(
     () => ({
       listProjects,
@@ -688,6 +731,9 @@ export function useProjectActions(deps: ProjectActionDeps) {
       evaluateProjectCrossTopicNudge,
       startProjectWatch,
       stopProjectWatch,
+      getProjectWordCountSummary,
+      listProjectTimeline,
+      compileProjectExport,
     }),
     [
       listProjects,
@@ -749,6 +795,9 @@ export function useProjectActions(deps: ProjectActionDeps) {
       evaluateProjectCrossTopicNudge,
       startProjectWatch,
       stopProjectWatch,
+      getProjectWordCountSummary,
+      listProjectTimeline,
+      compileProjectExport,
     ],
   );
 }

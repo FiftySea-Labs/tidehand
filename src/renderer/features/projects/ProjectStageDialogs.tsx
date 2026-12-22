@@ -1,14 +1,19 @@
 import { Match, Show, Switch } from 'solid-js';
+import type { ProjectManifestV1, ProjectWordCountSummary } from '../../../shared/projects';
+import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import type { ProjectActiveSelection, ProjectFileEntry, ProjectFolderViewMode } from './live-types';
 import { ProjectConflictModal } from './ProjectConflictModal';
+import { ProjectFolderCalendarView } from './ProjectFolderCalendarView';
 import { ProjectFolderTableView } from './ProjectFolderTableView';
 import { ProjectFolderView } from './ProjectFolderView';
 import { ProjectGalleryView } from './ProjectGalleryView';
 
 export function ProjectFolderStageBody(props: {
   projectId: string;
+  relDir: string;
+  manifest?: ProjectManifestV1;
   folderMode: ProjectFolderViewMode;
   entries: readonly ProjectFileEntry[];
   canWrite: boolean;
@@ -16,35 +21,99 @@ export function ProjectFolderStageBody(props: {
   onSelectEntry: (sel: ProjectActiveSelection) => void;
   onMutated: () => void;
 }) {
+  const { t } = usePreferences();
+  const wordSummaryQuery = createHostQuery<ProjectWordCountSummary>(
+    'projects.files.wordCountSummary',
+    () => ({ projectId: props.projectId, relDir: props.relDir }),
+    true,
+  );
+
+  const summary = () => wordSummaryQuery.data();
+  const targetPercent = () => {
+    const s = summary();
+    if (!s?.targetWords || s.targetWords <= 0) return undefined;
+    return Math.min(100, Math.round((s.totalWords / s.targetWords) * 100));
+  };
+
   return (
-    <Switch>
-      <Match when={props.folderMode === 'gallery'}>
-        <div class="project-doc-measure">
-          <ProjectGalleryView
+    <>
+      <Show when={summary()?.fileCount ? summary() : undefined}>
+        {(s) => (
+          <div class="project-doc-measure project-word-summary-strip">
+            <div class="project-word-summary-row">
+              <span class="project-word-num">
+                {t('desktop.projects.wordCountSummary', {
+                  files: s().fileCount.toLocaleString(),
+                  words: s().totalWords.toLocaleString(),
+                })}
+              </span>
+              <Show when={targetPercent() !== undefined && s().targetWords}>
+                <span class="project-word-num project-word-target-meta">
+                  {t('desktop.projects.wordCountTarget', {
+                    words: s().totalWords.toLocaleString(),
+                    target: s().targetWords!.toLocaleString(),
+                    percent: targetPercent()!,
+                  })}
+                </span>
+              </Show>
+            </div>
+            <Show when={targetPercent() !== undefined}>
+              <div
+                class="project-word-progress-track"
+                role="progressbar"
+                aria-valuenow={targetPercent()}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div class="project-word-progress-fill" style={{ width: `${targetPercent()}%` }} />
+              </div>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      <Switch>
+        <Match when={props.folderMode === 'calendar'}>
+          <ProjectFolderCalendarView
             projectId={props.projectId}
-            entries={[...props.entries]}
+            relDir={props.relDir}
+            manifest={props.manifest}
             canWrite={props.canWrite}
             onSelectEntry={props.onSelectEntry}
-            onMutated={props.onMutated}
+            onMutated={() => {
+              wordSummaryQuery.refresh();
+              props.onMutated();
+            }}
           />
-        </div>
-      </Match>
-      <Match when={props.folderMode === 'table'}>
-        <div class="project-doc-measure">
-          <ProjectFolderTableView
-            projectId={props.projectId}
-            entries={[...props.entries]}
-            canWrite={props.canWrite}
-            canManage={props.canManage}
-            onSelectEntry={props.onSelectEntry}
-            onMutated={props.onMutated}
-          />
-        </div>
-      </Match>
-      <Match when={true}>
-        <ProjectFolderView entries={[...props.entries]} mode="list" onSelectEntry={props.onSelectEntry} />
-      </Match>
-    </Switch>
+        </Match>
+        <Match when={props.folderMode === 'gallery'}>
+          <div class="project-doc-measure">
+            <ProjectGalleryView
+              projectId={props.projectId}
+              entries={[...props.entries]}
+              canWrite={props.canWrite}
+              onSelectEntry={props.onSelectEntry}
+              onMutated={props.onMutated}
+            />
+          </div>
+        </Match>
+        <Match when={props.folderMode === 'table'}>
+          <div class="project-doc-measure">
+            <ProjectFolderTableView
+              projectId={props.projectId}
+              entries={[...props.entries]}
+              canWrite={props.canWrite}
+              canManage={props.canManage}
+              onSelectEntry={props.onSelectEntry}
+              onMutated={props.onMutated}
+            />
+          </div>
+        </Match>
+        <Match when={true}>
+          <ProjectFolderView entries={[...props.entries]} mode="list" onSelectEntry={props.onSelectEntry} />
+        </Match>
+      </Switch>
+    </>
   );
 }
 

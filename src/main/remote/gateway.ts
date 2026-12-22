@@ -362,7 +362,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     // Strip any client-supplied origin or internal host-update metadata before ACL evaluation or dispatch (M18 §4 Layer 4).
-    const { origin: _untrustedOrigin, _deviceName: _untrustedDeviceName, ...sanitizedInput } = rawInput;
+    const {
+      origin: _untrustedOrigin,
+      _deviceName: _untrustedDeviceName,
+      _returnRawBytes: _untrustedRawBytes,
+      ...sanitizedInput
+    } = rawInput;
     const policy = resolvePolicyForDevice(device);
 
     const aclCheck = aclEnforcer.authorizeRpc(policy, action, sanitizedInput);

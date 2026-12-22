@@ -35,6 +35,7 @@ import { isProjectSessionEmptyForCreation, resolveDefaultProjectSessionId } from
 import './projects.css';
 import './projects-motion.css';
 import './projects-studio.css';
+import './projects-writing-calendar.css';
 
 const RAIL_WIDTH_KEY = 'tidehand.project.railWidth';
 const SPLIT_WIDTH_KEY = 'tidehand.project.splitChatWidth';
@@ -56,6 +57,8 @@ export function ProjectPage(props: {
   groupChats: readonly GroupChat[];
   flows: readonly Flow[];
   canManage: boolean;
+  isGlobalSidebarCollapsed?: boolean;
+  setGlobalSidebarCollapsed?: (collapsed: boolean) => void;
   onCollapseGlobalSidebar?: () => void;
 }) {
   const { t } = usePreferences();
@@ -75,6 +78,16 @@ export function ProjectPage(props: {
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [searchState, setSearchState] = createSignal<{ open: boolean; initialQuery?: string }>({ open: false });
+  const [zenMode, setZenMode] = createSignal(false);
+  const [outlineOpen, setOutlineOpen] = createSignal(false);
+  let zenSnapshot:
+    | {
+        prevGlobalSidebarCollapsed: boolean;
+        prevRailOpen: boolean;
+        prevChatMode: ProjectChatMode;
+        prevOutlineOpen: boolean;
+      }
+    | undefined;
   const [externalInsert, setExternalInsert] = createSignal<{ nonce: number; text?: string; fileRelPath?: string }>();
   const [fileStageDirty, setFileStageDirty] = createSignal(false);
   const [pendingSwitchAction, setPendingSwitchAction] = createSignal<() => void>();
@@ -182,10 +195,62 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
+  function enterZenMode() {
+    if (zenMode() || !selection()) return;
+    zenSnapshot = {
+      prevGlobalSidebarCollapsed: Boolean(props.isGlobalSidebarCollapsed),
+      prevRailOpen: railOpen(),
+      prevChatMode: chatMode(),
+      prevOutlineOpen: outlineOpen(),
+    };
+    setZenMode(true);
+    props.setGlobalSidebarCollapsed?.(true);
+    setRailOpen(false);
+    setChatMode('minimized');
+    setOutlineOpen(false);
+  }
+
+  function exitZenMode() {
+    if (!zenMode()) return;
+    setZenMode(false);
+    const snap = zenSnapshot;
+    zenSnapshot = undefined;
+    if (snap) {
+      props.setGlobalSidebarCollapsed?.(snap.prevGlobalSidebarCollapsed);
+      setRailOpen(snap.prevRailOpen);
+      setChatMode(snap.prevChatMode);
+      setOutlineOpen(snap.prevOutlineOpen);
+    }
+  }
+
+  function toggleZenMode() {
+    if (zenMode()) exitZenMode();
+    else enterZenMode();
+  }
+
+  function hasBlockingZenOverlay(): boolean {
+    if (settingsOpen() || switcherOpen() || searchState().open || pendingSwitchAction()) return true;
+    return Boolean(
+      document.querySelector(
+        'dialog[open], .dialog, .anchored-menu-portal, .select-menu-popover, .cm-search, .cm-tooltip-autocomplete, .cm-ai-diff-card, .project-ai-selection-bar, .project-ai-custom-form',
+      ),
+    );
+  }
+
+  // Never trap the user in a blank Zen canvas if the active file/folder closes or topTab leaves Home.
+  createKeyedEffect(
+    () => Boolean(zenMode() && (!selection() || topTab() !== 'home')),
+    (shouldExit) => {
+      if (shouldExit) exitZenMode();
+    },
+    { skipInitial: false },
+  );
+
   // Reset active state cleanly only when switching to a different project ID.
   createKeyedEffect(
     () => props.project.id,
     () => {
+      if (zenMode()) exitZenMode();
       setTopTab('home');
       setSelection(undefined);
       setChatMode('full');
@@ -219,13 +284,24 @@ export function ProjectPage(props: {
     { skipInitial: false },
   );
 
-  // Global project shortcuts: Cmd+P / Cmd+Shift+F search, Cmd+B toggle rail, Cmd+. cycle chat mode.
+  // Global project shortcuts: Cmd+P / Cmd+Shift+F search, Cmd+Alt+F Zen Mode, Cmd+B toggle rail, Cmd+. cycle chat mode.
   createKeyedEffect(
     () => props.project.id,
     () => {
       const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape' && zenMode()) {
+          if (e.defaultPrevented || hasBlockingZenOverlay()) return;
+          e.preventDefault();
+          exitZenMode();
+          return;
+        }
         if (!(e.metaKey || e.ctrlKey)) return;
         const key = e.key.toLowerCase();
+        if (e.altKey && !e.shiftKey && (e.code === 'KeyF' || key === 'f') && topTab() === 'home' && selection()) {
+          e.preventDefault();
+          toggleZenMode();
+          return;
+        }
         if (key === 'p' || (e.shiftKey && key === 'f')) {
           e.preventDefault();
           setSearchState({ open: true });
@@ -519,7 +595,18 @@ export function ProjectPage(props: {
   ]);
 
   return (
-    <main id="main-content" class="project-shell" tabindex={-1}>
+    <main id="main-content" class={['project-shell', { 'is-zen': zenMode() }]} tabindex={-1}>
+      <Show when={zenMode()}>
+        <button
+          type="button"
+          class="project-zen-exit-pill"
+          title={t('desktop.projects.zenModeExit')}
+          onClick={exitZenMode}
+        >
+          <Icon name="close" size="xs" />
+          <span>{t('desktop.projects.zenModeExit')}</span>
+        </button>
+      </Show>
       <header class="project-header">
         <div class="project-header-left">
           <button
@@ -704,6 +791,10 @@ export function ProjectPage(props: {
                     isFullWidth={chatMode() !== 'split'}
                     canWrite={canWrite()}
                     canManage={props.canManage}
+                    zenMode={zenMode()}
+                    outlineOpen={outlineOpen()}
+                    onOutlineOpenChange={setOutlineOpen}
+                    onToggleZenMode={toggleZenMode}
                     lastFsDelta={lastFsDelta()}
                     pdfTargetPage={pdfJump()?.page}
                     pdfTargetPageSeq={pdfJump()?.seq}

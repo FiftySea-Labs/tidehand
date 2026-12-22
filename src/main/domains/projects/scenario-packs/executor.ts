@@ -140,6 +140,8 @@ function mergePropertySchemas(
           ...f,
           ...(f.options ? { options: [...f.options] } : {}),
         })),
+        ...(schema.defaultView ? { defaultView: schema.defaultView } : {}),
+        ...(schema.dateField ? { dateField: schema.dateField } : {}),
       };
     }
   }

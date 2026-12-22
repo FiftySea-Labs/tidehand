@@ -89,7 +89,8 @@ export type ReiconName =
   | 'trash'
   | 'camera'
   | 'clipboard'
-  | 'textCursor';
+  | 'textCursor'
+  | 'calendar';
 
 interface ReiconProps {
   name: ReiconName;
@@ -1025,6 +1026,14 @@ export const Reicon = React.memo(function Reicon({
               strokeWidth={strokeWidth}
               strokeLinecap="round"
             />
+          </>
+        )}
+        {name === 'calendar' && (
+          <>
+            <Rect x={3.75} y={5.25} width={16.5} height={15} rx={2.5} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={3.75} y1={9.75} x2={20.25} y2={9.75} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={8} y1={3.5} x2={8} y2={6.75} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line x1={16} y1={3.5} x2={16} y2={6.75} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
           </>
         )}
       </Svg>

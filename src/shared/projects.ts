@@ -15,6 +15,7 @@ export const MAX_PROJECT_EXTRA_READ_PATHS = 8;
 export const MAX_PROJECT_PINNED_FILES = 12;
 export const MAX_PROJECT_REMOTE_EDIT_BYTES = 1024 * 1024; // 1 MiB
 export const MAX_PROJECT_BINARY_STREAM_BYTES = 30 * 1024 * 1024; // 30 MiB (PDF deep reading & preview streaming)
+export const MAX_PROJECT_COMPILE_OUTPUT_BYTES = 25 * 1024 * 1024; // 25 MiB (multi-chapter compile export cap)
 
 export type ProjectStatus = 'active' | 'archived';
 export type ProjectGrantMode = 'none' | 'view_only' | 'collaborate' | 'manage';
@@ -122,8 +123,12 @@ export interface ProjectPropertyFieldSchema {
   defaultValue?: ProjectFrontmatterValue;
 }
 
+export type ProjectFolderViewModeShared = 'list' | 'table' | 'gallery' | 'calendar';
+
 export interface ProjectDirectoryPropertySchema {
   fields: ProjectPropertyFieldSchema[];
+  defaultView?: ProjectFolderViewModeShared;
+  dateField?: string;
 }
 
 export interface ProjectManifestV1 {
@@ -213,6 +218,8 @@ export interface ProjectFileIndexRecord extends Item {
   frontmatterTokens?: string;
   outboundLinks?: string[];
   bodyText?: string;
+  wordCount?: number;
+  charCount?: number;
   sidecarRelPath?: string;
   pageCount?: number;
   updatedAt: number;
@@ -414,8 +421,67 @@ export interface ProjectFileEntry {
   hasCompanionNotes?: boolean;
   childCount?: number;
   sha256?: string;
+  wordCount?: number;
   frontmatter?: Record<string, string | string[] | number | boolean>;
   title?: string;
+}
+
+export interface ProjectWordCountSubdirItem {
+  relDir: string;
+  words: number;
+  fileCount: number;
+  targetWords?: number;
+}
+
+export interface ProjectWordCountSummary {
+  relDir: string;
+  totalWords: number;
+  totalChars: number;
+  fileCount: number;
+  targetWords?: number;
+  bySubdir: ProjectWordCountSubdirItem[];
+}
+
+export type ProjectCompileExportFormat = 'md' | 'html' | 'pdf' | 'docx';
+
+export interface ProjectCompileExportResult {
+  format: ProjectCompileExportFormat;
+  fileName: string;
+  mimeType: string;
+  bytes: number;
+  totalBytes?: number;
+  chapterCount: number;
+  outputRelPath?: string;
+  contentBase64?: string;
+  textContent?: string;
+  transferId?: string;
+  chunkSize?: number;
+  totalChunks?: number;
+  sha256?: string;
+}
+
+export type ProjectTimelineAxisKind = 'iso_date' | 'narrative';
+
+export interface ProjectTimelineItem {
+  relPath: string;
+  name: string;
+  title: string;
+  ext: string;
+  mtimeMs: number;
+  size: number;
+  wordCount?: number;
+  frontmatter?: Record<string, ProjectFrontmatterValue>;
+  resolvedDate?: string;
+  dateFieldUsed: string;
+}
+
+export interface ProjectTimelineListResult {
+  relDir: string;
+  inferredDateField: string;
+  availableDateFields: string[];
+  axisKind: ProjectTimelineAxisKind;
+  items: ProjectTimelineItem[];
+  truncated: boolean;
 }
 
 export interface ProjectCsvPreview {

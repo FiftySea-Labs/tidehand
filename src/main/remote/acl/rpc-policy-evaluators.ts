@@ -205,6 +205,18 @@ export const evalProjectQuotaCollaboratePolicy: RpcAclEvaluator = (ctx, policy, 
   return ctx.checkQuota(policy);
 };
 
+export const evalProjectCompileExportPolicy: RpcAclEvaluator = (_ctx, policy, input) => {
+  const projectId =
+    typeof input.projectId === 'string' ? input.projectId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+  const mode = projectId ? getProjectGrantMode(policy, projectId) : 'none';
+  if (!projectId || !isProjectReadable(mode)) return { allowed: false, code: 'PROJECT_NOT_FOUND' };
+  const writesProjectFile = typeof input.outputRelPath === 'string' && input.outputRelPath.trim().length > 0;
+  if (writesProjectFile && !isProjectCollaborator(mode)) {
+    return { allowed: false, code: 'ACL_FORBIDDEN' };
+  }
+  return { allowed: true };
+};
+
 interface StoredProjectBindingRow extends Item {
   archived?: boolean;
   leadBotId?: string;
@@ -859,11 +871,14 @@ export const PROJECT_READ_ACTIONS = [
   'projects.files.propertiesSummary',
   'projects.files.history.list',
   'projects.files.history.diff',
+  'projects.files.wordCountSummary',
+  'projects.files.listTimeline',
 ] as const;
 
 export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.write',
   'projects.files.append',
+  'projects.files.compileExport',
   'projects.files.patchFrontmatter',
   'projects.files.analyzeImage',
   'projects.files.transcribeAudio',
@@ -887,6 +902,7 @@ const PROJECT_CUSTOM_EVAL_ACTIONS = new Set<string>([
   'projects.files.analyzeImage',
   'projects.files.transcribeAudio',
   'projects.files.aiInlineEdit',
+  'projects.files.compileExport',
 ]);
 
 export const PROJECT_RPC_ACL_RULES: Readonly<Record<string, RpcAclRule>> = {
@@ -901,4 +917,5 @@ export const PROJECT_RPC_ACL_RULES: Readonly<Record<string, RpcAclRule>> = {
   'projects.files.analyzeImage': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
   'projects.files.transcribeAudio': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
   'projects.files.aiInlineEdit': { kind: 'custom', evaluate: evalProjectQuotaCollaboratePolicy },
+  'projects.files.compileExport': { kind: 'custom', evaluate: evalProjectCompileExportPolicy },
 };

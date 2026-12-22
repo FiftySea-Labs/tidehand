@@ -55,6 +55,7 @@ import {
 } from './indexer';
 import { getOrExtractProjectPdfSidecar } from './pdf-sidecar';
 import type { ProjectWatcher } from './watcher';
+import { enrichDirEntriesWithWordCount } from './word-count-and-timeline';
 
 const VALID_SEARCH_KINDS = new Set<ProjectSearchKind>(['all', 'md', 'pdf', 'media', 'sheet', 'code']);
 
@@ -153,7 +154,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const access = resolveCallerAccess(input, project.id);
       const filterRaw = optionalText(input.filter, 'filter', 24) as ProjectFileFilterKind | undefined;
       const sortRaw = optionalText(input.sort, 'sort', 24) as ProjectFileSortMode | undefined;
-      return listProjectDir(project, {
+      const result = listProjectDir(project, {
         relDir: optionalText(input.relDir, 'relDir', 600),
         filter:
           filterRaw === 'md' || filterRaw === 'pdf' || filterRaw === 'media' || filterRaw === 'sheet'
@@ -165,6 +166,8 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         includeFrontmatter: input.includeFrontmatter === true,
         excludedSubdirs: access.excludedSubdirs,
       });
+      enrichDirEntriesWithWordCount(store, project, result, access.excludedSubdirs);
+      return result;
     },
     'projects.files.read': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));

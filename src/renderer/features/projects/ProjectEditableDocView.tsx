@@ -1,3 +1,4 @@
+import { computeMarkdownDocumentStats } from '@tidehand/composer-kit';
 import { createMemo, createSignal, Match, Show, Switch } from 'solid-js';
 import type { PluginCatalogItem } from '../../../shared/plugins';
 import type {
@@ -92,6 +93,11 @@ export function ProjectEditableDocView(props: {
     () => (shouldProbeViewerCatalog() ? {} : undefined),
     false,
   );
+
+  const readDocStats = createMemo(() => {
+    if (!props.isMarkdownFile || props.docMode !== 'read') return undefined;
+    return computeMarkdownDocumentStats(props.file.content ?? '');
+  });
 
   const matchingInstallableViewer = createMemo(() => {
     if (!shouldProbeViewerCatalog()) return undefined;
@@ -246,6 +252,18 @@ export function ProjectEditableDocView(props: {
                 resolveLocalImageUrl={props.resolveLocalImageUrl}
                 onOpenImageLightbox={props.onOpenImageLightbox}
               />
+              <Show when={readDocStats()?.words ? readDocStats() : undefined}>
+                {(stats) => (
+                  <div class="project-read-word-footer">
+                    <span class="project-word-num">
+                      {t('desktop.projects.wordCountDocFooter', {
+                        words: stats().words.toLocaleString(),
+                        minutes: stats().readingMinutes,
+                      })}
+                    </span>
+                  </div>
+                )}
+              </Show>
             </Show>
           </div>
         </Match>

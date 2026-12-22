@@ -62,11 +62,14 @@ export interface MobileProjectDetail {
     inboxDir?: string;
     immutableDirs?: string[];
     pinnedFiles?: string[];
+    dailyNote?: { pathTemplate: string; titleTemplate?: string };
     actions?: MobileProjectQuickAction[];
     autoRolloverEnabled?: boolean;
     propertySchemas?: Record<
       string,
       {
+        defaultView?: 'list' | 'table' | 'gallery' | 'calendar';
+        dateField?: string;
         fields?: Array<{
           key: string;
           type: 'text' | 'tags' | 'date' | 'number' | 'boolean' | 'select';
@@ -101,6 +104,7 @@ export interface MobileProjectFileEntry {
   companionNotesRelPath?: string;
   childCount?: number;
   sha256?: string;
+  wordCount?: number;
   frontmatter?: Record<string, string | string[] | number | boolean>;
   title?: string;
 }
@@ -522,8 +526,9 @@ export async function createRemoteProjectEntry(
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
+    onExists?: 'error' | 'open_or_append';
   },
-): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }> {
+): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.createEntry', params);
 }

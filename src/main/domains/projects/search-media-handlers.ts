@@ -19,6 +19,7 @@ import { parseMarkdownFrontmatter, patchMarkdownFrontmatter, type DisplayFrontma
 import type { ProjectIndexer } from './indexer';
 import { writeFileAtomicChecked } from './manifest';
 import { analyzeProjectImage, getOrCreateProjectThumb, PROJECT_THUMB_MAX_REMOTE_BYTES } from './media';
+import { createProjectWritingAndCalendarHandlers } from './writing-calendar-handlers';
 
 export function patchProjectFileFrontmatter(
   project: ProjectRecord,
@@ -283,5 +284,15 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
         isOwner: access.isOwner,
       });
     },
+    ...createProjectWritingAndCalendarHandlers({
+      store: deps.store,
+      dataRoot: deps.dataRoot,
+      getProject: deps.getProject,
+      resolveCallerAccess: deps.resolveCallerAccess,
+      indexer: deps.indexer,
+      markInternalWrite: deps.markInternalWrite,
+      nowFn: deps.nowFn,
+      notify: deps.notify,
+    }),
   };
 }

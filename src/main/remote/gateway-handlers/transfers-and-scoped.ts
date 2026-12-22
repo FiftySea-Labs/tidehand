@@ -2,9 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { VIDEO_PREVIEW_CAPABILITY } from '@tidehand/remote-protocol';
 import { HostError, type AttachmentMeta, type Data, type Item, type ObjectRef } from '../../../shared/host';
-import { MAX_PROJECT_BINARY_STREAM_BYTES, type ProjectRecord } from '../../../shared/projects';
+import {
+  MAX_PROJECT_BINARY_STREAM_BYTES,
+  MAX_PROJECT_COMPILE_OUTPUT_BYTES,
+  type ProjectRecord,
+} from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { getBotGrantMode, getFlowGrantMode, isBotWritable, isOwnerPolicy } from '../acl';
+
+const MAX_REMOTE_INLINE_COMPILE_BYTES = 420 * 1024;
 import { defaultReadUsageFromStore } from '../acl/store';
 import { localDayKey } from '../acl/types';
 import type { GatewayNativeActionHandler } from './types';
@@ -218,6 +224,89 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
           maxBytes: MAX_PROJECT_BINARY_STREAM_BYTES,
           chunkSize,
         }),
+      };
+    } catch (error) {
+      if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
+      return { ok: false, error: { code: 'APPLICATION_ERROR' } };
+    }
+  },
+
+  'projects.files.compileExport': async (ctx, input, device, policy) => {
+    const { origin: _ignoredOrigin, _returnRawBytes: _ignoredRaw, ...rest } = input;
+    const origin = ctx.buildAuthoritativeOrigin(device, policy);
+    const hasOutputRelPath = typeof rest.outputRelPath === 'string' && rest.outputRelPath.trim().length > 0;
+    if (hasOutputRelPath) {
+      return ctx.invokeHostAction('projects.files.compileExport', { ...rest, origin });
+    }
+
+    const compiled = await ctx.invokeHostAction('projects.files.compileExport', {
+      ...rest,
+      origin,
+      _returnRawBytes: true,
+    });
+    if (!compiled.ok || !compiled.value || typeof compiled.value !== 'object') {
+      return compiled;
+    }
+
+    const payload = compiled.value as {
+      format?: string;
+      fileName?: string;
+      mimeType?: string;
+      chapterCount?: number;
+      _rawBytes?: Buffer;
+    };
+    const rawBytes = payload._rawBytes;
+    if (!Buffer.isBuffer(rawBytes)) {
+      return { ok: false, error: { code: 'RESOURCE_UNREADABLE' } };
+    }
+
+    const fileName = typeof payload.fileName === 'string' && payload.fileName ? payload.fileName : 'compiled';
+    const mimeType =
+      typeof payload.mimeType === 'string' && payload.mimeType ? payload.mimeType : 'application/octet-stream';
+    const format = typeof payload.format === 'string' ? payload.format : 'md';
+    const chapterCount = typeof payload.chapterCount === 'number' ? payload.chapterCount : 0;
+
+    if (rawBytes.byteLength <= MAX_REMOTE_INLINE_COMPILE_BYTES) {
+      return {
+        ok: true,
+        value: {
+          format,
+          fileName,
+          mimeType,
+          bytes: rawBytes.byteLength,
+          totalBytes: rawBytes.byteLength,
+          chapterCount,
+          contentBase64: rawBytes.toString('base64'),
+        },
+      };
+    }
+
+    try {
+      const projectId = typeof rest.projectId === 'string' ? rest.projectId.trim() : '';
+      const chunkSize = typeof rest.chunkSize === 'number' ? rest.chunkSize : undefined;
+      const staged = ctx.transferManager.initProjectFileDownload(device.deviceId, {
+        projectId,
+        relPath: `__compile__/${fileName}`,
+        name: fileName,
+        mimeType,
+        bytes: rawBytes,
+        maxBytes: MAX_PROJECT_COMPILE_OUTPUT_BYTES,
+        chunkSize,
+      });
+      return {
+        ok: true,
+        value: {
+          format,
+          fileName,
+          mimeType,
+          bytes: rawBytes.byteLength,
+          totalBytes: rawBytes.byteLength,
+          chapterCount,
+          transferId: staged.transferId,
+          chunkSize: staged.chunkSize,
+          totalChunks: staged.totalChunks,
+          sha256: staged.sha256,
+        },
       };
     } catch (error) {
       if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };

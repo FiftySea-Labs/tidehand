@@ -119,6 +119,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'inbox.undo',
   'projects.files.write',
   'projects.files.append',
+  'projects.files.compileExport',
   'projects.files.patchFrontmatter',
   'projects.files.createEntry',
   'projects.files.rename',
@@ -291,6 +292,8 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'projects.files.propertiesSummary',
   'projects.files.history.list',
   'projects.files.history.diff',
+  'projects.files.wordCountSummary',
+  'projects.files.listTimeline',
   'projects.watchStart',
   'projects.watchStop',
 ]);

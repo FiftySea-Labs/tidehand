@@ -303,6 +303,13 @@ function sanitizeQuickActions(raw: unknown): ProjectManifestV1['actions'] {
   return out.length > 0 ? out : undefined;
 }
 
+const VALID_FOLDER_DEFAULT_VIEWS = new Set<'list' | 'table' | 'gallery' | 'calendar'>([
+  'list',
+  'table',
+  'gallery',
+  'calendar',
+]);
+
 function sanitizePropertySchemas(raw: unknown): Record<string, ProjectDirectoryPropertySchema> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: Record<string, ProjectDirectoryPropertySchema> = {};
@@ -310,15 +317,29 @@ function sanitizePropertySchemas(raw: unknown): Record<string, ProjectDirectoryP
     const cleanDir = normalizeProjectRelPath(dirKey);
     if (!cleanDir || cleanDir.includes('..')) continue;
     if (!schema || typeof schema !== 'object' || !Array.isArray((schema as { fields?: unknown }).fields)) continue;
-    const fields = ((schema as { fields: unknown[] }).fields ?? []).filter(
+    const rawObj = schema as { fields: unknown[]; defaultView?: unknown; dateField?: unknown };
+    const fields = (rawObj.fields ?? []).filter(
       (f): f is ProjectDirectoryPropertySchema['fields'][number] =>
         Boolean(f) &&
         typeof f === 'object' &&
         typeof (f as { key?: unknown }).key === 'string' &&
         typeof (f as { type?: unknown }).type === 'string',
     );
+    const defaultView =
+      typeof rawObj.defaultView === 'string' &&
+      VALID_FOLDER_DEFAULT_VIEWS.has(rawObj.defaultView as 'list' | 'table' | 'gallery' | 'calendar')
+        ? (rawObj.defaultView as 'list' | 'table' | 'gallery' | 'calendar')
+        : undefined;
+    const dateField =
+      typeof rawObj.dateField === 'string' && SAFE_YAML_KEY_RE.test(rawObj.dateField.trim())
+        ? rawObj.dateField.trim()
+        : undefined;
     if (fields.length > 0) {
-      out[cleanDir] = { fields };
+      out[cleanDir] = {
+        fields,
+        ...(defaultView ? { defaultView } : {}),
+        ...(dateField ? { dateField } : {}),
+      };
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;

@@ -169,6 +169,11 @@ export function ProjectFolderView(props: {
                   <Show when={entry.hasCompanionNotes}>
                     <span class="project-tree-tag">{t('desktop.projects.hasNotesBadge')}</span>
                   </Show>
+                  <Show when={typeof entry.wordCount === 'number' && entry.wordCount > 0}>
+                    <span class="project-word-num">
+                      {t('desktop.projects.wordCountCompact', { words: entry.wordCount!.toLocaleString() })}
+                    </span>
+                  </Show>
                   <span class="project-conv-time">
                     {entry.kind === 'dir' ? `${entry.childCount ?? 0}` : formatBytes(entry.size)}
                   </span>

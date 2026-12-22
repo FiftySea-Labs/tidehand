@@ -301,6 +301,11 @@ const REMOTE_ACTION_SPECS = {
   // Projects Atomic Daily Append & Offline Sync (projects-v5)
   'projects.files.append': capWrite('projects-v5', { timeoutMs: 15_000 }),
 
+  // Projects Long-Form Writing, Compile Export & Calendar/Timeline Views (projects-v6)
+  'projects.files.wordCountSummary': capRead('projects-v6', { timeoutMs: 12_000 }),
+  'projects.files.listTimeline': capRead('projects-v6', { timeoutMs: 12_000 }),
+  'projects.files.compileExport': capWrite('projects-v6', { timeoutMs: 60_000 }),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),
