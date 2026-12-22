@@ -1118,6 +1118,11 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                 baseFontSize={bodyTypography.fontSize}
                 lineHeight={bodyTypography.lineHeight}
                 selectable={selectable}
+                style={
+                  group.startBlockIndex > 0 && group.blocks[0]?.kind === 'heading'
+                    ? styles.headingBlockWithTopSpace
+                    : undefined
+                }
               />
             );
           }

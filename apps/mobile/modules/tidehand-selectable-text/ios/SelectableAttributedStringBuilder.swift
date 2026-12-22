@@ -58,8 +58,8 @@ func sanitizeSelectableText(_ raw: String) -> String {
   return clean
 }
 
-func resolvedSelectableDynamicTypeScale() -> CGFloat {
-  let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17.0) / 17.0
+func resolvedSelectableDynamicTypeScale(compatibleWith traitCollection: UITraitCollection? = nil) -> CGFloat {
+  let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17.0, compatibleWith: traitCollection) / 17.0
   return max(0.85, min(1.35, scaled))
 }
 
@@ -178,6 +178,7 @@ private struct SegmentRunMeta {
   let fontSize: CGFloat
   let indent: CGFloat
   let hangingIndent: CGFloat
+  let markerVisualWidth: CGFloat
   let paragraphSpacingBefore: CGFloat
 }
 
@@ -185,10 +186,12 @@ func buildSelectableAttributedString(
   segments: [SelectableSegmentInput],
   palette: SelectableThemePalette,
   baseFontSize: CGFloat,
-  lineHeightOverride: CGFloat? = nil
+  lineHeightOverride: CGFloat? = nil,
+  traitCollection: UITraitCollection? = nil
 ) -> NSAttributedString {
   let clampedBase = max(11, min(32, baseFontSize))
-  let scale = resolvedSelectableDynamicTypeScale()
+  let scale = resolvedSelectableDynamicTypeScale(compatibleWith: traitCollection)
+  let baseFontRatio = max(1.0, clampedBase / 15.0)
   let scaledBase = clampedBase * scale
   let bodyLineHeight = (lineHeightOverride ?? max(24, clampedBase + 10)) * scale
 
@@ -282,6 +285,10 @@ func buildSelectableAttributedString(
       font = resolveFont(size: sz, weight: .regular)
       color = palette.muted
       lineHeight = bodyLineHeight
+    case "muted_body":
+      font = resolveFont(size: scaledBase, weight: .regular)
+      color = palette.muted
+      lineHeight = bodyLineHeight
     case "muted":
       let unscaled = max(11.5, clampedBase - 2)
       let sz = unscaled * scale
@@ -320,6 +327,13 @@ func buildSelectableAttributedString(
     result.append(NSAttributedString(string: seg.text, attributes: attrs))
     let len = result.length - start
     if len > 0 {
+      var markerWidth: CGFloat = 0
+      if seg.style == "list_marker" {
+        let visibleMarker = seg.text.trimmingCharacters(in: CharacterSet(charactersIn: "\t"))
+        if !visibleMarker.isEmpty {
+          markerWidth = (visibleMarker as NSString).size(withAttributes: [.font: font]).width
+        }
+      }
       runMetas.append(
         SegmentRunMeta(
           range: NSRange(location: start, length: len),
@@ -328,6 +342,7 @@ func buildSelectableAttributedString(
           fontSize: fontSize,
           indent: seg.indent,
           hangingIndent: seg.hangingIndent,
+          markerVisualWidth: markerWidth,
           paragraphSpacingBefore: seg.paragraphSpacingBefore
         )
       )
@@ -358,6 +373,7 @@ func buildSelectableAttributedString(
     var maxFontSize: CGFloat = 0
     var firstIndent: CGFloat = 0
     var hangingIndent: CGFloat = 0
+    var markerVisualWidth: CGFloat = 0
     var spacingBefore: CGFloat = 0
 
     var idx = metaStartIdx
@@ -372,6 +388,7 @@ func buildSelectableAttributedString(
         maxFontSize = max(maxFontSize, meta.fontSize)
         firstIndent = max(firstIndent, meta.indent)
         hangingIndent = max(hangingIndent, meta.hangingIndent)
+        markerVisualWidth = max(markerVisualWidth, meta.markerVisualWidth)
         if meta.range.location >= paraRange.location && meta.range.location < contentEnd {
           spacingBefore = max(spacingBefore, meta.paragraphSpacingBefore)
         }
@@ -391,7 +408,10 @@ func buildSelectableAttributedString(
     paragraph.lineBreakMode = .byWordWrapping
 
     let scaledFirstIndent = firstIndent * scale
-    let scaledHangingIndent = hangingIndent * scale
+    var scaledHangingIndent = hangingIndent * baseFontRatio * scale
+    if hangingIndent > 0 && markerVisualWidth > 0 {
+      scaledHangingIndent = max(scaledHangingIndent, ceil(markerVisualWidth + 6.0 * scale))
+    }
     let headIndent = scaledFirstIndent + scaledHangingIndent
     if scaledFirstIndent > 0 {
       paragraph.firstLineHeadIndent = scaledFirstIndent

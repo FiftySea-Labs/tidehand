@@ -21,7 +21,8 @@ private func buildContentSignature(
   segments: [SelectableSegmentInput],
   paletteDict: [String: Any]?,
   baseFontSize: CGFloat,
-  lineHeightOverride: CGFloat?
+  lineHeightOverride: CGFloat?,
+  traitCollection: UITraitCollection?
 ) -> String {
   var hasher = Hasher()
   hasher.combine(segments.count)
@@ -41,7 +42,7 @@ private func buildContentSignature(
   }
   hasher.combine(Int((baseFontSize * 10).rounded()))
   hasher.combine(Int(((lineHeightOverride ?? 0) * 10).rounded()))
-  hasher.combine(Int((resolvedSelectableDynamicTypeScale() * 100).rounded()))
+  hasher.combine(Int((resolvedSelectableDynamicTypeScale(compatibleWith: traitCollection) * 100).rounded()))
   return "\(segments.count):\(hasher.finalize())"
 }
 
@@ -195,7 +196,8 @@ public final class TideHandSelectableDocumentView: ExpoView, UITextViewDelegate 
       segments: segments,
       paletteDict: paletteDict,
       baseFontSize: baseFontSize,
-      lineHeightOverride: nil
+      lineHeightOverride: nil,
+      traitCollection: traitCollection
     )
     if signature == lastContentSignature {
       return
@@ -204,7 +206,8 @@ public final class TideHandSelectableDocumentView: ExpoView, UITextViewDelegate 
     textView.attributedText = buildSelectableAttributedString(
       segments: segments,
       palette: palette,
-      baseFontSize: baseFontSize
+      baseFontSize: baseFontSize,
+      traitCollection: traitCollection
     )
     textView.selectedTextRange = nil
     emitSelectionImmediately(range: NSRange(location: 0, length: 0))
@@ -495,7 +498,8 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
       segments: segments,
       paletteDict: paletteDict,
       baseFontSize: baseFontSize,
-      lineHeightOverride: lineHeightOverride
+      lineHeightOverride: lineHeightOverride,
+      traitCollection: traitCollection
     )
     if signature == lastContentSignature {
       return
@@ -507,7 +511,8 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
       segments: segments,
       palette: palette,
       baseFontSize: baseFontSize,
-      lineHeightOverride: lineHeightOverride
+      lineHeightOverride: lineHeightOverride,
+      traitCollection: traitCollection
     )
     let samePlainText = built.string == lastPlainText
     lastPlainText = built.string

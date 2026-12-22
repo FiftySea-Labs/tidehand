@@ -14,7 +14,8 @@ const HEADING_PARAGRAPH_SPACING = BLOCK_PARAGRAPH_SPACING + MOBILE_HEADING_TOP_M
 const LIST_ITEM_PARAGRAPH_SPACING = 6;
 const UNORDERED_MARKER_HANGING_INDENT = 18;
 const ORDERED_MARKER_HANGING_INDENT = 24;
-const WIDE_ORDERED_MARKER_HANGING_INDENT = 30;
+const WIDE_ORDERED_MARKER_HANGING_INDENT = 34;
+const EXTRA_WIDE_ORDERED_MARKER_HANGING_INDENT = 42;
 const TASK_MARKER_HANGING_INDENT = 26;
 
 interface SegmentLayoutExtra {
@@ -292,9 +293,11 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
         item.checked !== undefined
           ? TASK_MARKER_HANGING_INDENT
           : item.ordered
-            ? orderedNumber >= 100
-              ? WIDE_ORDERED_MARKER_HANGING_INDENT
-              : ORDERED_MARKER_HANGING_INDENT
+            ? orderedNumber >= 1000
+              ? EXTRA_WIDE_ORDERED_MARKER_HANGING_INDENT
+              : orderedNumber >= 100
+                ? WIDE_ORDERED_MARKER_HANGING_INDENT
+                : ORDERED_MARKER_HANGING_INDENT
             : UNORDERED_MARKER_HANGING_INDENT;
       const marker =
         item.checked !== undefined
@@ -316,7 +319,7 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
         ...(indent > 0 ? { indent } : {}),
         hangingIndent,
       };
-      const itemStyle: SelectableSegmentStyle = item.checked ? 'muted' : 'body';
+      const itemStyle: SelectableSegmentStyle = item.checked ? 'muted_body' : 'body';
 
       pushSegment(out, marker, 'list_marker', markerExtra);
 
@@ -348,7 +351,7 @@ export function projectTextToSelectableSegments(
   options?: { mode?: SelectableProjectionMode },
 ): SelectableSegment[] {
   const mode = options?.mode ?? 'markdown';
-  const cleaned = sanitizeSelectedText(rawText);
+  const cleaned = stripInvisibleTextArtifacts(rawText);
   if (!cleaned.trim()) return [];
 
   if (mode === 'code') {

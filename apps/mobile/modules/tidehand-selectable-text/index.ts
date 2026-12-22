@@ -21,6 +21,7 @@ export type SelectableSegmentStyle =
   | 'link'
   | 'mention'
   | 'list_marker'
+  | 'muted_body'
   | 'muted';
 
 export interface SelectableSegment {

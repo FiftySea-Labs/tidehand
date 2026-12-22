@@ -225,3 +225,33 @@ test('projectTextToSelectableSegments preserves H1-H6, single-newline block spac
   assert.ok(plain.includes('1. Ordered first\n2. Ordered second'));
   assert.equal(plain.includes('\t'), false);
 });
+
+test('projectTextToSelectableSegments preserves tabs in code/plain modes, wide ordered markers, and checked task continuations', () => {
+  const codeSegments = projectTextToSelectableSegments('1.\talpha\tbeta\n[x]\tdone', { mode: 'code' });
+  assert.deepEqual(codeSegments, [{ text: '1.\talpha\tbeta\n[x]\tdone', style: 'code_block' }]);
+
+  const plainSegments = projectTextToSelectableSegments('1.\tcol1\tcol2', { mode: 'plain' });
+  assert.deepEqual(plainSegments, [{ text: '1.\tcol1\tcol2', style: 'body' }]);
+
+  const taskAndWideOrdered = [
+    '- [x] Completed task',
+    '  continuation of checked task',
+    '',
+    '100. Hundredth item',
+    '1000. Thousandth item',
+  ].join('\n');
+  const segments = projectTextToSelectableSegments(taskAndWideOrdered);
+
+  // Checked task text & continuation keep full body scale via 'muted_body' (never 19pt 'muted').
+  const checkedFirst = segments.find((s) => s.text === 'Completed task');
+  const checkedCont = segments.find((s) => s.text === 'continuation of checked task');
+  assert.equal(checkedFirst?.style, 'muted_body');
+  assert.equal(checkedCont?.style, 'muted_body');
+  assert.equal(checkedCont?.indent, 26);
+
+  // Wide 3-digit and 4-digit ordered markers reserve generous hanging indents.
+  const marker100 = segments.find((s) => s.style === 'list_marker' && s.text === '100.\t');
+  const marker1000 = segments.find((s) => s.style === 'list_marker' && s.text === '1000.\t');
+  assert.equal(marker100?.hangingIndent, 34);
+  assert.equal(marker1000?.hangingIndent, 42);
+});
