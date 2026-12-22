@@ -20,6 +20,7 @@ import type { ProjectIndexer } from './indexer';
 import { writeFileAtomicChecked } from './manifest';
 import { analyzeProjectImage, getOrCreateProjectThumb, PROJECT_THUMB_MAX_REMOTE_BYTES } from './media';
 import { createProjectWritingAndCalendarHandlers } from './writing-calendar-handlers';
+import { analyzeProjectImagesBatch, ocrProjectPdfPages, type PdfPageRendererFn } from './ocr-batch';
 
 export function patchProjectFileFrontmatter(
   project: ProjectRecord,
@@ -128,11 +129,13 @@ export interface ProjectSearchMediaHandlerDeps {
   getSecrets?: () => Secrets | undefined;
   localAudioRunner?: TranscribeProjectAudioOptions['localRunner'];
   cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
+  pdfPageRenderer?: PdfPageRendererFn;
   nowFn: () => number;
   notify: () => void;
 }
 
 const VALID_AUDIO_LANGS = new Set<'auto' | 'zh' | 'en'>(['auto', 'zh', 'en']);
+const OCR_HANDLER_TIMEOUT_MS = 115_000;
 
 export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHandlerDeps): Handlers {
   return {
@@ -189,6 +192,7 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
         });
       }
       const outputLocale = optionalText(input.language, 'language', 16);
+      const mode = input.mode === 'replace' ? 'replace' : 'merge';
       const result = await analyzeProjectImage({
         store: deps.store,
         models,
@@ -197,10 +201,94 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
         dataRoot: deps.dataRoot,
         excludedSubdirs: access.excludedSubdirs,
         outputLocale,
+        mode,
+        signal: AbortSignal.timeout(OCR_HANDLER_TIMEOUT_MS),
         now: deps.nowFn,
       });
       deps.markInternalWrite(project.id, result.companionNotesRelPath);
       await deps.indexer.indexFileNow(project, result.companionNotesRelPath);
+      deps.notify();
+      return result;
+    },
+
+    'projects.files.ocrPdfPages': async (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const access = deps.resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', { reason: 'Project write permission is required for PDF OCR.' });
+      }
+      const pages = Array.isArray(input.pages) ? input.pages.map((p) => Number(p)) : [];
+      const syncCompanionNotes = input.syncCompanionNotes !== false;
+      const outputLocale = optionalText(input.language, 'language', 16);
+      const result = await ocrProjectPdfPages({
+        store: deps.store,
+        models: deps.getModels?.(),
+        project,
+        relPath,
+        pages,
+        dataRoot: deps.dataRoot,
+        excludedSubdirs: access.excludedSubdirs,
+        syncCompanionNotes,
+        outputLocale,
+        signal: AbortSignal.timeout(OCR_HANDLER_TIMEOUT_MS),
+        pdfPageRenderer: deps.pdfPageRenderer,
+        now: deps.nowFn,
+      });
+      if (result.companionNotesRelPath) {
+        deps.markInternalWrite(project.id, result.companionNotesRelPath);
+        await deps.indexer.indexFileNow(project, result.companionNotesRelPath);
+      }
+      await deps.indexer.indexFileNow(project, result.relPath, { force: true });
+      deps.notify();
+      return result;
+    },
+
+    'projects.files.analyzeImagesBatch': async (input) => {
+      const project = deps.getProject(text(input.projectId, 'projectId', 200));
+      const access = deps.resolveCallerAccess(input, project.id);
+      if (!access.canWrite) {
+        throw new HostError('FORBIDDEN', { reason: 'Project write permission is required for batch image OCR.' });
+      }
+      const relPaths = Array.isArray(input.relPaths)
+        ? input.relPaths.filter((p): p is string => typeof p === 'string')
+        : [];
+      const outputMode = input.outputMode === 'merged_note' ? 'merged_note' : 'per_image';
+      const mergedNoteRelPath = optionalText(input.mergedNoteRelPath, 'mergedNoteRelPath', 600);
+      const mergeStrategy = input.mergeStrategy === 'append_block' ? 'append_block' : 'replace_block';
+      const startIndex =
+        typeof input.startIndex === 'number' && Number.isInteger(input.startIndex) && input.startIndex >= 1
+          ? input.startIndex
+          : undefined;
+      const title = optionalText(input.title, 'title', 160);
+      const outputLocale = optionalText(input.language, 'language', 16);
+      const result = await analyzeProjectImagesBatch({
+        store: deps.store,
+        models: deps.getModels?.(),
+        project,
+        relPaths,
+        outputMode,
+        mergedNoteRelPath,
+        mergeStrategy,
+        startIndex,
+        title,
+        dataRoot: deps.dataRoot,
+        excludedSubdirs: access.excludedSubdirs,
+        outputLocale,
+        isRemote: access.isRemote,
+        signal: AbortSignal.timeout(OCR_HANDLER_TIMEOUT_MS),
+        now: deps.nowFn,
+      });
+      if (result.createdNoteRelPath) {
+        deps.markInternalWrite(project.id, result.createdNoteRelPath);
+        await deps.indexer.indexFileNow(project, result.createdNoteRelPath);
+      }
+      for (const item of result.results) {
+        if (item.ok && item.companionNotesRelPath) {
+          deps.markInternalWrite(project.id, item.companionNotesRelPath);
+          await deps.indexer.indexFileNow(project, item.companionNotesRelPath);
+        }
+      }
       deps.notify();
       return result;
     },

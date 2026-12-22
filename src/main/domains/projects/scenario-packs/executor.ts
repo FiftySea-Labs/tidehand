@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { HostError } from '../../../../shared/host';
+import { HostError, type Store } from '../../../../shared/host';
 import {
   PROJECT_DEFAULT_INSTRUCTIONS_FILE,
   PROJECT_MANIFEST_SCHEMA_VERSION,
@@ -25,6 +25,7 @@ import {
 } from '../../../../shared/scenario-packs';
 import { redactInlineSecrets } from '../../../policy/redact';
 import { BUILTIN_SCENARIO_PACKS } from './builtins';
+import { exportSanitizedPackFlows, resolveEffectivePackFlows, validateImportFlowBlueprints } from './flow-blueprints';
 import {
   readProjectAutomations,
   readProjectManifest,
@@ -104,6 +105,7 @@ function resolveEffectivePackForFocusMode(
           ...(watchers.length > 0 ? { watchers } : {}),
         }
       : pack.automations;
+  const flows = resolveEffectivePackFlows(pack, chosen.id);
 
   return {
     resolvedFocusMode: chosen.id,
@@ -125,6 +127,7 @@ function resolveEffectivePackForFocusMode(
         actions,
       },
       ...(automations ? { automations } : {}),
+      ...(flows.length > 0 ? { flows } : {}),
     },
   };
 }
@@ -391,12 +394,16 @@ const MAX_EXPORT_INSTRUCTIONS_BYTES = 32 * 1024;
  * Never exports user documents, PDFs, chat history, absolute paths, or credentials.
  */
 export function exportSanitizedScenarioPack(
-  project: Pick<ProjectRecord, 'id' | 'name' | 'rootPath' | 'icon' | 'color' | 'templateId' | 'templateVersion'>,
-  options?: { includeInstructions?: boolean; includeAutomations?: boolean; nowMs?: number },
+  project: Pick<
+    ProjectRecord,
+    'id' | 'name' | 'rootPath' | 'icon' | 'color' | 'templateId' | 'templateVersion' | 'flowIds'
+  >,
+  options?: { includeInstructions?: boolean; includeAutomations?: boolean; store?: Store; nowMs?: number },
 ): ScenarioPackExportBundleV1 {
   const manifestRes = readProjectManifest(project.rootPath);
   const manifest = manifestRes.data;
   const autosRes = options?.includeAutomations !== false ? readProjectAutomations(project.rootPath) : undefined;
+  const exportedFlows = exportSanitizedPackFlows(options?.store, project);
 
   const dirSet = new Set<string>();
   for (const d of manifest?.immutableDirs ?? []) {
@@ -464,6 +471,7 @@ export function exportSanitizedScenarioPack(
         actions: (manifest?.actions ?? []).map((a) => ({ ...a })),
       },
       ...(autosRes?.data ? { automations: autosRes.data } : {}),
+      ...(exportedFlows ? { flows: exportedFlows } : {}),
     },
   };
 }
@@ -771,6 +779,10 @@ function validateImportAutomations(
           ? { cooldownSeconds: Math.max(10, Math.min(86400, Math.trunc(w.cooldownSeconds))) }
           : {}),
         ...(typeof w.silentByDefault === 'boolean' ? { silentByDefault: w.silentByDefault } : {}),
+        ...(w.targetKind === 'flow' || w.targetKind === 'bot' ? { targetKind: w.targetKind } : {}),
+        ...(typeof w.targetKey === 'string' && w.targetKey.trim()
+          ? { targetKey: w.targetKey.trim().slice(0, 80) }
+          : {}),
       });
     }
   }
@@ -903,6 +915,7 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
 
   const actions = validateImportActions(rawScaffold.actions, 'scaffold.actions');
   const automations = validateImportAutomations(candidate.automations, 'automations');
+  const flows = validateImportFlowBlueprints(candidate.flows, 'flows');
 
   let focusModes: ScenarioPackFocusMode[] | undefined;
   if (Array.isArray(candidate.focusModes)) {
@@ -945,6 +958,7 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
       const ovMemSeeds = validateImportMemorySeedFiles(ovRaw.memorySeedFiles, `focusModes.${mid}.memorySeedFiles`);
       const ovActions = validateImportActions(ovRaw.actions, `focusModes.${mid}.actions`);
       const ovAuto = validateImportAutomations(m.overlayAutomations, `focusModes.${mid}.overlayAutomations`);
+      const ovFlows = validateImportFlowBlueprints(m.overlayFlows, `focusModes.${mid}.overlayFlows`);
       let ovInstr: string | undefined;
       if (typeof ovRaw.instructionsMarkdown === 'string' && ovRaw.instructionsMarkdown.trim()) {
         if (Buffer.byteLength(ovRaw.instructionsMarkdown, 'utf8') > MAX_IMPORT_SEED_BYTES) {
@@ -972,6 +986,7 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
           ...(ovActions.length > 0 ? { actions: ovActions } : {}),
         },
         ...(ovAuto ? { overlayAutomations: ovAuto } : {}),
+        ...(ovFlows ? { overlayFlows: ovFlows } : {}),
       });
     }
     if (focusModes.length === 0) focusModes = undefined;
@@ -1001,6 +1016,7 @@ export function validateScenarioPackImportBundle(raw: unknown): ScenarioPackMani
     },
     ...(focusModes ? { focusModes } : {}),
     ...(automations ? { automations } : {}),
+    ...(flows ? { flows } : {}),
     ...(candidate.requiresLanGuidance === true ? { requiresLanGuidance: true } : {}),
     source: 'installed',
   };

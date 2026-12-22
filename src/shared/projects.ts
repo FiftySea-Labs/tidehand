@@ -181,6 +181,8 @@ export interface ProjectAutomationWatcherSpec {
   glob?: string;
   cooldownSeconds?: number;
   silentByDefault?: boolean;
+  targetKind?: 'bot' | 'flow';
+  targetKey?: string;
   instruction: string;
 }
 
@@ -227,6 +229,7 @@ export interface ProjectFileIndexRecord extends Item {
   charCount?: number;
   sidecarRelPath?: string;
   pageCount?: number;
+  ocrUpdatedAt?: number;
   updatedAt: number;
 }
 

@@ -113,7 +113,7 @@ export function createPluginAndLanHandlers(deps: {
     },
     'toolPacks.catalog.list': (input) => {
       assertOwnerDirectOrigin(input);
-      return { toolPacks: listToolPacksCatalog(store) };
+      return { toolPacks: listToolPacksCatalog(store, undefined, dataRoot) };
     },
     'toolPacks.install': async (input) => {
       assertOwnerDirectOrigin(input);
@@ -209,14 +209,14 @@ export function createPluginAndLanHandlers(deps: {
       const pack = project.templateId ? DEFAULT_SCENARIO_PACK_REGISTRY.get(project.templateId) : undefined;
       const catalog = pluginManager ? pluginManager.listCatalog() : [];
       const catalogById = new Map(catalog.map((c) => [c.id, c]));
-      const toolPacks = listToolPacksCatalog(store);
+      const toolPacks = listToolPacksCatalog(store, undefined, dataRoot);
       const toolPackById = new Map(toolPacks.map((tp) => [tp.id, tp]));
       const missingRecommendedPlugins = (pack?.recommendedPlugins ?? [])
         .filter((rec) => {
           const entry = catalogById.get(rec.id);
           if (entry) return !(entry.installed && entry.enabled);
           const tp = toolPackById.get(rec.id);
-          if (tp) return !tp.installed;
+          if (tp) return !tp.installed || tp.updateAvailable === true;
           return true;
         })
         .map((rec) => {
@@ -227,6 +227,13 @@ export function createPluginAndLanHandlers(deps: {
             kind: rec.kind,
             name: rec.name,
             reason: rec.reason,
+            ...(tp?.updateAvailable
+              ? {
+                  updateAvailable: true,
+                  installedVersion: tp.installedVersion,
+                  latestVersion: tp.version,
+                }
+              : {}),
             ...(entry ? { installablePluginId: entry.id } : tp ? { installablePluginId: tp.id } : {}),
           };
         });

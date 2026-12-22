@@ -181,6 +181,31 @@ export function materializeApprovedAutomation(
     .find((row) => row.projectId === project.id && row.automationKey === match.key);
   const watcherId = existing?.id ?? `prj_watch_${sha256Utf8(`${project.id}:${match.key}`).slice(0, 16)}`;
 
+  let targetKind: 'bot' | 'flow' = 'bot';
+  let targetFlowId: string | undefined;
+  if (spec.targetKind === 'flow') {
+    const flowIds = project.flowIds ?? [];
+    const matchedFlow = spec.targetKey
+      ? flowIds.find((fid) => {
+          if (fid === spec.targetKey) return true;
+          const f = deps.store.get<Item & { name?: string; packFlowKey?: string; automationKey?: string }>(
+            STORE_TABLES.flows,
+            fid,
+          );
+          return f?.packFlowKey === spec.targetKey || f?.automationKey === spec.targetKey || f?.name === spec.targetKey;
+        })
+      : flowIds[0];
+    if (!matchedFlow) {
+      throw new HostError('WATCHER_TARGET_UNAVAILABLE', {
+        projectId: project.id,
+        automationKey: match.key,
+        targetKey: spec.targetKey,
+      });
+    }
+    targetKind = 'flow';
+    targetFlowId = matchedFlow;
+  }
+
   deps.store.put(STORE_TABLES.workspace_watchers, {
     ...(existing ?? {}),
     id: watcherId,
@@ -193,6 +218,8 @@ export function materializeApprovedAutomation(
     relativePath: cleanRel,
     ...(spec.glob ? { glob: spec.glob } : {}),
     instruction: spec.instruction || spec.name || match.key,
+    targetKind,
+    ...(targetFlowId ? { targetFlowId } : { targetFlowId: undefined }),
     silentByDefault: spec.silentByDefault !== false,
     cooldownSeconds,
     maxRuns: existing?.maxRuns ?? 100,

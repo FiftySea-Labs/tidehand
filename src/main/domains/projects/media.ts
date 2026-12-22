@@ -23,6 +23,55 @@ export const PROJECT_THUMB_MAX_EDGE_PX = 320;
 export const PROJECT_THUMB_MAX_REMOTE_BYTES = 48 * 1024;
 export const PROJECT_OCR_MAX_SOURCE_BYTES = 20 * 1024 * 1024;
 export const PROJECT_OCR_MAX_EDGE_PX = 1600;
+export const OCR_BLOCK_START = '<!-- tidehand:ocr-start -->';
+export const OCR_BLOCK_END = '<!-- tidehand:ocr-end -->';
+
+/**
+ * Strips/neutralizes any embedded OCR fence markers inside model-generated text
+ * so untrusted OCR output can never break or spoof companion note boundaries.
+ */
+export function sanitizeOcrExtractedBody(raw: string): string {
+  return raw
+    .replaceAll(OCR_BLOCK_START, '<!-- tidehand:ocr-start (escaped) -->')
+    .replaceAll(OCR_BLOCK_END, '<!-- tidehand:ocr-end (escaped) -->')
+    .trim();
+}
+
+export function mergeCompanionOcrNotes(params: {
+  existingContent?: string;
+  extractedBody: string;
+  freshNoteContent: string;
+  mode?: 'merge' | 'replace';
+  mergeStrategy?: 'replace_block' | 'append_block';
+}): string {
+  const mode = params.mode ?? 'merge';
+  const mergeStrategy = params.mergeStrategy ?? 'replace_block';
+  const existing = params.existingContent ?? '';
+  const safeBody = sanitizeOcrExtractedBody(params.extractedBody);
+  const fencedBlock = `${OCR_BLOCK_START}\n${safeBody}\n${OCR_BLOCK_END}`;
+
+  if (mode === 'replace' || !existing.trim()) {
+    return params.freshNoteContent;
+  }
+
+  // Anchor to the LAST end marker and the nearest preceding start marker so an
+  // earlier unclosed `<!-- tidehand:ocr-start -->` can NEVER swallow user notes.
+  const endIdx = existing.lastIndexOf(OCR_BLOCK_END);
+  const startIdx = endIdx >= 0 ? existing.lastIndexOf(OCR_BLOCK_START, endIdx) : -1;
+  if (startIdx >= 0 && endIdx > startIdx) {
+    const before = existing.slice(0, startIdx);
+    const after = existing.slice(endIdx + OCR_BLOCK_END.length);
+    if (mergeStrategy === 'append_block') {
+      const existingInner = existing.slice(startIdx + OCR_BLOCK_START.length, endIdx).trim();
+      const combined = existingInner ? `${existingInner}\n\n${safeBody}` : safeBody;
+      return `${before}${OCR_BLOCK_START}\n${combined}\n${OCR_BLOCK_END}${after}`;
+    }
+    return `${before}${fencedBlock}${after}`;
+  }
+
+  const trimmedEnd = existing.trimEnd();
+  return `${trimmedEnd}\n\n${fencedBlock}\n`;
+}
 
 export const PROJECT_IMAGE_EXT_MIMES: Readonly<Record<string, string>> = {
   '.png': 'image/png',
@@ -204,7 +253,7 @@ export async function getOrCreateProjectThumb(
   };
 }
 
-function resolveProjectVisionSelection(store: Store, project: ProjectRecord): ModelSelection | undefined {
+export function resolveProjectVisionSelection(store: Store, project: ProjectRecord): ModelSelection | undefined {
   const leadBot = store.get<Item & { modelSelection?: ModelSelection; selection?: ModelSelection }>(
     STORE_TABLES.bots,
     project.leadBotId,
@@ -219,13 +268,7 @@ export interface AnalyzeProjectImageResult {
   content: string;
 }
 
-/**
- * Runs on-demand Vision/OCR analysis over a project image using the user's configured
- * Vision-capable model (`models.execute` ephemeral execution pattern; strictly no external
- * non-configured OCR APIs) and writes structured summary + OCR text into companion `<image>.notes.md`.
- * Companion `*.notes.md` files remain legally writable even when the source image lives in `immutableDirs`.
- */
-export async function analyzeProjectImage(params: {
+export async function extractProjectImageMarkdown(params: {
   store: Store;
   models: Models;
   project: ProjectRecord;
@@ -234,9 +277,13 @@ export async function analyzeProjectImage(params: {
   excludedSubdirs?: readonly string[];
   outputLocale?: string;
   encoder?: ImageEncoderAdapter;
+  signal?: AbortSignal;
   now?: () => number;
-}): Promise<AnalyzeProjectImageResult> {
+}): Promise<{ relPath: string; fileName: string; sourceSha256: string; extracted: string; startedAt: number }> {
   const { store, models, project, excludedSubdirs } = params;
+  if (params.signal?.aborted) {
+    throw new HostError('EXECUTION_CANCELLED');
+  }
   if (
     excludedSubdirs &&
     excludedSubdirs.length > 0 &&
@@ -272,6 +319,9 @@ export async function analyzeProjectImage(params: {
     maxLongEdgePx: PROJECT_OCR_MAX_EDGE_PX,
     quality: 84,
   });
+  if (params.signal?.aborted) {
+    throw new HostError('EXECUTION_CANCELLED');
+  }
   if (resized?.bytes && resized.bytes.byteLength > 0) {
     const cacheDir = resolveThumbCacheDir(params.dataRoot, project.id);
     visionImagePath = join(cacheDir, `${sourceSha256}-vision.jpg`);
@@ -335,7 +385,7 @@ export async function analyzeProjectImage(params: {
         projectVisionOcr: true,
       },
     },
-    signal: new AbortController().signal,
+    signal: params.signal ?? new AbortController().signal,
     attempt: () => `attempt:${runId}`,
     delta: (chunk) => {
       streamed += chunk;
@@ -350,10 +400,39 @@ export async function analyzeProjectImage(params: {
   };
 
   const res = await models.execute(execution);
+  if (params.signal?.aborted) {
+    throw new HostError('EXECUTION_CANCELLED');
+  }
   const extracted = (res.text ?? streamed).trim();
   if (!extracted) {
     throw new HostError('VISION_OCR_EMPTY_RESULT', { relPath });
   }
+  return { relPath, fileName, sourceSha256, extracted, startedAt };
+}
+
+/**
+ * Runs on-demand Vision/OCR analysis over a project image using the user's configured
+ * Vision-capable model (`models.execute` ephemeral execution pattern; strictly no external
+ * non-configured OCR APIs) and writes structured summary + OCR text into companion `<image>.notes.md`.
+ * Companion `*.notes.md` files remain legally writable even when the source image lives in `immutableDirs`.
+ * In `'merge'` mode (default), pre-existing user-authored notes outside `<!-- tidehand:ocr-start/end -->`
+ * markers are preserved intact.
+ */
+export async function analyzeProjectImage(params: {
+  store: Store;
+  models: Models;
+  project: ProjectRecord;
+  relPath: string;
+  dataRoot?: string;
+  excludedSubdirs?: readonly string[];
+  outputLocale?: string;
+  encoder?: ImageEncoderAdapter;
+  signal?: AbortSignal;
+  mode?: 'merge' | 'replace';
+  now?: () => number;
+}): Promise<AnalyzeProjectImageResult> {
+  const { project, excludedSubdirs } = params;
+  const { relPath, fileName, extracted, startedAt } = await extractProjectImageMarkdown(params);
 
   const companionRelPath = companionNotesRelPathFor(relPath);
   const resolvedCompanion = resolveSafeProjectPath(project.rootPath, companionRelPath);
@@ -362,7 +441,8 @@ export async function analyzeProjectImage(params: {
   }
 
   const analyzedAt = new Date(startedAt).toISOString();
-  const noteContent = [
+  const safeExtracted = sanitizeOcrExtractedBody(extracted);
+  const freshNoteContent = [
     '---',
     `title: "${fileName.replace(/"/g, '\\"')} Notes"`,
     `source: "${relPath.replace(/"/g, '\\"')}"`,
@@ -372,9 +452,21 @@ export async function analyzeProjectImage(params: {
     '',
     `# ${fileName}`,
     '',
-    extracted,
+    OCR_BLOCK_START,
+    safeExtracted,
+    OCR_BLOCK_END,
     '',
   ].join('\n');
+
+  const existingContent = existsSync(resolvedCompanion.absPath)
+    ? readFileSync(resolvedCompanion.absPath, 'utf8')
+    : undefined;
+  const noteContent = mergeCompanionOcrNotes({
+    existingContent,
+    extractedBody: safeExtracted,
+    freshNoteContent,
+    mode: params.mode ?? 'merge',
+  });
 
   const written = writeFileAtomicChecked(resolvedCompanion.absPath, noteContent);
   return {

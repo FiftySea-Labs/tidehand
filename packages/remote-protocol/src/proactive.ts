@@ -176,6 +176,8 @@ export interface WorkspaceWatcherPublic {
   glob?: string;
   instruction: string;
   sessionId?: string;
+  targetKind?: 'bot' | 'flow';
+  targetFlowId?: string;
   silentByDefault: boolean;
   cooldownSeconds: number;
   maxRuns: number;

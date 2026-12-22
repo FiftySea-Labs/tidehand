@@ -73,6 +73,52 @@ export interface ScenarioPackScaffold {
   readonly actions: readonly ProjectQuickAction[];
 }
 
+export interface ScenarioPackFlowStepBlueprint {
+  readonly id: string;
+  readonly title?: string;
+  readonly kind: 'instruction' | 'condition' | 'approval' | 'tool';
+  readonly instruction: string;
+  readonly required?: boolean;
+  readonly conditionExpr?: string;
+  readonly onTrueStepId?: string;
+  readonly onFalseStepId?: string;
+  readonly approvalPrompt?: string;
+  readonly maxIterations?: number;
+  readonly repeatable?: boolean;
+}
+
+export interface ScenarioPackFlowEdgeBlueprint {
+  readonly id?: string;
+  readonly from: string;
+  readonly to: string;
+  readonly branch?: 'yes' | 'no';
+}
+
+export interface ScenarioPackFlowInputFieldBlueprint {
+  readonly name: string;
+  readonly type: 'text' | 'textarea' | 'select' | 'number' | 'boolean';
+  readonly required?: boolean;
+  readonly placeholder?: string;
+  readonly options?: readonly string[];
+  readonly defaultValue?: string | number | boolean;
+}
+
+export interface ScenarioPackFlowBlueprint {
+  /** Stable idempotent key (stored as `packFlowKey` / `automationKey` on materialized project Flows). */
+  readonly key: string;
+  readonly name: string;
+  readonly nameKey?: SharedStaticKey;
+  readonly description?: string;
+  readonly goal: string;
+  readonly output?: string;
+  readonly completion?: string;
+  readonly outputMode?: 'markdown' | 'json' | 'table';
+  readonly executionMode?: 'single_turn' | 'dag';
+  readonly inputFields?: readonly ScenarioPackFlowInputFieldBlueprint[];
+  readonly steps: readonly ScenarioPackFlowStepBlueprint[];
+  readonly edges?: readonly ScenarioPackFlowEdgeBlueprint[];
+}
+
 export interface ScenarioPackFocusMode {
   readonly id: string;
   readonly label: string;
@@ -84,6 +130,7 @@ export interface ScenarioPackFocusMode {
   readonly privacyIsolated?: boolean;
   readonly overlayScaffold: Partial<ScenarioPackScaffold>;
   readonly overlayAutomations?: ProjectAutomationsManifestV1;
+  readonly overlayFlows?: readonly ScenarioPackFlowBlueprint[];
   readonly botRoleAddendum?: string;
 }
 
@@ -101,6 +148,7 @@ export interface ScenarioPackManifestV1 {
   readonly scaffold: ScenarioPackScaffold;
   readonly focusModes?: readonly ScenarioPackFocusMode[];
   readonly automations?: ProjectAutomationsManifestV1;
+  readonly flows?: readonly ScenarioPackFlowBlueprint[];
   readonly recommendedBot?: ScenarioPackRecommendedBot;
   readonly recommendedPlugins?: readonly ScenarioPackPluginRecommendation[];
   readonly requiresLanGuidance?: boolean;
@@ -120,6 +168,7 @@ export interface ScenarioPackFocusModeSummary {
   extraImmutableDirsCount?: number;
   extraActionsCount?: number;
   extraAutomationsCount?: number;
+  extraFlowsCount?: number;
 }
 
 /**
@@ -142,6 +191,7 @@ export interface ScenarioPackSummary {
   actions: ProjectQuickAction[];
   focusModes?: ScenarioPackFocusModeSummary[];
   automationsCount: number;
+  flowsCount?: number;
   recommendedBot?: ScenarioPackRecommendedBot;
   recommendedPlugins: ScenarioPackPluginRecommendation[];
   requiresLanGuidance?: boolean;

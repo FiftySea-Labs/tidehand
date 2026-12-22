@@ -10,6 +10,7 @@ import { MobileProjectCalendarView } from './MobileProjectCalendarView';
 import { MobileProjectDiffModal } from './MobileProjectDiffModal';
 import { MobileProjectFolderTable } from './MobileProjectFolderTable';
 import { MobileProjectGalleryView } from './MobileProjectGalleryView';
+import type { MobileProjectBatchImageOcrResult } from './projectMediaClient';
 import type {
   MobileProjectCompileFormat,
   MobileProjectTimelineListResult,
@@ -131,6 +132,13 @@ export function MobileProjectFileBrowser(props: {
   }) => Promise<MobileProjectTimelineListResult>;
   onCreateDailyForDate?: (isoDate: string) => Promise<void>;
   onCompileShare?: (format: MobileProjectCompileFormat) => Promise<void>;
+  onBatchOcrImages?: (params: {
+    relPaths: string[];
+    outputMode: 'per_image' | 'merged_note';
+    mergedNoteRelPath?: string;
+    mergeStrategy?: 'replace_block' | 'append_block';
+    startIndex?: number;
+  }) => Promise<MobileProjectBatchImageOcrResult>;
   onPatchFrontmatter?: (
     entry: MobileProjectFileEntry,
     key: string,
@@ -591,8 +599,11 @@ export function MobileProjectFileBrowser(props: {
               projectId={props.projectId}
               fenceKey={props.fenceKey ?? 'default'}
               entries={dirData?.entries ?? []}
+              canEdit={canEdit}
               onLoadThumb={props.onLoadThumb}
               onSelectFile={props.onSelectFile}
+              onBatchOcrImages={props.onBatchOcrImages}
+              onOpenRelPath={props.onOpenSearchHit}
             />
           ) : (
             dirData?.entries.map((entry) => {

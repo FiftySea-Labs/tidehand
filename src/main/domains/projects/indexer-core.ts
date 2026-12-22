@@ -47,6 +47,7 @@ import {
   parseMarkdownFrontmatter,
   parseMarkdownFrontmatterYaml,
 } from './frontmatter';
+import { mergePdfSidecarWithOcr, readCachedProjectPdfOcrSidecar, type PdfSidecarPagesV1 } from './pdf-sidecar';
 import { DEFAULT_SIDECAR_EXTRACTOR_REGISTRY, getOrExtractFileSidecar } from './sidecar-extractors';
 
 const MAX_TEXT_INDEX_BYTES = 4 * 1024 * 1024;
@@ -184,18 +185,49 @@ export function readPdfParsedSidecar(
   dataRoot: string | undefined,
   projectId: string,
   sha256: string,
-): ProjectPdfParsedSidecar | undefined {
+): (ProjectPdfParsedSidecar & { ocrUpdatedAt?: number }) | undefined {
   if (!dataRoot || !sha256) return undefined;
   const sidecarPath = getPdfParsedSidecarPath(dataRoot, projectId, sha256);
-  if (!existsSync(sidecarPath)) return undefined;
-  try {
-    const raw = readFileSync(sidecarPath, 'utf8');
-    const parsed = JSON.parse(raw) as ProjectPdfParsedSidecar;
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    return parsed;
-  } catch {
-    return undefined;
+  const ocrSidecar = readCachedProjectPdfOcrSidecar(dataRoot, projectId, sha256);
+  let base: ProjectPdfParsedSidecar | undefined;
+  if (existsSync(sidecarPath)) {
+    try {
+      const raw = readFileSync(sidecarPath, 'utf8');
+      const parsed = JSON.parse(raw) as ProjectPdfParsedSidecar;
+      if (parsed && typeof parsed === 'object') base = parsed;
+    } catch {
+      base = undefined;
+    }
   }
+  if (!base && !ocrSidecar) return undefined;
+  if (!ocrSidecar) return base;
+  if (base && Array.isArray(base.pages)) {
+    const asV1: PdfSidecarPagesV1 = {
+      version: 1,
+      sha256,
+      pageCount: base.pageCount ?? base.pages.length,
+      outline: [],
+      pages: base.pages.map((p) => ({ page: p.page, text: p.text, charCount: p.text.length })),
+      engine: 'builtin',
+      truncated: false,
+      extractedAt: 0,
+    };
+    const merged = mergePdfSidecarWithOcr(asV1, ocrSidecar);
+    return {
+      pageCount: merged.pageCount,
+      pages: merged.pages.map((p) => ({ page: p.page, text: p.text })),
+      ocrUpdatedAt: ocrSidecar.updatedAt,
+    };
+  }
+  const ocrPages = Object.values(ocrSidecar.pages)
+    .filter((p) => p && typeof p.page === 'number' && typeof p.text === 'string' && p.text.trim())
+    .sort((a, b) => a.page - b.page)
+    .map((p) => ({ page: p.page, text: p.text }));
+  return {
+    pageCount: ocrPages.length > 0 ? Math.max(...ocrPages.map((p) => p.page)) : 0,
+    pages: ocrPages,
+    ocrUpdatedAt: ocrSidecar.updatedAt,
+  };
 }
 
 export function matchesSearchKinds(ext: string, kinds?: readonly ProjectSearchKind[]): boolean {
@@ -514,7 +546,8 @@ export function prepareIndexPayload(
     }
     const pdfSidecar = isPdf && sha256 ? readPdfParsedSidecar(options.dataRoot, project.id, sha256) : undefined;
     const sidecarPresent = Boolean(pdfSidecar?.pages?.length);
-    const combinedMtime = Math.max(st.mtimeMs, companionMtimeMs);
+    const pdfOcrUpdatedAt = pdfSidecar?.ocrUpdatedAt;
+    const combinedMtime = Math.max(st.mtimeMs, companionMtimeMs, pdfOcrUpdatedAt ?? 0);
     if (
       !options.force &&
       existing &&
@@ -522,6 +555,7 @@ export function prepareIndexPayload(
       existing.size === st.size &&
       existing.sidecarRelPath === companionRel &&
       existing.pageCount === (pdfSidecar?.pageCount ?? pdfSidecar?.pages?.length) &&
+      existing.ocrUpdatedAt === pdfOcrUpdatedAt &&
       (!isPdf || Boolean(existing.pageCount) === sidecarPresent)
     ) {
       return { action: 'skip' };
@@ -570,6 +604,7 @@ export function prepareIndexPayload(
       ...(recordBody ? { bodyText: recordBody } : {}),
       ...(companionRel ? { sidecarRelPath: companionRel } : {}),
       ...(pageCount ? { pageCount } : {}),
+      ...(pdfOcrUpdatedAt !== undefined ? { ocrUpdatedAt: pdfOcrUpdatedAt } : {}),
       updatedAt: options.nowMs,
     };
     return {

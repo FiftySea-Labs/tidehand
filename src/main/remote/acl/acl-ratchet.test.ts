@@ -42,6 +42,8 @@ const QUOTA_GATED_RUN_OR_LLM_ACTIONS = new Set<string>([
   'inbox.batchAction',
   'projects.files.commitUpload',
   'projects.files.analyzeImage',
+  'projects.files.ocrPdfPages',
+  'projects.files.analyzeImagesBatch',
   'projects.files.transcribeAudio',
   'projects.files.aiInlineEdit',
 ]);
@@ -621,6 +623,8 @@ test('ACL ratchet: every non-owner write action is classified and all run/LLM tr
       'inbox.batchAction': { action: 'retry_run', targets: [{ itemId: 'failed_bot_turn:sess-shared' }] },
       'projects.files.commitUpload': { projectId: 'prj-1', transferId: 'tr-1', autoTriggerLeadBot: true },
       'projects.files.analyzeImage': { projectId: 'prj-1', relPath: 'chart.png' },
+      'projects.files.ocrPdfPages': { projectId: 'prj-1', relPath: 'scan.pdf', pages: [1] },
+      'projects.files.analyzeImagesBatch': { projectId: 'prj-1', relPaths: ['board-1.jpg'] },
       'projects.files.transcribeAudio': { projectId: 'prj-1', relPath: 'call.wav' },
       'projects.files.aiInlineEdit': {
         projectId: 'prj-1',

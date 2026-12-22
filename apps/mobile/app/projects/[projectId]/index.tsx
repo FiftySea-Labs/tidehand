@@ -23,6 +23,7 @@ import {
 } from '../../../src/features/projects/MobileProjectStudioStages';
 import { hostSupportsProjectsV3 } from '../../../src/features/projects/projectV3Client';
 import { hostSupportsProjectsV6 } from '../../../src/features/projects/projectV6Client';
+import { useProjectBatchOcrHandler } from '../../../src/features/projects/useProjectBatchOcrHandler';
 import { useProjectV6Features } from '../../../src/features/projects/useProjectV6Features';
 import {
   filterProjectQuickActionsByAcl,
@@ -96,6 +97,7 @@ export default function ProjectDetailScreen() {
     listProjectSchedules,
     listProjectChanges,
     getProjectFileThumb,
+    analyzeProjectImagesBatch,
     approveProjectAutomation,
     evaluateProjectCrossTopicNudge,
     startProjectWatch,
@@ -134,6 +136,7 @@ export default function ProjectDetailScreen() {
   const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
   const supportsV6 = hostSupportsProjectsV6(hostCapabilities);
   const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
+  const supportsV7 = hostCapabilities.has('projects-v7');
   const cacheFence = useMemo(
     () => resolveProjectCacheFence(activeHost?.hostId, effectiveAcl),
     [activeHost?.hostId, effectiveAcl],
@@ -811,6 +814,23 @@ export default function ProjectDetailScreen() {
     },
   );
 
+  const onBatchOcrImages = useProjectBatchOcrHandler({
+    projectId,
+    isOnline,
+    supportsV7,
+    canEdit,
+    language,
+    analyzeProjectImagesBatch,
+    refreshDir,
+  });
+
+  const openConversationTarget = (kind: 'bot' | 'group', entityId: string, sessionId: string) => {
+    setActiveEntity({ kind, id: entityId });
+    setActiveSessionId(sessionId);
+    if (useWideSplit) setPadShowSplitChat(true);
+    else setPhoneTab('chat');
+  };
+
   const renderFileBrowser = (selectedPath?: string) => (
     <MobileProjectFileBrowser
       theme={theme}
@@ -844,16 +864,12 @@ export default function ProjectDetailScreen() {
       onLoadTimeline={supportsV6 && isOnline ? (p) => listProjectTimeline(p) : undefined}
       onCreateDailyForDate={canEdit ? handleCreateDailyForDate : undefined}
       onCompileShare={supportsV6 && isOnline ? handleCompileShare : undefined}
+      onBatchOcrImages={onBatchOcrImages}
       onPatchFrontmatter={handleTablePatchFrontmatter}
       onNavigateDir={setRelDir}
       onSelectFile={(entry) => fileEditing.confirmLeaveIfDirty(() => void handleSelectFile(entry))}
       onOpenSearchHit={(rel) => fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(rel, false))}
-      onSelectSearchConversation={(conv) => {
-        setActiveEntity({ kind: conv.kind, id: conv.entityId });
-        setActiveSessionId(conv.sessionId);
-        if (useWideSplit) setPadShowSplitChat(true);
-        else setPhoneTab('chat');
-      }}
+      onSelectSearchConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
       onEntryMenu={setEntryMenuTarget}
     />
   );
@@ -874,6 +890,7 @@ export default function ProjectDetailScreen() {
         canEdit={canEdit}
         canChatInProject={canChatInProject}
         supportsV2={supportsV2}
+        supportsV7={supportsV7}
         isOnline={isOnline}
         uploadingImage={fileEditing.uploadingEditorImage}
         isOwner={Boolean(effectiveAcl?.isOwner)}
@@ -903,12 +920,7 @@ export default function ProjectDetailScreen() {
         onOpenWikiLink={(target) => void handleOpenWikiLink(target)}
         onAskAiPrompt={handleAskAiPrompt}
         onRefreshDir={refreshDir}
-        onSelectConversation={(conv) => {
-          setActiveEntity({ kind: conv.kind, id: conv.entityId });
-          setActiveSessionId(conv.sessionId);
-          if (wide) setPadShowSplitChat(true);
-          else setPhoneTab('chat');
-        }}
+        onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
       />
     ) : null;
 
@@ -934,12 +946,7 @@ export default function ProjectDetailScreen() {
           if (!useWideSplit) setPhoneTab('files');
         });
       }}
-      onOpenChangeConversation={(botId, sessionId) => {
-        setActiveEntity({ kind: 'bot', id: botId });
-        setActiveSessionId(sessionId);
-        if (useWideSplit) setPadShowSplitChat(true);
-        else setPhoneTab('chat');
-      }}
+      onOpenChangeConversation={(botId, sessionId) => openConversationTarget('bot', botId, sessionId)}
       onRefreshMetadata={refreshMetadata}
       onRefreshDir={refreshDir}
     />

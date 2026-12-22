@@ -59,7 +59,9 @@ import {
   formatDurationMs,
   formatFlowStepLines,
   formatHostClockPromptLine,
+  formatWatcherEventBlock,
   isScheduledOrWebhookFlowRun,
+  isUnattendedFlowStart,
   normalizeExecutionMode,
   normalizeFlowModelSelection,
   prepareFlowInputFields,
@@ -184,10 +186,7 @@ export function createFlows(
     const fromStepId = optionalText(input.fromStepId, 'fromStepId', 120);
     const onlyStepId = optionalText(input.onlyStepId, 'onlyStepId', 120);
     const flow = active(flowId);
-    if (
-      flow.paused === true &&
-      (input.trigger === 'schedule' || origin?.kind === 'schedule' || origin?.kind === 'webhook')
-    ) {
+    if (flow.paused === true && isUnattendedFlowStart(input.trigger, origin)) {
       throw new HostError('FLOW_PAUSED', { flowId });
     }
     if (onlyStepId && !flow.steps.some((step) => step.id === onlyStepId)) {
@@ -1145,9 +1144,10 @@ export function createFlows(
     const resolvedAttachments = resolvedInputAttachments;
     const { flowAttachments, runReadFilePaths } = resolvedInputAttachments;
 
-    const userContentParts: string[] = ['Current input:\n' + JSON.stringify(input)];
-    if (resolvedAttachments.textSummary) userContentParts.push(resolvedAttachments.textSummary);
-    const userContent = userContentParts.join('\n\n');
+    const watcherEventBlock = formatWatcherEventBlock(run.request.origin);
+    const userContent = ['Current input:\n' + JSON.stringify(input), watcherEventBlock, resolvedAttachments.textSummary]
+      .filter(Boolean)
+      .join('\n\n');
     const userParts: PromptPart[] | undefined = resolvedAttachments.parts.length
       ? [{ type: 'text', text: userContent }, ...resolvedAttachments.parts]
       : undefined;
@@ -1255,6 +1255,7 @@ export function createFlows(
         allowWebSearch: true,
         ...(guardEval.fingerprint ? { guardFingerprint: guardEval.fingerprint } : {}),
         hasImages: resolvedAttachments.hasImages,
+        ...(watcherEventBlock ? { watcherEventBlock } : {}),
         ...(flowAttachments ? { flowAttachments } : {}),
         ...(runDirectoryPaths.length ? { runDirectoryPaths } : {}),
         ...(trustedDefaultDirectoryPaths.length ? { trustedDefaultDirectoryPaths } : {}),

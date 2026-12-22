@@ -31,7 +31,11 @@ import {
 import { mobileProjectPdfViewStyles as styles } from './mobileProjectPdfViewStyles';
 import type { MobileProjectFileReadResult } from './projectClient';
 import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from './projectMarkdownHelpers';
-import type { MobileProjectPdfInfoResult, MobileProjectPdfOutlineItem } from './projectMediaClient';
+import type {
+  MobileProjectOcrPdfPagesResult,
+  MobileProjectPdfInfoResult,
+  MobileProjectPdfOutlineItem,
+} from './projectMediaClient';
 
 function flattenPdfOutline(
   items: readonly MobileProjectPdfOutlineItem[],
@@ -57,6 +61,7 @@ export function MobileProjectPdfView(props: {
   targetPageSeq?: number;
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
+  onOcrPdfPages?: (relPath: string, pages: number[]) => Promise<MobileProjectOcrPdfPagesResult>;
   onExtractTableWithAi?: (relPath: string, page: number) => void;
   onAskPdfPrompt?: (prompt: string) => void;
   onOpenStandaloneNotes?: (relPath: string, exists: boolean) => void;
@@ -80,6 +85,8 @@ export function MobileProjectPdfView(props: {
   const [activePdfPage, setActivePdfPage] = useState<number>(props.targetPage ?? 1);
   const [pdfJumpSeq, setPdfJumpSeq] = useState<number>(props.targetPageSeq ? 1 : 0);
   const [pdfInfo, setPdfInfo] = useState<MobileProjectPdfInfoResult | null>(null);
+  const [ocrProgress, setOcrProgress] = useState<{ done: number; total: number } | null>(null);
+  const ocrCancelledRef = useRef(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [companionNotes, setCompanionNotes] = useState<MobileProjectFileReadResult | null>(null);
@@ -108,6 +115,7 @@ export function MobileProjectPdfView(props: {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      ocrCancelledRef.current = true;
     };
   }, []);
 
@@ -168,6 +176,8 @@ export function MobileProjectPdfView(props: {
     setNotesEditing(false);
     setInsertSnippet(null);
     setPdfInfo(null);
+    setOcrProgress(null);
+    ocrCancelledRef.current = true;
     setOutlineOpen(false);
     setFullscreenOpen(false);
     if (prevRelPathRef.current !== file.relPath) {
@@ -523,6 +533,51 @@ export function MobileProjectPdfView(props: {
     props.onAskPdfPrompt(prompt);
   };
 
+  const handleRunScannedPdfOcr = async () => {
+    if (!props.onOcrPdfPages || ocrProgress) return;
+    const targets =
+      pdfInfo?.lowTextPages && pdfInfo.lowTextPages.length > 0
+        ? [...pdfInfo.lowTextPages]
+        : Array.from({ length: Math.max(0, pdfInfo?.pageCount ?? 0) }, (_, idx) => idx + 1);
+    if (targets.length === 0) return;
+    ocrCancelledRef.current = false;
+    setOcrProgress({ done: 0, total: targets.length });
+    let totalDone = 0;
+    const CHUNK = 4;
+    try {
+      for (let i = 0; i < targets.length; i += CHUNK) {
+        if (ocrCancelledRef.current || !mountedRef.current) break;
+        const batch = targets.slice(i, i + CHUNK);
+        const res = await props.onOcrPdfPages(file.relPath, batch);
+        if (!mountedRef.current) return;
+        totalDone += res.processedPages.length;
+        setPdfInfo((prev) =>
+          prev
+            ? {
+                ...prev,
+                lowTextPages: res.lowTextPages,
+                isScannedSuspected: res.isScannedSuspected,
+                ocrPageNumbers: res.ocrPageNumbers,
+              }
+            : prev,
+        );
+        setOcrProgress({ done: Math.min(targets.length, i + batch.length), total: targets.length });
+      }
+      if (!mountedRef.current) return;
+      if (ocrCancelledRef.current) {
+        mobileToast.info(tMobile(language, 'mobile.projects.pdfOcrCancelledToast'));
+      } else {
+        mobileToast.success(tMobile(language, 'mobile.projects.pdfOcrDoneToast', { count: totalDone }));
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        mobileToast.error(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) setOcrProgress(null);
+    }
+  };
+
   const modeTabs: ReadonlyArray<
     readonly [
       MobilePdfViewMode,
@@ -634,6 +689,65 @@ export function MobileProjectPdfView(props: {
           ) : null}
         </View>
       </View>
+
+      {props.canEdit && props.onOcrPdfPages && (pdfInfo?.isScannedSuspected || ocrProgress) ? (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            paddingHorizontal: flushPhonePdf ? 12 : 10,
+            paddingVertical: 7,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: theme.colors.border,
+            borderLeftWidth: 2,
+            borderLeftColor: theme.colors.accent,
+            backgroundColor: theme.colors.surface,
+          }}
+        >
+          <Reicon name="sparkles" color={theme.colors.accent} size={13} boxSize={16} />
+          <Text
+            style={{
+              flex: 1,
+              fontSize: 12,
+              color: theme.colors.muted,
+              fontVariant: ['tabular-nums'],
+            }}
+            numberOfLines={1}
+          >
+            {ocrProgress
+              ? tMobile(language, 'mobile.projects.pdfOcrProgress', {
+                  done: ocrProgress.done,
+                  total: ocrProgress.total,
+                })
+              : tMobile(language, 'mobile.projects.pdfScannedNotice', {
+                  count: pdfInfo?.lowTextPages?.length || pdfInfo?.pageCount || 0,
+                })}
+          </Text>
+          {ocrProgress ? (
+            <Pressable
+              onPress={() => {
+                ocrCancelledRef.current = true;
+              }}
+              style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
+            >
+              <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'common.action.cancel')}
+              </Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => void handleRunScannedPdfOcr()}
+              style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
+              testID="projectPdf.runOcr"
+            >
+              <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'mobile.projects.pdfRunOcr')}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
 
       <View style={[styles.pdfBody, effectiveMode === 'split' ? styles.pdfWideRow : styles.pdfSingleCol]}>
         <View

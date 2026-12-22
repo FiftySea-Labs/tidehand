@@ -32,9 +32,11 @@ import {
 } from '../../features/projects/projectGovernanceClient';
 import {
   analyzeRemoteProjectImage,
+  analyzeRemoteProjectImagesBatch,
   cancelRemoteProjectAiInlineEdit,
   getRemoteProjectPdfInfo,
   getRemoteProjectThumb,
+  ocrRemoteProjectPdfPages,
   previewRemoteProjectFile,
   renderRemoteProjectHtml,
   revertRemoteProjectChangeHunk,
@@ -518,6 +520,35 @@ export function useProjectActions(deps: ProjectActionDeps) {
     [getActiveRpc],
   );
 
+  const ocrProjectPdfPages = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      pages: number[];
+      syncCompanionNotes?: boolean;
+      language?: string;
+    }) => {
+      return ocrRemoteProjectPdfPages(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const analyzeProjectImagesBatch = useCallback(
+    async (params: {
+      projectId: string;
+      relPaths: string[];
+      outputMode?: 'per_image' | 'merged_note';
+      mergedNoteRelPath?: string;
+      mergeStrategy?: 'replace_block' | 'append_block';
+      startIndex?: number;
+      title?: string;
+      language?: string;
+    }) => {
+      return analyzeRemoteProjectImagesBatch(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
   const transcribeProjectAudio = useCallback(
     async (params: {
       projectId: string;
@@ -721,6 +752,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       revertProjectChangeHunk,
       getProjectFileThumb,
       analyzeProjectImage,
+      ocrProjectPdfPages,
+      analyzeProjectImagesBatch,
       transcribeProjectAudio,
       previewProjectFile,
       renderProjectHtml,
@@ -785,6 +818,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       revertProjectChangeHunk,
       getProjectFileThumb,
       analyzeProjectImage,
+      ocrProjectPdfPages,
+      analyzeProjectImagesBatch,
       transcribeProjectAudio,
       previewProjectFile,
       renderProjectHtml,

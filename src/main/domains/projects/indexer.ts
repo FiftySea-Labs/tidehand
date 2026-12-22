@@ -288,7 +288,11 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     return { indexed, skipped, removed };
   }
 
-  async function indexRelPathsNow(project: ProjectRecord, relPaths: readonly string[]): Promise<void> {
+  async function indexRelPathsNow(
+    project: ProjectRecord,
+    relPaths: readonly string[],
+    opts?: { force?: boolean },
+  ): Promise<void> {
     if (closed || relPaths.length === 0 || !existsSync(project.rootPath)) return;
     let realRoot: string;
     try {
@@ -312,6 +316,7 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
       const outcome = prepareIndexPayload(project, realRoot, rel, existing, {
         dataRoot: options.dataRoot,
         nowMs,
+        force: opts?.force,
       });
       if (outcome.action === 'upsert' && outcome.record && outcome.fts) {
         pendingUpserts.push({ record: outcome.record, fts: outcome.fts });
@@ -398,8 +403,8 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     }
   }
 
-  async function indexFileNow(project: ProjectRecord, relPath: string): Promise<void> {
-    await indexRelPathsNow(project, [relPath]);
+  async function indexFileNow(project: ProjectRecord, relPath: string, opts?: { force?: boolean }): Promise<void> {
+    await indexRelPathsNow(project, [relPath], opts);
   }
 
   function removeProjectIndex(projectId: string): void {

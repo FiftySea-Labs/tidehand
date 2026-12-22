@@ -45,6 +45,7 @@ export function MobileProjectStudioViewerStage(props: {
   canEdit: boolean;
   canChatInProject: boolean;
   supportsV2: boolean;
+  supportsV7?: boolean;
   isOnline: boolean;
   uploadingImage: boolean;
   isOwner: boolean;
@@ -97,6 +98,7 @@ export function MobileProjectStudioViewerStage(props: {
   const {
     downloadProjectFile,
     getProjectPdfInfo,
+    ocrProjectPdfPages,
     analyzeProjectImage,
     transcribeProjectAudio,
     previewProjectFile,
@@ -185,6 +187,21 @@ export function MobileProjectStudioViewerStage(props: {
       onDownloadProjectPdf={props.onDownloadProjectPdf}
       onDownloadProjectMedia={handleDownloadProjectMedia}
       onLoadPdfInfo={projectId && isOnline ? (rel) => getProjectPdfInfo(projectId, rel) : undefined}
+      onOcrPdfPages={
+        projectId && isOnline && props.supportsV7
+          ? async (rel, pages) => {
+              const res = await ocrProjectPdfPages({
+                projectId,
+                relPath: rel,
+                pages,
+                syncCompanionNotes: true,
+                language,
+              });
+              await onRefreshDir();
+              return res;
+            }
+          : undefined
+      }
       onExtractPdfTableWithAi={
         props.canChatInProject
           ? (rel, page) => {

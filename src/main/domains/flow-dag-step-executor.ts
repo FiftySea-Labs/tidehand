@@ -716,12 +716,18 @@ export async function executeStepNode(params: {
         .filter((m) => m.role === 'system')
         .map((m) => m.content)
         .join('\n\n');
+  const watcherEventBlock =
+    typeof execution.prepared.metadata?.watcherEventBlock === 'string' &&
+    execution.prepared.metadata.watcherEventBlock.trim()
+      ? execution.prepared.metadata.watcherEventBlock
+      : undefined;
   const stepPromptLines = [
     `Execute Flow step "${step.title || step.id}" (id=${step.id}${iteration > 1 ? `, iteration ${iteration}` : ''}).`,
     `Step instruction:\n${renderedInstruction.text}`,
     ...(step.kind === 'tool' && step.toolName
       ? [`Use tool "${step.toolName}" (or invoke_flow_tool with stepId="${step.id}") as needed.`]
       : []),
+    ...(watcherEventBlock ? [watcherEventBlock] : []),
     ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
     ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
     ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${formatBoundedFlowValues(values)}`] : []),

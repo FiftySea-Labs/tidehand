@@ -52,6 +52,7 @@ import {
   isProjectHtmlExt,
   isProjectImageExt,
   type MobileProjectHtmlRenderResult,
+  type MobileProjectOcrPdfPagesResult,
   type MobileProjectPdfInfoResult,
   type MobileProjectRichPreviewResult,
 } from './projectMediaClient';
@@ -128,6 +129,7 @@ export function MobileProjectFileViewer(props: {
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   onDownloadProjectMedia?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
+  onOcrPdfPages?: (relPath: string, pages: number[]) => Promise<MobileProjectOcrPdfPagesResult>;
   onExtractPdfTableWithAi?: (relPath: string, page: number) => void;
   onAskPdfPrompt?: (prompt: string) => void;
   onAnalyzeImage?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
@@ -554,6 +556,7 @@ export function MobileProjectFileViewer(props: {
             targetPageSeq={props.targetPageSeq}
             onDownloadProjectPdf={props.onDownloadProjectPdf}
             onLoadPdfInfo={props.onLoadPdfInfo}
+            onOcrPdfPages={props.onOcrPdfPages}
             onExtractTableWithAi={props.onExtractPdfTableWithAi}
             onAskPdfPrompt={props.onAskPdfPrompt}
             onOpenStandaloneNotes={props.onOpenCompanionNotes}

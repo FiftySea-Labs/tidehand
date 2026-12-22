@@ -45,6 +45,7 @@ export function toScenarioPackSummary(pack: ScenarioPackManifestV1): ScenarioPac
             const extraActionsCount = (m.overlayScaffold.actions ?? []).filter((a) => !baseActions.has(a.id)).length;
             const extraAutomationsCount =
               (m.overlayAutomations?.schedules?.length ?? 0) + (m.overlayAutomations?.watchers?.length ?? 0);
+            const extraFlowsCount = m.overlayFlows?.length ?? 0;
             return {
               id: m.id,
               label: m.label,
@@ -58,11 +59,13 @@ export function toScenarioPackSummary(pack: ScenarioPackManifestV1): ScenarioPac
               ...(extraImmutableDirsCount > 0 ? { extraImmutableDirsCount } : {}),
               ...(extraActionsCount > 0 ? { extraActionsCount } : {}),
               ...(extraAutomationsCount > 0 ? { extraAutomationsCount } : {}),
+              ...(extraFlowsCount > 0 ? { extraFlowsCount } : {}),
             };
           }),
         }
       : {}),
     automationsCount,
+    ...(pack.flows && pack.flows.length > 0 ? { flowsCount: pack.flows.length } : {}),
     ...(pack.recommendedBot ? { recommendedBot: { ...pack.recommendedBot } } : {}),
     recommendedPlugins: (pack.recommendedPlugins ?? []).map((p) => ({ ...p })),
     ...(pack.requiresLanGuidance ? { requiresLanGuidance: true } : {}),

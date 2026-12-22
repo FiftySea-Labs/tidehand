@@ -62,7 +62,7 @@ import {
 } from './lifecycle';
 import { listProjectSchedules } from './schedules';
 import type { InstalledScenarioPackRecord } from '../../../shared/scenario-packs';
-import { validateScenarioPackImportBundle } from './scenario-packs';
+import { materializeScenarioPackFlows, validateScenarioPackImportBundle } from './scenario-packs';
 import {
   DEFAULT_SCENARIO_PACK_REGISTRY,
   exportSanitizedScenarioPack,
@@ -92,6 +92,7 @@ import { createProjectRemoteAdminHandlers } from './remote-admin-handlers';
 import { searchProjectForMcp } from './search-tool';
 import { createProjectSearchAndMediaHandlers } from './search-media-handlers';
 import type { TranscribeProjectAudioOptions } from './audio-transcribe';
+import type { PdfPageRendererFn } from './ocr-batch';
 import { createProjectWatcher } from './watcher';
 import {
   deleteProjectMemoryFile,
@@ -101,85 +102,7 @@ import {
   type ProjectMemoryWriteAuth,
 } from './memory';
 
-export { collapseGitWorktreeRoot } from '../../policy/project-scope';
-export {
-  getOrExtractProjectPdfSidecar,
-  projectPdfPagesJsonPath,
-  projectPdfParsedDir,
-  projectPdfRenderCachePath,
-  readCachedProjectPdfSidecar,
-  type PdfSidecarPagesV1,
-} from './pdf-sidecar';
-export { decorateProjectRun, resolveProjectPromptContext, type ProjectPromptContext } from './decorate';
-
-export {
-  evaluateProjectConversationRollover,
-  evaluateProjectCrossTopicNudge,
-  listProjectConversations,
-  recordSessionFileReference,
-} from './lifecycle';
-export {
-  buildProjectConfigBundle,
-  evaluateProjectAutomationsConsent,
-  mergeLayeredInstructions,
-  readProjectAutomations,
-  readProjectManifest,
-  resolveInstructionsFileName,
-  writeProjectAutomations,
-  writeProjectManifest,
-} from './manifest';
-export {
-  assertProjectMemoryWritable,
-  deleteProjectMemoryFile,
-  listProjectMemoryFiles,
-  readProjectMemoryFile,
-  renderProjectMemoryPromptBlock,
-  writeProjectMemoryFile,
-} from './memory';
-
-export {
-  applyMemoryProposalOperation,
-  applyProjectMemoryProposal,
-  createProjectMemoryProposal,
-  createProjectMemoryProposalInboxSource,
-  listProjectMemoryProposals,
-  rejectProjectMemoryProposal,
-  restoreRejectedProjectMemoryProposal,
-} from './memory-proposals';
-export {
-  buildProjectExternalEditsTurnContext,
-  createProjectWatcher,
-  isIgnoredProjectWatchPath,
-  type ProjectWatcher,
-} from './watcher';
-export {
-  createProjectIndexer,
-  getPdfParsedSidecarPath,
-  readPdfParsedSidecar,
-  type ProjectIndexer,
-} from './indexer';
-export {
-  parseMarkdownFrontmatter,
-  parseMarkdownFrontmatterFull,
-  patchMarkdownFrontmatter,
-} from './frontmatter';
-export { patchProjectFileFrontmatter } from './search-media-handlers';
-export {
-  analyzeProjectImage,
-  getOrCreateProjectThumb,
-  PROJECT_IMAGE_EXT_MIMES,
-  PROJECT_THUMB_MAX_REMOTE_BYTES,
-} from './media';
-export {
-  decodeAudioToPcm16Mono16k,
-  decodeWavToPcm16Mono16k,
-  formatAudioTimestamp,
-  formatAudioTranscriptNotesMarkdown,
-  isProjectAudioExt,
-  PROJECT_AUDIO_EXT_MIMES,
-  transcribeProjectAudio,
-} from './audio-transcribe';
-export { executeProjectSearchTool, PROJECT_SEARCH_SPEC, resolveProjectSearchRunAccess } from './search-tool';
+export * from './exports';
 
 const MAX_PROJECTS = 100;
 const MAX_PROJECT_NAME_CHARS = 60;
@@ -203,6 +126,7 @@ export interface CreateProjectsDomainOptions {
   getSecrets?: () => Secrets | undefined;
   localAudioRunner?: TranscribeProjectAudioOptions['localRunner'];
   cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
+  pdfPageRenderer?: PdfPageRendererFn;
 }
 
 function assertOwnerDirectOrigin(input: Data): string {
@@ -473,8 +397,18 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     const privacyIsolated =
       explicitPrivacyIsolated !== undefined ? explicitPrivacyIsolated : scaffolded.privacyIsolated === true;
 
+    const projectId = `prj_${randomUUID()}`;
+    const selectedPack = templateId ? DEFAULT_SCENARIO_PACK_REGISTRY.get(templateId) : undefined;
+    const materializedFlows = materializeScenarioPackFlows({
+      store,
+      project: { id: projectId, rootPath, flowIds },
+      pack: selectedPack,
+      focusMode: scaffolded.focusMode ?? focusMode,
+      nowMs: now,
+    });
+
     const record: ProjectRecord = {
-      id: `prj_${randomUUID()}`,
+      id: projectId,
       version: 1,
       name,
       ...(icon ? { icon } : {}),
@@ -486,7 +420,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       leadBotId,
       memberBotIds,
       groupChatIds,
-      flowIds,
+      flowIds: materializedFlows.boundFlowIds,
       ...(privacyIsolated ? { privacyIsolated: true } : {}),
       archived: false,
       lastActivityAt: now,
@@ -1021,6 +955,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       getSecrets: options.getSecrets,
       localAudioRunner: options.localAudioRunner,
       cloudAudioTranscriber: options.cloudAudioTranscriber,
+      pdfPageRenderer: options.pdfPageRenderer,
       nowFn,
       notify,
     }),
@@ -1058,6 +993,14 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         icon: project.icon ?? pack.icon,
         color: project.color ?? pack.color,
       });
+      const now = nowFn();
+      const materializedFlows = materializeScenarioPackFlows({
+        store,
+        project,
+        pack,
+        focusMode: result.focusMode ?? focusMode,
+        nowMs: now,
+      });
       const nextTemplateId = !project.templateId || project.templateId === 'blank' ? pack.id : project.templateId;
       const nextTemplateVersion =
         !project.templateId || project.templateId === 'blank'
@@ -1068,7 +1011,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         version: project.version + 1,
         templateId: nextTemplateId,
         templateVersion: nextTemplateVersion,
-        updatedAt: nowFn(),
+        flowIds: materializedFlows.boundFlowIds,
+        updatedAt: now,
       };
       store.put<ProjectRecord>(STORE_TABLES.projects, updated);
       invalidateProjectIndexCache(updated.id);
@@ -1082,6 +1026,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         appliedPackId: pack.id,
         createdDirs: result.createdDirs,
         createdFiles: result.createdFiles,
+        createdFlowIds: materializedFlows.createdFlowIds,
         mergedManifest: Boolean(result.mergedManifest),
       };
     },
@@ -1095,6 +1040,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         bundle: exportSanitizedScenarioPack(project, {
           includeInstructions,
           includeAutomations,
+          store,
           nowMs: nowFn(),
         }),
       };

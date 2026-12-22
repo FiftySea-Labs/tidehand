@@ -147,6 +147,35 @@ export interface MobileProjectPdfInfoResult {
   outline: MobileProjectPdfOutlineItem[];
   engine?: string;
   truncated?: boolean;
+  lowTextPages?: number[];
+  isScannedSuspected?: boolean;
+  ocrPageNumbers?: number[];
+}
+
+export interface MobileProjectOcrPdfPagesResult {
+  relPath: string;
+  sha256: string;
+  processedPages: number[];
+  failedPages: Array<{ page: number; error: string }>;
+  lowTextPages: number[];
+  isScannedSuspected: boolean;
+  ocrPageNumbers: number[];
+  companionNotesRelPath?: string;
+}
+
+export interface MobileProjectBatchImageOcrResult {
+  outputMode: 'per_image' | 'merged_note';
+  results: Array<{ relPath: string; ok: boolean; companionNotesRelPath?: string; error?: string }>;
+  succeededCount: number;
+  failedCount: number;
+  createdNoteRelPath?: string;
+}
+
+export function hasProjectsV7Capability(hostCapabilities: MobileCapabilitiesCollection): boolean {
+  if (!hostCapabilities) return false;
+  return hostCapabilities instanceof Set
+    ? hostCapabilities.has('projects-v7')
+    : Array.isArray(hostCapabilities) && hostCapabilities.includes('projects-v7');
 }
 
 export interface MobileProjectRichPreviewResult {
@@ -403,6 +432,39 @@ export async function getRemoteProjectPdfInfo(
 ): Promise<MobileProjectPdfInfoResult> {
   const active = assertProjectsSupported(rpc, hostCapabilities);
   return active.invoke('projects.files.pdfInfo', { projectId, relPath });
+}
+
+export async function ocrRemoteProjectPdfPages(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: { projectId: string; relPath: string; pages: number[]; syncCompanionNotes?: boolean; language?: string },
+): Promise<MobileProjectOcrPdfPagesResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV7Capability(hostCapabilities)) {
+    throw new Error('HOST_UPGRADE_REQUIRED');
+  }
+  return active.invoke('projects.files.ocrPdfPages', params);
+}
+
+export async function analyzeRemoteProjectImagesBatch(
+  rpc: RemoteRpcClient | null,
+  hostCapabilities: MobileCapabilitiesCollection,
+  params: {
+    projectId: string;
+    relPaths: string[];
+    outputMode?: 'per_image' | 'merged_note';
+    mergedNoteRelPath?: string;
+    mergeStrategy?: 'replace_block' | 'append_block';
+    startIndex?: number;
+    title?: string;
+    language?: string;
+  },
+): Promise<MobileProjectBatchImageOcrResult> {
+  const active = assertProjectsSupported(rpc, hostCapabilities);
+  if (!hasProjectsV7Capability(hostCapabilities)) {
+    throw new Error('HOST_UPGRADE_REQUIRED');
+  }
+  return active.invoke('projects.files.analyzeImagesBatch', params);
 }
 
 export async function runRemoteProjectAiInlineEdit(

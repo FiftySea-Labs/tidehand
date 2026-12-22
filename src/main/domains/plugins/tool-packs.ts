@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError, type Data, type Store } from '../../../shared/host';
 import type { ScenarioPackCategory } from '../../../shared/scenario-packs';
@@ -11,6 +11,11 @@ import type {
 } from '../../../shared/tool-packs';
 import type { McpServerRecord } from '../mcp';
 import { resolveExecutableBinary } from '../mcp-runtime';
+import {
+  ACADEMIC_ARXIV_MCP_BODY,
+  ACADEMIC_ARXIV_MCP_VERSION,
+  ACADEMIC_ARXIV_TOOL_NAMES,
+} from './academic-arxiv-script';
 import { computeBundleSha256 } from './viewer-3d-mesh-bundle';
 
 const SAFE_TOOL_PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
@@ -353,45 +358,7 @@ async function handleToolCall(name, args) {
 }
 `);
 
-const ACADEMIC_ARXIV_MCP_SCRIPT = buildStdioMcpRuntimeScript(`
-const SERVER_INFO = { name: 'tidehand-academic-arxiv-bridge', version: '1.0.0' };
-const TOOLS = [
-  {
-    name: 'format_bibtex_entry',
-    description: 'Format structured paper metadata into a clean BibTeX citation block.',
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      properties: {
-        citeKey: { type: 'string' },
-        title: { type: 'string' },
-        authors: { type: 'string' },
-        year: { type: 'number' },
-        venue: { type: 'string' },
-        doi: { type: 'string' },
-      },
-      required: ['citeKey', 'title', 'authors', 'year'],
-    },
-  },
-];
-
-async function handleToolCall(name, args) {
-  if (name === 'format_bibtex_entry') {
-    const key = String(args.citeKey || 'ref').replace(/[^a-zA-Z0-9:_-]/g, '');
-    const lines = [
-      '@article{' + key + ',',
-      '  title = {' + String(args.title || '').trim() + '},',
-      '  author = {' + String(args.authors || '').trim() + '},',
-      '  year = {' + Number(args.year || 2026) + '},',
-      ...(args.venue ? ['  journal = {' + String(args.venue).trim() + '},'] : []),
-      ...(args.doi ? ['  doi = {' + String(args.doi).trim() + '},'] : []),
-      '}',
-    ];
-    return { content: [{ type: 'text', text: lines.join('\\n') }] };
-  }
-  throw new Error('Unknown tool: ' + name);
-}
-`);
+const ACADEMIC_ARXIV_MCP_SCRIPT = buildStdioMcpRuntimeScript(ACADEMIC_ARXIV_MCP_BODY);
 
 export const BUILTIN_TOOL_PACKS: readonly ToolPackSpec[] = Object.freeze([
   {
@@ -429,12 +396,19 @@ export const BUILTIN_TOOL_PACKS: readonly ToolPackSpec[] = Object.freeze([
   },
   {
     id: 'tidehand.mcp.academic-arxiv',
-    version: '1.0.0',
+    version: ACADEMIC_ARXIV_MCP_VERSION,
     category: 'research',
-    name: 'Academic Citation & BibTeX Bridge',
-    description: 'Generate clean BibTeX entries for academic manuscripts via local MCP.',
-    toolNames: ['format_bibtex_entry'],
-    envFields: [],
+    name: 'Academic Citation & Literature Bridge',
+    description:
+      'Search arXiv papers, resolve DOIs via CrossRef/doi.org, verify .bib files & manuscript \\cite{} keys, and format BibTeX via local MCP.',
+    toolNames: [...ACADEMIC_ARXIV_TOOL_NAMES],
+    envFields: [
+      {
+        key: 'ACADEMIC_WORKSPACE_ROOT',
+        label: 'Allowed Bibliography Folder',
+        placeholder: '/Users/you/ResearchProject',
+      },
+    ],
     binaries: [{ bin: 'node', label: 'Node.js runtime' }],
     serverScript: ACADEMIC_ARXIV_MCP_SCRIPT,
   },
@@ -473,12 +447,40 @@ function findActiveMcpServerForCatalogId(store: Store, catalogId: string): McpSe
     .find((s) => s.catalogId === catalogId && s.status !== 'removed');
 }
 
+interface ToolPackReceipt {
+  version?: string;
+  packageSha256?: string;
+}
+
+function readInstalledToolPackReceipt(dataRoot: string | undefined, packId: string): ToolPackReceipt | undefined {
+  if (!dataRoot) return undefined;
+  try {
+    const { runtimeDir } = assertSafeRuntimeDir(dataRoot, packId);
+    const receiptPath = join(runtimeDir, 'receipt.json');
+    if (!existsSync(receiptPath)) return undefined;
+    const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as ToolPackReceipt;
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function listToolPacksCatalog(
   store: Store,
   catalog: readonly ToolPackSpec[] = BUILTIN_TOOL_PACKS,
+  dataRoot?: string,
 ): ToolPackCatalogItem[] {
   return catalog.map((spec) => {
     const installedServer = findActiveMcpServerForCatalogId(store, spec.id);
+    const receipt = installedServer ? readInstalledToolPackReceipt(dataRoot, spec.id) : undefined;
+    const expectedSha256 = installedServer
+      ? computeBundleSha256([{ relPath: 'server.mjs', content: spec.serverScript }])
+      : undefined;
+    const updateAvailable = Boolean(
+      installedServer &&
+        dataRoot &&
+        (!receipt || receipt.version !== spec.version || (expectedSha256 && receipt.packageSha256 !== expectedSha256)),
+    );
     return {
       id: spec.id,
       version: spec.version,
@@ -489,6 +491,8 @@ export function listToolPacksCatalog(
       envFields: spec.envFields.map((f) => ({ ...f })),
       binaries: probeToolPackBinaries(spec.binaries),
       installed: Boolean(installedServer),
+      ...(receipt?.version ? { installedVersion: receipt.version } : {}),
+      ...(updateAvailable ? { updateAvailable: true } : {}),
       ...(installedServer ? { mcpServerId: installedServer.id } : {}),
     };
   });

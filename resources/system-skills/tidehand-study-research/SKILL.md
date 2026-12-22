@@ -11,6 +11,8 @@ Use this Skill for university/graduate coursework, paper reading, literature com
 ## Reading & Source Discipline
 
 - **Pick the right inspection tool**: use `docs_inspect_pdf` (with `renderPages` for dense tables/figures) for PDFs, `docs_read_sheet` for lab CSV/XLSX tables, built-in Office document readers discovered via `tool_search` for slides and Word handouts, and `project_search` across the entire project.
+- **Scanned PDFs & lecture whiteboard photos**: when `docs_inspect_pdf` flags `Scanned PDF suspected` (low-text pages) or the user captures multiple whiteboard/slide photos in a folder, suggest or use Project OCR (`projects.files.ocrPdfPages` for scanned PDFs into host-local searchable sidecars without modifying source PDFs, and `projects.files.analyzeImagesBatch` for per-image safe-merged `.notes.md` or a single merged study note).
+- **Academic literature & citation verification (`tidehand.mcp.academic-arxiv`)**: when the Academic Citation & Literature MCP bridge is installed, prefer `arxiv_search`, `arxiv_get_paper`, and `doi_resolve` for authoritative metadata and BibTeX, and use `parse_and_verify_bib` to detect duplicate cite keys/DOIs and missing `\cite{...}` keys in `.tex`/`.md` manuscripts (plus `format_bibtex_entry` for manual formatting).
 - **Strict grounding**: cite exact `[p.N]` page anchors or file paths for every empirical claim; never fabricate DOIs, citations, equations, or benchmark numbers.
 - **Protect source vaults**: never modify files inside `immutableDirs` (e.g., `01-Papers/`); write structured takeaways in sibling `*.notes.md` files or `02-Notes/`.
 

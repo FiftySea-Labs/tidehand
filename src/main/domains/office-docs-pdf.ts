@@ -8,7 +8,7 @@ import {
   type RenderPdfPagesOptions,
   type RenderPdfPagesResult,
 } from './pdf-page-renderer';
-import { getOrExtractProjectPdfSidecar } from './projects/pdf-sidecar';
+import { computePdfLowTextMetrics, getOrExtractProjectPdfSidecar } from './projects/pdf-sidecar';
 
 export const docsInspectPdfSchema = z.strictObject({
   path: z.string().trim().min(1).max(4096).describe('Workspace-relative or authorized absolute path to a .pdf file.'),
@@ -81,6 +81,8 @@ export async function runDocsInspectPdf(deps: {
     pages: PdfPageEntry[];
     truncated: boolean;
     sha256: string;
+    lowTextPages?: number[];
+    isScannedSuspected?: boolean;
   } =
     projectId && dataRoot
       ? await getOrExtractProjectPdfSidecar({
@@ -91,6 +93,10 @@ export async function runDocsInspectPdf(deps: {
       : await extractPdfPages(realPath, { includeOutline: parsed.includeOutline === true });
 
   const totalPages = Math.max(1, extracted.pageCount);
+  const lowTextMetrics =
+    Array.isArray(extracted.lowTextPages) && typeof extracted.isScannedSuspected === 'boolean'
+      ? { lowTextPages: extracted.lowTextPages, isScannedSuspected: extracted.isScannedSuspected }
+      : computePdfLowTextMetrics(extracted.pages, totalPages);
   const requestedStart = parsed.startPage ?? 1;
   const requestedEnd = parsed.endPage ?? totalPages;
   const startPage = Math.max(1, Math.min(requestedStart, totalPages));
@@ -100,6 +106,13 @@ export async function runDocsInspectPdf(deps: {
   const formattedBlocks: string[] = [];
   let usedChars = 0;
   let truncated = extracted.truncated;
+  const scannedNotice = lowTextMetrics.isScannedSuspected
+    ? `Scanned PDF suspected (low-text pages: ${lowTextMetrics.lowTextPages.slice(0, 12).join(', ')}${lowTextMetrics.lowTextPages.length > 12 ? ', ...' : ''}). Consider running PDF OCR or renderPages.`
+    : undefined;
+  if (scannedNotice) {
+    formattedBlocks.push(scannedNotice);
+    usedChars += scannedNotice.length;
+  }
   for (const p of selectedPages) {
     const header = `--- [Page ${p.page} / ${totalPages}] ---`;
     const body = redact(p.text);
@@ -126,6 +139,9 @@ export async function runDocsInspectPdf(deps: {
     startPage,
     endPage,
     truncated,
+    lowTextPages: lowTextMetrics.lowTextPages,
+    isScannedSuspected: lowTextMetrics.isScannedSuspected,
+    ...(scannedNotice ? { scannedHint: scannedNotice } : {}),
     citationHint: 'Cite specific pages in your notes and answers using [p.N] or [filename.pdf p.N].',
     text: combinedText,
     ...(parsed.includeOutline ? { outline: extracted.outline } : {}),

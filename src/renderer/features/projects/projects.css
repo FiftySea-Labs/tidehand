@@ -1261,6 +1261,34 @@ pre.project-l2-card {
 }
 
 /* Smart Folder views (List | Table | Gallery) */
+.project-folder-gallery-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.project-gallery-batch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-gallery-batch-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.project-gallery-batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
 .project-folder-gallery {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
@@ -1277,6 +1305,30 @@ pre.project-l2-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.project-gallery-card.is-selected {
+  border-color: var(--accent);
+}
+
+.project-gallery-select-dot {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: var(--surface-l3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-cta-neutral);
+}
+
+.project-gallery-select-dot.is-checked {
+  border-color: var(--cta-neutral);
+  background: var(--cta-neutral);
 }
 
 .project-gallery-card:hover {
@@ -2632,6 +2684,28 @@ pre.project-l2-card {
   color: var(--text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.project-pdf-ocr-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  border-left: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.project-pdf-ocr-text {
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-pdf-ocr-action {
+  flex-shrink: 0;
 }
 
 .project-pdf-find-bar {
