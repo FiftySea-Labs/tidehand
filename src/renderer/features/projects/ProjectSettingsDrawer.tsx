@@ -2,12 +2,13 @@ import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import type { ProjectMemoryProposalRecord } from '../../../shared/projects';
 import { resolveScenarioPackLabel, type ScenarioPackSummary } from '../../../shared/scenario-packs';
-import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SwitchField } from '../../ui/live';
 import { createKeyedEffect } from '../../ui/reactivity';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
@@ -58,6 +59,8 @@ export function ProjectSettingsDrawer(props: {
   const [inboxPickerOpen, setInboxPickerOpen] = createSignal(false);
   const [inboxPickerDir, setInboxPickerDir] = createSignal('');
   const [savingRollover, setSavingRollover] = createSignal(false);
+  const [savingPrivacy, setSavingPrivacy] = createSignal(false);
+  const [privacyRevokeModalOpen, setPrivacyRevokeModalOpen] = createSignal(false);
   const [immutableInput, setImmutableInput] = createSignal('');
   const [immutableList, setImmutableList] = createSignal<string[]>(
     untrack(() => [...(props.detail?.manifest?.immutableDirs ?? [])]),
@@ -132,6 +135,32 @@ export function ProjectSettingsDrawer(props: {
   }
 
   const autoRolloverEnabled = () => props.detail?.manifest?.autoRolloverEnabled !== false;
+  const isOwner = () => !remote.isRemote() || remote.canManage();
+  const privacyIsolated = () => props.project.privacyIsolated === true;
+
+  async function togglePrivacyIsolated(nextValue: boolean, revokeExistingShares = false) {
+    if (!isOwner() || savingPrivacy()) return;
+    setSavingPrivacy(true);
+    try {
+      await invoke('projects.update', {
+        projectId: props.project.id,
+        expectedVersion: props.project.version,
+        privacyIsolated: nextValue,
+        ...(revokeExistingShares ? { revokeExistingShares: true } : {}),
+      });
+      setPrivacyRevokeModalOpen(false);
+      refreshHostViews();
+      toast.success(t('desktop.projects.saved'));
+    } catch (err) {
+      if (err instanceof HostFailure && err.code === 'PROJECT_PRIVACY_ISOLATED_HAS_ACTIVE_SHARES') {
+        setPrivacyRevokeModalOpen(true);
+      } else {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setSavingPrivacy(false);
+    }
+  }
 
   async function toggleAutoRollover() {
     if (!props.canManage || savingRollover()) return;
@@ -776,6 +805,18 @@ export function ProjectSettingsDrawer(props: {
                   </div>
                 </Show>
 
+                <Show when={isOwner()}>
+                  <div style={{ 'padding-top': '6px' }}>
+                    <SwitchField
+                      label={t('desktop.projects.privacyIsolatedLabel')}
+                      description={t('desktop.projects.privacyIsolatedDesc')}
+                      checked={privacyIsolated()}
+                      disabled={savingPrivacy()}
+                      onChange={(checked) => void togglePrivacyIsolated(checked)}
+                    />
+                  </div>
+                </Show>
+
                 <div
                   style={{
                     display: 'flex',
@@ -1049,6 +1090,28 @@ export function ProjectSettingsDrawer(props: {
           </Show>
 
           {/* Two-step L3 Delete Project Confirmation */}
+          <Show when={privacyRevokeModalOpen()}>
+            <Modal
+              title={t('desktop.projects.privacyIsolatedRevokeSharesTitle')}
+              onClose={() => setPrivacyRevokeModalOpen(false)}
+            >
+              <p class="muted" style={{ margin: '0 0 14px', 'font-size': '13px', 'line-height': '1.5' }}>
+                {t('desktop.projects.privacyIsolatedRevokeSharesDesc')}
+              </p>
+              <div class="project-modal-actions">
+                <Action onClick={() => setPrivacyRevokeModalOpen(false)}>{t('common.action.cancel')}</Action>
+                <button
+                  type="button"
+                  class="project-neutral-cta"
+                  disabled={savingPrivacy()}
+                  onClick={() => void togglePrivacyIsolated(true, true)}
+                >
+                  {t('desktop.projects.privacyIsolatedRevokeSharesAction')}
+                </button>
+              </div>
+            </Modal>
+          </Show>
+
           <Show when={deleteConfirmStep()}>
             <Modal title={t('desktop.projects.deleteProject')} onClose={() => setDeleteConfirmStep(false)}>
               <p>{t('desktop.projects.deleteProjectConfirmDesc', { name: props.project.name })}</p>

@@ -111,9 +111,9 @@ export function resolveProjectSearchRunAccess(
     return { project: activeProject, boundProjects: [activeProject], excludedSubdirs: [] };
   }
 
-  // Unscoped Owner 1:1 BOT conversation: allow on-demand FTS5 search across all bound active projects.
+  // Unscoped Owner 1:1 BOT conversation: allow on-demand FTS5 search across bound active non-isolated projects.
   if (!isNonOwner && !isGroupChatRun && !isEphemeralSubagent) {
-    const boundProjects = findAllProjectsForExecutor(store, 'bot', botId);
+    const boundProjects = findAllProjectsForExecutor(store, 'bot', botId, { excludePrivacyIsolated: true });
     if (boundProjects.length > 0) {
       return {
         project: boundProjects[0]!,
@@ -224,4 +224,44 @@ export async function executeProjectSearchTool(params: {
     indexedCount: totalIndexed,
     hits: mergedHits.slice(0, limit),
   };
+}
+
+/**
+ * Outbound MCP helper for searching indexed project files under a single project.
+ */
+export function searchProjectForMcp(
+  store: Store,
+  indexer: ProjectIndexer,
+  params: {
+    projectId: string;
+    query: string;
+    kinds?: string[];
+    limit: number;
+    excludedSubdirs?: string[];
+  },
+) {
+  const project = store.get<ProjectRecord>(STORE_TABLES.projects, params.projectId);
+  if (!project || project.archived) return [];
+  const validKinds = params.kinds?.filter(
+    (k): k is ProjectSearchKind =>
+      k === 'all' || k === 'md' || k === 'pdf' || k === 'media' || k === 'sheet' || k === 'code',
+  );
+  const result = indexer.search({
+    project,
+    query: params.query,
+    ...(validKinds && validKinds.length > 0 ? { kinds: validKinds } : {}),
+    limit: params.limit,
+    excludedSubdirs: params.excludedSubdirs,
+  });
+  return result.files.map((f) => {
+    const kind =
+      f.ext === '.md' || f.ext === '.markdown' || f.ext === '.txt'
+        ? 'md'
+        : f.ext === '.pdf'
+          ? 'pdf'
+          : f.ext === '.csv' || f.ext === '.tsv' || f.ext === '.xlsx' || f.ext === '.xls'
+            ? 'sheet'
+            : 'code';
+    return { relPath: f.relPath, title: f.title, snippet: f.snippet, kind };
+  });
 }

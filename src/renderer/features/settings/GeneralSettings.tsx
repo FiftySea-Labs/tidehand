@@ -4,6 +4,7 @@ import { useRemoteContext } from '../../app/remote-context';
 import { type Language, usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { ErrorNotice, Loading, SwitchField } from '../../ui/live';
+import { AppLockSettingsSection } from '../security/AppLockSettingsSection';
 import type { DesktopSettingsData } from './DesktopPreferences';
 
 const LANGUAGE_OPTIONS = [
@@ -361,6 +362,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
       </Show>
 
       <Show when={props.desktop}>
+        <AppLockSettingsSection />
         <Loading active={data.loading()} />
         <ErrorNotice error={data.error() ?? action.error()} onRetry={data.refresh} />
         <Show when={data.data()}>

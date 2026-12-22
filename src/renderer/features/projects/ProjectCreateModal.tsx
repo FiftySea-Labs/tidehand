@@ -9,6 +9,7 @@ import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SwitchField } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { toast } from '../../ui/toast';
 import type { Bot } from '../bots/live-types';
@@ -80,6 +81,7 @@ export function ProjectCreateModal(props: {
   const [tone, setTone] = createSignal<ProjectTone>('coral');
   const [icon, setIcon] = createSignal<ProjectIconName>('folder');
   const [userCustomizedIdentity, setUserCustomizedIdentity] = createSignal(false);
+  const [privacyIsolated, setPrivacyIsolated] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string>();
 
@@ -188,8 +190,9 @@ export function ProjectCreateModal(props: {
 
   function choosePack(pack: ScenarioPackSummary) {
     setSelectedPackId(pack.id);
-    const defaultMode = pack.focusModes?.find((m) => m.isDefault)?.id ?? pack.focusModes?.[0]?.id;
-    setSelectedFocusMode(defaultMode);
+    const defaultModeObj = pack.focusModes?.find((m) => m.isDefault) ?? pack.focusModes?.[0];
+    setSelectedFocusMode(defaultModeObj?.id);
+    setPrivacyIsolated(defaultModeObj?.privacyIsolated === true);
     if (!userCustomizedIdentity()) {
       setIcon(resolveProjectIcon(pack.icon, pack.id));
       setTone(resolveProjectTone(pack.color, pack.id));
@@ -252,6 +255,7 @@ export function ProjectCreateModal(props: {
         templateId: pack.id !== 'blank' ? pack.id : undefined,
         ...(pack.id !== 'blank' && selectedFocusMode() ? { focusMode: selectedFocusMode() } : {}),
         ...(pack.defaultImmutableDirs.length > 0 ? { immutableDirs: pack.defaultImmutableDirs } : {}),
+        privacyIsolated: privacyIsolated(),
       });
       refreshHostViews();
       toast.success(projectName);
@@ -378,7 +382,10 @@ export function ProjectCreateModal(props: {
                   aria-checked={selectedFocusMode() === mode.id ? 'true' : 'false'}
                   class={['project-pack-filter-pill', { 'is-active': selectedFocusMode() === mode.id }]}
                   title={resolveScenarioPackLabel(language(), mode.descriptionKey, mode.description)}
-                  onClick={() => setSelectedFocusMode(mode.id)}
+                  onClick={() => {
+                    setSelectedFocusMode(mode.id);
+                    setPrivacyIsolated(mode.privacyIsolated === true);
+                  }}
                 >
                   {resolveScenarioPackLabel(language(), mode.labelKey, mode.label)}
                 </button>
@@ -398,6 +405,16 @@ export function ProjectCreateModal(props: {
           options={botOptions()}
           onChange={setLeadBotId}
           ariaLabel={t('desktop.projects.createLeadBotLabel')}
+        />
+      </div>
+
+      <div class="field">
+        <SwitchField
+          label={t('desktop.projects.privacyIsolatedLabel')}
+          description={t('desktop.projects.privacyIsolatedDesc')}
+          checked={privacyIsolated()}
+          disabled={saving()}
+          onChange={setPrivacyIsolated}
         />
       </div>
 

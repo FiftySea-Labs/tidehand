@@ -39,6 +39,7 @@ export interface ScaffoldScenarioPackResult {
   packId?: string;
   templateVersion?: number;
   focusMode?: string;
+  privacyIsolated?: boolean;
   createdFiles: string[];
   createdDirs: string[];
   mergedManifest: boolean;
@@ -66,7 +67,7 @@ function mergeDocumentTemplates(
 function resolveEffectivePackForFocusMode(
   pack: ScenarioPackManifestV1,
   requestedFocusMode?: string,
-): { effectivePack: ScenarioPackManifestV1; resolvedFocusMode?: string } {
+): { effectivePack: ScenarioPackManifestV1; resolvedFocusMode?: string; privacyIsolated?: boolean } {
   const modes = pack.focusModes;
   if (!modes || modes.length === 0) {
     return { effectivePack: pack };
@@ -106,6 +107,7 @@ function resolveEffectivePackForFocusMode(
 
   return {
     resolvedFocusMode: chosen.id,
+    ...(chosen.privacyIsolated === true ? { privacyIsolated: true } : {}),
     effectivePack: {
       ...pack,
       scaffold: {
@@ -177,6 +179,7 @@ export function scaffoldScenarioPack(params: {
   icon?: string;
   color?: string;
   immutableDirs?: readonly string[];
+  privacyIsolated?: boolean;
 }): ScaffoldScenarioPackResult {
   const createdFiles: string[] = [];
   const createdDirs: string[] = [];
@@ -185,6 +188,8 @@ export function scaffoldScenarioPack(params: {
   const rawPack = params.pack;
 
   if (!rawPack || rawPack.id === 'blank') {
+    const resolvedPrivacy =
+      typeof params.privacyIsolated === 'boolean' ? params.privacyIsolated : existingManifest.data?.privacyIsolated;
     if (!existingManifest.exists) {
       const instructionsFile = resolveInstructionsFileName(params.rootPath);
       const manifestData: Omit<ProjectManifestV1, 'schemaVersion'> = {
@@ -195,14 +200,30 @@ export function scaffoldScenarioPack(params: {
         ...(params.immutableDirs && params.immutableDirs.length > 0
           ? { immutableDirs: [...params.immutableDirs] }
           : {}),
+        ...(resolvedPrivacy === true ? { privacyIsolated: true } : {}),
       };
       writeProjectManifest(params.rootPath, manifestData);
       createdFiles.push('.tidehand/project.json');
     }
-    return { createdFiles, createdDirs, mergedManifest };
+    return {
+      ...(resolvedPrivacy === true ? { privacyIsolated: true } : {}),
+      createdFiles,
+      createdDirs,
+      mergedManifest,
+    };
   }
 
-  const { effectivePack: pack, resolvedFocusMode } = resolveEffectivePackForFocusMode(rawPack, params.focusMode);
+  const {
+    effectivePack: pack,
+    resolvedFocusMode,
+    privacyIsolated: focusPrivacyIsolated,
+  } = resolveEffectivePackForFocusMode(rawPack, params.focusMode);
+  const resolvedPrivacyIsolated =
+    typeof params.privacyIsolated === 'boolean'
+      ? params.privacyIsolated
+      : focusPrivacyIsolated === true
+        ? true
+        : existingManifest.data?.privacyIsolated === true;
 
   // 1. Create declared scaffold directories non-destructively (strictly confined inside rootPath).
   for (const rel of pack.scaffold.directories) {
@@ -266,6 +287,7 @@ export function scaffoldScenarioPack(params: {
       ...(documentTemplates ? { documentTemplates } : {}),
       ...(propertySchemas ? { propertySchemas } : {}),
       ...(mergedImmutable.length > 0 ? { immutableDirs: mergedImmutable } : {}),
+      ...(resolvedPrivacyIsolated ? { privacyIsolated: true } : {}),
       ...(pack.scaffold.actions.length > 0 ? { actions: pack.scaffold.actions.map((a) => ({ ...a })) } : {}),
     });
     createdFiles.push('.tidehand/project.json');
@@ -297,6 +319,7 @@ export function scaffoldScenarioPack(params: {
         ...(nextDocTemplates ? { documentTemplates: nextDocTemplates } : {}),
         ...(nextSchemas ? { propertySchemas: nextSchemas } : {}),
         ...(nextImmutable.length > 0 ? { immutableDirs: nextImmutable } : {}),
+        ...(resolvedPrivacyIsolated ? { privacyIsolated: true } : {}),
         ...(nextActions.length > 0 ? { actions: nextActions } : {}),
       },
       existingManifest.sha256,
@@ -352,6 +375,7 @@ export function scaffoldScenarioPack(params: {
     packId: pack.id,
     templateVersion: pack.version,
     ...(resolvedFocusMode ? { focusMode: resolvedFocusMode } : {}),
+    ...(resolvedPrivacyIsolated ? { privacyIsolated: true } : {}),
     createdFiles,
     createdDirs,
     mergedManifest,

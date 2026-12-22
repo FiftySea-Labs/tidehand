@@ -1,4 +1,5 @@
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isSessionInPrivacyIsolatedProject } from '../policy/project-privacy';
 import {
   HostError,
   type Data,
@@ -288,15 +289,21 @@ export function createReviews(
     botId: string,
     entry: Pick<Settings, 'sessionIds' | 'autoAllChatSessions'>,
   ): string[] {
-    if (entry.sessionIds.length > 0) return entry.sessionIds;
+    if (entry.sessionIds.length > 0) {
+      return entry.sessionIds.filter((sessionId) => {
+        const session = store.get<Item & { projectId?: string }>(STORE_TABLES.bot_sessions, sessionId);
+        return !isSessionInPrivacyIsolatedProject(store, session);
+      });
+    }
     if (entry.autoAllChatSessions === false) return [];
     const bot = store.get<Item & { dedicatedPrincipalId?: string }>(STORE_TABLES.bots, botId);
     return store
-      .list<Item & { botId?: string; purpose?: string; archived?: boolean; ownerPrincipalId?: string }>(
-        STORE_TABLES.bot_sessions,
-      )
+      .list<
+        Item & { botId?: string; purpose?: string; archived?: boolean; ownerPrincipalId?: string; projectId?: string }
+      >(STORE_TABLES.bot_sessions)
       .filter((session) => {
         if (session.botId !== botId || session.archived || session.purpose !== 'chat') return false;
+        if (isSessionInPrivacyIsolatedProject(store, session)) return false;
         const owner = session.ownerPrincipalId || 'owner';
         return owner === 'owner' || bot?.dedicatedPrincipalId === owner;
       })
@@ -412,11 +419,11 @@ export function createReviews(
       .flatMap((sessionId) => {
         const cursor =
           store.get<Cursor>(STORE_TABLES.memory_review_cursors, cursorId(botId, sessionId))?.completedSeq ?? 0;
-        const session = store.get<Item & { botId?: string; archived?: boolean; ownerPrincipalId?: string }>(
-          STORE_TABLES.bot_sessions,
-          sessionId,
-        );
+        const session = store.get<
+          Item & { botId?: string; archived?: boolean; ownerPrincipalId?: string; projectId?: string }
+        >(STORE_TABLES.bot_sessions, sessionId);
         if (!session || session.botId !== botId || session.archived) return [];
+        if (isSessionInPrivacyIsolatedProject(store, session)) return [];
         // SEC-02: Never generate owner memory candidates from a non-owner member's private chat on a shared BOT.
         const sessionOwner = session.ownerPrincipalId || 'owner';
         if (sessionOwner !== 'owner' && bot?.dedicatedPrincipalId !== sessionOwner) return [];

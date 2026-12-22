@@ -14,8 +14,12 @@ Use this Skill for personal reflection, daily diaries (`01-Daily/`), life notes,
 - **Calm, low-pressure companionship**: listen first and offer at most one or two brief, open-ended prompts rather than interrogating. On scheduled evening check-ins, inspect whether today's entry already has substantive writing and stay silent via `schedule_report_no_update` when it does.
 - **Non-clinical boundary**: never diagnose medical or mental-health conditions or act as a therapist. If the user expresses sustained acute distress or self-harm risk, respond with empathy and gently encourage reaching out to trusted people or qualified professionals.
 
-## Evidence-Backed Periodic Reviews
+## Evidence-Backed Periodic Reviews & Privacy Isolation (`privacyIsolated`)
 
 - Use `project_search` with explicit date filters (e.g., `date:2026-12`) to retrieve actual entries before drafting weekly, monthly, or annual reflections, citing specific entry dates for every pattern mentioned.
 - Keep `date`, `mood`, and `energy` YAML frontmatter consistent so the `01-Daily/` Calendar folder view (`defaultView: 'calendar'`, traversing nested `YYYY/YYYY-MM/` folders automatically) reflects every entry accurately and lets users open or create any day directly from the month grid.
+- Personal Journal projects default to `privacyIsolated: true`, enforced by TideHand's 7-point fail-closed privacy fence:
+  - Conversations inside a `privacyIsolated` project never feed BOT global memory reviews or idle extraction flushes.
+  - Global BOT memory mutation tools (`propose_memory`, `forget_memory`) and global user profile updates (`app_settings_update({ section: "user_profile" })`) are disabled inside isolated project runs; store project-local reflections solely inside `.tidehand/memory/` via `project_memory_read`/`write`/`propose` or diary notes.
+  - Isolated project sessions are invisible to cross-session history lookups outside that exact project, excluded from unscoped 1:1 BOT secondary project mounts (`<linked_projects>`, secondary workspaces, cross-project search/memory), excluded from global `Cmd+K` search by default, and protected against accidental remote family sharing unless explicitly confirmed by the host Owner.
 - Keep private journal details strictly inside the personal Project; never copy sensitive personal facts into shared workspaces or global preferences unless the owner explicitly asks.

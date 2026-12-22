@@ -1,4 +1,5 @@
 import { HostError, type Data, type Item } from '../../../shared/host';
+import { isRunInPrivacyIsolatedProject } from '../../policy/project-privacy';
 import {
   ALLOWED_SHORTCUT_IDS,
   findSettingsPlace,
@@ -233,6 +234,16 @@ export async function executeAppSettingsUpdate(deps: ExecuteSettingsToolDeps): P
   }
 
   if (section === 'user_profile') {
+    const preparedProjectId =
+      typeof execution.prepared?.metadata?.projectId === 'string' && execution.prepared.metadata.projectId.trim()
+        ? execution.prepared.metadata.projectId.trim()
+        : undefined;
+    if (isRunInPrivacyIsolatedProject(store, run, preparedProjectId)) {
+      throw new HostError('PRIVACY_ISOLATED_PROJECT', {
+        section: 'user_profile',
+        reason: 'Global user profile cannot be modified inside a privacy-isolated project.',
+      });
+    }
     const allowedKeys = new Set(['displayName', 'text']);
     for (const key of Object.keys(patch)) {
       if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });

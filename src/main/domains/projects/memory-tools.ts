@@ -148,9 +148,9 @@ export function resolveProjectMemoryRunPrivilege(
     explicitPrepared && !explicitPrepared.archived ? explicitPrepared : resolveActiveProjectForRun(store, run);
 
   if (!project || project.archived) {
-    // Unscoped Owner 1:1 BOT conversation: expose read-only `project_memory_read` across bound active projects.
+    // Unscoped Owner 1:1 BOT conversation: expose read-only `project_memory_read` across bound active non-isolated projects.
     if (!isNonOwner && !isGroupChatRun && !isEphemeralSubagent) {
-      const boundProjects = findAllProjectsForExecutor(store, 'bot', botId);
+      const boundProjects = findAllProjectsForExecutor(store, 'bot', botId, { excludePrivacyIsolated: true });
       if (boundProjects.length > 0) {
         return {
           project: boundProjects[0]!,

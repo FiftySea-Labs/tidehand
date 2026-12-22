@@ -653,6 +653,7 @@ export const BUILTIN_KNOWLEDGE_SCENARIO_PACKS: readonly ScenarioPackManifestV1[]
         description:
           'Adds YYYY/YYYY-MM daily diary archive, 1-click Today entry, zero-LLM mood/energy log, and gentle evening check-in.',
         descriptionKey: 'presets.scenarioPack.personalOps.mode.journal.description',
+        privacyIsolated: true,
         overlayScaffold: {
           directories: ['01-Daily', '03-Reviews'],
           dailyNote: {

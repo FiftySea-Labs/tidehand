@@ -46,6 +46,8 @@ export interface ProjectRecord extends Item {
   memberBotIds: string[];
   groupChatIds: string[];
   flowIds: string[];
+  /** When true, enforces the 7-point fail-closed anti-leakage fence (Owner-only). */
+  privacyIsolated?: boolean;
   archived: boolean;
   lastActivityAt: number;
   createdAt: number;
@@ -155,6 +157,8 @@ export interface ProjectManifestV1 {
   pinnedFiles?: string[];
   /** Enable automatic soft-handoff conversation rollover (default: true). */
   autoRolloverEnabled?: boolean;
+  /** When true, isolates project content/sessions from global memory, profile, search, and sharing. */
+  privacyIsolated?: boolean;
   actions?: ProjectQuickAction[];
 }
 

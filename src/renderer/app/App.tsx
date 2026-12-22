@@ -22,6 +22,7 @@ import { exampleRuns, exampleSchedules } from '../features/operations/examples';
 import { finishIntro, shouldIntroduce } from '../features/onboarding/first-visit';
 import { OnboardingParkCollar } from '../features/onboarding/OnboardingParkCollar';
 import { TelemetryNoticePill } from '../features/diagnostics/TelemetryNoticePill';
+import { DesktopAppLockScreen, useDesktopAppLock } from '../features/security/DesktopAppLockScreen';
 import {
   createPreviewRemoteClientsState,
   type RemoteClientsPublicState,
@@ -42,6 +43,7 @@ import {
 import { AppDialogs, type AppDialogKind } from './AppDialogs';
 import { AppPreviewContent } from './AppPreviewContent';
 import { DesktopContent } from './DesktopContent';
+import { DesktopWindowControls } from './DesktopWindowControls';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from './host';
 import { clearQueryCacheForHost, hydrateQueryCacheFromOfflineDocument, setQueryCacheHostScope } from './query-cache';
 import { buildRemoteHostAclSignature } from './remote-privilege-gates';
@@ -114,8 +116,10 @@ export function App() {
   }
   const parts = createRoute();
   const desktop = desktopBridge();
+  const appLock = useDesktopAppLock();
+  const isAppLocked = () => Boolean(desktop && (!appLock.initialized() || appLock.locked()));
   createEffect(
-    () => (desktop ? parts().join('/') : undefined),
+    () => (desktop && !isAppLocked() ? parts().join('/') : undefined),
     (route) => {
       if (route === undefined) return;
       void invoke('overlay.reportMainRoute', { route }).catch(() => {});
@@ -128,7 +132,7 @@ export function App() {
   const examples = () => !desktop && showExamples();
   const liveRemoteClients = createHostQuery<RemoteClientsPublicState>(
     'remoteClients.getState',
-    () => (desktop ? {} : undefined),
+    () => (desktop && !isAppLocked() ? {} : undefined),
     true,
   );
   const [previewRemoteState, setPreviewRemoteState] = createSignal<RemoteClientsPublicState>(
@@ -212,6 +216,7 @@ export function App() {
   const hostScopeReady = () =>
     Boolean(
       desktop &&
+        !isAppLocked() &&
         (liveRemoteClients.error() !== undefined ||
           (liveRemoteClients.data() !== undefined && syncedHostScope() === activeHostId())),
     );
@@ -281,7 +286,7 @@ export function App() {
   });
   const diagnosticsState = createHostQuery<DiagnosticsState>(
     'diagnostics.getState',
-    () => (desktop ? {} : undefined),
+    () => (desktop && !isAppLocked() ? {} : undefined),
     false,
   );
   const platformCaps = createHostQuery<{
@@ -292,7 +297,7 @@ export function App() {
   const desktopSettings = createHostQuery<{
     sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
     shortcuts?: Record<string, string | null>;
-  }>('settings.get', () => (desktop ? {} : undefined), true);
+  }>('settings.get', () => (desktop && !isAppLocked() ? {} : undefined), true);
   createEffect(
     () => desktopSettings.data()?.shortcuts,
     (next) => {
@@ -856,325 +861,316 @@ export function App() {
       : t(sidebarOpen() ? 'desktop.base.collapseSidebar' : 'desktop.base.expandSidebar');
 
   return (
-    <RemoteContextProvider
-      activeHost={activeRemoteHost}
-      canManage={canCreateInActiveHost}
-      onSwitchToLocal={() => selectActiveHost('local')}
-    >
-      <EntityActionsProvider
-        desktop={Boolean(desktop)}
-        canManage={canCreateInActiveHost}
-        canManageFlowGroups={canManageFlowGroupsInActiveHost}
-        pinnedKeys={pinnedKeys}
-        waitingKeys={waitingKeys}
-        botGroups={activeBotGroups}
-        flowGroups={activeFlowGroups}
-        bots={() => liveBots.data() ?? []}
-        flows={() => liveFlows.data() ?? []}
-        groupChats={() => liveGroupChats.data() ?? []}
-        onTogglePin={toggleSidebarPin}
-        onAssignBotGroup={assignSidebarGroup}
-        onAssignFlowGroup={assignFlowGroup}
-        onCreateGroup={(entityKind) => {
-          if (entityKind === 'flow') setCreatingFlowGroup(true);
-          else setDialog('newGroup');
-        }}
-      >
-        <div
-          class={[
-            'app-shell',
-            {
-              'mobile-nav-open': panels.navigationOpen(),
-              'sidebar-collapsed': !panels.compact() && !sidebarOpen(),
-              'has-collapsed-remote-chip': showCollapsedRemoteChip(),
-              'is-resizing-sidebar': resizingSidebar(),
-              'is-desktop': Boolean(desktop),
-              'has-window-controls': Boolean(showWindowControls()),
-            },
-          ]}
-          style={sidebarWidth() !== null ? { '--sidebar-width': `${sidebarWidth()}px` } : undefined}
+    <Show
+      when={!isAppLocked()}
+      fallback={
+        <Show
+          when={appLock.initialized() && appLock.state()}
+          fallback={<div class="app-lock-screen" aria-busy="true" data-testid="desktop-app-lock-initializing" />}
         >
-          {/* Ordered first in DOM so interactive controls after it reliably carve no-drag holes in Electron */}
-          <Show when={desktop}>
-            <div class="window-drag-strip" aria-hidden="true" />
-          </Show>
-          <Show when={panels.navigationOpen()}>
-            <button
-              type="button"
-              class="nav-scrim"
-              tabindex={-1}
-              aria-label={t('desktop.base.closeNav')}
-              onClick={closeMobileNav}
+          {(lockState) => (
+            <DesktopAppLockScreen
+              state={lockState()}
+              showWindowControls={Boolean(showWindowControls())}
+              onUnlocked={appLock.applyState}
             />
-          </Show>
-          <Sidebar
-            page={page()}
-            kind={kind()}
-            selectedBot={selectedBot()}
-            selectedGroupChat={selectedGroupChat()}
-            selectedFlow={selectedFlow()}
-            selectedProject={selectedProject()}
-            projects={activeProjects()}
-            pinnedKeys={pinnedKeys()}
-            waitingKeys={waitingKeys()}
-            attentionMap={attentionMap()}
-            activeToolByEntity={activeToolByEntity()}
-            entityStates={entityStates()}
-            pinOrder={liveSidebarPrefs.data()?.pins}
-            itemOrder={liveSidebarPrefs.data()?.itemOrder}
-            sortMode={liveSidebarPrefs.data()?.sortMode}
-            bots={navigationBots()}
-            groupChats={activeGroupChats()}
-            botGroups={activeBotGroups()}
-            flowGroups={activeFlowGroups()}
-            flows={flowSummaries()}
-            desktop={Boolean(desktop)}
-            examples={examples()}
-            attentionCount={attentionCount()}
-            inboxUnreadCount={inboxUnreadCount()}
-            archivedRosterCount={
-              desktop
-                ? (liveBots.data() ?? []).filter((b) => b.archived).length +
-                  (liveGroupChats.data() ?? []).filter((g) => g.archived).length
-                : 0
-            }
-            archivedFlowsCount={desktop ? (liveFlows.data() ?? []).filter((f) => f.archived).length : 0}
-            activeHostId={activeHostId()}
-            remoteHosts={remoteHosts()}
-            canCreate={canCreateInActiveHost()}
-            onSelectHost={(hostId) => void selectActiveHost(hostId)}
-            onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
-            onTogglePin={desktop ? toggleSidebarPin : undefined}
-            onSetSortMode={desktop ? setSidebarSortMode : undefined}
-            onReorderItems={desktop ? reorderSidebarItems : undefined}
-            onReorderPins={desktop ? reorderSidebarPins : undefined}
-            onAssignGroup={desktop && canCreateInActiveHost() ? assignSidebarGroup : undefined}
-            onReorderGroups={desktop && canCreateInActiveHost() ? reorderBotGroups : undefined}
-            onCreateGroup={desktop && canCreateInActiveHost() ? () => setDialog('newGroup') : undefined}
-            onRenameGroup={desktop && canCreateInActiveHost() ? (grp) => setRenamingGroup(grp) : undefined}
-            onDeleteGroup={desktop && canCreateInActiveHost() ? deleteBotGroup : undefined}
-            onAssignFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? assignFlowGroup : undefined}
-            onReorderFlowGroups={desktop && canManageFlowGroupsInActiveHost() ? reorderFlowGroups : undefined}
-            onCreateFlowGroup={
-              desktop && canManageFlowGroupsInActiveHost() ? () => setCreatingFlowGroup(true) : undefined
-            }
-            onRenameFlowGroup={
-              desktop && canManageFlowGroupsInActiveHost() ? (grp) => setRenamingFlowGroup(grp) : undefined
-            }
-            onDeleteFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? deleteFlowGroup : undefined}
-            onNewWindow={
-              desktop
-                ? () => void invoke('window.openNew', { route: location.hash.replace(/^#\/?/, '') || undefined })
-                : undefined
-            }
-            onKindChange={selectKind}
-            onSearch={openSearch}
-            onNew={openNew}
-            onToggleExamples={() => {
-              setExamples(!examples());
-              closeMobileNav();
-            }}
-            onNavigate={closeMobileNav}
-          />
+          )}
+        </Show>
+      }
+    >
+      <RemoteContextProvider
+        activeHost={activeRemoteHost}
+        canManage={canCreateInActiveHost}
+        onSwitchToLocal={() => selectActiveHost('local')}
+      >
+        <EntityActionsProvider
+          desktop={Boolean(desktop)}
+          canManage={canCreateInActiveHost}
+          canManageFlowGroups={canManageFlowGroupsInActiveHost}
+          pinnedKeys={pinnedKeys}
+          waitingKeys={waitingKeys}
+          botGroups={activeBotGroups}
+          flowGroups={activeFlowGroups}
+          bots={() => liveBots.data() ?? []}
+          flows={() => liveFlows.data() ?? []}
+          groupChats={() => liveGroupChats.data() ?? []}
+          onTogglePin={toggleSidebarPin}
+          onAssignBotGroup={assignSidebarGroup}
+          onAssignFlowGroup={assignFlowGroup}
+          onCreateGroup={(entityKind) => {
+            if (entityKind === 'flow') setCreatingFlowGroup(true);
+            else setDialog('newGroup');
+          }}
+        >
           <div
-            class="sidebar-resizer"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('desktop.nav.resizeSidebarDoubleClickTo')}
-            aria-valuemin={SIDEBAR_MIN_WIDTH}
-            aria-valuemax={SIDEBAR_MAX_WIDTH}
-            aria-valuenow={sidebarWidth() ?? SIDEBAR_DEFAULT_WIDTH}
-            title={t('desktop.nav.dragToResizeSidebarDouble')}
-            tabindex={0}
-            onPointerDown={startSidebarResize}
-            onDblClick={() => persistSidebarWidth(null)}
-            onKeyDown={handleSidebarResizerKeyDown}
-          />
-          <div class="workspace-content" inert={panels.navigationOpen()}>
-            <SpeechTtsBar
-              rightOffset={
-                panels.wide() &&
-                panels.inspectorOpen() &&
-                (page() === 'flows' || page() === 'bots' || page() === 'groups')
-                  ? panels.inspectorWidth()
-                  : 0
-              }
-            />
-            <Show when={showCrashBanner()}>
-              <div class="crash-recovery-banner" role="status">
-                <span>{t('desktop.nav.tidehandExitedUnexpectedlyInThe')}</span>
-                <div class="crash-recovery-actions">
-                  <Action
-                    onClick={() => {
-                      setCrashBannerDismissed(true);
-                      go('settings/diagnostics');
-                    }}
-                  >
-                    {t('desktop.nav.diagnostics')}
-                  </Action>
-                  <button
-                    type="button"
-                    class="icon-button"
-                    aria-label={t('desktop.base.close')}
-                    onClick={() => setCrashBannerDismissed(true)}
-                  >
-                    <Icon name="close" />
-                  </button>
-                </div>
-              </div>
+            class={[
+              'app-shell',
+              {
+                'mobile-nav-open': panels.navigationOpen(),
+                'sidebar-collapsed': !panels.compact() && !sidebarOpen(),
+                'has-collapsed-remote-chip': showCollapsedRemoteChip(),
+                'is-resizing-sidebar': resizingSidebar(),
+                'is-desktop': Boolean(desktop),
+                'has-window-controls': Boolean(showWindowControls()),
+              },
+            ]}
+            style={sidebarWidth() !== null ? { '--sidebar-width': `${sidebarWidth()}px` } : undefined}
+          >
+            {/* Ordered first in DOM so interactive controls after it reliably carve no-drag holes in Electron */}
+            <Show when={desktop}>
+              <div class="window-drag-strip" aria-hidden="true" />
             </Show>
-            <Show
-              when={!desktop}
-              fallback={
-                <div ref={workspaceDockSplitEl} class="workspace-dock-split">
-                  <div class="workspace-dock-main">
-                    <DesktopContent
-                      firstVisit={firstVisit()}
-                      firstVisitPending={firstVisitPending()}
-                      onFinishIntro={() => setIntroOpen(false)}
-                      page={page()}
-                      parts={parts()}
-                      bots={liveBots.data() ?? []}
-                      groupChats={liveGroupChats.data() ?? []}
-                      botGroups={liveBotGroups.data() ?? []}
-                      flows={liveFlows.data() ?? []}
-                      projects={activeProjects()}
-                      loadingBots={liveBots.loading()}
-                      loadingFlows={liveFlows.loading()}
-                      botsError={liveBots.error()}
-                      flowsError={liveFlows.error()}
-                      refreshBots={liveBots.refresh}
-                      refreshFlows={liveFlows.refresh}
-                      panel={panel}
-                      isGlobalSidebarCollapsed={!panels.sidebarOpen()}
-                      setGlobalSidebarCollapsed={panels.setSidebarCollapsed}
-                      onCollapseGlobalSidebar={panels.collapseSidebar}
-                      onNew={setDialog}
-                      onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
-                      onCloseInbox={() => go(lastNonInboxRoute)}
-                      remoteActive={Boolean(activeRemoteHost())}
-                      canManage={canCreateInActiveHost()}
-                      setting={setting()}
-                    />
-                  </div>
-                  <BrowserDockPane activeHostId={activeHostId()} containerRef={() => workspaceDockSplitEl} />
-                </div>
-              }
-            >
-              <AppPreviewContent
-                page={page()}
-                parts={parts()}
-                recognized={recognized()}
-                examples={examples()}
-                setting={setting()}
-                bots={bots()}
-                flows={flows()}
-                schedules={schedules()}
-                runs={runs()}
-                bot={bot()}
-                flow={flow()}
-                schedule={schedule()}
-                run={run()}
-                panel={panel}
-                onNewBot={() => setDialog('newBot')}
-                onNewFlow={() => setDialog('newFlow')}
-                onNewSchedule={() => setDialog('newSchedule')}
-                onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+            <Show when={panels.navigationOpen()}>
+              <button
+                type="button"
+                class="nav-scrim"
+                tabindex={-1}
+                aria-label={t('desktop.base.closeNav')}
+                onClick={closeMobileNav}
               />
             </Show>
-          </div>
-          {/* Placed after workspace-content in DOM pre-order so no drag header can override its no-drag hit region */}
-          <button
-            ref={navigationButton}
-            type="button"
-            class="icon-button outlined workspace-sidebar-toggle"
-            inert={panels.navigationOpen()}
-            aria-label={sidebarToggleLabel()}
-            aria-controls="workspace-navigation"
-            aria-expanded={sidebarOpen() ? 'true' : 'false'}
-            aria-keyshortcuts="Meta+\ Control+\"
-            title={sidebarToggleLabel()}
-            onClick={toggleSidebar}
-          >
-            <Icon name="sidebarLeft" />
-          </button>
-          <Show when={showCollapsedRemoteChip()}>
-            <HostSwitcher
-              variant="collapsed-chip"
+            <Sidebar
+              page={page()}
+              kind={kind()}
+              selectedBot={selectedBot()}
+              selectedGroupChat={selectedGroupChat()}
+              selectedFlow={selectedFlow()}
+              selectedProject={selectedProject()}
+              projects={activeProjects()}
+              pinnedKeys={pinnedKeys()}
+              waitingKeys={waitingKeys()}
+              attentionMap={attentionMap()}
+              activeToolByEntity={activeToolByEntity()}
+              entityStates={entityStates()}
+              pinOrder={liveSidebarPrefs.data()?.pins}
+              itemOrder={liveSidebarPrefs.data()?.itemOrder}
+              sortMode={liveSidebarPrefs.data()?.sortMode}
+              bots={navigationBots()}
+              groupChats={activeGroupChats()}
+              botGroups={activeBotGroups()}
+              flowGroups={activeFlowGroups()}
+              flows={flowSummaries()}
+              desktop={Boolean(desktop)}
+              examples={examples()}
+              attentionCount={attentionCount()}
+              inboxUnreadCount={inboxUnreadCount()}
+              archivedRosterCount={
+                desktop
+                  ? (liveBots.data() ?? []).filter((b) => b.archived).length +
+                    (liveGroupChats.data() ?? []).filter((g) => g.archived).length
+                  : 0
+              }
+              archivedFlowsCount={desktop ? (liveFlows.data() ?? []).filter((f) => f.archived).length : 0}
               activeHostId={activeHostId()}
               remoteHosts={remoteHosts()}
+              canCreate={canCreateInActiveHost()}
               onSelectHost={(hostId) => void selectActiveHost(hostId)}
               onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
+              onTogglePin={desktop ? toggleSidebarPin : undefined}
+              onSetSortMode={desktop ? setSidebarSortMode : undefined}
+              onReorderItems={desktop ? reorderSidebarItems : undefined}
+              onReorderPins={desktop ? reorderSidebarPins : undefined}
+              onAssignGroup={desktop && canCreateInActiveHost() ? assignSidebarGroup : undefined}
+              onReorderGroups={desktop && canCreateInActiveHost() ? reorderBotGroups : undefined}
+              onCreateGroup={desktop && canCreateInActiveHost() ? () => setDialog('newGroup') : undefined}
+              onRenameGroup={desktop && canCreateInActiveHost() ? (grp) => setRenamingGroup(grp) : undefined}
+              onDeleteGroup={desktop && canCreateInActiveHost() ? deleteBotGroup : undefined}
+              onAssignFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? assignFlowGroup : undefined}
+              onReorderFlowGroups={desktop && canManageFlowGroupsInActiveHost() ? reorderFlowGroups : undefined}
+              onCreateFlowGroup={
+                desktop && canManageFlowGroupsInActiveHost() ? () => setCreatingFlowGroup(true) : undefined
+              }
+              onRenameFlowGroup={
+                desktop && canManageFlowGroupsInActiveHost() ? (grp) => setRenamingFlowGroup(grp) : undefined
+              }
+              onDeleteFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? deleteFlowGroup : undefined}
+              onNewWindow={
+                desktop
+                  ? () => void invoke('window.openNew', { route: location.hash.replace(/^#\/?/, '') || undefined })
+                  : undefined
+              }
+              onKindChange={selectKind}
+              onSearch={openSearch}
+              onNew={openNew}
+              onToggleExamples={() => {
+                setExamples(!examples());
+                closeMobileNav();
+              }}
               onNavigate={closeMobileNav}
             />
-          </Show>
-          <Show when={showWindowControls()}>
-            <div class="desktop-window-controls" role="group" aria-label={t('desktop.nav.windowControls')}>
-              <button
-                type="button"
-                class="desktop-win-btn"
-                aria-label={t('desktop.nav.minimize')}
-                onClick={() => void invoke('window.control', { op: 'minimize' })}
+            <div
+              class="sidebar-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t('desktop.nav.resizeSidebarDoubleClickTo')}
+              aria-valuemin={SIDEBAR_MIN_WIDTH}
+              aria-valuemax={SIDEBAR_MAX_WIDTH}
+              aria-valuenow={sidebarWidth() ?? SIDEBAR_DEFAULT_WIDTH}
+              title={t('desktop.nav.dragToResizeSidebarDouble')}
+              tabindex={0}
+              onPointerDown={startSidebarResize}
+              onDblClick={() => persistSidebarWidth(null)}
+              onKeyDown={handleSidebarResizerKeyDown}
+            />
+            <div class="workspace-content" inert={panels.navigationOpen()}>
+              <SpeechTtsBar
+                rightOffset={
+                  panels.wide() &&
+                  panels.inspectorOpen() &&
+                  (page() === 'flows' || page() === 'bots' || page() === 'groups')
+                    ? panels.inspectorWidth()
+                    : 0
+                }
+              />
+              <Show when={showCrashBanner()}>
+                <div class="crash-recovery-banner" role="status">
+                  <span>{t('desktop.nav.tidehandExitedUnexpectedlyInThe')}</span>
+                  <div class="crash-recovery-actions">
+                    <Action
+                      onClick={() => {
+                        setCrashBannerDismissed(true);
+                        go('settings/diagnostics');
+                      }}
+                    >
+                      {t('desktop.nav.diagnostics')}
+                    </Action>
+                    <button
+                      type="button"
+                      class="icon-button"
+                      aria-label={t('desktop.base.close')}
+                      onClick={() => setCrashBannerDismissed(true)}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                </div>
+              </Show>
+              <Show
+                when={!desktop}
+                fallback={
+                  <div ref={workspaceDockSplitEl} class="workspace-dock-split">
+                    <div class="workspace-dock-main">
+                      <DesktopContent
+                        firstVisit={firstVisit()}
+                        firstVisitPending={firstVisitPending()}
+                        onFinishIntro={() => setIntroOpen(false)}
+                        page={page()}
+                        parts={parts()}
+                        bots={liveBots.data() ?? []}
+                        groupChats={liveGroupChats.data() ?? []}
+                        botGroups={liveBotGroups.data() ?? []}
+                        flows={liveFlows.data() ?? []}
+                        projects={activeProjects()}
+                        loadingBots={liveBots.loading()}
+                        loadingFlows={liveFlows.loading()}
+                        botsError={liveBots.error()}
+                        flowsError={liveFlows.error()}
+                        refreshBots={liveBots.refresh}
+                        refreshFlows={liveFlows.refresh}
+                        panel={panel}
+                        isGlobalSidebarCollapsed={!panels.sidebarOpen()}
+                        setGlobalSidebarCollapsed={panels.setSidebarCollapsed}
+                        onCollapseGlobalSidebar={panels.collapseSidebar}
+                        onNew={setDialog}
+                        onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                        onCloseInbox={() => go(lastNonInboxRoute)}
+                        remoteActive={Boolean(activeRemoteHost())}
+                        canManage={canCreateInActiveHost()}
+                        setting={setting()}
+                      />
+                    </div>
+                    <BrowserDockPane activeHostId={activeHostId()} containerRef={() => workspaceDockSplitEl} />
+                  </div>
+                }
               >
-                <span aria-hidden="true">&#x2212;</span>
-              </button>
-              <button
-                type="button"
-                class="desktop-win-btn"
-                aria-label={t('desktop.nav.maximize')}
-                onClick={() => void invoke('window.control', { op: 'toggleMaximize' })}
-              >
-                <span aria-hidden="true">&#x25A1;</span>
-              </button>
-              <button
-                type="button"
-                class="desktop-win-btn is-close"
-                aria-label={t('common.action.close')}
-                onClick={() => void invoke('window.control', { op: 'close' })}
-              >
-                <Icon name="close" />
-              </button>
+                <AppPreviewContent
+                  page={page()}
+                  parts={parts()}
+                  recognized={recognized()}
+                  examples={examples()}
+                  setting={setting()}
+                  bots={bots()}
+                  flows={flows()}
+                  schedules={schedules()}
+                  runs={runs()}
+                  bot={bot()}
+                  flow={flow()}
+                  schedule={schedule()}
+                  run={run()}
+                  panel={panel}
+                  onNewBot={() => setDialog('newBot')}
+                  onNewFlow={() => setDialog('newFlow')}
+                  onNewSchedule={() => setDialog('newSchedule')}
+                  onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                />
+              </Show>
             </div>
-          </Show>
-          <AppDialogs
-            desktop={Boolean(desktop)}
-            examples={examples()}
-            page={page()}
-            canManage={canCreateInActiveHost()}
-            remoteActive={Boolean(activeRemoteHost())}
-            connectModal={connectModal()}
-            onCloseConnectModal={() => setConnectModal({ open: false })}
-            onPairedRemoteHost={(hostId) => {
-              if (!desktop) {
-                setPreviewRemoteState(createPreviewRemoteClientsState('multi'));
-              } else {
-                void selectActiveHost(hostId);
-              }
-            }}
-            remoteClientsState={remoteClientsState()}
-            dialog={dialog()}
-            fromPicker={fromPicker()}
-            onSetDialog={setDialog}
-            onCloseDialog={closeDialog}
-            navigationBots={navigationBots()}
-            navigationFlows={navigationFlows()}
-            activeGroupChats={activeGroupChats()}
-            liveBots={liveBots.data() ?? []}
-            liveBotGroups={liveBotGroups.data() ?? []}
-            liveGroupChats={liveGroupChats.data() ?? []}
-            liveFlows={liveFlows.data() ?? []}
-            renamingGroup={renamingGroup()}
-            onCloseRenamingGroup={() => setRenamingGroup(undefined)}
-            creatingFlowGroup={creatingFlowGroup()}
-            onCloseCreatingFlowGroup={() => setCreatingFlowGroup(false)}
-            renamingFlowGroup={renamingFlowGroup()}
-            onCloseRenamingFlowGroup={() => setRenamingFlowGroup(undefined)}
-          />
-          <OnboardingParkCollar visible={page() === 'settings'} onReturnToModal={() => setDialog('newGuided')} />
-          <TelemetryNoticePill desktop={Boolean(desktop)} onOpenSettings={() => go('settings/diagnostics')} />
-          <ToastHost />
-        </div>
-      </EntityActionsProvider>
-    </RemoteContextProvider>
+            {/* Placed after workspace-content in DOM pre-order so no drag header can override its no-drag hit region */}
+            <button
+              ref={navigationButton}
+              type="button"
+              class="icon-button outlined workspace-sidebar-toggle"
+              inert={panels.navigationOpen()}
+              aria-label={sidebarToggleLabel()}
+              aria-controls="workspace-navigation"
+              aria-expanded={sidebarOpen() ? 'true' : 'false'}
+              aria-keyshortcuts="Meta+\ Control+\"
+              title={sidebarToggleLabel()}
+              onClick={toggleSidebar}
+            >
+              <Icon name="sidebarLeft" />
+            </button>
+            <Show when={showCollapsedRemoteChip()}>
+              <HostSwitcher
+                variant="collapsed-chip"
+                activeHostId={activeHostId()}
+                remoteHosts={remoteHosts()}
+                onSelectHost={(hostId) => void selectActiveHost(hostId)}
+                onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
+                onNavigate={closeMobileNav}
+              />
+            </Show>
+            <DesktopWindowControls visible={showWindowControls()} />
+            <AppDialogs
+              desktop={Boolean(desktop)}
+              examples={examples()}
+              page={page()}
+              canManage={canCreateInActiveHost()}
+              remoteActive={Boolean(activeRemoteHost())}
+              connectModal={connectModal()}
+              onCloseConnectModal={() => setConnectModal({ open: false })}
+              onPairedRemoteHost={(hostId) => {
+                if (!desktop) {
+                  setPreviewRemoteState(createPreviewRemoteClientsState('multi'));
+                } else {
+                  void selectActiveHost(hostId);
+                }
+              }}
+              remoteClientsState={remoteClientsState()}
+              dialog={dialog()}
+              fromPicker={fromPicker()}
+              onSetDialog={setDialog}
+              onCloseDialog={closeDialog}
+              navigationBots={navigationBots()}
+              navigationFlows={navigationFlows()}
+              activeGroupChats={activeGroupChats()}
+              liveBots={liveBots.data() ?? []}
+              liveBotGroups={liveBotGroups.data() ?? []}
+              liveGroupChats={liveGroupChats.data() ?? []}
+              liveFlows={liveFlows.data() ?? []}
+              renamingGroup={renamingGroup()}
+              onCloseRenamingGroup={() => setRenamingGroup(undefined)}
+              creatingFlowGroup={creatingFlowGroup()}
+              onCloseCreatingFlowGroup={() => setCreatingFlowGroup(false)}
+              renamingFlowGroup={renamingFlowGroup()}
+              onCloseRenamingFlowGroup={() => setRenamingFlowGroup(undefined)}
+            />
+            <OnboardingParkCollar visible={page() === 'settings'} onReturnToModal={() => setDialog('newGuided')} />
+            <TelemetryNoticePill desktop={Boolean(desktop)} onOpenSettings={() => go('settings/diagnostics')} />
+            <ToastHost />
+          </div>
+        </EntityActionsProvider>
+      </RemoteContextProvider>
+    </Show>
   );
 }

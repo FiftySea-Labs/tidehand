@@ -15,6 +15,12 @@ import {
   type Execution,
   type Store,
 } from '../../shared/host';
+import {
+  isRunInPrivacyIsolatedProject,
+  isSessionInPrivacyIsolatedProject,
+  isSessionVisibleForActiveProject,
+} from '../policy/project-privacy';
+import { resolveActiveProjectForRun } from '../policy/workspace-scope';
 import type { Bots, Session } from './bots';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -104,15 +110,24 @@ export function executeSessionLifecycleTool(deps: ExecuteSessionToolDeps): Data 
   }
   const botId = run.request.executor.id;
   const currentSessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
+  const preparedProjectId =
+    typeof execution.prepared?.metadata?.projectId === 'string' && execution.prepared.metadata.projectId.trim()
+      ? execution.prepared.metadata.projectId.trim()
+      : undefined;
+  const activeProjectId = preparedProjectId ?? resolveActiveProjectForRun(store, run)?.id;
+  const inPrivacyIsolatedProject = isRunInPrivacyIsolatedProject(store, run, preparedProjectId);
 
   if (name === SESSION_START_NEW_SPEC.name) {
     assertNoSecretFields(input);
     assertOwnerSettingsWrite(store, run, nonOwnerRun, 'bot');
     const parsed = parseToolArguments(name, sessionStartNewSchema, input, SESSION_START_NEW_SPEC.inputSchema);
     intent();
-    onSessionBoundary?.(botId);
+    if (!inPrivacyIsolatedProject) {
+      onSessionBoundary?.(botId);
+    }
     const created = bots().handlers['conversations.create']!({
       botId,
+      ...(activeProjectId ? { projectId: activeProjectId } : {}),
       ...(parsed.title ? { title: parsed.title } : {}),
     }) as Session;
     let handoffInjected = false;
@@ -148,7 +163,13 @@ export function executeSessionLifecycleTool(deps: ExecuteSessionToolDeps): Data 
     const limit = parsed.limit ?? 15;
     const rows = store
       .list<Session>('bot_sessions')
-      .filter((row) => row.botId === botId && !row.archived && row.purpose === 'chat')
+      .filter(
+        (row) =>
+          row.botId === botId &&
+          !row.archived &&
+          row.purpose === 'chat' &&
+          isSessionVisibleForActiveProject(store, row, activeProjectId),
+      )
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit)
       .map((row) => ({
@@ -172,6 +193,9 @@ export function executeSessionLifecycleTool(deps: ExecuteSessionToolDeps): Data 
     const targetId = parsed.sessionId ?? currentSessionId;
     if (!targetId) throw new HostError('SESSION_NOT_FOUND');
     const existing = bots().getSession(botId, targetId, true);
+    if (!isSessionVisibleForActiveProject(store, existing, activeProjectId)) {
+      throw new HostError('SESSION_NOT_FOUND');
+    }
     intent();
     const updated = bots().handlers['conversations.rename']!({
       botId,
@@ -210,8 +234,13 @@ export function executeSessionLifecycleTool(deps: ExecuteSessionToolDeps): Data 
     });
   }
   const existing = bots().getSession(botId, parsed.sessionId, true);
+  if (!isSessionVisibleForActiveProject(store, existing, activeProjectId)) {
+    throw new HostError('SESSION_NOT_FOUND');
+  }
   intent();
-  onSessionBoundary?.(botId);
+  if (!inPrivacyIsolatedProject && !isSessionInPrivacyIsolatedProject(store, existing)) {
+    onSessionBoundary?.(botId);
+  }
   const archived = store.put<Session>('bot_sessions', {
     ...existing,
     archived: true,

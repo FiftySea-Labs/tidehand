@@ -46,6 +46,7 @@ export interface MobileProjectSummary {
   memberBotIds: string[];
   groupChatIds: string[];
   flowIds: string[];
+  privacyIsolated?: boolean;
   archived: boolean;
   lastActivityAt: number;
   pendingConsentCount?: number;
@@ -65,6 +66,7 @@ export interface MobileProjectDetail {
     dailyNote?: { pathTemplate: string; titleTemplate?: string };
     actions?: MobileProjectQuickAction[];
     autoRolloverEnabled?: boolean;
+    privacyIsolated?: boolean;
     propertySchemas?: Record<
       string,
       {

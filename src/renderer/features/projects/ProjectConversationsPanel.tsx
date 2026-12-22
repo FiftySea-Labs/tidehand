@@ -433,6 +433,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
         const expectedVersion = await resolveBotSessionVersion({
           botId: conv.entityId,
           sessionId: conv.sessionId,
+          projectId: props.project.id,
           knownVersion: conv.version,
           invokeFn: (actionName, input) => invoke(actionName, input),
         });
@@ -498,6 +499,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
             const expectedVersion = await resolveBotSessionVersion({
               botId: conv.entityId,
               sessionId: conv.sessionId,
+              projectId: props.project.id,
               knownVersion: conv.version,
               invokeFn: (actionName, input) => invoke(actionName, input),
             });
@@ -840,6 +842,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
                   const expectedVersion = await resolveBotSessionVersion({
                     botId: conv.entityId,
                     sessionId: conv.sessionId,
+                    projectId: props.project.id,
                     knownVersion: conv.version,
                     invokeFn: (actionName, input) => invoke(actionName, input),
                   });

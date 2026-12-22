@@ -24,6 +24,8 @@ export interface MacosNativePermissionsAddon {
   getAccessibilityStatus(): SystemPermissionStatus;
   promptAccessibilityAccess(): boolean;
   getDisplayNotchMetrics?(): DisplayNotchMetrics;
+  canEvaluateSystemAuth?(): boolean;
+  evaluateSystemAuth?(reason: string): Promise<'ok' | 'cancelled' | 'failed' | 'unavailable'>;
 }
 
 let cachedAddon: MacosNativePermissionsAddon | null | undefined;
@@ -161,5 +163,53 @@ export function getDisplayNotchMetrics(): DisplayNotchMetrics {
     return { topInset, leftInset, rightInset };
   } catch {
     return { topInset: 0 };
+  }
+}
+
+/**
+ * Returns true when macOS `LAContext.canEvaluatePolicy(.deviceOwnerAuthentication)`
+ * is available via the native permissions addon (covering Touch ID, Apple Watch,
+ * and macOS login password authentication).
+ */
+export function canEvaluateMacosSystemAuth(): boolean {
+  if (process.platform !== 'darwin') return false;
+  const addon = loadMacosNativePermissionsAddon();
+  if (!addon || typeof addon.canEvaluateSystemAuth !== 'function') return false;
+  try {
+    return addon.canEvaluateSystemAuth() === true;
+  } catch {
+    return false;
+  }
+}
+
+export interface MacosSystemAuthOutcome {
+  ok: boolean;
+  cancelled?: boolean;
+  /** True when the native LAContext helper is absent or unavailable and callers should fall back. */
+  fallback?: boolean;
+  error?: string;
+}
+
+/**
+ * Invokes macOS `LAContext.evaluatePolicy(.deviceOwnerAuthentication)` via the native
+ * addon when available. Signals `{ ok: false, fallback: true }` when callers should
+ * fall back to `systemPreferences.promptTouchID` or local passcode authentication.
+ */
+export async function evaluateMacosSystemAuth(reason: string): Promise<MacosSystemAuthOutcome> {
+  if (process.platform !== 'darwin') {
+    return { ok: false, fallback: true };
+  }
+  const addon = loadMacosNativePermissionsAddon();
+  if (!addon || typeof addon.evaluateSystemAuth !== 'function') {
+    return { ok: false, fallback: true };
+  }
+  try {
+    const result = await addon.evaluateSystemAuth(reason);
+    if (result === 'ok') return { ok: true };
+    if (result === 'cancelled') return { ok: false, cancelled: true };
+    if (result === 'unavailable') return { ok: false, fallback: true };
+    return { ok: false, error: 'Authentication failed' };
+  } catch (err) {
+    return { ok: false, fallback: true, error: err instanceof Error ? err.message : String(err) };
   }
 }

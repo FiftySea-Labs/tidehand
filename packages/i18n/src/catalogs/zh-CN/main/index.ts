@@ -3,6 +3,7 @@ import { enMain } from '../../en/main/index';
 
 export const zhCNMain = defineTranslation(enMain, {
   'main.menu.app': '搭把手',
+  'main.menu.lockApp': '锁定搭把手',
   'main.menu.checkUpdates': '检查更新…',
   'main.menu.quit': '退出搭把手',
   'main.menu.edit': '编辑',
@@ -54,6 +55,8 @@ export const zhCNMain = defineTranslation(enMain, {
   'main.notifications.errorReason': '原因：{error}',
   'main.notifications.inspectErrorDetails': '点击查看失败详情。',
   'main.notifications.entityFinished': '{entity} 已完成运行。',
+  'main.notifications.lockedRedactedBody': '解锁搭把手以查看通知内容。',
+  'main.appLock.unlockReason': '解锁搭把手',
   'main.notifications.remotePrivilegeElevatedTitle': '远端已提高权限',
   'main.notifications.remotePrivilegeElevatedBot': '{device} 提高了 BOT「{entity}」的权限（{changes}）。',
   'main.notifications.remotePrivilegeElevatedFlow': '{device} 提高了流程「{entity}」的权限（{changes}）。',

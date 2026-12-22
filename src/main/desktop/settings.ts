@@ -1,3 +1,4 @@
+import { translateForMain } from '@tidehand/i18n/main';
 import { Notification, shell } from 'electron';
 import type { Store } from '../../shared/host';
 import {
@@ -30,6 +31,10 @@ export type DesktopSettingsHooks = Omit<CoreSettingsHooks, 'revealData' | 'openL
 export interface ElectronSettingsPlatformHooksOptions {
   /** Resolves the active desktop App Icon PNG path for non-macOS notifications. */
   getNotificationIconPath?: () => string | undefined;
+  /** Returns true when Desktop Whole-App Lock is active so notification bodies are redacted. */
+  isAppLocked?: () => boolean;
+  /** Returns current desktop UI language for locked notification redaction copy. */
+  getLanguage?: () => DesktopLanguage;
 }
 
 export function createElectronSettingsPlatformHooks(
@@ -41,9 +46,17 @@ export function createElectronSettingsPlatformHooks(
       // On macOS, `NotificationOptions.icon` renders as a right-side content thumbnail rather
       // than the left-side app badge, so only pass custom icon paths on Windows/Linux.
       const iconPath = process.platform !== 'darwin' ? hookOptions.getNotificationIconPath?.() : undefined;
+      const locked = Boolean(hookOptions.isAppLocked?.());
+      let title = options.title;
+      let body = options.body;
+      if (locked) {
+        const t = translateForMain(hookOptions.getLanguage?.() ?? 'en');
+        title = t('common.appName');
+        body = t('main.notifications.lockedRedactedBody');
+      }
       const notification = new Notification({
-        title: options.title,
-        body: options.body,
+        title,
+        body,
         silent: options.silent,
         ...(iconPath ? { icon: iconPath } : {}),
       });

@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #import <ApplicationServices/ApplicationServices.h>
@@ -21,6 +22,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <EventKit/EventKit.h>
 #import <Foundation/Foundation.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <UserNotifications/UserNotifications.h>
 
 namespace {
@@ -62,31 +64,86 @@ bool ReadStringArg(napi_env env, napi_callback_info info, size_t index, std::str
 }
 
 // Single-shot async string resolver bridging ObjC/GCD completion callbacks back onto the JS thread.
-// Ownership of AsyncStringContext lives exclusively with the TSFN finalizer so shutdown or
-// duplicate callbacks can never double-free or leak memory.
+// Managed via std::shared_ptr + env cleanup hook + atomic closed flag so late GCD callbacks during
+// Electron shutdown (e.g. open LAContext or TCC sheets) are cleanly ignored with zero UAF.
 struct AsyncStringContext {
   napi_deferred deferred = nullptr;
   napi_threadsafe_function tsfn = nullptr;
+  std::mutex mu;
+  std::atomic<bool> closed{false};
   std::atomic_flag completed = ATOMIC_FLAG_INIT;
+  bool cleanupHookRegistered = false;
+  std::shared_ptr<AsyncStringContext>* cleanupHookArg = nullptr;
+  void (^onEnvCleanup)() = nil;
 };
 
 void FinalizeAsyncStringContext(napi_env /*env*/, void* /*finalizeData*/, void* rawCtx) {
-  auto* ctx = static_cast<AsyncStringContext*>(rawCtx);
-  delete ctx;
+  auto* holder = static_cast<std::shared_ptr<AsyncStringContext>*>(rawCtx);
+  delete holder;
+}
+
+void OnAsyncStringEnvCleanup(void* rawArg) {
+  auto* holder = static_cast<std::shared_ptr<AsyncStringContext>*>(rawArg);
+  if (!holder) return;
+  std::shared_ptr<AsyncStringContext> ctx = *holder;
+  delete holder;
+  if (!ctx) return;
+
+  void (^cleanupBlock)() = nil;
+  napi_threadsafe_function tsfnToAbort = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(ctx->mu);
+    ctx->cleanupHookArg = nullptr;
+    ctx->cleanupHookRegistered = false;
+    ctx->closed.store(true, std::memory_order_release);
+    ctx->deferred = nullptr;
+    tsfnToAbort = ctx->tsfn;
+    ctx->tsfn = nullptr;
+    cleanupBlock = ctx->onEnvCleanup;
+    ctx->onEnvCleanup = nil;
+  }
+  if (cleanupBlock != nil) {
+    @autoreleasepool {
+      @try {
+        cleanupBlock();
+      } @catch (NSException* /*e*/) {
+        // Ignore cleanup exceptions during shutdown.
+      }
+    }
+  }
+  if (tsfnToAbort != nullptr) {
+    napi_release_threadsafe_function(tsfnToAbort, napi_tsfn_abort);
+  }
 }
 
 void ResolveStringOnJsThread(napi_env env, napi_value /*jsCb*/, void* rawCtx, void* rawData) {
-  auto* ctx = static_cast<AsyncStringContext*>(rawCtx);
+  auto* holder = static_cast<std::shared_ptr<AsyncStringContext>*>(rawCtx);
   auto* payload = static_cast<std::string*>(rawData);
-  if (env != nullptr && ctx != nullptr && ctx->deferred != nullptr) {
-    napi_resolve_deferred(env, ctx->deferred, MakeString(env, payload ? payload->c_str() : "unsupported"));
-    ctx->deferred = nullptr;
-  }
-  delete payload;
-  if (ctx != nullptr && ctx->tsfn != nullptr) {
-    napi_threadsafe_function tsfn = ctx->tsfn;
+  std::shared_ptr<AsyncStringContext> ctx = holder ? *holder : nullptr;
+  void (^cleanupBlock)() = nil;
+  napi_threadsafe_function tsfnToRelease = nullptr;
+  if (ctx) {
+    std::lock_guard<std::mutex> lock(ctx->mu);
+    if (ctx->cleanupHookRegistered && env != nullptr && ctx->cleanupHookArg != nullptr) {
+      napi_remove_env_cleanup_hook(env, OnAsyncStringEnvCleanup, ctx->cleanupHookArg);
+      delete ctx->cleanupHookArg;
+      ctx->cleanupHookArg = nullptr;
+      ctx->cleanupHookRegistered = false;
+    }
+    cleanupBlock = ctx->onEnvCleanup;
+    ctx->onEnvCleanup = nil;
+    ctx->closed.store(true, std::memory_order_release);
+    if (env != nullptr && ctx->deferred != nullptr) {
+      napi_resolve_deferred(env, ctx->deferred, MakeString(env, payload ? payload->c_str() : "unsupported"));
+      ctx->deferred = nullptr;
+    }
+    tsfnToRelease = ctx->tsfn;
     ctx->tsfn = nullptr;
-    napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+  }
+  (void)cleanupBlock;
+  delete payload;
+  if (tsfnToRelease != nullptr) {
+    napi_release_threadsafe_function(tsfnToRelease, napi_tsfn_release);
   }
 }
 
@@ -95,12 +152,12 @@ bool CreateAsyncStringPromise(
     const char* resourceName,
     bool unrefForPrompt,
     napi_value* outPromise,
-    AsyncStringContext** outCtx) {
-  auto* ctx = new AsyncStringContext();
+    std::shared_ptr<AsyncStringContext>& outCtx) {
+  auto ctx = std::make_shared<AsyncStringContext>();
   if (napi_create_promise(env, &ctx->deferred, outPromise) != napi_ok) {
-    delete ctx;
     return false;
   }
+  auto* tsfnHolder = new std::shared_ptr<AsyncStringContext>(ctx);
   napi_value nameVal = MakeString(env, resourceName);
   napi_status status = napi_create_threadsafe_function(
       env,
@@ -111,33 +168,49 @@ bool CreateAsyncStringPromise(
       1,
       nullptr,
       FinalizeAsyncStringContext,
-      ctx,
+      tsfnHolder,
       ResolveStringOnJsThread,
       &ctx->tsfn);
   if (status != napi_ok) {
+    delete tsfnHolder;
     napi_resolve_deferred(env, ctx->deferred, MakeString(env, "unsupported"));
-    delete ctx;
+    ctx->deferred = nullptr;
     return false;
   }
+  auto* cleanupHolder = new std::shared_ptr<AsyncStringContext>(ctx);
+  if (napi_add_env_cleanup_hook(env, OnAsyncStringEnvCleanup, cleanupHolder) == napi_ok) {
+    std::lock_guard<std::mutex> lock(ctx->mu);
+    ctx->cleanupHookArg = cleanupHolder;
+    ctx->cleanupHookRegistered = true;
+  } else {
+    delete cleanupHolder;
+  }
   if (unrefForPrompt) {
-    // Unref user-blocking TCC prompt handles so quitting TideHand while a sheet is open never hangs shutdown.
+    // Unref user-blocking TCC/auth prompt handles so quitting TideHand while a sheet is open never hangs shutdown.
     napi_unref_threadsafe_function(env, ctx->tsfn);
   }
-  *outCtx = ctx;
+  outCtx = std::move(ctx);
   return true;
 }
 
-void CompleteAsyncString(AsyncStringContext* ctx, const char* result) {
+void CompleteAsyncString(const std::shared_ptr<AsyncStringContext>& ctx, const char* result) {
   if (!ctx) return;
   if (ctx->completed.test_and_set(std::memory_order_acq_rel)) return;
-  napi_threadsafe_function tsfn = ctx->tsfn;
-  if (!tsfn) return;
-  auto* payload = new std::string(result ? result : "unsupported");
-  napi_status callStatus = napi_call_threadsafe_function(tsfn, payload, napi_tsfn_blocking);
-  if (callStatus != napi_ok) {
-    delete payload;
-    ctx->tsfn = nullptr;
-    napi_release_threadsafe_function(tsfn, napi_tsfn_abort);
+  napi_threadsafe_function tsfnToAbort = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(ctx->mu);
+    if (ctx->closed.load(std::memory_order_acquire) || ctx->tsfn == nullptr) return;
+    auto* payload = new std::string(result ? result : "unsupported");
+    // Single-shot completion into max_queue_size=1 TSFN: nonblocking avoids any mutex inversion with env cleanup.
+    napi_status callStatus = napi_call_threadsafe_function(ctx->tsfn, payload, napi_tsfn_nonblocking);
+    if (callStatus != napi_ok) {
+      delete payload;
+      tsfnToAbort = ctx->tsfn;
+      ctx->tsfn = nullptr;
+    }
+  }
+  if (tsfnToAbort != nullptr) {
+    napi_release_threadsafe_function(tsfnToAbort, napi_tsfn_abort);
   }
 }
 
@@ -277,8 +350,8 @@ bool EnsureTargetAppRunningHidden(const std::string& bundleId) {
 
 napi_value GetNotificationStatus(napi_env env, napi_callback_info /*info*/) {
   napi_value promise = nullptr;
-  AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "getNotificationStatus", false, &promise, &ctx)) {
+  std::shared_ptr<AsyncStringContext> ctx;
+  if (!CreateAsyncStringPromise(env, "getNotificationStatus", false, &promise, ctx)) {
     return promise;
   }
   if (!HasAppBundleContext()) {
@@ -300,8 +373,8 @@ napi_value GetNotificationStatus(napi_env env, napi_callback_info /*info*/) {
 
 napi_value RequestNotificationAccess(napi_env env, napi_callback_info /*info*/) {
   napi_value promise = nullptr;
-  AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestNotificationAccess", true, &promise, &ctx)) {
+  std::shared_ptr<AsyncStringContext> ctx;
+  if (!CreateAsyncStringPromise(env, "requestNotificationAccess", true, &promise, ctx)) {
     return promise;
   }
   if (!HasAppBundleContext()) {
@@ -346,8 +419,8 @@ napi_value GetEventStoreStatus(napi_env env, napi_callback_info info) {
 napi_value RequestEventStoreAccess(napi_env env, napi_callback_info info) {
   std::string kind;
   napi_value promise = nullptr;
-  AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestEventStoreAccess", true, &promise, &ctx)) {
+  std::shared_ptr<AsyncStringContext> ctx;
+  if (!CreateAsyncStringPromise(env, "requestEventStoreAccess", true, &promise, ctx)) {
     return promise;
   }
   if (!ReadStringArg(env, info, 0, kind) || (kind != "calendar" && kind != "reminders")) {
@@ -414,8 +487,8 @@ napi_value GetContactsStatus(napi_env env, napi_callback_info /*info*/) {
 
 napi_value RequestContactsAccess(napi_env env, napi_callback_info /*info*/) {
   napi_value promise = nullptr;
-  AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestContactsAccess", true, &promise, &ctx)) {
+  std::shared_ptr<AsyncStringContext> ctx;
+  if (!CreateAsyncStringPromise(env, "requestContactsAccess", true, &promise, ctx)) {
     return promise;
   }
   @autoreleasepool {
@@ -445,8 +518,8 @@ napi_value GetAutomationStatus(napi_env env, napi_callback_info info) {
 napi_value RequestAutomationAccess(napi_env env, napi_callback_info info) {
   std::string bundleId;
   napi_value promise = nullptr;
-  AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestAutomationAccess", true, &promise, &ctx)) {
+  std::shared_ptr<AsyncStringContext> ctx;
+  if (!CreateAsyncStringPromise(env, "requestAutomationAccess", true, &promise, ctx)) {
     return promise;
   }
   if (!ReadStringArg(env, info, 0, bundleId) || bundleId.empty()) {
@@ -564,6 +637,74 @@ napi_value GetDisplayNotchMetrics(napi_env env, napi_callback_info /*info*/) {
   }
 }
 
+napi_value CanEvaluateSystemAuth(napi_env env, napi_callback_info /*info*/) {
+  @autoreleasepool {
+    @try {
+      LAContext* ctx = [[LAContext alloc] init];
+      NSError* err = nil;
+      BOOL canEvaluate = [ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&err];
+      return MakeBool(env, canEvaluate == YES);
+    } @catch (NSException* /*e*/) {
+      return MakeBool(env, false);
+    }
+  }
+}
+
+napi_value EvaluateSystemAuth(napi_env env, napi_callback_info info) {
+  std::string reasonUtf8 = "Unlock TideHand";
+  ReadStringArg(env, info, 0, reasonUtf8);
+  if (reasonUtf8.empty()) {
+    reasonUtf8 = "Unlock TideHand";
+  }
+
+  napi_value promise = nullptr;
+  std::shared_ptr<AsyncStringContext> ctx;
+  if (!CreateAsyncStringPromise(env, "tidehand.macos.evaluateSystemAuth", true, &promise, ctx)) {
+    return promise;
+  }
+
+  @autoreleasepool {
+    @try {
+      LAContext* authCtx = [[LAContext alloc] init];
+      NSError* preflightErr = nil;
+      if (![authCtx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&preflightErr]) {
+        CompleteAsyncString(ctx, "unavailable");
+        return promise;
+      }
+      {
+        std::lock_guard<std::mutex> lock(ctx->mu);
+        ctx->onEnvCleanup = ^{
+          [authCtx invalidate];
+        };
+      }
+      NSString* reason = [NSString stringWithUTF8String:reasonUtf8.c_str()];
+      if (reason == nil || reason.length == 0) {
+        reason = @"Unlock TideHand";
+      }
+      [authCtx evaluatePolicy:LAPolicyDeviceOwnerAuthentication
+              localizedReason:reason
+                        reply:^(BOOL success, NSError* error) {
+                          // Retain authCtx across the async evaluation so ARC never cancels the sheet early.
+                          (void)authCtx;
+                          if (success) {
+                            CompleteAsyncString(ctx, "ok");
+                            return;
+                          }
+                          if (error != nil &&
+                              (error.code == LAErrorUserCancel || error.code == LAErrorSystemCancel ||
+                               error.code == LAErrorAppCancel)) {
+                            CompleteAsyncString(ctx, "cancelled");
+                            return;
+                          }
+                          CompleteAsyncString(ctx, "failed");
+                        }];
+    } @catch (NSException* /*e*/) {
+      CompleteAsyncString(ctx, "unavailable");
+    }
+  }
+  return promise;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
       {"getNotificationStatus", nullptr, GetNotificationStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -583,6 +724,8 @@ napi_value Init(napi_env env, napi_value exports) {
       {"promptAccessibilityAccess", nullptr, PromptAccessibilityAccess, nullptr, nullptr, nullptr, napi_default,
        nullptr},
       {"getDisplayNotchMetrics", nullptr, GetDisplayNotchMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"canEvaluateSystemAuth", nullptr, CanEvaluateSystemAuth, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"evaluateSystemAuth", nullptr, EvaluateSystemAuth, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
   return exports;

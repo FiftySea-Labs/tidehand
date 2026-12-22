@@ -521,4 +521,15 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.calendarWeekdayThu': '四',
   'desktop.projects.calendarWeekdayFri': '五',
   'desktop.projects.calendarWeekdaySat': '六',
+  'desktop.projects.privacyIsolatedLabel': '隐私隔离',
+  'desktop.projects.privacyIsolatedDesc':
+    '阻断助手全局记忆提取、全局画像修改、跨会话历史检索、主对话挂载、全局搜索与误操作家庭共享。',
+  'desktop.projects.privacyIsolatedShareConfirmTitle': '确认共享隐私隔离项目？',
+  'desktop.projects.privacyIsolatedShareConfirmDesc':
+    '项目「{name}」已开启隐私隔离。确认仍要向远端成员开放访问权限吗？',
+  'desktop.projects.privacyIsolatedShareConfirmAction': '仍要共享',
+  'desktop.projects.privacyIsolatedRevokeSharesTitle': '回收已有共享权限？',
+  'desktop.projects.privacyIsolatedRevokeSharesDesc':
+    '该项目当前已共享给其他成员。开启隐私隔离后将回收所有非宿主成员的访问权限。',
+  'desktop.projects.privacyIsolatedRevokeSharesAction': '回收权限并开启',
 });

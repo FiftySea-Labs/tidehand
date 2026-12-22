@@ -233,6 +233,7 @@ export function buildProjectConversationNoteFileName(title: string, now = new Da
 export async function resolveBotSessionVersion(params: {
   botId: string;
   sessionId: string;
+  projectId?: string;
   knownVersion?: number;
   invokeFn: <T>(action: string, input: Record<string, unknown>) => Promise<T>;
 }): Promise<number | undefined> {
@@ -240,6 +241,7 @@ export async function resolveBotSessionVersion(params: {
   const list = await params.invokeFn<Array<{ id: string; version?: number }>>('conversations.list', {
     botId: params.botId,
     includeArchived: true,
+    ...(params.projectId ? { activeProjectId: params.projectId } : {}),
   });
   return list.find((s) => s.id === params.sessionId)?.version;
 }

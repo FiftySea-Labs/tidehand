@@ -466,6 +466,7 @@ export function createProjectRemoteAdminHandlers(deps: {
         capabilities: { ...existing.capabilities },
         notifications: { ...existing.notifications },
         quota: existing.quota ?? null,
+        ...(input.confirmSharePrivacyIsolated === true ? { confirmSharePrivacyIsolated: true } : {}),
       };
 
       const saved = aclStore.savePrincipal(payload);

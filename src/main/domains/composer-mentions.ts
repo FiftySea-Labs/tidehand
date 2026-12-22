@@ -16,6 +16,7 @@ import {
 import type { Data, Handlers, Item, ObjectRef, Run, Store } from '../../shared/host';
 import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isSessionVisibleForActiveProject } from '../policy/project-privacy';
 import { findProjectForExecutor, isPathInExcludedSubdir, isProjectMetadataRelPath } from '../policy/project-scope';
 import {
   canAccessSession,
@@ -119,6 +120,7 @@ type SkillBindingRow = Item & {
 
 type BotSessionRow = Item & {
   botId: string;
+  projectId?: string;
   title: string;
   purpose?: string;
   archived?: boolean;
@@ -375,6 +377,7 @@ export function createComposerMentions(
           .filter((s) => {
             if (s.botId !== botId || s.archived) return false;
             if (s.purpose && s.purpose !== 'chat') return false;
+            if (!isSessionVisibleForActiveProject(store, s, projectId)) return false;
             if (policy && !canAccessSession(policy, botMode, s, { store, botId })) return false;
             return true;
           })
@@ -574,6 +577,7 @@ export function createComposerMentions(
         if (blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
         const sess = store.get<BotSessionRow>('bot_sessions', ref.id);
         if (!sess || sess.botId !== params.botId || sess.archived) continue;
+        if (!isSessionVisibleForActiveProject(store, sess, params.projectId)) continue;
         const botMode = policy ? getBotGrantMode(policy, params.botId) : 'chat_shared';
         if (policy && !canAccessSession(policy, botMode, sess, { store, botId: params.botId })) continue;
         const msgs = store

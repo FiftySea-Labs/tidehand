@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
+import { isRunInPrivacyIsolatedProject } from '../../policy/project-privacy';
+import { resolveActiveProjectForRun } from '../../policy/workspace-scope';
 import {
   canMutateMemoryRecord,
   canReadMemoryRecord,
@@ -185,6 +187,9 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   }
   const botId = execution.run.request.executor.id;
   const runPolicy = ctx.principalPolicy;
+  const preparedProjectId =
+    typeof execution.prepared.metadata?.projectId === 'string' ? execution.prepared.metadata.projectId : undefined;
+  const activeProjectId = preparedProjectId ?? resolveActiveProjectForRun(store, execution.run)?.id;
 
   const canRecordMemoryReads =
     isRunMemoryAllowed(execution.run, runPolicy) &&
@@ -250,7 +255,12 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   }
 
   if (name === PROPOSE_MEMORY_SPEC.name) {
-    if (!memory || execution.run.request.trigger !== 'bot_message' || !isRunMemoryAllowed(execution.run, runPolicy)) {
+    if (
+      !memory ||
+      execution.run.request.trigger !== 'bot_message' ||
+      !isRunMemoryAllowed(execution.run, runPolicy) ||
+      isRunInPrivacyIsolatedProject(store, execution.run, preparedProjectId)
+    ) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, proposeMemorySchema, input, PROPOSE_MEMORY_SPEC.inputSchema);
@@ -352,7 +362,12 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   }
 
   if (name === FORGET_MEMORY_SPEC.name) {
-    if (!memory || execution.run.request.trigger !== 'bot_message' || !isRunMemoryAllowed(execution.run, runPolicy)) {
+    if (
+      !memory ||
+      execution.run.request.trigger !== 'bot_message' ||
+      !isRunMemoryAllowed(execution.run, runPolicy) ||
+      isRunInPrivacyIsolatedProject(store, execution.run, preparedProjectId)
+    ) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, forgetMemorySchema, input, FORGET_MEMORY_SPEC.inputSchema);
@@ -425,6 +440,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
       offset: parsed.offset,
       limit: parsed.limit,
       ...(parsed.includeWorkSteps === true ? { includeWorkSteps: true } : {}),
+      ...(activeProjectId ? { activeProjectId } : {}),
       principalPolicy: runPolicy,
     };
     const readHistory = bots().readSessionHistory as (
@@ -447,6 +463,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     after: parsed.after,
     before: parsed.before,
     limit: parsed.limit,
+    ...(activeProjectId ? { activeProjectId } : {}),
     principalPolicy: runPolicy,
   });
 }

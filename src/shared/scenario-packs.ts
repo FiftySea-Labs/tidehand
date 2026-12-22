@@ -80,6 +80,8 @@ export interface ScenarioPackFocusMode {
   readonly description: string;
   readonly descriptionKey?: SharedStaticKey;
   readonly isDefault?: boolean;
+  /** When true, projects created with this focus mode default to `privacyIsolated: true`. */
+  readonly privacyIsolated?: boolean;
   readonly overlayScaffold: Partial<ScenarioPackScaffold>;
   readonly overlayAutomations?: ProjectAutomationsManifestV1;
   readonly botRoleAddendum?: string;
@@ -112,6 +114,7 @@ export interface ScenarioPackFocusModeSummary {
   description: string;
   descriptionKey?: SharedStaticKey;
   isDefault?: boolean;
+  privacyIsolated?: boolean;
   botRoleAddendum?: string;
   extraDirectoriesCount?: number;
   extraImmutableDirsCount?: number;

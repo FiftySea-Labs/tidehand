@@ -1,10 +1,25 @@
-import { app, BrowserWindow, globalShortcut, safeStorage, type WebContents } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  powerMonitor,
+  safeStorage,
+  systemPreferences,
+  type WebContents,
+} from 'electron';
+import { translateForMain } from '@tidehand/i18n/main';
+import type { AppLockState } from '../../shared/app-lock';
 import type { HostResponse, Store } from '../../shared/host';
 import type { OverlayActionableItem, OverlayActiveRunSummary } from '../../shared/overlay';
 import type { DesktopBehavior, ShortcutOverrides } from '../../shared/settings-places';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createOverlayHostBridge } from '../core/overlay-status';
+import {
+  canEvaluateMacosSystemAuth,
+  evaluateMacosSystemAuth,
+} from '../platform/system-permissions/macos-native-bridge';
 import { createDesktopPtyManager } from './agent-terminals';
+import { createDesktopAppLock } from './app-lock';
 import { GlobalShortcutManager } from './global-shortcuts';
 import { OverlayWindowsController } from './overlay-windows';
 import { detectPlatformCapabilities } from './platform-capabilities';
@@ -61,6 +76,9 @@ export interface DesktopWorkbenchBridgesDeps {
   openNewWindow: (route?: string) => void;
   focusMainRoute: (route?: string) => void;
   sanitizeRoute: (raw: unknown) => string | undefined;
+  userDataDir: string;
+  getLanguage?: () => 'en' | 'zh-CN';
+  onAppLockStateChange?: (state: AppLockState) => void;
   rendererFile: string;
   devServerUrl?: string;
   preloadPath: string;
@@ -73,8 +91,10 @@ export interface DesktopWorkbenchBridgesDeps {
  * IPC (`pty.*`, `shortcuts.*`, `overlay.*`) while keeping `src/main/index.ts` focused.
  */
 export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps) {
+  let isAppLockedRef: () => boolean = () => false;
   const ptyManager = createDesktopPtyManager({
     onPushEvent: (event) => {
+      if (isAppLockedRef()) return;
       for (const win of deps.getWindows()) {
         const contents = win.isDestroyed() ? undefined : win.webContents;
         if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) continue;
@@ -119,9 +139,52 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
   });
   overlayControllerRef = overlayController;
 
+  const probeTouchIdAvailable = (): boolean => {
+    if (process.platform !== 'darwin') return false;
+    try {
+      return systemPreferences.canPromptTouchID();
+    } catch {
+      return false;
+    }
+  };
+
+  const applyWindowLockProtection = (win: BrowserWindow, locked: boolean) => {
+    if (win.isDestroyed()) return;
+    try {
+      win.setContentProtection(locked);
+    } catch {
+      // Ignore platforms where setContentProtection is unsupported.
+    }
+    if (locked && !win.webContents.isDestroyed() && win.webContents.isDevToolsOpened()) {
+      win.webContents.closeDevTools();
+    }
+  };
+
+  const appLock = createDesktopAppLock({
+    userDataDir: deps.userDataDir,
+    powerMonitor,
+    canPromptTouchID: probeTouchIdAvailable,
+    promptTouchID: (reason) => systemPreferences.promptTouchID(reason),
+    canEvaluateSystemAuth: canEvaluateMacosSystemAuth,
+    evaluateSystemAuth: evaluateMacosSystemAuth,
+    getUnlockReason: () => translateForMain(deps.getLanguage?.() ?? 'en')('main.appLock.unlockReason'),
+    onLockStateChange: (state) => {
+      overlayController.setLocked(state.locked);
+      if (state.locked) {
+        deps.getHost()?.closeBrowserDock?.();
+      }
+      for (const win of deps.getWindows()) {
+        applyWindowLockProtection(win, state.locked);
+      }
+      deps.onAppLockStateChange?.(state);
+    },
+  });
+  isAppLockedRef = () => appLock.isLocked();
+
   const globalShortcuts = new GlobalShortcutManager({
     globalShortcut,
     onTrigger: (id) => {
+      if (appLock.isLocked()) return;
       if (id === 'summonQuickDock') {
         overlayController.toggleMiniDock();
       } else if (id === 'toggleStatusIsland') {
@@ -173,7 +236,41 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
       const shortcuts = deps.getHost()?.getShortcuts?.() ?? {};
       globalShortcuts.reconcile(shortcuts);
       overlayController.start();
+      overlayController.setLocked(appLock.isLocked());
       overlayController.syncStatus();
+    },
+    startAppLock() {
+      appLock.start();
+      overlayController.setLocked(appLock.isLocked());
+    },
+    isAppLocked(): boolean {
+      return appLock.isLocked();
+    },
+    getAppLockState(): AppLockState {
+      return appLock.getState();
+    },
+    canLockApp(): boolean {
+      const state = appLock.getState();
+      return state.hasPasscode || state.systemAuthAvailable || state.touchIdAvailable;
+    },
+    lockAppNow(): void {
+      try {
+        appLock.lockNow('menu');
+      } catch {
+        // Ignore when no unlock credential is configured yet.
+      }
+    },
+    applyWindowLockState(win: BrowserWindow): void {
+      applyWindowLockProtection(win, appLock.isLocked());
+    },
+    onPrimaryWindowBlur(): void {
+      appLock.onWindowBlur(() => [...deps.getWindows()].some((w) => !w.isDestroyed() && w.isFocused()));
+    },
+    onPrimaryWindowFocus(): void {
+      appLock.onWindowFocus();
+    },
+    onAppHiddenOrMinimized(): void {
+      appLock.onAppHiddenOrMinimized();
     },
     onShortcutsChange(shortcuts: ShortcutOverrides) {
       globalShortcuts.reconcile(shortcuts);
@@ -253,13 +350,22 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
         return { ok: true, value: { maximized: !win.isDestroyed() && win.isMaximized() } };
       }
       if (action === 'desktop.platformCapabilities') {
+        const touchIdAvailable = probeTouchIdAvailable();
+        const systemAuthAvailable = canEvaluateMacosSystemAuth() || touchIdAvailable;
         return {
           ok: true,
           value: {
-            ...detectPlatformCapabilities({ safeStorageAvailable: safeStorage.isEncryptionAvailable() }),
+            ...detectPlatformCapabilities({
+              safeStorageAvailable: safeStorage.isEncryptionAvailable(),
+              touchIdAvailable,
+              systemAuthAvailable,
+            }),
             primaryWindow: deps.getMainWindow()?.webContents === sender,
           },
         };
+      }
+      if (typeof action === 'string' && action.startsWith('appLock.')) {
+        return appLock.handleIpcAction(action, input);
       }
       if (action === 'shortcuts.setRecording') {
         const active = Boolean(input && typeof input === 'object' && (input as { active?: unknown }).active);
@@ -287,6 +393,7 @@ export function createDesktopWorkbenchBridges(deps: DesktopWorkbenchBridgesDeps)
         clearTimeout(overlaySyncTimer);
         overlaySyncTimer = null;
       }
+      appLock.dispose();
       globalShortcuts.dispose();
       overlayHostBridge.dispose();
       overlayController.dispose();

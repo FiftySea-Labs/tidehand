@@ -1,5 +1,6 @@
 import type { createAttention } from '../runtime/attention';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isSessionInPrivacyIsolatedProject } from '../policy/project-privacy';
 import type { TrackProcess } from '../runtime/process-registry';
 import {
   HostError,
@@ -293,10 +294,13 @@ export function createDomains(
       getCompactionSummarizer: () => bridges.compactionSummarizer,
       getUserProfile: () => memory.getUserProfile(),
       onTurnSettled: (botId, sessionId, meta) => {
-        reviews.maybeTriggerEventReview(botId, 'turn_milestone');
-        reviews.scheduleIdleFlush(botId);
-        if (meta?.isOwnerPrivateInteractive) {
-          proactive?.onInteractiveTurnSettled(botId, sessionId);
+        const settledSession = store.get<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions, sessionId);
+        if (!isSessionInPrivacyIsolatedProject(store, settledSession)) {
+          reviews.maybeTriggerEventReview(botId, 'turn_milestone');
+          reviews.scheduleIdleFlush(botId);
+          if (meta?.isOwnerPrivateInteractive) {
+            proactive?.onInteractiveTurnSettled(botId, sessionId);
+          }
         }
       },
       onPreCompaction: (botId) => {
@@ -874,7 +878,7 @@ export function createDomains(
     startFlowWithOrigin: flows.start,
     startComputerUseIfEnabled: computer.startIfEnabled,
     setBrowserDockHostWindow: (win: Electron.BrowserWindow | null) => browser.setDockHostWindow?.(win),
-    closeBrowserDock: () => browser.closeDock?.(),
+    closeBrowserDock: () => browser.closeDock?.({ includeDetached: true }),
     async close() {
       bots.close();
       reviews.close();

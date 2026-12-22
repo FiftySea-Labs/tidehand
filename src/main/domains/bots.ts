@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { allocateAvatarPreset, resolveDefaultBotAvatar } from '@tidehand/avatar-kit';
 import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isSessionVisibleForActiveProject } from '../policy/project-privacy';
 import {
   HostError,
   type AttachmentMeta,
@@ -59,7 +60,6 @@ import {
   heading,
   id,
   integer,
-  lookupText,
   MAX_CONVERSATION_MESSAGE_CHARS,
   optionalText,
   read,
@@ -122,7 +122,7 @@ import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from
 import {
   hydrateLegacyMessageTriggers,
   readBotSessionHistory,
-  searchBotConversationMessages,
+  searchBotConversations,
   searchBotSessionHistory,
 } from './bots/session-history';
 import {
@@ -957,7 +957,12 @@ export function createBots(
         typeof origin?.principalId === 'string' && origin.principalId.trim()
           ? origin.principalId.trim()
           : OWNER_PRINCIPAL_ID;
-      const rows = queryBotSessions<Session>(store, botId, input.includeArchived === true);
+      const includePrivacyIsolated = input.includePrivacyIsolated === true;
+      const activeProjectId = optionalText(input.activeProjectId, 'activeProjectId', 200);
+      const rawRows = queryBotSessions<Session>(store, botId, input.includeArchived === true);
+      const rows = includePrivacyIsolated
+        ? rawRows
+        : rawRows.filter((row) => isSessionVisibleForActiveProject(store, row, activeProjectId));
       const botRuns = queryRunsForBot(store, botId);
       const runsBySession = new Map<string, Run[]>();
       for (const run of botRuns) {
@@ -1069,19 +1074,11 @@ export function createBots(
       const botId = text(input.botId, 'botId', 200);
       const query = text(input.query, 'query', 200);
       get(botId);
-      const scope = new Map(
-        store
-          .list<Session>('bot_sessions')
-          .filter((row) => row.botId === botId && (input.includeArchived === true || !row.archived))
-          .map((row) => [row.id, row]),
-      );
-      const titles = lookupText<Session>(store, 'bot_sessions', botId, query, 'title')
-        .filter((row) => scope.has(row.id))
-        .map((session) => ({ session }));
-      const messages = searchBotConversationMessages(store, botId, query, scope, (session, message) =>
-        messageLocation.stripSharedSessionLocation(session, message),
-      );
-      return [...titles, ...messages].slice(0, 100);
+      return searchBotConversations(store, botId, query, {
+        includeArchived: input.includeArchived === true,
+        activeProjectId: optionalText(input.activeProjectId, 'activeProjectId', 200),
+        sanitizeMessage: (session, message) => messageLocation.stripSharedSessionLocation(session, message),
+      });
     },
     'conversations.deletePreview': (input) => previewBotConversationDeletion(conversationOpsDeps, input),
     'conversations.delete': (input) => {

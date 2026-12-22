@@ -390,6 +390,16 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.REGISTER_SECRET_REQUIRED': '该自建中继已启用准入密钥保护，请填写接入密钥后再试。',
   'errors.host.REGISTER_SECRET_INVALID': '中继接入密钥校验未通过，请核对密钥后重试。',
   'errors.host.PINNED_TRANSPORT_UNAVAILABLE': '连接自签 IP:端口中继需要更新客户端安装包，请升级搭把手移动端后再试。',
+  'errors.host.APP_LOCKED': '搭把手已锁定，请先解锁后继续操作。',
+  'errors.host.APP_LOCK_INVALID_PASSCODE': '口令不正确，请重试。',
+  'errors.host.APP_LOCK_RATE_LIMITED': '口令错误次数过多，请等待倒计时结束后再试。',
+  'errors.host.APP_LOCK_CREDENTIAL_REQUIRED': '请先设置本地口令或确认系统生物识别可用，再开启应用锁。',
+  'errors.host.APP_LOCK_PASSCODE_POLICY': '本地口令长度须在 6 到 128 个字符之间。',
+  'errors.host.APP_LOCK_NO_PASSCODE': '当前尚未设置本地口令。',
+  'errors.host.PRIVACY_ISOLATED_PROJECT': '隐私隔离项目内禁止执行该跨上下文操作。',
+  'errors.host.PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED': '该项目已开启隐私隔离，向远端成员共享前需二次确认。',
+  'errors.host.PROJECT_PRIVACY_ISOLATED_HAS_ACTIVE_SHARES':
+    '该项目当前已共享给其他成员，请确认回收已有权限后再开启隐私隔离。',
   'errors.turn.openSystemSettings': '打开系统设置',
   'errors.turn.macPermissionHint': '请在 Mac 的「系统设置」中为搭把手开启「{target}」权限，再点击重试。',
 });

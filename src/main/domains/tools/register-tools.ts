@@ -18,6 +18,7 @@ import {
   type createControlledBrowser,
 } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../../integrations/computer-use';
+import { isRunInPrivacyIsolatedProject } from '../../policy/project-privacy';
 import { isBrowserHandoffUnavailable, isOutboundMcpToolBlocked } from '../../policy/run-origin';
 import {
   isDestructiveMcpTool,
@@ -494,7 +495,9 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       if (extras?.memory && capSnapshot.byId.memory.ready) {
         registerSpec(MEMORY_SEARCH_SPEC);
         registerSpec(MEMORY_LIST_SPEC);
-        if (interactiveBotMessage) {
+        const preparedProjectId =
+          typeof prepared.metadata?.projectId === 'string' ? prepared.metadata.projectId : undefined;
+        if (interactiveBotMessage && !isRunInPrivacyIsolatedProject(store, run, preparedProjectId)) {
           registerSpec(PROPOSE_MEMORY_SPEC);
           registerSpec(FORGET_MEMORY_SPEC);
         }

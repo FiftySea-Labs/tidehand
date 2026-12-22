@@ -437,6 +437,7 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
     ...(immutableDirs ? { immutableDirs } : {}),
     ...(pinnedFiles ? { pinnedFiles } : {}),
     ...(typeof raw.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: raw.autoRolloverEnabled } : {}),
+    ...(typeof raw.privacyIsolated === 'boolean' ? { privacyIsolated: raw.privacyIsolated } : {}),
     ...(safeActions ? { actions: safeActions } : {}),
   };
 }
@@ -693,4 +694,59 @@ export function buildProjectConfigBundle(
     ...(automationsRes.data ? { automations: automationsRes.data } : {}),
     memoryFiles,
   };
+}
+
+/**
+ * Applies validated `projects.update` manifest-backed fields atomically onto `.tidehand/project.json`.
+ */
+export function patchProjectManifestForUpdate(params: {
+  rootPath: string;
+  patch: Record<string, unknown>;
+  nextName: string;
+  nextIcon?: string;
+  nextColor?: string;
+  hasPrivacyPatch: boolean;
+  nextPrivacyIsolated?: boolean;
+  hasInboxDirPatch: boolean;
+  validatedInboxDir?: string;
+}): void {
+  const { patch } = params;
+  if (
+    patch.immutableDirs === undefined &&
+    patch.pinnedFiles === undefined &&
+    patch.actions === undefined &&
+    patch.assetsDir === undefined &&
+    patch.propertySchemas === undefined &&
+    patch.icon === undefined &&
+    patch.color === undefined &&
+    patch.name === undefined &&
+    typeof patch.autoRolloverEnabled !== 'boolean' &&
+    !params.hasPrivacyPatch &&
+    !params.hasInboxDirPatch
+  ) {
+    return;
+  }
+  const loaded = readProjectManifest(params.rootPath);
+  if (loaded.corruptError || loaded.readOnlyHigherVersion) return;
+  const nextManifest: Partial<ProjectManifestV1> = {
+    ...(loaded.data ?? {}),
+    name: params.nextName,
+    ...(params.nextIcon !== undefined ? { icon: params.nextIcon } : {}),
+    ...(params.nextColor !== undefined ? { color: params.nextColor } : {}),
+    ...(typeof patch.assetsDir === 'string' ? { assetsDir: normalizeProjectRelPath(patch.assetsDir) } : {}),
+    ...(patch.propertySchemas && typeof patch.propertySchemas === 'object'
+      ? { propertySchemas: patch.propertySchemas as ProjectManifestV1['propertySchemas'] }
+      : {}),
+    ...(Array.isArray(patch.immutableDirs)
+      ? { immutableDirs: patch.immutableDirs.filter((d): d is string => typeof d === 'string') }
+      : {}),
+    ...(Array.isArray(patch.pinnedFiles)
+      ? { pinnedFiles: patch.pinnedFiles.filter((f): f is string => typeof f === 'string') }
+      : {}),
+    ...(typeof patch.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: patch.autoRolloverEnabled } : {}),
+    ...(params.hasPrivacyPatch ? { privacyIsolated: params.nextPrivacyIsolated } : {}),
+    ...(Array.isArray(patch.actions) ? { actions: patch.actions as ProjectManifestV1['actions'] } : {}),
+    ...(params.hasInboxDirPatch ? { inboxDir: params.validatedInboxDir } : {}),
+  };
+  writeProjectManifest(params.rootPath, nextManifest, loaded.sha256);
 }

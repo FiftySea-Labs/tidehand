@@ -18,15 +18,17 @@ import {
   type ProjectConfigBundle,
   type ProjectEntityKind,
   type ProjectFsDeltaEvent,
-  type ProjectManifestV1,
   type ProjectRecord,
 } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import {
+  findNonOwnerPrincipalsSharingProject,
+  reconcileSharesOnEnablePrivacyIsolated,
+} from '../../policy/project-privacy';
+import {
   collapseGitWorktreeRoot,
   detectProjectSyncEnvironment,
   isPathInExcludedSubdir,
-  normalizeProjectRelPath,
 } from '../../policy/project-scope';
 import {
   createRemoteAclStore,
@@ -71,6 +73,7 @@ import {
   buildProjectConfigBundle,
   consentRecordId,
   evaluateProjectAutomationsConsent,
+  patchProjectManifestForUpdate,
   projectMetadataDirPath,
   readProjectManifest,
   validateInboxDirInput,
@@ -86,6 +89,7 @@ import {
   restoreRejectedProjectMemoryProposal,
 } from './memory-proposals';
 import { createProjectRemoteAdminHandlers } from './remote-admin-handlers';
+import { searchProjectForMcp } from './search-tool';
 import { createProjectSearchAndMediaHandlers } from './search-media-handlers';
 import type { TranscribeProjectAudioOptions } from './audio-transcribe';
 import { createProjectWatcher } from './watcher';
@@ -455,6 +459,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     const immutableDirs = Array.isArray(input.immutableDirs)
       ? input.immutableDirs.filter((d): d is string => typeof d === 'string')
       : undefined;
+    const explicitPrivacyIsolated = typeof input.privacyIsolated === 'boolean' ? input.privacyIsolated : undefined;
     const scaffolded = scaffoldProjectTemplate({
       rootPath,
       templateId,
@@ -463,7 +468,10 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       icon,
       color,
       immutableDirs,
+      ...(explicitPrivacyIsolated !== undefined ? { privacyIsolated: explicitPrivacyIsolated } : {}),
     });
+    const privacyIsolated =
+      explicitPrivacyIsolated !== undefined ? explicitPrivacyIsolated : scaffolded.privacyIsolated === true;
 
     const record: ProjectRecord = {
       id: `prj_${randomUUID()}`,
@@ -479,6 +487,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       memberBotIds,
       groupChatIds,
       flowIds,
+      ...(privacyIsolated ? { privacyIsolated: true } : {}),
       archived: false,
       lastActivityAt: now,
       createdAt: now,
@@ -501,13 +510,18 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
 
     const patch = (input.patch && typeof input.patch === 'object' ? input.patch : input) as Data;
     if (!isOwner) {
-      if (Object.hasOwn(patch, 'extraReadPaths') || Object.hasOwn(input, 'extraReadPaths')) {
-        throw new HostError('FORBIDDEN', { field: 'extraReadPaths' });
-      }
-      if (Object.hasOwn(patch, 'immutableDirs') || Object.hasOwn(input, 'immutableDirs')) {
-        throw new HostError('FORBIDDEN', { field: 'immutableDirs' });
+      for (const ownerField of ['extraReadPaths', 'immutableDirs', 'privacyIsolated'] as const) {
+        if (Object.hasOwn(patch, ownerField) || Object.hasOwn(input, ownerField)) {
+          throw new HostError('FORBIDDEN', { field: ownerField });
+        }
       }
     }
+    const hasPrivacyPatch = typeof patch.privacyIsolated === 'boolean';
+    const nextPrivacyIsolated = hasPrivacyPatch ? (patch.privacyIsolated as boolean) : current.privacyIsolated;
+    const enablingPrivacyIsolated = nextPrivacyIsolated === true && current.privacyIsolated !== true;
+    const revokeExistingShares = input.revokeExistingShares === true || patch.revokeExistingShares === true;
+    const confirmKeepExistingShares =
+      input.confirmKeepExistingShares === true || patch.confirmKeepExistingShares === true;
     const nextName =
       patch.name !== undefined
         ? text(patch.name, 'name', MAX_PROJECT_NAME_CHARS).replace(/\s+/g, ' ').trim()
@@ -527,46 +541,36 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     }
 
     const nextMemberBots = [...new Set([nextLeadBotId, ...current.memberBotIds])];
-
     const hasInboxDirPatch = Object.hasOwn(patch, 'inboxDir');
     const validatedInboxDir = hasInboxDirPatch ? validateInboxDirInput(patch.inboxDir) : undefined;
-
-    if (
-      patch.immutableDirs !== undefined ||
-      patch.pinnedFiles !== undefined ||
-      patch.actions !== undefined ||
-      patch.assetsDir !== undefined ||
-      patch.propertySchemas !== undefined ||
-      patch.icon !== undefined ||
-      patch.color !== undefined ||
-      patch.name !== undefined ||
-      typeof patch.autoRolloverEnabled === 'boolean' ||
-      hasInboxDirPatch
-    ) {
-      const loaded = readProjectManifest(current.rootPath);
-      if (!loaded.corruptError && !loaded.readOnlyHigherVersion) {
-        const nextManifest: Partial<ProjectManifestV1> = {
-          ...(loaded.data ?? {}),
-          name: nextName,
-          ...(nextIcon !== undefined ? { icon: nextIcon } : {}),
-          ...(nextColor !== undefined ? { color: nextColor } : {}),
-          ...(typeof patch.assetsDir === 'string' ? { assetsDir: normalizeProjectRelPath(patch.assetsDir) } : {}),
-          ...(patch.propertySchemas && typeof patch.propertySchemas === 'object'
-            ? { propertySchemas: patch.propertySchemas as ProjectManifestV1['propertySchemas'] }
-            : {}),
-          ...(Array.isArray(patch.immutableDirs)
-            ? { immutableDirs: patch.immutableDirs.filter((d): d is string => typeof d === 'string') }
-            : {}),
-          ...(Array.isArray(patch.pinnedFiles)
-            ? { pinnedFiles: patch.pinnedFiles.filter((f): f is string => typeof f === 'string') }
-            : {}),
-          ...(typeof patch.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: patch.autoRolloverEnabled } : {}),
-          ...(Array.isArray(patch.actions) ? { actions: patch.actions as ProjectManifestV1['actions'] } : {}),
-          ...(hasInboxDirPatch ? { inboxDir: validatedInboxDir } : {}),
-        };
-        writeProjectManifest(current.rootPath, nextManifest, loaded.sha256);
+    const fullAclStore = enablingPrivacyIsolated
+      ? 'listPrincipals' in aclStore && 'savePrincipal' in aclStore
+        ? (aclStore as RemoteAclStore)
+        : createRemoteAclStore(store)
+      : undefined;
+    if (enablingPrivacyIsolated && !revokeExistingShares && !confirmKeepExistingShares && fullAclStore) {
+      const shared = findNonOwnerPrincipalsSharingProject(fullAclStore.listPrincipals(), current.id);
+      if (shared.length > 0) {
+        throw new HostError('PROJECT_PRIVACY_ISOLATED_HAS_ACTIVE_SHARES', {
+          projectId: current.id,
+          projectName: current.name,
+          sharedPrincipalIds: shared.map((p) => p.id),
+          sharedPrincipalNames: shared.map((p) => p.displayName),
+        });
       }
     }
+
+    patchProjectManifestForUpdate({
+      rootPath: current.rootPath,
+      patch,
+      nextName,
+      nextIcon,
+      nextColor,
+      hasPrivacyPatch,
+      nextPrivacyIsolated,
+      hasInboxDirPatch,
+      validatedInboxDir,
+    });
 
     const now = nowFn();
     const updated: ProjectRecord = {
@@ -578,10 +582,24 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       extraReadPaths: nextExtraReadPaths,
       leadBotId: nextLeadBotId,
       memberBotIds: nextMemberBots,
+      ...(nextPrivacyIsolated ? { privacyIsolated: true } : { privacyIsolated: undefined }),
       syncEnvFlags: detectProjectSyncEnvironment(current.rootPath),
       updatedAt: now,
     };
-    store.put<ProjectRecord>(STORE_TABLES.projects, updated);
+    if (!updated.privacyIsolated) delete updated.privacyIsolated;
+    let revokedPrincipalIds: string[] = [];
+    store.transaction(() => {
+      if (enablingPrivacyIsolated && fullAclStore) {
+        revokedPrincipalIds = reconcileSharesOnEnablePrivacyIsolated({
+          project: current,
+          aclStore: fullAclStore,
+          revokeExistingShares,
+          confirmKeepExistingShares,
+        });
+      }
+      store.put<ProjectRecord>(STORE_TABLES.projects, updated);
+    });
+    for (const revokedId of revokedPrincipalIds) options.onAclChanged?.(revokedId);
     notify();
     return updated;
   }
@@ -1168,32 +1186,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       kinds?: string[];
       limit: number;
       excludedSubdirs?: string[];
-    }) => {
-      const project = store.get<ProjectRecord>(STORE_TABLES.projects, params.projectId);
-      if (!project || project.archived) return [];
-      const validKinds = params.kinds?.filter(
-        (k): k is import('../../../shared/projects').ProjectSearchKind =>
-          k === 'all' || k === 'md' || k === 'pdf' || k === 'media' || k === 'sheet' || k === 'code',
-      );
-      const result = projectIndexer.search({
-        project,
-        query: params.query,
-        ...(validKinds && validKinds.length > 0 ? { kinds: validKinds } : {}),
-        limit: params.limit,
-        excludedSubdirs: params.excludedSubdirs,
-      });
-      return result.files.map((f) => {
-        const kind =
-          f.ext === '.md' || f.ext === '.markdown' || f.ext === '.txt'
-            ? 'md'
-            : f.ext === '.pdf'
-              ? 'pdf'
-              : f.ext === '.csv' || f.ext === '.tsv' || f.ext === '.xlsx' || f.ext === '.xls'
-                ? 'sheet'
-                : 'code';
-        return { relPath: f.relPath, title: f.title, snippet: f.snippet, kind };
-      });
-    },
+    }) => searchProjectForMcp(store, projectIndexer, params),
     handlers,
   };
 }

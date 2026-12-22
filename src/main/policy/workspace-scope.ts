@@ -325,7 +325,9 @@ export function resolveExecutorWorkspace(
         }
       }
     } else {
-      const boundProjects = findAllProjectsForExecutor(store, 'bot', run.request.executor.id);
+      const boundProjects = findAllProjectsForExecutor(store, 'bot', run.request.executor.id, {
+        excludePrivacyIsolated: true,
+      });
       for (const prj of boundProjects) {
         if (workspacePath && isSameCanonicalDir(prj.rootPath, workspacePath)) continue;
         const prjImmutable = readProjectImmutableDirsSync(prj.rootPath);

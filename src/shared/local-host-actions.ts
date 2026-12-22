@@ -10,6 +10,7 @@
  */
 
 export const LOCAL_ALWAYS_PREFIXES = [
+  'appLock.',
   'appearance.',
   'updates.',
   'diagnostics.',

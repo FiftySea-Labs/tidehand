@@ -2,6 +2,7 @@ import { defineMessages } from '../../../message';
 
 export const enMain = defineMessages('main', {
   'main.menu.app': 'TideHand',
+  'main.menu.lockApp': 'Lock TideHand',
   'main.menu.checkUpdates': 'Check for Updates…',
   'main.menu.quit': 'Quit TideHand',
   'main.menu.edit': 'Edit',
@@ -53,6 +54,8 @@ export const enMain = defineMessages('main', {
   'main.notifications.errorReason': 'Error: {error}',
   'main.notifications.inspectErrorDetails': 'Tap to inspect error details.',
   'main.notifications.entityFinished': '{entity} finished.',
+  'main.notifications.lockedRedactedBody': 'Unlock TideHand to view notification.',
+  'main.appLock.unlockReason': 'Unlock TideHand',
   'main.notifications.remotePrivilegeElevatedTitle': 'Remote permission elevated',
   'main.notifications.remotePrivilegeElevatedBot': '{device} elevated BOT "{entity}" ({changes}).',
   'main.notifications.remotePrivilegeElevatedFlow': '{device} elevated Flow "{entity}" ({changes}).',

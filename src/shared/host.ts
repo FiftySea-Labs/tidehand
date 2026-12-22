@@ -933,6 +933,7 @@ export interface TideHandBridge {
       behavior?: import('./settings-places').DesktopBehavior;
       runtime?: import('./model-runtimes').RuntimeStatus;
       appearance?: import('./appearance').AppearanceSnapshot;
+      appLock?: import('./app-lock').AppLockState;
     }) => void,
   ): () => void;
 }

@@ -89,3 +89,45 @@ export function HighRiskGrantModal(props: { pending: PendingHighRiskConfirmation
     </Modal>
   );
 }
+
+/**
+ * Confirmation modal shown when saving a non-owner principal's ACL grants access
+ * to a `privacyIsolated` Project (Fence 7).
+ */
+export function PrivacyIsolatedShareModal(props: {
+  projectName: string;
+  pending?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = usePreferences();
+  return (
+    <Modal
+      title={t('desktop.projects.privacyIsolatedShareConfirmTitle')}
+      class="remote-acl-highrisk-modal"
+      onClose={props.onCancel}
+    >
+      <div class="remote-acl-highrisk-body" data-testid="privacy-isolated-share-confirm-modal">
+        <div class="remote-acl-highrisk-rule">
+          <div class="remote-acl-highrisk-lead">
+            <Icon name="alertCircle" class="remote-acl-highrisk-icon" />
+            <p class="remote-acl-highrisk-copy">
+              {t('desktop.projects.privacyIsolatedShareConfirmDesc', { name: props.projectName })}
+            </p>
+          </div>
+        </div>
+        <footer class="remote-acl-highrisk-footer">
+          <Action onClick={props.onCancel}>{t('common.action.cancel')}</Action>
+          <Action
+            neutral
+            disabled={props.pending}
+            onClick={() => props.onConfirm()}
+            data-testid="privacy-isolated-share-confirm-btn"
+          >
+            {t('desktop.projects.privacyIsolatedShareConfirmAction')}
+          </Action>
+        </footer>
+      </div>
+    </Modal>
+  );
+}

@@ -206,6 +206,7 @@ export function MobileProjectStudioOverlays(props: {
         theme={theme}
         language={language}
         detail={detail}
+        isOwner={props.isOwner}
         supportsV2={props.supportsV2}
         supportsV3={props.supportsV3}
         allBots={props.bots}
