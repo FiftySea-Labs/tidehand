@@ -183,6 +183,8 @@ export interface ProjectFileFtsEntry {
   title: string;
   frontmatterText: string;
   body: string;
+  /** 1-based line number where `body` begins in the source file (accounts for stripped YAML frontmatter). */
+  bodyStartLine?: number;
 }
 
 export interface ProjectFileSearchMatch {

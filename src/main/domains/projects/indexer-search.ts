@@ -54,19 +54,28 @@ function resolveRecordDateValue(rec: ProjectFileIndexRecord): string | undefined
 function parseProjectSearchQuery(rawQuery: string): {
   text: string;
   properties: Record<string, string>;
+  propertyClauses: Array<{ key: string; value: string }>;
   dirPrefix?: string;
   ext?: string;
 } {
   const properties: Record<string, string> = {};
+  const propertyClauses: Array<{ key: string; value: string }> = [];
   let dirPrefix: string | undefined;
   let ext: string | undefined;
   const freeTerms: string[] = [];
 
   const tokens = rawQuery.trim().match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
   for (const rawTok of tokens) {
-    const tok = rawTok.replace(/^"|"$/g, '');
+    // Preserve explicit `"quoted phrases"` intact for free-text FTS phrase matching.
+    if (rawTok.startsWith('"') && rawTok.endsWith('"') && rawTok.length >= 2) {
+      freeTerms.push(rawTok);
+      continue;
+    }
+    const tok = rawTok;
     if (tok.startsWith('#') && tok.length > 1) {
-      properties.tag = tok.slice(1);
+      const tagVal = tok.slice(1);
+      properties.tag = tagVal;
+      propertyClauses.push({ key: 'tag', value: tagVal });
       continue;
     }
     const colon = tok.indexOf(':');
@@ -83,18 +92,19 @@ function parseProjectSearchQuery(rawQuery: string): {
         ext = v.startsWith('.') ? v.toLowerCase() : `.${v.toLowerCase()}`;
       } else {
         properties[k] = v;
+        propertyClauses.push({ key: k, value: v });
       }
       continue;
     }
-    freeTerms.push(tok);
+    freeTerms.push(rawTok);
   }
 
-  return { text: freeTerms.join(' ').trim(), properties, dirPrefix, ext };
+  return { text: freeTerms.join(' ').trim(), properties, propertyClauses, dirPrefix, ext };
 }
 
 function matchesPropertyFilters(
   rec: ProjectFileIndexRecord,
-  filters: Record<string, string>,
+  clauses: ReadonlyArray<{ key: string; value: string }>,
   dateFrom?: string,
   dateTo?: string,
 ): boolean {
@@ -115,9 +125,8 @@ function matchesPropertyFilters(
     }
   }
 
-  const entries = Object.entries(filters);
-  if (entries.length === 0) return true;
-  for (const [filterKey, expected] of entries) {
+  if (clauses.length === 0) return true;
+  for (const { key: filterKey, value: expected } of clauses) {
     const keyLower = filterKey.toLowerCase();
     const needle = expected.toLowerCase();
     if (keyLower === 'tag' || keyLower === 'tags') {
@@ -226,6 +235,10 @@ export function searchProject(
     ...parsed.properties,
     ...(params.properties ?? {}),
   };
+  const effectivePropClauses: Array<{ key: string; value: string }> = [
+    ...parsed.propertyClauses,
+    ...Object.entries(params.properties ?? {}).map(([key, value]) => ({ key, value })),
+  ];
   const limit = Math.max(1, Math.min(100, Math.floor(params.limit ?? 30)));
   const excludedSubdirs = params.excludedSubdirs ?? [];
 
@@ -285,7 +298,7 @@ export function searchProject(
     const ext = (rec.ext || extname(rec.relPath)).toLowerCase();
     if (effectiveExt && ext !== effectiveExt) continue;
     if (!matchesSearchKinds(ext, params.kinds)) continue;
-    if (!matchesPropertyFilters(rec, effectiveProps, params.dateFrom, params.dateTo)) continue;
+    if (!matchesPropertyFilters(rec, effectivePropClauses, params.dateFrom, params.dateTo)) continue;
 
     const name = rec.name ?? basename(rec.relPath);
     const title = rec.title ?? name;

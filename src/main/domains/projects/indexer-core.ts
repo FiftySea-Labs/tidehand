@@ -416,77 +416,6 @@ export function prepareIndexPayload(
         return { action: 'delete' };
       }
     } else {
-      if (isOfficeDoc) {
-        const combinedMtime = Math.max(st.mtimeMs, companionMtimeMs);
-        if (
-          !options.force &&
-          existing &&
-          existing.mtimeMs === combinedMtime &&
-          existing.size === st.size &&
-          existing.sidecarRelPath === companionRel &&
-          existing.sha256
-        ) {
-          return { action: 'skip' };
-        }
-        let sha256 = existing?.sha256;
-        if (
-          st.size <= MAX_OFFICE_READ_BYTES &&
-          (options.force || !existing || existing.mtimeMs !== combinedMtime || existing.size !== st.size || !sha256)
-        ) {
-          sha256 = sha256Buffer(readFileSync(realFile));
-        }
-        const bodyParts: string[] = [];
-        let fm: Record<string, ProjectFrontmatterValue> | undefined;
-        if (companionAbs) {
-          try {
-            const notesText = readFileSync(companionAbs, 'utf8');
-            fm = parseMarkdownFrontmatterYaml(notesText) ?? parseMarkdownFrontmatter(notesText);
-            bodyParts.push(extractFrontmatterSlices(notesText).body);
-          } catch {
-            // Best effort.
-          }
-        }
-        if (sha256 && st.size <= MAX_OFFICE_READ_BYTES) {
-          const officeText = getOrExtractOfficeIndexText({
-            dataRoot: options.dataRoot,
-            projectId: project.id,
-            realFile,
-            ext,
-            sha256,
-          });
-          if (officeText) bodyParts.push(officeText);
-        }
-        const bodyJoined = bodyParts.join('\n\n');
-        const ftsBody = bodyJoined.length > MAX_FTS_BODY_CHARS ? bodyJoined.slice(0, MAX_FTS_BODY_CHARS) : bodyJoined;
-        const recordBody =
-          bodyJoined.length > MAX_RECORD_BODY_CHARS ? bodyJoined.slice(0, MAX_RECORD_BODY_CHARS) : bodyJoined;
-        const fmTokens = flattenFrontmatterTokens(fm) || undefined;
-        const fmFtsText = flattenFrontmatterForFts(fm);
-        const title =
-          typeof fm?.title === 'string' && fm.title.trim() ? fm.title.trim() : name.replace(/\.[^.]+$/, '') || name;
-        const record: ProjectFileIndexRecord = {
-          id: indexRecordId(project.id, cleanRel),
-          projectId: project.id,
-          relPath: cleanRel,
-          name,
-          mtimeMs: combinedMtime,
-          size: st.size,
-          ...(sha256 ? { sha256 } : {}),
-          ext,
-          title,
-          ...(fm ? { frontmatter: fm } : {}),
-          ...(fmTokens ? { frontmatterTokens: fmTokens } : {}),
-          ...(recordBody ? { bodyText: recordBody } : {}),
-          ...(companionRel ? { sidecarRelPath: companionRel } : {}),
-          updatedAt: options.nowMs,
-        };
-        return {
-          action: 'upsert',
-          record,
-          fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: fmFtsText, body: ftsBody },
-        };
-      }
-
       if (!options.force && existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
         return { action: 'skip' };
       }
@@ -499,7 +428,7 @@ export function prepareIndexPayload(
       const fm = isMd ? (parseMarkdownFrontmatterYaml(rawText) ?? parseMarkdownFrontmatter(rawText)) : undefined;
       const title = isMd ? extractTitle(rawText, fm, name) : name;
       const fmTokens = flattenFrontmatterTokens(fm) || undefined;
-      const fmFtsText = flattenFrontmatterForFts(fm);
+      const fmBaseText = flattenFrontmatterForFts(fm);
       const outboundLinks = isMd ? extractMarkdownLinks(rawText) : [];
       const extractedSidecar =
         hasSidecarExtractor && options.dataRoot
@@ -510,12 +439,26 @@ export function prepareIndexPayload(
               nowMs: options.nowMs,
             })
           : undefined;
-      const baseBody = isMd ? extractFrontmatterSlices(rawText).body : isCsv ? sliceCsvHead(rawText) : rawText;
-      const bodyRaw = extractedSidecar?.summaryMarkdown
-        ? `${extractedSidecar.summaryMarkdown}\n\n${baseBody}`
-        : baseBody;
-      const ftsBody = bodyRaw.length > MAX_FTS_BODY_CHARS ? bodyRaw.slice(0, MAX_FTS_BODY_CHARS) : bodyRaw;
-      const recordBody = bodyRaw.length > MAX_RECORD_BODY_CHARS ? bodyRaw.slice(0, MAX_RECORD_BODY_CHARS) : bodyRaw;
+      let baseBody: string;
+      let bodyStartLine = 1;
+      if (isMd) {
+        const sliced = extractFrontmatterSlices(rawText);
+        baseBody = sliced.body;
+        const prefixLen = rawText.length - sliced.body.length;
+        if (prefixLen > 0) {
+          bodyStartLine = rawText.slice(0, prefixLen).split('\n').length;
+        }
+      } else if (isCsv) {
+        baseBody = sliceCsvHead(rawText);
+      } else {
+        baseBody = rawText;
+      }
+      // Keep sidecar summary in `frontmatterText` so source body line numbers remain exact.
+      const fmFtsText = extractedSidecar?.summaryMarkdown
+        ? [fmBaseText, extractedSidecar.summaryMarkdown].filter(Boolean).join('\n\n')
+        : fmBaseText;
+      const ftsBody = baseBody.length > MAX_FTS_BODY_CHARS ? baseBody.slice(0, MAX_FTS_BODY_CHARS) : baseBody;
+      const recordBody = baseBody.length > MAX_RECORD_BODY_CHARS ? baseBody.slice(0, MAX_RECORD_BODY_CHARS) : baseBody;
 
       const record: ProjectFileIndexRecord = {
         id: indexRecordId(project.id, cleanRel),
@@ -536,7 +479,14 @@ export function prepareIndexPayload(
       return {
         action: 'upsert',
         record,
-        fts: { projectId: project.id, relPath: cleanRel, title, frontmatterText: fmFtsText, body: ftsBody },
+        fts: {
+          projectId: project.id,
+          relPath: cleanRel,
+          title,
+          frontmatterText: fmFtsText,
+          body: ftsBody,
+          bodyStartLine,
+        },
       };
     }
   }

@@ -306,13 +306,14 @@ export function ProjectRichPreview(props: {
                             {(row, rowIdx) => (
                               <tr>
                                 <For each={row}>
-                                  {(cell) =>
-                                    block.kind === 'table' && block.hasHeaderRow && rowIdx() === 0 ? (
+                                  {(cell) => (
+                                    <Show
+                                      when={block.kind === 'table' && block.hasHeaderRow && rowIdx() === 0}
+                                      fallback={<td>{cell}</td>}
+                                    >
                                       <th>{cell}</th>
-                                    ) : (
-                                      <td>{cell}</td>
-                                    )
-                                  }
+                                    </Show>
+                                  )}
                                 </For>
                               </tr>
                             )}

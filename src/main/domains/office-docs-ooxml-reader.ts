@@ -1,8 +1,10 @@
 /**
  * Zero-dependency structured OOXML reader for `.docx` and `.pptx` files.
  *
- * Enforces `bounded-zip.ts` archive limits and secret token redaction, and avoids
- * property names stripped by the remote projector (notably never naming fields `headers`).
+ * Enforces `bounded-zip.ts` archive limits, linear O(N) XML tag scanning (immune to
+ * ReDoS backtracking on malformed/unclosed tags), single-pass safe XML entity decoding,
+ * `Object.hasOwn` ZIP entry lookups, and secret token redaction.
+ * Strictly avoids property names stripped by the remote projector (never naming fields `headers`).
  */
 
 import { posix } from 'node:path';
@@ -10,35 +12,188 @@ import { strFromU8 } from 'fflate';
 import { HostError } from '../../shared/host';
 import type { LibraryPreviewDocxBlock } from '../../shared/library';
 import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
+import { redactInlineSecrets } from '../policy/redact';
 
 export const MAX_OFFICE_READ_BYTES = 16 * 1024 * 1024;
 const MAX_OFFICE_ZIP_ENTRIES = 2_000;
 const MAX_OFFICE_ENTRY_BYTES = 32 * 1024 * 1024;
 const MAX_OFFICE_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
 const MAX_OFFICE_COMPRESSION_RATIO = 100;
+const MAX_XML_ELEMENTS_PER_PART = 25_000;
 
-const SECRET_TOKEN_RE =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const NAMED_XML_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  amp: '&',
+});
 
 function redact(text: string): string {
-  return text.replace(SECRET_TOKEN_RE, '[REDACTED]');
+  return redactInlineSecrets(text);
 }
 
-function unescapeXml(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
-      const cp = Number.parseInt(hex, 16);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
-    })
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const cp = Number.parseInt(dec, 10);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
-    })
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+/**
+ * Single-pass XML entity decoder that prevents double-unescaping (e.g. `&#38;lt;` -> `&lt;`,
+ * never `<`) and safely drops invalid/out-of-range/surrogate Unicode code points without throwing.
+ */
+export function unescapeXml(value: string): string {
+  if (!value.includes('&')) return value;
+  return value.replace(/&(?:#x([0-9a-fA-F]{1,8})|#(\d{1,10})|(lt|gt|quot|apos|amp));/g, (full, hex, dec, named) => {
+    if (named) return NAMED_XML_ENTITIES[named] ?? full;
+    const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+    if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      return '';
+    }
+    return String.fromCodePoint(cp);
+  });
+}
+
+function hasOwnZipEntry(files: Record<string, Uint8Array>, key: string, requiredPrefix: string): boolean {
+  if (!key.startsWith(requiredPrefix)) return false;
+  return Object.prototype.hasOwnProperty.call(files, key) && files[key] instanceof Uint8Array;
+}
+
+function isTagNameBoundary(ch: string | undefined): boolean {
+  return !ch || ch === '>' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '/';
+}
+
+/**
+ * Linear O(N) non-backtracking XML element extractor supporting optional nested depth tracking.
+ * Immune to ReDoS on malformed or unclosed XML tags.
+ */
+function extractXmlElements(
+  xml: string,
+  tagName: string,
+  options: { allowNested?: boolean; maxItems?: number } = {},
+): Array<{ attrs: string; inner: string; raw: string }> {
+  const openPrefix = `<${tagName}`;
+  const closeTag = `</${tagName}>`;
+  const maxItems = options.maxItems ?? MAX_XML_ELEMENTS_PER_PART;
+  const allowNested = options.allowNested === true;
+  const out: Array<{ attrs: string; inner: string; raw: string }> = [];
+  const len = xml.length;
+  let pos = 0;
+
+  while (pos < len && out.length < maxItems) {
+    const start = xml.indexOf(openPrefix, pos);
+    if (start < 0) break;
+    if (!isTagNameBoundary(xml[start + openPrefix.length])) {
+      pos = start + openPrefix.length;
+      continue;
+    }
+    const openEnd = xml.indexOf('>', start + openPrefix.length);
+    if (openEnd < 0) break;
+    const attrs = xml.slice(start + openPrefix.length, openEnd);
+    if (xml[openEnd - 1] === '/') {
+      out.push({ attrs: attrs.slice(0, -1), inner: '', raw: xml.slice(start, openEnd + 1) });
+      pos = openEnd + 1;
+      continue;
+    }
+
+    if (!allowNested) {
+      const closeIdx = xml.indexOf(closeTag, openEnd + 1);
+      if (closeIdx < 0) break;
+      const end = closeIdx + closeTag.length;
+      out.push({ attrs, inner: xml.slice(openEnd + 1, closeIdx), raw: xml.slice(start, end) });
+      pos = end;
+      continue;
+    }
+
+    let depth = 1;
+    let cursor = openEnd + 1;
+    let matchedClose = -1;
+    while (depth > 0 && cursor < len) {
+      const nextOpen = xml.indexOf(openPrefix, cursor);
+      const nextClose = xml.indexOf(closeTag, cursor);
+      if (nextClose < 0) {
+        cursor = len;
+        break;
+      }
+      if (nextOpen >= 0 && nextOpen < nextClose) {
+        if (isTagNameBoundary(xml[nextOpen + openPrefix.length])) {
+          const nestedEnd = xml.indexOf('>', nextOpen + openPrefix.length);
+          if (nestedEnd < 0) {
+            cursor = len;
+            break;
+          }
+          if (xml[nestedEnd - 1] !== '/') depth += 1;
+          cursor = nestedEnd + 1;
+        } else {
+          cursor = nextOpen + openPrefix.length;
+        }
+      } else {
+        depth -= 1;
+        if (depth === 0) matchedClose = nextClose;
+        cursor = nextClose + closeTag.length;
+      }
+    }
+    if (matchedClose < 0) break;
+    out.push({ attrs, inner: xml.slice(openEnd + 1, matchedClose), raw: xml.slice(start, cursor) });
+    pos = cursor;
+  }
+
+  return out;
+}
+
+/**
+ * Removes all occurrences of `<tagName>...</tagName>` linearly in O(N) time without regex backtracking.
+ */
+function stripXmlElements(xml: string, tagName: string): string {
+  const openPrefix = `<${tagName}`;
+  const closeTag = `</${tagName}>`;
+  const parts: string[] = [];
+  const len = xml.length;
+  let pos = 0;
+  let copyFrom = 0;
+
+  while (pos < len) {
+    const start = xml.indexOf(openPrefix, pos);
+    if (start < 0) break;
+    if (!isTagNameBoundary(xml[start + openPrefix.length])) {
+      pos = start + openPrefix.length;
+      continue;
+    }
+    const openEnd = xml.indexOf('>', start + openPrefix.length);
+    if (openEnd < 0) break;
+    if (xml[openEnd - 1] === '/') {
+      parts.push(xml.slice(copyFrom, start));
+      pos = openEnd + 1;
+      copyFrom = pos;
+      continue;
+    }
+    let depth = 1;
+    let cursor = openEnd + 1;
+    while (depth > 0 && cursor < len) {
+      const nextOpen = xml.indexOf(openPrefix, cursor);
+      const nextClose = xml.indexOf(closeTag, cursor);
+      if (nextClose < 0) {
+        cursor = len;
+        break;
+      }
+      if (nextOpen >= 0 && nextOpen < nextClose) {
+        if (isTagNameBoundary(xml[nextOpen + openPrefix.length])) {
+          const nestedEnd = xml.indexOf('>', nextOpen + openPrefix.length);
+          if (nestedEnd < 0) {
+            cursor = len;
+            break;
+          }
+          if (xml[nestedEnd - 1] !== '/') depth += 1;
+          cursor = nestedEnd + 1;
+        } else {
+          cursor = nextOpen + openPrefix.length;
+        }
+      } else {
+        depth -= 1;
+        cursor = nextClose + closeTag.length;
+      }
+    }
+    parts.push(xml.slice(copyFrom, start));
+    pos = cursor;
+    copyFrom = cursor;
+  }
+  if (copyFrom < len) parts.push(xml.slice(copyFrom));
+  return parts.join('');
 }
 
 function extractBoundedOfficeZip(
@@ -108,11 +263,12 @@ export interface DocxParsedDocument {
 function parseDocxHeadingStyleMap(stylesXml: string | undefined): Map<string, 1 | 2 | 3 | 4 | 5 | 6> {
   const map = new Map<string, 1 | 2 | 3 | 4 | 5 | 6>();
   if (!stylesXml) return map;
-  for (const styleMatch of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)) {
-    const styleId = styleMatch[1]!;
-    const body = styleMatch[2]!;
-    const nameMatch = /<w:name\b[^>]*w:val="([^"]+)"/i.exec(body);
-    const outlineMatch = /<w:outlineLvl\b[^>]*w:val="(\d+)"/i.exec(body);
+  for (const styleEl of extractXmlElements(stylesXml, 'w:style', { maxItems: 2_000 })) {
+    const idMatch = /\bw:styleId="([^"]+)"/.exec(styleEl.attrs);
+    if (!idMatch?.[1]) continue;
+    const styleId = idMatch[1];
+    const nameMatch = /<w:name\b[^>]*w:val="([^"]+)"/i.exec(styleEl.inner);
+    const outlineMatch = /<w:outlineLvl\b[^>]*w:val="(\d+)"/i.exec(styleEl.inner);
     let level: number | undefined;
     if (outlineMatch?.[1]) {
       level = Number.parseInt(outlineMatch[1], 10) + 1;
@@ -149,12 +305,43 @@ function detectHeadingLevel(
 }
 
 function extractWordParagraphText(pXml: string): string {
-  // Preserve tabs and line breaks while extracting all `<w:t>` runs.
-  const normalized = pXml.replace(/<w:tab\b[^>]*\/>/g, '\t').replace(/<w:(?:br|cr)\b[^>]*\/>/g, '\n');
   const chunks: string[] = [];
-  for (const m of normalized.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>|\n|\t/g)) {
-    if (m[0] === '\n' || m[0] === '\t') chunks.push(m[0]);
-    else chunks.push(unescapeXml(m[1]!));
+  const len = pXml.length;
+  let pos = 0;
+  while (pos < len) {
+    const nextLt = pXml.indexOf('<w:', pos);
+    if (nextLt < 0) break;
+    if (pXml.startsWith('<w:t', nextLt) && isTagNameBoundary(pXml[nextLt + 4])) {
+      const openEnd = pXml.indexOf('>', nextLt + 4);
+      if (openEnd < 0) break;
+      if (pXml[openEnd - 1] === '/') {
+        pos = openEnd + 1;
+        continue;
+      }
+      const closeIdx = pXml.indexOf('</w:t>', openEnd + 1);
+      if (closeIdx < 0) break;
+      chunks.push(unescapeXml(pXml.slice(openEnd + 1, closeIdx)));
+      pos = closeIdx + 6;
+      continue;
+    }
+    if (pXml.startsWith('<w:tab', nextLt) && isTagNameBoundary(pXml[nextLt + 6])) {
+      const openEnd = pXml.indexOf('>', nextLt + 6);
+      if (openEnd < 0) break;
+      chunks.push('\t');
+      pos = openEnd + 1;
+      continue;
+    }
+    if (
+      (pXml.startsWith('<w:br', nextLt) && isTagNameBoundary(pXml[nextLt + 5])) ||
+      (pXml.startsWith('<w:cr', nextLt) && isTagNameBoundary(pXml[nextLt + 5]))
+    ) {
+      const openEnd = pXml.indexOf('>', nextLt + 5);
+      if (openEnd < 0) break;
+      chunks.push('\n');
+      pos = openEnd + 1;
+      continue;
+    }
+    pos = nextLt + 3;
   }
   return redact(chunks.join(''))
     .replace(/[ \t]+\n/g, '\n')
@@ -163,12 +350,12 @@ function extractWordParagraphText(pXml: string): string {
 
 function parseDocxTableXml(tblXml: string): string[][] {
   const rows: string[][] = [];
-  for (const trMatch of tblXml.matchAll(/<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g)) {
+  for (const tr of extractXmlElements(tblXml, 'w:tr', { allowNested: true, maxItems: 2_000 })) {
     const cells: string[] = [];
-    for (const tcMatch of trMatch[1]!.matchAll(/<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/g)) {
+    for (const tc of extractXmlElements(tr.inner, 'w:tc', { allowNested: true, maxItems: 200 })) {
       const cellLines: string[] = [];
-      for (const pMatch of tcMatch[1]!.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
-        const line = extractWordParagraphText(pMatch[1]!);
+      for (const p of extractXmlElements(tc.inner, 'w:p', { allowNested: true, maxItems: 500 })) {
+        const line = extractWordParagraphText(p.inner);
         if (line) cellLines.push(line);
       }
       cells.push(cellLines.join(' ').replace(/\s+/g, ' ').trim());
@@ -183,18 +370,17 @@ function parseDocxTableXml(tblXml: string): string[][] {
 function parseDocxComments(xml: string | undefined): Array<{ author?: string; text: string }> {
   if (!xml) return [];
   const out: Array<{ author?: string; text: string }> = [];
-  for (const cMatch of xml.matchAll(/<w:comment\b([^>]*)>([\s\S]*?)<\/w:comment>/g)) {
-    const attrs = cMatch[1] ?? '';
-    const authorMatch = /\bw:author="([^"]+)"/.exec(attrs);
+  for (const c of extractXmlElements(xml, 'w:comment', { maxItems: 1_000 })) {
+    const authorMatch = /\bw:author="([^"]+)"/.exec(c.attrs);
     const lines: string[] = [];
-    for (const pMatch of cMatch[2]!.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
-      const line = extractWordParagraphText(pMatch[1]!);
+    for (const p of extractXmlElements(c.inner, 'w:p', { maxItems: 200 })) {
+      const line = extractWordParagraphText(p.inner);
       if (line) lines.push(line);
     }
     const text = lines.join(' ').trim();
     if (text) {
       out.push({
-        ...(authorMatch?.[1] ? { author: unescapeXml(authorMatch[1]) } : {}),
+        ...(authorMatch?.[1] ? { author: redact(unescapeXml(authorMatch[1])) } : {}),
         text,
       });
     }
@@ -205,12 +391,11 @@ function parseDocxComments(xml: string | undefined): Array<{ author?: string; te
 function parseDocxFootnotes(xml: string | undefined): string[] {
   if (!xml) return [];
   const out: string[] = [];
-  for (const fMatch of xml.matchAll(/<w:footnote\b([^>]*)>([\s\S]*?)<\/w:footnote>/g)) {
-    const attrs = fMatch[1] ?? '';
-    if (/\bw:type="(?:separator|continuationSeparator)"/i.test(attrs)) continue;
+  for (const f of extractXmlElements(xml, 'w:footnote', { maxItems: 1_000 })) {
+    if (/\bw:type="(?:separator|continuationSeparator)"/i.test(f.attrs)) continue;
     const lines: string[] = [];
-    for (const pMatch of fMatch[2]!.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
-      const line = extractWordParagraphText(pMatch[1]!);
+    for (const p of extractXmlElements(f.inner, 'w:p', { maxItems: 200 })) {
+      const line = extractWordParagraphText(p.inner);
       if (line) lines.push(line);
     }
     const text = lines.join(' ').trim();
@@ -219,16 +404,12 @@ function parseDocxFootnotes(xml: string | undefined): string[] {
   return out;
 }
 
-/**
- * Walks top-level `<w:p>` and `<w:tbl>` children inside `<w:body>` in document order
- * so table cells are never duplicated as loose paragraphs.
- */
 function extractTopLevelDocxBodyElements(bodyXml: string): Array<{ tag: 'p' | 'tbl'; xml: string }> {
   const out: Array<{ tag: 'p' | 'tbl'; xml: string }> = [];
   let pos = 0;
   const len = bodyXml.length;
 
-  while (pos < len) {
+  while (pos < len && out.length < MAX_XML_ELEMENTS_PER_PART) {
     const nextP = bodyXml.indexOf('<w:p', pos);
     const nextTbl = bodyXml.indexOf('<w:tbl', pos);
     let start = -1;
@@ -244,28 +425,17 @@ function extractTopLevelDocxBodyElements(bodyXml: string): Array<{ tag: 'p' | 't
     }
 
     const openPrefix = tag === 'p' ? '<w:p' : '<w:tbl';
-    const nextChar = bodyXml[start + openPrefix.length];
-    if (
-      nextChar &&
-      nextChar !== '>' &&
-      nextChar !== ' ' &&
-      nextChar !== '\t' &&
-      nextChar !== '\r' &&
-      nextChar !== '\n' &&
-      nextChar !== '/'
-    ) {
+    if (!isTagNameBoundary(bodyXml[start + openPrefix.length])) {
       pos = start + openPrefix.length;
       continue;
     }
-
-    const openEnd = bodyXml.indexOf('>', start);
+    const openEnd = bodyXml.indexOf('>', start + openPrefix.length);
     if (openEnd < 0) break;
     if (bodyXml[openEnd - 1] === '/') {
       pos = openEnd + 1;
       continue;
     }
 
-    // Find matching closing tag accounting for nested tables/paragraphs.
     const closeTag = tag === 'p' ? '</w:p>' : '</w:tbl>';
     let depth = 1;
     let cursor = openEnd + 1;
@@ -277,13 +447,14 @@ function extractTopLevelDocxBodyElements(bodyXml: string): Array<{ tag: 'p' | 't
         break;
       }
       if (nextOpen >= 0 && nextOpen < nextClose) {
-        const ch = bodyXml[nextOpen + openPrefix.length];
-        if (!ch || ch === '>' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '/') {
-          const nestedEnd = bodyXml.indexOf('>', nextOpen);
-          if (nestedEnd >= 0 && bodyXml[nestedEnd - 1] !== '/') {
-            depth += 1;
+        if (isTagNameBoundary(bodyXml[nextOpen + openPrefix.length])) {
+          const nestedEnd = bodyXml.indexOf('>', nextOpen + openPrefix.length);
+          if (nestedEnd < 0) {
+            cursor = len;
+            break;
           }
-          cursor = nestedEnd >= 0 ? nestedEnd + 1 : nextOpen + openPrefix.length;
+          if (bodyXml[nestedEnd - 1] !== '/') depth += 1;
+          cursor = nestedEnd + 1;
         } else {
           cursor = nextOpen + openPrefix.length;
         }
@@ -314,16 +485,17 @@ export function parseDocxDocument(
       name === 'word/comments.xml' ||
       name === 'word/footnotes.xml',
   );
-  const docBuf = files['word/document.xml'];
-  if (!docBuf) {
+  if (!hasOwnZipEntry(files, 'word/document.xml', 'word/')) {
     throw new HostError('INVALID_DOCUMENT', { reason: 'DOCX archive is missing word/document.xml.' });
   }
-  const docXml = strFromU8(docBuf);
-  const stylesXml = files['word/styles.xml'] ? strFromU8(files['word/styles.xml']) : undefined;
+  const docXml = strFromU8(files['word/document.xml']!);
+  const stylesXml = hasOwnZipEntry(files, 'word/styles.xml', 'word/')
+    ? strFromU8(files['word/styles.xml']!)
+    : undefined;
   const styleMap = parseDocxHeadingStyleMap(stylesXml);
 
-  const bodyMatch = /<w:body\b[^>]*>([\s\S]*?)<\/w:body>/i.exec(docXml);
-  const bodyXml = bodyMatch?.[1] ?? docXml;
+  const bodyEl = extractXmlElements(docXml, 'w:body', { maxItems: 1 })[0];
+  const bodyXml = bodyEl?.inner ?? docXml;
   const elements = extractTopLevelDocxBodyElements(bodyXml);
 
   const blocks: DocxStructuredBlock[] = [];
@@ -363,8 +535,8 @@ export function parseDocxDocument(
   }
 
   let commentCount = 0;
-  if (includeComments && files['word/comments.xml']) {
-    const comments = parseDocxComments(strFromU8(files['word/comments.xml']));
+  if (includeComments && hasOwnZipEntry(files, 'word/comments.xml', 'word/')) {
+    const comments = parseDocxComments(strFromU8(files['word/comments.xml']!));
     commentCount = comments.length;
     for (const c of comments) {
       blocks.push({ kind: 'comment', ...(c.author ? { author: c.author } : {}), text: c.text });
@@ -372,8 +544,8 @@ export function parseDocxDocument(
     }
   }
 
-  if (files['word/footnotes.xml']) {
-    const footnotes = parseDocxFootnotes(strFromU8(files['word/footnotes.xml']));
+  if (hasOwnZipEntry(files, 'word/footnotes.xml', 'word/')) {
+    const footnotes = parseDocxFootnotes(strFromU8(files['word/footnotes.xml']!));
     for (let i = 0; i < footnotes.length; i++) {
       const text = footnotes[i]!;
       blocks.push({ kind: 'paragraph', text: `[Footnote ${i + 1}] ${text}` });
@@ -442,11 +614,10 @@ export interface PptxParsedPresentation {
 function parseRelsMap(relsXml: string | undefined): Map<string, { target: string; type: string }> {
   const map = new Map<string, { target: string; type: string }>();
   if (!relsXml) return map;
-  for (const relMatch of relsXml.matchAll(/<Relationship\b([^>]+)\/?>/gi)) {
-    const attrs = relMatch[1] ?? '';
-    const id = /\bId="([^"]+)"/.exec(attrs)?.[1];
-    const target = /\bTarget="([^"]+)"/.exec(attrs)?.[1];
-    const type = /\bType="([^"]+)"/.exec(attrs)?.[1] ?? '';
+  for (const rel of extractXmlElements(relsXml, 'Relationship', { maxItems: 4_000 })) {
+    const id = /\bId="([^"]+)"/.exec(rel.attrs)?.[1];
+    const target = /\bTarget="([^"]+)"/.exec(rel.attrs)?.[1];
+    const type = /\bType="([^"]+)"/.exec(rel.attrs)?.[1] ?? '';
     if (id && target) {
       map.set(id, { target, type });
     }
@@ -461,25 +632,47 @@ function resolveZipRelTarget(baseDir: string, target: string): string {
 }
 
 function extractDrawingParagraphText(pXml: string): string {
-  const normalized = pXml.replace(/<a:br\b[^>]*\/>/g, '\n');
   const chunks: string[] = [];
-  for (const m of normalized.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>|\n/g)) {
-    if (m[0] === '\n') chunks.push('\n');
-    else chunks.push(unescapeXml(m[1]!));
+  const len = pXml.length;
+  let pos = 0;
+  while (pos < len) {
+    const nextLt = pXml.indexOf('<a:', pos);
+    if (nextLt < 0) break;
+    if (pXml.startsWith('<a:t', nextLt) && isTagNameBoundary(pXml[nextLt + 4])) {
+      const openEnd = pXml.indexOf('>', nextLt + 4);
+      if (openEnd < 0) break;
+      if (pXml[openEnd - 1] === '/') {
+        pos = openEnd + 1;
+        continue;
+      }
+      const closeIdx = pXml.indexOf('</a:t>', openEnd + 1);
+      if (closeIdx < 0) break;
+      chunks.push(unescapeXml(pXml.slice(openEnd + 1, closeIdx)));
+      pos = closeIdx + 6;
+      continue;
+    }
+    if (pXml.startsWith('<a:br', nextLt) && isTagNameBoundary(pXml[nextLt + 5])) {
+      const openEnd = pXml.indexOf('>', nextLt + 5);
+      if (openEnd < 0) break;
+      chunks.push('\n');
+      pos = openEnd + 1;
+      continue;
+    }
+    pos = nextLt + 3;
   }
   return redact(chunks.join('')).trim();
 }
 
 function extractPptxTables(slideXml: string): string[][][] {
   const tables: string[][][] = [];
-  for (const tblMatch of slideXml.matchAll(/<a:tbl\b[^>]*>([\s\S]*?)<\/a:tbl>/g)) {
+  for (const tbl of extractXmlElements(slideXml, 'a:tbl', { allowNested: true, maxItems: 100 })) {
     const rows: string[][] = [];
-    for (const trMatch of tblMatch[1]!.matchAll(/<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g)) {
+    for (const tr of extractXmlElements(tbl.inner, 'a:tr', { allowNested: true, maxItems: 500 })) {
       const cells: string[] = [];
-      for (const tcMatch of trMatch[1]!.matchAll(/<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/g)) {
+      for (const tc of extractXmlElements(tr.inner, 'a:tc', { allowNested: true, maxItems: 100 })) {
         const cellLines: string[] = [];
-        for (const pMatch of tcMatch[1]!.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
-          const line = extractDrawingParagraphText(pMatch[1]!);
+        for (const p of extractXmlElements(tc.inner, 'a:p', { maxItems: 200 })) {
+          const line = extractDrawingParagraphText(p.inner);
           if (line) cellLines.push(line);
         }
         cells.push(cellLines.join(' ').replace(/\s+/g, ' ').trim());
@@ -495,14 +688,12 @@ function extractPptxSlideContent(slideXml: string, notesXml: string | undefined)
   const tables = extractPptxTables(slideXml);
   const imageCount = (slideXml.match(/<p:pic\b/gi) ?? []).length;
 
-  // Detect explicit title placeholder `<p:ph type="title"|"ctrTitle"/>` inside `<p:sp>`.
   let explicitTitle: string | undefined;
-  for (const spMatch of slideXml.matchAll(/<p:sp\b[^>]*>([\s\S]*?)<\/p:sp>/g)) {
-    const spXml = spMatch[1]!;
-    if (/<p:ph\b[^>]*type="(?:title|ctrTitle)"/i.test(spXml)) {
+  for (const sp of extractXmlElements(slideXml, 'p:sp', { allowNested: true, maxItems: 1_000 })) {
+    if (/<p:ph\b[^>]*type="(?:title|ctrTitle)"/i.test(sp.inner)) {
       const tLines: string[] = [];
-      for (const pMatch of spXml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
-        const line = extractDrawingParagraphText(pMatch[1]!);
+      for (const p of extractXmlElements(sp.inner, 'a:p', { maxItems: 100 })) {
+        const line = extractDrawingParagraphText(p.inner);
         if (line) tLines.push(line);
       }
       const joined = tLines.join(' ').trim();
@@ -513,11 +704,10 @@ function extractPptxSlideContent(slideXml: string, notesXml: string | undefined)
     }
   }
 
-  // Strip `<a:tbl>` blocks before collecting loose lines so table cells are not duplicated.
-  const withoutTables = slideXml.replace(/<a:tbl\b[^>]*>[\s\S]*?<\/a:tbl>/g, '');
+  const withoutTables = stripXmlElements(slideXml, 'a:tbl');
   const paras: string[] = [];
-  for (const pMatch of withoutTables.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
-    const line = extractDrawingParagraphText(pMatch[1]!);
+  for (const p of extractXmlElements(withoutTables, 'a:p', { maxItems: 2_000 })) {
+    const line = extractDrawingParagraphText(p.inner);
     if (line) paras.push(line);
   }
 
@@ -537,15 +727,13 @@ function extractPptxSlideContent(slideXml: string, notesXml: string | undefined)
     lines.push(para);
   }
 
-  // Extract speaker notes if present, ignoring slide-number placeholders.
   let notes: string | undefined;
   if (notesXml) {
     const noteLines: string[] = [];
-    for (const spMatch of notesXml.matchAll(/<p:sp\b[^>]*>([\s\S]*?)<\/p:sp>/g)) {
-      const spXml = spMatch[1]!;
-      if (/<p:ph\b[^>]*type="sldNum"/i.test(spXml)) continue;
-      for (const pMatch of spXml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
-        const line = extractDrawingParagraphText(pMatch[1]!);
+    for (const sp of extractXmlElements(notesXml, 'p:sp', { allowNested: true, maxItems: 500 })) {
+      if (/<p:ph\b[^>]*type="sldNum"/i.test(sp.inner)) continue;
+      for (const p of extractXmlElements(sp.inner, 'a:p', { maxItems: 500 })) {
+        const line = extractDrawingParagraphText(p.inner);
         if (line) noteLines.push(line);
       }
     }
@@ -578,26 +766,30 @@ export function parsePptxPresentation(
       /^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(name),
   );
 
-  // Determine canonical slide order from `ppt/presentation.xml` + rels when available.
   const orderedSlidePaths: string[] = [];
   const seenPaths = new Set<string>();
-  const presXml = files['ppt/presentation.xml'] ? strFromU8(files['ppt/presentation.xml']) : undefined;
+  const presXml = hasOwnZipEntry(files, 'ppt/presentation.xml', 'ppt/')
+    ? strFromU8(files['ppt/presentation.xml']!)
+    : undefined;
   const presRels = parseRelsMap(
-    files['ppt/_rels/presentation.xml.rels'] ? strFromU8(files['ppt/_rels/presentation.xml.rels']) : undefined,
+    hasOwnZipEntry(files, 'ppt/_rels/presentation.xml.rels', 'ppt/')
+      ? strFromU8(files['ppt/_rels/presentation.xml.rels']!)
+      : undefined,
   );
   if (presXml && presRels.size > 0) {
-    for (const sldMatch of presXml.matchAll(/<p:sldId\b[^>]*r:id="([^"]+)"[^>]*\/?>/gi)) {
-      const rel = presRels.get(sldMatch[1]!);
+    for (const sld of extractXmlElements(presXml, 'p:sldId', { maxItems: 2_000 })) {
+      const rId = /\br:id="([^"]+)"/.exec(sld.attrs)?.[1];
+      if (!rId) continue;
+      const rel = presRels.get(rId);
       if (!rel) continue;
       const resolved = resolveZipRelTarget('ppt', rel.target);
-      if (files[resolved] && !seenPaths.has(resolved)) {
+      if (hasOwnZipEntry(files, resolved, 'ppt/slides/') && !seenPaths.has(resolved)) {
         seenPaths.add(resolved);
         orderedSlidePaths.push(resolved);
       }
     }
   }
 
-  // Append any unreferenced slideN.xml in numeric order as fallback.
   const fallbackSlides = Object.keys(files)
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name) && !seenPaths.has(name))
     .sort((a, b) => {
@@ -613,11 +805,13 @@ export function parsePptxPresentation(
     if (includeNotes) {
       const slideFile = posix.basename(slidePath);
       const relsPath = `ppt/slides/_rels/${slideFile}.rels`;
-      const slideRels = parseRelsMap(files[relsPath] ? strFromU8(files[relsPath]!) : undefined);
+      const slideRels = parseRelsMap(
+        hasOwnZipEntry(files, relsPath, 'ppt/slides/_rels/') ? strFromU8(files[relsPath]!) : undefined,
+      );
       for (const rel of slideRels.values()) {
         if (rel.type.toLowerCase().includes('notesslide') || /notesslide\d+\.xml$/i.test(rel.target)) {
           const targetPath = resolveZipRelTarget('ppt/slides', rel.target);
-          if (files[targetPath]) {
+          if (hasOwnZipEntry(files, targetPath, 'ppt/notesSlides/')) {
             notesXml = strFromU8(files[targetPath]!);
             break;
           }

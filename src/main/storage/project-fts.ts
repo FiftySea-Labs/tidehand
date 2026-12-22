@@ -25,13 +25,17 @@ interface ChunkRow {
   rank_score?: number;
 }
 
-export function splitBodyIntoFtsChunks(body: string): Array<{ startLine: number; endLine: number; text: string }> {
-  if (!body) return [{ startLine: 1, endLine: 1, text: '' }];
+export function splitBodyIntoFtsChunks(
+  body: string,
+  baseStartLine = 1,
+): Array<{ startLine: number; endLine: number; text: string }> {
+  const originLine = Math.max(1, Math.floor(baseStartLine));
+  if (!body) return [{ startLine: originLine, endLine: originLine, text: '' }];
   const lines = body.split('\n');
   const chunks: Array<{ startLine: number; endLine: number; text: string }> = [];
   let currentLines: string[] = [];
   let currentChars = 0;
-  let startLine = 1;
+  let startLine = originLine;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -48,7 +52,7 @@ export function splitBodyIntoFtsChunks(body: string): Array<{ startLine: number;
       });
       currentLines = [line];
       currentChars = line.length;
-      startLine = i + 1;
+      startLine = originLine + i;
     } else {
       currentLines.push(line);
       currentChars += addLen;
@@ -61,7 +65,7 @@ export function splitBodyIntoFtsChunks(body: string): Array<{ startLine: number;
       text: currentLines.join('\n'),
     });
   }
-  return chunks.length > 0 ? chunks : [{ startLine: 1, endLine: 1, text: '' }];
+  return chunks.length > 0 ? chunks : [{ startLine: originLine, endLine: originLine, text: '' }];
 }
 
 function buildChunkSnippetAndLine(
@@ -143,14 +147,6 @@ export function createProjectFileFtsIndex(db: DatabaseSync) {
     FROM project_file_chunks_fts
     WHERE project_file_chunks_fts MATCH ?
     ORDER BY rank_score, project_id, rel_path, chunk_index LIMIT ?`);
-  const searchFilesByTermScoped = db.prepare(`SELECT DISTINCT project_id, rel_path
-    FROM project_file_chunks_fts
-    WHERE project_file_chunks_fts MATCH ? AND project_id = ?
-    LIMIT 600`);
-  const searchFilesByTermAll = db.prepare(`SELECT DISTINCT project_id, rel_path
-    FROM project_file_chunks_fts
-    WHERE project_file_chunks_fts MATCH ?
-    LIMIT 600`);
   const shortScoped = db.prepare(`SELECT
       project_id, rel_path, chunk_index, start_line, end_line, title, frontmatter_text, body
     FROM project_file_chunks_fts
@@ -161,15 +157,6 @@ export function createProjectFileFtsIndex(db: DatabaseSync) {
     FROM project_file_chunks_fts
     WHERE instr(lower(title || ' ' || frontmatter_text || ' ' || body), lower(?)) > 0
     ORDER BY project_id, rel_path, chunk_index LIMIT ?`);
-  const checkFileHasShortTerm = db.prepare(`SELECT 1 AS hit
-    FROM project_file_chunks_fts
-    WHERE project_id = ? AND rel_path = ?
-      AND instr(lower(title || ' ' || frontmatter_text || ' ' || body), lower(?)) > 0
-    LIMIT 1`);
-  const checkFileHasTrigramTerm = db.prepare(`SELECT 1 AS hit
-    FROM project_file_chunks_fts
-    WHERE project_file_chunks_fts MATCH ? AND project_id = ? AND rel_path = ?
-    LIMIT 1`);
   const readFileChunks = db.prepare(`SELECT
       project_id, rel_path, chunk_index, start_line, end_line, title, frontmatter_text, body
     FROM project_file_chunks_fts
@@ -261,7 +248,7 @@ export function createProjectFileFtsIndex(db: DatabaseSync) {
   return {
     upsert(entry: ProjectFileFtsEntry): void {
       deleteOne.run(entry.projectId, entry.relPath);
-      const chunks = splitBodyIntoFtsChunks(entry.body);
+      const chunks = splitBodyIntoFtsChunks(entry.body, entry.bodyStartLine ?? 1);
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i]!;
         insertChunk.run(
@@ -305,58 +292,72 @@ export function createProjectFileFtsIndex(db: DatabaseSync) {
         return aggregateChunks(rows, parsed.allTerms, capped);
       }
 
-      let candidateFiles: Array<{ projectId: string; relPath: string }> = [];
-      if (parsed.trigramTerms.length > 0) {
-        const seedExpr = buildFts5MatchExpr([parsed.trigramTerms[0]!]);
-        const seedRows = (
-          projectId ? searchFilesByTermScoped.all(seedExpr, projectId) : searchFilesByTermAll.all(seedExpr)
-        ) as Array<{ project_id: string; rel_path: string }>;
-        candidateFiles = seedRows.map((r) => ({ projectId: String(r.project_id), relPath: String(r.rel_path) }));
-      } else {
-        const seedChunks = (projectId
-          ? shortScoped.all(projectId, parsed.shortTerms[0]!, 600)
-          : shortAll.all(parsed.shortTerms[0]!, 600)) as unknown as ChunkRow[];
-        const seen = new Set<string>();
-        for (const r of seedChunks) {
-          const pid = String(r.project_id);
-          const rel = String(r.rel_path);
-          const key = `${pid}\u0000${rel}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          candidateFiles.push({ projectId: pid, relPath: rel });
+      // Multi-term AND across the entire file via SQL INTERSECT (avoids LIMIT starvation across large repos).
+      const intersectClauses: string[] = [];
+      const intersectParams: Array<string | number> = [];
+      for (const tTerm of parsed.trigramTerms) {
+        if (projectId) {
+          intersectClauses.push(
+            'SELECT project_id, rel_path FROM project_file_chunks_fts WHERE project_file_chunks_fts MATCH ? AND project_id = ?',
+          );
+          intersectParams.push(buildFts5MatchExpr([tTerm]), projectId);
+        } else {
+          intersectClauses.push(
+            'SELECT project_id, rel_path FROM project_file_chunks_fts WHERE project_file_chunks_fts MATCH ?',
+          );
+          intersectParams.push(buildFts5MatchExpr([tTerm]));
         }
       }
+      for (const sTerm of parsed.shortTerms) {
+        if (projectId) {
+          intersectClauses.push(
+            "SELECT project_id, rel_path FROM project_file_chunks_fts WHERE project_id = ? AND instr(lower(title || ' ' || frontmatter_text || ' ' || body), lower(?)) > 0",
+          );
+          intersectParams.push(projectId, sTerm);
+        } else {
+          intersectClauses.push(
+            "SELECT project_id, rel_path FROM project_file_chunks_fts WHERE instr(lower(title || ' ' || frontmatter_text || ' ' || body), lower(?)) > 0",
+          );
+          intersectParams.push(sTerm);
+        }
+      }
+      const intersectSql = `SELECT project_id, rel_path FROM (${intersectClauses.join(' INTERSECT ')}) LIMIT ?`;
+      const matchedFiles = (
+        db.prepare(intersectSql).all(...intersectParams, Math.min(400, capped * 2)) as Array<{
+          project_id: string;
+          rel_path: string;
+        }>
+      ).map((r) => ({ projectId: String(r.project_id), relPath: String(r.rel_path) }));
 
-      const remainingTrigram = parsed.trigramTerms.length > 0 ? parsed.trigramTerms.slice(1) : [];
-      const remainingShort = parsed.trigramTerms.length > 0 ? parsed.shortTerms : parsed.shortTerms.slice(1);
-      const matchedFiles: Array<{ projectId: string; relPath: string }> = [];
-
-      for (const file of candidateFiles) {
-        let allPresent = true;
-        for (const tTerm of remainingTrigram) {
-          if (!checkFileHasTrigramTerm.get(buildFts5MatchExpr([tTerm]), file.projectId, file.relPath)) {
-            allPresent = false;
-            break;
+      const bestRankByFile = new Map<string, number>();
+      if (parsed.trigramTerms.length > 0 && matchedFiles.length > 0) {
+        const orExpr = parsed.trigramTerms.map((t) => `"${t.replaceAll('"', '""')}"`).join(' OR ');
+        const rankStmt = db.prepare(
+          `SELECT bm25(project_file_chunks_fts, 0, 0, 0, 0, 0, 5.0, 3.0, 1.0) AS rank_score
+           FROM project_file_chunks_fts
+           WHERE project_file_chunks_fts MATCH ? AND project_id = ? AND rel_path = ?
+           ORDER BY rank_score ASC
+           LIMIT 1`,
+        );
+        for (const file of matchedFiles) {
+          const row = rankStmt.get(orExpr, file.projectId, file.relPath) as { rank_score?: number } | undefined;
+          if (typeof row?.rank_score === 'number') {
+            bestRankByFile.set(`${file.projectId}\u0000${file.relPath}`, row.rank_score);
           }
         }
-        if (!allPresent) continue;
-        for (const sTerm of remainingShort) {
-          if (!checkFileHasShortTerm.get(file.projectId, file.relPath, sTerm)) {
-            allPresent = false;
-            break;
-          }
-        }
-        if (!allPresent) continue;
-        matchedFiles.push(file);
-        if (matchedFiles.length >= capped) break;
       }
 
       const collectedChunks: ChunkRow[] = [];
       for (const file of matchedFiles) {
         const fileChunks = readFileChunks.all(file.projectId, file.relPath) as unknown as ChunkRow[];
         const fileTitle = fileChunks[0]?.title ? String(fileChunks[0].title) : '';
+        const fileRank = bestRankByFile.get(`${file.projectId}\u0000${file.relPath}`);
         for (const ch of fileChunks) {
-          collectedChunks.push({ ...ch, title: ch.title || fileTitle });
+          collectedChunks.push({
+            ...ch,
+            title: ch.title || fileTitle,
+            ...(fileRank !== undefined ? { rank_score: fileRank } : {}),
+          });
         }
       }
       return aggregateChunks(collectedChunks, parsed.allTerms, capped);

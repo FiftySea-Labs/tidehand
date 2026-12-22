@@ -130,6 +130,11 @@ export function normalizeDateBoundary(raw: string, bound: 'start' | 'end'): stri
  */
 export function extractIsoDateDay(value: unknown): string | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) {
+    // Handle 4-digit YAML integer years (e.g. `year: 2026`) distinctly from epoch timestamps.
+    if (Number.isInteger(value) && value >= 1900 && value <= 2999) {
+      return `${value}-01-01`;
+    }
+    if (value < 1e11) return undefined;
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return undefined;
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
@@ -140,6 +145,8 @@ export function extractIsoDateDay(value: unknown): string | undefined {
   if (isoMatch?.[1]) return normalizeDateBoundary(isoMatch[1], 'start');
   const ymMatch = /^(\d{4}-\d{2})$/.exec(trimmed);
   if (ymMatch?.[1]) return normalizeDateBoundary(ymMatch[1], 'start');
+  const yMatch = /^(\d{4})$/.exec(trimmed);
+  if (yMatch?.[1]) return normalizeDateBoundary(yMatch[1], 'start');
   return undefined;
 }
 
@@ -283,19 +290,20 @@ export function parseTimeBoundMs(
     const unitMs = rel[2]!.toLowerCase() === 'h' ? 3_600_000 : 86_400_000;
     return nowMs - amount * unitMs;
   }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+  if (/^\d{4}(?:-\d{2}){0,2}$/.test(clean)) {
     const normalized = normalizeDateBoundary(clean, boundary);
     if (!normalized) return undefined;
-    const suffix = boundary === 'end' ? 'T23:59:59.999Z' : 'T00:00:00.000Z';
-    const ts = Date.parse(`${normalized}${suffix}`);
-    return Number.isFinite(ts) ? ts : undefined;
+    const [yStr, mStr, dStr] = normalized.split('-');
+    const y = Number(yStr);
+    const m = Number(mStr);
+    const d = Number(dStr);
+    const dt = boundary === 'end' ? new Date(y, m - 1, d, 23, 59, 59, 999) : new Date(y, m - 1, d, 0, 0, 0, 0);
+    return Number.isFinite(dt.getTime()) ? dt.getTime() : undefined;
   }
-  if (/^\d{4}-\d{2}$/.test(clean) || /^\d{4}$/.test(clean)) {
-    const normalized = normalizeDateBoundary(clean, boundary);
-    if (!normalized) return undefined;
-    const suffix = boundary === 'end' ? 'T23:59:59.999Z' : 'T00:00:00.000Z';
-    const ts = Date.parse(`${normalized}${suffix}`);
-    return Number.isFinite(ts) ? ts : undefined;
+  // Reject invalid calendar dates inside ISO timestamps (e.g. `2026-02-30T00:00:00Z`).
+  const isoPrefix = /^(\d{4}-\d{2}-\d{2})[T\s]/.exec(clean);
+  if (isoPrefix?.[1] && !normalizeDateBoundary(isoPrefix[1], 'start')) {
+    return undefined;
   }
   const parsed = Date.parse(clean);
   return Number.isFinite(parsed) ? parsed : undefined;

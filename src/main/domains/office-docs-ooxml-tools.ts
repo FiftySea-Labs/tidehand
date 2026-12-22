@@ -3,11 +3,12 @@
  * extracted from `office-docs-tools.ts` to keep each module focused and maintainable.
  */
 
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import {
   parseDocxDocument,
   parsePptxPresentation,
@@ -124,7 +125,12 @@ export async function runDocsReadDocx(deps: {
     throw new HostError('INVALID_FIELD', { field: 'path', reason: 'Expected a .docx file.' });
   }
   intent();
-  const doc = parseDocxDocument(new Uint8Array(readFileSync(realPath)), {
+  const rawBuf = await withFsTimeout(() => readFile(realPath), {
+    targetPath: realPath,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
+  const doc = parseDocxDocument(new Uint8Array(rawBuf), {
     includeComments: parsed.includeComments !== false,
     includeTables: parsed.includeTables !== false,
   });
@@ -191,7 +197,12 @@ export async function runDocsReadPptx(deps: {
     throw new HostError('INVALID_FIELD', { field: 'path', reason: 'Expected a .pptx file.' });
   }
   intent();
-  const pres = parsePptxPresentation(new Uint8Array(readFileSync(realPath)), {
+  const rawBuf = await withFsTimeout(() => readFile(realPath), {
+    targetPath: realPath,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
+  const pres = parsePptxPresentation(new Uint8Array(rawBuf), {
     includeNotes: parsed.includeNotes !== false,
   });
   const startSlide = Math.max(1, parsed.startSlide ?? 1);

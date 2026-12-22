@@ -76,6 +76,12 @@ const PRESERVED_META_KEYS = [
   'offsetRow',
   'hasMore',
   'pageCount',
+  'startBlock',
+  'returnedBlocks',
+  'totalBlocks',
+  'startSlide',
+  'endSlide',
+  'totalSlides',
 ] as const;
 
 const SPILL_ELIGIBLE_TOOLS = new Set([
@@ -88,6 +94,8 @@ const SPILL_ELIGIBLE_TOOLS = new Set([
   'http_request',
   'web_search',
   'run_shell',
+  'docs_read_docx',
+  'docs_read_pptx',
   'read_file',
   'search_files',
   'docs_inspect_pdf',

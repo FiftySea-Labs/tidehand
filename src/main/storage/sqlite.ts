@@ -710,18 +710,51 @@ export function openWorkspace(
           body: typeof p.body === 'string' ? p.body : undefined,
         });
       }
-      const ftsRows = (
-        parsed.trigramTerms.length > 0
-          ? search.all(buildFts5MatchExpr(parsed.trigramTerms), scope, ownerId)
-          : shortSearch.all(scope, ownerId, parsed.shortTerms[0]!)
-      ) as Array<{ item_id?: string; fts_content?: string; body?: string }>;
+      const extraShortTerms = parsed.trigramTerms.length > 0 ? parsed.shortTerms : parsed.shortTerms.slice(1);
+      let ftsRows: Array<{ item_id?: string; fts_content?: string; body?: string }>;
+      if (extraShortTerms.length === 0) {
+        ftsRows = (
+          parsed.trigramTerms.length > 0
+            ? search.all(buildFts5MatchExpr(parsed.trigramTerms), scope, ownerId)
+            : shortSearch.all(scope, ownerId, parsed.shortTerms[0]!)
+        ) as Array<{ item_id?: string; fts_content?: string; body?: string }>;
+      } else {
+        const shortClauses = extraShortTerms.map(() => 'AND instr(lower(content), lower(?)) > 0').join(' ');
+        if (parsed.trigramTerms.length > 0) {
+          ftsRows = db
+            .prepare(
+              `SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
+               ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+               WHERE records_fts MATCH ? AND records_fts.scope=? AND owner_id=? ${shortClauses}
+                 AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
+               ORDER BY rank, item_id LIMIT 200`,
+            )
+            .all(buildFts5MatchExpr(parsed.trigramTerms), scope, ownerId, ...extraShortTerms) as Array<{
+            item_id?: string;
+            fts_content?: string;
+            body?: string;
+          }>;
+        } else {
+          ftsRows = db
+            .prepare(
+              `SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
+               ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+               WHERE records_fts.scope=? AND owner_id=? AND instr(lower(content), lower(?)) > 0 ${shortClauses}
+                 AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
+               ORDER BY item_id LIMIT 200`,
+            )
+            .all(scope, ownerId, parsed.shortTerms[0]!, ...extraShortTerms) as Array<{
+            item_id?: string;
+            fts_content?: string;
+            body?: string;
+          }>;
+        }
+      }
       const out: T[] = [];
       const seen = new Set<string>();
-      const extraShortTerms = parsed.trigramTerms.length > 0 ? parsed.shortTerms : parsed.shortTerms.slice(1);
       for (const row of ftsRows) {
         const itemId = String(row.item_id);
         if (latestPending.has(itemId) || seen.has(itemId)) continue;
-        if (extraShortTerms.length > 0 && !matchesAllTerms(String(row.fts_content ?? ''), extraShortTerms)) continue;
         seen.add(itemId);
         out.push(JSON.parse(String(row.body)) as T);
         if (out.length >= 150) break;
@@ -743,7 +776,6 @@ export function openWorkspace(
       const parsed = parseFtsQuery(query);
       if (parsed.allTerms.length === 0) return [];
       const capped = Math.max(1, Math.min(100, Math.floor(limit)));
-      const fetchCap = parsed.shortTerms.length > 0 ? Math.min(300, capped * 3) : capped;
       const pendingRows = readPendingAll.all() as Array<{
         scope?: string;
         item_id?: string;
@@ -760,20 +792,59 @@ export function openWorkspace(
           body: typeof p.body === 'string' ? p.body : undefined,
         });
       }
-      const ftsRows = (
-        parsed.trigramTerms.length > 0
-          ? globalSearch.all(buildFts5MatchExpr(parsed.trigramTerms), fetchCap)
-          : globalShortSearch.all(parsed.shortTerms[0]!, fetchCap)
-      ) as Array<{ scope?: string; item_id?: string; owner_id?: string; fts_content?: string; body?: string }>;
+      const extraShortTerms = parsed.trigramTerms.length > 0 ? parsed.shortTerms : parsed.shortTerms.slice(1);
+      let ftsRows: Array<{ scope?: string; item_id?: string; owner_id?: string; fts_content?: string; body?: string }>;
+      if (extraShortTerms.length === 0) {
+        ftsRows = (
+          parsed.trigramTerms.length > 0
+            ? globalSearch.all(buildFts5MatchExpr(parsed.trigramTerms), capped)
+            : globalShortSearch.all(parsed.shortTerms[0]!, capped)
+        ) as Array<{ scope?: string; item_id?: string; owner_id?: string; fts_content?: string; body?: string }>;
+      } else {
+        const shortClauses = extraShortTerms.map(() => 'AND instr(lower(content), lower(?)) > 0').join(' ');
+        if (parsed.trigramTerms.length > 0) {
+          ftsRows = db
+            .prepare(
+              `SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
+               FROM records_fts JOIN records
+               ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+               WHERE records_fts MATCH ? ${shortClauses}
+                 AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
+               ORDER BY rank, records_fts.item_id LIMIT ?`,
+            )
+            .all(buildFts5MatchExpr(parsed.trigramTerms), ...extraShortTerms, capped) as Array<{
+            scope?: string;
+            item_id?: string;
+            owner_id?: string;
+            fts_content?: string;
+            body?: string;
+          }>;
+        } else {
+          ftsRows = db
+            .prepare(
+              `SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
+               FROM records_fts JOIN records
+               ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+               WHERE instr(lower(content), lower(?)) > 0 ${shortClauses}
+                 AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
+               ORDER BY records_fts.item_id LIMIT ?`,
+            )
+            .all(parsed.shortTerms[0]!, ...extraShortTerms, capped) as Array<{
+            scope?: string;
+            item_id?: string;
+            owner_id?: string;
+            fts_content?: string;
+            body?: string;
+          }>;
+        }
+      }
       const results: Array<{ scope: string; id: string; ownerId?: string; body: Item }> = [];
       const seen = new Set<string>();
-      const extraShortTerms = parsed.trigramTerms.length > 0 ? parsed.shortTerms : parsed.shortTerms.slice(1);
       for (const row of ftsRows) {
         const scope = String(row.scope);
         const id = String(row.item_id);
         const key = `${scope}\u0000${id}`;
         if (latestPending.has(key) || seen.has(key)) continue;
-        if (extraShortTerms.length > 0 && !matchesAllTerms(String(row.fts_content ?? ''), extraShortTerms)) continue;
         seen.add(key);
         results.push({
           scope,

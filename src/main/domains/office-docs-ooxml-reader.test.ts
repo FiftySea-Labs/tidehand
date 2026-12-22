@@ -91,7 +91,7 @@ describe('office-docs-ooxml-reader', () => {
 
     const md = renderDocxBlocksToMarkdown(doc.blocks);
     assert.match(md, /# Thesis Proposal/);
-    assert.match(md, /\[REDACTED\]/);
+    assert.match(md, /\[redacted\]/i);
     assert.doesNotMatch(md, /sk-1234567890/);
     assert.match(md, /\| Model \| Score \|/);
     assert.match(md, /Advisor/);
@@ -132,5 +132,55 @@ describe('office-docs-ooxml-reader', () => {
     assert.equal(preview.pptx?.slides[0]?.title, 'Intro Deck');
     assert.ok(preview.pptx?.slides[0]?.notes?.includes('dataset bias'));
     assert.equal(JSON.stringify(preview).includes('"headers"'), false);
+  });
+
+  it('guards against out-of-range XML entities, double unescaping, prototype rels targets, and oversized remote previews', () => {
+    // 1. Invalid codepoint + double-unescaping attack inside DOCX
+    const hostileDocx = zipSync({
+      'word/document.xml': strToU8(
+        '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>&#x110000; &#38;lt;script&#38;gt;</w:t></w:r></w:p></w:body></w:document>',
+      ),
+    });
+    const parsedHostile = parseDocxDocument(hostileDocx);
+    assert.equal(parsedHostile.paragraphs[0], '&lt;script&gt;');
+
+    // 2. Prototype property Target="/toString" in PPTX rels never crashes
+    const protoPptx = zipSync({
+      'ppt/presentation.xml': strToU8(
+        '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>',
+      ),
+      'ppt/_rels/presentation.xml.rels': strToU8(
+        '<Relationships><Relationship Id="r1" Type="slide" Target="/toString"/></Relationships>',
+      ),
+    });
+    assert.equal(parsePptxPresentation(protoPptx).totalSlides, 0);
+
+    // 3. Large CJK DOCX remote preview strictly stays under 500 KiB UTF-8 (well below 700 KiB gateway ceiling)
+    // Use varied pseudo-random CJK/ASCII content so ZIP compression ratio stays well below the 100x zip-bomb guard.
+    const cjkPool =
+      '春日清晨微风拂过湖面泛起涟漪山谷松涛阵阵书院灯火通明青年学者翻阅典籍推演公式记录实验数据验证模型收敛趋势探讨长文本检索与笔记沉淀方法论';
+    let seed = 1337;
+    const nextChar = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return cjkPool[seed % cjkPool.length]!;
+    };
+    const bigCjkBody = Array.from({ length: 180 }, (_, i) => {
+      let body = '';
+      for (let j = 0; j < 420; j += 1) body += nextChar();
+      return `<w:p><w:r><w:t>P${i}-${body}</w:t></w:r></w:p>`;
+    }).join('');
+    const bigDocx = zipSync({
+      'word/document.xml': strToU8(
+        `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bigCjkBody}</w:body></w:document>`,
+      ),
+    });
+    const remotePreview = buildUnifiedFilePreview(
+      { name: 'big.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+      Buffer.from(bigDocx),
+      { isRemote: true },
+    );
+    assert.equal(remotePreview.previewKind, 'docx');
+    assert.equal(remotePreview.docx?.truncated, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(remotePreview), 'utf8') < 500_000);
   });
 });

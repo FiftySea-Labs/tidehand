@@ -88,7 +88,7 @@ export function searchBotSessionHistory(
   const needle = (query ?? '').trim().slice(0, 200);
   const parsedTerms = parseFtsQuery(needle).allTerms;
   const cap = Math.max(1, Math.min(10, Math.trunc(options?.limit ?? 6)));
-  const afterMs = parseHistoryAfterBound(options?.after) ?? parseTimeBoundMs(options?.after, 'start');
+  const afterMs = parseTimeBoundMs(options?.after, 'start') ?? parseHistoryAfterBound(options?.after);
   const beforeMs = parseTimeBoundMs(options?.before, 'end');
   const principalPolicy = options?.principalPolicy;
   const botMode = principalPolicy ? getBotGrantMode(principalPolicy, botId) : 'chat_shared';

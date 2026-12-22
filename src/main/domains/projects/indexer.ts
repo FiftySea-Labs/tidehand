@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import type { Store } from '../../../shared/host';
 import type {
   ProjectFileFtsEntry,
@@ -92,6 +92,7 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
   const jobs = new Map<string, PendingIndexJob>();
   const runningProjects = new Set<string>();
   const memoryFts = new Map<string, ProjectFileFtsEntry>();
+  const failedPdfFingerprints = new Set<string>();
   let closed = false;
 
   function upsertFts(entry: ProjectFileFtsEntry): void {
@@ -240,32 +241,45 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
             rec.projectId === project.id &&
             rec.ext === '.pdf' &&
             !rec.pageCount &&
-            rec.size <= MAX_AUTO_PDF_INDEX_BYTES,
+            rec.size <= MAX_AUTO_PDF_INDEX_BYTES &&
+            !failedPdfFingerprints.has(`${project.id}:${rec.relPath}:${rec.mtimeMs}:${rec.size}`),
         )
         .slice(0, MAX_AUTO_PDF_PER_SCAN);
       for (const pdfRec of pdfCandidates) {
         if (closed) break;
+        const fp = `${project.id}:${pdfRec.relPath}:${pdfRec.mtimeMs}:${pdfRec.size}`;
         const absPdf = join(realRoot, pdfRec.relPath);
         try {
-          const st = statSync(absPdf);
+          const realPdf = realpathSync(absPdf);
+          const relCheck = relative(realRoot, realPdf);
+          if (isAbsolute(relCheck) || relCheck.startsWith('..') || relCheck.startsWith(`..${sep}`)) {
+            failedPdfFingerprints.add(fp);
+            continue;
+          }
+          const st = statSync(realPdf);
           if (!st.isFile() || st.size > MAX_AUTO_PDF_INDEX_BYTES) continue;
-          await getOrExtractProjectPdfSidecar({
+          const sidecar = await getOrExtractProjectPdfSidecar({
             dataRoot: options.dataRoot,
             projectId: project.id,
-            filePath: absPdf,
+            filePath: realPdf,
             extractOptions: { timeoutMs: AUTO_PDF_EXTRACT_TIMEOUT_MS },
           });
           if (closed) break;
-          const refreshed = prepareIndexPayload(project, realRoot, pdfRec.relPath, pdfRec, {
-            dataRoot: options.dataRoot,
-            nowMs: nowFn(),
-            force: true,
-          });
-          if (refreshed.action === 'upsert' && refreshed.record && refreshed.fts) {
-            flushBatch([{ record: refreshed.record, fts: refreshed.fts }], []);
+          if (!sidecar.pageCount) {
+            failedPdfFingerprints.add(fp);
+          } else {
+            const refreshed = prepareIndexPayload(project, realRoot, pdfRec.relPath, pdfRec, {
+              dataRoot: options.dataRoot,
+              nowMs: nowFn(),
+              force: true,
+            });
+            if (refreshed.action === 'upsert' && refreshed.record && refreshed.fts) {
+              flushBatch([{ record: refreshed.record, fts: refreshed.fts }], []);
+            }
           }
         } catch {
-          // Non-fatal: scanned, encrypted, or corrupt PDFs are skipped silently.
+          if (failedPdfFingerprints.size > 500) failedPdfFingerprints.clear();
+          failedPdfFingerprints.add(fp);
         }
         await yieldImmediate();
       }

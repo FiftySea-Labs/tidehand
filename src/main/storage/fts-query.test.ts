@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
 import type { ProjectRecord } from '../../shared/projects';
+import { syncProjectIndex } from '../domains/projects/indexer';
 import { searchProject } from '../domains/projects/indexer-search';
 import {
   buildFts5MatchExpr,
@@ -148,6 +149,32 @@ describe('SQLite Migration 21 chunked FTS5 & project search', () => {
         assert.equal(docxHit.files.length, 1);
         assert.equal(docxHit.files[0]!.relPath, 'lecture-notes.docx');
         assert.ok(typeof docxHit.hits[0]?.score === 'number' && docxHit.hits[0]!.score > 0);
+
+        // 4. Quoted phrase stays contiguous, frontmatter lineNumber is exact, and dual date bounds don't clobber each other.
+        writeFileSync(
+          join(projectRoot, '01-Daily', '2026-03-25.md'),
+          [
+            '---',
+            'title: Exact Line Test',
+            'date: 2026-03-25',
+            '---',
+            '',
+            'Line 6 alpha is far from beta.',
+            'Line 7 target needle here.',
+          ].join('\n'),
+        );
+        syncProjectIndex(store, project, { force: true, dataRoot });
+        const phraseMiss = searchProject(store, project, { query: '"alpha beta"', dataRoot });
+        assert.equal(phraseMiss.files.length, 0);
+
+        const fmLineHit = searchProject(store, project, { query: 'target needle', dataRoot });
+        assert.equal(fmLineHit.files.length, 1);
+        assert.equal(fmLineHit.files[0]!.lineNumber, 7);
+
+        const dualBound = searchProject(store, project, { query: 'date:>=2026-03-22 date:<=2026-03-26', dataRoot });
+        assert.equal(dualBound.files.length, 1);
+        assert.equal(dualBound.files[0]!.relPath, '01-Daily/2026-03-25.md');
+        assert.equal(parseTimeBoundMs('2026-02-30', 'start'), undefined);
       } finally {
         store.close();
       }

@@ -196,22 +196,19 @@ export function buildUnifiedFilePreview(
         };
       }
       if (isRemote) {
-        const REMOTE_DOCX_CHAR_BUDGET = 220_000;
-        let used = 0;
+        // Hard UTF-8 serialized byte ceiling well below gateway 700 KiB frame limit.
+        const REMOTE_OFFICE_PREVIEW_UTF8_BYTES = 420_000;
+        let usedBytes = 0;
         const trimmedBlocks: typeof docx.blocks = [];
         const trimmedParas: string[] = [];
         let truncatedByBudget = docx.truncated;
         for (const block of docx.blocks) {
-          const approxLen =
-            block.kind === 'table' ? block.rows.reduce((sum, r) => sum + r.join(' | ').length, 0) : block.text.length;
-          if (trimmedBlocks.length > 0 && used + approxLen > REMOTE_DOCX_CHAR_BUDGET) {
-            truncatedByBudget = true;
-            break;
-          }
+          let nextBlock: (typeof docx.blocks)[number];
+          const nextParas: string[] = [];
           if (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'comment') {
             const text = block.text.length > 2000 ? `${block.text.slice(0, 2000)}…` : block.text;
-            trimmedBlocks.push({ ...block, text });
-            trimmedParas.push(
+            nextBlock = { ...block, text };
+            nextParas.push(
               block.kind === 'comment'
                 ? block.author
                   ? `[Comment · ${block.author}] ${text}`
@@ -222,10 +219,18 @@ export function buildUnifiedFilePreview(
             const rows = block.rows
               .slice(0, 40)
               .map((r) => r.slice(0, 20).map((c) => (c.length > 400 ? `${c.slice(0, 400)}…` : c)));
-            trimmedBlocks.push({ ...block, rows });
-            for (const row of rows) trimmedParas.push(row.join(' | '));
+            nextBlock = { ...block, rows };
+            for (const row of rows) nextParas.push(row.join(' | '));
           }
-          used += approxLen;
+          const deltaBytes =
+            Buffer.byteLength(JSON.stringify(nextBlock), 'utf8') + Buffer.byteLength(JSON.stringify(nextParas), 'utf8');
+          if (trimmedBlocks.length > 0 && usedBytes + deltaBytes > REMOTE_OFFICE_PREVIEW_UTF8_BYTES) {
+            truncatedByBudget = true;
+            break;
+          }
+          trimmedBlocks.push(nextBlock);
+          trimmedParas.push(...nextParas);
+          usedBytes += deltaBytes;
         }
         return {
           previewKind: 'docx',
@@ -265,8 +270,8 @@ export function buildUnifiedFilePreview(
         };
       }
       if (isRemote) {
-        const REMOTE_PPTX_CHAR_BUDGET = 220_000;
-        let used = 0;
+        const REMOTE_OFFICE_PREVIEW_UTF8_BYTES = 420_000;
+        let usedBytes = 0;
         const slides: typeof pptx.slides = [];
         let truncatedByBudget = pptx.truncated;
         for (const s of pptx.slides) {
@@ -278,20 +283,21 @@ export function buildUnifiedFilePreview(
             .map((t) =>
               t.slice(0, 20).map((r) => r.slice(0, 12).map((c) => (c.length > 240 ? `${c.slice(0, 240)}…` : c))),
             );
-          const est = title.length + lines.reduce((a, b) => a + b.length, 0) + (notes?.length ?? 0);
-          if (slides.length > 0 && used + est > REMOTE_PPTX_CHAR_BUDGET) {
-            truncatedByBudget = true;
-            break;
-          }
-          slides.push({
+          const nextSlide = {
             index: s.index,
             title,
             lines,
             ...(tables && tables.length > 0 ? { tables } : {}),
             ...(notes ? { notes } : {}),
             ...(s.imageCount ? { imageCount: s.imageCount } : {}),
-          });
-          used += est;
+          };
+          const slideBytes = Buffer.byteLength(JSON.stringify(nextSlide), 'utf8');
+          if (slides.length > 0 && usedBytes + slideBytes > REMOTE_OFFICE_PREVIEW_UTF8_BYTES) {
+            truncatedByBudget = true;
+            break;
+          }
+          slides.push(nextSlide);
+          usedBytes += slideBytes;
         }
         return {
           previewKind: 'pptx',
