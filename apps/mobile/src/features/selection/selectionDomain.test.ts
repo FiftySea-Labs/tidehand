@@ -12,8 +12,12 @@ import {
 import { parseRichBlocksCached } from '../bots/richContentCache';
 import { buildQuotedMessagePrefix } from '../bots/bot-chat-helpers';
 
-test('sanitizeSelectedText strips object replacement chars, word joiners, and normalizes CRLF', () => {
+test('sanitizeSelectedText strips object replacement chars, word joiners, list-marker tabs, and normalizes CRLF', () => {
   assert.equal(sanitizeSelectedText('hello\uFFFC \u2060world\r\nline 2\rline 3'), 'hello world\nline 2\nline 3');
+  assert.equal(
+    sanitizeSelectedText('•\tFirst item\n1.\tSecond item\n\tindented code'),
+    '• First item\n1. Second item\n\tindented code',
+  );
   assert.equal(normalizeSelectedExcerpt('   \uFFFC\u2060\n  '), null);
   assert.equal(normalizeSelectedExcerpt('  picked phrase  '), 'picked phrase');
 });
@@ -155,4 +159,69 @@ test('buildQuotedMessagePrefix preserves multi-line selected excerpts up to 280 
     (s) => s,
   );
   assert.equal(prefix, 'First selected line Second selected line');
+});
+
+test('projectTextToSelectableSegments preserves H1-H6, single-newline block spacing, and hanging-indented lists', () => {
+  const md = [
+    'Intro paragraph.',
+    '',
+    '#### Section Four',
+    '##### Section Five',
+    '###### Section Six',
+    '',
+    '- First bullet',
+    '  continuation line',
+    '- Second bullet',
+    '  - Nested child',
+    '',
+    '1. Ordered first',
+    '2. Ordered second',
+  ].join('\n');
+
+  const segments = projectTextToSelectableSegments(md);
+  // No double-newline empty separator segments; spacing is driven by paragraphSpacingBefore.
+  assert.equal(
+    segments.some((s) => s.text.includes('\n\n')),
+    false,
+  );
+
+  // Full H4-H6 mapping and heading top breathing space (16pt after previous block).
+  const h4 = segments.find((s) => s.style === 'heading4');
+  const h5 = segments.find((s) => s.style === 'heading5');
+  const h6 = segments.find((s) => s.style === 'heading6');
+  assert.equal(h4?.text, 'Section Four');
+  assert.equal(h4?.paragraphSpacingBefore, 16);
+  assert.equal(h5?.text, 'Section Five');
+  assert.equal(h5?.paragraphSpacingBefore, 16);
+  assert.equal(h6?.text, 'Section Six');
+  assert.equal(h6?.paragraphSpacingBefore, 16);
+
+  // List markers use dedicated 'list_marker' style (never 'muted'), tab alignment, hangingIndent, and 6pt item gaps.
+  const markers = segments.filter((s) => s.style === 'list_marker');
+  assert.deepEqual(
+    markers.map((m) => ({
+      text: m.text,
+      indent: m.indent,
+      hangingIndent: m.hangingIndent,
+      spacing: m.paragraphSpacingBefore,
+    })),
+    [
+      { text: '•\t', indent: undefined, hangingIndent: 18, spacing: 10 },
+      { text: '•\t', indent: undefined, hangingIndent: 18, spacing: 6 },
+      { text: '◦\t', indent: 16, hangingIndent: 18, spacing: 6 },
+      { text: '1.\t', indent: undefined, hangingIndent: 24, spacing: 10 },
+      { text: '2.\t', indent: undefined, hangingIndent: 24, spacing: 6 },
+    ],
+  );
+
+  // Continuation line inside list item aligns under prose start (indent + hangingIndent = 18).
+  const cont = segments.find((s) => s.text === 'continuation line');
+  assert.equal(cont?.indent, 18);
+  assert.equal(cont?.hangingIndent, undefined);
+
+  // Plain-text conversion turns alignment tabs into single spaces for clean clipboard output.
+  const plain = selectableSegmentsToPlainText(segments);
+  assert.ok(plain.includes('• First bullet\ncontinuation line\n• Second bullet'));
+  assert.ok(plain.includes('1. Ordered first\n2. Ordered second'));
+  assert.equal(plain.includes('\t'), false);
 });

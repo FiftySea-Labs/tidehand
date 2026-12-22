@@ -159,7 +159,7 @@ export const InlineNativeSelectableRun = React.memo(function InlineNativeSelecta
   const palette = useMemo(() => buildSelectableThemePalette(theme), [theme]);
   const plainEstimate = useMemo(() => selectableSegmentsToPlainText(props.segments), [props.segments]);
   const estimatedHeight = useMemo(() => {
-    const lh = props.lineHeight ?? Math.max(24, props.baseFontSize + 9);
+    const lh = props.lineHeight ?? Math.max(24, props.baseFontSize + 10);
     const lines = Math.max(1, plainEstimate.split('\n').length);
     return Math.max(lh, lines * lh);
   }, [plainEstimate, props.baseFontSize, props.lineHeight]);

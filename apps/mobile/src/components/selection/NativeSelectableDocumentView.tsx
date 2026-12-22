@@ -102,7 +102,7 @@ export const NativeSelectableDocumentView = React.memo(function NativeSelectable
             {
               color: theme.colors.text,
               fontSize: baseFontSize,
-              lineHeight: Math.max(24, baseFontSize + 9),
+              lineHeight: Math.max(24, baseFontSize + 10),
             },
           ]}
         />
@@ -114,7 +114,7 @@ export const NativeSelectableDocumentView = React.memo(function NativeSelectable
             {
               color: theme.colors.text,
               fontSize: baseFontSize,
-              lineHeight: Math.max(24, baseFontSize + 9),
+              lineHeight: Math.max(24, baseFontSize + 10),
             },
           ]}
         >

@@ -1,17 +1,28 @@
 /**
- * Sanitizes selected text extracted from native iOS/Android text views before
- * writing to the OS clipboard, composer quote collar, side question, or share sheet.
- *
  * Strips Unicode Object Replacement Characters (`\uFFFC`) emitted by RN inline views
  * (favicons, file chips, mention pills) and Word Joiners (`\u2060`), and normalizes
- * CRLF line endings.
+ * CRLF line endings while preserving intentional alignment tabs inside projected segments.
  */
-export function sanitizeSelectedText(raw: string | null | undefined): string {
+export function stripInvisibleTextArtifacts(raw: string | null | undefined): string {
   if (!raw) return '';
   return raw
     .replace(/\uFFFC/g, '')
     .replace(/\u2060/g, '')
     .replace(/\r\n?/g, '\n');
+}
+
+/**
+ * Sanitizes selected text extracted from native iOS/Android text views before
+ * writing to the OS clipboard, composer quote collar, side question, or share sheet.
+ *
+ * Removes invisible inline-view placeholders, normalizes CRLF line endings, and converts
+ * native hanging-indent list-marker alignment tabs (`•\t`, `1.\t`, `[x]\t`) into single
+ * spaces without altering tabs inside code blocks.
+ */
+export function sanitizeSelectedText(raw: string | null | undefined): string {
+  const stripped = stripInvisibleTextArtifacts(raw);
+  if (!stripped) return '';
+  return stripped.replace(/(^|\n)([•◦]|\d+\.|\[[ x]\])\t/g, '$1$2 ');
 }
 
 /**

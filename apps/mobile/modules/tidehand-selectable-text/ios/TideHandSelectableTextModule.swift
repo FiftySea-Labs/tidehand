@@ -29,6 +29,7 @@ private func buildContentSignature(
     hasher.combine(seg.text)
     hasher.combine(seg.style)
     hasher.combine(Int(seg.indent.rounded()))
+    hasher.combine(Int(seg.hangingIndent.rounded()))
     hasher.combine(Int(seg.paragraphSpacingBefore.rounded()))
     hasher.combine(seg.linkUrl ?? "")
   }
@@ -40,6 +41,7 @@ private func buildContentSignature(
   }
   hasher.combine(Int((baseFontSize * 10).rounded()))
   hasher.combine(Int(((lineHeightOverride ?? 0) * 10).rounded()))
+  hasher.combine(Int((resolvedSelectableDynamicTypeScale() * 100).rounded()))
   return "\(segments.count):\(hasher.finalize())"
 }
 
@@ -126,6 +128,13 @@ public final class TideHandSelectableDocumentView: ExpoView, UITextViewDelegate 
     super.layoutSubviews()
     if textView.frame != bounds {
       textView.frame = bounds
+    }
+  }
+
+  public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+      applyAttributedTextIfNeeded()
     }
   }
 
@@ -423,6 +432,13 @@ public final class TideHandInlineSelectableTextView: ExpoView, UITextViewDelegat
       textView.frame = bounds
     }
     reportMeasuredHeightIfNeeded()
+  }
+
+  public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+      applyAttributedTextIfNeeded()
+    }
   }
 
   func updateSegments(_ raw: [[String: Any]]?) {

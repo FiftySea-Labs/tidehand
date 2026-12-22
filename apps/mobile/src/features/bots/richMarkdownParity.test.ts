@@ -294,8 +294,10 @@ test('inlineTextLayout normalizes Android text measurement props and integer-dp 
   for (const base of [13, 14, 15, 16]) {
     assert.deepEqual(resolveBodyTextTypography(base), resolveListItemTypography(base));
   }
-  assert.deepEqual(resolveBodyTextTypography(15), { fontSize: 16, lineHeight: 25 });
-  assert.deepEqual(resolveBodyTextTypography(16), { fontSize: 17, lineHeight: 26 });
+  assert.deepEqual(resolveBodyTextTypography(13), { fontSize: 14, lineHeight: 24 });
+  assert.deepEqual(resolveBodyTextTypography(14), { fontSize: 15, lineHeight: 25 });
+  assert.deepEqual(resolveBodyTextTypography(15), { fontSize: 16, lineHeight: 26 });
+  assert.deepEqual(resolveBodyTextTypography(16), { fontSize: 17, lineHeight: 27 });
 
   // Inline link chip <Text> nodes get Android includeFontPadding: false and scaled lineHeight.
   assert.deepEqual(resolveInlineChipTextLayout('android', 13), {

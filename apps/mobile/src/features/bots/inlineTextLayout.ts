@@ -54,15 +54,23 @@ export function resolveInlineMarkdownTextLayout(input: InlineMarkdownTextLayoutI
 }
 
 /**
+ * Extra top spacing applied to non-first Markdown headings (`root.gap` 10pt + 6pt = 16pt)
+ * so section headings visually group with the content below them across both RN `<Text>`
+ * and native iOS `UITextView` inline runs.
+ */
+export const MOBILE_HEADING_TOP_MARGIN = 6;
+
+/**
  * Integer-dp body prose & list item typography aligned across all 4 Mobile font-size presets
- * (`small`, `default`, `large`, `xlarge`) and Desktop `--text-chat`, avoiding `.5dp` ceil-rounding
- * drift across Android display densities.
+ * (`small`: 14/24, `default`: 15/25, `large`: 16/26, `xlarge`: 17/27) and Desktop `--text-chat`,
+ * giving CJK + Latin prose comfortable breathing room while avoiding `.5dp` ceil-rounding drift
+ * across Android display densities.
  */
 export function resolveBodyTextTypography(baseFontSize: number): ListItemTypography {
   const fontSize = Math.round(baseFontSize) + 1;
   return {
     fontSize,
-    lineHeight: Math.max(24, fontSize + 9),
+    lineHeight: Math.max(24, fontSize + 10),
   };
 }
 

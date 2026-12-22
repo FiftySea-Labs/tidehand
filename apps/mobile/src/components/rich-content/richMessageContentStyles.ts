@@ -2,6 +2,7 @@ import { StyleSheet } from 'react-native';
 
 export const richMessageContentStyles = StyleSheet.create({
   root: { gap: 10 },
+  headingBlockWithTopSpace: { marginTop: 6 },
   hr: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 4 },
   mathBlock: {
     borderRadius: 12,

@@ -1,22 +1,39 @@
 import { classifyInlineLink, renderMentionDisplayText, splitMentionSegments } from '@tidehand/composer-kit';
 import type { SelectableSegment, SelectableSegmentStyle } from 'tidehand-selectable-text';
 import { stripOuterInlineMarkdown, type InlineMarkdownSpan, type RichListItem } from '../bots/botChatStore';
+import { MOBILE_HEADING_TOP_MARGIN } from '../bots/inlineTextLayout';
 import { parseInlineSpansCached, parseRichBlocksCached } from '../bots/richContentCache';
 import type { RichContentBlock } from '../bots/richMarkdownBlocks';
-import { sanitizeSelectedText } from './sanitizeSelectedText';
+import { sanitizeSelectedText, stripInvisibleTextArtifacts } from './sanitizeSelectedText';
 
 export const LIGHTWEIGHT_PROJECTION_CHAR_LIMIT = 24_000;
 export const MAX_INLINE_NATIVE_RUN_CHARS = 4_000;
+
+const BLOCK_PARAGRAPH_SPACING = 10;
+const HEADING_PARAGRAPH_SPACING = BLOCK_PARAGRAPH_SPACING + MOBILE_HEADING_TOP_MARGIN;
+const LIST_ITEM_PARAGRAPH_SPACING = 6;
+const UNORDERED_MARKER_HANGING_INDENT = 18;
+const ORDERED_MARKER_HANGING_INDENT = 24;
+const WIDE_ORDERED_MARKER_HANGING_INDENT = 30;
+const TASK_MARKER_HANGING_INDENT = 26;
+
+interface SegmentLayoutExtra {
+  indent?: number;
+  hangingIndent?: number;
+  paragraphSpacingBefore?: number;
+  linkUrl?: string;
+}
 
 function pushSegment(
   out: SelectableSegment[],
   text: string,
   style: SelectableSegmentStyle,
-  extra?: { indent?: number; paragraphSpacingBefore?: number; linkUrl?: string },
+  extra?: SegmentLayoutExtra,
 ): void {
-  const clean = sanitizeSelectedText(text);
+  const clean = stripInvisibleTextArtifacts(text);
   if (!clean) return;
   const indent = extra?.indent && extra.indent > 0 ? extra.indent : undefined;
+  const hangingIndent = extra?.hangingIndent && extra.hangingIndent > 0 ? extra.hangingIndent : undefined;
   const paragraphSpacingBefore =
     extra?.paragraphSpacingBefore && extra.paragraphSpacingBefore > 0 ? extra.paragraphSpacingBefore : undefined;
   const linkUrl = extra?.linkUrl || undefined;
@@ -25,9 +42,12 @@ function pushSegment(
     prev &&
     prev.style === style &&
     prev.indent === indent &&
+    prev.hangingIndent === hangingIndent &&
     prev.paragraphSpacingBefore === undefined &&
     paragraphSpacingBefore === undefined &&
-    prev.linkUrl === linkUrl
+    prev.linkUrl === linkUrl &&
+    clean !== '\n' &&
+    !prev.text.endsWith('\n')
   ) {
     prev.text += clean;
     return;
@@ -36,23 +56,33 @@ function pushSegment(
     text: clean,
     style,
     ...(indent !== undefined ? { indent } : {}),
+    ...(hangingIndent !== undefined ? { hangingIndent } : {}),
     ...(paragraphSpacingBefore !== undefined ? { paragraphSpacingBefore } : {}),
     ...(linkUrl !== undefined ? { linkUrl } : {}),
   });
+}
+
+function continuationExtra(extra?: SegmentLayoutExtra): SegmentLayoutExtra | undefined {
+  if (!extra) return undefined;
+  if (!extra.indent && !extra.hangingIndent) return undefined;
+  return {
+    ...(extra.indent ? { indent: extra.indent } : {}),
+    ...(extra.hangingIndent ? { hangingIndent: extra.hangingIndent } : {}),
+  };
 }
 
 function appendMentionAwareText(
   out: SelectableSegment[],
   text: string,
   baseStyle: SelectableSegmentStyle,
-  extra?: { indent?: number; paragraphSpacingBefore?: number },
+  extra?: SegmentLayoutExtra,
 ): void {
   if (!text) return;
   const parts = splitMentionSegments(text);
-  let first = true;
+  const startLen = out.length;
+  const contExtra = continuationExtra(extra);
   for (const part of parts) {
-    const segExtra = first ? extra : extra?.indent ? { indent: extra.indent } : undefined;
-    first = false;
+    const segExtra = out.length === startLen ? extra : contExtra;
     if (part.kind === 'mention') {
       pushSegment(out, part.text, 'mention', segExtra);
     } else {
@@ -65,14 +95,14 @@ function appendRichInlineText(
   out: SelectableSegment[],
   text: string,
   baseStyle: SelectableSegmentStyle,
-  extra?: { indent?: number; paragraphSpacingBefore?: number },
+  extra?: SegmentLayoutExtra,
 ): void {
   if (!text) return;
   const mentionParts = splitMentionSegments(text);
-  let first = true;
+  const startLen = out.length;
+  const contExtra = continuationExtra(extra);
   for (const part of mentionParts) {
-    const segExtra = first ? extra : extra?.indent ? { indent: extra.indent } : undefined;
-    first = false;
+    const segExtra = out.length === startLen ? extra : contExtra;
     if (part.kind === 'mention') {
       pushSegment(out, part.text, 'mention', segExtra);
     } else if (part.text) {
@@ -85,12 +115,12 @@ function appendInlineSpans(
   out: SelectableSegment[],
   spans: readonly InlineMarkdownSpan[],
   baseStyle: SelectableSegmentStyle,
-  extra?: { indent?: number; paragraphSpacingBefore?: number },
+  extra?: SegmentLayoutExtra,
 ): void {
-  let first = true;
+  const startLen = out.length;
+  const contExtra = continuationExtra(extra);
   for (const span of spans) {
-    const segExtra = first ? extra : extra?.indent ? { indent: extra.indent } : undefined;
-    first = false;
+    const segExtra = out.length === startLen ? extra : contExtra;
     switch (span.kind) {
       case 'bold_italic':
         pushSegment(out, span.text, baseStyle === 'body' ? 'bold_italic' : baseStyle, segExtra);
@@ -137,32 +167,37 @@ function appendInlineSpans(
 function headingStyleForLevel(level: number): SelectableSegmentStyle {
   if (level <= 1) return 'heading1';
   if (level === 2) return 'heading2';
-  return 'heading3';
+  if (level === 3) return 'heading3';
+  if (level === 4) return 'heading4';
+  if (level === 5) return 'heading5';
+  return 'heading6';
 }
 
 function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock, isFirstBlock: boolean): void {
+  const hasPrevious = !isFirstBlock && out.length > 0;
+  const blockGap = hasPrevious ? BLOCK_PARAGRAPH_SPACING : 0;
   const pushGap = () => {
-    if (!isFirstBlock && out.length > 0) {
-      pushSegment(out, '\n\n', 'body');
+    if (hasPrevious) {
+      pushSegment(out, '\n', 'body');
     }
   };
 
   if (block.kind === 'hr') {
     pushGap();
-    pushSegment(out, '────────', 'muted');
+    pushSegment(out, '────────', 'muted', blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined);
     return;
   }
 
   if (block.kind === 'math') {
     pushGap();
-    pushSegment(out, block.expression, 'code_block', { paragraphSpacingBefore: isFirstBlock ? 0 : 4 });
+    pushSegment(out, block.expression, 'code_block', blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined);
     return;
   }
 
   if (block.kind === 'image') {
     pushGap();
     const label = (block.alt || block.url || 'image').trim();
-    pushSegment(out, `[${label}]`, 'muted');
+    pushSegment(out, `[${label}]`, 'muted', blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined);
     return;
   }
 
@@ -181,23 +216,30 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
     pushGap();
     const langLabel = block.kind === 'code' ? block.language || 'code' : block.kind;
     if (langLabel) {
-      pushSegment(out, `${langLabel}\n`, 'muted');
+      pushSegment(out, langLabel, 'muted', blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined);
+      pushSegment(out, '\n', 'body');
+      pushSegment(out, block.code, 'code_block');
+    } else {
+      pushSegment(out, block.code, 'code_block', blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined);
     }
-    pushSegment(out, block.code, 'code_block');
     return;
   }
 
   if (block.kind === 'heading') {
     pushGap();
     const style = headingStyleForLevel(block.level);
-    appendRichInlineText(out, block.text, style, { paragraphSpacingBefore: isFirstBlock ? 0 : 4 });
+    const headingGap = hasPrevious ? HEADING_PARAGRAPH_SPACING : 0;
+    appendRichInlineText(out, block.text, style, headingGap > 0 ? { paragraphSpacingBefore: headingGap } : undefined);
     return;
   }
 
   if (block.kind === 'blockquote') {
     pushGap();
     const indent = Math.max(1, block.depth ?? 1) * 14;
-    appendRichInlineText(out, block.text, 'quote', { indent });
+    appendRichInlineText(out, block.text, 'quote', {
+      indent,
+      ...(blockGap > 0 ? { paragraphSpacingBefore: blockGap } : {}),
+    });
     return;
   }
 
@@ -206,14 +248,25 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
     const headerLine = block.headers
       .map((h) => renderMentionDisplayText(stripOuterInlineMarkdown(h)).trim())
       .join('  ·  ');
+    let firstTableRow = true;
     if (headerLine) {
-      pushSegment(out, headerLine, 'bold');
+      pushSegment(out, headerLine, 'bold', blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined);
+      firstTableRow = false;
     }
     for (const row of block.rows) {
       const cells = block.headers.map((_, idx) =>
         renderMentionDisplayText(stripOuterInlineMarkdown(row[idx] ?? '')).trim(),
       );
-      pushSegment(out, `\n${cells.join('  ·  ')}`, 'body');
+      if (!firstTableRow) {
+        pushSegment(out, '\n', 'body');
+      }
+      pushSegment(
+        out,
+        cells.join('  ·  '),
+        'body',
+        firstTableRow && blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined,
+      );
+      firstTableRow = false;
     }
     return;
   }
@@ -234,25 +287,52 @@ function appendBlockToSegments(out: SelectableSegment[], block: RichContentBlock
         pushSegment(out, '\n', 'body');
       }
       const indent = item.depth > 0 ? item.depth * 16 : 0;
+      const orderedNumber = item.index ?? idx + 1;
+      const hangingIndent =
+        item.checked !== undefined
+          ? TASK_MARKER_HANGING_INDENT
+          : item.ordered
+            ? orderedNumber >= 100
+              ? WIDE_ORDERED_MARKER_HANGING_INDENT
+              : ORDERED_MARKER_HANGING_INDENT
+            : UNORDERED_MARKER_HANGING_INDENT;
       const marker =
         item.checked !== undefined
           ? item.checked
-            ? '[x] '
-            : '[ ] '
+            ? '[x]\t'
+            : '[ ]\t'
           : item.ordered
-            ? `${item.index ?? idx + 1}. `
+            ? `${orderedNumber}.\t`
             : item.depth % 2 === 1
-              ? '◦ '
-              : '• ';
-      pushSegment(out, marker, 'muted', indent > 0 ? { indent } : undefined);
-      appendRichInlineText(out, item.text, item.checked ? 'muted' : 'body', indent > 0 ? { indent } : undefined);
+              ? '◦\t'
+              : '•\t';
+      const spacingBefore = idx === 0 ? blockGap : LIST_ITEM_PARAGRAPH_SPACING;
+      const markerExtra: SegmentLayoutExtra = {
+        ...(indent > 0 ? { indent } : {}),
+        hangingIndent,
+        ...(spacingBefore > 0 ? { paragraphSpacingBefore: spacingBefore } : {}),
+      };
+      const itemTextExtra: SegmentLayoutExtra = {
+        ...(indent > 0 ? { indent } : {}),
+        hangingIndent,
+      };
+      const itemStyle: SelectableSegmentStyle = item.checked ? 'muted' : 'body';
+
+      pushSegment(out, marker, 'list_marker', markerExtra);
+
+      const lines = item.text.split('\n');
+      appendRichInlineText(out, lines[0] ?? '', itemStyle, itemTextExtra);
+      for (let lineIdx = 1; lineIdx < lines.length; lineIdx += 1) {
+        pushSegment(out, '\n', 'body');
+        appendRichInlineText(out, lines[lineIdx] ?? '', itemStyle, { indent: indent + hangingIndent });
+      }
     });
     return;
   }
 
   // Paragraph
   pushGap();
-  appendRichInlineText(out, block.text, 'body');
+  appendRichInlineText(out, block.text, 'body', blockGap > 0 ? { paragraphSpacingBefore: blockGap } : undefined);
 }
 
 export type SelectableProjectionMode = 'markdown' | 'code' | 'plain';
