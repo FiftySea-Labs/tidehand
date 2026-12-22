@@ -40,6 +40,7 @@ import {
   evalGroupSessionDeletePolicy,
   evalGroupSessionMarkUnreadPolicy,
   evalGroupSessionOwnerWritePolicy,
+  evalGroupSessionQuotaWritePolicy,
   evalSteerActivePolicy,
   evalSwitchOfferRespondPolicy,
   evalAttachmentPreviewPolicy,
@@ -113,7 +114,7 @@ export type RpcAclRule =
   | { kind: 'flow_read' }
   | { kind: 'flow_run' }
   | { kind: 'run_read' }
-  | { kind: 'run_write' }
+  | { kind: 'run_write'; checkQuota?: boolean }
   | { kind: 'group_read' }
   | { kind: 'group_session'; requireWrite: boolean }
   | { kind: 'memory_read' }
@@ -687,6 +688,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       kind: 'custom',
       evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
     },
+    'conversations.regenerateTitle': {
+      kind: 'custom',
+      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true, checkQuota: true }),
+    },
     'conversations.archive': {
       kind: 'custom',
       evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
@@ -715,6 +720,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'groupChats.sessions.markRead': { kind: 'group_session', requireWrite: false },
     'groupChats.sessions.markUnread': { kind: 'custom', evaluate: evalGroupSessionMarkUnreadPolicy },
     'groupChats.sessions.rename': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
+    'groupChats.sessions.regenerateTitle': { kind: 'custom', evaluate: evalGroupSessionQuotaWritePolicy },
     'groupChats.sessions.setPinned': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
     'groupChats.sessions.archive': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
     'groupChats.sessions.restore': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
@@ -738,6 +744,9 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'runs.resumePausedQueue': { kind: 'run_write' },
     'runs.lockQueuedEdit': { kind: 'run_write' },
     'runs.promoteQueuedToSteer': { kind: 'run_write' },
+    'runs.splitQueuedToNewSession': { kind: 'run_write', checkQuota: true },
+    'settings.sessionTitle.get': { kind: 'owner_only' },
+    'settings.sessionTitle.set': { kind: 'owner_only' },
     'remote.switchOfferRespond': { kind: 'custom', evaluate: evalSwitchOfferRespondPolicy },
   },
   // Memory read / write (scoped per principal under `member_isolated`)
@@ -1235,7 +1244,7 @@ export function evaluateRpcAclPolicy(
           details: { reason: run.status === 'queued' ? 'CROSS_PRINCIPAL_QUEUED_RUN' : 'CROSS_PRINCIPAL_RUN' },
         };
       }
-      return { allowed: true };
+      return rule.checkQuota ? ctx.checkQuota(policy) : { allowed: true };
     }
 
     case 'group_read':

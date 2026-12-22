@@ -29,6 +29,7 @@ import { createProjectsDomain } from './projects';
 import { createControlActions } from './control-actions';
 import type { CompactionSummarizer } from './context';
 import { createBots, type Bots } from './bots';
+import { createSessionTitleHandlers, createSessionTitleService } from './session-title';
 import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
 import { createLibrary, type LibraryArtifactReader } from './library';
@@ -276,6 +277,14 @@ export function createDomains(
       flows.get(flowId);
     },
   );
+  const sessionTitle = createSessionTitleService({
+    store,
+    getModels: () => bridges.models,
+    onSessionChanged: options.onSessionChanged,
+    onGroupChanged: options.onGroupChatChanged,
+    getUiLocale: () => store.get<{ id: string; language?: string }>(STORE_TABLES.settings, 'desktop')?.language,
+    now: options.now,
+  });
   bots = createBots(
     store,
     runs,
@@ -294,6 +303,7 @@ export function createDomains(
       getCompactionSummarizer: () => bridges.compactionSummarizer,
       getUserProfile: () => memory.getUserProfile(),
       onTurnSettled: (botId, sessionId, meta) => {
+        void sessionTitle.scheduleBotTitleRefinement(botId, sessionId);
         const settledSession = store.get<{ id: string; projectId?: string }>(STORE_TABLES.bot_sessions, sessionId);
         if (!isSessionInPrivacyIsolatedProject(store, settledSession)) {
           reviews.maybeTriggerEventReview(botId, 'turn_milestone');
@@ -327,6 +337,7 @@ export function createDomains(
       getCapabilityProbes,
       getProjectRecentExternalEditsSince: (projectId, sinceMs) =>
         projectsRef?.getRecentExternalEditsSince(projectId, sinceMs) ?? [],
+      getSessionTitleService: () => sessionTitle,
       ...(options.now ? { now: options.now } : {}),
     },
   );
@@ -349,6 +360,7 @@ export function createDomains(
     registerProjectProposalRejectUndo: options.registerProjectProposalRejectUndo,
     getModels: () => bridges.models,
     getSecrets: () => secrets as import('../models/types').Secrets | undefined,
+    isTitleNaming: (sessionId) => sessionTitle.isNaming(sessionId),
     ...(options.now ? { now: options.now } : {}),
   });
   projectsRef = projects;
@@ -357,6 +369,7 @@ export function createDomains(
     onGroupChanged: options.onGroupChatChanged,
     getCapabilityProbes,
     getCompactionSummarizer: () => bridges.compactionSummarizer,
+    getSessionTitleService: () => sessionTitle,
   });
   groupChatsRef = groupChats;
   flows = createFlows(
@@ -818,6 +831,7 @@ export function createDomains(
       ...webSearch.handlers,
       ...calls.handlers,
       ...tools.handlers,
+      ...createSessionTitleHandlers({ store, runs, sessionTitle, submitBotMessage: (input) => bots.submit(input) }),
       'ssh.listHosts': async () => {
         const summary = await listCombinedSshHosts(store, options.sshConfigDiscover);
         return {
@@ -885,6 +899,7 @@ export function createDomains(
     closeBrowserDock: () => browser.closeDock?.({ includeDetached: true }),
     async close() {
       bots.close();
+      sessionTitle.dispose();
       reviews.close();
       tools.close();
       flowBuilder.dispose();
@@ -935,12 +950,10 @@ export function createDomains(
     spillRunToolOutput(runId, toolName, rawText) {
       return tools.spillToolOutput(runId, toolName, rawText);
     },
-    resolveLibraryItemForLocalAction(itemId) {
-      return library.resolveItemForLocalAction(itemId);
-    },
-    invalidateLibraryWorkspaceCache(botId) {
-      library.invalidateWorkspaceCache(botId);
-    },
+    resolveLibraryItemForLocalAction: (itemId) => library.resolveItemForLocalAction(itemId),
+    invalidateLibraryWorkspaceCache: (botId) => library.invalidateWorkspaceCache(botId),
+    syncScheduleRenamedSessions: (scheduleId, nextTitle) =>
+      sessionTitle.syncScheduleRenamedSessions(scheduleId, nextTitle),
     tick(now) {
       followUps.tick(now);
       reviews.tick(now);
@@ -1077,23 +1090,17 @@ export function createDomains(
       };
       if (run.request.trigger === 'memory_review') {
         reviews.settle(run, prepared);
-        commit();
-        return undefined;
+        return void commit();
       }
       if (run.request.trigger === 'memory_curation') {
         curation.settle(run, prepared);
-        commit();
-        return undefined;
+        return void commit();
       }
       if (run.request.trigger === 'flow_retrospective') {
         flowRetrospective.settle(run, prepared);
-        commit();
-        return undefined;
+        return void commit();
       }
-      if (run.request.trigger === 'flow_builder') {
-        commit();
-        return undefined;
-      }
+      if (run.request.trigger === 'flow_builder') return void commit();
       if (run.request.trigger === 'follow_up') {
         const published = followUps.settle(run);
         if (published) {
@@ -1141,14 +1148,14 @@ export function createDomains(
             ? execution.prepared.metadata.steps
             : []
       ) as Array<{ id?: string; title?: string; kind?: string }>;
-      const stepTitles = new Map<string, string>();
-      const conditionStepIds = new Set<string>();
-      for (const s of rawSteps) {
-        if (typeof s?.id === 'string') {
-          stepTitles.set(s.id, typeof s.title === 'string' && s.title.trim() ? s.title.trim() : s.id);
-          if (s.kind === 'condition') conditionStepIds.add(s.id);
-        }
-      }
+      const stepTitles = new Map(
+        rawSteps
+          .filter((s): s is { id: string; title?: string; kind?: string } => typeof s?.id === 'string')
+          .map((s) => [s.id, typeof s.title === 'string' && s.title.trim() ? s.title.trim() : s.id]),
+      );
+      const conditionStepIds = new Set(
+        rawSteps.filter((s) => typeof s?.id === 'string' && s.kind === 'condition').map((s) => s.id!),
+      );
       const onlyStepId =
         typeof execution.prepared.metadata?.onlyStepId === 'string' && execution.prepared.metadata.onlyStepId
           ? execution.prepared.metadata.onlyStepId

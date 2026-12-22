@@ -146,6 +146,8 @@ export function formatRunTriggerLabel(trigger: Run['request']['trigger'], t: Des
       return t('inbox.kind.flow_optimization');
     case 'flow_builder':
       return t('desktop.flows.builder.title');
+    case 'session_title':
+      return t('common.session.autoTitleSetting');
   }
 }
 

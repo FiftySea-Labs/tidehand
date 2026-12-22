@@ -56,6 +56,7 @@ import {
 } from './botQueueSendHelpers';
 import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
 import type { QueuedSessionRun, RunTarget } from './types';
+import { useBotTitleAndQueueActions } from './useBotTitleAndQueueActions';
 import { useBotModelActions } from './useBotModelActions';
 
 export interface BotConversationActionDeps {
@@ -193,6 +194,15 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     },
     [chatCtrlRef, conversationsByBotRef, setConversationsByBot],
   );
+
+  const { regenerateBotSessionTitle, splitQueuedRunToNewSession, promoteQueuedToSteer, resumePausedQueue } =
+    useBotTitleAndQueueActions({
+      getActiveRpc,
+      chatCtrlRef,
+      requireOnline: requireOnlineHandle,
+      setConversationsByBot,
+      setQueuedBySession,
+    });
 
   const archiveBotConversation = useCallback(
     async (botId: string, sessionId: string, expectedVersion?: number) => {
@@ -1091,33 +1101,6 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [chatCtrlRef, setQueuedBySession],
   );
 
-  const promoteQueuedToSteer = useCallback(
-    async (sessionId: string, runId: string) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return;
-      await ctrl.promoteQueuedToSteer(runId);
-      setQueuedBySession((prev) => ({
-        ...prev,
-        [sessionId]: (prev[sessionId] ?? []).filter((item) => item.runId !== runId),
-      }));
-    },
-    [chatCtrlRef, setQueuedBySession],
-  );
-
-  const resumePausedQueue = useCallback(
-    async (sessionId: string, runId: string) => {
-      const ctrl = requireOnlineHandle(chatCtrlRef.current);
-      await ctrl.resumePausedQueue(runId);
-      setQueuedBySession((prev) => ({
-        ...prev,
-        [sessionId]: (prev[sessionId] ?? []).map((item) =>
-          item.runId === runId ? { ...item, restorePaused: undefined } : item,
-        ),
-      }));
-    },
-    [chatCtrlRef, setQueuedBySession],
-  );
-
   const { setConversationModelOverride, listModels, selectBotModel } = useBotModelActions({
     chatCtrlRef,
     activeHostRef,
@@ -1134,6 +1117,8 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       listBotConversations,
       createBotConversation,
       renameBotConversation,
+      regenerateBotSessionTitle,
+      splitQueuedRunToNewSession,
       archiveBotConversation,
       setConversationPinned,
       markConversationRead,
@@ -1163,6 +1148,8 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       listBotConversations,
       createBotConversation,
       renameBotConversation,
+      regenerateBotSessionTitle,
+      splitQueuedRunToNewSession,
       archiveBotConversation,
       setConversationPinned,
       markConversationRead,

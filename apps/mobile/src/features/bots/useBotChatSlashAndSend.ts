@@ -302,7 +302,14 @@ export function useBotChatSlashAndSend(params: {
         return;
       }
 
-      const targetSessionId = await ensureActiveSessionId();
+      let targetSessionId: string | undefined;
+      try {
+        targetSessionId = await ensureActiveSessionId();
+      } catch (createErr) {
+        flashNotice(formatRemoteErrorMessage(createErr, language), 'error');
+        releaseCommit();
+        return;
+      }
       if (!targetSessionId) {
         releaseCommit();
         return;

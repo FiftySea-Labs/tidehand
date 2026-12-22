@@ -456,7 +456,9 @@ export function GroupComposerShortcutSheet(props: {
   onDismiss?: () => void;
   onTriggerMention: () => void;
   onTriggerSlash: () => void;
+  onNewConversation?: () => void;
 }) {
+  const { theme } = useMobileTheme();
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible}
@@ -492,6 +494,37 @@ export function GroupComposerShortcutSheet(props: {
             props.onTriggerSlash();
           }}
         />
+        {props.onNewConversation ? (
+          <Pressable
+            testID="group.shortcutSheet.newConversation"
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(props.language, 'common.session.newConversation')}
+            onPress={() => {
+              props.onClose();
+              props.onNewConversation?.();
+            }}
+            style={({ pressed }) => [
+              {
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 12,
+                paddingVertical: 11,
+                paddingHorizontal: 4,
+                borderTopWidth: 0.5,
+                borderTopColor: theme.colors.border,
+                backgroundColor: pressed ? theme.colors.selected : 'transparent',
+              },
+            ]}
+          >
+            <View style={attachSheetSharedStyles.leadingSlot}>
+              <Reicon name="squarePen" color={theme.colors.textSecondary} size={16} boxSize={22} />
+            </View>
+            <Text style={{ flex: 1, fontSize: 15, fontWeight: '500', color: theme.colors.text }} numberOfLines={1}>
+              {tMobile(props.language, 'common.session.newConversation')}
+            </Text>
+            <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
+          </Pressable>
+        ) : null}
       </ScrollView>
     </KeyboardAwareBottomSheet>
   );

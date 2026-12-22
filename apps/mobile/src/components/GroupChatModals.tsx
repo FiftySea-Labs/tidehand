@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { groupChatModalStyles as styles } from './group-chat/groupChatModalStyles';
+import { SessionRegenerateTitlePill } from './bot-modals/SessionRegenerateTitlePill';
+import { formatSessionDisplayTitle } from '@tidehand/remote-protocol';
 import { matchesSessionFilter, type SessionFilterTab } from '@tidehand/composer-kit';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type {
@@ -443,6 +446,8 @@ export function GroupInspectorModal(props: {
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => Promise<void>;
   onRenameSession?: (sessionId: string, title: string) => Promise<void>;
+  canRegenerateSessionTitle?: (session: MobileGroupSession) => boolean;
+  onRegenerateSessionTitle?: (sessionId: string) => Promise<void>;
   onTogglePinSession?: (sessionId: string, nextPinned: boolean) => Promise<void>;
   onArchiveSession?: (sessionId: string) => Promise<void>;
   onRestoreSession?: (sessionId: string) => Promise<void>;
@@ -987,7 +992,12 @@ export function GroupInspectorModal(props: {
                                 }}
                                 numberOfLines={1}
                               >
-                                {sess.title || sess.id}
+                                {formatSessionDisplayTitle(
+                                  sess.title,
+                                  tMobile(props.language, 'common.session.defaultTitle'),
+                                  sess.titleSource,
+                                  gc.name,
+                                )}
                               </Text>
                               <SessionProjectBadge
                                 name={sess.projectId ? props.projectNamesById?.get(sess.projectId) : undefined}
@@ -1048,7 +1058,14 @@ export function GroupInspectorModal(props: {
                               onPress={() => {
                                 setSessionMenuId(null);
                                 setRenamingSessionId(sess.id);
-                                setRenameSessionDraft(sess.title || '');
+                                setRenameSessionDraft(
+                                  formatSessionDisplayTitle(
+                                    sess.title,
+                                    tMobile(props.language, 'common.session.defaultTitle'),
+                                    sess.titleSource,
+                                    gc.name,
+                                  ),
+                                );
                               }}
                               style={{
                                 paddingHorizontal: 10,
@@ -1061,6 +1078,18 @@ export function GroupInspectorModal(props: {
                                 {tMobile(props.language, 'common.session.actionRename')}
                               </Text>
                             </Pressable>
+                          ) : null}
+                          {!sess.archived &&
+                          props.onRegenerateSessionTitle &&
+                          (!props.canRegenerateSessionTitle || props.canRegenerateSessionTitle(sess)) ? (
+                            <SessionRegenerateTitlePill
+                              language={props.language}
+                              theme={theme}
+                              onPress={() => {
+                                setSessionMenuId(null);
+                                void run(() => props.onRegenerateSessionTitle!(sess.id));
+                              }}
+                            />
                           ) : null}
                           {sess.archived && props.onRestoreSession ? (
                             <Pressable
@@ -1138,46 +1167,3 @@ export function GroupInspectorModal(props: {
     </KeyboardAwareBottomSheet>
   );
 }
-
-const styles = StyleSheet.create({
-  sheetHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 10,
-  },
-  errorBar: { paddingHorizontal: 16, paddingVertical: 10 },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
-  pickerList: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
-  memberRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 10,
-  },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderWidth: 1 },
-  segTrack: { flexDirection: 'row', padding: 4, borderRadius: 999 },
-  segBtn: { flex: 1, paddingVertical: 8, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
-  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  primaryBtn: { paddingVertical: 12, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
-  secondaryBtn: {
-    paddingVertical: 12,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  savePill: { paddingHorizontal: 14, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-});

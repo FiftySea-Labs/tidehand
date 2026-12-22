@@ -1,4 +1,5 @@
-import { Pressable, Text, View } from 'react-native';
+import { Platform, Pressable, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../../features/bots/botChatStore';
 import { formatGroupHeaderTitle } from '../../features/groups/group-chat-helpers';
@@ -24,8 +25,10 @@ export interface GroupChatFloatingHeaderProps {
   activeSession: MobileGroupSession | undefined;
   sessionsCount: number;
   connectionState: Parameters<typeof resolveClientConnectionIndicator>[0];
+  canCreateSession?: boolean;
   onBackOrToggleSidebar: () => void;
   onOpenSessions: () => void;
+  onCreateSession?: () => void;
   onOpenInspector: () => void;
 }
 
@@ -45,10 +48,13 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
     activeSession,
     sessionsCount,
     connectionState,
+    canCreateSession,
     onBackOrToggleSidebar,
     onOpenSessions,
+    onCreateSession,
     onOpenInspector,
   } = props;
+  const showQuickNew = Boolean(canCreateSession && onCreateSession);
 
   return (
     <>
@@ -72,7 +78,7 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
           </LiquidGlassSurface>
         </Pressable>
 
-        <View pointerEvents="box-none" style={[styles.titlePillCenterLayer, { paddingHorizontal: 56 }]}>
+        <View pointerEvents="box-none" style={styles.titlePillCenterLayer}>
           <Pressable onPress={onOpenSessions} style={styles.titlePillWrap}>
             <LiquidGlassSurface
               cornerRadius={999}
@@ -90,6 +96,7 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
                   groupName: groupChat?.name,
                   fallbackGroupLabel: tMobile(language, 'mobile.bots.group'),
                   activeSessionTitle: activeSession?.title,
+                  activeSessionTitleSource: activeSession?.titleSource,
                   sessionCount: sessionsCount,
                   memberCount: memberBots.length,
                 })}
@@ -100,21 +107,57 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
         </View>
 
         <View style={styles.headerEdgeControl}>
-          <Pressable
-            onPress={onOpenInspector}
-            hitSlop={8}
-            accessibilityLabel={tMobile(language, 'mobile.bots.groupDetails')}
-            testID="group.headerMoreButton"
-          >
+          {showQuickNew ? (
             <LiquidGlassSurface
               cornerRadius={20}
               glassStyle="regular"
+              interactive={false}
               tintColor={theme.glass.tint}
-              contentStyle={styles.circleGlassBtn}
+              contentStyle={styles.dualGlassCapsule}
             >
-              <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
+              <Pressable
+                onPress={() => {
+                  if (Platform.OS === 'ios') {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  }
+                  onCreateSession?.();
+                }}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 0 }}
+                accessibilityRole="button"
+                accessibilityLabel={tMobile(language, 'common.session.newConversation')}
+                testID="group.headerNewSessionButton"
+                style={styles.dualGlassHalfBtn}
+              >
+                <Reicon name="squarePen" color={theme.colors.text} size={17} />
+              </Pressable>
+              <View style={[styles.dualGlassDivider, { backgroundColor: theme.colors.border }]} />
+              <Pressable
+                onPress={onOpenInspector}
+                hitSlop={{ top: 6, bottom: 6, left: 0, right: 6 }}
+                accessibilityLabel={tMobile(language, 'mobile.bots.groupDetails')}
+                testID="group.headerMoreButton"
+                style={styles.dualGlassHalfBtn}
+              >
+                <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
+              </Pressable>
             </LiquidGlassSurface>
-          </Pressable>
+          ) : (
+            <Pressable
+              onPress={onOpenInspector}
+              hitSlop={8}
+              accessibilityLabel={tMobile(language, 'mobile.bots.groupDetails')}
+              testID="group.headerMoreButton"
+            >
+              <LiquidGlassSurface
+                cornerRadius={20}
+                glassStyle="regular"
+                tintColor={theme.glass.tint}
+                contentStyle={styles.circleGlassBtn}
+              >
+                <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
+              </LiquidGlassSurface>
+            </Pressable>
+          )}
         </View>
       </View>
     </>

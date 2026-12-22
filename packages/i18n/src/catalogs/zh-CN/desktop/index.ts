@@ -67,6 +67,8 @@ export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
   'desktop.nav.shortcut.toggleSidebar': '收起/展开侧边栏',
   'desktop.nav.shortcut.toggleInspector': '收起/展开右侧检查器',
   'desktop.nav.shortcut.newItem': '新建助手或流程',
+  'desktop.nav.shortcut.newConversation': '新建对话',
+  'desktop.nav.newConversationInCurrent': '在「{name}」中新建对话',
   'desktop.nav.shortcut.findInChat': '对话内查找',
   'desktop.nav.shortcut.switchHost': '切换远程电脑',
   'desktop.nav.shortcut.toggleTerminal': '展开/收起工作区终端',

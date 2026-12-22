@@ -68,6 +68,7 @@ import {
 import {
   canChatInGroup,
   canDownloadAttachmentsOnHost,
+  canRegenerateMobileGroupSessionTitle,
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../features/security/aclPermissions';
@@ -168,6 +169,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     restoreGroupChat,
     createGroupSession,
     renameGroupSession,
+    regenerateGroupSessionTitle,
     setGroupSessionPinned,
     archiveGroupSession,
     restoreGroupSession,
@@ -1022,14 +1024,13 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
             activeSession={activeSession}
             sessionsCount={sessions.length}
             connectionState={connectionState}
-            onBackOrToggleSidebar={() => {
-              if (shell.geometry.showRail) shell.toggleSidebar();
-              else router.back();
-            }}
+            canCreateSession={writable}
+            onBackOrToggleSidebar={() => (shell.geometry.showRail ? shell.toggleSidebar() : router.back())}
             onOpenSessions={() => {
               setInspectorMode('sessions');
               setShowInspector(true);
             }}
+            onCreateSession={() => void createFreshGroupSessionGuarded()}
             onOpenInspector={() => {
               setInspectorMode('inspector');
               setShowInspector(true);
@@ -1114,20 +1115,15 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         canManage={ownerAccess}
         canCreateSession={writable}
         onSavePatch={async (patch) => {
-          if (!groupChat) return;
-          await updateGroupChat(groupChat.id, groupChat.version, patch);
+          if (groupChat) await updateGroupChat(groupChat.id, groupChat.version, patch);
         }}
         onUpdateMembers={async (patch) => {
-          if (!groupChat) return;
-          await updateGroupChatMembers(groupChat.id, groupChat.version, patch);
+          if (groupChat) await updateGroupChatMembers(groupChat.id, groupChat.version, patch);
         }}
         onToggleArchive={async () => {
           if (!groupChat) return;
-          if (groupChat.archived) {
-            await restoreGroupChat(groupChat.id, groupChat.version);
-          } else {
-            await archiveGroupChat(groupChat.id, groupChat.version);
-          }
+          if (groupChat.archived) await restoreGroupChat(groupChat.id, groupChat.version);
+          else await archiveGroupChat(groupChat.id, groupChat.version);
         }}
         onSelectSession={(sid) => {
           setShowInspector(false);
@@ -1136,14 +1132,10 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
           setSessionId(sid);
           void loadGroupConversation(decodedId, sid)
             .then((resolved) => {
-              if (!guard.isCurrent(seq)) return;
-              if (resolved && resolved !== sid) {
-                setSessionId(resolved);
-              }
+              if (guard.isCurrent(seq) && resolved && resolved !== sid) setSessionId(resolved);
             })
             .catch((err) => {
-              if (!guard.isCurrent(seq)) return;
-              flashNotice(formatRemoteErrorMessage(err, language), 'error');
+              if (guard.isCurrent(seq)) flashNotice(formatRemoteErrorMessage(err, language), 'error');
             });
         }}
         onCreateSession={async () => {
@@ -1151,6 +1143,13 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
           await createFreshGroupSessionGuarded();
         }}
         onRenameSession={(sid, title) => renameGroupSession(decodedId, sid, title)}
+        canRegenerateSessionTitle={(sess) =>
+          canRegenerateMobileGroupSessionTitle(effectiveAcl, groupChat?.archived, sess)
+        }
+        onRegenerateSessionTitle={async (sid) => {
+          await regenerateGroupSessionTitle(decodedId, sid);
+          flashNotice(tMobile(language, 'common.session.titleRegenerated'), 'success');
+        }}
         onTogglePinSession={(sid, nextPinned) => setGroupSessionPinned(decodedId, sid, nextPinned)}
         onArchiveSession={(sid) => archiveGroupSession(decodedId, sid)}
         onRestoreSession={(sid) => restoreGroupSession(decodedId, sid)}
@@ -1163,6 +1162,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
 
       <GroupComposerShortcutSheet
         visible={showShortcutSheet}
+        onNewConversation={writable ? () => void createFreshGroupSessionGuarded() : undefined}
         language={language}
         onClose={() => setShowShortcutSheet(false)}
         onDismiss={() => modalTransitionRef.current.notifyDismissed()}

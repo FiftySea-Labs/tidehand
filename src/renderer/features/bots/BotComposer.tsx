@@ -1054,6 +1054,7 @@ export function BotComposer(props: BotComposerProps) {
             nativeSteer={nativeSteer()}
             editingRunId={editingQueued()?.runId}
             onStartEdit={startEditQueued}
+            onSplitToNewSession={props.onSplitQueuedToNewSession}
             onNotice={props.onNotice}
             onError={setQueueError}
           />

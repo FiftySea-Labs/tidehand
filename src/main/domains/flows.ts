@@ -943,14 +943,15 @@ export function createFlows(
           resolvedGroupSessionId = latestGroupSession?.id;
         }
         if (!resolvedGroupSessionId && sessionMode === 'new' && extras?.createGroupSession) {
-          const createdSession = extras.createGroupSession({
+          const title = versioned.name;
+          const created = extras.createGroupSession({
             groupChatId,
-            title: `${versioned.name} · Handoff`,
+            title,
+            titleSource: 'placeholder',
+            titlePrefix: title,
             origin: handoffOrigin,
           });
-          if (typeof createdSession?.id === 'string' && createdSession.id) {
-            resolvedGroupSessionId = createdSession.id;
-          }
+          if (typeof created?.id === 'string' && created.id) resolvedGroupSessionId = created.id;
         }
         const groupResult = submitToGroup!({
           groupChatId,
@@ -1012,15 +1013,17 @@ export function createFlows(
       const handoffResult = submitToBot!({
         botId,
         ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
-        sessionTitle: `${versioned.name} · Handoff`,
+        sessionTitle: versioned.name,
+        titlePrefix: versioned.name,
         requestId: `handoff:${run.id}:${key}`,
         text: sections.join('\n\n'),
         origin: handoffOrigin,
       });
+      const targetName = typeof botRecord?.name === 'string' && botRecord.name.trim() ? botRecord.name : botId;
       recordHandoffBacklink({
         targetKind: 'bot',
         targetId: botId,
-        targetName: typeof botRecord?.name === 'string' && botRecord.name.trim() ? botRecord.name : botId,
+        targetName,
         sessionId: handoffResult.sessionId,
         createdAt: Date.now(),
       });
@@ -1032,19 +1035,13 @@ export function createFlows(
     const flow = active(run.request.executor.id);
     if (run.request.target.flowId !== flow.id) throw new HostError('FLOW_NOT_FOUND');
     if (flow.paused === true && isScheduledOrWebhookFlowRun(run)) {
+      const preRunSkip = { mode: 'paused', reason: 'Flow is paused (0 tokens)' };
       return {
         messages: [],
         selection: run.request.modelOverride ?? flow.selection,
         sessionMode: 'new_ephemeral',
         contextFingerprint: digest({ flowId: flow.id, definitionVersion: flow.version, pausedSkip: true }),
-        metadata: {
-          flowId: flow.id,
-          definitionVersion: flow.version,
-          preRunSkip: {
-            mode: 'paused',
-            reason: 'Flow is paused (0 tokens)',
-          },
-        },
+        metadata: { flowId: flow.id, definitionVersion: flow.version, preRunSkip },
       };
     }
     const input = prepareInput(flow, run.request.input ?? {}, run.request.origin);

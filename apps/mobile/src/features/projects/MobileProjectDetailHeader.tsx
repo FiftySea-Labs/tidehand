@@ -94,7 +94,7 @@ export function MobileProjectDetailHeader(props: {
           accessibilityLabel={tMobile(language, 'mobile.projects.newChat')}
           style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
         >
-          <Reicon name="plus" color={theme.colors.text} size={16} boxSize={20} />
+          <Reicon name="squarePen" color={theme.colors.text} size={15} boxSize={20} />
         </Pressable>
       ) : null}
 

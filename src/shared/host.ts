@@ -369,7 +369,8 @@ export interface RunRequest {
     | 'memory_review'
     | 'memory_curation'
     | 'flow_retrospective'
-    | 'flow_builder';
+    | 'flow_builder'
+    | 'session_title';
   executor: ObjectRef;
   target: {
     sessionId?: string;
@@ -825,6 +826,7 @@ export interface Domains {
     localPath?: string;
   };
   invalidateLibraryWorkspaceCache?(botId?: string): void;
+  syncScheduleRenamedSessions?(scheduleId: string, nextTitle: string): void;
   ensureSession(
     botId: string,
     purpose: 'schedule' | 'call',

@@ -60,6 +60,8 @@ const EXEMPT_CODE_FILES = new Set([
   'src/main/policy/run-guardrails.ts',
   'src/main/runtime/plan-continuation.ts',
   'src/main/domains/group-mentions.ts',
+  'src/main/domains/session-title/heuristics.ts',
+  'src/main/domains/session-title/prompt.ts',
   'src/main/diagnostics/bundle.ts',
 ]);
 

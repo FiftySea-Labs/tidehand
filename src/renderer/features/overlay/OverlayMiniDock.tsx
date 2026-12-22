@@ -4,6 +4,7 @@ import type { Run } from '../../../shared/host';
 import type { OverlayActionableItem, OverlayStateSnapshot } from '../../../shared/overlay';
 import { desktopBridge, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { OPTIMISTIC_ACK_TTL_MS } from '../bots/page/optimistic-send';
 import './overlay.css';
@@ -178,7 +179,10 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
     }
   }
 
-  async function loadConversation(botId: string) {
+  const [draftNewMode, setDraftNewMode] = createSignal(false);
+
+  async function loadConversation(botId: string, force = false) {
+    if (untrack(draftNewMode) && !force) return;
     const seq = ++conversationLoadSeq;
     if (!botId) {
       setSessionId('');
@@ -386,6 +390,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           return;
         }
         const resolvedSid = res?.sessionId || targetSessionId;
+        setDraftNewMode(false);
         const persistedNow = untrack(persistedMessages);
         setOptimisticMessages((prev) =>
           prev
@@ -408,7 +413,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         }, OPTIMISTIC_ACK_TTL_MS + 50);
         activeTimers.add(timer);
         if (selectedBotId() === botIdAtSend) {
-          await loadConversation(botIdAtSend);
+          await loadConversation(botIdAtSend, true);
         }
       }
     } catch (err) {
@@ -505,6 +510,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
               value={selectedBot()?.id ?? ''}
               options={bots().map((bot) => ({ value: bot.id, label: bot.name }))}
               onChange={(nextId) => {
+                setDraftNewMode(false);
                 setSelectedBotId(nextId);
                 rememberBotId(nextId);
               }}
@@ -517,6 +523,25 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           </Show>
           <div class="mini-dock-spacer" />
           <div class="mini-dock-header-actions">
+            <Show when={selectedBot() && !sending()}>
+              <button
+                type="button"
+                class="overlay-icon-btn"
+                data-testid="mini-dock-new-conversation"
+                aria-label={t('desktop.base.newConversation')}
+                title={t('desktop.base.newConversation')}
+                onClick={() => {
+                  setDraftNewMode(true);
+                  setSessionId('');
+                  setPersistedMessages([]);
+                  setOptimisticMessages([]);
+                  setErrorText('');
+                  setQueuedNotice('');
+                }}
+              >
+                <Icon name="squarePen" size="sm" />
+              </button>
+            </Show>
             <button type="button" class="overlay-btn" onClick={openInMainWindow}>
               {t('desktop.overlay.openInMain')}
             </button>

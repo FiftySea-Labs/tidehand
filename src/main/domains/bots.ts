@@ -1,8 +1,14 @@
 import { existsSync } from 'node:fs';
 import { allocateAvatarPreset, resolveDefaultBotAvatar } from '@tidehand/avatar-kit';
+import { DEFAULT_SESSION_TITLE, type SessionTitleSource } from '@tidehand/remote-protocol';
 import { normalizeBrowserProfileBinding } from '../../shared/browser';
+import {
+  applyBotPreCreatedSessionPlaceholder,
+  resolveBotSubmitTitleState,
+  resolveExplicitCreateTitle,
+  type SessionTitleService,
+} from './session-title';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { isSessionVisibleForActiveProject } from '../policy/project-privacy';
 import {
   HostError,
   type AttachmentMeta,
@@ -25,12 +31,7 @@ import { mirrorChannelScheduledPushRecord, type MirrorChannelScheduledPushParams
 import { setEphemeralRunClientContext } from './device-location-tool';
 import { inspectBotConversationContext } from './bots/context-inspect';
 import * as messageLocation from './bots/message-location';
-import {
-  countUnreadForBotPrincipal,
-  enrichBotsList,
-  resolveCallerPrincipalId,
-  resolveSessionReadCursor,
-} from './entity-list-enrichment';
+import { countUnreadForBotPrincipal, enrichBotsList, resolveCallerPrincipalId } from './entity-list-enrichment';
 import {
   canCallerMutateBotMemory,
   getBotGrantMode,
@@ -47,17 +48,10 @@ import {
   formatConversationSendResponse,
 } from './bots/session-system-messages';
 import type { TurnChanges } from './turn-changes';
-import {
-  queryAllSessionMessages,
-  queryBotSessions,
-  queryPendingAttentionRecords,
-  queryRunsForBot,
-  querySessionMessagesPage,
-} from '../storage/indexed-queries';
+import { queryAllSessionMessages, querySessionMessagesPage } from '../storage/indexed-queries';
 import {
   bool,
   digest,
-  heading,
   id,
   integer,
   MAX_CONVERSATION_MESSAGE_CHARS,
@@ -70,7 +64,6 @@ import {
   version,
 } from './common';
 import { invalidateCompactions, type CompactionSummarizer } from './context';
-import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
 import { computeHarnessSessionKey } from '../context/session-keys';
@@ -111,14 +104,10 @@ import {
   previewBotConversationRewind,
   resolveCallerOriginAndPolicy,
 } from './bots/conversation-ops';
-import {
-  createBotRunLifecycle,
-  isInternalProactiveReflectionRun,
-  resolveBotRunSessionId,
-  type OnProactiveSettle,
-} from './bots/run-lifecycle';
+import { createBotRunLifecycle, resolveBotRunSessionId, type OnProactiveSettle } from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
 import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from './bots/session-context-usage';
+import { listBotConversations } from './bots/list-sessions';
 import {
   hydrateLegacyMessageTriggers,
   readBotSessionHistory,
@@ -170,6 +159,7 @@ export function createBots(
     onSessionDeleted?: (sessionId: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
     getProjectRecentExternalEditsSince?: (projectId: string, sinceMs: number) => string[];
+    getSessionTitleService?: () => SessionTitleService | undefined;
     now?: () => number;
   },
 ) {
@@ -235,6 +225,8 @@ export function createBots(
       projectId?: string;
       rolloverFromSessionId?: string;
       handoffSummary?: string;
+      titleSource?: SessionTitleSource;
+      titlePrefix?: string;
     },
   ) {
     const bot = active(botId);
@@ -251,6 +243,8 @@ export function createBots(
       botId,
       ...(ownership?.projectId ? { projectId: ownership.projectId } : {}),
       title,
+      ...(ownership?.titleSource ? { titleSource: ownership.titleSource } : {}),
+      ...(ownership?.titlePrefix ? { titlePrefix: ownership.titlePrefix } : {}),
       purpose,
       purposeRef,
       ownerPrincipalId,
@@ -276,17 +270,21 @@ export function createBots(
         .list<Session>('bot_sessions')
         .find((r) => r.botId === botId && r.purpose === purpose && r.purposeRef === purposeRef);
       if (!existing) {
-        return createSession(
-          botId,
-          title || (purpose === 'schedule' ? 'Schedule run' : 'Delegation'),
-          purpose,
-          purposeRef,
-          ownership,
-        ).id;
+        const cleanTitle = title || (purpose === 'schedule' ? 'Schedule run' : 'Delegation');
+        return createSession(botId, cleanTitle, purpose, purposeRef, {
+          ...ownership,
+          titleSource: 'system_sync',
+        }).id;
       }
       const loaded = getSession(botId, existing.id, true);
       if (title && LEGACY_SYSTEM_SESSION_TITLES.has(loaded.title) && loaded.title !== title) {
-        store.put<Session>('bot_sessions', { ...loaded, title, version: loaded.version + 1, updatedAt: Date.now() });
+        store.put<Session>('bot_sessions', {
+          ...loaded,
+          title,
+          titleSource: 'system_sync',
+          version: loaded.version + 1,
+          updatedAt: Date.now(),
+        });
       }
       return loaded.id;
     });
@@ -294,8 +292,12 @@ export function createBots(
   const createChatSession: NonNullable<Domains['createChatSession']> = (botId, customTitle, ownership) =>
     store.transaction(() => {
       active(botId);
-      const title = customTitle?.trim().slice(0, 120) || 'New conversation';
-      return createSession(botId, title, 'chat', undefined, ownership).id;
+      const trimmed = customTitle?.trim().slice(0, 120);
+      const isDefault = !trimmed || trimmed === DEFAULT_SESSION_TITLE;
+      return createSession(botId, isDefault ? DEFAULT_SESSION_TITLE : trimmed, 'chat', undefined, {
+        ...ownership,
+        titleSource: isDefault ? 'default' : 'system_sync',
+      }).id;
     });
 
   function writeMessage(session: Session, role: Message['role'], body: string, fields: Partial<Message> = {}) {
@@ -394,17 +396,39 @@ export function createBots(
             callerPolicy,
           )
         : undefined;
-      const nextSessionTitle =
-        optionalText(input.sessionTitle, 'sessionTitle', 120) ??
-        heading(messageLocation.resolveSessionHeadingSource(messageText, headingLocation), 'New conversation');
+      const headingText = messageLocation.resolveSessionHeadingSource(messageText, headingLocation);
+      const titleState = resolveBotSubmitTitleState({
+        store,
+        explicitSessionTitle: optionalText(input.sessionTitle, 'sessionTitle', 120),
+        headingText,
+        rawAttachments,
+        cardAction,
+        headingLocation,
+        contextRefs,
+      });
+      const nextSessionTitle = titleState.title;
+      const explicitTitlePrefix = optionalText(input.titlePrefix, 'titlePrefix', 120);
       let session = requestedSession
         ? getSession(botId, requestedSession, true)
         : createSession(botId, nextSessionTitle, 'chat', undefined, {
             ownerPrincipalId: callerPrincipalId,
             visibility: createScope?.visibility ?? requestedVisibility,
             modelOverride: sessionModelOverride,
+            titleSource: explicitTitlePrefix ? 'placeholder' : titleState.titleSource,
+            ...(explicitTitlePrefix ? { titlePrefix: explicitTitlePrefix } : {}),
             ...(createScope?.projectId ? { projectId: createScope.projectId } : {}),
           });
+      if (requestedSession && !retry) {
+        session = applyBotPreCreatedSessionPlaceholder({
+          titleService: extras?.getSessionTitleService?.(),
+          session,
+          headingText,
+          attachmentNames: titleState.attachmentNames,
+          cardAction,
+          headingLocation,
+          contextRefs,
+        });
+      }
       const oldMessageId = retry?.request.input?.messageId;
       const existingSessionMsgs = retry ? sessionMessages(botId, session.id) : [];
       const { effectiveClientContext, persistedLocation } = messageLocation.finalizeSessionMobileLocation({
@@ -583,8 +607,12 @@ export function createBots(
                   row.purposeRef === params.sessionKey &&
                   !row.archived,
               );
+      const isThreadChannel = params.sessionKey.includes(':thread:');
       const session =
-        existing ?? createSession(params.botId, params.sessionTitle.slice(0, 120), 'channel', params.sessionKey);
+        existing ??
+        createSession(params.botId, params.sessionTitle.slice(0, 120), 'channel', params.sessionKey, {
+          titleSource: isThreadChannel ? 'placeholder' : 'system_sync',
+        });
       const key = `${params.botId}:${params.requestId}`;
       const fingerprint = digest({ sessionId: session.id, messageText, rawAttachments });
       const previous = store.get<ConversationRequest>('conversation_requests', key);
@@ -946,86 +974,11 @@ export function createBots(
     'bots.restore': (input) => changeBot(input, false),
     'bots.deletePreview': (input) => previewBotDeletion(deletionDeps, input),
     'bots.delete': (input) => deleteBotCascade(deletionDeps, input),
-    'conversations.list': (input) => {
-      const botId = text(input.botId, 'botId', 200);
-      get(botId);
-      const origin =
-        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-          ? (input.origin as Data)
-          : undefined;
-      const callerPrincipalId =
-        typeof origin?.principalId === 'string' && origin.principalId.trim()
-          ? origin.principalId.trim()
-          : OWNER_PRINCIPAL_ID;
-      const includePrivacyIsolated = input.includePrivacyIsolated === true;
-      const activeProjectId = optionalText(input.activeProjectId, 'activeProjectId', 200);
-      const rawRows = queryBotSessions<Session>(store, botId, input.includeArchived === true);
-      const rows = includePrivacyIsolated
-        ? rawRows
-        : rawRows.filter((row) => isSessionVisibleForActiveProject(store, row, activeProjectId));
-      const botRuns = queryRunsForBot(store, botId);
-      const runsBySession = new Map<string, Run[]>();
-      for (const run of botRuns) {
-        if (isInternalProactiveReflectionRun(run)) continue;
-        const sid = run.request.target.sessionId;
-        if (!sid) continue;
-        const list = runsBySession.get(sid);
-        if (list) list.push(run);
-        else runsBySession.set(sid, [run]);
-      }
-      const pendingAttentionByRun = new Map<string, number>();
-      for (const att of queryPendingAttentionRecords<Item & { runId?: string; status: string; createdAt: number }>(
-        store,
-      )) {
-        if (typeof att.runId !== 'string') continue;
-        pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
-      }
-
-      return rows
-        .map((row) => {
-          const sRuns = runsBySession.get(row.id) ?? [];
-          sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-          const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
-          const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
-          const isRunning = activeRuns.length > 0;
-          let pendingAttentionCount = 0;
-          for (const r of activeRuns) {
-            const mapped = pendingAttentionByRun.get(r.id) ?? 0;
-            const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
-            pendingAttentionCount += Math.max(mapped, waitingFallback);
-          }
-          const latestRun = sRuns[0];
-          const principalLastReadAt = resolveSessionReadCursor(row, callerPrincipalId);
-          const hasRecentError =
-            Boolean(latestRun && latestRun.status === 'failed') &&
-            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
-          const hasUnreadMessage =
-            typeof row.lastAssistantMessageAt === 'number' && row.lastAssistantMessageAt > principalLastReadAt;
-          const unreadDone = !isRunning && hasUnreadMessage;
-          const state = resolveConversationRuntimeState({
-            pendingAttentionCount,
-            hasRecentError,
-            isRunning,
-            unreadDone,
-          });
-          const runtimeSummary: ConversationRuntimeSummary = {
-            state,
-            queuedCount,
-            pendingAttentionCount,
-            unreadDone,
-            hasUnreadMessage,
-            ...(row.planMode ? { planMode: true } : {}),
-            ...(row.pinned ? { pinned: true } : {}),
-            ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
-          };
-          return { ...row, runtimeSummary };
-        })
-        .sort((a, b) => {
-          const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
-          if (pinDiff !== 0) return pinDiff;
-          return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-        });
-    },
+    'conversations.list': (input) =>
+      listBotConversations(
+        { store, assertBotExists: get, getSessionTitleService: extras?.getSessionTitleService },
+        input,
+      ),
     'conversations.page': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const sessionId = text(input.sessionId, 'sessionId', 200);
@@ -1050,13 +1003,30 @@ export function createBots(
         input.visibility,
         callerPolicy,
       );
-      return createSession(botId, optionalText(input.title, 'title', 120) ?? 'New conversation', 'chat', undefined, {
+      const { title, titleSource } = resolveExplicitCreateTitle(input);
+      return createSession(botId, title, 'chat', undefined, {
         ownerPrincipalId,
         ...scope,
+        titleSource,
         ...(Object.hasOwn(input, 'modelOverride') ? { modelOverride: selection(input.modelOverride) } : {}),
       });
     },
-    'conversations.rename': (input) => changeSession(input, () => ({ title: text(input.title, 'title', 120) })),
+    'conversations.rename': (input) => {
+      const updated = changeSession(input, () => ({
+        title: text(input.title, 'title', 120),
+        titleSource: 'user' as SessionTitleSource,
+      }));
+      extras?.getSessionTitleService?.()?.cancel(updated.id);
+      return updated;
+    },
+    'conversations.regenerateTitle': (input) => {
+      const titleSvc = extras?.getSessionTitleService?.();
+      if (!titleSvc) throw new HostError('SESSION_TITLE_UNAVAILABLE');
+      return titleSvc.regenerateBotSessionTitle(
+        text(input.botId, 'botId', 200),
+        text(input.sessionId, 'sessionId', 200),
+      );
+    },
     'conversations.setPinned': (input) => applySessionPinned({ store, getSession, now: nowMs }, input),
     'conversations.markRead': (input) => applySessionMarkRead({ store, getSession }, input),
     'conversations.markUnread': (input) => applySessionMarkUnread({ store, getSession }, input),
@@ -1106,6 +1076,7 @@ export function createBots(
         deleteSessionFileHistory(store, row.id);
         store.remove('bot_sessions', row.id);
         turnContextSessions.delete(row.id);
+        extras?.getSessionTitleService?.()?.cancel(row.id);
         extras?.onSessionDeleted?.(row.id);
         autoCompactor.resetSessionFailures(row.id, { removeWorkspaceDocSnapshots: true });
         return purgeDeletedSessionStoreRows(store, botId, row.id);

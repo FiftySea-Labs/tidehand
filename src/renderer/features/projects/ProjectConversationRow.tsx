@@ -1,6 +1,8 @@
+import { formatSessionDisplayTitle } from '@tidehand/remote-protocol';
 import type { ConversationRuntimeState } from '@tidehand/composer-kit';
 import { createSignal, Show } from 'solid-js';
-import { createHostQuery } from '../../app/host';
+import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { toast } from '../../ui/toast';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { Action, Modal } from '../../ui/components';
@@ -118,7 +120,14 @@ export function ProjectConversationRow(props: {
               </Show>
             </Show>
 
-            <span class="project-conv-title">{props.conv.title}</span>
+            <span class={['project-conv-title', { 'is-title-naming': props.conv.titleNaming }]}>
+              {formatSessionDisplayTitle(
+                props.conv.title,
+                t('common.session.defaultTitle'),
+                props.conv.titleSource,
+                props.conv.entityName,
+              )}
+            </span>
 
             <Show when={props.runtimeState === 'awaiting'}>
               <span class="session-status-pill is-awaiting">{t('common.session.statusAwaiting')}</span>
@@ -214,6 +223,31 @@ export function ProjectConversationRow(props: {
             <Icon name="edit" size="sm" />
             <span>{t('common.session.actionRename')}</span>
           </button>
+          <Show when={props.conv.messageCount > 0}>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link"
+              onClick={() => {
+                props.onCloseMenu();
+                const rpc =
+                  props.conv.kind === 'group' ? 'groupChats.sessions.regenerateTitle' : 'conversations.regenerateTitle';
+                const payload =
+                  props.conv.kind === 'group'
+                    ? { groupChatId: props.conv.entityId, groupSessionId: props.conv.sessionId }
+                    : { botId: props.conv.entityId, sessionId: props.conv.sessionId };
+                void invoke(rpc, payload)
+                  .then(() => {
+                    refreshHostViews();
+                    toast.success(t('common.session.titleRegenerated'));
+                  })
+                  .catch(() => toast.error(t('common.session.titleRegenerateFailed')));
+              }}
+            >
+              <Icon name="sparkles" size="sm" />
+              <span>{t('common.session.actionRegenerateTitle')}</span>
+            </button>
+          </Show>
           <Show when={isUnread() || props.conv.messageCount > 0}>
             <button type="button" role="menuitem" class="nav-link" onClick={props.onToggleRead}>
               <Icon name={isUnread() ? 'checkCircle' : 'bell'} size="sm" />

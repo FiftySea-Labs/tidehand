@@ -119,7 +119,7 @@ export function ComposerPlusMenu(props: {
           <div class="composer-plus-divider" role="separator" />
           <button type="button" class="nav-link" onClick={props.onNewConversation}>
             <span class="composer-plus-menu-label">
-              <Icon name="plus" size="sm" />
+              <Icon name="squarePen" size="sm" />
               <span>{t('desktop.base.newConversation')}</span>
             </span>
             <kbd class="composer-plus-kbd">/new</kbd>

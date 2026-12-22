@@ -233,6 +233,7 @@ export function resolveExecutionProfile(params: {
     run.request.trigger === 'memory_curation' ||
     run.request.trigger === 'flow_retrospective' ||
     run.request.trigger === 'flow_builder' ||
+    run.request.trigger === 'session_title' ||
     run.request.trigger === 'follow_up' ||
     run.request.trigger === 'proactive' ||
     run.request.origin?.readOnlyOnly === true;

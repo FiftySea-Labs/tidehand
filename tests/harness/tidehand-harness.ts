@@ -114,7 +114,10 @@ export function createTideHandHarness(t: TestContext, options: TideHandHarnessOp
             'models.list': () => [],
             ...(options.modelHandlers ?? {}),
           },
-          execute: (execution) => activeExecute(execution),
+          execute: (execution) =>
+            execution.run.request.trigger === 'session_title'
+              ? Promise.resolve({ text: '{"title":"Test conversation"}' })
+              : activeExecute(execution),
         }),
         platform: {
           secretBackend,

@@ -164,6 +164,55 @@ export function canEditBotOnHost(
   return Boolean(bot.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId);
 }
 
+/**
+ * Whether the active user may trigger AI title regeneration for a BOT or Group session.
+ * Mirrors server-side `SESSION_OWNER_REQUIRED` on `conversations.regenerateTitle` and
+ * `groupChats.sessions.regenerateTitle`.
+ */
+export function canRegenerateSessionTitleOnHost(
+  acl: EffectiveAclView | null | undefined,
+  session?: { ownerPrincipalId?: string; archived?: boolean },
+): boolean {
+  if (session?.archived) return false;
+  if (!acl || acl.isOwner) return true;
+  if (!session) return false;
+  const sessionOwner =
+    typeof session.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()
+      ? session.ownerPrincipalId.trim()
+      : 'owner';
+  return sessionOwner === acl.principalId;
+}
+
+export function canRegenerateMobileBotSessionTitle(
+  acl: EffectiveAclView | null | undefined,
+  botArchived: boolean | undefined,
+  conv: {
+    ownerPrincipalId?: string;
+    archived?: boolean;
+    titleSource?: string;
+    lastAssistantMessageAt?: number;
+    runtimeSummary?: { state?: string; queuedCount?: number };
+  },
+): boolean {
+  if (botArchived || !canRegenerateSessionTitleOnHost(acl, conv)) return false;
+  const looksEmpty =
+    conv.titleSource === 'default' &&
+    !conv.lastAssistantMessageAt &&
+    conv.runtimeSummary?.state !== 'running' &&
+    conv.runtimeSummary?.state !== 'awaiting' &&
+    (conv.runtimeSummary?.queuedCount ?? 0) === 0;
+  return !looksEmpty;
+}
+
+export function canRegenerateMobileGroupSessionTitle(
+  acl: EffectiveAclView | null | undefined,
+  groupArchived: boolean | undefined,
+  sess: { ownerPrincipalId?: string; archived?: boolean; completedSeq?: number; nextSeq?: number },
+): boolean {
+  if (groupArchived || !canRegenerateSessionTitleOnHost(acl, sess)) return false;
+  return (sess.completedSeq ?? 0) > 0 || (sess.nextSeq ?? 0) > 0;
+}
+
 export function canManageFlowsOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,

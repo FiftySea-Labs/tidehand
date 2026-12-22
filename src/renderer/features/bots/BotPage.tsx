@@ -14,8 +14,9 @@ import {
 } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
-import { canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
+import { canCreateBotSessionForHost, canEditBotAvatarForHost } from '../../app/remote-privilege-gates';
 import { matchesAppShortcut } from '../../app/shortcuts';
+import { createBotQuickNewSessionController, stageDroppedBotFiles } from './page/useBotQuickNewSession';
 import { resolveSessionUnreadFlag, useForegroundAutoMarkRead } from '../../app/unread-suppression';
 import { WorkspaceLayout } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
@@ -88,7 +89,7 @@ import {
 import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createBotConversationQueries } from './page/remote-bot-open';
 import { SecondarySessionPane } from './SecondarySessionPane';
-import { SessionPopover } from './SessionPopover';
+import { BotHeaderSessionCluster } from './page/BotHeaderSessionCluster';
 import type { SideQuestionEntry } from './SideQuestionView';
 import { consumeBotDraft } from '../../shared/execution/run-detail/run-detail-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
@@ -136,6 +137,30 @@ export function BotPage(props: BotPageProps) {
   const [stagedAnnotations, setStagedAnnotations] = createSignal<Record<string, ImageAnnotationItem[]>>({});
   const [burningAnnotations, setBurningAnnotations] = createSignal(false);
   const [replyTo, setReplyTo] = createSignal<ConversationMessage>();
+  const canCreateSession = createMemo(() => canCreateBotSessionForHost(remote.activeHost(), props.bot));
+  const quickNew = createBotQuickNewSessionController({
+    botId: () => props.bot.id,
+    hostKey: () => remote.activeHost()?.hostId ?? 'local',
+    canCreate: canCreateSession,
+    selectedSessionId: selected,
+    session,
+    inProgress: () => inProgress(),
+    queuedCount: () => queuedRuns().length,
+    messagesLoaded: () => messages.data() !== undefined,
+    transcriptLength: () => transcript().length,
+    draft,
+    setDraft,
+    stagedAttachments,
+    setStagedAttachments,
+    stagedAnnotations,
+    setStagedAnnotations,
+    replyTo,
+    setReplyTo,
+    focusInput: () => input?.focus(),
+    showNotice,
+    runAction: (fn, onSuccess) => action.execute(fn, onSuccess),
+    t,
+  });
   const [previewTarget, setPreviewTarget] = createSignal<{ attachment: AttachmentMeta; annotate?: boolean }>();
   const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
   const [rewindTarget, setRewindTarget] = createSignal<ConversationMessage>();
@@ -301,7 +326,10 @@ export function BotPage(props: BotPageProps) {
       setStarterSending(false);
       showNotice(t('desktop.bots.failedToRenderImageAnnotations'), undefined, 'error');
     },
-    onBeforeSendClear: () => setStarterSending(false),
+    onBeforeSendClear: () => {
+      setStarterSending(false);
+      toast.dismiss('quick-new-return');
+    },
     pinToBottom: () => scrollController.pinToBottom(),
     onSessionResolved: (botIdAtSend, resolvedSessionId) => {
       if (resolvedSessionId !== selected() || !props.sessionId) {
@@ -406,6 +434,11 @@ export function BotPage(props: BotPageProps) {
   const [terminalOpen, setTerminalOpen] = createSignal(false);
   const onGlobalKeyDown = (event: KeyboardEvent) => {
     if (document.body.dataset.shortcutRecording === 'true') return;
+    if (matchesAppShortcut(event, 'newConversation') && !document.querySelector('dialog[open]') && canCreateSession()) {
+      event.preventDefault();
+      quickNew.startQuickNew();
+      return;
+    }
     if (matchesAppShortcut(event, 'toggleTerminal') && !document.querySelector('dialog[open]') && !remote.isRemote()) {
       event.preventDefault();
       setTerminalOpen((v) => !v);
@@ -547,18 +580,14 @@ export function BotPage(props: BotPageProps) {
   }
 
   createEffect(
-    () => props.sessionId,
-    (_, previous) => {
-      if (previous !== undefined) {
-        setDraft('');
-        setStagedAttachments([]);
-        setStagedAnnotations({});
-        setReplyTo(undefined);
+    () => ({ host: remote.activeHost()?.hostId ?? 'local', botId: props.bot.id, sid: selected() }),
+    ({ sid }) => {
+      if (quickNew.syncActiveSession(sid)) {
         setSideEntries([]);
         setSideQuote(undefined);
+        setOlder([]);
+        setOlderCursor(undefined);
       }
-      setOlder([]);
-      setOlderCursor(undefined);
     },
   );
 
@@ -637,33 +666,9 @@ export function BotPage(props: BotPageProps) {
     },
   );
 
-  function selectSession(id: string) {
-    setDraft('');
-    setStagedAttachments([]);
-    setStagedAnnotations({});
-    setReplyTo(undefined);
-    go(`bots/${props.bot.id}/${id}`);
-    queueMicrotask(() => input?.focus());
-  }
-
-  function removeStagedAttachment(attachmentId: string) {
-    setStagedAttachments((list) => list.filter((item) => item.id !== attachmentId));
-    setStagedAnnotations((prev) => {
-      if (!(attachmentId in prev)) return prev;
-      const next = { ...prev };
-      delete next[attachmentId];
-      return next;
-    });
-  }
-
-  function saveDraftAnnotations(attachmentId: string, items: ImageAnnotationItem[]) {
-    setStagedAnnotations((prev) => {
-      const next = { ...prev };
-      if (items.length) next[attachmentId] = items;
-      else delete next[attachmentId];
-      return next;
-    });
-  }
+  const selectSession = quickNew.selectSession;
+  const removeStagedAttachment = quickNew.removeStagedAttachment;
+  const saveDraftAnnotations = quickNew.saveDraftAnnotations;
 
   async function resolveAttachmentsWithBurnIn(attachmentIds: string[]): Promise<string[]> {
     const annMap = stagedAnnotations();
@@ -952,21 +957,12 @@ export function BotPage(props: BotPageProps) {
     if (props.bot.archived || session()?.archived) return;
     const mentionRef = readWorkspaceMentionFromDrop(event.dataTransfer);
     if (mentionRef) return insertFileMention(mentionRef);
-    const files = [...(event.dataTransfer?.files ?? [])];
-    for (const file of files) {
-      try {
-        const base64 = await fileToBase64(file);
-        const meta = await invoke<AttachmentMeta>('attachments.stageFromData', {
-          botId: props.bot.id,
-          name: file.name || `dropped-${Date.now()}`,
-          mimeType: file.type || undefined,
-          base64,
-        });
-        setStagedAttachments((list) => [...list, meta]);
-      } catch {
-        // Ignore unreadable dropped items gracefully.
-      }
-    }
+    await stageDroppedBotFiles({
+      botId: props.bot.id,
+      files: [...(event.dataTransfer?.files ?? [])],
+      fileToBase64,
+      onStage: (meta) => setStagedAttachments((list) => [...list, meta]),
+    });
   }
 
   const renderPrimaryFooter = () => (
@@ -1020,7 +1016,8 @@ export function BotPage(props: BotPageProps) {
             void stopAction.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
           }
         }}
-        onNewConversation={() => selectSession('new')}
+        onNewConversation={() => quickNew.startQuickNew()}
+        onSplitQueuedToNewSession={canCreateSession() ? quickNew.splitQueuedToNewSession : undefined}
         onCompact={(focus) => compactSession(focus)}
         onTogglePlanMode={togglePlanMode}
         compacting={compactAction.pending() && compactingSessionId() === selected()}
@@ -1214,19 +1211,20 @@ export function BotPage(props: BotPageProps) {
           }
           mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
           headerCenter={
-            <SessionPopover
-              triggerVariant="titlePill"
-              titleLabel={props.bot.name}
-              sessionTitle={session()?.title}
-              mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
+            <BotHeaderSessionCluster
               bot={props.bot}
+              session={session()}
               sessions={sessions.data() ?? []}
               projects={props.projects}
               selected={selected()}
               draftSessionId={draft().trim() ? selected() : undefined}
+              canCreate={canCreateSession()}
               canSplit={canSplit()}
               secondarySessionId={splitActive() ? secondarySessionId() : undefined}
+              newConvTooltip={quickNew.formatNewConvTooltip()}
+              mark={<Avatar bot={props.bot} size="small" state={botLiveState()} alive hoverWake />}
               onSelect={selectSession}
+              onQuickNew={() => quickNew.startQuickNew()}
               onOpenSplit={openSplitSession}
               onStopSession={(sid) => {
                 const targetRun = findStoppableSessionRun(runs.data() ?? [], props.bot.id, sid);

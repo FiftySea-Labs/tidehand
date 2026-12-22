@@ -178,6 +178,8 @@ export interface MobileProjectConversationSummary {
   entityId: string;
   entityName: string;
   title: string;
+  titleSource?: import('@tidehand/remote-protocol').SessionTitleSource;
+  titleNaming?: boolean;
   updatedAt: number;
   messageCount: number;
   referencedRelPaths: string[];

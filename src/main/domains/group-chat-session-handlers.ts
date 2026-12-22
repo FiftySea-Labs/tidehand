@@ -1,3 +1,4 @@
+import type { SessionTitleSource } from '@tidehand/remote-protocol';
 import { resolveConversationRuntimeState, type ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import { HostError, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -33,11 +34,20 @@ export interface GroupSessionHandlersDeps {
     title: string,
     ownerPrincipalId: string,
     visibility: 'private' | 'shared',
-    meta?: { projectId?: string; rolloverFromSessionId?: string; handoffSummary?: string },
+    meta?: {
+      projectId?: string;
+      rolloverFromSessionId?: string;
+      handoffSummary?: string;
+      titleSource?: SessionTitleSource;
+    },
   ) => GroupSession;
   resolveCallerPolicy: (principalId: string) => PrincipalAclPolicy | undefined;
   clearTurnContextSession: (groupChatId: string, groupSessionId: string) => void;
   onGroupChanged?: (groupChatId: string, groupSessionId?: string) => void;
+  onSessionRenamed?: (groupSessionId: string) => void;
+  onSessionDeleted?: (groupSessionId: string) => void;
+  isSessionNaming?: (groupSessionId: string) => boolean;
+  regenerateSessionTitle?: (groupChatId: string, groupSessionId: string) => Promise<GroupSession>;
 }
 
 /**
@@ -55,6 +65,10 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
     resolveCallerPolicy,
     clearTurnContextSession,
     onGroupChanged,
+    onSessionRenamed,
+    onSessionDeleted,
+    isSessionNaming,
+    regenerateSessionTitle,
   } = deps;
 
   return {
@@ -116,7 +130,11 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
             ...(s.pinned ? { pinned: true } : {}),
             ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
           };
-          return { ...stripInternalGroupSessionFields(s), runtimeSummary };
+          return {
+            ...stripInternalGroupSessionFields(s),
+            runtimeSummary,
+            ...(isSessionNaming?.(s.id) ? { titleNaming: true } : {}),
+          };
         })
         .sort((a, b) => {
           const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
@@ -134,10 +152,12 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
         return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
           ...session,
           title,
+          titleSource: 'user',
           version: session.version + 1,
           updatedAt: Date.now(),
         });
       });
+      onSessionRenamed?.(groupSessionId);
       onGroupChanged?.(groupChatId, groupSessionId);
       return stripInternalGroupSessionFields(updated);
     },
@@ -231,6 +251,7 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
         attachments?.removeGroupSessionAttachments(groupChatId, session.id);
         store.remove(GROUP_SESSIONS_TABLE, session.id);
       });
+      onSessionDeleted?.(groupSessionId);
       onGroupChanged?.(groupChatId, groupSessionId);
       return { deleted: true, groupSessionId };
     },
@@ -250,7 +271,14 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
         callerPolicy: policy,
         defaultCanCreateShared: principalId === OWNER_PRINCIPAL_ID || groupMode === 'chat_shared',
       });
-      const title = optionalText(input.title, 'title', 120) ?? gc.name;
+      const explicitTitle = optionalText(input.title, 'title', 120);
+      const isDefaultTitle = !explicitTitle || explicitTitle.toLowerCase() === gc.name.toLowerCase();
+      const title = isDefaultTitle ? '' : explicitTitle;
+      const requestedSource =
+        input.titleSource === 'placeholder' || input.titleSource === 'system_sync' || input.titleSource === 'user'
+          ? (input.titleSource as SessionTitleSource)
+          : undefined;
+      const titleSource: SessionTitleSource = isDefaultTitle ? 'default' : (requestedSource ?? 'user');
       const visibility: 'private' | 'shared' =
         principalId === OWNER_PRINCIPAL_ID
           ? input.visibility === 'private'
@@ -259,15 +287,22 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
           : canCreateShared
             ? 'shared'
             : 'private';
-      const created = createSessionRecord(
-        groupChatId,
-        title,
-        principalId,
-        visibility,
-        projectId ? { projectId } : undefined,
-      );
+      const titlePrefix = optionalText(input.titlePrefix, 'titlePrefix', 120);
+      const created = createSessionRecord(groupChatId, title, principalId, visibility, {
+        ...(projectId ? { projectId } : {}),
+        titleSource,
+        ...(titlePrefix ? { titlePrefix } : {}),
+      });
       onGroupChanged?.(groupChatId, created.id);
       return stripInternalGroupSessionFields(created);
+    },
+
+    'groupChats.sessions.regenerateTitle': async (input) => {
+      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
+      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      if (!regenerateSessionTitle) throw new HostError('SESSION_TITLE_UNAVAILABLE');
+      const updated = await regenerateSessionTitle(groupChatId, groupSessionId);
+      return stripInternalGroupSessionFields(updated);
     },
 
     'groupChats.messages.page': (input) => {

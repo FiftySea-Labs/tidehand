@@ -616,7 +616,9 @@ export async function dispatch(
     const effectiveSignal =
       run.request.trigger === 'flow_retrospective'
         ? AbortSignal.any([execution.signal, AbortSignal.timeout(45_000)])
-        : execution.signal;
+        : run.request.trigger === 'session_title'
+          ? AbortSignal.any([execution.signal, AbortSignal.timeout(12_000)])
+          : execution.signal;
     const latestUserGoal = messages.findLast((msg) => msg.role === 'user')?.content;
     const turnStallMs = resolveTurnStallTimeoutMs(effectiveHarness, effort);
     const attemptGuards = createAttemptGuards({

@@ -28,8 +28,10 @@ export interface BotChatFloatingHeaderProps {
   readonly connectionState: ConnectionState;
   readonly isStreaming: boolean;
   readonly isWaiting: boolean;
+  readonly canCreateSession?: boolean;
   readonly onBackOrToggleSidebar: () => void;
   readonly onOpenSessions: () => void;
+  readonly onCreateSession?: () => void;
   readonly onOpenMoreMenu: () => void;
 }
 
@@ -50,8 +52,10 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
     connectionState,
     isStreaming,
     isWaiting,
+    canCreateSession,
     onBackOrToggleSidebar,
     onOpenSessions,
+    onCreateSession,
     onOpenMoreMenu,
   } = props;
   const { theme } = useMobileTheme();
@@ -63,7 +67,9 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
     activeConversation?.title,
     botId ?? 'BOT',
     conversations.length > 1,
+    activeConversation?.titleSource,
   );
+  const showQuickNew = Boolean(canCreateSession && onCreateSession);
 
   return (
     <View pointerEvents="box-none" style={[styles.floatingHeader, { top: topOffset }]}>
@@ -89,8 +95,13 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
         </LiquidGlassSurface>
       </Pressable>
 
-      <View pointerEvents="box-none" style={[styles.titlePillCenterLayer, { paddingHorizontal: 56 }]}>
-        <Pressable onPress={onOpenSessions} style={styles.titlePillWrap}>
+      <View pointerEvents="box-none" style={styles.titlePillCenterLayer}>
+        <Pressable
+          testID="chat.headerSessionSwitcher"
+          accessibilityRole="button"
+          onPress={onOpenSessions}
+          style={styles.titlePillWrap}
+        >
           <LiquidGlassSurface
             cornerRadius={999}
             glassStyle="regular"
@@ -123,27 +134,69 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
       </View>
 
       <View style={[styles.headerRightActions, styles.headerEdgeControl]}>
-        <Pressable
-          onPress={() => {
-            if (Platform.OS === 'ios') {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-            }
-            onOpenMoreMenu();
-          }}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={tMobile(language, 'common.action.moreActions')}
-          testID="chat.headerMoreButton"
-        >
+        {showQuickNew ? (
           <LiquidGlassSurface
             cornerRadius={20}
             glassStyle="regular"
+            interactive={false}
             tintColor={theme.glass.tint}
-            contentStyle={styles.circleGlassBtn}
+            contentStyle={styles.dualGlassCapsule}
           >
-            <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
+            <Pressable
+              onPress={() => {
+                if (Platform.OS === 'ios') {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                }
+                onCreateSession?.();
+              }}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 0 }}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.session.newConversation')}
+              testID="chat.headerNewSessionButton"
+              style={styles.dualGlassHalfBtn}
+            >
+              <Reicon name="squarePen" color={theme.colors.text} size={17} />
+            </Pressable>
+            <View style={[styles.dualGlassDivider, { backgroundColor: theme.colors.border }]} />
+            <Pressable
+              onPress={() => {
+                if (Platform.OS === 'ios') {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                }
+                onOpenMoreMenu();
+              }}
+              hitSlop={{ top: 6, bottom: 6, left: 0, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+              testID="chat.headerMoreButton"
+              style={styles.dualGlassHalfBtn}
+            >
+              <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
+            </Pressable>
           </LiquidGlassSurface>
-        </Pressable>
+        ) : (
+          <Pressable
+            onPress={() => {
+              if (Platform.OS === 'ios') {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              }
+              onOpenMoreMenu();
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+            testID="chat.headerMoreButton"
+          >
+            <LiquidGlassSurface
+              cornerRadius={20}
+              glassStyle="regular"
+              tintColor={theme.glass.tint}
+              contentStyle={styles.circleGlassBtn}
+            >
+              <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
+            </LiquidGlassSurface>
+          </Pressable>
+        )}
       </View>
     </View>
   );

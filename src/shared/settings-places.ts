@@ -47,6 +47,7 @@ export const ALLOWED_SHORTCUT_IDS = new Set([
   'toggleSidebar',
   'toggleInspector',
   'newItem',
+  'newConversation',
   'findInChat',
   'switchHost',
   'toggleTerminal',

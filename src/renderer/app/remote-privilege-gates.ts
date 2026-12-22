@@ -20,6 +20,41 @@ function isBotWritableGrantMode(mode: string | undefined): boolean {
   return mode === 'chat_isolated' || mode === 'chat_shared' || mode === 'dedicated';
 }
 
+/**
+ * Whether the active user may create a new conversation for a BOT on the active host.
+ * Mirrors Mobile `canCreateBotSession` and backend `evalConversationCreatePolicy`.
+ */
+export function canCreateBotSessionForHost(
+  host: RemoteHostPublicEntry | undefined,
+  bot?: { id: string; archived?: boolean },
+): boolean {
+  if (bot?.archived) return false;
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return false;
+  if (acl.isOwner) return true;
+  if (!bot) return false;
+  return isBotWritableGrantMode(acl.botModes[bot.id]);
+}
+
+/**
+ * Whether the active user may create a new topic session in a Multi-BOT Group Chat.
+ */
+export function canCreateGroupSessionForHost(
+  host: RemoteHostPublicEntry | undefined,
+  groupChat?: { id: string; archived?: boolean; remoteGrantMode?: string },
+): boolean {
+  if (groupChat?.archived) return false;
+  if (groupChat?.remoteGrantMode === 'read_only') return false;
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return false;
+  if (acl.isOwner) return true;
+  if (!groupChat) return false;
+  const mode = acl.groupModes?.[groupChat.id] ?? groupChat.remoteGrantMode;
+  return mode === 'chat_isolated' || mode === 'chat_shared';
+}
+
 export function canEditBotAvatarForHost(
   host: RemoteHostPublicEntry | undefined,
   bot?: { id: string; archived: boolean; dedicatedPrincipalId?: string },
@@ -170,4 +205,26 @@ export function canEnableWorkspaceSkillTrustForHost(
   return (
     canManageWorkspaceSkillTrustForHost(host, canManage) && host.effectiveAcl?.allowRemotePrivilegeElevation !== false
   );
+}
+
+/**
+ * Whether the active user may regenerate an AI title for a BOT or Group Chat session.
+ * Mirrors server-side `SESSION_OWNER_REQUIRED` on `conversations.regenerateTitle` and
+ * `groupChats.sessions.regenerateTitle`.
+ */
+export function canRegenerateSessionTitleForHost(
+  host: RemoteHostPublicEntry | undefined,
+  session?: { ownerPrincipalId?: string; archived?: boolean },
+): boolean {
+  if (session?.archived) return false;
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return false;
+  if (acl.isOwner) return true;
+  if (!session) return false;
+  const sessionOwner =
+    typeof session.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()
+      ? session.ownerPrincipalId.trim()
+      : OWNER_PRINCIPAL_ID;
+  return sessionOwner === acl.principalId;
 }

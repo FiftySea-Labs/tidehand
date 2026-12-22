@@ -55,6 +55,8 @@ export interface MobileGroupSession {
   groupChatId: string;
   projectId?: string;
   title: string;
+  titleSource?: import('@tidehand/remote-protocol').SessionTitleSource;
+  titleNaming?: boolean;
   updatedAt?: number;
   lastBotMessageAt?: number;
   lastReadAt?: number;

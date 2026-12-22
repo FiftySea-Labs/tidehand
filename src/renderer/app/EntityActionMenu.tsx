@@ -3,6 +3,11 @@ import { createKeyedEffect } from '../ui/reactivity';
 import { Portal } from '@solidjs/web';
 import { usePreferences } from '../i18n/preferences';
 import { Icon } from '../ui/icons';
+import { invoke, refreshHostViews } from './host';
+import { go } from './navigation';
+import { useRemoteContext } from './remote-context';
+import { canCreateBotSessionForHost, canCreateGroupSessionForHost } from './remote-privilege-gates';
+import { toast } from '../ui/toast';
 import { useEntityActions, type EntityActionTarget } from './EntityActionsContext';
 import { isPointInSafetyTriangle, type Point2D } from './submenu-safety-triangle';
 
@@ -33,6 +38,7 @@ export interface EntityActionMenuProps {
 export function EntityActionMenu(props: EntityActionMenuProps) {
   const { t } = usePreferences();
   const actions = useEntityActions();
+  const remote = useRemoteContext();
   const [submenuOpen, setSubmenuOpen] = createSignal(false);
   const [submenuPos, setSubmenuPos] = createSignal<{ left: number; top: number; side: 'right' | 'left' }>({
     left: 0,
@@ -266,6 +272,45 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
         onClick={(e) => e.stopPropagation()}
         onPointerMove={handleParentPointerMove}
       >
+        {/* 0. Quick New conversation (BOT or Group Chat) */}
+        <Show
+          when={
+            !isArchived() &&
+            ((props.target.kind === 'bot' &&
+              canCreateBotSessionForHost(remote.activeHost(), { id: props.target.id, archived: isArchived() })) ||
+              (props.target.kind === 'group' &&
+                canCreateGroupSessionForHost(remote.activeHost(), { id: props.target.id, archived: isArchived() })))
+          }
+        >
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link"
+            onPointerEnter={handleSiblingPointerEnter}
+            onClick={() => {
+              const target = props.target;
+              props.onClose();
+              if (target.kind === 'bot') {
+                go(`bots/${target.id}/new`);
+              } else if (target.kind === 'group') {
+                void invoke<{ id?: string }>('groupChats.sessions.create', { groupChatId: target.id })
+                  .then((created) => {
+                    if (created?.id) {
+                      go(`groups/${target.id}/${created.id}`);
+                      refreshHostViews();
+                    }
+                  })
+                  .catch((err) => {
+                    toast.error(err instanceof Error && err.message ? err.message : t('common.list.chip.failed'));
+                  });
+              }
+            }}
+          >
+            <Icon name="squarePen" size="sm" />
+            <span>{t('desktop.base.newConversation')}</span>
+          </button>
+        </Show>
+
         {/* 1. Pin / Unpin */}
         <Show when={actions.desktop}>
           <button

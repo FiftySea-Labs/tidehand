@@ -587,6 +587,8 @@ export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyPr
                 </Pressable>
 
                 <Pressable
+                  testID="bot.sendButton"
+                  accessibilityRole="button"
                   accessibilityLabel={
                     isStreaming && !canSend
                       ? translateMobile(language, 'chatStop')

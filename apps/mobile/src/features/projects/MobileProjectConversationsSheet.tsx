@@ -11,6 +11,7 @@ import {
   type ListRenderItemInfo,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { formatSessionDisplayTitle } from '@tidehand/remote-protocol';
 import type { ConversationRuntimeState, SessionFilterTab } from '@tidehand/composer-kit';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../components/Reicon';
@@ -419,7 +420,12 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
                         numberOfLines={1}
                       >
                         {sourceTag ? `[${sourceTag}] ` : ''}
-                        {conv.title || conv.sessionId}
+                        {formatSessionDisplayTitle(
+                          conv.title,
+                          tMobile(language, 'common.session.defaultTitle'),
+                          conv.titleSource,
+                          conv.entityName,
+                        )}
                       </Text>
                       {compactTime ? (
                         <Text style={[styles.timeText, { color: theme.colors.muted }]}>{compactTime}</Text>

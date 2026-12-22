@@ -290,6 +290,10 @@ export interface CoreHostActionSchemaMap {
     input: { botId: string; sessionId: string; title: string; expectedVersion: number };
     output: ConversationSessionDto;
   };
+  'conversations.regenerateTitle': {
+    input: { botId: string; sessionId: string };
+    output: ConversationSessionDto;
+  };
   'conversations.archive': {
     input: { botId: string; sessionId: string; expectedVersion: number };
     output: ConversationSessionDto;
@@ -476,6 +480,10 @@ export interface CoreHostActionSchemaMap {
   };
   'groupChats.sessions.rename': {
     input: { groupChatId?: string; id?: string; groupSessionId?: string; sessionId?: string; title: string };
+    output: GroupSessionSummaryDto;
+  };
+  'groupChats.sessions.regenerateTitle': {
+    input: { groupChatId?: string; id?: string; groupSessionId?: string; sessionId?: string };
     output: GroupSessionSummaryDto;
   };
   'groupChats.sessions.setPinned': {
@@ -755,6 +763,18 @@ export interface CoreHostActionSchemaMap {
   'runs.promoteQueuedToSteer': {
     input: { id?: string; runId?: string };
     output: { delivery: string; runId?: string; [key: string]: unknown };
+  };
+  'runs.splitQueuedToNewSession': {
+    input: { id?: string; runId?: string };
+    output: { sessionId: string; messageId?: string; runId?: string; [key: string]: unknown };
+  };
+  'settings.sessionTitle.get': {
+    input: Record<string, unknown>;
+    output: { enabled: boolean };
+  };
+  'settings.sessionTitle.set': {
+    input: { enabled: boolean };
+    output: { id: string; enabled: boolean; updatedAt?: number };
   };
 
   // Attention & Inbox

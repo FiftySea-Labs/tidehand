@@ -7,6 +7,7 @@ export type AppShortcutId =
   | 'toggleSidebar'
   | 'toggleInspector'
   | 'newItem'
+  | 'newConversation'
   | 'findInChat'
   | 'switchHost'
   | 'toggleTerminal'
@@ -27,6 +28,7 @@ export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   { id: 'toggleSidebar', labelKey: 'desktop.nav.shortcut.toggleSidebar', defaultChord: 'Mod+\\' },
   { id: 'toggleInspector', labelKey: 'desktop.nav.shortcut.toggleInspector', defaultChord: 'Mod+I' },
   { id: 'newItem', labelKey: 'desktop.nav.shortcut.newItem', defaultChord: 'Mod+N' },
+  { id: 'newConversation', labelKey: 'desktop.nav.shortcut.newConversation', defaultChord: 'Mod+Shift+O' },
   { id: 'findInChat', labelKey: 'desktop.nav.shortcut.findInChat', defaultChord: 'Mod+F' },
   { id: 'switchHost', labelKey: 'desktop.nav.shortcut.switchHost', defaultChord: 'Mod+Shift+H' },
   { id: 'toggleTerminal', labelKey: 'desktop.nav.shortcut.toggleTerminal', defaultChord: 'Mod+`' },

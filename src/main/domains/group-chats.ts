@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import type { SessionTitleSource } from '@tidehand/remote-protocol';
 import { queryGroupSessionMessages } from '../storage/indexed-queries';
+import { collectActiveSpeakingBotIds, normalizeGroupMembers } from './group-chat-member-utils';
+import { applyGroupSendSessionTitle, type SessionTitleService } from './session-title';
 import {
   HostError,
   type Data,
@@ -66,17 +69,12 @@ import { createGroupChatSessionHandlers } from './group-chat-session-handlers';
 
 export { resolveGroupUserDisplayName, type GroupBotCompaction, type GroupBotCursor, type GroupDeliveredTurn };
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
-import { digest, heading, optionalText, requestId, terminal, text, version } from './common';
+import { digest, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow, type CompactionSummarizer } from './context';
 import { localDateString } from './memory-model';
 import { removeSessionMemorySnapshots } from './memory-prompt';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import {
-  formatGroupTranscriptJsonlRow,
-  neutralizeGroupFence,
-  parseGroupMentions,
-  renderMentionDisplayText,
-} from './group-mentions';
+import { formatGroupTranscriptJsonlRow, neutralizeGroupFence, parseGroupMentions } from './group-mentions';
 
 import {
   GROUP_CHATS_TABLE,
@@ -144,6 +142,7 @@ export function createGroupChats(
     onGroupChanged?: (groupChatId: string, groupSessionId?: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
     getCompactionSummarizer?: () => CompactionSummarizer | undefined;
+    getSessionTitleService?: () => SessionTitleService | undefined;
     now?: () => number;
   },
 ) {
@@ -191,7 +190,13 @@ export function createGroupChats(
     title: string,
     ownerPrincipalId: string,
     visibility: 'private' | 'shared',
-    meta?: { projectId?: string; rolloverFromSessionId?: string; handoffSummary?: string },
+    meta?: {
+      projectId?: string;
+      rolloverFromSessionId?: string;
+      handoffSummary?: string;
+      titleSource?: SessionTitleSource;
+      titlePrefix?: string;
+    },
   ): GroupSession {
     const now = clockNow();
     return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
@@ -200,6 +205,8 @@ export function createGroupChats(
       groupChatId,
       ...(meta?.projectId ? { projectId: meta.projectId } : {}),
       title,
+      ...(meta?.titleSource ? { titleSource: meta.titleSource } : {}),
+      ...(meta?.titlePrefix ? { titlePrefix: meta.titlePrefix } : {}),
       ownerPrincipalId,
       visibility,
       ...(meta?.rolloverFromSessionId ? { rolloverFromSessionId: meta.rolloverFromSessionId } : {}),
@@ -248,38 +255,8 @@ export function createGroupChats(
     return message;
   }
 
-  function normalizeMembers(raw: unknown): string[] {
-    if (!Array.isArray(raw)) throw new HostError('INVALID_FIELD', { field: 'memberBotIds' });
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const item of raw) {
-      if (typeof item !== 'string' || !item.trim()) continue;
-      const botId = item.trim();
-      if (seen.has(botId)) continue;
-      getActiveBot(botId);
-      seen.add(botId);
-      out.push(botId);
-      if (out.length > MAX_GROUP_MEMBERS) {
-        throw new HostError('GROUP_MEMBER_LIMIT_EXCEEDED', { max: MAX_GROUP_MEMBERS });
-      }
-    }
-    if (out.length < 1) throw new HostError('GROUP_MEMBERS_REQUIRED');
-    return out;
-  }
-
-  function activeSpeakingBotIds(groupChatId: string): Set<string> {
-    const active = new Set<string>();
-    for (const run of store.list<Run>('runs')) {
-      if (
-        run.request.trigger === 'group_message' &&
-        run.request.target.groupChatId === groupChatId &&
-        !terminal.has(run.status)
-      ) {
-        active.add(run.request.executor.id);
-      }
-    }
-    return active;
-  }
+  const normalizeMembers = (raw: unknown) => normalizeGroupMembers(raw, MAX_GROUP_MEMBERS, getActiveBot);
+  const activeSpeakingBotIds = (groupChatId: string) => collectActiveSpeakingBotIds(store, groupChatId);
 
   function resolveCallerPolicy(principalId: string): PrincipalAclPolicy | undefined {
     if (!extras?.aclStore) return undefined;
@@ -791,6 +768,9 @@ export function createGroupChats(
           [bot.id]: advanceGroupBotCursor(freshSession.botCursors?.[bot.id], prepared?.metadata, writtenReplySeq),
         },
       });
+      if (hasContent && !silent) {
+        void extras?.getSessionTitleService?.()?.scheduleGroupTitleRefinement(groupChatId, groupSessionId);
+      }
     }
 
     const canDispatchNextHop = Boolean(run.status === 'succeeded' && !silent && writtenMessage && groupRoundId);
@@ -1314,6 +1294,14 @@ export function createGroupChats(
       resolveCallerPolicy,
       clearTurnContextSession: (groupChatId, groupSessionId) => groupTurnCtx.clearSession(groupChatId, groupSessionId),
       onGroupChanged: extras?.onGroupChanged,
+      onSessionRenamed: (groupSessionId) => extras?.getSessionTitleService?.()?.cancel(groupSessionId),
+      onSessionDeleted: (groupSessionId) => extras?.getSessionTitleService?.()?.cancel(groupSessionId),
+      isSessionNaming: (groupSessionId) => Boolean(extras?.getSessionTitleService?.()?.isNaming(groupSessionId)),
+      regenerateSessionTitle: (groupChatId, groupSessionId) => {
+        const svc = extras?.getSessionTitleService?.();
+        if (!svc) throw new HostError('SESSION_TITLE_UNAVAILABLE');
+        return svc.regenerateGroupSessionTitle(groupChatId, groupSessionId);
+      },
     }),
 
     'groupChats.send': (input) => {
@@ -1362,11 +1350,19 @@ export function createGroupChats(
 
         const defaultVisibility: 'private' | 'shared' =
           principalId === OWNER_PRINCIPAL_ID || groupMode === 'chat_shared' ? 'shared' : 'private';
-        const nextTitle = heading(renderMentionDisplayText(rawText), groupChat.name);
         const explicitProjectId = optionalText(input.projectId, 'projectId', 200);
         const existingSession = requestedSessionId
           ? getGroupSession(groupChatId, requestedSessionId, true)
           : latestActiveSessionForPrincipal(groupChatId, principalId, groupMode, explicitProjectId);
+        const { nextTitle, nextTitleSource, updatedExisting } = applyGroupSendSessionTitle({
+          store,
+          titleService: extras?.getSessionTitleService?.(),
+          groupChat,
+          existingSession,
+          rawText,
+          attachmentIds,
+          cardAction,
+        });
         const resolvedCreateProject =
           !existingSession && explicitProjectId
             ? validateExplicitProjectSessionCreate({
@@ -1380,14 +1376,11 @@ export function createGroupChats(
             : undefined;
         const createProjectId = resolvedCreateProject?.projectId;
         const initialSession =
-          existingSession ??
-          createSessionRecord(
-            groupChatId,
-            nextTitle,
-            principalId,
-            defaultVisibility,
-            createProjectId ? { projectId: createProjectId } : undefined,
-          );
+          updatedExisting ??
+          createSessionRecord(groupChatId, nextTitle, principalId, defaultVisibility, {
+            ...(createProjectId ? { projectId: createProjectId } : {}),
+            titleSource: nextTitleSource,
+          });
         const rollover = maybeAutoRolloverGroupSession({
           store,
           groupChat,

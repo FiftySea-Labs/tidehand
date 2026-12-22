@@ -679,6 +679,31 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
     [getActiveRpc, setGroupSessionsByChat],
   );
 
+  const regenerateGroupSessionTitle = useCallback(
+    async (groupChatId: string, groupSessionId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      const updated = (await rpc.invoke('groupChats.sessions.regenerateTitle', { groupChatId, groupSessionId })) as
+        | { title?: string; titleSource?: MobileGroupSession['titleSource']; version?: number }
+        | undefined;
+      if (updated?.title) {
+        setGroupSessionsByChat((prev) => ({
+          ...prev,
+          [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
+            s.id === groupSessionId
+              ? {
+                  ...s,
+                  title: updated.title!,
+                  ...(updated.titleSource ? { titleSource: updated.titleSource } : {}),
+                }
+              : s,
+          ),
+        }));
+      }
+    },
+    [getActiveRpc, setGroupSessionsByChat],
+  );
+
   const setGroupSessionPinned = useCallback(
     async (groupChatId: string, groupSessionId: string, pinned: boolean) => {
       const rpc = getActiveRpc();
@@ -933,6 +958,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       restoreGroupChat,
       createGroupSession,
       renameGroupSession,
+      regenerateGroupSessionTitle,
       setGroupSessionPinned,
       markGroupSessionRead,
       archiveGroupSession,
@@ -969,6 +995,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       restoreGroupChat,
       createGroupSession,
       renameGroupSession,
+      regenerateGroupSessionTitle,
       setGroupSessionPinned,
       markGroupSessionRead,
       archiveGroupSession,

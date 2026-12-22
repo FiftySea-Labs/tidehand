@@ -56,11 +56,19 @@ export interface MobileBotSummary {
   selection?: Record<string, unknown>;
 }
 
+export const DRAFT_NEW_SESSION_ID = '__draft_new__';
+
+export function isDraftNewSessionId(sessionId: string | undefined | null): boolean {
+  return sessionId === DRAFT_NEW_SESSION_ID;
+}
+
 export interface MobileConversationItem {
   id: string;
   botId: string;
   projectId?: string;
   title: string;
+  titleSource?: import('@tidehand/remote-protocol').SessionTitleSource;
+  titleNaming?: boolean;
   visibility?: 'private' | 'shared';
   purpose?: 'chat' | 'schedule' | 'call' | 'channel';
   purposeRef?: string;

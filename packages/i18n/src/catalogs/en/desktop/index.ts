@@ -71,6 +71,8 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.nav.shortcut.toggleSidebar': 'Toggle sidebar',
   'desktop.nav.shortcut.toggleInspector': 'Toggle inspector',
   'desktop.nav.shortcut.newItem': 'New BOT or Flow',
+  'desktop.nav.shortcut.newConversation': 'New conversation',
+  'desktop.nav.newConversationInCurrent': 'New conversation in {name}',
   'desktop.nav.shortcut.findInChat': 'Find in conversation',
   'desktop.nav.shortcut.switchHost': 'Switch remote computer',
   'desktop.nav.shortcut.toggleTerminal': 'Toggle workspace terminal',
