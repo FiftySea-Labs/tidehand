@@ -488,4 +488,313 @@ describe('createSessionTitleService end-to-end lifecycle', () => {
     assert.equal(store.get<Session>(STORE_TABLES.bot_sessions, 'sched-auto')?.title, '每日投资早报');
     assert.equal(store.get<Session>(STORE_TABLES.bot_sessions, 'sched-user')?.title, '我改过的名字');
   });
+
+  it('guards regenerateBotSessionTitle against concurrent manual rename and preserves namingIds on auto cancel (P0-4)', async () => {
+    const store = createMemoryStore();
+    seedBot(store);
+    const sess = seedBotSession(store, { id: 'sess-p04', title: '初始占位', titleSource: 'placeholder' });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mp1',
+      botId: 'bot-1',
+      sessionId: sess.id,
+      seq: 1,
+      role: 'user',
+      text: '帮我分析一下这套分布式锁在高并发下的超时问题',
+      createdAt: 1001,
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mp2',
+      botId: 'bot-1',
+      sessionId: sess.id,
+      seq: 2,
+      role: 'assistant',
+      text: '分布式锁在 GC 停顿后可能出现租约过期导致的并发写冲突。',
+      createdAt: 1002,
+    });
+
+    let callIndex = 0;
+    let resolveAuto: ((v: string | null) => void) | undefined;
+    let resolveRegen: ((v: string | null) => void) | undefined;
+    let autoStarted!: () => void;
+    const autoStartedPromise = new Promise<void>((r) => {
+      autoStarted = r;
+    });
+    let regenStarted!: () => void;
+    const regenStartedPromise = new Promise<void>((r) => {
+      regenStarted = r;
+    });
+
+    const svc = createSessionTitleService({
+      store,
+      getModels: () => undefined,
+      generateTitleOverride: async (_msgs, signal) => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          autoStarted();
+          return await new Promise<string | null>((resolve) => {
+            resolveAuto = resolve;
+            signal.addEventListener('abort', () => resolve(null), { once: true });
+          });
+        }
+        regenStarted();
+        return await new Promise<string | null>((resolve) => {
+          resolveRegen = resolve;
+        });
+      },
+    });
+
+    const autoTask = svc.scheduleBotTitleRefinement('bot-1', sess.id);
+    await autoStartedPromise;
+    assert.equal(svc.isNaming(sess.id), true);
+
+    // Trigger manual regeneration while auto refinement is in flight; old auto task is cancelled.
+    const regenTask = svc.regenerateBotSessionTitle('bot-1', sess.id);
+    await regenStartedPromise;
+    resolveAuto?.(null);
+    await autoTask;
+    // Old auto task finally MUST NOT clear namingIds of the active regeneration!
+    assert.equal(svc.isNaming(sess.id), true);
+
+    // User manually renames while regeneration is in flight.
+    const cur = store.get<Session>(STORE_TABLES.bot_sessions, sess.id)!;
+    store.put<Session>(STORE_TABLES.bot_sessions, {
+      ...cur,
+      title: '用户手动标题',
+      titleSource: 'user',
+      version: cur.version + 1,
+    });
+    svc.cancel(sess.id);
+    resolveRegen?.('{"title":"重生成覆盖标题"}');
+    const res = await regenTask;
+    assert.equal(res.title, '用户手动标题');
+    assert.equal(store.get<Session>(STORE_TABLES.bot_sessions, sess.id)?.title, '用户手动标题');
+    assert.equal(store.get<Session>(STORE_TABLES.bot_sessions, sess.id)?.titleSource, 'user');
+  });
+
+  it('preserves channel thread and flow handoff prefixes during L2 refinement (P1-2) and pairs matching turn replies (P1-7)', async () => {
+    const store = createMemoryStore();
+    seedBot(store);
+    const channelSess = seedBotSession(store, {
+      id: 'sess-chan',
+      purpose: 'channel',
+      purposeRef: 'slack:C123:thread:1700.01',
+      title: 'Slack · Thread',
+      titleSource: 'placeholder',
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mc1',
+      botId: 'bot-1',
+      sessionId: channelSess.id,
+      seq: 1,
+      role: 'user',
+      text: '帮我查一下线上支付回调超时告警',
+      createdAt: 1001,
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mc2',
+      botId: 'bot-1',
+      sessionId: channelSess.id,
+      seq: 2,
+      role: 'assistant',
+      text: '已定位到网关超时配置过低，建议调整到 30 秒。',
+      createdAt: 1002,
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mc3',
+      botId: 'bot-1',
+      sessionId: channelSess.id,
+      seq: 3,
+      role: 'user',
+      text: '好的',
+      createdAt: 1003,
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mc4',
+      botId: 'bot-1',
+      sessionId: channelSess.id,
+      seq: 4,
+      role: 'assistant',
+      text: '不客气！',
+      createdAt: 1004,
+    });
+
+    let seenPromptText = '';
+    const svc = createSessionTitleService({
+      store,
+      getModels: () => undefined,
+      generateTitleOverride: async (msgs) => {
+        seenPromptText = msgs
+          .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+          .join('\n');
+        return '{"title":"支付回调超时排查"}';
+      },
+    });
+    await svc.scheduleBotTitleRefinement('bot-1', channelSess.id);
+    const afterChan = store.get<Session>(STORE_TABLES.bot_sessions, channelSess.id)!;
+    assert.equal(afterChan.title, 'Slack · 支付回调超时排查');
+    // Must pair turn-1 substantive question with turn-1 reply, not turn-2 "不客气！".
+    assert.ok(seenPromptText.includes('已定位到网关超时配置过低'));
+    assert.ok(!seenPromptText.includes('不客气！'));
+
+    // Flow Handoff prefix preservation.
+    const handoffSess = seedBotSession(store, {
+      id: 'sess-handoff',
+      title: '发布巡检流',
+      titleSource: 'placeholder',
+      titlePrefix: '发布巡检流',
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mh1',
+      botId: 'bot-1',
+      sessionId: handoffSess.id,
+      seq: 1,
+      role: 'user',
+      text: '请接手检查灰度集群日志里的 502 错误',
+      createdAt: 2001,
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mh2',
+      botId: 'bot-1',
+      sessionId: handoffSess.id,
+      seq: 2,
+      role: 'assistant',
+      text: '已完成灰度日志分析，发现上游连接池耗尽。',
+      createdAt: 2002,
+    });
+    await svc.scheduleBotTitleRefinement('bot-1', handoffSess.id);
+    assert.equal(store.get<Session>(STORE_TABLES.bot_sessions, handoffSess.id)?.title, '发布巡检流 · 支付回调超时排查');
+  });
+
+  it('falls back to active conversation model when auxiliary model fails at runtime (P1-3)', async () => {
+    const store = createMemoryStore();
+    seedBot(store);
+    store.put(STORE_TABLES.settings, {
+      id: 'role-defaults',
+      auxiliary: [{ kind: 'direct', connectionId: 'aux-conn', modelId: 'aux-fast' }],
+    });
+    const sess = seedBotSession(store, { id: 'sess-p13', title: '初始占位', titleSource: 'placeholder' });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mf13-1',
+      botId: 'bot-1',
+      sessionId: sess.id,
+      seq: 1,
+      role: 'user',
+      text: '帮我写一个 Redis 分布式限流脚本',
+      createdAt: 1001,
+    });
+    store.put<Message>(STORE_TABLES.messages, {
+      id: 'mf13-2',
+      botId: 'bot-1',
+      sessionId: sess.id,
+      seq: 2,
+      role: 'assistant',
+      text: '可以用 Lua 令牌桶脚本保证原子性。',
+      createdAt: 1002,
+    });
+
+    const attempts: Array<{ bypassedAuxiliary: boolean }> = [];
+    const fakeModels = {
+      execute: async (execution: {
+        run: { request: { modelOverride?: unknown; origin?: { subagentModelTier?: string } } };
+      }) => {
+        const bypassedAuxiliary =
+          Boolean(execution.run.request.modelOverride) || execution.run.request.origin?.subagentModelTier === 'inherit';
+        attempts.push({ bypassedAuxiliary });
+        if (!bypassedAuxiliary) {
+          throw new Error('401 Unauthorized on auxiliary model');
+        }
+        return { text: '{"title":"Redis 令牌桶限流脚本"}' };
+      },
+    };
+    const svc = createSessionTitleService({
+      store,
+      getModels: () => fakeModels as never,
+    });
+
+    await svc.scheduleBotTitleRefinement('bot-1', sess.id);
+    assert.deepEqual(attempts, [{ bypassedAuxiliary: false }, { bypassedAuxiliary: true }]);
+    assert.equal(store.get<Session>(STORE_TABLES.bot_sessions, sess.id)?.title, 'Redis 令牌桶限流脚本');
+  });
+
+  it('runs.splitQueuedToNewSession preserves attachments and keeps queued run intact on submit error (P0-3)', async () => {
+    const { createSessionTitleHandlers } = await import('./handlers');
+    const store = createMemoryStore();
+    seedBot(store);
+    const sourceSess = seedBotSession(store, { id: 'sess-src', title: '原会话' });
+    store.put(STORE_TABLES.attachments, {
+      id: 'att-queued-1',
+      owner: { kind: 'bot', id: 'bot-1' },
+      sessionId: sourceSess.id,
+      messageId: 'deferred-msg-not-persisted',
+      name: 'report.png',
+    });
+
+    const cancelledIds: string[] = [];
+    const queuedRun = {
+      id: 'run-queued-1',
+      status: 'queued',
+      request: {
+        requestId: 'req-q1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: sourceSess.id },
+        input: { text: '帮我分析这张图' },
+        inputRefs: ['att-queued-1'],
+        modelOverride: { kind: 'direct', connectionId: 'conn-1', modelId: 'm-1' },
+      },
+    };
+    const fakeRuns = {
+      get: (rid: string) => (rid === queuedRun.id ? queuedRun : undefined),
+      cancel: (rid: string) => {
+        cancelledIds.push(rid);
+        queuedRun.status = 'interrupted';
+      },
+    };
+
+    // 1. Failure path: submitBotMessage throws -> attachment restored AND queued run NOT cancelled!
+    const failingHandlers = createSessionTitleHandlers({
+      store,
+      runs: fakeRuns as never,
+      sessionTitle: createSessionTitleService({ store, getModels: () => undefined }),
+      submitBotMessage: () => {
+        // Confirm attachment was temporarily unbound during submit attempt.
+        assert.equal(
+          store.get<{ id: string; sessionId?: string }>(STORE_TABLES.attachments, 'att-queued-1')?.sessionId,
+          undefined,
+        );
+        throw new Error('SUBMIT_FAILED');
+      },
+    });
+    assert.throws(() => failingHandlers['runs.splitQueuedToNewSession']({ runId: queuedRun.id }), /SUBMIT_FAILED/);
+    assert.equal(cancelledIds.length, 0);
+    assert.equal(queuedRun.status, 'queued');
+    assert.equal(
+      store.get<{ id: string; sessionId?: string }>(STORE_TABLES.attachments, 'att-queued-1')?.sessionId,
+      sourceSess.id,
+    );
+
+    // 2. Success path: attachment unbound cleanly, modelOverride forwarded, original run cancelled AFTER submit.
+    let submittedPayload: Record<string, unknown> | undefined;
+    const okHandlers = createSessionTitleHandlers({
+      store,
+      runs: fakeRuns as never,
+      sessionTitle: createSessionTitleService({ store, getModels: () => undefined }),
+      submitBotMessage: (payload) => {
+        submittedPayload = payload;
+        assert.equal(cancelledIds.length, 0);
+        // Simulate bindToSession binding to the brand-new session.
+        const att = store.get<{ id: string; sessionId?: string }>(STORE_TABLES.attachments, 'att-queued-1')!;
+        store.put(STORE_TABLES.attachments, { ...att, id: 'att-queued-1', sessionId: 'sess-new' });
+        return { sessionId: 'sess-new', runId: 'run-new' };
+      },
+    });
+    const res = okHandlers['runs.splitQueuedToNewSession']({ runId: queuedRun.id }) as { sessionId: string };
+    assert.equal(res.sessionId, 'sess-new');
+    assert.deepEqual(cancelledIds, [queuedRun.id]);
+    assert.deepEqual(submittedPayload?.modelOverride, queuedRun.request.modelOverride);
+    assert.equal(
+      store.get<{ id: string; sessionId?: string }>(STORE_TABLES.attachments, 'att-queued-1')?.sessionId,
+      'sess-new',
+    );
+  });
 });

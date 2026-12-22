@@ -1,9 +1,10 @@
 import type { DesktopStaticKey, DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
-import { createHostQuery, desktopBridge, invoke } from '../../app/host';
+import { createHostQuery, desktopBridge, invoke, refreshHostViews } from '../../app/host';
 import { go, workspaceItems } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
+import { canCreateBotSessionForHost, canCreateGroupSessionForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { useAppearance } from '../../theme/context';
 import { Modal } from '../../ui/components';
@@ -313,7 +314,11 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
     const hashParts = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
     if (hashParts[0] === 'bots' && hashParts[1]) {
       const activeBot = props.bots.find((b) => b.id === hashParts[1]);
-      if (activeBot) {
+      if (
+        activeBot &&
+        !(activeBot as { archived?: boolean }).archived &&
+        canCreateBotSessionForHost(remote.activeHost(), activeBot)
+      ) {
         list.unshift({
           id: `cmd:new-conv-bot:${activeBot.id}`,
           title: t('desktop.nav.newConversationInCurrent', { name: activeBot.name }),
@@ -328,7 +333,11 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
       }
     } else if (hashParts[0] === 'groups' && hashParts[1]) {
       const activeGroup = (props.groupChats ?? []).find((g) => g.id === hashParts[1]);
-      if (activeGroup) {
+      if (
+        activeGroup &&
+        !(activeGroup as { archived?: boolean }).archived &&
+        canCreateGroupSessionForHost(remote.activeHost(), activeGroup)
+      ) {
         list.unshift({
           id: `cmd:new-conv-group:${activeGroup.id}`,
           title: t('desktop.nav.newConversationInCurrent', { name: activeGroup.name }),
@@ -339,7 +348,10 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
             props.onClose();
             void invoke<{ id?: string }>('groupChats.sessions.create', { groupChatId: activeGroup.id })
               .then((created) => {
-                if (created?.id) go(`groups/${activeGroup.id}/${created.id}`);
+                if (created?.id) {
+                  go(`groups/${activeGroup.id}/${created.id}`);
+                  refreshHostViews();
+                }
               })
               .catch(() => {});
           },

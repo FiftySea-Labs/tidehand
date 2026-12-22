@@ -111,6 +111,7 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
             <LiquidGlassSurface
               cornerRadius={20}
               glassStyle="regular"
+              interactive={false}
               tintColor={theme.glass.tint}
               contentStyle={styles.dualGlassCapsule}
             >
@@ -121,7 +122,7 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
                   }
                   onCreateSession?.();
                 }}
-                hitSlop={4}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 0 }}
                 accessibilityRole="button"
                 accessibilityLabel={tMobile(language, 'common.session.newConversation')}
                 testID="group.headerNewSessionButton"
@@ -132,7 +133,7 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
               <View style={[styles.dualGlassDivider, { backgroundColor: theme.colors.border }]} />
               <Pressable
                 onPress={onOpenInspector}
-                hitSlop={4}
+                hitSlop={{ top: 6, bottom: 6, left: 0, right: 6 }}
                 accessibilityLabel={tMobile(language, 'mobile.bots.groupDetails')}
                 testID="group.headerMoreButton"
                 style={styles.dualGlassHalfBtn}

@@ -195,6 +195,7 @@ export function createGroupChats(
       rolloverFromSessionId?: string;
       handoffSummary?: string;
       titleSource?: SessionTitleSource;
+      titlePrefix?: string;
     },
   ): GroupSession {
     const now = clockNow();
@@ -205,6 +206,7 @@ export function createGroupChats(
       ...(meta?.projectId ? { projectId: meta.projectId } : {}),
       title,
       ...(meta?.titleSource ? { titleSource: meta.titleSource } : {}),
+      ...(meta?.titlePrefix ? { titlePrefix: meta.titlePrefix } : {}),
       ownerPrincipalId,
       visibility,
       ...(meta?.rolloverFromSessionId ? { rolloverFromSessionId: meta.rolloverFromSessionId } : {}),

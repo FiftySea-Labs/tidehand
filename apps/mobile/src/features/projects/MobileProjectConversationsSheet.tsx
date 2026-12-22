@@ -423,7 +423,7 @@ export function MobileProjectConversationsList(props: MobileProjectConversations
                         {formatSessionDisplayTitle(
                           conv.title,
                           tMobile(language, 'common.session.defaultTitle'),
-                          undefined,
+                          conv.titleSource,
                           conv.entityName,
                         )}
                       </Text>

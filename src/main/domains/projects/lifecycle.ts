@@ -360,6 +360,7 @@ export function listProjectConversations(
     includeArchived?: boolean;
     callerPrincipalId?: string;
     excludedSubdirs?: readonly string[];
+    isTitleNaming?: (sessionId: string) => boolean;
   },
 ): ProjectConversationSummary[] {
   const boundBotIds = new Set<string>([project.leadBotId, ...(project.memberBotIds ?? [])].filter(Boolean));
@@ -623,6 +624,10 @@ export function listProjectConversations(
       entityId: botId,
       entityName,
       title,
+      ...((session as { titleSource?: ProjectConversationSummary['titleSource'] }).titleSource
+        ? { titleSource: (session as { titleSource?: ProjectConversationSummary['titleSource'] }).titleSource }
+        : {}),
+      ...(options?.isTitleNaming?.(session.id) ? { titleNaming: true } : {}),
       createdAt: session.createdAt ?? 0,
       updatedAt: session.updatedAt ?? session.createdAt ?? 0,
       messageCount: botMsgCounts.get(session.id) ?? 0,
@@ -685,6 +690,10 @@ export function listProjectConversations(
       entityId: groupId,
       entityName,
       title,
+      ...((gSession as { titleSource?: ProjectConversationSummary['titleSource'] }).titleSource
+        ? { titleSource: (gSession as { titleSource?: ProjectConversationSummary['titleSource'] }).titleSource }
+        : {}),
+      ...(options?.isTitleNaming?.(gSession.id) ? { titleNaming: true } : {}),
       createdAt: gSession.createdAt ?? 0,
       updatedAt: gSession.updatedAt ?? gSession.createdAt ?? 0,
       messageCount: groupMsgCounts.get(gSession.id) ?? 0,

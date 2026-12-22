@@ -120,11 +120,11 @@ export function ProjectConversationRow(props: {
               </Show>
             </Show>
 
-            <span class="project-conv-title">
+            <span class={['project-conv-title', { 'is-title-naming': props.conv.titleNaming }]}>
               {formatSessionDisplayTitle(
                 props.conv.title,
                 t('common.session.defaultTitle'),
-                undefined,
+                props.conv.titleSource,
                 props.conv.entityName,
               )}
             </span>

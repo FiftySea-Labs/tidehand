@@ -15,6 +15,8 @@ import { toast } from '../../ui/toast';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
+import { canRegenerateSessionTitleForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
 import { AnchoredMenuPortal, computeAnchoredMenuPosition, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
@@ -53,6 +55,7 @@ export function SessionPopover(props: {
   onPromoteToFlow?: (sessionId: string) => void;
 }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
   const projectNamesById = createMemo(() => new Map((props.projects ?? []).map((p) => [p.id, p.name])));
   let wrapRef: HTMLDivElement | undefined;
   let triggerBtnRef: HTMLButtonElement | undefined;
@@ -307,14 +310,28 @@ export function SessionPopover(props: {
     formatEntitySessionSubtitle(props.titleLabel ?? props.bot.name, props.sessionTitle, props.sessionTitleSource);
   const canCreateSession = () => (props.canCreate ?? !props.bot.archived) && !props.bot.archived;
 
+  function canRegenerateForSession(session: Conversation): boolean {
+    if (props.bot.archived || session.archived) return false;
+    if (!canRegenerateSessionTitleForHost(remote.activeHost(), session)) return false;
+    // Hide on empty pre-created sessions that have not received any message yet.
+    const looksEmpty =
+      session.titleSource === 'default' &&
+      !session.lastAssistantMessageAt &&
+      session.runtimeSummary?.state !== 'running' &&
+      session.runtimeSummary?.state !== 'awaiting' &&
+      (session.runtimeSummary?.queuedCount ?? 0) === 0;
+    return !looksEmpty;
+  }
+
   async function regenerateSessionTitle(session: Conversation) {
     setMenuSessionId(undefined);
     try {
       await invoke('conversations.regenerateTitle', { botId: props.bot.id, sessionId: session.id });
       refreshHostViews();
       toast.success(t('common.session.titleRegenerated'));
-    } catch {
-      toast.error(t('common.session.titleRegenerateFailed'));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      toast.error(msg || t('common.session.titleRegenerateFailed'));
     }
   }
 
@@ -481,7 +498,9 @@ export function SessionPopover(props: {
                                   : undefined
                               }
                               onRename={() => startRename(item)}
-                              onRegenerateTitle={() => void regenerateSessionTitle(item)}
+                              onRegenerateTitle={
+                                canRegenerateForSession(item) ? () => void regenerateSessionTitle(item) : undefined
+                              }
                               onDelete={() => startDelete(item)}
                             />
                           )}
@@ -587,7 +606,9 @@ export function SessionPopover(props: {
                               compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
                               onSelect={() => choose(item.id)}
                               onRename={() => startRename(item)}
-                              onRegenerateTitle={() => void regenerateSessionTitle(item)}
+                              onRegenerateTitle={
+                                canRegenerateForSession(item) ? () => void regenerateSessionTitle(item) : undefined
+                              }
                               onDelete={() => startDelete(item)}
                             />
                           )}

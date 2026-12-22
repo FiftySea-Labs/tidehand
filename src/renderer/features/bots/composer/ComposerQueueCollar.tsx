@@ -247,7 +247,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                         disabled={isOptimistic()}
                         onClick={() => props.onSplitToNewSession?.(qRun.id)}
                       >
-                        <Icon name="squarePen" size="sm" />
+                        <Icon name="split" size="sm" />
                       </button>
                     </Show>
                     <button

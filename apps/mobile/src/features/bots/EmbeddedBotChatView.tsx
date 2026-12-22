@@ -47,7 +47,11 @@ import {
   useSessionHasMore,
   useSessionMessages,
 } from '../../stores/remoteStores';
-import { buildBotFallbackMentionItems } from './botFallbackMentions';
+import {
+  buildBotFallbackMentionItems,
+  materializeMobileBotDraftSession,
+  resolveDefaultBotChatSessionId,
+} from './botFallbackMentions';
 import {
   isDraftNewSessionId,
   type MobileAsyncBotTask,
@@ -280,13 +284,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const allowWriteMemory = canWriteBotMemoryOnHost(effectiveAcl, botId, hostCapabilities);
   const allowManageV1 = hostCapabilities.has('mobile-manage-v1');
   const conversations = useBotConversations(botId);
-  const defaultChatSessionId = useMemo(
-    () =>
-      conversations.find((c) => !c.archived && (!c.purpose || c.purpose === 'chat'))?.id ??
-      conversations.find((c) => !c.archived)?.id ??
-      conversations[0]?.id,
-    [conversations],
-  );
+  const defaultChatSessionId = useMemo(() => resolveDefaultBotChatSessionId(conversations), [conversations]);
   const isProjectScoped = Boolean(embedded && projectId);
   const isDraftNew = isDraftNewSessionId(sessionId);
   const resolvedSessionId = isDraftNew
@@ -329,22 +327,29 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   );
   const isStreaming = activeStreamState.isStreaming;
 
+  const defaultTitle = tMobile(language, 'common.session.defaultTitle');
   const fallbackMentionItems = useMemo<MentionCandidate[]>(
-    () => buildBotFallbackMentionItems({ botId, bots, flows, conversations, resolvedSessionId }),
-    [bots, botId, flows, conversations, resolvedSessionId],
+    () =>
+      buildBotFallbackMentionItems({
+        botId,
+        botName: bot?.name,
+        defaultSessionTitle: defaultTitle,
+        bots,
+        flows,
+        conversations,
+        resolvedSessionId,
+      }),
+    [bot?.name, bots, botId, defaultTitle, flows, conversations, resolvedSessionId],
   );
-
   const activeFlowsForSchedule = useMemo(() => flows.filter((f) => !f.archived), [flows]);
   const scheduleDefaultTarget = useMemo<{ mode: 'bot'; targetId: string } | undefined>(
-    () => (editingSchedule ? undefined : botId ? { mode: 'bot', targetId: botId } : undefined),
+    () => (!editingSchedule && botId ? { mode: 'bot', targetId: botId } : undefined),
     [botId, editingSchedule],
   );
-
   const [composerDockHeight, setComposerDockHeight] = useState(72);
   const [composerCardHeight, setComposerCardHeight] = useState(0);
   const composerClosedBottom = Math.max(insets.bottom - 2, 12) + composerDockHeight;
   useMobileToastKeyboardAnchor('bot-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
-
   const flashNotice = useCallback(
     (text: string, tone: 'neutral' | 'info' | 'success' | 'warning' | 'error' = 'neutral') => {
       mobileToast.show(text, { tone });
@@ -498,16 +503,10 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     showRunDetail ||
     showDiffModal ||
     Boolean(artifactPreview);
-
-  // Clear composer focus cleanly when a modal takes over so the active-composer bar hides on dismiss.
   useEffect(() => {
     if (anyModalOpen && composerFocused) setComposerFocused(false);
   }, [anyModalOpen, composerFocused]);
-
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
-
-  // Load and refresh session context snapshot for the active composer strip and inspector,
-  // including live throttled (~1200ms) refreshes whenever `run.usage` arrives for this session.
   const ctxVersionKey = `${bot?.version ?? 0}:${messages.length}:${isStreaming ? 1 : 0}`;
   const { sessionContextSnap, setSessionContextSnap } = useBotSessionContextSnapshot({
     activeHostId,
@@ -518,7 +517,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     versionKey: ctxVersionKey,
     getConversationContext,
   });
-
   const openInspectorSection = useCallback(
     (section: string) => {
       if (section === 'shell') {
@@ -529,9 +527,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
         if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)) {
           setCapabilitiesInitialTab('skills');
           setShowCapabilities(true);
-        } else {
-          setShowInspector(true);
-        }
+        } else setShowInspector(true);
         return;
       }
       setShowInspector(true);
@@ -641,6 +637,13 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     fallbackExtraHeight: composerExtraHeight,
   });
   const isOnline = connectionState.kind === 'online';
+  const resetComposerForNewSession = useCallback(() => {
+    setEditingMessageId(null);
+    setQuotedMessage(null);
+    setAttachedLocation(null);
+    setAttachments([]);
+    composerKit.clearComposerState();
+  }, [composerKit]);
 
   const {
     listInstanceKey,
@@ -697,6 +700,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     setShowModels,
     setModelCatalog,
     setDraftModelOverride,
+    onResetComposerForNewSession: resetComposerForNewSession,
     flashNotice,
     loadBotConversation,
     createBotConversation,
@@ -713,7 +717,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     },
     [setDraft],
   );
-
   const handleOpenMessageAttachmentCb = useCallback(
     (att: MobileChatAttachment, resolvedUri?: string, siblingImages?: readonly MobileChatAttachment[]) =>
       void handleOpenMessageAttachment(att, resolvedUri, siblingImages),
@@ -723,7 +726,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     (runId: string, artifact: MobileArtifactRecord) => void handlePreviewArtifact(runId, artifact),
     [handlePreviewArtifact],
   );
-  const handleOpenDiffCb = useCallback((changeSetId: string) => void handleOpenDiff(changeSetId), [handleOpenDiff]);
+  const handleOpenDiffCb = useCallback((id: string) => void handleOpenDiff(id), [handleOpenDiff]);
   const handleLoadOlderCb = useCallback(() => void handleLoadOlder(), [handleLoadOlder]);
   const handleRetryOutboxMessageCb = useCallback((id: string) => void retryOutboxMessage(id), [retryOutboxMessage]);
   const handleCancelOutboxMessageCb = useCallback((id: string) => void cancelOutboxMessage(id), [cancelOutboxMessage]);
@@ -760,25 +763,19 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     inputRef,
     stopVoiceDictation,
     voiceDictatedRef,
-    ensureActiveSessionId: async () => {
-      if (resolvedSessionId || !botId) return resolvedSessionId;
-      const guard = sessionGuardRef.current!;
-      const seq = guard.beginManualSwitch();
-      const opts =
-        draftModelOverride || projectId
-          ? {
-              ...(draftModelOverride ? { modelOverride: draftModelOverride } : {}),
-              ...(projectId ? { projectId } : {}),
-            }
-          : undefined;
-      const created = await createBotConversation(botId, undefined, opts);
-      setDraftModelOverride(undefined);
-      if (created?.id && guard.isCurrent(seq)) {
-        setSessionId(created.id);
-        onSessionResolved?.(created.id);
-      }
-      return created?.id;
-    },
+    ensureActiveSessionId: () =>
+      materializeMobileBotDraftSession({
+        activeHostId,
+        botId,
+        resolvedSessionId,
+        draftModelOverride,
+        projectId,
+        guard: sessionGuardRef.current!,
+        createBotConversation,
+        clearDraftModelOverride: () => setDraftModelOverride(undefined),
+        setSessionId,
+        onSessionResolved,
+      }),
     handleCreateSession,
     handleOpenModelPicker,
     handleInspectRun,

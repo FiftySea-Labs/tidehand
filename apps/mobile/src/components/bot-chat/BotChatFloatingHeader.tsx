@@ -96,7 +96,12 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
       </Pressable>
 
       <View pointerEvents="box-none" style={styles.titlePillCenterLayer}>
-        <Pressable onPress={onOpenSessions} style={styles.titlePillWrap}>
+        <Pressable
+          testID="chat.headerSessionSwitcher"
+          accessibilityRole="button"
+          onPress={onOpenSessions}
+          style={styles.titlePillWrap}
+        >
           <LiquidGlassSurface
             cornerRadius={999}
             glassStyle="regular"
@@ -133,6 +138,7 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
           <LiquidGlassSurface
             cornerRadius={20}
             glassStyle="regular"
+            interactive={false}
             tintColor={theme.glass.tint}
             contentStyle={styles.dualGlassCapsule}
           >
@@ -143,7 +149,7 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
                 }
                 onCreateSession?.();
               }}
-              hitSlop={4}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 0 }}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'common.session.newConversation')}
               testID="chat.headerNewSessionButton"
@@ -159,7 +165,7 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
                 }
                 onOpenMoreMenu();
               }}
-              hitSlop={4}
+              hitSlop={{ top: 6, bottom: 6, left: 0, right: 6 }}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'common.action.moreActions')}
               testID="chat.headerMoreButton"

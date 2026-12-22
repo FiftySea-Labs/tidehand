@@ -127,6 +127,7 @@ export interface CreateProjectsDomainOptions {
   localAudioRunner?: TranscribeProjectAudioOptions['localRunner'];
   cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
   pdfPageRenderer?: PdfPageRendererFn;
+  isTitleNaming?: (sessionId: string) => boolean;
 }
 
 function assertOwnerDirectOrigin(input: Data): string {
@@ -881,6 +882,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         includeArchived: input.includeArchived === true,
         callerPrincipalId: resolveCallerPrincipalId(input),
         excludedSubdirs: access.excludedSubdirs,
+        isTitleNaming: options.isTitleNaming,
       });
       return { conversations };
     },
@@ -898,6 +900,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         relPath,
         callerPrincipalId: resolveCallerPrincipalId(input),
         excludedSubdirs: access.excludedSubdirs,
+        isTitleNaming: options.isTitleNaming,
       });
       return { conversations };
     },

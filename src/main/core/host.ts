@@ -879,6 +879,7 @@ export function createCoreHost(
       onChange,
       sendUrgentPush: (p) => remotePush.onRunSettled({ ...p, quietHours: settings?.getQuietHours?.() }),
     }),
+    onScheduleRenamed: (scheduleId, nextTitle) => domains.syncScheduleRenamedSessions?.(scheduleId, nextTitle),
     aclStore: remoteAcl,
     dataRoot: root,
   });

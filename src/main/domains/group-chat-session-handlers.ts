@@ -287,9 +287,11 @@ export function createGroupChatSessionHandlers(deps: GroupSessionHandlersDeps): 
           : canCreateShared
             ? 'shared'
             : 'private';
+      const titlePrefix = optionalText(input.titlePrefix, 'titlePrefix', 120);
       const created = createSessionRecord(groupChatId, title, principalId, visibility, {
         ...(projectId ? { projectId } : {}),
         titleSource,
+        ...(titlePrefix ? { titlePrefix } : {}),
       });
       onGroupChanged?.(groupChatId, created.id);
       return stripInternalGroupSessionFields(created);

@@ -135,6 +135,7 @@ export interface SchedulerOptions {
     consecutiveBlocks: number;
     autoPausedAt: number;
   }) => void;
+  onScheduleRenamed?: (scheduleId: string, nextTitle: string) => void;
   aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
   dataRoot?: string;
 }
@@ -906,30 +907,34 @@ export function createScheduler(
         // Sync linked schedule-owned sessions when rule name changes (never overwrite manual user renames).
         const cleanName = value.name?.trim().slice(0, 120);
         if (cleanName) {
-          const linked = store
-            .list<
-              Item & {
-                botId?: string;
-                purpose?: string;
-                purposeRef?: string;
-                title?: string;
-                titleSource?: string;
-                archived?: boolean;
-                version?: number;
-              }
-            >(STORE_TABLES.bot_sessions)
-            .filter(
-              (s) => !s.archived && s.purpose === 'schedule' && s.purposeRef === value.id && s.titleSource !== 'user',
-            );
-          for (const sess of linked) {
-            if (sess.title === cleanName && sess.titleSource === 'system_sync') continue;
-            store.put(STORE_TABLES.bot_sessions, {
-              ...sess,
-              title: cleanName,
-              titleSource: 'system_sync',
-              version: (sess.version ?? 1) + 1,
-              updatedAt: now(),
-            });
+          if (options?.onScheduleRenamed) {
+            options.onScheduleRenamed(value.id, cleanName);
+          } else {
+            const linked = store
+              .list<
+                Item & {
+                  botId?: string;
+                  purpose?: string;
+                  purposeRef?: string;
+                  title?: string;
+                  titleSource?: string;
+                  archived?: boolean;
+                  version?: number;
+                }
+              >(STORE_TABLES.bot_sessions)
+              .filter(
+                (s) => !s.archived && s.purpose === 'schedule' && s.purposeRef === value.id && s.titleSource !== 'user',
+              );
+            for (const sess of linked) {
+              if (sess.title === cleanName && sess.titleSource === 'system_sync') continue;
+              store.put(STORE_TABLES.bot_sessions, {
+                ...sess,
+                title: cleanName,
+                titleSource: 'system_sync',
+                version: (sess.version ?? 1) + 1,
+                updatedAt: now(),
+              });
+            }
           }
         }
       }

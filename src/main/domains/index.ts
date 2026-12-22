@@ -282,6 +282,7 @@ export function createDomains(
     getModels: () => bridges.models,
     onSessionChanged: options.onSessionChanged,
     onGroupChanged: options.onGroupChatChanged,
+    getUiLocale: () => store.get<{ id: string; language?: string }>(STORE_TABLES.settings, 'desktop')?.language,
     now: options.now,
   });
   bots = createBots(
@@ -359,6 +360,7 @@ export function createDomains(
     registerProjectProposalRejectUndo: options.registerProjectProposalRejectUndo,
     getModels: () => bridges.models,
     getSecrets: () => secrets as import('../models/types').Secrets | undefined,
+    isTitleNaming: (sessionId) => sessionTitle.isNaming(sessionId),
     ...(options.now ? { now: options.now } : {}),
   });
   projectsRef = projects;
@@ -948,12 +950,10 @@ export function createDomains(
     spillRunToolOutput(runId, toolName, rawText) {
       return tools.spillToolOutput(runId, toolName, rawText);
     },
-    resolveLibraryItemForLocalAction(itemId) {
-      return library.resolveItemForLocalAction(itemId);
-    },
-    invalidateLibraryWorkspaceCache(botId) {
-      library.invalidateWorkspaceCache(botId);
-    },
+    resolveLibraryItemForLocalAction: (itemId) => library.resolveItemForLocalAction(itemId),
+    invalidateLibraryWorkspaceCache: (botId) => library.invalidateWorkspaceCache(botId),
+    syncScheduleRenamedSessions: (scheduleId, nextTitle) =>
+      sessionTitle.syncScheduleRenamedSessions(scheduleId, nextTitle),
     tick(now) {
       followUps.tick(now);
       reviews.tick(now);

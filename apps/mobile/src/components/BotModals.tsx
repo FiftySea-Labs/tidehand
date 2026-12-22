@@ -60,6 +60,7 @@ export function SessionSwitcherModal(props: {
   onStop?: (sessionId: string) => Promise<void> | void;
   onTogglePin?: (sessionId: string, nextPinned: boolean) => Promise<void> | void;
   onRename?: (sessionId: string, title: string) => Promise<void> | void;
+  canRegenerateTitle?: (session: MobileConversationItem) => boolean;
   onRegenerateTitle?: (sessionId: string) => Promise<void> | void;
   onCompact?: (sessionId: string) => Promise<void> | void;
   onExport?: (sessionId: string) => Promise<void> | void;
@@ -405,7 +406,10 @@ export function SessionSwitcherModal(props: {
                   </Text>
                 </Pressable>
               ) : null}
-              {!isSystem && !conv.archived && props.onRegenerateTitle ? (
+              {!isSystem &&
+              !conv.archived &&
+              props.onRegenerateTitle &&
+              (!props.canRegenerateTitle || props.canRegenerateTitle(conv)) ? (
                 <SessionRegenerateTitlePill
                   testID={`sessionSwitcher.regenerateTitle.${conv.id}`}
                   language={props.language}
@@ -558,7 +562,7 @@ export function SessionSwitcherModal(props: {
             onPress={props.onCreateNew}
             style={[styles.newPill, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
           >
-            <Reicon name="plus" color={theme.colors.onAction} size={14} boxSize={16} />
+            <Reicon name="squarePen" color={theme.colors.onAction} size={14} boxSize={16} />
             <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
               {translateMobile(props.language, 'chatNewSession')}
             </Text>

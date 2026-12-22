@@ -226,6 +226,7 @@ export function createBots(
       rolloverFromSessionId?: string;
       handoffSummary?: string;
       titleSource?: SessionTitleSource;
+      titlePrefix?: string;
     },
   ) {
     const bot = active(botId);
@@ -243,6 +244,7 @@ export function createBots(
       ...(ownership?.projectId ? { projectId: ownership.projectId } : {}),
       title,
       ...(ownership?.titleSource ? { titleSource: ownership.titleSource } : {}),
+      ...(ownership?.titlePrefix ? { titlePrefix: ownership.titlePrefix } : {}),
       purpose,
       purposeRef,
       ownerPrincipalId,
@@ -405,13 +407,15 @@ export function createBots(
         contextRefs,
       });
       const nextSessionTitle = titleState.title;
+      const explicitTitlePrefix = optionalText(input.titlePrefix, 'titlePrefix', 120);
       let session = requestedSession
         ? getSession(botId, requestedSession, true)
         : createSession(botId, nextSessionTitle, 'chat', undefined, {
             ownerPrincipalId: callerPrincipalId,
             visibility: createScope?.visibility ?? requestedVisibility,
             modelOverride: sessionModelOverride,
-            titleSource: titleState.titleSource,
+            titleSource: explicitTitlePrefix ? 'placeholder' : titleState.titleSource,
+            ...(explicitTitlePrefix ? { titlePrefix: explicitTitlePrefix } : {}),
             ...(createScope?.projectId ? { projectId: createScope.projectId } : {}),
           });
       if (requestedSession && !retry) {
@@ -603,8 +607,12 @@ export function createBots(
                   row.purposeRef === params.sessionKey &&
                   !row.archived,
               );
+      const isThreadChannel = params.sessionKey.includes(':thread:');
       const session =
-        existing ?? createSession(params.botId, params.sessionTitle.slice(0, 120), 'channel', params.sessionKey);
+        existing ??
+        createSession(params.botId, params.sessionTitle.slice(0, 120), 'channel', params.sessionKey, {
+          titleSource: isThreadChannel ? 'placeholder' : 'system_sync',
+        });
       const key = `${params.botId}:${params.requestId}`;
       const fingerprint = digest({ sessionId: session.id, messageText, rawAttachments });
       const previous = store.get<ConversationRequest>('conversation_requests', key);

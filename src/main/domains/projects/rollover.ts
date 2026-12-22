@@ -300,7 +300,12 @@ export function maybeAutoRolloverGroupSession(params: {
     title: string,
     ownerPrincipalId: string,
     visibility: 'private' | 'shared',
-    meta?: { projectId?: string; rolloverFromSessionId?: string; handoffSummary?: string },
+    meta?: {
+      projectId?: string;
+      rolloverFromSessionId?: string;
+      handoffSummary?: string;
+      titleSource?: import('@tidehand/remote-protocol').SessionTitleSource;
+    },
   ) => GroupSession;
   writeHandoffMessage: (session: GroupSession, summary: string) => void;
   reloadSession: (sessionId: string) => GroupSession;
@@ -390,6 +395,7 @@ export function maybeAutoRolloverGroupSession(params: {
       projectId: project.id,
       rolloverFromSessionId: existingSession.id,
       handoffSummary,
+      titleSource: 'placeholder',
     },
   );
   if (handoffSummary) {

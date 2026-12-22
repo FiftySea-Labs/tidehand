@@ -826,6 +826,7 @@ export interface Domains {
     localPath?: string;
   };
   invalidateLibraryWorkspaceCache?(botId?: string): void;
+  syncScheduleRenamedSessions?(scheduleId: string, nextTitle: string): void;
   ensureSession(
     botId: string,
     purpose: 'schedule' | 'call',

@@ -66,6 +66,7 @@ export function useEmbeddedBotChatNavigation(params: {
   setShowModels: (v: boolean) => void;
   setModelCatalog: (v: MobileModelCatalog | null) => void;
   setDraftModelOverride: (v: undefined) => void;
+  onResetComposerForNewSession?: () => void;
   flashNotice: (msg: string, tone?: 'neutral' | 'info' | 'success' | 'warning' | 'error') => void;
   loadBotConversation: RemoteAppActionsValue['loadBotConversation'];
   createBotConversation: RemoteAppActionsValue['createBotConversation'];
@@ -113,6 +114,7 @@ export function useEmbeddedBotChatNavigation(params: {
     setShowModels,
     setModelCatalog,
     setDraftModelOverride,
+    onResetComposerForNewSession,
     flashNotice,
     loadBotConversation,
     createBotConversation,
@@ -243,7 +245,9 @@ export function useEmbeddedBotChatNavigation(params: {
     [botId, searchBotConversations],
   );
 
-  const sessionScrollKey = botId && resolvedSessionId ? `${botId}:${resolvedSessionId}` : undefined;
+  const effectiveScrollSessionId =
+    resolvedSessionId ?? (isDraftNewSessionId(sessionId) ? DRAFT_NEW_SESSION_ID : undefined);
+  const sessionScrollKey = botId && effectiveScrollSessionId ? `${botId}:${effectiveScrollSessionId}` : undefined;
   const sessionFailedRun = useSessionFailedRun(resolvedSessionId);
   const { displayCount: displayMessageCount, tailActivityKey } = useMemo(
     () =>
@@ -261,7 +265,7 @@ export function useEmbeddedBotChatNavigation(params: {
 
   const initialBottom = useMobileInitialBottomScroll({
     entityId: botId || undefined,
-    sessionId: resolvedSessionId,
+    sessionId: effectiveScrollSessionId,
     sessionScrollKey,
     displayCount: displayMessageCount,
     tailKey: tailActivityKey,
@@ -445,15 +449,21 @@ export function useEmbeddedBotChatNavigation(params: {
       const guard = sessionGuardRef.current!;
       guard.beginManualSwitch();
       setDraftModelOverride(undefined);
+      onResetComposerForNewSession?.();
       setSessionId(DRAFT_NEW_SESSION_ID);
       nearBottomRef.current = true;
       if (hadActivityOrDraft && prevSessionId) {
         mobileToast.show(tMobile(language, 'common.session.startedNewConversation'), {
+          id: 'quick-new-return',
+          duration: 4000,
           tone: 'neutral',
           action: {
             label: tMobile(language, 'common.session.returnToPrevious'),
             accent: true,
-            onPress: () => void handleSelectSession(prevSessionId),
+            onPress: () => {
+              mobileToast.dismiss('quick-new-return');
+              void handleSelectSession(prevSessionId);
+            },
           },
         });
       }
@@ -467,6 +477,7 @@ export function useEmbeddedBotChatNavigation(params: {
       setDraftModelOverride(undefined);
       if (!guard.isCurrent(seq)) return;
       if (created) {
+        onResetComposerForNewSession?.();
         setSessionId(created.id);
         onSessionResolved?.(created.id);
         nearBottomRef.current = true;

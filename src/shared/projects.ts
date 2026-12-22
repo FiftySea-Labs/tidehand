@@ -370,6 +370,8 @@ export interface ProjectConversationSummary {
   entityId: string;
   entityName: string;
   title: string;
+  titleSource?: import('@tidehand/remote-protocol').SessionTitleSource;
+  titleNaming?: boolean;
   updatedAt: number;
   createdAt: number;
   messageCount: number;

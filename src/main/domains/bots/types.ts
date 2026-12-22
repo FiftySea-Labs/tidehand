@@ -82,6 +82,7 @@ export type Session = Item & {
   projectId?: string;
   title: string;
   titleSource?: SessionTitleSource;
+  titlePrefix?: string;
   purpose: 'chat' | 'schedule' | 'call' | 'channel';
   purposeRef?: string;
   ownerPrincipalId?: string;

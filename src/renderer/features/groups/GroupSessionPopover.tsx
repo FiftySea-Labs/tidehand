@@ -8,6 +8,8 @@ import { toast } from '../../ui/toast';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { createHostAction, invoke, refreshHostViews } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
+import { canRegenerateSessionTitleForHost } from '../../app/remote-privilege-gates';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
 import { AnchoredMenuPortal, computeAnchoredMenuPosition, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
@@ -37,6 +39,7 @@ export function GroupSessionPopover(props: {
   onCreate: () => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   let wrapRef: HTMLDivElement | undefined;
   let triggerBtnRef: HTMLButtonElement | undefined;
   let popoverRef: HTMLDivElement | undefined;
@@ -528,15 +531,24 @@ export function GroupSessionPopover(props: {
                               <Icon name="edit" size="sm" />
                               <span>{t('common.session.actionRename')}</span>
                             </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              class="nav-link"
-                              onClick={() => void regenerateGroupTitle(sess)}
+                            <Show
+                              when={
+                                !props.readOnly &&
+                                !props.groupChat.archived &&
+                                canRegenerateSessionTitleForHost(remote.activeHost(), sess) &&
+                                (sess.completedSeq > 0 || sess.nextSeq > 0)
+                              }
                             >
-                              <Icon name="sparkles" size="sm" />
-                              <span>{t('common.session.actionRegenerateTitle')}</span>
-                            </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                class="nav-link"
+                                onClick={() => void regenerateGroupTitle(sess)}
+                              >
+                                <Icon name="sparkles" size="sm" />
+                                <span>{t('common.session.actionRegenerateTitle')}</span>
+                              </button>
+                            </Show>
                           </Show>
                           <button type="button" role="menuitem" class="nav-link" onClick={() => toggleArchive(sess)}>
                             <Icon name={sess.archived ? 'restore' : 'archive'} size="sm" />

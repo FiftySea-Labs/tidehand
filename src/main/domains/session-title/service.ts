@@ -10,12 +10,11 @@ import {
 } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { savedDefaultSelection } from '../../models/settings';
-import { queryAllSessionMessages } from '../../storage/indexed-queries';
+import { queryAllSessionMessages, queryGroupSessionMessages } from '../../storage/indexed-queries';
 import { id } from '../common';
 import type { Bot, Message, Session } from '../bots/types';
 import {
   GROUP_CHATS_TABLE,
-  GROUP_MESSAGES_TABLE,
   GROUP_SESSIONS_TABLE,
   type GroupChat,
   type GroupMessage,
@@ -172,7 +171,98 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
 
   function withFastSelection(base: ModelSelection | undefined): ModelSelection | undefined {
     if (!base) return undefined;
-    return { ...base, effort: 'none' };
+    if (base.kind === 'direct') {
+      const model = deps.store
+        .list<Item & { connectionId?: string; modelId?: string; efforts?: string[] }>(STORE_TABLES.models)
+        .find((m) => m.connectionId === base.connectionId && m.modelId === base.modelId);
+      const supported = Array.isArray(model?.efforts) ? model.efforts : [];
+      const lowestEffort = (['none', 'minimal', 'low'] as const).find((tier) => supported.includes(tier));
+      const { effort: _discarded, ...rest } = base;
+      return lowestEffort ? { ...rest, effort: lowestEffort } : rest;
+    }
+    const { effort: _discarded, ...rest } = base;
+    return rest;
+  }
+
+  function hasAuxiliarySlotConfigured(): boolean {
+    const raw = deps.store.get<Item & { auxiliary?: unknown[] }>(STORE_TABLES.settings, 'role-defaults');
+    return Array.isArray(raw?.auxiliary) && raw.auxiliary.some(Boolean);
+  }
+
+  function resolveChannelThreadPrefix(
+    session: Pick<Session, 'purpose' | 'purposeRef' | 'title' | 'titlePrefix'>,
+  ): string | undefined {
+    if (session.titlePrefix?.trim()) return session.titlePrefix.trim();
+    if (session.purpose !== 'channel' || !session.purposeRef?.includes(':thread:')) return undefined;
+    const rawTitle = session.title?.trim() ?? '';
+    const sepIdx = rawTitle.indexOf(' · ');
+    if (sepIdx > 0) return rawTitle.slice(0, sepIdx).trim();
+    const channelSlug = session.purposeRef.split(':')[0]?.trim();
+    if (!channelSlug) return undefined;
+    return channelSlug.charAt(0).toUpperCase() + channelSlug.slice(1);
+  }
+
+  async function executeSingleTitleCall(params: {
+    executorKind: 'bot';
+    executorId: string;
+    sessionId: string;
+    selection: ModelSelection | undefined;
+    modelOverride?: ModelSelection;
+    skipAuxiliaryRoute?: boolean;
+    messages: PromptMessage[];
+    signal: AbortSignal;
+  }): Promise<string | null> {
+    const models = deps.getModels();
+    if (!models) return null;
+    const timeoutSignal = AbortSignal.timeout(TITLE_TIMEOUT_MS);
+    const combinedSignal = AbortSignal.any([params.signal, timeoutSignal]);
+    const startedAt = nowFn();
+    const ephemeralRunId = `session-title:${id()}`;
+    let streamed = '';
+    const execution: Execution = {
+      run: {
+        id: ephemeralRunId,
+        request: {
+          requestId: ephemeralRunId,
+          trigger: 'session_title',
+          executor: { kind: params.executorKind, id: params.executorId },
+          target: { sessionId: params.sessionId },
+          ...(params.modelOverride ? { modelOverride: params.modelOverride } : {}),
+          ...(params.skipAuxiliaryRoute ? { origin: { subagentModelTier: 'inherit' } } : {}),
+          input: { text: 'Generate conversation title' },
+        },
+        status: 'running',
+        lastSeq: 0,
+        text: '',
+        createdAt: startedAt,
+        updatedAt: startedAt,
+      },
+      prepared: {
+        selection: withFastSelection(params.selection),
+        messages: params.messages,
+        tools: [],
+        sessionMode: 'new_ephemeral',
+        metadata: {
+          maxOutputTokens: TITLE_MAX_OUTPUT_TOKENS,
+          statelessSessionTitle: true,
+        },
+      },
+      signal: combinedSignal,
+      attempt: () => `attempt:${ephemeralRunId}`,
+      delta: (chunk) => {
+        streamed += chunk;
+      },
+      phase: () => {},
+      callTool: async () => {
+        throw new HostError('SESSION_TITLE_TOOLS_DISABLED');
+      },
+      ask: async () => {
+        throw new HostError('SESSION_TITLE_INTERACTION_DISABLED');
+      },
+    };
+    const result = await models.execute(execution);
+    const rawText = (result.text ?? streamed).trim();
+    return validateGeneratedTitle(rawText, AUTO_TITLE_MAX_CHARS);
   }
 
   async function runTitleLlm(params: {
@@ -191,79 +281,58 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
     const models = deps.getModels();
     if (!models) return null;
 
-    if (!params.bypassBreaker && nowFn() < breaker.isolatedUntilMs) {
-      return null;
-    }
     if (!params.bypassBreaker && activeLlmCalls >= MAX_CONCURRENT_TITLE_CALLS) {
       return null;
     }
 
-    const timeoutSignal = AbortSignal.timeout(TITLE_TIMEOUT_MS);
-    const combinedSignal = AbortSignal.any([params.signal, timeoutSignal]);
-    const startedAt = nowFn();
-    const ephemeralRunId = `session-title:${id()}`;
-    let streamed = '';
+    const useAuxiliaryFirst =
+      hasAuxiliarySlotConfigured() && (params.bypassBreaker || nowFn() >= breaker.isolatedUntilMs);
+    const fallbackOverride = withFastSelection(params.selection);
 
     activeLlmCalls += 1;
     try {
-      const execution: Execution = {
-        run: {
-          id: ephemeralRunId,
-          request: {
-            requestId: ephemeralRunId,
-            trigger: 'session_title',
-            executor: { kind: params.executorKind, id: params.executorId },
-            target: { sessionId: params.sessionId },
-            input: { text: 'Generate conversation title' },
-          },
-          status: 'running',
-          lastSeq: 0,
-          text: '',
-          createdAt: startedAt,
-          updatedAt: startedAt,
-        },
-        prepared: {
-          selection: withFastSelection(params.selection),
-          messages: params.messages,
-          tools: [],
-          sessionMode: 'new_ephemeral',
-          metadata: {
-            maxOutputTokens: TITLE_MAX_OUTPUT_TOKENS,
-            statelessSessionTitle: true,
-          },
-        },
-        signal: combinedSignal,
-        attempt: () => `attempt:${ephemeralRunId}`,
-        delta: (chunk) => {
-          streamed += chunk;
-        },
-        phase: () => {},
-        callTool: async () => {
-          throw new HostError('SESSION_TITLE_TOOLS_DISABLED');
-        },
-        ask: async () => {
-          throw new HostError('SESSION_TITLE_INTERACTION_DISABLED');
-        },
-      };
-
-      const result = await models.execute(execution);
-      breaker.consecutiveTransientFailures = 0;
-      breaker.isolatedUntilMs = 0;
-      const rawText = (result.text ?? streamed).trim();
-      return validateGeneratedTitle(rawText, AUTO_TITLE_MAX_CHARS);
-    } catch (err) {
-      if (!params.signal.aborted) {
-        if (isDeterministicModelError(err)) {
-          breaker.isolatedUntilMs = nowFn() + CIRCUIT_BREAKER_COOLDOWN_MS;
-        } else {
-          breaker.consecutiveTransientFailures += 1;
-          if (breaker.consecutiveTransientFailures >= CIRCUIT_BREAKER_TRANSIENT_THRESHOLD) {
+      if (useAuxiliaryFirst) {
+        try {
+          const auxTitle = await executeSingleTitleCall({
+            executorKind: params.executorKind,
+            executorId: params.executorId,
+            sessionId: params.sessionId,
+            selection: params.selection,
+            messages: params.messages,
+            signal: params.signal,
+          });
+          breaker.consecutiveTransientFailures = 0;
+          breaker.isolatedUntilMs = 0;
+          if (auxTitle) return auxTitle;
+        } catch (err) {
+          if (params.signal.aborted) return null;
+          if (isDeterministicModelError(err)) {
             breaker.isolatedUntilMs = nowFn() + CIRCUIT_BREAKER_COOLDOWN_MS;
-            breaker.consecutiveTransientFailures = 0;
+          } else {
+            breaker.consecutiveTransientFailures += 1;
+            if (breaker.consecutiveTransientFailures >= CIRCUIT_BREAKER_TRANSIENT_THRESHOLD) {
+              breaker.isolatedUntilMs = nowFn() + CIRCUIT_BREAKER_COOLDOWN_MS;
+              breaker.consecutiveTransientFailures = 0;
+            }
           }
         }
       }
-      return null;
+
+      if (params.signal.aborted) return null;
+      try {
+        return await executeSingleTitleCall({
+          executorKind: params.executorKind,
+          executorId: params.executorId,
+          sessionId: params.sessionId,
+          selection: params.selection,
+          ...(fallbackOverride ? { modelOverride: fallbackOverride } : {}),
+          skipAuxiliaryRoute: true,
+          messages: params.messages,
+          signal: params.signal,
+        });
+      } catch {
+        return null;
+      }
     } finally {
       activeLlmCalls = Math.max(0, activeLlmCalls - 1);
     }
@@ -326,8 +395,8 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
   }
 
   function hasSubstantiveConversationTurn(
-    userMessages: readonly { text: string; attachments?: ReadonlyArray<{ name?: string }> }[],
-    assistantMessages: readonly { text: string }[],
+    userMessages: readonly { seq?: number; text: string; attachments?: ReadonlyArray<{ name?: string }> }[],
+    assistantMessages: readonly { seq?: number; text: string }[],
   ): { substantive: boolean; primaryUserText: string; primaryAssistantText: string; attachmentNames: string[] } {
     const attachmentNames: string[] = [];
     for (const msg of userMessages.slice(0, 3)) {
@@ -339,8 +408,13 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
     const latestUser = userMessages.at(-1);
     const latestAssistant = assistantMessages.at(-1);
 
+    const pairedAssistant =
+      substantiveUser && typeof substantiveUser.seq === 'number'
+        ? (assistantMessages.find((m) => typeof m.seq === 'number' && m.seq > substantiveUser.seq!) ?? latestAssistant)
+        : latestAssistant;
+
     const primaryUserText = substantiveUser?.text ?? latestUser?.text ?? '';
-    const primaryAssistantText = latestAssistant?.text ?? '';
+    const primaryAssistantText = pairedAssistant?.text ?? '';
 
     if (substantiveUser) {
       return { substantive: true, primaryUserText, primaryAssistantText, attachmentNames };
@@ -374,7 +448,8 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
       const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
       if (!session || session.botId !== botId || session.archived) return;
       if (session.purpose === 'schedule' || session.purpose === 'call') return;
-      if (session.purpose === 'channel' && !options?.titlePrefix) return;
+      const effectivePrefix = options?.titlePrefix?.trim() || resolveChannelThreadPrefix(session);
+      if (session.purpose === 'channel' && !effectivePrefix) return;
 
       const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
       if (!bot || bot.archived) return;
@@ -430,9 +505,7 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
         });
         if (!generated || controller.signal.aborted || disposed) return;
 
-        const finalTitle = options?.titlePrefix
-          ? formatPrefixedSessionTitle(options.titlePrefix, generated, 48)
-          : generated;
+        const finalTitle = effectivePrefix ? formatPrefixedSessionTitle(effectivePrefix, generated, 48) : generated;
 
         // Atomic CAS write: never overwrite if user manually renamed or title mutated mid-flight.
         let persisted = false;
@@ -456,9 +529,9 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
       } finally {
         if (activeControllers.get(sessionId) === controller) {
           activeControllers.delete(sessionId);
+          namingIds.delete(sessionId);
+          deps.onSessionChanged?.(botId, sessionId);
         }
-        namingIds.delete(sessionId);
-        deps.onSessionChanged?.(botId, sessionId);
       }
     });
   }
@@ -485,10 +558,9 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
       if (!gc || gc.archived) return;
       if (!isSessionEligibleForL2AutoRefinement(session, gc.name)) return;
 
-      const allMsgs = deps.store
-        .list<GroupMessage>(GROUP_MESSAGES_TABLE)
-        .filter((m) => m.groupChatId === groupChatId && m.groupSessionId === groupSessionId && !m.hiddenNoReply)
-        .sort((a, b) => a.seq - b.seq);
+      const allMsgs = queryGroupSessionMessages<GroupMessage>(deps.store, groupChatId, groupSessionId).filter(
+        (m) => !m.hiddenNoReply,
+      );
       const userMsgs = allMsgs.filter((m) => m.sender.kind === 'user');
       const botMsgs = allMsgs.filter((m) => m.sender.kind === 'bot' && m.text.trim().length > 0);
       if (userMsgs.length === 0 || botMsgs.length === 0) return;
@@ -504,6 +576,7 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
 
       const expectedTitle = session.title;
       const expectedSource = session.titleSource;
+      const effectivePrefix = options?.titlePrefix?.trim() || session.titlePrefix?.trim();
       const controller = new AbortController();
       activeControllers.set(groupSessionId, controller);
       namingIds.add(groupSessionId);
@@ -529,9 +602,7 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
         });
         if (!generated || controller.signal.aborted || disposed) return;
 
-        const finalTitle = options?.titlePrefix
-          ? formatPrefixedSessionTitle(options.titlePrefix, generated, 48)
-          : generated;
+        const finalTitle = effectivePrefix ? formatPrefixedSessionTitle(effectivePrefix, generated, 48) : generated;
 
         let persisted = false;
         deps.store.transaction(() => {
@@ -554,9 +625,9 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
       } finally {
         if (activeControllers.get(groupSessionId) === controller) {
           activeControllers.delete(groupSessionId);
+          namingIds.delete(groupSessionId);
+          deps.onGroupChanged?.(groupChatId, groupSessionId);
         }
-        namingIds.delete(groupSessionId);
-        deps.onGroupChanged?.(groupChatId, groupSessionId);
       }
     });
   }
@@ -583,6 +654,8 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
     const includeOpening = Boolean(openingUser && !recent.some((m) => m.id === openingUser.id));
 
     cancel(sessionId);
+    const expectedVersion = session.version;
+    const effectivePrefix = resolveChannelThreadPrefix(session);
     const controller = new AbortController();
     activeControllers.set(sessionId, controller);
     namingIds.add(sessionId);
@@ -605,16 +678,25 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
         signal: controller.signal,
         bypassBreaker: true,
       });
+      if (controller.signal.aborted || disposed) {
+        return deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId) ?? session;
+      }
       if (!generated) {
         throw new HostError('SESSION_TITLE_GENERATION_FAILED');
       }
+      const finalTitle = effectivePrefix ? formatPrefixedSessionTitle(effectivePrefix, generated, 48) : generated;
 
       const updated = deps.store.transaction(() => {
         const fresh = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
         if (!fresh || fresh.botId !== botId) throw new HostError('CONVERSATION_NOT_FOUND', { id: sessionId });
+        if (fresh.archived) throw new HostError('CONVERSATION_ARCHIVED', { id: sessionId });
+        // Never overwrite a concurrent manual rename that landed while regeneration was in flight.
+        if (fresh.version !== expectedVersion && fresh.titleSource === 'user') {
+          return fresh;
+        }
         return deps.store.put<Session>(STORE_TABLES.bot_sessions, {
           ...fresh,
-          title: generated,
+          title: finalTitle,
           titleSource: 'auto',
           version: fresh.version + 1,
           updatedAt: nowFn(),
@@ -625,9 +707,9 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
     } finally {
       if (activeControllers.get(sessionId) === controller) {
         activeControllers.delete(sessionId);
+        namingIds.delete(sessionId);
+        deps.onSessionChanged?.(botId, sessionId);
       }
-      namingIds.delete(sessionId);
-      deps.onSessionChanged?.(botId, sessionId);
     }
   }
 
@@ -647,17 +729,9 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
       gc.memberBotIds.map((bid) => deps.store.get<Bot>(STORE_TABLES.bots, bid)).find((b) => b && !b.archived);
     if (!leadBot || leadBot.archived) throw new HostError('BOT_NOT_FOUND');
 
-    const allMsgs = deps.store
-      .list<GroupMessage>(GROUP_MESSAGES_TABLE)
-      .filter(
-        (m) =>
-          m.groupChatId === groupChatId &&
-          m.groupSessionId === groupSessionId &&
-          !m.hiddenNoReply &&
-          (m.sender.kind === 'user' || m.sender.kind === 'bot') &&
-          m.text.trim(),
-      )
-      .sort((a, b) => a.seq - b.seq);
+    const allMsgs = queryGroupSessionMessages<GroupMessage>(deps.store, groupChatId, groupSessionId).filter(
+      (m) => !m.hiddenNoReply && (m.sender.kind === 'user' || m.sender.kind === 'bot') && m.text.trim(),
+    );
     if (allMsgs.length === 0) {
       throw new HostError('SESSION_TITLE_EMPTY_CONVERSATION');
     }
@@ -667,6 +741,8 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
     const includeOpening = Boolean(openingUser && !recent.some((m) => m.id === openingUser.id));
 
     cancel(groupSessionId);
+    const expectedVersion = session.version;
+    const effectivePrefix = session.titlePrefix?.trim();
     const controller = new AbortController();
     activeControllers.set(groupSessionId, controller);
     namingIds.add(groupSessionId);
@@ -692,18 +768,26 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
         signal: controller.signal,
         bypassBreaker: true,
       });
+      if (controller.signal.aborted || disposed) {
+        return deps.store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) ?? session;
+      }
       if (!generated) {
         throw new HostError('SESSION_TITLE_GENERATION_FAILED');
       }
+      const finalTitle = effectivePrefix ? formatPrefixedSessionTitle(effectivePrefix, generated, 48) : generated;
 
       const updated = deps.store.transaction(() => {
         const fresh = deps.store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId);
         if (!fresh || fresh.groupChatId !== groupChatId) {
           throw new HostError('CONVERSATION_NOT_FOUND', { id: groupSessionId });
         }
+        if (fresh.archived) throw new HostError('CONVERSATION_ARCHIVED', { id: groupSessionId });
+        if (fresh.version !== expectedVersion && fresh.titleSource === 'user') {
+          return fresh;
+        }
         return deps.store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
           ...fresh,
-          title: generated,
+          title: finalTitle,
           titleSource: 'auto',
           version: fresh.version + 1,
           updatedAt: nowFn(),
@@ -714,9 +798,9 @@ export function createSessionTitleService(deps: SessionTitleServiceDeps) {
     } finally {
       if (activeControllers.get(groupSessionId) === controller) {
         activeControllers.delete(groupSessionId);
+        namingIds.delete(groupSessionId);
+        deps.onGroupChanged?.(groupChatId, groupSessionId);
       }
-      namingIds.delete(groupSessionId);
-      deps.onGroupChanged?.(groupChatId, groupSessionId);
     }
   }
 

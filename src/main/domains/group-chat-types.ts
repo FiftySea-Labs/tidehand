@@ -38,6 +38,7 @@ export interface GroupSession extends Item {
   projectId?: string;
   title: string;
   titleSource?: SessionTitleSource;
+  titlePrefix?: string;
   ownerPrincipalId?: string;
   visibility?: 'private' | 'shared';
   referencedRelPaths?: string[];

@@ -179,7 +179,10 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
     }
   }
 
-  async function loadConversation(botId: string) {
+  const [draftNewMode, setDraftNewMode] = createSignal(false);
+
+  async function loadConversation(botId: string, force = false) {
+    if (untrack(draftNewMode) && !force) return;
     const seq = ++conversationLoadSeq;
     if (!botId) {
       setSessionId('');
@@ -387,6 +390,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           return;
         }
         const resolvedSid = res?.sessionId || targetSessionId;
+        setDraftNewMode(false);
         const persistedNow = untrack(persistedMessages);
         setOptimisticMessages((prev) =>
           prev
@@ -409,7 +413,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
         }, OPTIMISTIC_ACK_TTL_MS + 50);
         activeTimers.add(timer);
         if (selectedBotId() === botIdAtSend) {
-          await loadConversation(botIdAtSend);
+          await loadConversation(botIdAtSend, true);
         }
       }
     } catch (err) {
@@ -506,6 +510,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
               value={selectedBot()?.id ?? ''}
               options={bots().map((bot) => ({ value: bot.id, label: bot.name }))}
               onChange={(nextId) => {
+                setDraftNewMode(false);
                 setSelectedBotId(nextId);
                 rememberBotId(nextId);
               }}
@@ -526,6 +531,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
                 aria-label={t('desktop.base.newConversation')}
                 title={t('desktop.base.newConversation')}
                 onClick={() => {
+                  setDraftNewMode(true);
                   setSessionId('');
                   setPersistedMessages([]);
                   setOptimisticMessages([]);

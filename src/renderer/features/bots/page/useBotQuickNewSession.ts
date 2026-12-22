@@ -45,9 +45,9 @@ export interface CreateBotQuickNewSessionOptions {
 export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessionOptions) {
   const sessionDrafts = new Map<string, BotSessionDraftSnapshot>();
   const draftKeyFor = (sid: string | undefined) => `${opts.hostKey()}:${opts.botId()}:${sid ?? 'new'}`;
+  let activeDraftKey: string | undefined;
 
-  function saveDraft(sid: string | undefined) {
-    const key = draftKeyFor(sid);
+  function saveDraftByKey(key: string) {
     const hasContent = Boolean(opts.draft().trim() || opts.stagedAttachments().length > 0 || opts.replyTo());
     if (hasContent) {
       sessionDrafts.set(key, {
@@ -61,8 +61,8 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
     }
   }
 
-  function restoreDraft(sid: string | undefined) {
-    const saved = sessionDrafts.get(draftKeyFor(sid));
+  function restoreDraftByKey(key: string) {
+    const saved = sessionDrafts.get(key);
     if (saved) {
       opts.setDraft(saved.draft);
       opts.setStagedAttachments(saved.attachments);
@@ -74,6 +74,33 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
       opts.setStagedAnnotations({});
       opts.setReplyTo(undefined);
     }
+  }
+
+  function saveDraft(sid: string | undefined) {
+    saveDraftByKey(draftKeyFor(sid));
+  }
+
+  function restoreDraft(sid: string | undefined) {
+    restoreDraftByKey(draftKeyFor(sid));
+  }
+
+  /**
+   * Single authoritative draft save/restore transition point invoked when the active
+   * `(hostKey, botId, resolvedSessionId)` scope changes. Prevents double-write races
+   * where navigating via `startQuickNew()` or `selectSession()` would otherwise clear
+   * or overwrite the previous session's saved draft.
+   */
+  function syncActiveSession(nextSid: string | undefined): boolean {
+    const nextKey = draftKeyFor(nextSid);
+    if (activeDraftKey === undefined) {
+      activeDraftKey = nextKey;
+      return false;
+    }
+    if (activeDraftKey === nextKey) return false;
+    saveDraftByKey(activeDraftKey);
+    restoreDraftByKey(nextKey);
+    activeDraftKey = nextKey;
+    return true;
   }
 
   function isCurrentSessionEmpty(): boolean {
@@ -90,11 +117,6 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
       startQuickNew();
       return;
     }
-    const prevId = opts.selectedSessionId();
-    if (prevId !== id) {
-      saveDraft(prevId);
-      restoreDraft(id);
-    }
     go(`bots/${opts.botId()}/${id}`);
     queueMicrotask(opts.focusInput);
   }
@@ -110,14 +132,19 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
     const hadActivityOrDraft = Boolean(
       prevSessionId && (opts.inProgress() || opts.draft().trim() || opts.stagedAttachments().length > 0),
     );
-    saveDraft(prevSessionId);
-    restoreDraft(undefined);
     go(`bots/${opts.botId()}/new`);
     queueMicrotask(opts.focusInput);
     if (hadActivityOrDraft && prevSessionId) {
-      opts.showNotice(opts.t('common.session.startedNewConversation'), {
-        label: opts.t('common.session.returnToPrevious'),
-        onClick: () => selectSession(prevSessionId),
+      toast.show(opts.t('common.session.startedNewConversation'), {
+        id: 'quick-new-return',
+        duration: 4000,
+        action: {
+          label: opts.t('common.session.returnToPrevious'),
+          onClick: () => {
+            toast.dismiss('quick-new-return');
+            selectSession(prevSessionId);
+          },
+        },
       });
     }
   }
@@ -165,6 +192,7 @@ export function createBotQuickNewSessionController(opts: CreateBotQuickNewSessio
   return {
     saveDraft,
     restoreDraft,
+    syncActiveSession,
     selectSession,
     startQuickNew,
     splitQueuedToNewSession,

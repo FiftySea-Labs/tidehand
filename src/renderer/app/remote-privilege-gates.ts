@@ -206,3 +206,25 @@ export function canEnableWorkspaceSkillTrustForHost(
     canManageWorkspaceSkillTrustForHost(host, canManage) && host.effectiveAcl?.allowRemotePrivilegeElevation !== false
   );
 }
+
+/**
+ * Whether the active user may regenerate an AI title for a BOT or Group Chat session.
+ * Mirrors server-side `SESSION_OWNER_REQUIRED` on `conversations.regenerateTitle` and
+ * `groupChats.sessions.regenerateTitle`.
+ */
+export function canRegenerateSessionTitleForHost(
+  host: RemoteHostPublicEntry | undefined,
+  session?: { ownerPrincipalId?: string; archived?: boolean },
+): boolean {
+  if (session?.archived) return false;
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return false;
+  if (acl.isOwner) return true;
+  if (!session) return false;
+  const sessionOwner =
+    typeof session.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()
+      ? session.ownerPrincipalId.trim()
+      : OWNER_PRINCIPAL_ID;
+  return sessionOwner === acl.principalId;
+}

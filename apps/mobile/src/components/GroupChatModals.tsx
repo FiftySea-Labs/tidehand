@@ -446,6 +446,7 @@ export function GroupInspectorModal(props: {
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => Promise<void>;
   onRenameSession?: (sessionId: string, title: string) => Promise<void>;
+  canRegenerateSessionTitle?: (session: MobileGroupSession) => boolean;
   onRegenerateSessionTitle?: (sessionId: string) => Promise<void>;
   onTogglePinSession?: (sessionId: string, nextPinned: boolean) => Promise<void>;
   onArchiveSession?: (sessionId: string) => Promise<void>;
@@ -1078,7 +1079,9 @@ export function GroupInspectorModal(props: {
                               </Text>
                             </Pressable>
                           ) : null}
-                          {!sess.archived && props.onRegenerateSessionTitle ? (
+                          {!sess.archived &&
+                          props.onRegenerateSessionTitle &&
+                          (!props.canRegenerateSessionTitle || props.canRegenerateSessionTitle(sess)) ? (
                             <SessionRegenerateTitlePill
                               language={props.language}
                               theme={theme}

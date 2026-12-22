@@ -772,9 +772,9 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       getEstimatedItemSize={estimateBotMessageItemSize}
       initialScrollIndex={effectiveInitialScrollIndex}
       drawDistance={drawDistance}
-      maintainScrollAtEnd
+      maintainScrollAtEnd={displayMessages.length > 0}
       maintainScrollAtEndThreshold={0.2}
-      maintainVisibleContentPosition
+      maintainVisibleContentPosition={displayMessages.length > 0}
       scrollEventThrottle={32}
       keyboardDismissMode="interactive"
       keyboardShouldPersistTaps="handled"

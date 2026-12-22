@@ -42,6 +42,7 @@ import {
   canManageCapabilitiesOnHost,
   canManageSchedules,
   canEnableWorkspaceSkillTrustOnHost,
+  canRegenerateMobileBotSessionTitle,
   canTrustWorkspaceSkillsOnHost,
   formatRemoteErrorMessage,
 } from '../../features/security/aclPermissions';
@@ -470,24 +471,19 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onSelect={onSelectSession}
         onCreateNew={onCreateSession}
         onStop={async (sid) => {
-          const stream = useRunStreamStore.getState().activeRunsBySession[sid];
-          if (stream?.runId) {
-            await cancelRun(stream.runId);
-          }
+          const runId = useRunStreamStore.getState().activeRunsBySession[sid]?.runId;
+          if (runId) await cancelRun(runId);
         }}
         onTogglePin={async (sid, nextPinned) => {
-          if (!botId) return;
-          await setConversationPinned(botId, sid, nextPinned);
+          if (botId) await setConversationPinned(botId, sid, nextPinned);
         }}
         onRename={(sid, title) => (botId ? renameBotConversation(botId, sid, title) : undefined)}
-        onRegenerateTitle={
-          botId
-            ? async (sid) => {
-                await regenerateBotSessionTitle(botId, sid);
-                flashNotice(tMobile(language, 'common.session.titleRegenerated'), 'success');
-              }
-            : undefined
-        }
+        canRegenerateTitle={(conv) => canRegenerateMobileBotSessionTitle(effectiveAcl, bot?.archived, conv)}
+        onRegenerateTitle={async (sid) => {
+          if (!botId) return;
+          await regenerateBotSessionTitle(botId, sid);
+          flashNotice(tMobile(language, 'common.session.titleRegenerated'), 'success');
+        }}
         onCompact={async (sid) => {
           if (!botId) return;
           await compactConversation(botId, sid);

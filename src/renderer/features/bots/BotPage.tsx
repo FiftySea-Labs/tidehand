@@ -326,7 +326,10 @@ export function BotPage(props: BotPageProps) {
       setStarterSending(false);
       showNotice(t('desktop.bots.failedToRenderImageAnnotations'), undefined, 'error');
     },
-    onBeforeSendClear: () => setStarterSending(false),
+    onBeforeSendClear: () => {
+      setStarterSending(false);
+      toast.dismiss('quick-new-return');
+    },
     pinToBottom: () => scrollController.pinToBottom(),
     onSessionResolved: (botIdAtSend, resolvedSessionId) => {
       if (resolvedSessionId !== selected() || !props.sessionId) {
@@ -577,16 +580,14 @@ export function BotPage(props: BotPageProps) {
   }
 
   createEffect(
-    () => props.sessionId,
-    (next, previous) => {
-      if (previous !== undefined) {
-        quickNew.saveDraft(previous === 'new' ? undefined : previous);
-        quickNew.restoreDraft(next === 'new' ? undefined : next);
+    () => ({ host: remote.activeHost()?.hostId ?? 'local', botId: props.bot.id, sid: selected() }),
+    ({ sid }) => {
+      if (quickNew.syncActiveSession(sid)) {
         setSideEntries([]);
         setSideQuote(undefined);
+        setOlder([]);
+        setOlderCursor(undefined);
       }
-      setOlder([]);
-      setOlderCursor(undefined);
     },
   );
 

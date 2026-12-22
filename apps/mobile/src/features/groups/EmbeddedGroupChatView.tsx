@@ -68,6 +68,7 @@ import {
 import {
   canChatInGroup,
   canDownloadAttachmentsOnHost,
+  canRegenerateMobileGroupSessionTitle,
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../features/security/aclPermissions';
@@ -1114,20 +1115,15 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         canManage={ownerAccess}
         canCreateSession={writable}
         onSavePatch={async (patch) => {
-          if (!groupChat) return;
-          await updateGroupChat(groupChat.id, groupChat.version, patch);
+          if (groupChat) await updateGroupChat(groupChat.id, groupChat.version, patch);
         }}
         onUpdateMembers={async (patch) => {
-          if (!groupChat) return;
-          await updateGroupChatMembers(groupChat.id, groupChat.version, patch);
+          if (groupChat) await updateGroupChatMembers(groupChat.id, groupChat.version, patch);
         }}
         onToggleArchive={async () => {
           if (!groupChat) return;
-          if (groupChat.archived) {
-            await restoreGroupChat(groupChat.id, groupChat.version);
-          } else {
-            await archiveGroupChat(groupChat.id, groupChat.version);
-          }
+          if (groupChat.archived) await restoreGroupChat(groupChat.id, groupChat.version);
+          else await archiveGroupChat(groupChat.id, groupChat.version);
         }}
         onSelectSession={(sid) => {
           setShowInspector(false);
@@ -1147,6 +1143,9 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
           await createFreshGroupSessionGuarded();
         }}
         onRenameSession={(sid, title) => renameGroupSession(decodedId, sid, title)}
+        canRegenerateSessionTitle={(sess) =>
+          canRegenerateMobileGroupSessionTitle(effectiveAcl, groupChat?.archived, sess)
+        }
         onRegenerateSessionTitle={async (sid) => {
           await regenerateGroupSessionTitle(decodedId, sid);
           flashNotice(tMobile(language, 'common.session.titleRegenerated'), 'success');
