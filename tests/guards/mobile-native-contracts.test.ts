@@ -228,6 +228,16 @@ test('Mobile selectable-text native module guards Fabric layout, constructor saf
     'apps/mobile/modules/tidehand-selectable-text/ios/SelectableAttributedStringBuilder.swift',
   );
   assert.match(iosBuilder, /if let directUrl = URL\(string: urlStr\)/);
+  assert.match(iosBuilder, /UIFont\.systemFont\(ofSize:\s*size,\s*weight:\s*weight\)/);
+  assert.doesNotMatch(iosBuilder, /UIFont\(name:\s*"Geist-/);
+  assert.match(iosBuilder, /case "list_marker":/);
+  assert.match(iosBuilder, /case "muted_body":/);
+  assert.match(iosBuilder, /case "heading6":/);
+  assert.match(iosBuilder, /NSTextTab\(textAlignment:\s*\.left,\s*location:\s*headIndent/);
+  assert.match(iosBuilder, /markerVisualWidth/);
+  assert.match(iosBuilder, /paragraph\.lineSpacing = splitLineSpacing/);
+  assert.doesNotMatch(iosBuilder, /result\.addAttribute\(\.baselineOffset/);
+  assert.match(iosBuilder, /scaledValue\(for:\s*17\.0,\s*compatibleWith:\s*traitCollection\)/);
 
   const androidModule = readRepoFile(
     'apps/mobile/modules/tidehand-selectable-text/android/src/main/java/com/fiftysea/tidehand/mobile/selectabletext/TideHandSelectableTextModule.kt',
@@ -248,7 +258,11 @@ test('Mobile selectable-text native module guards Fabric layout, constructor saf
   );
   assert.match(androidBuilder, /fontScale\.coerceIn\(0\.85f, 1\.35f\)/);
   assert.match(androidBuilder, /ParagraphTopSpacingSpan/);
-  assert.match(androidBuilder, /var paraStart = 0[\s\S]*?LeadingMarginSpan\.Standard\(indentPx, indentPx\)/);
+  assert.match(androidBuilder, /"list_marker"\s*->/);
+  assert.match(androidBuilder, /"muted_body"\s*->/);
+  assert.match(androidBuilder, /"heading6"\s*->/);
+  assert.match(androidBuilder, /var paraStart = 0[\s\S]*?LeadingMarginSpan\.Standard\(firstIndentPx, restIndentPx\)/);
+  assert.match(androidBuilder, /TabStopSpan\.Standard\(hangingIndentPx\)/);
 
   // User bubbles rely on intrinsic Yoga auto-width; never replace MobileMentionText with percentage-width native views.
   const mentionText = readRepoFile('apps/mobile/src/components/MobileMentionText.tsx');

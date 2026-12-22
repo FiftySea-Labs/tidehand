@@ -718,6 +718,7 @@ const RichBlockItem = React.memo(function RichBlockItem(props: RichBlockItemProp
       return (
         <View
           collapsable={!onHeadingLayout}
+          style={bIdx > 0 ? styles.headingBlockWithTopSpace : undefined}
           onLayout={onHeadingLayout ? (e) => onHeadingLayout(bIdx, e.nativeEvent.layout.y) : undefined}
         >
           <InlineMarkdownText
@@ -1117,6 +1118,11 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                 baseFontSize={bodyTypography.fontSize}
                 lineHeight={bodyTypography.lineHeight}
                 selectable={selectable}
+                style={
+                  group.startBlockIndex > 0 && group.blocks[0]?.kind === 'heading'
+                    ? styles.headingBlockWithTopSpace
+                    : undefined
+                }
               />
             );
           }

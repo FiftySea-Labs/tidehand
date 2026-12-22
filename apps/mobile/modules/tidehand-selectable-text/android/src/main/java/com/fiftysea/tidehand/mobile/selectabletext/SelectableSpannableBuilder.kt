@@ -15,6 +15,7 @@ import android.text.style.LeadingMarginSpan
 import android.text.style.LineHeightSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
+import android.text.style.TabStopSpan
 import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
 import android.util.TypedValue
@@ -24,6 +25,7 @@ data class SelectableSegmentInput(
   val text: String,
   val style: String,
   val indentDp: Float,
+  val hangingIndentDp: Float,
   val paragraphSpacingBeforeDp: Float,
   val linkUrl: String?,
 )
@@ -78,13 +80,20 @@ private class ParagraphTopSpacingSpan(
   }
 }
 
+private val LIST_MARKER_TAB_REGEX = Regex("(^|\\n)([•◦]|\\d+\\.|\\[[ x]\\])\\t")
+
 fun sanitizeSelectableText(raw: CharSequence?): String {
   if (raw == null || raw.isEmpty()) return ""
-  return raw.toString()
+  val normalized = raw.toString()
     .replace("\uFFFC", "")
     .replace("\u2060", "")
     .replace("\r\n", "\n")
     .replace("\r", "\n")
+  return if (normalized.contains('\t')) {
+    LIST_MARKER_TAB_REGEX.replace(normalized, "$1$2 ")
+  } else {
+    normalized
+  }
 }
 
 fun parseSelectableSegments(rawList: List<Map<String, Any?>>?): List<SelectableSegmentInput> {
@@ -95,9 +104,10 @@ fun parseSelectableSegments(rawList: List<Map<String, Any?>>?): List<SelectableS
     if (text.isEmpty()) continue
     val style = (item["style"] as? String) ?: "body"
     val indent = (item["indent"] as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
+    val hangingIndent = (item["hangingIndent"] as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
     val spacing = (item["paragraphSpacingBefore"] as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
     val linkUrl = item["linkUrl"] as? String
-    out.add(SelectableSegmentInput(text, style, indent, spacing, linkUrl))
+    out.add(SelectableSegmentInput(text, style, indent, hangingIndent, spacing, linkUrl))
   }
   return out
 }
@@ -168,6 +178,8 @@ private data class SegmentRangeMeta(
   val start: Int,
   val end: Int,
   val indentDp: Float,
+  val hangingIndentDp: Float,
+  val markerVisualWidthPx: Int,
   val spacingBeforeDp: Float,
 )
 
@@ -181,8 +193,13 @@ fun buildSelectableSpannable(
   val dm = context.resources.displayMetrics
   val clampedFontScale = context.resources.configuration.fontScale.coerceIn(0.85f, 1.35f)
   val clampedBase = baseFontSizeDp.coerceIn(11f, 32f)
+  val baseFontRatio = (clampedBase / 15f).coerceAtLeast(1f)
   val builder = SpannableStringBuilder()
   val rangeMetas = ArrayList<SegmentRangeMeta>(segments.size)
+  val markerMeasurePaint = TextPaint().apply {
+    isAntiAlias = true
+    typeface = Typeface.DEFAULT
+  }
 
   fun dpToPx(dp: Float): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, dm).toInt()
@@ -196,10 +213,6 @@ fun buildSelectableSpannable(
     val end = builder.length
     if (end <= start) continue
 
-    if (seg.indentDp > 0f || seg.paragraphSpacingBeforeDp > 0f) {
-      rangeMetas.add(SegmentRangeMeta(start, end, seg.indentDp, seg.paragraphSpacingBeforeDp))
-    }
-
     var sizeDp = clampedBase
     var fgColor = palette.text
     var bgColor: Int? = null
@@ -210,15 +223,29 @@ fun buildSelectableSpannable(
 
     when (seg.style) {
       "heading1" -> {
-        sizeDp = clampedBase + 5f
+        sizeDp = clampedBase + 6f
         styleFlag = Typeface.BOLD
       }
       "heading2" -> {
-        sizeDp = clampedBase + 3f
+        sizeDp = clampedBase + 4f
         styleFlag = Typeface.BOLD
       }
       "heading3" -> {
-        sizeDp = clampedBase + 1.5f
+        sizeDp = clampedBase + 1f
+        styleFlag = Typeface.BOLD
+      }
+      "heading4" -> {
+        sizeDp = clampedBase
+        styleFlag = Typeface.BOLD
+      }
+      "heading5" -> {
+        sizeDp = (clampedBase - 1f).coerceAtLeast(12f)
+        fgColor = palette.textSecondary
+        styleFlag = Typeface.BOLD
+      }
+      "heading6" -> {
+        sizeDp = (clampedBase - 2f).coerceAtLeast(12f)
+        fgColor = palette.textSecondary
         styleFlag = Typeface.BOLD
       }
       "bold" -> styleFlag = Typeface.BOLD
@@ -251,10 +278,35 @@ fun buildSelectableSpannable(
         fgColor = palette.accent
         styleFlag = Typeface.BOLD
       }
+      "list_marker" -> {
+        sizeDp = (clampedBase - 1f).coerceAtLeast(12f)
+        fgColor = palette.muted
+      }
+      "muted_body" -> {
+        fgColor = palette.muted
+      }
       "muted" -> {
         sizeDp = (clampedBase - 2f).coerceAtLeast(11.5f)
         fgColor = palette.muted
       }
+    }
+
+    if (seg.indentDp > 0f || seg.hangingIndentDp > 0f || seg.paragraphSpacingBeforeDp > 0f) {
+      val markerWidthPx =
+        if (seg.style == "list_marker") {
+          val visibleMarker = seg.text.trimEnd('\t')
+          if (visibleMarker.isNotEmpty()) {
+            markerMeasurePaint.textSize = scaledTextPx(sizeDp).toFloat()
+            kotlin.math.ceil(markerMeasurePaint.measureText(visibleMarker).toDouble()).toInt()
+          } else {
+            0
+          }
+        } else {
+          0
+        }
+      rangeMetas.add(
+        SegmentRangeMeta(start, end, seg.indentDp, seg.hangingIndentDp, markerWidthPx, seg.paragraphSpacingBeforeDp),
+      )
     }
 
     builder.setSpan(AbsoluteSizeSpan(scaledTextPx(sizeDp), false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -303,23 +355,46 @@ fun buildSelectableSpannable(
       val newlineIdx = builder.indexOf('\n', paraStart)
       val paraEnd = if (newlineIdx >= 0) newlineIdx + 1 else fullLen
       var maxIndentDp = 0f
+      var maxHangingIndentDp = 0f
+      var maxMarkerWidthPx = 0
       var maxSpacingDp = 0f
       for (meta in rangeMetas) {
         if (meta.end <= paraStart || meta.start >= paraEnd) continue
         if (meta.indentDp > maxIndentDp) maxIndentDp = meta.indentDp
-        if (meta.spacingBeforeDp > maxSpacingDp) maxSpacingDp = meta.spacingBeforeDp
+        if (meta.hangingIndentDp > maxHangingIndentDp) maxHangingIndentDp = meta.hangingIndentDp
+        if (meta.markerVisualWidthPx > maxMarkerWidthPx) maxMarkerWidthPx = meta.markerVisualWidthPx
+        if (meta.start in paraStart until paraEnd && meta.spacingBeforeDp > maxSpacingDp) {
+          maxSpacingDp = meta.spacingBeforeDp
+        }
       }
-      if (maxIndentDp > 0f) {
-        val indentPx = dpToPx(maxIndentDp)
+      val firstIndentPx = dpToPx(maxIndentDp * clampedFontScale)
+      val baseHangingIndentPx = dpToPx(maxHangingIndentDp * baseFontRatio * clampedFontScale)
+      val hangingIndentPx =
+        if (maxHangingIndentDp > 0f && maxMarkerWidthPx > 0) {
+          maxOf(baseHangingIndentPx, maxMarkerWidthPx + dpToPx(6f * clampedFontScale))
+        } else {
+          baseHangingIndentPx
+        }
+      val restIndentPx = firstIndentPx + hangingIndentPx
+      if (firstIndentPx > 0 || restIndentPx > 0) {
         builder.setSpan(
-          LeadingMarginSpan.Standard(indentPx, indentPx),
+          LeadingMarginSpan.Standard(firstIndentPx, restIndentPx),
+          paraStart,
+          paraEnd,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+      }
+      if (hangingIndentPx > 0) {
+        // Android's TabStopSpan offset is relative to LeadingMarginSpan's first-line margin.
+        builder.setSpan(
+          TabStopSpan.Standard(hangingIndentPx),
           paraStart,
           paraEnd,
           Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
         )
       }
       if (maxSpacingDp > 0f && paraStart > 0) {
-        val spacingPx = dpToPx(maxSpacingDp)
+        val spacingPx = dpToPx(maxSpacingDp * clampedFontScale)
         builder.setSpan(
           ParagraphTopSpacingSpan(spacingPx, paraStart),
           paraStart,

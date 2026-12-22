@@ -5,6 +5,7 @@ struct SelectableSegmentInput {
   let text: String
   let style: String
   let indent: CGFloat
+  let hangingIndent: CGFloat
   let paragraphSpacingBefore: CGFloat
   let linkUrl: String?
 }
@@ -38,13 +39,28 @@ struct SelectableMenuActionInput {
   let title: String
 }
 
+private let listMarkerTabRegex: NSRegularExpression? = try? NSRegularExpression(
+  pattern: "(^|\\n)([•◦]|\\d+\\.|\\[[ x]\\])\\t",
+  options: []
+)
+
 func sanitizeSelectableText(_ raw: String) -> String {
   if raw.isEmpty { return "" }
-  return raw
+  var clean = raw
     .replacingOccurrences(of: "\u{FFFC}", with: "")
     .replacingOccurrences(of: "\u{2060}", with: "")
     .replacingOccurrences(of: "\r\n", with: "\n")
     .replacingOccurrences(of: "\r", with: "\n")
+  if clean.contains("\t"), let regex = listMarkerTabRegex {
+    let range = NSRange(location: 0, length: (clean as NSString).length)
+    clean = regex.stringByReplacingMatches(in: clean, options: [], range: range, withTemplate: "$1$2 ")
+  }
+  return clean
+}
+
+func resolvedSelectableDynamicTypeScale(compatibleWith traitCollection: UITraitCollection? = nil) -> CGFloat {
+  let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17.0, compatibleWith: traitCollection) / 17.0
+  return max(0.85, min(1.35, scaled))
 }
 
 func parseSelectableSegments(_ rawList: [[String: Any]]?) -> [SelectableSegmentInput] {
@@ -55,6 +71,7 @@ func parseSelectableSegments(_ rawList: [[String: Any]]?) -> [SelectableSegmentI
     guard let text = item["text"] as? String, !text.isEmpty else { continue }
     let style = (item["style"] as? String) ?? "body"
     let indent = CGFloat((item["indent"] as? NSNumber)?.doubleValue ?? 0)
+    let hangingIndent = CGFloat((item["hangingIndent"] as? NSNumber)?.doubleValue ?? 0)
     let spacingBefore = CGFloat((item["paragraphSpacingBefore"] as? NSNumber)?.doubleValue ?? 0)
     let linkUrl = item["linkUrl"] as? String
     out.append(
@@ -62,6 +79,7 @@ func parseSelectableSegments(_ rawList: [[String: Any]]?) -> [SelectableSegmentI
         text: text,
         style: style,
         indent: max(0, indent),
+        hangingIndent: max(0, hangingIndent),
         paragraphSpacingBefore: max(0, spacingBefore),
         linkUrl: linkUrl
       )
@@ -136,21 +154,14 @@ func parseColor(_ raw: String?) -> UIColor? {
   return nil
 }
 
+/// Resolves iOS system fonts (`SF Pro` + `PingFang SC` cascade) matching React Native `<Text>`
+/// in `RichMessageContent.tsx` so headings, tables, streaming text, and settled inline runs
+/// share identical typeface geometry and CJK fallback weights.
 private func resolveFont(size: CGFloat, weight: UIFont.Weight, italic: Bool = false, mono: Bool = false) -> UIFont {
   if mono {
     return UIFont.monospacedSystemFont(ofSize: size, weight: weight)
   }
-  let base: UIFont
-  switch weight {
-  case .bold:
-    base = UIFont(name: "Geist-Bold", size: size) ?? UIFont.systemFont(ofSize: size, weight: .bold)
-  case .semibold:
-    base = UIFont(name: "Geist-SemiBold", size: size) ?? UIFont.systemFont(ofSize: size, weight: .semibold)
-  case .medium:
-    base = UIFont(name: "Geist-Medium", size: size) ?? UIFont.systemFont(ofSize: size, weight: .medium)
-  default:
-    base = UIFont(name: "Geist-Regular", size: size) ?? UIFont.systemFont(ofSize: size, weight: .regular)
-  }
+  let base = UIFont.systemFont(ofSize: size, weight: weight)
   if italic {
     if let desc = base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitItalic)) {
       return UIFont(descriptor: desc, size: size)
@@ -160,92 +171,138 @@ private func resolveFont(size: CGFloat, weight: UIFont.Weight, italic: Bool = fa
   return base
 }
 
+private struct SegmentRunMeta {
+  let range: NSRange
+  let lineHeight: CGFloat
+  let fontLineHeight: CGFloat
+  let fontSize: CGFloat
+  let indent: CGFloat
+  let hangingIndent: CGFloat
+  let markerVisualWidth: CGFloat
+  let paragraphSpacingBefore: CGFloat
+}
+
 func buildSelectableAttributedString(
   segments: [SelectableSegmentInput],
   palette: SelectableThemePalette,
   baseFontSize: CGFloat,
-  lineHeightOverride: CGFloat? = nil
+  lineHeightOverride: CGFloat? = nil,
+  traitCollection: UITraitCollection? = nil
 ) -> NSAttributedString {
   let clampedBase = max(11, min(32, baseFontSize))
-  let result = NSMutableAttributedString()
+  let scale = resolvedSelectableDynamicTypeScale(compatibleWith: traitCollection)
+  let baseFontRatio = max(1.0, clampedBase / 15.0)
+  let scaledBase = clampedBase * scale
+  let bodyLineHeight = (lineHeightOverride ?? max(24, clampedBase + 10)) * scale
 
+  let result = NSMutableAttributedString()
+  var runMetas: [SegmentRunMeta] = []
+  runMetas.reserveCapacity(segments.count)
+
+  // Pass 1: append styled runs and record layout metadata for per-paragraph style synthesis.
   for seg in segments {
     var font: UIFont
     var color: UIColor = palette.text
     var bgColor: UIColor?
     var underline = false
     var strike = false
-    var lineHeight = lineHeightOverride ?? max(22, clampedBase + 8)
+    var lineHeight = bodyLineHeight
+    var fontSize = scaledBase
 
     switch seg.style {
     case "heading1":
-      let sz = clampedBase + 5
+      let sz = (clampedBase + 6) * scale
+      fontSize = sz
       font = resolveFont(size: sz, weight: .bold)
-      lineHeight = sz + 8
+      lineHeight = (clampedBase + 6 + 8) * scale
     case "heading2":
-      let sz = clampedBase + 3
+      let sz = (clampedBase + 4) * scale
+      fontSize = sz
       font = resolveFont(size: sz, weight: .bold)
-      lineHeight = sz + 8
+      lineHeight = (clampedBase + 4 + 8) * scale
     case "heading3":
-      let sz = clampedBase + 1.5
+      let sz = (clampedBase + 1) * scale
+      fontSize = sz
+      font = resolveFont(size: sz, weight: .bold)
+      lineHeight = (clampedBase + 1 + 8) * scale
+    case "heading4":
+      let sz = clampedBase * scale
+      fontSize = sz
       font = resolveFont(size: sz, weight: .semibold)
-      lineHeight = sz + 7
+      lineHeight = (clampedBase + 8) * scale
+    case "heading5":
+      let unscaled = max(12, clampedBase - 1)
+      let sz = unscaled * scale
+      fontSize = sz
+      font = resolveFont(size: sz, weight: .semibold)
+      color = palette.textSecondary
+      lineHeight = (unscaled + 8) * scale
+    case "heading6":
+      let unscaled = max(12, clampedBase - 2)
+      let sz = unscaled * scale
+      fontSize = sz
+      font = resolveFont(size: sz, weight: .semibold)
+      color = palette.textSecondary
+      lineHeight = (unscaled + 8) * scale
     case "bold":
-      font = resolveFont(size: clampedBase, weight: .bold)
+      font = resolveFont(size: scaledBase, weight: .bold)
     case "italic":
-      font = resolveFont(size: clampedBase, weight: .regular, italic: true)
+      font = resolveFont(size: scaledBase, weight: .regular, italic: true)
     case "bold_italic":
-      font = resolveFont(size: clampedBase, weight: .bold, italic: true)
+      font = resolveFont(size: scaledBase, weight: .bold, italic: true)
     case "strike":
-      font = resolveFont(size: clampedBase, weight: .regular)
+      font = resolveFont(size: scaledBase, weight: .regular)
       color = palette.muted
       strike = true
     case "inline_code":
-      let sz = max(12, floor(clampedBase - 1.5))
+      let sz = max(12, floor(clampedBase - 1.5)) * scale
+      fontSize = sz
       font = resolveFont(size: sz, weight: .regular, mono: true)
       color = palette.codeText
       bgColor = palette.codeBg
     case "code_block":
-      let sz = max(12, floor(clampedBase - 2))
+      let unscaled = max(12, floor(clampedBase - 2))
+      let sz = unscaled * scale
+      fontSize = sz
       font = resolveFont(size: sz, weight: .regular, mono: true)
       color = palette.codeText
       bgColor = palette.codeBg
-      lineHeight = lineHeightOverride ?? (sz + 6)
+      lineHeight = lineHeightOverride != nil ? bodyLineHeight : (unscaled + 6) * scale
     case "quote":
-      font = resolveFont(size: clampedBase, weight: .regular)
+      font = resolveFont(size: scaledBase, weight: .regular)
       color = palette.textSecondary
     case "link":
-      font = resolveFont(size: clampedBase, weight: .medium)
+      font = resolveFont(size: scaledBase, weight: .medium)
       color = palette.text
       underline = true
     case "mention":
-      font = resolveFont(size: clampedBase, weight: .semibold)
+      font = resolveFont(size: scaledBase, weight: .semibold)
       color = palette.accent
+    case "list_marker":
+      let unscaled = max(12, clampedBase - 1)
+      let sz = unscaled * scale
+      fontSize = sz
+      font = resolveFont(size: sz, weight: .regular)
+      color = palette.muted
+      lineHeight = bodyLineHeight
+    case "muted_body":
+      font = resolveFont(size: scaledBase, weight: .regular)
+      color = palette.muted
+      lineHeight = bodyLineHeight
     case "muted":
-      let sz = max(11.5, clampedBase - 2)
+      let unscaled = max(11.5, clampedBase - 2)
+      let sz = unscaled * scale
+      fontSize = sz
       font = resolveFont(size: sz, weight: .medium)
       color = palette.muted
-      lineHeight = sz + 6
+      lineHeight = lineHeightOverride != nil ? bodyLineHeight : (unscaled + 6) * scale
     default:
-      font = resolveFont(size: clampedBase, weight: .regular)
-    }
-
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = lineHeight
-    paragraph.maximumLineHeight = lineHeight + 6
-    paragraph.lineBreakMode = .byWordWrapping
-    if seg.indent > 0 {
-      paragraph.firstLineHeadIndent = seg.indent
-      paragraph.headIndent = seg.indent
-    }
-    if seg.paragraphSpacingBefore > 0 {
-      paragraph.paragraphSpacingBefore = seg.paragraphSpacingBefore
+      font = resolveFont(size: scaledBase, weight: .regular)
     }
 
     var attrs: [NSAttributedString.Key: Any] = [
       .font: font,
       .foregroundColor: color,
-      .paragraphStyle: paragraph,
     ]
     if let bg = bgColor {
       attrs[.backgroundColor] = bg
@@ -266,7 +323,124 @@ func buildSelectableAttributedString(
       }
     }
 
+    let start = result.length
     result.append(NSAttributedString(string: seg.text, attributes: attrs))
+    let len = result.length - start
+    if len > 0 {
+      var markerWidth: CGFloat = 0
+      if seg.style == "list_marker" {
+        let visibleMarker = seg.text.trimmingCharacters(in: CharacterSet(charactersIn: "\t"))
+        if !visibleMarker.isEmpty {
+          markerWidth = (visibleMarker as NSString).size(withAttributes: [.font: font]).width
+        }
+      }
+      runMetas.append(
+        SegmentRunMeta(
+          range: NSRange(location: start, length: len),
+          lineHeight: lineHeight,
+          fontLineHeight: font.lineHeight,
+          fontSize: fontSize,
+          indent: seg.indent,
+          hangingIndent: seg.hangingIndent,
+          markerVisualWidth: markerWidth,
+          paragraphSpacingBefore: seg.paragraphSpacingBefore
+        )
+      )
+    }
+  }
+
+  // Pass 2: synthesize ONE authoritative NSParagraphStyle + RN-matched vertical baselineOffset
+  // per '\n'-delimited paragraph so leading markers (`list_marker`, `muted`, `inline_code`) can
+  // never shrink a paragraph's line height and hanging-indented lists align cleanly on tab stops.
+  let nsFull = result.string as NSString
+  let fullLen = nsFull.length
+  var cursor = 0
+  var metaStartIdx = 0
+
+  while cursor < fullLen {
+    let paraRange = nsFull.paragraphRange(for: NSRange(location: cursor, length: 0))
+    let paraEnd = NSMaxRange(paraRange)
+    let hasTrailingNewline = paraRange.length > 0 && nsFull.character(at: paraEnd - 1) == 10
+    let contentEnd = (hasTrailingNewline && paraRange.length > 1) ? paraEnd - 1 : paraEnd
+    let contentRange = NSRange(location: paraRange.location, length: max(0, contentEnd - paraRange.location))
+
+    while metaStartIdx < runMetas.count && NSMaxRange(runMetas[metaStartIdx].range) <= paraRange.location {
+      metaStartIdx += 1
+    }
+
+    var effectiveLineHeight: CGFloat = 0
+    var maxFontLineHeight: CGFloat = 0
+    var maxFontSize: CGFloat = 0
+    var firstIndent: CGFloat = 0
+    var hangingIndent: CGFloat = 0
+    var markerVisualWidth: CGFloat = 0
+    var spacingBefore: CGFloat = 0
+
+    var idx = metaStartIdx
+    while idx < runMetas.count {
+      let meta = runMetas[idx]
+      if meta.range.location >= contentEnd {
+        break
+      }
+      if NSMaxRange(meta.range) > contentRange.location {
+        effectiveLineHeight = max(effectiveLineHeight, meta.lineHeight)
+        maxFontLineHeight = max(maxFontLineHeight, meta.fontLineHeight)
+        maxFontSize = max(maxFontSize, meta.fontSize)
+        firstIndent = max(firstIndent, meta.indent)
+        hangingIndent = max(hangingIndent, meta.hangingIndent)
+        markerVisualWidth = max(markerVisualWidth, meta.markerVisualWidth)
+        if meta.range.location >= paraRange.location && meta.range.location < contentEnd {
+          spacingBefore = max(spacingBefore, meta.paragraphSpacingBefore)
+        }
+      }
+      idx += 1
+    }
+
+    if effectiveLineHeight <= 0 {
+      effectiveLineHeight = bodyLineHeight
+      maxFontSize = scaledBase
+      maxFontLineHeight = resolveFont(size: scaledBase, weight: .regular).lineHeight
+    }
+
+    let paragraph = NSMutableParagraphStyle()
+    // iOS 16+ UITextView defaults to TextKit 2 (NSTextLayoutManager), where combining
+    // `.baselineOffset` with `minimumLineHeight` shrinks line fragments and shifts selection
+    // highlight rects downward. Splitting extra leading between `minimumLineHeight` (top room)
+    // and `lineSpacing` (bottom room) yields exact `effectiveLineHeight` baseline stepping,
+    // vertically balanced CJK+Latin glyphs, and pixel-accurate drag-selection highlights.
+    let naturalLineHeight = max(maxFontLineHeight, ceil(maxFontSize * 1.4))
+    let extraLeading = max(0, effectiveLineHeight - naturalLineHeight)
+    let splitLineSpacing = floor(extraLeading / 2.0)
+    let targetFragmentHeight = effectiveLineHeight - splitLineSpacing
+    paragraph.minimumLineHeight = targetFragmentHeight
+    paragraph.maximumLineHeight = max(targetFragmentHeight, ceil(maxFontSize * 1.42))
+    paragraph.lineSpacing = splitLineSpacing
+    paragraph.lineBreakMode = .byWordWrapping
+
+    let scaledFirstIndent = firstIndent * scale
+    var scaledHangingIndent = hangingIndent * baseFontRatio * scale
+    if hangingIndent > 0 && markerVisualWidth > 0 {
+      scaledHangingIndent = max(scaledHangingIndent, ceil(markerVisualWidth + 6.0 * scale))
+    }
+    let headIndent = scaledFirstIndent + scaledHangingIndent
+    if scaledFirstIndent > 0 {
+      paragraph.firstLineHeadIndent = scaledFirstIndent
+    }
+    if headIndent > 0 {
+      paragraph.headIndent = headIndent
+    }
+    if scaledHangingIndent > 0 {
+      paragraph.tabStops = [NSTextTab(textAlignment: .left, location: headIndent, options: [:])]
+    }
+    if paraRange.location > 0 && spacingBefore > 0 {
+      // Compensate for the preceding paragraph's last line omitting `lineSpacing` so
+      // inter-item and inter-block baseline jumps match React Native `gap` values exactly.
+      paragraph.paragraphSpacingBefore = spacingBefore * scale + splitLineSpacing
+    }
+
+    result.addAttribute(.paragraphStyle, value: paragraph, range: paraRange)
+
+    cursor = paraEnd
   }
 
   return result

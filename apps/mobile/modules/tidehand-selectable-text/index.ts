@@ -8,6 +8,9 @@ export type SelectableSegmentStyle =
   | 'heading1'
   | 'heading2'
   | 'heading3'
+  | 'heading4'
+  | 'heading5'
+  | 'heading6'
   | 'bold'
   | 'italic'
   | 'bold_italic'
@@ -17,12 +20,15 @@ export type SelectableSegmentStyle =
   | 'quote'
   | 'link'
   | 'mention'
+  | 'list_marker'
+  | 'muted_body'
   | 'muted';
 
 export interface SelectableSegment {
   text: string;
   style: SelectableSegmentStyle;
   indent?: number;
+  hangingIndent?: number;
   paragraphSpacingBefore?: number;
   linkUrl?: string;
 }
