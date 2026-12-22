@@ -178,3 +178,49 @@ export function ExternalIcon(p: IconProps) {
     </svg>
   );
 }
+
+export function ArrowRightIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <path d="M5 12h14m0 0l-5-5m5 5l-5 5" />
+    </svg>
+  );
+}
+
+export function ArrowLeftIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <path d="M19 12H5m0 0l5-5m-5 5l5 5" />
+    </svg>
+  );
+}
+
+export function BookOpenIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <path d="M2.5 5.5A2.5 2.5 0 0 1 5 3h5.5a2 2 0 0 1 1.5.7A2 2 0 0 1 13.5 3H19a2.5 2.5 0 0 1 2.5 2.5v12.5a1 1 0 0 1-1 1h-6.5a2 2 0 0 0-2 2 2 2 0 0 0-2-2H3.5a1 1 0 0 1-1-1V5.5z" />
+      <path d="M12 4.5V19" />
+    </svg>
+  );
+}
+
+export function PenToolIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <path d="M12 19l7-7 3 3-7 7-3-3z" />
+      <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
+      <path d="M2 2l7.5 7.5" />
+      <circle cx="11" cy="11" r="1.5" />
+    </svg>
+  );
+}
+
+export function CpuIcon(p: IconProps) {
+  return (
+    <svg {...base(p.size)} class={p.class}>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" />
+      <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+    </svg>
+  );
+}

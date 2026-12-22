@@ -1,0 +1,402 @@
+---
+import { COPY, type Lang } from '../data/copy';
+import {
+  SCENARIOS,
+  SCENARIOS_UI,
+  type ScenarioId,
+  getScenarioHref,
+  getScenarioList,
+  getUseCasesIndexHref,
+} from '../data/scenarios';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import ScenarioIcon from './ScenarioIcon.astro';
+import SiteFooter from './SiteFooter.astro';
+import SiteHeader from './SiteHeader.astro';
+import DownloadMatrix from './islands/DownloadMatrix';
+import ScenarioPreviewStage from './islands/ScenarioPreviewStage';
+
+interface Props {
+  lang: Lang;
+  scenarioId: ScenarioId;
+}
+
+const { lang, scenarioId } = Astro.props;
+const isZh = lang === 'zh';
+const c = COPY[lang];
+const ui = SCENARIOS_UI[lang];
+const sc = SCENARIOS[lang][scenarioId];
+const allScenarios = getScenarioList(lang);
+const otherScenarios = allScenarios.filter((item) => item.id !== scenarioId);
+
+const homeHref = isZh ? '/zh/' : '/';
+const hubHref = getUseCasesIndexHref(lang);
+const canonicalPath = getScenarioHref(lang, scenarioId);
+const enPath = getScenarioHref('en', scenarioId);
+const zhPath = getScenarioHref('zh', scenarioId);
+const switchLangHref = isZh ? enPath : zhPath;
+
+const breadcrumbJsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: [
+    {
+      '@type': 'ListItem',
+      position: 1,
+      name: c.brandName,
+      item: `https://tidehand.app${homeHref}`,
+    },
+    {
+      '@type': 'ListItem',
+      position: 2,
+      name: ui.allUseCases,
+      item: `https://tidehand.app${hubHref}`,
+    },
+    {
+      '@type': 'ListItem',
+      position: 3,
+      name: sc.chipLabel,
+      item: `https://tidehand.app${canonicalPath}`,
+    },
+  ],
+};
+
+const quickstartItems = [
+  { label: ui.quickstartStepLabels[0], title: sc.quickstart.packTitle, detail: sc.quickstart.packDetail },
+  { label: ui.quickstartStepLabels[1], title: sc.quickstart.routingTitle, detail: sc.quickstart.routingDetail },
+  { label: ui.quickstartStepLabels[2], title: sc.quickstart.permissionTitle, detail: sc.quickstart.permissionDetail },
+  { label: ui.quickstartStepLabels[3], title: sc.quickstart.devicesTitle, detail: sc.quickstart.devicesDetail },
+];
+---
+
+<BaseLayout
+  lang={lang}
+  title={sc.seoTitle}
+  description={sc.seoDescription}
+  canonicalPath={canonicalPath}
+  alternateEnPath={enPath}
+  alternateZhPath={zhPath}
+  extraJsonLd={breadcrumbJsonLd}
+>
+  <SiteHeader lang={lang} isHome={false} activeNav="use-cases" switchLangHref={switchLangHref} />
+
+  <!-- Sub-header Scenario Cross-Switcher -->
+  <div class="sc-subnav">
+    <div class="container sc-subnav__inner">
+      <div class="sc-breadcrumb">
+        <a href={homeHref}>← {ui.backHome}</a>
+        <span aria-hidden="true">/</span>
+        <a href={hubHref}>{ui.allUseCases}</a>
+      </div>
+
+      <nav class="sc-switcher" aria-label={ui.allUseCases}>
+        {
+          allScenarios.map((item) => (
+            <a
+              href={getScenarioHref(lang, item.id)}
+              class={`sc-switcher__pill ${item.id === scenarioId ? 'is-active' : ''}`}
+              aria-current={item.id === scenarioId ? 'page' : undefined}
+            >
+              <ScenarioIcon icon={item.icon} size={13} />
+              <span>{item.chipLabel}</span>
+            </a>
+          ))
+        }
+      </nav>
+    </div>
+  </div>
+
+  <main>
+    <!-- S1 · SCENARIO HERO -->
+    <section class={`hero sc-hero sc-hero--${sc.tone}`}>
+      <div class="hero-bg" aria-hidden="true">
+        <div class="hero-bg__art hero-bg__art--light"></div>
+        <div class="hero-bg__art hero-bg__art--dark"></div>
+        <div class={`hero-bg__aura sc-aura--${sc.tone}`}></div>
+        <div class="hero-bg__grid"></div>
+        <div class="hero-bg__tide">
+          <svg viewBox="0 0 1440 620" preserveAspectRatio="xMidYMin slice">
+            <path
+              class="sc-tide-draw"
+              d="M -60 390 C 260 190, 580 510, 910 270 C 1150 110, 1320 240, 1520 155"
+              fill="none"
+              stroke="var(--tide-stroke)"
+              stroke-width="1.35"
+            />
+            <path
+              class="sc-tide-draw sc-tide-draw--delayed"
+              d="M -40 470 C 300 300, 620 560, 970 340 C 1190 200, 1350 310, 1520 230"
+              fill="none"
+              stroke="var(--line)"
+              stroke-width="1"
+            />
+          </svg>
+        </div>
+      </div>
+
+      <div class="container hero__content">
+        <div class="sc-hero-layout">
+          <div class="sc-hero-copy">
+            <div class="sc-eyebrow-row hero-reveal">
+              <span class={`sc-tone-badge sc-tone-badge--${sc.tone}`}>
+                <ScenarioIcon icon={sc.icon} size={15} />
+              </span>
+              <span class="eyebrow" style="margin-bottom: 0;">{sc.eyebrow}</span>
+            </div>
+
+            <h1 class="sc-h1 hero-reveal hero-reveal--2">{sc.headline}</h1>
+            <p class="sc-lead hero-reveal hero-reveal--3">{sc.lead}</p>
+
+            <div class="sc-cta-row hero-reveal hero-reveal--4">
+              <a href="#download" class="btn btn--primary">{ui.downloadCta}</a>
+              <a href="#quickstart" class="btn btn--secondary">{ui.quickstartCta}</a>
+            </div>
+
+            <div class="sc-meta-line hero-reveal hero-reveal--5">
+              <span><strong>{ui.personaLabel}:</strong> {sc.persona}</span>
+              <span class="sc-meta-sep" aria-hidden="true">·</span>
+              <span><strong>{ui.modesLabel}:</strong> {sc.modesUsed}</span>
+              <span class="sc-meta-sep" aria-hidden="true">·</span>
+              <span><strong>{ui.devicesLabel}:</strong> {sc.devices}</span>
+            </div>
+          </div>
+
+          <div class="sc-metrics-grid hero-reveal hero-reveal--5">
+            {
+              sc.metrics.map((metric) => (
+                <div class="sc-metric-tile spotlight-card">
+                  <div class="sc-metric-tile__val">{metric.value}</div>
+                  <div class="sc-metric-tile__label">{metric.label}</div>
+                </div>
+              ))
+            }
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S2 · INTERACTIVE SCENARIO MICRO-THEATER (Desktop Full / Mobile Lite) -->
+    <section class="section section--tinted">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{ui.stageEyebrow}</div>
+          <h2 class="h2">{ui.stageTitle}</h2>
+          <p class="lead">{ui.stageLead}</p>
+        </div>
+
+        <!-- Desktop Interactive 3-Step Micro-Theater (0 KB on mobile) -->
+        <div class="desktop-only reveal-on-scroll">
+          <ScenarioPreviewStage
+            client:media="(min-width: 1024px)"
+            lang={lang}
+            scenarioId={scenarioId}
+            chipLabel={sc.chipLabel}
+            tone={sc.tone}
+            previewSteps={sc.previewSteps}
+            stageEyebrow={ui.stageEyebrow}
+            stageInteractiveHint={ui.stageInteractiveHint}
+            deliverableLabel={ui.deliverableLabel}
+            safetyLabel={ui.safetyLabel}
+          />
+        </div>
+
+        <!-- Mobile Lite Tier (< 1024px): Zero-JS Native Touch Tabs + Real Bilingual Capture -->
+        <div class="mobile-only" data-lite-tabs>
+          <div class="mobile-lite-tabs" role="tablist">
+            {
+              sc.previewSteps.map((step, i) => (
+                <button
+                  type="button"
+                  class={`mobile-lite-tab ${i === 0 ? 'is-active' : ''}`}
+                  data-tab-target={step.id}
+                >
+                  {step.tabLabel}
+                </button>
+              ))
+            }
+          </div>
+
+          {
+            sc.previewSteps.map((step, i) => (
+              <div class="card sc-mobile-step-card" data-tab-panel={step.id} hidden={i !== 0}>
+                <div class="sc-mobile-step-card__head">
+                  <span class="tag-pill tag-pill--accent">{step.statusTag}</span>
+                  <h3>{step.headline}</h3>
+                  <p>{step.detail}</p>
+                </div>
+                <ul class="sc-mobile-step-card__list">
+                  {step.highlights.map((h) => <li>{h}</li>)}
+                </ul>
+                <div class="sc-mobile-step-card__foot">
+                  <div><strong>{ui.deliverableLabel}:</strong> {step.primaryArtifact}</div>
+                  <div><strong>{ui.safetyLabel}:</strong> {step.guardrailNote}</div>
+                </div>
+              </div>
+            ))
+          }
+
+          <div class="capture-frame" style="margin-top: 16px;">
+            <img src={sc.mobileCapture} alt={sc.mobileCaptureAlt} loading="lazy" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S3 · BEFORE VS WITH TIDEHAND (PAIN-POINT RESOLUTION) -->
+    <section class="section">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{ui.compareEyebrow}</div>
+          <h2 class="h2">{ui.compareTitle}</h2>
+        </div>
+
+        <div class="sc-before-after reveal-on-scroll">
+          {
+            sc.beforeAfter.map((row) => (
+              <div class="sc-ba-row spotlight-card">
+                <div class="sc-ba-row__tag">{row.tag}</div>
+                <div class="sc-ba-row__col sc-ba-row__col--before">
+                  <span class="sc-ba-pill sc-ba-pill--before">{ui.beforeLabel}</span>
+                  <p>{row.before}</p>
+                </div>
+                <div class="sc-ba-row__col sc-ba-row__col--after">
+                  <span class="sc-ba-pill sc-ba-pill--after">✓ {ui.afterLabel}</span>
+                  <p>{row.after}</p>
+                </div>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- S4 · A DAY IN YOUR WORKFLOW (COPYABLE REAL PROMPTS) -->
+    <section class="section section--tinted">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{ui.workflowEyebrow}</div>
+          <h2 class="h2">{ui.workflowTitle}</h2>
+          <p class="lead">{ui.workflowLead}</p>
+        </div>
+
+        <div class="sc-timeline">
+          {
+            sc.moments.map((moment) => (
+              <article class="sc-moment reveal-on-scroll">
+                <div class="sc-moment__rail" aria-hidden="true">
+                  <span class="sc-moment__dot">{moment.stepNum}</span>
+                </div>
+
+                <div class="card spotlight-card sc-moment__card">
+                  <div class="sc-moment__head">
+                    <h3>{moment.momentTitle}</h3>
+                    <span class="tag-pill">{moment.triggerLabel}</span>
+                  </div>
+
+                  <div class="sc-prompt-box">
+                    <div class="sc-prompt-box__top">
+                      <span class="sc-prompt-box__label">Prompt</span>
+                      <button
+                        type="button"
+                        class="sc-copy-btn"
+                        data-copy-prompt={moment.promptExample}
+                        data-copy-label={ui.copyPromptLabel}
+                        data-copied-label={ui.copiedPromptLabel}
+                      >
+                        <span data-copy-text>{ui.copyPromptLabel}</span>
+                      </button>
+                    </div>
+                    <p class="sc-prompt-box__text">{moment.promptExample}</p>
+                  </div>
+
+                  <div class="sc-moment__body">
+                    <div class="sc-moment__explain">
+                      <span class="sc-moment__k">{ui.howItWorksLabel}</span>
+                      <p>{moment.howItWorks}</p>
+                    </div>
+                  </div>
+
+                  <div class="sc-moment__foot">
+                    <div class="sc-moment__fact">
+                      <span class="sc-fact-dot sc-fact-dot--ok" aria-hidden="true"></span>
+                      <span><strong>{ui.deliverableLabel}:</strong> {moment.deliverable}</span>
+                    </div>
+                    <div class="sc-moment__fact">
+                      <span class="sc-fact-dot sc-fact-dot--guard" aria-hidden="true"></span>
+                      <span><strong>{ui.safetyLabel}:</strong> {moment.safetyBoundary}</span>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- S5 · 3-MINUTE QUICK-START RECIPE -->
+    <section id="quickstart" class="section" style="scroll-margin-top: 72px;">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{ui.quickstartEyebrow}</div>
+          <h2 class="h2">{ui.quickstartTitle}</h2>
+          <p class="lead">{ui.quickstartLead}</p>
+        </div>
+
+        <div class="sc-recipe-grid reveal-on-scroll">
+          {
+            quickstartItems.map((item) => (
+              <div class="card spotlight-card sc-recipe-card">
+                <div class="sc-recipe-card__step">{item.label}</div>
+                <h3>{item.title}</h3>
+                <p>{item.detail}</p>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- S6 · OTHER SCENARIOS + DIRECT DOWNLOAD MATRIX -->
+    <section class="section section--tinted">
+      <div class="container">
+        <div class="section-head reveal-on-scroll" style="margin-bottom: 32px;">
+          <div class="eyebrow">{ui.otherScenariosEyebrow}</div>
+          <h2 class="h2">{ui.otherScenariosTitle}</h2>
+        </div>
+
+        <div class="sc-other-grid reveal-on-scroll">
+          {
+            otherScenarios.map((other) => (
+              <a href={getScenarioHref(lang, other.id)} class="card spotlight-card sc-other-card">
+                <div class="sc-other-card__top">
+                  <span class={`sc-tone-badge sc-tone-badge--${other.tone}`}>
+                    <ScenarioIcon icon={other.icon} size={15} />
+                  </span>
+                  <span class="sc-other-card__arrow" aria-hidden="true">→</span>
+                </div>
+                <h3>{other.chipLabel}</h3>
+                <p>{other.chipHint}</p>
+              </a>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="section" style="scroll-margin-top: 64px;">
+      <div class="container">
+        <div class="section-head section-head--center reveal-on-scroll">
+          <div class="eyebrow">{c.s9.eyebrow}</div>
+          <h2 class="h2">{sc.ctaTitle}</h2>
+          <p class="lead">{sc.ctaLead}</p>
+        </div>
+
+        <div class="reveal-on-scroll">
+          <DownloadMatrix client:visible lang={lang} />
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <SiteFooter lang={lang} isHome={false} switchLangHref={switchLangHref} />
+</BaseLayout>

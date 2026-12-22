@@ -1,0 +1,145 @@
+---
+import { COPY, type Lang } from '../data/copy';
+import { SCENARIOS_UI, getScenarioHref, getScenarioList, getUseCasesIndexHref } from '../data/scenarios';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import ScenarioIcon from './ScenarioIcon.astro';
+import SiteFooter from './SiteFooter.astro';
+import SiteHeader from './SiteHeader.astro';
+import DownloadMatrix from './islands/DownloadMatrix';
+
+interface Props {
+  lang: Lang;
+}
+
+const { lang } = Astro.props;
+const isZh = lang === 'zh';
+const c = COPY[lang];
+const ui = SCENARIOS_UI[lang];
+const scenarios = getScenarioList(lang);
+const canonicalPath = getUseCasesIndexHref(lang);
+const switchLangHref = getUseCasesIndexHref(isZh ? 'en' : 'zh');
+const homeHref = isZh ? '/zh/' : '/';
+
+const breadcrumbJsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: [
+    {
+      '@type': 'ListItem',
+      position: 1,
+      name: c.brandName,
+      item: `https://tidehand.app${homeHref}`,
+    },
+    {
+      '@type': 'ListItem',
+      position: 2,
+      name: ui.allUseCases,
+      item: `https://tidehand.app${canonicalPath}`,
+    },
+  ],
+};
+---
+
+<BaseLayout
+  lang={lang}
+  title={ui.hubTitle}
+  description={ui.hubDescription}
+  canonicalPath={canonicalPath}
+  alternateEnPath="/use-cases/"
+  alternateZhPath="/zh/use-cases/"
+  extraJsonLd={breadcrumbJsonLd}
+>
+  <SiteHeader lang={lang} isHome={false} activeNav="use-cases" switchLangHref={switchLangHref} />
+
+  <main>
+    <section class="hero sc-hero sc-hero--hub">
+      <div class="hero-bg" aria-hidden="true">
+        <div class="hero-bg__art hero-bg__art--light"></div>
+        <div class="hero-bg__art hero-bg__art--dark"></div>
+        <div class="hero-bg__aura"></div>
+        <div class="hero-bg__grid"></div>
+        <div class="hero-bg__tide">
+          <svg viewBox="0 0 1440 520" preserveAspectRatio="xMidYMin slice">
+            <path
+              class="sc-tide-draw"
+              d="M -60 320 C 280 140, 580 420, 920 220 C 1150 90, 1320 210, 1520 140"
+              fill="none"
+              stroke="var(--tide-stroke)"
+              stroke-width="1.35"
+            />
+          </svg>
+        </div>
+      </div>
+
+      <div class="container hero__content">
+        <div class="sc-breadcrumb hero-reveal">
+          <a href={homeHref}>← {ui.backHome}</a>
+          <span aria-hidden="true">/</span>
+          <span>{ui.allUseCases}</span>
+        </div>
+
+        <div class="hero-copy" style="margin-bottom: 56px;">
+          <div class="eyebrow hero-reveal">{ui.hubEyebrow}</div>
+          <h1 class="sc-h1 hero-reveal hero-reveal--2">{ui.hubHeadline}</h1>
+          <p class="hero-sub hero-reveal hero-reveal--3" style="margin-bottom: 0;">{ui.hubLead}</p>
+        </div>
+
+        <div class="sc-hub-grid hero-reveal hero-reveal--4">
+          {
+            scenarios.map((sc, idx) => (
+              <a
+                href={getScenarioHref(lang, sc.id)}
+                class={`card spotlight-card sc-hub-card sc-hub-card--${sc.tone}`}
+                style={`--card-i: ${idx};`}
+              >
+                <div class="sc-hub-card__top">
+                  <span class={`sc-hub-card__icon sc-tone-badge--${sc.tone}`}>
+                    <ScenarioIcon icon={sc.icon} size={18} />
+                  </span>
+                  <span class="sc-hub-card__num">0{idx + 1}</span>
+                </div>
+
+                <h2 class="sc-hub-card__title">{sc.chipLabel}</h2>
+                <p class="sc-hub-card__desc">{sc.shortSummary}</p>
+
+                <div class="sc-hub-card__meta">
+                  <span>{sc.persona}</span>
+                </div>
+
+                <div class="sc-hub-card__metrics">
+                  {sc.metrics.slice(0, 2).map((m) => (
+                    <span class="sc-hub-metric">
+                      <strong>{m.value}</strong>
+                      <span>{m.label}</span>
+                    </span>
+                  ))}
+                </div>
+
+                <div class="sc-hub-card__cta">
+                  <span>{ui.exploreScenario}</span>
+                  <span class="sc-hub-card__arrow" aria-hidden="true">→</span>
+                </div>
+              </a>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="section section--tinted">
+      <div class="container">
+        <div class="section-head section-head--center reveal-on-scroll">
+          <div class="eyebrow">{c.s9.eyebrow}</div>
+          <h2 class="h2">{c.s9.title}</h2>
+          <p class="lead">{c.s9.lead}</p>
+        </div>
+
+        <div class="reveal-on-scroll">
+          <DownloadMatrix client:visible lang={lang} />
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <SiteFooter lang={lang} isHome={false} switchLangHref={switchLangHref} />
+</BaseLayout>

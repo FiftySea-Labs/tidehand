@@ -15,6 +15,7 @@ export interface SiteCopy {
   title: string;
   description: string;
   nav: {
+    useCases: string;
     features: string;
     projects: string;
     workflows: string;
@@ -32,6 +33,8 @@ export interface SiteCopy {
     primaryCta: string;
     secondaryCta: string;
     trustItems: string[];
+    scenariosLabel: string;
+    scenariosAllLabel: string;
     stageTabs: [string, string, string, string];
   };
   s2: {
@@ -149,6 +152,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     description:
       'A calm, local-first open-source AI workspace for Mac and Windows — uniting BOTs, dynamic subagents, folder-backed Projects, visual Flows, split-dock Browser & Terminal, Live Activities on iOS/Android/Pad, household sharing, and 7 full-duplex IM channels.',
     nav: {
+      useCases: 'Use Cases',
       features: 'Features',
       projects: 'Projects',
       workflows: 'Workflows',
@@ -172,6 +176,8 @@ export const COPY: Record<Lang, SiteCopy> = {
         'iOS Live Activities & Android Live Updates',
         '100% Apache-2.0',
       ],
+      scenariosLabel: 'Explore by how you work',
+      scenariosAllLabel: 'All 6 use cases',
       stageTabs: ['BOT Workspace', 'Folder Projects', 'Visual Flow', 'Unified Inbox'],
     },
     s2: {
@@ -457,6 +463,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         {
           title: 'Product',
           links: [
+            { label: 'Use Cases', href: '/use-cases/' },
             { label: 'Features', href: '#features' },
             { label: 'BOTs, Projects & Flows', href: '#workflows' },
             { label: 'Family & Multi-Device', href: '#everywhere' },
@@ -533,6 +540,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     description:
       '支持 Mac 与 Windows 的本地优先开源 AI 工作台：融合对话 BOT、动态子代理、文件夹项目（Projects）、可视化 DAG Flow、分屏浏览器与 PTY 终端、iOS/Android 实时活动、一台电脑家庭共享，以及个人微信等 7 大全双工通道。',
     nav: {
+      useCases: '使用场景',
       features: '核心特性',
       projects: '项目',
       workflows: '工作流',
@@ -556,6 +564,8 @@ export const COPY: Record<Lang, SiteCopy> = {
         'iOS 实时活动 · Android 实时更新',
         'Apache-2.0 商用友好',
       ],
+      scenariosLabel: '按你的使用场景了解搭把手',
+      scenariosAllLabel: '查看全部场景',
       stageTabs: ['BOT 工作区', '文件夹项目', '可视化 Flow', '统一收件箱'],
     },
     s2: {
@@ -836,6 +846,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         {
           title: '产品',
           links: [
+            { label: '使用场景总览', href: '/zh/use-cases/' },
             { label: '核心特性', href: '#features' },
             { label: 'BOT、项目与 Flow', href: '#workflows' },
             { label: '跨端与家庭共享', href: '#everywhere' },
