@@ -36,6 +36,7 @@ import {
   transcribeRemoteProjectAudio,
 } from '../../features/projects/projectMediaClient';
 import {
+  appendRemoteProjectFile,
   approveRemoteProjectAutomation,
   createRemoteProjectEntry,
   downloadRemoteProjectFile,
@@ -334,6 +335,22 @@ export function useProjectActions(deps: ProjectActionDeps) {
       initialContent?: string;
     }) => {
       return createRemoteProjectEntry(getActiveRpc(), caps(), params);
+    },
+    [getActiveRpc],
+  );
+
+  const appendProjectFile = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      content: string;
+      sectionHeading?: string;
+      createIfMissing?: boolean;
+      initialTitle?: string;
+      initialFrontmatter?: Record<string, MobileProjectFrontmatterValue>;
+      clientMutationId?: string;
+    }) => {
+      return appendRemoteProjectFile(getActiveRpc(), caps(), params);
     },
     [getActiveRpc],
   );
@@ -640,6 +657,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       patchProjectFrontmatter,
       updateProjectFrontmatter,
       createProjectEntry,
+      appendProjectFile,
       uploadProjectFile,
       downloadProjectFile,
       renameProjectEntry,
@@ -700,6 +718,7 @@ export function useProjectActions(deps: ProjectActionDeps) {
       patchProjectFrontmatter,
       updateProjectFrontmatter,
       createProjectEntry,
+      appendProjectFile,
       uploadProjectFile,
       downloadProjectFile,
       renameProjectEntry,

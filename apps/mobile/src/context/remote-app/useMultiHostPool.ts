@@ -19,6 +19,7 @@ import {
 import { evaluateIncomingRelayEndpoint, parseRelayEndpointTopicEvent } from '@tidehand/remote-client';
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
 import { clearPinnedProjectFileCache } from '../../features/projects/offlineCache';
+import { getSharedProjectOfflineQueue } from '../../features/projects/projectOfflineQueueRuntime';
 import { mobileToast } from '../../components/toast';
 import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
 import type { MobileModelCatalog } from '../../features/bots/botChatStore';
@@ -30,6 +31,7 @@ import type { bindSharedMobileDraftStore } from '../../features/composer/draftSt
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
 import {
   createMultiHostPool,
+  MAX_PAIRED_HOSTS,
   type HostPoolConnectionHandle,
   type HostPoolProfile,
 } from '../../features/hosts/hostPool';
@@ -219,6 +221,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       void durableReadQueue.retainHosts(validHostIds).catch(() => {
         // Best-effort orphan read queue pruning.
       });
+      void getSharedProjectOfflineQueue()
+        ?.retainHosts(validHostIds)
+        .catch(() => {
+          // Best-effort orphan project outbox pruning.
+        });
 
       if (hosts.length === 0) {
         poolRef.current = null;
@@ -843,6 +850,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             draftStore.wipeHost(revokedHostId),
             durableOutbox.clearHost(revokedHostId),
             durableReadQueue.clearHost(revokedHostId),
+            getSharedProjectOfflineQueue()
+              ?.clearHost(revokedHostId)
+              .catch(() => {}) ?? Promise.resolve(),
           ]);
           await unregisterHostSealedPush({
             hostId: revokedHostId,
@@ -1032,8 +1042,12 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         },
       });
 
-      for (let idx = 0; idx < hosts.length; idx += 1) {
-        const cred = hosts[idx]!;
+      const orderedHosts = [targetCred, ...hosts.filter((h) => h.hostId !== targetCred.hostId)].slice(
+        0,
+        MAX_PAIRED_HOSTS,
+      );
+      for (let idx = 0; idx < orderedHosts.length; idx += 1) {
+        const cred = orderedHosts[idx]!;
         pool.addHost(
           credToProfile(
             {

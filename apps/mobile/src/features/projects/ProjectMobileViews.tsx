@@ -128,6 +128,8 @@ export function MobileProjectFileBrowser(props: {
   const t = translateForMobile(language);
   const [viewMode, setViewMode] = useState<'list' | 'table' | 'gallery'>('list');
   const [searchFocused, setSearchFocused] = useState(false);
+  const [filterBarWidth, setFilterBarWidth] = useState(0);
+  const compactControls = filterBarWidth > 0 && filterBarWidth < 310;
   const parentDir = props.relDir.includes('/') ? props.relDir.slice(0, props.relDir.lastIndexOf('/')) : '';
   const searchQuery = props.searchQuery ?? '';
   const isSearching = searchQuery.trim().length > 0;
@@ -316,14 +318,20 @@ export function MobileProjectFileBrowser(props: {
           props.onSortToggle ||
           availableModes.length > 1 ||
           (canEdit && props.onOpenCreate) ? (
-            <View style={styles.filterBarRow}>
+            <View
+              style={styles.filterBarRow}
+              onLayout={(e) => {
+                const w = Math.round(e.nativeEvent.layout.width);
+                if (w > 0 && Math.abs(w - filterBarWidth) > 4) setFilterBarWidth(w);
+              }}
+            >
               {props.onFilterChange ? (
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   keyboardShouldPersistTaps="handled"
                   style={styles.filterScroll}
-                  contentContainerStyle={styles.filterPills}
+                  contentContainerStyle={[styles.filterPills, compactControls && { gap: 4, paddingRight: 8 }]}
                 >
                   {FILE_FILTERS.map(([val, labelKey]) => {
                     const active = filter === val;
@@ -333,6 +341,7 @@ export function MobileProjectFileBrowser(props: {
                         onPress={() => props.onFilterChange?.(val)}
                         style={[
                           styles.filterChip,
+                          compactControls && { paddingHorizontal: 7, paddingVertical: 4 },
                           { backgroundColor: active ? c.selected : c.surfaceL2, borderColor: c.border },
                         ]}
                       >
@@ -363,14 +372,42 @@ export function MobileProjectFileBrowser(props: {
                 </Pressable>
               ) : null}
               {props.onSortToggle ? (
-                <GhostBtn
-                  theme={theme}
-                  label={t(sort === 'name' ? 'mobile.projects.sortName' : 'mobile.projects.sortRecent')}
-                  onPress={props.onSortToggle}
-                />
+                compactControls ? (
+                  <Pressable
+                    onPress={props.onSortToggle}
+                    accessibilityLabel={t(sort === 'name' ? 'mobile.projects.sortName' : 'mobile.projects.sortRecent')}
+                    style={[
+                      styles.compactIconBtn,
+                      { borderColor: c.border, backgroundColor: sort === 'recent' ? c.selected : undefined },
+                    ]}
+                  >
+                    <Reicon
+                      name={sort === 'recent' ? 'clock' : 'sliders'}
+                      color={c.textSecondary}
+                      size={13}
+                      boxSize={16}
+                    />
+                  </Pressable>
+                ) : (
+                  <GhostBtn
+                    theme={theme}
+                    label={t(sort === 'name' ? 'mobile.projects.sortName' : 'mobile.projects.sortRecent')}
+                    onPress={props.onSortToggle}
+                  />
+                )
               ) : null}
               {canEdit && props.onOpenCreate ? (
-                <GhostBtn theme={theme} label="+" primary onPress={props.onOpenCreate} />
+                compactControls ? (
+                  <Pressable
+                    onPress={props.onOpenCreate}
+                    accessibilityLabel={t('mobile.projects.addFiles')}
+                    style={[styles.compactIconBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+                  >
+                    <Reicon name="plus" color={c.text} size={14} boxSize={18} />
+                  </Pressable>
+                ) : (
+                  <GhostBtn theme={theme} label="+" primary onPress={props.onOpenCreate} />
+                )
               ) : null}
             </View>
           ) : null}

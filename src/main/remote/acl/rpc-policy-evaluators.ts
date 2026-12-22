@@ -863,6 +863,7 @@ export const PROJECT_READ_ACTIONS = [
 
 export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.write',
+  'projects.files.append',
   'projects.files.patchFrontmatter',
   'projects.files.analyzeImage',
   'projects.files.transcribeAudio',

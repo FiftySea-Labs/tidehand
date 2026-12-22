@@ -17,6 +17,7 @@ import {
 } from '../../policy/project-scope';
 import { classifyAttachment } from '../attachments';
 import { optionalText, text } from '../common';
+import { appendProjectFile } from './file-append';
 import {
   diffProjectFileHistorySnapshot,
   listProjectFileHistory,
@@ -249,6 +250,37 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       });
       indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
       notify();
+      return res;
+    },
+    'projects.files.append': (input) => {
+      const project = getProject(text(input.projectId, 'projectId', 200));
+      const relPath = text(input.relPath, 'relPath', 600);
+      const content = text(input.content, 'content', 512_000);
+      const access = resolveCallerAccess(input, project.id);
+      const initialFrontmatter =
+        input.initialFrontmatter &&
+        typeof input.initialFrontmatter === 'object' &&
+        !Array.isArray(input.initialFrontmatter)
+          ? (input.initialFrontmatter as Record<string, ProjectFrontmatterValue>)
+          : undefined;
+      const res = appendProjectFile(project, {
+        relPath,
+        content,
+        sectionHeading: optionalText(input.sectionHeading, 'sectionHeading', 200),
+        createIfMissing: input.createIfMissing !== false,
+        initialTitle: optionalText(input.initialTitle, 'initialTitle', 200),
+        initialFrontmatter,
+        clientMutationId: optionalText(input.clientMutationId, 'clientMutationId', 128),
+        principalId: access.principalId,
+        isRemote: access.isRemote,
+        isOwner: access.isOwner,
+        excludedSubdirs: access.excludedSubdirs,
+      });
+      projectWatcher.markInternalWrite(project.id, res.relPath);
+      if (!res.deduplicated) {
+        indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+        notify();
+      }
       return res;
     },
     'projects.files.createEntry': (input) => {

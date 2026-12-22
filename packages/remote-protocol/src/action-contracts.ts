@@ -298,6 +298,9 @@ const REMOTE_ACTION_SPECS = {
   'projects.files.history.diff': capRead('projects-v4', { timeoutMs: 12_000 }),
   'projects.files.history.restore': capWrite('projects-v4', { timeoutMs: 15_000 }),
 
+  // Projects Atomic Daily Append & Offline Sync (projects-v5)
+  'projects.files.append': capWrite('projects-v5', { timeoutMs: 15_000 }),
+
   // Mobile core creation, management & media alignment (mobile-manage-v1)
   'remote.botCreate': capWrite('mobile-manage-v1'),
   'remote.botUpdate': capWrite('mobile-manage-v1'),

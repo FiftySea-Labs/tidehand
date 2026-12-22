@@ -70,6 +70,23 @@ export interface ProjectRemoteAppActions {
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
   }) => Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string }>;
+  appendProjectFile: (params: {
+    projectId: string;
+    relPath: string;
+    content: string;
+    sectionHeading?: string;
+    createIfMissing?: boolean;
+    initialTitle?: string;
+    initialFrontmatter?: Record<string, string | string[] | number | boolean>;
+    clientMutationId?: string;
+  }) => Promise<{
+    relPath: string;
+    sha256: string;
+    bytes: number;
+    mtimeMs: number;
+    created?: boolean;
+    deduplicated?: boolean;
+  }>;
   uploadProjectFile: (params: MobileProjectFileUploadParams) => Promise<MobileProjectFileUploadResult>;
   downloadProjectFile: (params: {
     projectId: string;

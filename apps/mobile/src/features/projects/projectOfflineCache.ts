@@ -32,6 +32,8 @@ export const PROJECT_CACHE_KEY_PREFIX = 'tidehand:project-cache:v1:';
 export const PROJECT_CACHE_MAX_BYTES = 6 * 1024 * 1024;
 export const PROJECT_CACHE_MAX_FILE_BYTES = 512 * 1024;
 export const PROJECT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const PROJECT_PDF_CACHE_MAX_FILES_PER_HOST = 20;
+export const PROJECT_PDF_CACHE_MAX_BYTES_PER_HOST = 150 * 1024 * 1024;
 
 export const NON_CACHEABLE_PROJECT_FILE_ERROR_CODES: ReadonlySet<string> = new Set([
   'FILE_NOT_FOUND',
@@ -134,6 +136,13 @@ interface CachedEntryEnvelope<T> {
   accessedAt: number;
 }
 
+export interface CachedProjectPdfMeta {
+  file: MobileProjectFileReadResult;
+  sha256: string;
+  localUri: string;
+  bytes: number;
+}
+
 interface ProjectHostCacheDocument {
   v: 1;
   hostId: string;
@@ -143,6 +152,7 @@ interface ProjectHostCacheDocument {
   details: Record<string, CachedEntryEnvelope<MobileProjectDetail>>;
   dirs: Record<string, CachedEntryEnvelope<MobileProjectDirResponse>>;
   files: Record<string, CachedEntryEnvelope<MobileProjectFileReadResult>>;
+  pdfs?: Record<string, CachedEntryEnvelope<CachedProjectPdfMeta>>;
 }
 
 export interface ProjectOfflineCacheOptions {
@@ -153,6 +163,8 @@ export interface ProjectOfflineCacheOptions {
   ttlMs?: number;
   /** Optional host-scoped cleanup hook (e.g. deleting fenced PDF disk cache on wipe/ACL change). */
   onWipeHost?: (hostId: string) => void | Promise<void>;
+  /** Optional single-PDF disk cleanup hook called on LRU eviction or explicit ACL/not-found removal. */
+  onRemovePdfFile?: (localUri: string) => void | Promise<void>;
 }
 
 export function resolveProjectCacheFence(
@@ -230,6 +242,11 @@ function pruneExpiredEntries(doc: ProjectHostCacheDocument, nowMs: number, ttlMs
   for (const [key, entry] of Object.entries(doc.files)) {
     if (!entry || nowMs - entry.savedAt > ttlMs) delete doc.files[key];
   }
+  if (doc.pdfs) {
+    for (const [key, entry] of Object.entries(doc.pdfs)) {
+      if (!entry || nowMs - entry.savedAt > ttlMs) delete doc.pdfs[key];
+    }
+  }
   for (const [key, entry] of Object.entries(doc.dirs)) {
     if (!entry || nowMs - entry.savedAt > ttlMs) delete doc.dirs[key];
   }
@@ -274,7 +291,7 @@ function enforceBudgetAndSerialize(doc: ProjectHostCacheDocument, maxBytes: numb
 }
 
 export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
-  const { storage, onWipeHost } = options;
+  const { storage, onWipeHost, onRemovePdfFile } = options;
   const now = options.now ?? Date.now;
   const maxBytes = options.maxBytes ?? PROJECT_CACHE_MAX_BYTES;
   const maxFileBytes = options.maxFileBytes ?? PROJECT_CACHE_MAX_FILE_BYTES;
@@ -325,6 +342,7 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
       details: {},
       dirs: {},
       files: {},
+      pdfs: {},
     };
   }
 
@@ -365,6 +383,7 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
         details: parsed.details && typeof parsed.details === 'object' ? parsed.details : {},
         dirs: parsed.dirs && typeof parsed.dirs === 'object' ? parsed.dirs : {},
         files: parsed.files && typeof parsed.files === 'object' ? parsed.files : {},
+        pdfs: parsed.pdfs && typeof parsed.pdfs === 'object' ? parsed.pdfs : {},
       };
       pruneExpiredEntries(doc, ts, ttlMs);
       return { doc, wiped: false };
@@ -512,6 +531,96 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
     });
   }
 
+  async function readPdfMeta(
+    fence: ProjectCacheSecurityFence,
+    projectId: string,
+    relPath: string,
+  ): Promise<CachedProjectPdfMeta | null> {
+    return inOrder(fence.hostId, async () => {
+      const { doc } = await readAndVerifyDocUnlocked(fence);
+      if (!doc?.pdfs) return null;
+      const entry = doc.pdfs[makeFileKey(projectId, relPath)];
+      if (!entry) return null;
+      entry.accessedAt = now();
+      return entry.value;
+    });
+  }
+
+  async function savePdfMeta(
+    fence: ProjectCacheSecurityFence,
+    projectId: string,
+    meta: CachedProjectPdfMeta,
+  ): Promise<boolean> {
+    if (!meta?.file?.relPath || !/^[0-9a-f]{64}$/i.test(meta.sha256) || !meta.localUri) return false;
+    const epoch = getHostEpoch(fence.hostId);
+    return inOrder(fence.hostId, async () => {
+      if (epoch !== getHostEpoch(fence.hostId)) return false;
+      const ts = now();
+      const { doc: existing } = await readAndVerifyDocUnlocked(fence);
+      const doc = existing ?? createEmptyDoc(fence, ts);
+      if (!doc.pdfs) doc.pdfs = {};
+      const key = makeFileKey(projectId, meta.file.relPath);
+      const prevUri = doc.pdfs[key]?.value.localUri;
+      doc.pdfs[key] = {
+        value: {
+          ...meta,
+          sha256: meta.sha256.toLowerCase(),
+          file: { ...meta.file, sha256: meta.sha256.toLowerCase(), binary: true, mimeType: 'application/pdf' },
+        },
+        savedAt: ts,
+        accessedAt: ts,
+      };
+      // Enforce per-host PDF disk LRU (max 20 files / 150 MiB).
+      const evictedUris: string[] = [];
+      if (prevUri && prevUri !== meta.localUri) {
+        evictedUris.push(prevUri);
+      }
+      const entriesByAccess = () =>
+        Object.entries(doc.pdfs ?? {}).sort((a, b) => (a[1]?.accessedAt ?? 0) - (b[1]?.accessedAt ?? 0));
+      let sorted = entriesByAccess();
+      let totalPdfBytes = sorted.reduce((sum, [, e]) => sum + Math.max(0, e?.value.bytes ?? 0), 0);
+      while (
+        sorted.length > 1 &&
+        (sorted.length > PROJECT_PDF_CACHE_MAX_FILES_PER_HOST || totalPdfBytes > PROJECT_PDF_CACHE_MAX_BYTES_PER_HOST)
+      ) {
+        const victim = sorted.shift();
+        if (!victim || victim[0] === key) continue;
+        delete doc.pdfs[victim[0]];
+        totalPdfBytes -= Math.max(0, victim[1]?.value.bytes ?? 0);
+        if (victim[1]?.value.localUri) evictedUris.push(victim[1].value.localUri);
+      }
+      const ok = await persistDocUnlocked(fence.hostId, epoch, doc);
+      if (onRemovePdfFile && evictedUris.length > 0) {
+        for (const uri of evictedUris) {
+          await Promise.resolve(onRemovePdfFile(uri)).catch(() => {});
+        }
+      }
+      return ok;
+    });
+  }
+
+  async function removePdfMeta(
+    fence: ProjectCacheSecurityFence,
+    projectId: string,
+    relPath: string,
+  ): Promise<CachedProjectPdfMeta | null> {
+    const epoch = getHostEpoch(fence.hostId);
+    return inOrder(fence.hostId, async () => {
+      if (epoch !== getHostEpoch(fence.hostId)) return null;
+      const { doc } = await readAndVerifyDocUnlocked(fence);
+      if (!doc?.pdfs) return null;
+      const key = makeFileKey(projectId, relPath);
+      const existing = doc.pdfs[key]?.value ?? null;
+      if (!existing) return null;
+      delete doc.pdfs[key];
+      await persistDocUnlocked(fence.hostId, epoch, doc);
+      if (onRemovePdfFile && existing.localUri) {
+        await Promise.resolve(onRemovePdfFile(existing.localUri)).catch(() => {});
+      }
+      return existing;
+    });
+  }
+
   async function removeFile(fence: ProjectCacheSecurityFence, projectId: string, relPath: string): Promise<boolean> {
     removeCachedPinnedProjectFile(fence.hostId, projectId, relPath);
     const epoch = getHostEpoch(fence.hostId);
@@ -520,9 +629,23 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
       const { doc } = await readAndVerifyDocUnlocked(fence);
       if (!doc) return false;
       const key = makeFileKey(projectId, relPath);
-      if (!(key in doc.files)) return false;
-      delete doc.files[key];
-      return persistDocUnlocked(fence.hostId, epoch, doc);
+      let mutated = false;
+      let removedPdfUri: string | undefined;
+      if (key in doc.files) {
+        delete doc.files[key];
+        mutated = true;
+      }
+      if (doc.pdfs && key in doc.pdfs) {
+        removedPdfUri = doc.pdfs[key]?.value.localUri;
+        delete doc.pdfs[key];
+        mutated = true;
+      }
+      if (!mutated) return false;
+      const ok = await persistDocUnlocked(fence.hostId, epoch, doc);
+      if (onRemovePdfFile && removedPdfUri) {
+        await Promise.resolve(onRemovePdfFile(removedPdfUri)).catch(() => {});
+      }
+      return ok;
     });
   }
 
@@ -536,6 +659,9 @@ export function createProjectOfflineCache(options: ProjectOfflineCacheOptions) {
     saveDir,
     readFile,
     saveFile,
+    readPdfMeta,
+    savePdfMeta,
+    removePdfMeta,
     removeFile,
   };
 }
@@ -584,10 +710,11 @@ export async function resolveProjectFileReadError(params: {
   hostId: string;
   projectId: string;
   relPath: string;
+  verifyPdfDiskExists?: (localUri: string) => Promise<boolean>;
 }): Promise<
   { action: 'clear_and_alert' } | { action: 'fallback'; file: MobileProjectFileReadResult } | { action: 'alert' }
 > {
-  const { err, allowCacheFallback, cache, fence, hostId, projectId, relPath } = params;
+  const { err, allowCacheFallback, cache, fence, hostId, projectId, relPath, verifyPdfDiskExists } = params;
   if (isExplicitProjectAccessOrNotFoundError(err)) {
     removeCachedPinnedProjectFile(hostId, projectId, relPath);
     if (cache && fence) {
@@ -598,6 +725,14 @@ export async function resolveProjectFileReadError(params: {
   if (allowCacheFallback && isOfflineOrTransportProjectError(err) && cache && fence) {
     const file = await cache.readFile(fence, projectId, relPath).catch(() => null);
     if (file) return { action: 'fallback', file };
+    if (relPath.toLowerCase().endsWith('.pdf')) {
+      const pdfMeta = await cache.readPdfMeta(fence, projectId, relPath).catch(() => null);
+      if (pdfMeta) {
+        const exists = verifyPdfDiskExists ? await verifyPdfDiskExists(pdfMeta.localUri).catch(() => false) : true;
+        if (exists) return { action: 'fallback', file: pdfMeta.file };
+        await cache.removePdfMeta(fence, projectId, relPath).catch(() => {});
+      }
+    }
   }
   return { action: 'alert' };
 }
