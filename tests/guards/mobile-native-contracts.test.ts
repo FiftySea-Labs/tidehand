@@ -235,7 +235,8 @@ test('Mobile selectable-text native module guards Fabric layout, constructor saf
   assert.match(iosBuilder, /case "heading6":/);
   assert.match(iosBuilder, /NSTextTab\(textAlignment:\s*\.left,\s*location:\s*headIndent/);
   assert.match(iosBuilder, /markerVisualWidth/);
-  assert.match(iosBuilder, /result\.addAttribute\(\.baselineOffset/);
+  assert.match(iosBuilder, /paragraph\.lineSpacing = splitLineSpacing/);
+  assert.doesNotMatch(iosBuilder, /result\.addAttribute\(\.baselineOffset/);
   assert.match(iosBuilder, /scaledValue\(for:\s*17\.0,\s*compatibleWith:\s*traitCollection\)/);
 
   const androidModule = readRepoFile(

@@ -403,8 +403,18 @@ func buildSelectableAttributedString(
     }
 
     let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = effectiveLineHeight
-    paragraph.maximumLineHeight = max(effectiveLineHeight, ceil(maxFontSize * 1.42))
+    // iOS 16+ UITextView defaults to TextKit 2 (NSTextLayoutManager), where combining
+    // `.baselineOffset` with `minimumLineHeight` shrinks line fragments and shifts selection
+    // highlight rects downward. Splitting extra leading between `minimumLineHeight` (top room)
+    // and `lineSpacing` (bottom room) yields exact `effectiveLineHeight` baseline stepping,
+    // vertically balanced CJK+Latin glyphs, and pixel-accurate drag-selection highlights.
+    let naturalLineHeight = max(maxFontLineHeight, ceil(maxFontSize * 1.4))
+    let extraLeading = max(0, effectiveLineHeight - naturalLineHeight)
+    let splitLineSpacing = floor(extraLeading / 2.0)
+    let targetFragmentHeight = effectiveLineHeight - splitLineSpacing
+    paragraph.minimumLineHeight = targetFragmentHeight
+    paragraph.maximumLineHeight = max(targetFragmentHeight, ceil(maxFontSize * 1.42))
+    paragraph.lineSpacing = splitLineSpacing
     paragraph.lineBreakMode = .byWordWrapping
 
     let scaledFirstIndent = firstIndent * scale
@@ -423,14 +433,12 @@ func buildSelectableAttributedString(
       paragraph.tabStops = [NSTextTab(textAlignment: .left, location: headIndent, options: [:])]
     }
     if paraRange.location > 0 && spacingBefore > 0 {
-      paragraph.paragraphSpacingBefore = spacingBefore * scale
+      // Compensate for the preceding paragraph's last line omitting `lineSpacing` so
+      // inter-item and inter-block baseline jumps match React Native `gap` values exactly.
+      paragraph.paragraphSpacingBefore = spacingBefore * scale + splitLineSpacing
     }
 
     result.addAttribute(.paragraphStyle, value: paragraph, range: paraRange)
-    if effectiveLineHeight > maxFontLineHeight {
-      let baselineOffset = (effectiveLineHeight - maxFontLineHeight) / 2.0
-      result.addAttribute(.baselineOffset, value: baselineOffset, range: paraRange)
-    }
 
     cursor = paraEnd
   }
