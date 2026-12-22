@@ -387,10 +387,12 @@ export function createChatScrollController(options?: {
       next.addEventListener('keydown', onKeyDown, { passive: true });
 
       // Follow post-open height growth (images, Mermaid, virtualizer measurements,
-      // tail cards) during the initial settle window, and buffered streaming height
-      // growth smoothly while pinned at bottom. Observe every direct element child
-      // so an optional `.cold-start-banner` above `.transcript` never hides growth.
+      // tail cards) during the initial settle window, buffered streaming height growth,
+      // and scroll-container viewport shrinking (e.g. inline approval cards or composer
+      // expansion in `.entity-footer`) while pinned at bottom. Observe `next` itself plus
+      // every direct element child so `.cold-start-banner` never hides `.transcript`.
       let resizeObserver: ResizeObserver | undefined;
+      let lastViewportHeight = next.clientHeight;
       const observedChildren = new Set<Element>();
       const syncObservedChildren = () => {
         if (!resizeObserver) return;
@@ -414,19 +416,25 @@ export function createChatScrollController(options?: {
       };
       if (typeof ResizeObserver === 'function') {
         resizeObserver = new ResizeObserver(() => {
-          if (element !== next || !state.isPinned()) return;
+          if (element !== next) return;
+          const prevViewportHeight = lastViewportHeight;
+          const nextViewportHeight = next.clientHeight;
+          lastViewportHeight = nextViewportHeight;
+          if (!state.isPinned()) return;
+          const viewportShrank = prevViewportHeight > 0 && nextViewportHeight < prevViewportHeight - 1;
           const now = Date.now();
           const inInitialSettle = now <= initialSettleUntil;
           const inStreaming = now <= streamingActiveUntil;
-          if (!inInitialSettle && !inStreaming) return;
+          if (!viewportShrank && !inInitialSettle && !inStreaming) return;
           const remaining = Math.max(0, next.scrollHeight - next.clientHeight) - next.scrollTop;
           if (remaining <= 1.5) return;
-          if (inInitialSettle) {
+          if (inInitialSettle || viewportShrank) {
             scrollToBottomNow(next);
           } else {
             runDecision('follow-tail', true);
           }
         });
+        resizeObserver.observe(next);
         syncObservedContentChildren = syncObservedChildren;
         syncObservedChildren();
       }

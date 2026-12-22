@@ -480,17 +480,6 @@ export function BotPage(props: BotPageProps) {
     { skipInitial: false },
   );
 
-  // Honor Library or Read Aloud message jump only once the target session has loaded
-  // and its transcript contains the target message, avoiding premature consumption during switches.
-  createEffect(
-    () => ({ sessionId: selected() ?? '', loading: messages.loading(), items: transcript() }),
-    ({ loading, items }) => {
-      if (loading || items.length === 0 || !scroll) return;
-      const targetMsgId = consumeJumpMessageIf((id) => items.some((m) => m.id === id));
-      if (targetMsgId) virtualHandle?.jumpToMessage(targetMsgId, { highlight: true });
-    },
-  );
-
   const modelSetupBannerMode = createMemo(() =>
     resolveBotModelSetupBannerMode({
       directory: models.data(),
@@ -634,6 +623,17 @@ export function BotPage(props: BotPageProps) {
     },
     (snapshot) => {
       scrollController.update(snapshot);
+    },
+  );
+
+  // Honor Library or Read Aloud message jump only once the target session has loaded
+  // (placed after scrollController.update so cross-session cached jumps unpin after sessionKey resets).
+  createEffect(
+    () => ({ sessionId: selected() ?? '', loading: messages.loading(), items: transcript() }),
+    ({ loading, items }) => {
+      if (loading || items.length === 0 || !scroll) return;
+      const targetMsgId = consumeJumpMessageIf((id) => items.some((m) => m.id === id));
+      if (targetMsgId) virtualHandle?.jumpToMessage(targetMsgId, { highlight: true });
     },
   );
 

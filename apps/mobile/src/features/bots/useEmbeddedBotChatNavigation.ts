@@ -458,10 +458,6 @@ export function useEmbeddedBotChatNavigation(params: {
     sessionGuardRef,
     setDraftModelOverride,
     setSessionId,
-    openFilesParam,
-    canReadWorkspace,
-    setShowWorkspaceFiles,
-    setShowSearchModal,
     setShowSessions,
   ]);
 
@@ -490,9 +486,7 @@ export function useEmbeddedBotChatNavigation(params: {
     initialScrollIndex,
     loadingOlder,
     searchQuery,
-    setSearchQuery,
     searchResults,
-    setSearchResults,
     handleSearchQueryChange,
     scrollToBottom,
     chatNav,

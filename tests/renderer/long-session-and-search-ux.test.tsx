@@ -97,8 +97,12 @@ describe('P1-20a: chat-scroll always stays bottom-anchored unless the user scrol
     const makeScroller = (initialScrollHeight: number) => {
       const scroller = document.createElement('div');
       let scrollHeightVal = initialScrollHeight;
+      let clientHeightVal = 600;
       let scrollTopVal = 0;
-      Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true });
+      Object.defineProperty(scroller, 'clientHeight', {
+        get: () => clientHeightVal,
+        configurable: true,
+      });
       Object.defineProperty(scroller, 'scrollHeight', {
         get: () => scrollHeightVal,
         set: (v: number) => {
@@ -118,9 +122,9 @@ describe('P1-20a: chat-scroll always stays bottom-anchored unless the user scrol
           top: 0,
           left: 0,
           right: 800,
-          bottom: 600,
+          bottom: clientHeightVal,
           width: 800,
-          height: 600,
+          height: clientHeightVal,
           x: 0,
           y: 0,
           toJSON: () => ({}),
@@ -130,10 +134,13 @@ describe('P1-20a: chat-scroll always stays bottom-anchored unless the user scrol
         setScrollHeight: (h: number) => {
           scrollHeightVal = h;
         },
+        setClientHeight: (h: number) => {
+          clientHeightVal = h;
+        },
       };
     };
 
-    const { scroller, setScrollHeight } = makeScroller(0);
+    const { scroller, setScrollHeight, setClientHeight } = makeScroller(0);
     const banner = document.createElement('div');
     banner.className = 'cold-start-banner';
     const transcript = document.createElement('div');
@@ -149,14 +156,21 @@ describe('P1-20a: chat-scroll always stays bottom-anchored unless the user scrol
     transcript.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 200 }));
     scroller.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 200 }));
 
-    // Messages arrive asynchronously -> settles to bottom and observes `.transcript` despite `.cold-start-banner`.
+    // Messages arrive asynchronously -> settles to bottom and observes both `scroller` and `.transcript`.
     setScrollHeight(1800);
     controller.update({ sessionKey: 'b1:s1', count: 15, tailKey: 'm15:15:0:' });
     expect(scroller.scrollTop).toBe(1800);
+    expect(observed.has(scroller)).toBe(true);
     expect(observed.has(transcript)).toBe(true);
 
     // Async image / Mermaid / tail card expands `.transcript` height after mount (non-streaming).
     setScrollHeight(2450);
+    roCallback?.();
+    expect(scroller.scrollTop).toBe(2450);
+
+    // Footer approval card / composer growth shrinks scroller viewport height -> stays bottom-pinned.
+    scroller.scrollTop = 1850;
+    setClientHeight(420);
     roCallback?.();
     expect(scroller.scrollTop).toBe(2450);
 

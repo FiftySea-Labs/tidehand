@@ -1,16 +1,17 @@
 /**
- * Pure initial scroll-to-bottom state tracker, list-reset key tracker, and row
- * height estimator for Mobile virtualized chat lists (`EmbeddedBotChatView` and
- * `EmbeddedGroupChatView` backed by `@legendapp/list`).
+ * Pure initial scroll-to-bottom state tracker, settle timer scheduler, list-reset
+ * key tracker, and row height estimator for Mobile virtualized chat lists
+ * (`EmbeddedBotChatView` and `EmbeddedGroupChatView` backed by `@legendapp/list`).
  *
  * Ensures that:
  * 1. Opening a chat or switching sessions jumps to the true bottom once data arrives
  *    and continues settling across variable-height measurement, async images, and
- *    cache-to-Relay tail updates, while verifying real scroll landing distance.
+ *    cache-to-Relay tail updates, converging early once stably landed at the bottom.
  * 2. Switching between concrete sessions or entities resets `LegendList` cleanly
  *    without flashing when a fresh draft binds its first `undefined -> sessionId`.
- * 3. User drag, explicit older-history loading, or navigation jumps yield immediately
- *    so the list never fights the reader.
+ * 3. User drag, iPad trackpad/wheel upward scroll, explicit older-history loading,
+ *    or navigation jumps yield immediately; returning near bottom cleanly re-enables
+ *    tail-append following.
  */
 
 export interface MobileInitialScrollMetrics {
@@ -41,12 +42,14 @@ export interface InitialBottomScrollTracker {
   ): MobileInitialScrollAction;
   /**
    * Feed real scroll metrics from `LegendList.onScroll` so settle checkpoints can verify
-   * whether the viewport truly landed at the bottom or undershot due to estimated sizes.
+   * whether the viewport truly landed at the bottom, converge early after height stability,
+   * or yield immediately on upward wheel/trackpad scroll.
    */
   onScrollMetrics(metrics: MobileInitialScrollMetrics, nowMs?: number): void;
   /**
-   * Notify the tracker when the list's measured content size grows.
-   * Returns `true` if still inside an active settlement window and the user has not dragged.
+   * Notify the tracker when the list's measured content size changes.
+   * Returns `true` if still inside an active settlement window and height grew or the
+   * viewport still needs bottom correction. Never steals `pendingInitial` from `onTailUpdate`.
    */
   onContentSizeChange(messageCount: number, nowMs?: number, contentHeight?: number): boolean;
   /**
@@ -65,6 +68,7 @@ export interface InitialBottomScrollTracker {
 export const DEFAULT_SETTLE_WINDOW_MS = 1800;
 export const TAIL_APPEND_SETTLE_WINDOW_MS = 600;
 export const INITIAL_SETTLE_LANDING_TOLERANCE_PX = 24;
+export const INITIAL_SETTLE_STABLE_LAND_MS = 260;
 
 export function createInitialBottomScrollTracker(
   settleWindowMs = DEFAULT_SETTLE_WINDOW_MS,
@@ -72,25 +76,44 @@ export function createInitialBottomScrollTracker(
   let activeKey: string | undefined;
   let pendingInitial = false;
   let settleUntilMs = 0;
-  let userDragged = false;
+  let initialInterrupted = false;
   let lastTailKey: string | undefined;
   let hasMeasuredScroll = false;
   let lastOffsetY = 0;
   let lastContentHeight = 0;
   let lastViewportHeight = 0;
   let lastDistanceFromBottom = Number.POSITIVE_INFINITY;
+  let lastContentHeightChangeMs = 0;
+  let landedStableSinceMs = 0;
 
   function resetForSession(nextKey: string | undefined): void {
     activeKey = nextKey;
     pendingInitial = Boolean(nextKey);
     settleUntilMs = 0;
-    userDragged = false;
+    initialInterrupted = false;
     lastTailKey = undefined;
     hasMeasuredScroll = false;
     lastOffsetY = 0;
     lastContentHeight = 0;
     lastViewportHeight = 0;
     lastDistanceFromBottom = Number.POSITIVE_INFINITY;
+    lastContentHeightChangeMs = 0;
+    landedStableSinceMs = 0;
+  }
+
+  function maybeConverge(nowMs: number): void {
+    if (settleUntilMs <= 0 || !hasMeasuredScroll) return;
+    if (lastDistanceFromBottom > INITIAL_SETTLE_LANDING_TOLERANCE_PX) return;
+    if (landedStableSinceMs <= 0) {
+      landedStableSinceMs = nowMs;
+      return;
+    }
+    if (
+      nowMs >= landedStableSinceMs + INITIAL_SETTLE_STABLE_LAND_MS &&
+      nowMs >= lastContentHeightChangeMs + INITIAL_SETTLE_STABLE_LAND_MS
+    ) {
+      settleUntilMs = 0;
+    }
   }
 
   return {
@@ -99,13 +122,15 @@ export function createInitialBottomScrollTracker(
         resetForSession(sessionKey);
       }
 
-      if (!activeKey || userDragged || !pendingInitial) {
+      if (!activeKey || initialInterrupted || !pendingInitial) {
         return false;
       }
 
       if (messageCount > 0) {
         pendingInitial = false;
         settleUntilMs = nowMs + settleWindowMs;
+        lastContentHeightChangeMs = nowMs;
+        landedStableSinceMs = 0;
         return true;
       }
 
@@ -118,32 +143,43 @@ export function createInitialBottomScrollTracker(
         resetForSession(sessionKey);
       }
 
-      if (!activeKey || userDragged || displayCount <= 0) {
+      if (!activeKey || displayCount <= 0) {
         return 'none';
       }
 
       if (pendingInitial) {
+        if (initialInterrupted) {
+          return 'none';
+        }
         pendingInitial = false;
         settleUntilMs = nowMs + settleWindowMs;
+        lastContentHeightChangeMs = nowMs;
+        landedStableSinceMs = 0;
         lastTailKey = tailKey;
         return 'initial';
       }
 
+      maybeConverge(nowMs);
       const prevTailKey = lastTailKey;
       lastTailKey = tailKey;
       if (!tailKey || tailKey === prevTailKey) {
         return 'none';
       }
 
-      if (nowMs <= settleUntilMs || options?.isNearBottom) {
+      // Allow tail-append follow whenever still settling OR once the user is back near bottom
+      // (even after an earlier drag within the same session).
+      if ((!initialInterrupted && nowMs <= settleUntilMs) || options?.isNearBottom) {
+        initialInterrupted = false;
         settleUntilMs = Math.max(settleUntilMs, nowMs + TAIL_APPEND_SETTLE_WINDOW_MS);
+        lastContentHeightChangeMs = nowMs;
+        landedStableSinceMs = 0;
         return 'tail-append';
       }
 
       return 'none';
     },
 
-    onScrollMetrics(metrics, _nowMs = Date.now()) {
+    onScrollMetrics(metrics, nowMs = Date.now()) {
       if (
         !Number.isFinite(metrics.offsetY) ||
         !Number.isFinite(metrics.contentHeight) ||
@@ -153,36 +189,91 @@ export function createInitialBottomScrollTracker(
       ) {
         return;
       }
-      lastOffsetY = Math.max(0, metrics.offsetY);
+
+      const clampedOffset = Math.max(0, metrics.offsetY);
+      const contentStable = Math.abs(metrics.contentHeight - lastContentHeight) <= 2;
+
+      // Detect iPad trackpad/mouse wheel upward scrolling (which fires `onScroll` without
+      // `onScrollBeginDrag`) after the viewport had already landed near the bottom.
+      if (
+        hasMeasuredScroll &&
+        landedStableSinceMs > 0 &&
+        contentStable &&
+        clampedOffset < lastOffsetY - 12 &&
+        nowMs <= settleUntilMs
+      ) {
+        initialInterrupted = true;
+        pendingInitial = false;
+        settleUntilMs = 0;
+        landedStableSinceMs = 0;
+      }
+
+      if (metrics.contentHeight > lastContentHeight + 2) {
+        lastContentHeightChangeMs = nowMs;
+        landedStableSinceMs = 0;
+      }
+
+      lastOffsetY = clampedOffset;
       lastContentHeight = metrics.contentHeight;
       lastViewportHeight = metrics.viewportHeight;
       const maxScrollable = Math.max(0, lastContentHeight - lastViewportHeight);
       lastDistanceFromBottom = Math.max(0, maxScrollable - lastOffsetY);
       hasMeasuredScroll = true;
+
+      if (lastDistanceFromBottom <= INITIAL_SETTLE_LANDING_TOLERANCE_PX) {
+        if (landedStableSinceMs === 0) {
+          landedStableSinceMs = nowMs;
+        }
+        maybeConverge(nowMs);
+      } else {
+        landedStableSinceMs = 0;
+      }
     },
 
     onContentSizeChange(messageCount, nowMs = Date.now(), contentHeight) {
-      if (typeof contentHeight === 'number' && Number.isFinite(contentHeight) && contentHeight > 0) {
+      const prevHeight = lastContentHeight;
+      const hasHeight = typeof contentHeight === 'number' && Number.isFinite(contentHeight) && contentHeight > 0;
+      const grew = hasHeight && contentHeight > prevHeight + 2;
+
+      if (hasHeight) {
         lastContentHeight = contentHeight;
         if (lastViewportHeight > 0) {
           const maxScrollable = Math.max(0, contentHeight - lastViewportHeight);
           lastDistanceFromBottom = Math.max(0, maxScrollable - lastOffsetY);
           hasMeasuredScroll = true;
         }
+        if (grew) {
+          lastContentHeightChangeMs = nowMs;
+          landedStableSinceMs = 0;
+        }
       }
-      if (!activeKey || userDragged || messageCount <= 0) {
+
+      if (!activeKey || initialInterrupted || messageCount <= 0) {
         return false;
       }
+
       if (pendingInitial) {
-        pendingInitial = false;
-        settleUntilMs = nowMs + settleWindowMs;
+        // Jump immediately on early layout without consuming `pendingInitial`, so the
+        // passive `onTailUpdate` effect still schedules the full `'initial'` checkpoint burst.
+        lastContentHeightChangeMs = nowMs;
         return true;
       }
-      return nowMs <= settleUntilMs;
+
+      maybeConverge(nowMs);
+      if (nowMs > settleUntilMs) {
+        return false;
+      }
+
+      if (hasHeight && !grew && hasMeasuredScroll && lastDistanceFromBottom <= INITIAL_SETTLE_LANDING_TOLERANCE_PX) {
+        return false;
+      }
+
+      return true;
     },
 
     needsCorrection(nowMs = Date.now()) {
-      if (!activeKey || userDragged || pendingInitial || nowMs > settleUntilMs) {
+      maybeConverge(nowMs);
+      if (!activeKey || initialInterrupted || pendingInitial || nowMs > settleUntilMs) {
         return false;
       }
       if (!hasMeasuredScroll) {
@@ -192,20 +283,97 @@ export function createInitialBottomScrollTracker(
     },
 
     isSettling(nowMs = Date.now()) {
-      return !userDragged && (pendingInitial || nowMs <= settleUntilMs);
+      maybeConverge(nowMs);
+      return !initialInterrupted && (pendingInitial || nowMs <= settleUntilMs);
     },
 
     onUserDrag() {
-      userDragged = true;
+      initialInterrupted = true;
       pendingInitial = false;
       settleUntilMs = 0;
+      landedStableSinceMs = 0;
     },
 
     onLoadOlder() {
       pendingInitial = false;
       settleUntilMs = 0;
+      landedStableSinceMs = 0;
     },
   };
+}
+
+export const INITIAL_SETTLE_CHECKPOINTS_MS = [60, 180, 380, 750, 1250] as const;
+export const TAIL_APPEND_CHECKPOINTS_MS = [80, 240, 500] as const;
+const UNCONDITIONAL_SETTLE_PREFIX_MS = 180;
+
+export interface MobileInitialSettleSchedulerEnv {
+  readonly requestAnimationFrame: (cb: () => void) => number;
+  readonly cancelAnimationFrame: (id: number) => void;
+  readonly setTimeout: (cb: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
+  readonly clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
+  readonly now: () => number;
+}
+
+export interface MobileInitialSettleScheduler {
+  schedule(mode: 'initial' | 'tail-append'): void;
+  cancel(): void;
+}
+
+/**
+ * Pure timer-bag scheduler for Mobile initial/tail bottom settlement.
+ * Kept decoupled from `messages.length` effect cleanups so in-flight checkpoints survive
+ * cache-to-Relay updates on the same session and only cancel on session switch, drag, or unmount.
+ */
+export function createMobileInitialSettleScheduler(params: {
+  readonly tracker: InitialBottomScrollTracker;
+  readonly scrollToEnd: () => void;
+  readonly onMarkNearBottom: () => void;
+  readonly env?: Partial<MobileInitialSettleSchedulerEnv>;
+}): MobileInitialSettleScheduler {
+  const raf = params.env?.requestAnimationFrame ?? ((cb) => requestAnimationFrame(cb));
+  const cancelRaf = params.env?.cancelAnimationFrame ?? ((id) => cancelAnimationFrame(id));
+  const setTimer = params.env?.setTimeout ?? ((cb, ms) => setTimeout(cb, ms));
+  const clearTimer = params.env?.clearTimeout ?? ((id) => clearTimeout(id));
+  const now = params.env?.now ?? (() => Date.now());
+
+  let rafId: number | null = null;
+  let timers: Array<ReturnType<typeof setTimeout>> = [];
+
+  function cancel(): void {
+    if (rafId !== null) {
+      cancelRaf(rafId);
+      rafId = null;
+    }
+    for (const tid of timers) {
+      clearTimer(tid);
+    }
+    timers = [];
+  }
+
+  function schedule(mode: 'initial' | 'tail-append'): void {
+    cancel();
+    params.onMarkNearBottom();
+
+    rafId = raf(() => {
+      rafId = null;
+      if (!params.tracker.isSettling(now())) return;
+      params.scrollToEnd();
+    });
+
+    const checkpoints = mode === 'initial' ? INITIAL_SETTLE_CHECKPOINTS_MS : TAIL_APPEND_CHECKPOINTS_MS;
+    for (const delay of checkpoints) {
+      const tid = setTimer(() => {
+        const ts = now();
+        if (!params.tracker.isSettling(ts)) return;
+        if (delay <= UNCONDITIONAL_SETTLE_PREFIX_MS || params.tracker.needsCorrection(ts)) {
+          params.scrollToEnd();
+        }
+      }, delay);
+      timers.push(tid);
+    }
+  }
+
+  return { schedule, cancel };
 }
 
 export interface MobileChatListResetKeyTracker {

@@ -5,12 +5,11 @@ import type { LegendListRef } from '@legendapp/list';
 import {
   createInitialBottomScrollTracker,
   createMobileChatListResetKeyTracker,
+  createMobileInitialSettleScheduler,
   type InitialBottomScrollTracker,
+  type MobileChatListResetKeyTracker,
+  type MobileInitialSettleScheduler,
 } from '../bots/initialScrollBottom';
-
-const INITIAL_SETTLE_CHECKPOINTS_MS = [60, 180, 380, 750, 1250] as const;
-const TAIL_APPEND_CHECKPOINTS_MS = [80, 240, 500] as const;
-const UNCONDITIONAL_SETTLE_PREFIX_MS = 180;
 
 export interface UseMobileInitialBottomScrollOptions {
   readonly entityId: string | undefined;
@@ -43,109 +42,93 @@ export function useMobileInitialBottomScroll(
 ): MobileInitialBottomScrollController {
   const { entityId, sessionId, sessionScrollKey, displayCount, tailKey, listRef, nearBottomRef } = options;
 
-  const initialScrollRef = useRef<InitialBottomScrollTracker>(createInitialBottomScrollTracker());
-  const listKeyTrackerRef = useRef(createMobileChatListResetKeyTracker());
-  const listInstanceKey = listKeyTrackerRef.current.resolve(entityId, sessionId);
-
-  const settleTimersRef = useRef<{
-    rafId: number | null;
-    timers: Array<ReturnType<typeof setTimeout>>;
-  }>({ rafId: null, timers: [] });
-
   const envRef = useRef({ listRef, nearBottomRef, displayCount });
   envRef.current = { listRef, nearBottomRef, displayCount };
 
-  const clearSettleTimers = useCallback(() => {
-    const bag = settleTimersRef.current;
-    if (bag.rafId !== null) {
-      cancelAnimationFrame(bag.rafId);
-      bag.rafId = null;
-    }
-    for (const tid of bag.timers) {
-      clearTimeout(tid);
-    }
-    bag.timers = [];
-  }, []);
+  const initialScrollRef = useRef<InitialBottomScrollTracker | null>(null);
+  if (!initialScrollRef.current) {
+    initialScrollRef.current = createInitialBottomScrollTracker();
+  }
+  const tracker = initialScrollRef.current;
 
-  const scheduleSettleBurst = useCallback(
-    (mode: 'initial' | 'tail-append') => {
-      clearSettleTimers();
-      const tracker = initialScrollRef.current;
-      envRef.current.nearBottomRef.current = true;
+  const listKeyTrackerRef = useRef<MobileChatListResetKeyTracker | null>(null);
+  if (!listKeyTrackerRef.current) {
+    listKeyTrackerRef.current = createMobileChatListResetKeyTracker();
+  }
+  const listInstanceKey = listKeyTrackerRef.current.resolve(entityId, sessionId);
 
-      const bag = settleTimersRef.current;
-      bag.rafId = requestAnimationFrame(() => {
-        bag.rafId = null;
-        if (!tracker.isSettling()) return;
+  const schedulerRef = useRef<MobileInitialSettleScheduler | null>(null);
+  if (!schedulerRef.current) {
+    schedulerRef.current = createMobileInitialSettleScheduler({
+      tracker,
+      onMarkNearBottom: () => {
+        envRef.current.nearBottomRef.current = true;
+      },
+      scrollToEnd: () => {
         envRef.current.listRef.current?.scrollToEnd({ animated: false });
-      });
-
-      const checkpoints = mode === 'initial' ? INITIAL_SETTLE_CHECKPOINTS_MS : TAIL_APPEND_CHECKPOINTS_MS;
-      for (const delay of checkpoints) {
-        const tid = setTimeout(() => {
-          if (!tracker.isSettling()) return;
-          if (delay <= UNCONDITIONAL_SETTLE_PREFIX_MS || tracker.needsCorrection()) {
-            envRef.current.listRef.current?.scrollToEnd({ animated: false });
-          }
-        }, delay);
-        bag.timers.push(tid);
-      }
-    },
-    [clearSettleTimers],
-  );
+      },
+    });
+  }
+  const scheduler = schedulerRef.current;
 
   // Cancel any prior session's settle burst strictly on session switch or unmount —
   // never when `displayCount` or `tailKey` updates on the same session.
   useEffect(() => {
-    clearSettleTimers();
+    scheduler.cancel();
     return () => {
-      clearSettleTimers();
+      scheduler.cancel();
     };
-  }, [clearSettleTimers, sessionScrollKey]);
+  }, [scheduler, sessionScrollKey]);
 
   useEffect(() => {
-    const action = initialScrollRef.current.onTailUpdate(sessionScrollKey, displayCount, tailKey, {
-      isNearBottom: nearBottomRef.current,
+    const action = tracker.onTailUpdate(sessionScrollKey, displayCount, tailKey, {
+      isNearBottom: envRef.current.nearBottomRef.current,
     });
     if (action !== 'none') {
-      scheduleSettleBurst(action);
+      scheduler.schedule(action);
     }
-  }, [displayCount, nearBottomRef, scheduleSettleBurst, sessionScrollKey, tailKey]);
+  }, [displayCount, scheduler, sessionScrollKey, tailKey, tracker]);
 
-  const onScroll = useCallback((ev: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
-    initialScrollRef.current.onScrollMetrics({
-      offsetY: contentOffset.y,
-      contentHeight: contentSize.height,
-      viewportHeight: layoutMeasurement.height,
-    });
-  }, []);
+  const onScroll = useCallback(
+    (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
+      tracker.onScrollMetrics({
+        offsetY: contentOffset.y,
+        contentHeight: contentSize.height,
+        viewportHeight: layoutMeasurement.height,
+      });
+    },
+    [tracker],
+  );
 
-  const onContentSizeChange = useCallback((_width: number, height: number) => {
-    if (!initialScrollRef.current.onContentSizeChange(envRef.current.displayCount, Date.now(), height)) {
-      return;
-    }
-    envRef.current.nearBottomRef.current = true;
-    envRef.current.listRef.current?.scrollToEnd({ animated: false });
-  }, []);
+  const onContentSizeChange = useCallback(
+    (_width: number, height: number) => {
+      if (!tracker.onContentSizeChange(envRef.current.displayCount, Date.now(), height)) {
+        return;
+      }
+      envRef.current.nearBottomRef.current = true;
+      envRef.current.listRef.current?.scrollToEnd({ animated: false });
+    },
+    [tracker],
+  );
 
   const onUserDrag = useCallback(() => {
-    clearSettleTimers();
-    initialScrollRef.current.onUserDrag();
-  }, [clearSettleTimers]);
+    scheduler.cancel();
+    tracker.onUserDrag();
+  }, [scheduler, tracker]);
 
   const onLoadOlder = useCallback(() => {
-    clearSettleTimers();
-    initialScrollRef.current.onLoadOlder();
-  }, [clearSettleTimers]);
+    scheduler.cancel();
+    tracker.onLoadOlder();
+  }, [scheduler, tracker]);
 
   const onBeforeNavigate = useCallback(() => {
-    clearSettleTimers();
-    initialScrollRef.current.onUserDrag();
-  }, [clearSettleTimers]);
+    scheduler.cancel();
+    tracker.onUserDrag();
+  }, [scheduler, tracker]);
 
   return {
-    initialScrollRef,
+    initialScrollRef: initialScrollRef as React.RefObject<InitialBottomScrollTracker>,
     listInstanceKey,
     onScroll,
     onContentSizeChange,

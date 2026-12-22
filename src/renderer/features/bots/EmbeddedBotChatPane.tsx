@@ -450,9 +450,7 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
         ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}:${run.stepNotes?.length ?? 0}`
         : '';
       const tailChromeMarker = [
-        !run && latest?.error && !latest.errorDismissed && dismissedFailedRunId() !== latest.id
-          ? `err:${latest.id}`
-          : '',
+        !run && latest?.error && !latest.errorDismissed ? `err:${latest.id}` : '',
         hasPendingAskUser() ? 'ask:1' : '',
       ]
         .filter(Boolean)
