@@ -263,7 +263,7 @@ See the full [Self-Hosted Headless Server Guide](docs/self-hosted-server.md).
 
 ## Security, Privacy & Open-Source Boundaries
 
-TideHand's entire stack — desktop host, mobile app, E2EE remote protocol, and relay server — is licensed under **[Apache-2.0](LICENSE)** (see [NOTICE](NOTICE) for Section 4(d) attributions) so every security claim can be audited in code:
+TideHand's entire stack — desktop host, mobile app, E2EE remote protocol, and relay server — is licensed under the **[Apache-2.0 License](LICENSE)** (see [NOTICE](NOTICE) for Section 4(d) attributions) so every security claim can be audited in code:
 
 - **Three-tier Permission Policies**: Configure `Ask`, `Workspace Auto` (default, with OS-enforced offline shell sandbox), or `Full Access` per BOT/Flow. Even under `Full Access`, OS Keychains, TideHand's internal SQLite DB, runtime OAuth tokens, `immutableDirs` project sources, and guest/group sessions remain strictly protected.
 - **Zero-Touch Encrypted Vault & All-Engine Redaction**: Never paste passwords or API keys into chat. Credentials are stored via dedicated handoff cards and injected in memory only; registered Vault/MCP secrets, Bearer tokens, and private keys are masked as `[REDACTED]` across all model engines during streaming and persistence.
