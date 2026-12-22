@@ -27,6 +27,8 @@ export type MemorySnapshotItem = {
   tier?: 'essential' | 'searchable';
   enabled?: boolean;
   status?: 'active' | 'paused' | 'retired';
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
   pinned?: boolean;
   until?: string;
   createdAt?: number;
@@ -39,6 +41,14 @@ export type MemorySnapshot = {
   essentialItems?: MemorySnapshotItem[];
   searchableCount?: number;
 };
+
+export function filterEssentialSnapshotItems(
+  remembered: MemorySnapshot,
+  predicate: (item: MemorySnapshotItem) => boolean,
+): MemorySnapshotItem[] {
+  const base = remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable');
+  return base.filter(predicate);
+}
 
 /**
  * Normalizes raw memory snapshot entries into strongly-typed `PromptMemoryRecord` records

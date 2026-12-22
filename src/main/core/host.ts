@@ -608,7 +608,10 @@ export function createCoreHost(
       : undefined,
     getHostIdentity: getRemoteHostIdentity,
     getLanHints: () => remoteService?.getActiveLanHints() ?? [],
-    getOverlayHints: (policy) => (isOwnerPolicy(policy) ? (remoteService?.getActiveOverlayHints() ?? []) : []),
+    getOverlayHints: (policy) =>
+      isOwnerPolicy(policy) || policy.capabilities.allowOverlayDirect === true
+        ? (remoteService?.getActiveOverlayHints() ?? [])
+        : [],
     isEnabled: () => store.get<{ id: string; enabled?: boolean }>('remote_settings', 'remote-mobile')?.enabled === true,
     invokeHostAction: (action, input) => invoke(action, input),
     stageAttachmentBuffer: domains.stageAttachmentBuffer

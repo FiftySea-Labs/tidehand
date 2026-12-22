@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { SkillAccessMode } from '@tidehand/remote-protocol';
 import type { ExecutorPermissionPolicy } from '../../shared/host';
 import type { ExecutorInspectorSection, SettingsPlaceId } from '../../shared/settings-places';
 import type { SuggestedCapabilityLink } from '../../shared/tool-errors';
@@ -88,6 +89,8 @@ export interface CapabilityEvaluationContext {
   memoryAllowed: boolean;
   allowHostMcpAndCua: boolean;
   allowBrowser?: boolean;
+  skillAccess?: SkillAccessMode;
+  canManagePersonalSchedules?: boolean;
   browserEnabled: boolean;
   browserProfileAvailable: boolean;
   computerUse?: ComputerUseRuntimeProbe;
@@ -248,6 +251,15 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
 
     case 'schedule': {
       if (!interactiveOwnerBot) {
+        if (
+          ctx.executorKind === 'bot' &&
+          ctx.trigger === 'bot_message' &&
+          !ctx.isGroupChannel &&
+          !ctx.isNativeGroupChat &&
+          ctx.canManagePersonalSchedules === true
+        ) {
+          return ready();
+        }
         return blocked(
           'blocked_by_origin',
           'Creating or managing schedules requires a direct 1:1 owner BOT conversation.',
@@ -268,7 +280,7 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
     }
 
     case 'skill_runtime': {
-      if (ctx.nonOwner || ctx.isGroupChannel) {
+      if (ctx.isGroupChannel || (ctx.nonOwner && (ctx.skillAccess ?? 'none') === 'none')) {
         return blocked(
           'blocked_by_origin',
           'Host and workspace Skills are hidden from non-owner principals and external IM group chats.',
@@ -292,7 +304,7 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
     }
 
     case 'shell': {
-      if (ctx.nonOwner || ctx.isGroupChannel || ctx.isReadOnlyHeartbeat) {
+      if (ctx.isGroupChannel || ctx.isReadOnlyHeartbeat || (ctx.nonOwner && !ctx.allowShell)) {
         return blocked(
           'blocked_by_origin',
           'Shell execution is unavailable in non-owner, external IM group, or read-only heartbeat runs.',

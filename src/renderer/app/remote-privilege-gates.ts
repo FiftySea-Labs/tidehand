@@ -98,11 +98,20 @@ export function canEditBotDefaultModelForHost(
 
 /**
  * Whether the active user may edit Flow-level configuration (model, permission policy, steps)
- * on the active host. Matches server-side owner-only `remote.flowSave` ACL.
+ * on the active host. Matches server-side `remote.flowSave` ACL (Owner or delegated `entityManagement.flows`).
  */
 export function canEditFlowConfigForHost(host: RemoteHostPublicEntry | undefined): boolean {
   if (!host) return true;
-  return host.effectiveAcl?.isOwner === true;
+  const acl = host.effectiveAcl;
+  if (!acl) return false;
+  return acl.isOwner === true || acl.capabilities.canManageFlows === true;
+}
+
+export function canManageHostUpdatesForHost(host: RemoteHostPublicEntry | undefined): boolean {
+  if (!host) return true;
+  const acl = host.effectiveAcl;
+  if (!acl) return false;
+  return acl.isOwner === true || acl.capabilities.allowHostUpdates === true;
 }
 
 /**

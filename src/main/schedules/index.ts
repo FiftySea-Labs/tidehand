@@ -172,9 +172,9 @@ export function createScheduler(
       throw new HostError('SCHEDULE_SESSION_UNAVAILABLE');
     }
   }
-  function createAutoChatSession(botId: string, title?: string, projectId?: string): string {
+  function createAutoChatSession(botId: string, title?: string, projectId?: string, ownerOrigin?: Data): string {
     const cleanTitle = resolveScheduleAutoSessionTitle(title);
-    if (!projectId && domains.createChatSession) {
+    if (!projectId && !ownerOrigin && domains.createChatSession) {
       return domains.createChatSession(botId, cleanTitle);
     }
     const createHandler = domains.handlers?.['conversations.create'];
@@ -183,6 +183,7 @@ export function createScheduler(
         botId,
         title: cleanTitle,
         ...(projectId ? { projectId } : {}),
+        ...(ownerOrigin ? { origin: ownerOrigin, visibility: 'private' } : {}),
       }) as { id?: string } | undefined;
       if (typeof created?.id === 'string' && created.id) {
         return created.id;
@@ -353,6 +354,13 @@ export function createScheduler(
       ...(urgent ? { urgent: true } : {}),
       ...(channelDelivery ? { channelDelivery } : {}),
       ...(endAt !== undefined ? { endAt } : {}),
+      ...(previous?.ownerPrincipalId
+        ? { ownerPrincipalId: previous.ownerPrincipalId }
+        : typeof (input.origin as { principalId?: unknown } | undefined)?.principalId === 'string' &&
+            String((input.origin as { principalId: string }).principalId).trim() &&
+            String((input.origin as { principalId: string }).principalId).trim() !== OWNER_PRINCIPAL_ID
+          ? { ownerPrincipalId: String((input.origin as { principalId: string }).principalId).trim() }
+          : {}),
       ...(!enabled && previous?.endedAt !== undefined
         ? {
             endedAt: previous.endedAt,
@@ -379,10 +387,16 @@ export function createScheduler(
     requireObject(targetRef);
     const trigger: ScheduleOccurrenceTrigger = explicitTrigger ?? (occurrence ? 'schedule' : 'schedule_trial');
     const preservedCallerOrigin = extractPreservedParentOrigin(callerOrigin);
+    const ruleOwnerPrincipalId =
+      typeof (rule as Rule & { ownerPrincipalId?: unknown }).ownerPrincipalId === 'string' &&
+      String((rule as Rule & { ownerPrincipalId: string }).ownerPrincipalId).trim() &&
+      String((rule as Rule & { ownerPrincipalId: string }).ownerPrincipalId).trim() !== OWNER_PRINCIPAL_ID
+        ? String((rule as Rule & { ownerPrincipalId: string }).ownerPrincipalId).trim()
+        : undefined;
     const callerPrincipalId =
       typeof preservedCallerOrigin.principalId === 'string' && preservedCallerOrigin.principalId.trim()
         ? preservedCallerOrigin.principalId.trim()
-        : undefined;
+        : ruleOwnerPrincipalId;
     const isNonOwnerCaller = Boolean(callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID);
     const base = {
       requestId,
@@ -390,6 +404,7 @@ export function createScheduler(
       executor: targetRef,
       origin: {
         ...preservedCallerOrigin,
+        ...(isNonOwnerCaller ? { principalId: callerPrincipalId } : {}),
         // Authoritative schedule fields always take precedence over callerOrigin.
         scheduleId: rule.id,
         scheduleVersion: rule.version,
@@ -877,7 +892,9 @@ export function createScheduler(
         if (rule.enabled && rule.frequency === 'once' && !next) throw new HostError('SCHEDULE_DATE_PASSED');
         let finalRule = rule;
         if (rule.mode === 'bot' && !rule.sessionId && input.autoCreateSession === true) {
-          const autoSessionId = createAutoChatSession(rule.targetId, rule.name, rule.projectId);
+          const ruleOwner = (rule as Rule & { ownerPrincipalId?: string }).ownerPrincipalId;
+          const ownerOrigin = ruleOwner && ruleOwner !== OWNER_PRINCIPAL_ID ? { principalId: ruleOwner } : undefined;
+          const autoSessionId = createAutoChatSession(rule.targetId, rule.name, rule.projectId, ownerOrigin);
           finalRule = { ...rule, sessionId: autoSessionId };
         }
         return { value: savePoint(finalRule, next), hadPrevious: Boolean(previous) };

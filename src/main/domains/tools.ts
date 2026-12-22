@@ -238,6 +238,7 @@ export function createTools(
       isGroupChannel,
       nonOwnerRun,
       isNativeGroupChat,
+      allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
     });
     const directApplyAllowed = canDirectApplyControlAction(run, permissionPolicy, nonOwnerRun);
     return {

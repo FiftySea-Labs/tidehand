@@ -33,7 +33,9 @@ import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/appro
 import type { Flows } from './flows';
 import { executeScheduleComplete } from './schedule-complete-tool';
 import {
+  assertNonOwnerPersonalScheduleQuota,
   assertWritableRule,
+  canNonOwnerMutateSchedules,
   formatOccurrenceWithRun,
   getActiveRule,
   isCrossObjectScheduleRule,
@@ -47,6 +49,7 @@ import {
   resolveScheduleRule,
   resolveTargetMeta,
   resolveTimingWithDefaults,
+  selectNonOwnerScheduleSpecs,
   stripStaleTimingFields,
   type ScheduleOccurrenceRecord,
   type ScheduleRuleRecord,
@@ -134,12 +137,15 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
   }
   if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
-    // SEC-01: Non-owner runs never get schedule_create / schedule_update / schedule_delete.
-    const specs: BuiltinToolSpec[] = [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
-    if (principalPolicy.flows.canToggleSchedules) {
-      specs.push(SCHEDULE_SET_ENABLED_SPEC);
-    }
-    return specs;
+    return selectNonOwnerScheduleSpecs(principalPolicy, isInteractiveBotMessage(run), {
+      list: SCHEDULE_LIST_SPEC,
+      get: SCHEDULE_GET_SPEC,
+      create: SCHEDULE_CREATE_SPEC,
+      update: SCHEDULE_UPDATE_SPEC,
+      setEnabled: SCHEDULE_SET_ENABLED_SPEC,
+      del: SCHEDULE_DELETE_SPEC,
+      runNow: SCHEDULE_RUN_NOW_SPEC,
+    });
   }
   if (isInteractiveBotMessage(run)) {
     return [...ALL_SCHEDULE_SPECS];
@@ -274,13 +280,12 @@ export async function executeScheduleTool(
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
-  if (
-    nonOwner &&
-    (name === SCHEDULE_CREATE_SPEC.name ||
-      name === SCHEDULE_UPDATE_SPEC.name ||
-      name === SCHEDULE_DELETE_SPEC.name ||
-      name === SCHEDULE_RUN_NOW_SPEC.name)
-  ) {
+  const isMutatingScheduleTool =
+    name === SCHEDULE_CREATE_SPEC.name ||
+    name === SCHEDULE_UPDATE_SPEC.name ||
+    name === SCHEDULE_DELETE_SPEC.name ||
+    name === SCHEDULE_RUN_NOW_SPEC.name;
+  if (nonOwner && !canNonOwnerMutateSchedules(principalPolicy) && isMutatingScheduleTool) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
@@ -534,10 +539,12 @@ export async function executeScheduleTool(
     intent();
     const canonicalOwner: ObjectRef = { kind: mode, id: targetId };
     const createdByCaller = canonicalOwner.kind !== 'bot' || canonicalOwner.id !== botId;
+    if (nonOwner) assertNonOwnerPersonalScheduleQuota(store, principalPolicy);
     const rule: ScheduleRuleRecord = {
       id: randomUUID(),
       version: 1,
       owner: canonicalOwner,
+      ...(nonOwner && principalPolicy?.id ? { ownerPrincipalId: principalPolicy.id } : {}),
       ...(createdByCaller ? { createdBy: { kind: 'bot', id: botId } } : {}),
       name: input.name,
       mode,

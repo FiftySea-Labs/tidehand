@@ -2,17 +2,23 @@ import {
   ACTIVE_RUN_STATUSES,
   type ApprovalAuthority,
   type BotGrantMode,
+  type DelegatedEntityManagementGrants,
   type FlowGrantMode,
   type GroupGrantMode,
+  type MemoryAccessMode,
   type PrincipalRolePreset,
   type ProjectConversationMode,
   type ProjectGrantMode,
   type ProjectGrantScope,
+  type ShellAccessMode,
+  type SkillAccessMode,
 } from '@tidehand/remote-protocol';
 import type { Data, Item } from '../../../shared/host';
 
 export const REMOTE_PRINCIPALS_TABLE = 'remote_principals';
 export const OWNER_PRINCIPAL_ID = 'owner';
+export const DEFAULT_MAX_DEDICATED_BOTS = 3;
+export const DEFAULT_MAX_PERSONAL_SCHEDULES = 10;
 
 export interface PrincipalAclPolicy extends Item {
   id: string;
@@ -33,6 +39,8 @@ export interface PrincipalAclPolicy extends Item {
     defaultMode: FlowGrantMode;
     grants: Record<string, FlowGrantMode>;
     canToggleSchedules: boolean;
+    canManagePersonalSchedules?: boolean;
+    maxPersonalSchedules?: number;
   };
   projects?: {
     defaultMode: ProjectGrantMode;
@@ -46,8 +54,14 @@ export interface PrincipalAclPolicy extends Item {
     artifactDownload: boolean;
     attachmentUpload: boolean;
     canSelectBotModel: boolean;
-    memoryAccess: 'full' | 'dedicated_only' | 'none';
+    memoryAccess: MemoryAccessMode;
     allowHostMcpAndCua: boolean;
+    skillAccess?: SkillAccessMode;
+    shellAccess?: ShellAccessMode;
+    allowTrustedMode?: boolean;
+    allowOverlayDirect?: boolean;
+    allowHostUpdates?: boolean;
+    entityManagement?: DelegatedEntityManagementGrants;
   };
   notifications: {
     receiveOwnRunResults: boolean;
@@ -82,6 +96,8 @@ export interface SavePrincipalInput {
     defaultMode?: FlowGrantMode;
     grants?: Record<string, FlowGrantMode>;
     canToggleSchedules?: boolean;
+    canManagePersonalSchedules?: boolean;
+    maxPersonalSchedules?: number;
   };
   projects?: {
     defaultMode?: ProjectGrantMode;
@@ -106,7 +122,7 @@ export type PrincipalUsageReader = (
 
 export type AclDecision = { allowed: true } | { allowed: false; code: string; details?: Data };
 
-export const VALID_PRESETS = new Set<PrincipalRolePreset>(['owner', 'family', 'viewer', 'custom']);
+export const VALID_PRESETS = new Set<PrincipalRolePreset>(['owner', 'family', 'collaborator', 'viewer', 'custom']);
 export const VALID_BOT_MODES = new Set<BotGrantMode>([
   'none',
   'read_only',
@@ -119,14 +135,24 @@ export const VALID_FLOW_MODES = new Set<FlowGrantMode>(['none', 'view_results', 
 export const VALID_PROJECT_MODES = new Set<ProjectGrantMode>(['none', 'view_only', 'collaborate', 'manage']);
 export const VALID_PROJECT_CONVERSATION_MODES = new Set<ProjectConversationMode>(['isolated', 'shared']);
 export const MAX_PROJECT_EXCLUDED_SUBDIRS = 64;
-export type { ProjectConversationMode, ProjectGrantScope };
+export type {
+  DelegatedEntityManagementGrants,
+  MemoryAccessMode,
+  ProjectConversationMode,
+  ProjectGrantScope,
+  ShellAccessMode,
+  SkillAccessMode,
+};
 export const VALID_APPROVAL_AUTHORITIES = new Set<ApprovalAuthority>([
   'owner_full',
-  'delegate_to_owner',
+  'self_including_high_risk',
   'low_risk_self_only',
+  'delegate_to_owner',
   'none',
 ]);
-export const VALID_MEMORY_ACCESS = new Set(['full', 'dedicated_only', 'none'] as const);
+export const VALID_MEMORY_ACCESS = new Set<MemoryAccessMode>(['full', 'member_isolated', 'dedicated_only', 'none']);
+export const VALID_SKILL_ACCESS = new Set<SkillAccessMode>(['none', 'bound_safe', 'bound_all']);
+export const VALID_SHELL_ACCESS = new Set<ShellAccessMode>(['none', 'sandboxed', 'unsandboxed']);
 
 export { ACTIVE_RUN_STATUSES };
 
@@ -160,6 +186,7 @@ export function buildPresetPrincipalPolicy(
         defaultMode: 'run',
         grants: {},
         canToggleSchedules: true,
+        canManagePersonalSchedules: true,
       },
       capabilities: {
         approvalAuthority: 'owner_full',
@@ -170,6 +197,12 @@ export function buildPresetPrincipalPolicy(
         canSelectBotModel: true,
         memoryAccess: 'full',
         allowHostMcpAndCua: true,
+        skillAccess: 'bound_all',
+        shellAccess: 'unsandboxed',
+        allowTrustedMode: true,
+        allowOverlayDirect: true,
+        allowHostUpdates: true,
+        entityManagement: { flows: true, schedules: true, projects: true, groups: true },
       },
       notifications: {
         receiveOwnRunResults: true,
@@ -196,6 +229,7 @@ export function buildPresetPrincipalPolicy(
         defaultMode: 'none',
         grants: {},
         canToggleSchedules: false,
+        canManagePersonalSchedules: false,
       },
       capabilities: {
         approvalAuthority: 'none',
@@ -206,6 +240,11 @@ export function buildPresetPrincipalPolicy(
         canSelectBotModel: false,
         memoryAccess: 'none',
         allowHostMcpAndCua: false,
+        skillAccess: 'none',
+        shellAccess: 'none',
+        allowTrustedMode: false,
+        allowOverlayDirect: false,
+        allowHostUpdates: false,
       },
       notifications: {
         receiveOwnRunResults: true,
@@ -217,7 +256,51 @@ export function buildPresetPrincipalPolicy(
     };
   }
 
-  // 'family' and 'custom' share the conservative family baseline (Default-Deny, delegate_to_owner).
+  if (preset === 'collaborator') {
+    return {
+      id,
+      version,
+      displayName,
+      preset: 'collaborator',
+      bots: {
+        defaultMode: 'none',
+        grants: {},
+        canCreateDedicatedBot: true,
+        maxDedicatedBots: DEFAULT_MAX_DEDICATED_BOTS,
+      },
+      flows: {
+        defaultMode: 'none',
+        grants: {},
+        canToggleSchedules: true,
+        canManagePersonalSchedules: true,
+        maxPersonalSchedules: DEFAULT_MAX_PERSONAL_SCHEDULES,
+      },
+      capabilities: {
+        approvalAuthority: 'low_risk_self_only',
+        workspaceBrowseAndDiff: true,
+        workspaceApplyUndo: true,
+        artifactDownload: true,
+        attachmentUpload: true,
+        canSelectBotModel: true,
+        memoryAccess: 'member_isolated',
+        allowHostMcpAndCua: false,
+        skillAccess: 'bound_safe',
+        shellAccess: 'none',
+        allowTrustedMode: false,
+        allowOverlayDirect: false,
+        allowHostUpdates: false,
+      },
+      notifications: {
+        receiveOwnRunResults: true,
+        receiveAuthorizedFlowResults: false,
+        receiveApprovals: true,
+      },
+      createdAt: ts,
+      updatedAt: ts,
+    };
+  }
+
+  // 'family' and 'custom' share the conservative daily family baseline (Default-Deny, delegate_to_owner).
   return {
     id,
     version,
@@ -232,6 +315,7 @@ export function buildPresetPrincipalPolicy(
       defaultMode: 'none',
       grants: {},
       canToggleSchedules: false,
+      canManagePersonalSchedules: false,
     },
     capabilities: {
       approvalAuthority: 'delegate_to_owner',
@@ -242,6 +326,11 @@ export function buildPresetPrincipalPolicy(
       canSelectBotModel: false,
       memoryAccess: 'dedicated_only',
       allowHostMcpAndCua: false,
+      skillAccess: 'bound_safe',
+      shellAccess: 'none',
+      allowTrustedMode: false,
+      allowOverlayDirect: false,
+      allowHostUpdates: false,
     },
     notifications: {
       receiveOwnRunResults: true,
@@ -272,6 +361,7 @@ export function buildFailClosedPolicy(principalId: string): PrincipalAclPolicy {
       defaultMode: 'none',
       grants: {},
       canToggleSchedules: false,
+      canManagePersonalSchedules: false,
     },
     capabilities: {
       approvalAuthority: 'none',
@@ -282,6 +372,11 @@ export function buildFailClosedPolicy(principalId: string): PrincipalAclPolicy {
       canSelectBotModel: false,
       memoryAccess: 'none',
       allowHostMcpAndCua: false,
+      skillAccess: 'none',
+      shellAccess: 'none',
+      allowTrustedMode: false,
+      allowOverlayDirect: false,
+      allowHostUpdates: false,
     },
     notifications: {
       receiveOwnRunResults: false,
@@ -291,6 +386,76 @@ export function buildFailClosedPolicy(principalId: string): PrincipalAclPolicy {
     createdAt: 0,
     updatedAt: 0,
   };
+}
+
+export interface HighRiskAclElevationNotice {
+  tier: 1 | 2;
+  capability: string;
+  summary: string;
+}
+
+/**
+ * Detects newly enabled Tier 1 / Tier 2 high-risk capabilities between a previous
+ * and next non-owner policy so every grant is recorded in `remote_audit_logs`.
+ */
+export function detectHighRiskCapabilityElevations(
+  prev: PrincipalAclPolicy | undefined,
+  next: PrincipalAclPolicy,
+): HighRiskAclElevationNotice[] {
+  if (next.id === OWNER_PRINCIPAL_ID || next.preset === 'owner') return [];
+  const out: HighRiskAclElevationNotice[] = [];
+  const prevCaps = prev?.capabilities;
+  const nextCaps = next.capabilities;
+
+  if (
+    nextCaps.shellAccess === 'sandboxed' &&
+    prevCaps?.shellAccess !== 'sandboxed' &&
+    prevCaps?.shellAccess !== 'unsandboxed'
+  ) {
+    out.push({ tier: 1, capability: 'shellAccess:sandboxed', summary: 'Enabled sandboxed Shell access' });
+  }
+  if (nextCaps.shellAccess === 'unsandboxed' && prevCaps?.shellAccess !== 'unsandboxed') {
+    out.push({ tier: 2, capability: 'shellAccess:unsandboxed', summary: 'Enabled unsandboxed host Shell access' });
+  }
+  if (nextCaps.allowTrustedMode === true && prevCaps?.allowTrustedMode !== true) {
+    out.push({ tier: 2, capability: 'allowTrustedMode', summary: 'Enabled Trusted auto-approval mode' });
+  }
+  if (
+    nextCaps.approvalAuthority === 'self_including_high_risk' &&
+    prevCaps?.approvalAuthority !== 'self_including_high_risk'
+  ) {
+    out.push({
+      tier: 1,
+      capability: 'approvalAuthority:self_including_high_risk',
+      summary: 'Enabled self-approval for own high-risk operations',
+    });
+  }
+  if (nextCaps.allowHostMcpAndCua === true && prevCaps?.allowHostMcpAndCua !== true) {
+    out.push({ tier: 1, capability: 'allowHostMcpAndCua', summary: 'Enabled Host MCP, Browser, and Computer Use' });
+  }
+  if (nextCaps.allowOverlayDirect === true && prevCaps?.allowOverlayDirect !== true) {
+    out.push({ tier: 1, capability: 'allowOverlayDirect', summary: 'Enabled virtual LAN / overlay direct endpoints' });
+  }
+  if (nextCaps.allowHostUpdates === true && prevCaps?.allowHostUpdates !== true) {
+    out.push({ tier: 1, capability: 'allowHostUpdates', summary: 'Enabled remote Host update & restart control' });
+  }
+  if (nextCaps.skillAccess === 'bound_all' && prevCaps?.skillAccess !== 'bound_all') {
+    out.push({ tier: 1, capability: 'skillAccess:bound_all', summary: 'Enabled script-bearing bound Skills access' });
+  }
+  if (nextCaps.memoryAccess === 'full' && prevCaps?.memoryAccess !== 'full') {
+    out.push({ tier: 1, capability: 'memoryAccess:full', summary: 'Enabled full Owner BOT memory access' });
+  }
+  const mgmtKeys = ['flows', 'schedules', 'projects', 'groups'] as const;
+  for (const key of mgmtKeys) {
+    if (nextCaps.entityManagement?.[key] === true && prevCaps?.entityManagement?.[key] !== true) {
+      out.push({
+        tier: 1,
+        capability: `entityManagement.${key}`,
+        summary: `Enabled delegated ${key} management`,
+      });
+    }
+  }
+  return out;
 }
 
 export function isValidPrincipalPolicy(raw: unknown): raw is PrincipalAclPolicy {
@@ -310,7 +475,9 @@ export function isValidPrincipalPolicy(raw: unknown): raw is PrincipalAclPolicy 
   if (!flows.grants || typeof flows.grants !== 'object' || Array.isArray(flows.grants)) return false;
   if (!caps || typeof caps !== 'object') return false;
   if (!VALID_APPROVAL_AUTHORITIES.has(caps.approvalAuthority as ApprovalAuthority)) return false;
-  if (!VALID_MEMORY_ACCESS.has(caps.memoryAccess as 'full' | 'dedicated_only' | 'none')) return false;
+  if (!VALID_MEMORY_ACCESS.has(caps.memoryAccess as MemoryAccessMode)) return false;
+  if (caps.skillAccess !== undefined && !VALID_SKILL_ACCESS.has(caps.skillAccess as SkillAccessMode)) return false;
+  if (caps.shellAccess !== undefined && !VALID_SHELL_ACCESS.has(caps.shellAccess as ShellAccessMode)) return false;
   if (!notifs || typeof notifs !== 'object') return false;
   return true;
 }

@@ -134,6 +134,7 @@ export function captureApprovalSecuritySnapshot(
       isGroupChannel: isExternalGroupChannel(run),
       nonOwnerRun: isNonOwnerRun(run, runPolicy),
       isNativeGroupChat: isNativeGroupChatRun(run),
+      allowNonOwnerTrusted: runPolicy?.capabilities.allowTrustedMode === true,
     });
   return {
     executorKind: kind,

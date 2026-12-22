@@ -392,6 +392,7 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
   });
   const mustApprove = isGroupChannel ? true : (isMutating || usesVault) && !trustedOwnerBypass;
 

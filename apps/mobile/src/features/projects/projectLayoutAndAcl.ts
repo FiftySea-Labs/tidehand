@@ -49,7 +49,7 @@ export function resolveMobileProjectPermissions(params: {
     effectiveGrantMode,
     canEdit,
     canChat,
-    showSettings: params.isOnline && Boolean(params.effectiveAcl?.isOwner),
+    showSettings: params.isOnline && (Boolean(params.effectiveAcl?.isOwner) || effectiveGrantMode === 'manage'),
   };
 }
 

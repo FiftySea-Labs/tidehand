@@ -522,15 +522,21 @@ export function createProjectRpcResultFilters(
     },
 
     'projects.memory.list': {
-      filter: (_ctx, policy, _input, value) => {
-        if (policy.capabilities.memoryAccess === 'full') return value;
+      filter: (_ctx, policy, input, value) => {
+        const pid = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+        if (policy.capabilities.memoryAccess === 'full' || (pid && getProjectGrantMode(policy, pid) === 'manage')) {
+          return value;
+        }
         return { files: [] };
       },
     },
 
     'projects.memory.get': {
-      filter: (_ctx, policy, _input, value) => {
-        if (policy.capabilities.memoryAccess === 'full') return value;
+      filter: (_ctx, policy, input, value) => {
+        const pid = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+        if (policy.capabilities.memoryAccess === 'full' || (pid && getProjectGrantMode(policy, pid) === 'manage')) {
+          return value;
+        }
         const fileName =
           value && typeof value === 'object' && typeof (value as { fileName?: unknown }).fileName === 'string'
             ? (value as { fileName: string }).fileName
@@ -540,11 +546,19 @@ export function createProjectRpcResultFilters(
     },
 
     'projects.memory.proposals.list': {
-      filter: () => ({ proposals: [] }),
+      filter: (_ctx, policy, input, value) => {
+        const pid = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+        if (pid && getProjectGrantMode(policy, pid) === 'manage') return value;
+        return { proposals: [] };
+      },
     },
 
     'projects.automations.status': {
-      filter: () => ({ items: [] }),
+      filter: (_ctx, policy, input, value) => {
+        const pid = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+        if (pid && getProjectGrantMode(policy, pid) === 'manage') return value;
+        return { items: [] };
+      },
     },
 
     'projects.search': {

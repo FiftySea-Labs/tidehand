@@ -1,6 +1,7 @@
 import type { RemoteTopic } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { isScheduleOwnedByPrincipal } from './delegated-management-policies';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -77,6 +78,11 @@ export function createRemoteAclEnforcer(params: {
 
   function isScheduleReadable(policy: PrincipalAclPolicy, rule: Data): boolean {
     if (isOwnerPolicy(policy)) return true;
+    const ruleOwner =
+      typeof rule.ownerPrincipalId === 'string' && rule.ownerPrincipalId.trim()
+        ? rule.ownerPrincipalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    if (ruleOwner !== OWNER_PRINCIPAL_ID && ruleOwner !== policy.id) return false;
     const mode = rule.mode;
     const targetId = typeof rule.targetId === 'string' ? rule.targetId : '';
     if (!targetId) return false;
@@ -86,7 +92,7 @@ export function createRemoteAclEnforcer(params: {
       if (typeof rule.sessionId === 'string' && rule.sessionId) {
         const session = params.store.get<
           Item & { botId?: string; projectId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-        >('bot_sessions', rule.sessionId);
+        >(STORE_TABLES.bot_sessions, rule.sessionId);
         if (session && !canAccessSession(policy, botMode, session, { store: params.store, botId: targetId })) {
           return false;
         }
@@ -101,7 +107,10 @@ export function createRemoteAclEnforcer(params: {
 
   function isScheduleWritable(policy: PrincipalAclPolicy, rule: Data): boolean {
     if (isOwnerPolicy(policy)) return true;
-    if (!policy.flows.canToggleSchedules) return false;
+    const isPersonalOwner =
+      policy.flows.canManagePersonalSchedules === true && isScheduleOwnedByPrincipal(policy, rule);
+    const hasDelegatedScheduleMgmt = policy.capabilities.entityManagement?.schedules === true;
+    if (!policy.flows.canToggleSchedules && !isPersonalOwner && !hasDelegatedScheduleMgmt) return false;
     if (!isScheduleReadable(policy, rule)) return false;
     const targetId = typeof rule.targetId === 'string' ? rule.targetId : '';
     if (rule.mode === 'bot') {

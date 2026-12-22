@@ -37,6 +37,7 @@ export interface WorkspacePrincipalPolicy {
   };
   readonly capabilities?: {
     readonly workspaceApplyUndo?: boolean;
+    readonly allowTrustedMode?: boolean;
   };
 }
 
@@ -371,6 +372,7 @@ export function resolveExecutorWorkspace(
   }
 
   if (isNonOwner) {
+    const allowNonOwnerTrusted = principalPolicy?.capabilities?.allowTrustedMode === true;
     const botGrantMode = principalPolicy?.bots?.grants?.[run.request.executor.id] ?? principalPolicy?.bots?.defaultMode;
     const dedicatedDefaultSandbox =
       Boolean(principalPolicy) &&
@@ -378,7 +380,11 @@ export function resolveExecutorWorkspace(
       botGrantMode === 'dedicated' &&
       Boolean(workspacePath && dataRoot && isDefaultBotWorkspace(dataRoot, run.request.executor.id, workspacePath)) &&
       principalPolicy?.capabilities?.workspaceApplyUndo === true;
-    policy = dedicatedDefaultSandbox && policy !== 'ask' ? 'workspace_auto' : 'ask';
+    if (allowNonOwnerTrusted && policy === 'trusted') {
+      policy = 'trusted';
+    } else {
+      policy = dedicatedDefaultSandbox && policy !== 'ask' ? 'workspace_auto' : 'ask';
+    }
   }
 
   // Optional parent Flow cap (`capChildPolicyToFlow`): clamp child effective policy rank.
@@ -390,8 +396,11 @@ export function resolveExecutorWorkspace(
       isGroupChannel: false,
       nonOwnerRun: isNonOwner,
       isNativeGroupChat,
+      allowNonOwnerTrusted: principalPolicy?.capabilities?.allowTrustedMode === true,
     });
-  const projectReadOnlyForNonOwner = Boolean(isNonOwner && activeProject && projectGrantMode !== 'collaborate');
+  const projectReadOnlyForNonOwner = Boolean(
+    isNonOwner && activeProject && projectGrantMode !== 'collaborate' && projectGrantMode !== 'manage',
+  );
   const allowWorkspaceWrite = projectReadOnlyForNonOwner
     ? false
     : isBot
@@ -422,6 +431,7 @@ export function resolveFlowEffectiveWorkspaceWrite(
     isGroupChannel: isExternalGroupChannel(run),
     nonOwnerRun: isNonOwnerRun(run, principalPolicy),
     isNativeGroupChat: isNativeGroupChatRun(run),
+    allowNonOwnerTrusted: principalPolicy?.capabilities?.allowTrustedMode === true,
   });
 }
 
@@ -440,6 +450,7 @@ export function hasWorkspaceReadAccess(
       isGroupChannel: isExternalGroupChannel(run),
       nonOwnerRun: isNonOwnerRun(run, principalPolicy),
       isNativeGroupChat: isNativeGroupChatRun(run),
+      allowNonOwnerTrusted: principalPolicy?.capabilities?.allowTrustedMode === true,
     })
   ) {
     return true;

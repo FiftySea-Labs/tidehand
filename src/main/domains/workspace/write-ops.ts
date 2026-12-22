@@ -118,6 +118,7 @@ export async function executeWorkspaceWrite(
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
   });
   const lexicallyInsideWorkspace = within(realWorkspace, candidate);
 

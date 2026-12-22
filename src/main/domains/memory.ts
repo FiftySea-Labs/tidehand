@@ -3,6 +3,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import type { Bots } from './bots';
 import { bool, digest, id, integer, lookupText, optionalText, read, text, version } from './common';
 import {
+  buildVisibilityUpdatedMemory,
   byteLengthOfMemories,
   byteLengthOfText,
   cleanLocalDate,
@@ -10,8 +11,10 @@ import {
   ESSENTIAL_MEMORY_BUDGET_BYTES,
   effectiveStatus,
   effectiveTier,
+  findActiveDuplicateMemory,
   GLOBAL_USER_PROFILE_MAX_BYTES,
   GLOBAL_USER_PROFILE_TABLE,
+  isActiveEssentialForOwner,
   isCandidateExpired,
   isMemoryExpired,
   localDateString,
@@ -22,6 +25,7 @@ import {
   normalizeMemoryRecord,
   normalizeTier,
   PINNED_MEMORY_CAP_BYTES,
+  resolveMemoryOwnerFromInput,
   type Candidate,
   type GlobalUserProfileRecord,
   type Memory,
@@ -229,10 +233,10 @@ export function createMemory(
     return normalized;
   }
 
-  function activeEssentialRows(botId: string): Memory[] {
+  function activeEssentialRows(botId: string, ownerPrincipalId?: string): Memory[] {
     return store
       .list<Memory>('memories')
-      .filter((row) => row.botId === botId && effectiveStatus(row) === 'active' && effectiveTier(row) === 'essential')
+      .filter((r) => isActiveEssentialForOwner(r, botId, ownerPrincipalId))
       .map(normalizeMemoryRecord);
   }
 
@@ -314,6 +318,7 @@ export function createMemory(
         tier = 'essential';
       }
 
+      const ownerMeta = resolveMemoryOwnerFromInput(input, previous);
       const nextUntil = Object.hasOwn(input, 'until') ? cleanLocalDate(input.until) : previous?.until;
       let overflowed: MemoryOverflowNotice[] = [];
 
@@ -321,7 +326,7 @@ export function createMemory(
         const bodyBytes = byteLengthOfText(body);
         if (requestedPinned) {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, ownerMeta.ownerPrincipalId),
             incoming: { id: previous?.id, text: body, pinned: true },
             localToday,
           });
@@ -339,7 +344,7 @@ export function createMemory(
           tier = 'searchable';
         } else {
           const plan = planEssentialOverflow({
-            existingActiveEssentials: activeEssentialRows(botId),
+            existingActiveEssentials: activeEssentialRows(botId, ownerMeta.ownerPrincipalId),
             incoming: { id: previous?.id, text: body, pinned: false },
             localToday,
           });
@@ -366,6 +371,7 @@ export function createMemory(
           tier,
           status,
           enabled,
+          ...ownerMeta,
           ...(userEdited ? { userEdited: true } : {}),
           ...(requestedPinned && enabled && tier === 'essential'
             ? { pinned: true, pinnedAt: previous?.pinnedAt ?? nowMs }
@@ -655,6 +661,16 @@ export function createMemory(
       };
     },
     'memory.save': (input) => save(input, undefined, { userEdited: true, actor: 'user' }),
+    'memory.setVisibility': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        getBots().active(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        const nowMs = clock();
+        const next = buildVisibilityUpdatedMemory(row, input.visibility, nowMs);
+        return saveRevision(next, { op: 'updated', actor: 'user', before: row, nowMs });
+      }),
     'memory.setTier': (input) =>
       store.transaction(() => {
         const nowMs = clock();
@@ -1094,6 +1110,7 @@ export function createMemory(
     botId: string,
     input: { text: string; targetMemoryId?: string; until?: string },
     sourceRefs: readonly string[],
+    ownerPrincipalId?: string,
   ): {
     memory: Memory;
     created: boolean;
@@ -1106,6 +1123,8 @@ export function createMemory(
       const body = text(input.text, 'text', MAX_SINGLE_ESSENTIAL_BYTES);
       const validRefs = refs(botId, [...sourceRefs]);
       const normalized = body.trim().toLowerCase();
+      const scopeOwner = ownerPrincipalId?.trim() || 'owner';
+      const originPatch = scopeOwner !== 'owner' ? { origin: { principalId: scopeOwner } } : {};
       const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
       if (targetId) {
         const target = get(botId, targetId);
@@ -1126,6 +1145,7 @@ export function createMemory(
             id: target.id,
             expectedVersion: target.version,
             text: body,
+            ...originPatch,
             ...(input.until !== undefined ? { until: input.until } : {}),
           },
           validRefs,
@@ -1140,24 +1160,10 @@ export function createMemory(
           beforeSnapshot,
         };
       }
-
-      const duplicate = store
-        .list<Memory>('memories')
-        .map(normalizeMemoryRecord)
-        .find(
-          (row) =>
-            row.botId === botId && effectiveStatus(row) === 'active' && row.text.trim().toLowerCase() === normalized,
-        );
-      if (duplicate) {
-        return { memory: duplicate, created: false, duplicate: true };
-      }
-
+      const duplicate = findActiveDuplicateMemory(store.list<Memory>('memories'), botId, scopeOwner, normalized);
+      if (duplicate) return { memory: duplicate, created: false, duplicate: true };
       const saved = save(
-        {
-          botId,
-          text: body,
-          ...(input.until !== undefined ? { until: input.until } : {}),
-        },
+        { botId, text: body, ...originPatch, ...(input.until !== undefined ? { until: input.until } : {}) },
         validRefs,
         { actor: 'bot' },
       );

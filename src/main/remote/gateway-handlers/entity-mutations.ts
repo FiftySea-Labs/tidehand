@@ -425,6 +425,25 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     );
     if (res.ok) {
       const flow = res.value as { id?: string } | undefined;
+      if (!owner && !existingId && flow?.id) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const latest = ctx.aclStore.resolvePolicy(policy.id);
+            ctx.aclStore.savePrincipal({
+              id: latest.id,
+              expectedVersion: latest.version,
+              displayName: latest.displayName,
+              preset: latest.preset,
+              flows: { ...latest.flows, grants: { ...latest.flows.grants, [flow.id]: 'run' } },
+            });
+            ctx.notifyAclChanged(policy.id);
+            break;
+          } catch (err) {
+            if (err instanceof HostError && err.code === 'VERSION_CONFLICT') continue;
+            break;
+          }
+        }
+      }
       ctx.eventBus.emitFlowsOverview('flow.run.changed', { ...(flow?.id ? { flowId: flow.id } : {}) });
     }
     return res;
@@ -434,11 +453,17 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
   'remote.flowRestore': handleFlowLifecycle,
   'remote.flowDelete': handleFlowLifecycle,
 
-  'remote.scheduleSave': async (ctx, input, _device, policy) => {
+  'remote.scheduleSave': async (ctx, input, device, policy) => {
     if (policy && !isOwnerPolicy(policy) && input.channelDelivery !== undefined) {
       return { ok: false, error: { code: 'FORBIDDEN', details: { field: 'channelDelivery' } } };
     }
-    let payload: Data = input;
+    const origin =
+      typeof ctx.buildAuthoritativeOrigin === 'function'
+        ? ctx.buildAuthoritativeOrigin(device, policy)
+        : policy && !isOwnerPolicy(policy)
+          ? { principalId: policy.id }
+          : undefined;
+    let payload: Data = origin ? { ...input, origin } : input;
     const scheduleId = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined;
     if (scheduleId && input.mode === 'flow' && typeof input.targetId === 'string' && input.targetId.trim()) {
       const targetId = input.targetId.trim();

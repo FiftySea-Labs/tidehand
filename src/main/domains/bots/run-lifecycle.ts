@@ -8,7 +8,7 @@ import type { Item, PreparedRun, PromptPart, Run, SystemSegments, ToolDefinition
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { evaluateRunCapabilities } from '../../capabilities/evaluate-run';
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
-import { toPromptMemories } from '../../context/memory-helpers';
+import { filterEssentialSnapshotItems, toPromptMemories } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
@@ -21,7 +21,7 @@ import {
   type TurnContextSection,
 } from '../../context/turn-context';
 import { resolveFrozenWorkspaceInstructions } from '../../context/workspace-instructions-snapshot';
-import { isOwnerPolicy, isRunMemoryAllowed, resolveEffectiveRunPolicy } from '../../remote/acl';
+import { canReadMemoryRecord, isOwnerPolicy, isRunMemoryAllowed, resolveEffectiveRunPolicy } from '../../remote/acl';
 import { collectBotProjectTurnContextSections } from '../projects/watcher';
 import {
   isExternalGroupChannel,
@@ -250,8 +250,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const callerPolicy = resolveEffectiveRunPolicy(aclStore, run);
     const effectiveWs = resolveExecutorWorkspace(store, run, callerPolicy, dataRoot);
     const effectiveWorkspacePath = effectiveWs.workspacePath ?? bot.workspacePath;
-    // In a Project-scoped session, `decorateProjectRun` loads the Project's `PROJECT.md`/`AGENTS.md`;
-    // skip loading the BOT sandbox's own `AGENTS.md` as primary workspace instructions to avoid conflict.
+    // In a Project-scoped session, `decorateProjectRun` loads PROJECT.md/AGENTS.md; skip BOT sandbox AGENTS.md.
     const liveWorkspaceDoc = effectiveWs.projectId ? undefined : readWorkspaceInstructions(effectiveWorkspacePath);
     const memoryAllowed = isRunMemoryAllowed(run, callerPolicy);
     const nonOwnerRun = isNonOwnerRun(run, callerPolicy);
@@ -290,7 +289,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const essentialPool = memoryAllowed
       ? toPromptMemories(
           bot.id,
-          remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'),
+          filterEssentialSnapshotItems(remembered, (i) => canReadMemoryRecord(callerPolicy, bot.id, i)),
           attemptTime,
         )
       : [];

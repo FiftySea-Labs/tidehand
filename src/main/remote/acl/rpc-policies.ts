@@ -1,6 +1,11 @@
 import { SKILL_OWNER_RPC_ACTIONS } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import {
+  createMemoryRecordWriteEvaluator,
+  DELEGATED_MANAGEMENT_RPC_RULES,
+  evalMemoryRecordReadPolicy,
+} from './delegated-management-policies';
+import {
   canAccessBotMemory,
   canApproveAttention,
   canWriteGroupSession,
@@ -200,7 +205,10 @@ const evalAttentionRespond: RpcAclEvaluator = (ctx, policy, input) => {
   if (
     !access.writable ||
     !canApproveAttention(policy, record) ||
-    (nonOwner && policy.capabilities.approvalAuthority === 'low_risk_self_only' && !isOwnRun)
+    (nonOwner &&
+      (policy.capabilities.approvalAuthority === 'low_risk_self_only' ||
+        policy.capabilities.approvalAuthority === 'self_including_high_risk') &&
+      !isOwnRun)
   ) {
     return {
       allowed: false,
@@ -573,48 +581,13 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'botGroups.reorder',
       'botGroups.assign',
       'botGroups.delete',
-      'flowGroups.create',
-      'flowGroups.rename',
-      'flowGroups.reorder',
-      'flowGroups.assign',
-      'flowGroups.delete',
-      'schedules.readiness',
-      'groupChats.save',
-      'groupChats.updateMembers',
-      'groupChats.archive',
-      'groupChats.restore',
-      'groupChats.deletePreview',
-      'groupChats.delete',
-      'groupChats.createFromBot',
       ...PROJECT_OWNER_ONLY_ACTIONS,
       'remote.botDeletePreview',
       'remote.botDelete',
       'remote.getPushPreferences',
       'remote.setPushNotificationLevel',
       'remote.testPush',
-      'flows.templates',
-      'flows.setPaused',
-      'flows.saveLayout',
-      'flows.applyOps',
-      'flows.rollbackVersion',
-      'flows.retrospective.list',
-      'flows.retrospective.trigger',
-      'flows.retrospective.apply',
-      'flows.retrospective.rollback',
-      'flows.retrospective.dismiss',
-      'flows.retrospective.undo',
-      'flows.retrospective.handoffToBot',
-      'flows.builder.getState',
-      'flows.builder.send',
-      'flows.builder.clear',
-      'flows.exportFile',
-      'flows.importFile',
-      'remote.flowSave',
-      'remote.flowArchive',
-      'remote.flowRestore',
-      'remote.flowDelete',
-      'remote.scheduleSave',
-      'remote.scheduleDelete',
+      'memory.setVisibility',
       'memory.candidates',
       'memory.applyCandidate',
       'memory.rejectCandidate',
@@ -626,7 +599,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'tools.bindServer',
       'tools.unbindServer',
       'tools.setEnabled',
-      ...SKILL_OWNER_RPC_ACTIONS,
+      ...SKILL_OWNER_RPC_ACTIONS.filter((a) => a !== 'skills.listForExecutor'),
       'computer.listOptOuts',
       'channels.list',
     ],
@@ -657,7 +630,6 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'bots.setNotificationLevel',
       'settings.getQuietHours',
       'settings.setQuietHours',
-      'settings.getOverview',
       'onboarding.planBlueprint',
       'onboarding.commitBlueprint',
       'models.connectFreeOpenCode',
@@ -666,14 +638,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'models.oauthStatus',
       'models.cancelOAuth',
       'models.commitOAuthConnection',
-      'hostUpdates.getState',
-      'hostUpdates.check',
-      'hostUpdates.download',
-      'hostUpdates.install',
-      'hostUpdates.cancelPendingRestart',
     ],
     OWNER_ONLY_ROLE,
   ),
+  DELEGATED_MANAGEMENT_RPC_RULES,
   {
     // Owner-only profile & control-plane undo
     'profile.get': OWNER_ONLY_FLAG,
@@ -769,7 +737,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'runs.promoteQueuedToSteer': { kind: 'run_write' },
     'remote.switchOfferRespond': { kind: 'custom', evaluate: evalSwitchOfferRespondPolicy },
   },
-  // Memory read / write
+  // Memory read / write (scoped per principal under `member_isolated`)
   ruleEntries(
     [
       'memory.get',
@@ -780,7 +748,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'memory.previewUndoCurationBatch',
       'memory.curationSettings',
     ],
-    { kind: 'memory_read' },
+    { kind: 'custom', evaluate: evalMemoryRecordReadPolicy },
   ),
   ruleEntries(
     [
@@ -793,10 +761,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'memory.undoCurationBatch',
       'memory.saveCurationSettings',
     ],
-    { kind: 'memory_write' },
+    { kind: 'custom', evaluate: createMemoryRecordWriteEvaluator(false) },
   ),
   {
-    'memory.curateNow': { kind: 'memory_write', checkQuota: true },
+    'memory.curateNow': { kind: 'custom', evaluate: createMemoryRecordWriteEvaluator(true) },
 
     // Complex domain-specific rules
     'inbox.batchAction': {
@@ -875,7 +843,9 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'schedules.preview': {
       kind: 'custom',
       evaluate: (_ctx, policy) =>
-        policy.flows.canToggleSchedules
+        policy.flows.canToggleSchedules ||
+        policy.flows.canManagePersonalSchedules === true ||
+        policy.capabilities.entityManagement?.schedules === true
           ? { allowed: true }
           : { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canToggleSchedules' } },
     },

@@ -421,6 +421,7 @@ const REMOTE_ACTION_SPECS = {
 
   // Memory overflow, pinning, expiry, soft-archiving & batch curation undo (memory-lifecycle-v1)
   'memory.setTier': capWrite('memory-lifecycle-v1'),
+  'memory.setVisibility': capWrite('memory-lifecycle-v1'),
   'memory.setPinned': capWrite('memory-lifecycle-v1'),
   'memory.setExpiry': capWrite('memory-lifecycle-v1'),
   'memory.restoreRetired': capWrite('memory-lifecycle-v1'),

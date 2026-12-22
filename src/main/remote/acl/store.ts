@@ -3,11 +3,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import type {
   ApprovalAuthority,
   BotGrantMode,
+  DelegatedEntityManagementGrants,
   FlowGrantMode,
   GroupGrantMode,
+  MemoryAccessMode,
   ProjectConversationMode,
   ProjectGrantMode,
   ProjectGrantScope,
+  ShellAccessMode,
+  SkillAccessMode,
 } from '@tidehand/remote-protocol';
 import { HostError, type Item, type Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
@@ -31,6 +35,8 @@ import {
   VALID_PRESETS,
   VALID_PROJECT_CONVERSATION_MODES,
   VALID_PROJECT_MODES,
+  VALID_SHELL_ACCESS,
+  VALID_SKILL_ACCESS,
 } from './types';
 
 function sanitizeProjectExcludedSubdirs(raw: unknown, strict: boolean): string[] {
@@ -253,6 +259,24 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         }
       }
 
+      const rawCaps = input.capabilities ?? {};
+      const hasInputEntityManagement = Object.hasOwn(rawCaps, 'entityManagement');
+      const rawEntityMgmt = hasInputEntityManagement
+        ? rawCaps.entityManagement
+        : existing?.capabilities.entityManagement;
+      const entityManagement: DelegatedEntityManagementGrants | undefined =
+        rawEntityMgmt && typeof rawEntityMgmt === 'object' && !Array.isArray(rawEntityMgmt)
+          ? (() => {
+              const cleaned: DelegatedEntityManagementGrants = {};
+              if (rawEntityMgmt.flows === true) cleaned.flows = true;
+              if (rawEntityMgmt.schedules === true) cleaned.schedules = true;
+              if (rawEntityMgmt.projects === true) cleaned.projects = true;
+              if (rawEntityMgmt.groups === true) cleaned.groups = true;
+              return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+            })()
+          : undefined;
+
+      const allowProjectManageGrant = entityManagement?.projects === true;
       const projectGrants: Record<string, ProjectGrantMode> = {};
       const rawProjectGrants = input.projects?.grants ?? existing?.projects?.grants ?? {};
       for (const [projectId, mode] of Object.entries(rawProjectGrants)) {
@@ -261,7 +285,7 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           projectId.trim() &&
           VALID_PROJECT_MODES.has(mode) &&
           mode !== 'none' &&
-          mode !== 'manage'
+          (mode !== 'manage' || allowProjectManageGrant)
         ) {
           projectGrants[projectId.trim()] = mode;
         }
@@ -274,7 +298,6 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         hasInputProjectScopes,
       );
 
-      const rawCaps = input.capabilities ?? {};
       const approvalAuthority: ApprovalAuthority =
         rawCaps.approvalAuthority &&
         VALID_APPROVAL_AUTHORITIES.has(rawCaps.approvalAuthority) &&
@@ -284,12 +307,26 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
             ? existing.capabilities.approvalAuthority
             : base.capabilities.approvalAuthority;
 
-      const memoryAccess: PrincipalAclPolicy['capabilities']['memoryAccess'] =
+      const memoryAccess: MemoryAccessMode =
         rawCaps.memoryAccess && VALID_MEMORY_ACCESS.has(rawCaps.memoryAccess)
           ? rawCaps.memoryAccess
           : existing && input.preset === existing.preset && !input.capabilities
             ? existing.capabilities.memoryAccess
             : base.capabilities.memoryAccess;
+
+      const skillAccess: SkillAccessMode =
+        rawCaps.skillAccess && VALID_SKILL_ACCESS.has(rawCaps.skillAccess)
+          ? rawCaps.skillAccess
+          : existing && input.preset === existing.preset && !Object.hasOwn(rawCaps, 'skillAccess')
+            ? (existing.capabilities.skillAccess ?? 'none')
+            : (base.capabilities.skillAccess ?? 'none');
+
+      const shellAccess: ShellAccessMode =
+        rawCaps.shellAccess && VALID_SHELL_ACCESS.has(rawCaps.shellAccess)
+          ? rawCaps.shellAccess
+          : existing && input.preset === existing.preset && !Object.hasOwn(rawCaps, 'shellAccess')
+            ? (existing.capabilities.shellAccess ?? 'none')
+            : (base.capabilities.shellAccess ?? 'none');
 
       const resolveBoolCap = (
         key:
@@ -298,10 +335,15 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           | 'artifactDownload'
           | 'attachmentUpload'
           | 'canSelectBotModel'
-          | 'allowHostMcpAndCua',
+          | 'allowHostMcpAndCua'
+          | 'allowTrustedMode'
+          | 'allowOverlayDirect'
+          | 'allowHostUpdates',
       ): boolean =>
         rawCaps[key] ??
-        (input.capabilities ? base.capabilities[key] : (existing?.capabilities[key] ?? base.capabilities[key]));
+        (input.capabilities
+          ? (base.capabilities[key] ?? false)
+          : (existing?.capabilities[key] ?? base.capabilities[key] ?? false));
 
       const capabilities: PrincipalAclPolicy['capabilities'] = {
         approvalAuthority,
@@ -312,9 +354,17 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         canSelectBotModel: resolveBoolCap('canSelectBotModel'),
         memoryAccess,
         allowHostMcpAndCua: resolveBoolCap('allowHostMcpAndCua'),
+        skillAccess,
+        shellAccess,
+        allowTrustedMode: resolveBoolCap('allowTrustedMode'),
+        allowOverlayDirect: resolveBoolCap('allowOverlayDirect'),
+        allowHostUpdates: resolveBoolCap('allowHostUpdates'),
+        ...(entityManagement ? { entityManagement } : {}),
       };
 
       const rawNotifs = input.notifications ?? {};
+      const canReceiveApprovals =
+        approvalAuthority === 'low_risk_self_only' || approvalAuthority === 'self_including_high_risk';
       const notifications: PrincipalAclPolicy['notifications'] = {
         receiveOwnRunResults:
           rawNotifs.receiveOwnRunResults ??
@@ -328,7 +378,7 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           (rawNotifs.receiveApprovals ??
             existing?.notifications.receiveApprovals ??
             base.notifications.receiveApprovals) &&
-          approvalAuthority === 'low_risk_self_only',
+          canReceiveApprovals,
       };
 
       let quota: PrincipalAclPolicy['quota'] | undefined = existing?.quota;
@@ -356,9 +406,25 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           input.quota.monthlyUsdHardCap > 0
         ) {
           cleaned.monthlyUsdHardCap = Math.round(input.quota.monthlyUsdHardCap * 100) / 100;
+          if (cleaned.monthlyUsdSoftCap === undefined) {
+            cleaned.monthlyUsdSoftCap = Math.round(cleaned.monthlyUsdHardCap * 0.8 * 100) / 100;
+          }
         }
         quota = Object.keys(cleaned).length > 0 ? cleaned : undefined;
       }
+
+      const rawMaxDedicated =
+        input.bots?.maxDedicatedBots ?? existing?.bots.maxDedicatedBots ?? base.bots.maxDedicatedBots;
+      const maxDedicatedBots =
+        typeof rawMaxDedicated === 'number' && Number.isFinite(rawMaxDedicated)
+          ? Math.max(1, Math.min(20, Math.trunc(rawMaxDedicated)))
+          : undefined;
+      const rawMaxPersonalSchedules =
+        input.flows?.maxPersonalSchedules ?? existing?.flows.maxPersonalSchedules ?? base.flows.maxPersonalSchedules;
+      const maxPersonalSchedules =
+        typeof rawMaxPersonalSchedules === 'number' && Number.isFinite(rawMaxPersonalSchedules)
+          ? Math.max(1, Math.min(50, Math.trunc(rawMaxPersonalSchedules)))
+          : undefined;
 
       const next: PrincipalAclPolicy = {
         id: targetId,
@@ -369,10 +435,11 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
           // Non-owner principals ALWAYS stay strictly Default-Deny (`defaultMode = 'none'`).
           defaultMode: 'none',
           grants: botGrants,
-          canCreateDedicatedBot: input.bots?.canCreateDedicatedBot ?? existing?.bots.canCreateDedicatedBot ?? false,
-          ...(typeof (input.bots?.maxDedicatedBots ?? existing?.bots.maxDedicatedBots) === 'number'
-            ? { maxDedicatedBots: input.bots?.maxDedicatedBots ?? existing?.bots.maxDedicatedBots }
-            : {}),
+          canCreateDedicatedBot:
+            input.bots?.canCreateDedicatedBot ??
+            existing?.bots.canCreateDedicatedBot ??
+            base.bots.canCreateDedicatedBot,
+          ...(maxDedicatedBots !== undefined ? { maxDedicatedBots } : {}),
         },
         groups: {
           defaultMode: 'none',
@@ -381,7 +448,14 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         flows: {
           defaultMode: 'none',
           grants: flowGrants,
-          canToggleSchedules: input.flows?.canToggleSchedules ?? existing?.flows.canToggleSchedules ?? false,
+          canToggleSchedules:
+            input.flows?.canToggleSchedules ?? existing?.flows.canToggleSchedules ?? base.flows.canToggleSchedules,
+          canManagePersonalSchedules:
+            input.flows?.canManagePersonalSchedules ??
+            existing?.flows.canManagePersonalSchedules ??
+            base.flows.canManagePersonalSchedules ??
+            false,
+          ...(maxPersonalSchedules !== undefined ? { maxPersonalSchedules } : {}),
         },
         projects: {
           defaultMode: 'none',

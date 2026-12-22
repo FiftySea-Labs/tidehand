@@ -419,8 +419,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           }
         }
         if (extras?.skills && capSnapshot.byId.skill_runtime.ready) {
-          registerSpec(CREATE_SKILL_SPEC);
-          registerSpec(UPDATE_SKILL_SPEC);
+          if (!nonOwner) {
+            registerSpec(CREATE_SKILL_SPEC);
+            registerSpec(UPDATE_SKILL_SPEC);
+          }
           if (interactiveOwner) {
             registerSpec(PROPOSE_SKILL_LEARNING_SPEC);
             registerSpec(SEARCH_SKILL_REGISTRY_SPEC);
@@ -430,7 +432,9 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             registerSpec(READ_SKILL_SPEC);
             registerSpec(READ_SKILL_FILE_SPEC);
           }
-          registerSpec(BIND_SKILL_SPEC);
+          if (!nonOwner) {
+            registerSpec(BIND_SKILL_SPEC);
+          }
         }
         if (!nonOwner && !isGroupChannel && extras?.getChannelBridge?.()) {
           registerSpec(CHANNEL_LIST_TARGETS_SPEC);
@@ -616,6 +620,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           isGroupChannel,
           nonOwnerRun: nonOwner,
           isNativeGroupChat: isNativeGroupChatRun(run),
+          allowNonOwnerTrusted: policy?.capabilities.allowTrustedMode === true,
         });
       if (computer && capSnapshot.byId.computer_use.ready && !isReadOnlyRun && !subagentPolicy) {
         const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
@@ -748,6 +753,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
                 isGroupChannel,
                 nonOwnerRun: nonOwner,
                 isNativeGroupChat: isNativeGroupChatRun(run),
+                allowNonOwnerTrusted: policy?.capabilities.allowTrustedMode === true,
               }) &&
               ownerServer.enabled &&
               ownerServer.status === 'ready' &&

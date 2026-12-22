@@ -13,7 +13,7 @@ import { useRemoteActions } from '../../../context/RemoteAppContext';
 import { tMobile, type MobileLanguage } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
 import { useMobileTheme } from '../../../theme/ThemeProvider';
-import { isOwnerAcl } from '../../security/aclPermissions';
+import { canManageHostUpdatesOnHost } from '../../security/aclPermissions';
 import { isHostUpdateRestarting, useHostUpdateStore } from '../../updates/hostUpdateStore';
 import {
   SettingsActionRow,
@@ -122,7 +122,7 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
   const lastHandledFocusRef = useRef(0);
 
   const isOnline = connectionState.kind === 'online';
-  const ownerAccess = isOwnerAcl(effectiveAcl);
+  const ownerAccess = canManageHostUpdatesOnHost(effectiveAcl);
   const supportsHostUpdate = hostCapabilities.has(HOST_UPDATE_CAPABILITY);
   const restartTracker = entry?.restartTracker ?? null;
   const isRestarting = isHostUpdateRestarting(entry);

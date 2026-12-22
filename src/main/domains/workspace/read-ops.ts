@@ -337,6 +337,7 @@ export async function executeReadFile(
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
   });
   const preMatchedAttachment =
     isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))

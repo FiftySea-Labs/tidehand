@@ -23,6 +23,7 @@ import {
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
 } from './grants';
+import { createDelegatedRpcResultFilters } from './delegated-result-filters';
 import {
   canPolicyAccessRunMemory,
   isMemoryStepLike,
@@ -1159,6 +1160,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       return { model: [], executor: [] };
     },
   },
+  ...createDelegatedRpcResultFilters(),
 };
 
 export const REGISTERED_RPC_RESULT_FILTER_ACTIONS: ReadonlySet<string> = new Set(Object.keys(RPC_RESULT_FILTERS));

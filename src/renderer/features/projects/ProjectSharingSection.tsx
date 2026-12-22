@@ -178,11 +178,21 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
         expectedVersion: principal.version,
         displayName: principal.displayName,
         preset: principal.preset,
-        bots: { grants: nextBotGrants },
+        bots: {
+          grants: nextBotGrants,
+          canCreateDedicatedBot: principal.bots.canCreateDedicatedBot,
+          ...(principal.bots.maxDedicatedBots !== undefined
+            ? { maxDedicatedBots: principal.bots.maxDedicatedBots }
+            : {}),
+        },
         groups: { grants: nextGroupGrants },
         flows: {
           grants: { ...principal.flows.grants },
           canToggleSchedules: principal.flows.canToggleSchedules,
+          canManagePersonalSchedules: principal.flows.canManagePersonalSchedules,
+          ...(principal.flows.maxPersonalSchedules !== undefined
+            ? { maxPersonalSchedules: principal.flows.maxPersonalSchedules }
+            : {}),
         },
         projects: {
           grants: nextProjectGrants,
@@ -257,6 +267,9 @@ export function ProjectSharingSection(props: { project: ProjectRecord }) {
                         { value: 'none', label: t('desktop.projects.sharingAccessNone') },
                         { value: 'view_only', label: t('desktop.projects.sharingAccessViewOnly') },
                         { value: 'collaborate', label: t('desktop.projects.sharingAccessCollaborate') },
+                        ...(principal.capabilities.entityManagement?.projects === true
+                          ? [{ value: 'manage', label: t('desktop.settingsRemote.projectManage') }]
+                          : []),
                       ]}
                       onChange={(next) => {
                         const nextMode = next as ProjectGrantMode;

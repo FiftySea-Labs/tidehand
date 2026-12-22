@@ -702,18 +702,22 @@ export function evaluateRemoteGuardrail(
     }
   }
 
-  // Non-owner principals may never enable trusted policy, Shell execution, Flow workspace writes,
-  // or widen permissionPolicy remotely.
+  // Non-owner principals may only enable trusted policy, Shell execution, or Flow workspace writes
+  // when the Host Owner has explicitly granted the matching high-risk capability on their ACL policy.
   if (!owner) {
+    const canTrusted = policy?.capabilities?.allowTrustedMode === true;
+    const canShell =
+      policy?.capabilities?.shellAccess === 'sandboxed' || policy?.capabilities?.shellAccess === 'unsandboxed';
+    const canManageFlows = policy?.capabilities?.entityManagement?.flows === true;
     if (POLICY_MANAGED_ACTIONS.has(action)) {
-      if (input.permissionPolicy === 'trusted') {
+      if (input.permissionPolicy === 'trusted' && !canTrusted) {
         return {
           allowed: false,
           code: 'REMOTE_PRIVILEGE_REQUIRED',
           details: { field: 'permissionPolicy', action },
         };
       }
-      if (Object.hasOwn(input, 'allowShell') && input.allowShell === true) {
+      if (Object.hasOwn(input, 'allowShell') && input.allowShell === true && !canShell) {
         return {
           allowed: false,
           code: 'REMOTE_PRIVILEGE_REQUIRED',
@@ -723,7 +727,8 @@ export function evaluateRemoteGuardrail(
       if (
         action === 'remote.flowSave' &&
         Object.hasOwn(input, 'allowWorkspaceWrite') &&
-        input.allowWorkspaceWrite === true
+        input.allowWorkspaceWrite === true &&
+        !canManageFlows
       ) {
         return {
           allowed: false,
@@ -734,11 +739,20 @@ export function evaluateRemoteGuardrail(
     }
     const nonOwnerElevation = inspectPrivilegeElevation(store, action, input);
     if (nonOwnerElevation) {
-      return {
-        allowed: false,
-        code: 'REMOTE_PRIVILEGE_REQUIRED',
-        details: { field: nonOwnerElevation.fields[0] ?? 'permissionPolicy', action },
-      };
+      const permittedByAcl = nonOwnerElevation.fields.every((field) => {
+        if (field === 'permissionPolicy') return canTrusted || (action === 'remote.flowSave' && canManageFlows);
+        if (field === 'allowShell') return canShell;
+        if (field === 'allowWorkspaceWrite') return canManageFlows;
+        if (field === 'preRunGuard.check_script') return canShell;
+        return false;
+      });
+      if (!permittedByAcl) {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: { field: nonOwnerElevation.fields[0] ?? 'permissionPolicy', action },
+        };
+      }
     }
   }
 

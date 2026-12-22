@@ -19,8 +19,12 @@ import {
 import { isHighRiskAttentionDetails, isRemotePrivilegeElevationAllowed } from '../guardrails';
 import {
   buildFailClosedPolicy,
+  DEFAULT_MAX_DEDICATED_BOTS,
+  DEFAULT_MAX_PERSONAL_SCHEDULES,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
+  type ShellAccessMode,
+  type SkillAccessMode,
   VALID_BOT_MODES,
   VALID_FLOW_MODES,
   VALID_GROUP_MODES,
@@ -110,6 +114,12 @@ export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined):
       defaultMode: policy.flows.defaultMode,
       grants: sortedEffectiveGrants(policy.flows.grants, policy.flows.defaultMode, VALID_FLOW_MODES),
       canToggleSchedules: policy.flows.canToggleSchedules === true,
+      ...(policy.flows.canManagePersonalSchedules === true
+        ? {
+            canManagePersonalSchedules: true,
+            maxPersonalSchedules: policy.flows.maxPersonalSchedules ?? DEFAULT_MAX_PERSONAL_SCHEDULES,
+          }
+        : {}),
     },
     projects: {
       defaultMode: effectiveProjectDefaultMode,
@@ -125,6 +135,26 @@ export function principalSecurityDigest(policy: PrincipalAclPolicy | undefined):
       canSelectBotModel: policy.capabilities.canSelectBotModel === true,
       memoryAccess: policy.capabilities.memoryAccess,
       allowHostMcpAndCua: policy.capabilities.allowHostMcpAndCua === true,
+      ...(policy.capabilities.skillAccess && policy.capabilities.skillAccess !== 'none'
+        ? { skillAccess: policy.capabilities.skillAccess }
+        : {}),
+      ...(policy.capabilities.shellAccess && policy.capabilities.shellAccess !== 'none'
+        ? { shellAccess: policy.capabilities.shellAccess }
+        : {}),
+      ...(policy.capabilities.allowTrustedMode === true ? { allowTrustedMode: true } : {}),
+      ...(policy.capabilities.allowOverlayDirect === true ? { allowOverlayDirect: true } : {}),
+      ...(policy.capabilities.allowHostUpdates === true ? { allowHostUpdates: true } : {}),
+      ...(policy.capabilities.entityManagement &&
+      Object.values(policy.capabilities.entityManagement).some((v) => v === true)
+        ? {
+            entityManagement: {
+              flows: policy.capabilities.entityManagement.flows === true,
+              schedules: policy.capabilities.entityManagement.schedules === true,
+              projects: policy.capabilities.entityManagement.projects === true,
+              groups: policy.capabilities.entityManagement.groups === true,
+            },
+          }
+        : {}),
     },
     quota: normalizeQuotaForDigest(policy.quota),
   };
@@ -232,10 +262,11 @@ export function getFlowGrantMode(policy: PrincipalAclPolicy, flowId: string): Fl
 
 export function getProjectGrantMode(policy: PrincipalAclPolicy, projectId: string): ProjectGrantMode {
   if (isOwnerPolicy(policy)) return 'manage';
+  const allowManage = policy.capabilities.entityManagement?.projects === true;
   const explicit = policy.projects?.grants?.[projectId];
-  if (explicit && VALID_PROJECT_MODES.has(explicit) && explicit !== 'manage') return explicit;
+  if (explicit && VALID_PROJECT_MODES.has(explicit) && (explicit !== 'manage' || allowManage)) return explicit;
   const fallback = policy.projects?.defaultMode ?? 'none';
-  return fallback === 'manage' ? 'none' : fallback;
+  return fallback === 'manage' && !allowManage ? 'none' : fallback;
 }
 
 export function isProjectReadable(mode: ProjectGrantMode): boolean {
@@ -297,13 +328,70 @@ export function canWriteSession(
   return isBotWritable(botMode) && canAccessSession(policy, botMode, session, options);
 }
 
+export function resolveEffectiveSkillAccess(policy: PrincipalAclPolicy | undefined): SkillAccessMode {
+  if (!policy || isOwnerPolicy(policy)) return 'bound_all';
+  return policy.capabilities.skillAccess ?? 'none';
+}
+
+export function resolveEffectiveShellAccess(policy: PrincipalAclPolicy | undefined): ShellAccessMode {
+  if (!policy || isOwnerPolicy(policy)) return 'unsandboxed';
+  return policy.capabilities.shellAccess ?? 'none';
+}
+
+export function isNonOwnerTrustedAllowed(policy: PrincipalAclPolicy | undefined): boolean {
+  if (!policy || isOwnerPolicy(policy)) return true;
+  return policy.capabilities.allowTrustedMode === true;
+}
+
+export function resolveMemoryRecordOwner(mem: { ownerPrincipalId?: string }): string {
+  return typeof mem.ownerPrincipalId === 'string' && mem.ownerPrincipalId.trim()
+    ? mem.ownerPrincipalId.trim()
+    : OWNER_PRINCIPAL_ID;
+}
+
 export function canAccessBotMemory(policy: PrincipalAclPolicy, botId: string): boolean {
   if (isOwnerPolicy(policy)) return true;
   const mode = getBotGrantMode(policy, botId);
   if (!isBotReadable(mode)) return false;
   if (policy.capabilities.memoryAccess === 'none') return false;
   if (policy.capabilities.memoryAccess === 'dedicated_only') return mode === 'dedicated';
+  // Both 'full' and 'member_isolated' permit reading scoped memories on readable BOTs.
   return true;
+}
+
+export function canReadMemoryRecord(
+  policy: PrincipalAclPolicy | undefined,
+  botId: string,
+  mem: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+): boolean {
+  if (!policy || isOwnerPolicy(policy)) return true;
+  if (!canAccessBotMemory(policy, botId)) return false;
+  if (policy.capabilities.memoryAccess === 'full') return true;
+  if (policy.capabilities.memoryAccess === 'dedicated_only') {
+    return getBotGrantMode(policy, botId) === 'dedicated';
+  }
+  // 'member_isolated': own memories + Owner's explicitly shared household memories.
+  const owner = resolveMemoryRecordOwner(mem);
+  if (owner === policy.id) return true;
+  return owner === OWNER_PRINCIPAL_ID && mem.visibility === 'shared';
+}
+
+export function canMutateMemoryRecord(
+  policy: PrincipalAclPolicy | undefined,
+  botId: string,
+  mem: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+): boolean {
+  if (!policy || isOwnerPolicy(policy)) return true;
+  const mode = getBotGrantMode(policy, botId);
+  if (!isBotWritable(mode)) return false;
+  if (policy.capabilities.memoryAccess === 'full') return true;
+  if (policy.capabilities.memoryAccess === 'dedicated_only') {
+    return mode === 'dedicated';
+  }
+  if (policy.capabilities.memoryAccess === 'member_isolated') {
+    return resolveMemoryRecordOwner(mem) === policy.id;
+  }
+  return false;
 }
 
 export function canApproveAttention(policy: PrincipalAclPolicy, record: { kind?: string; details?: Data }): boolean {
@@ -315,9 +403,12 @@ export function canApproveAttention(policy: PrincipalAclPolicy, record: { kind?:
   ) {
     return false;
   }
+  if (record.details?.hostOwnedConfirmation === true) return false;
+  if (policy.capabilities.approvalAuthority === 'self_including_high_risk') {
+    return true;
+  }
   if (policy.capabilities.approvalAuthority === 'low_risk_self_only') {
     if (isHighRiskAttentionDetails(record.details)) return false;
-    if (record.details?.hostOwnedConfirmation === true) return false;
     return true;
   }
   return false;
@@ -474,7 +565,9 @@ export function resolveAttachmentUploaderPrincipalId(meta: { uploadedByPrincipal
  */
 export function canCallerMutateBotMemory(policy: PrincipalAclPolicy | undefined, botId: string): boolean {
   if (!policy || isOwnerPolicy(policy)) return true;
-  if (policy.capabilities.memoryAccess === 'full') return true;
+  if (policy.capabilities.memoryAccess === 'full' || policy.capabilities.memoryAccess === 'member_isolated') {
+    return isBotWritable(getBotGrantMode(policy, botId));
+  }
   if (policy.capabilities.memoryAccess === 'dedicated_only') {
     return getBotGrantMode(policy, botId) === 'dedicated';
   }
@@ -657,18 +750,28 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
   const canApproveTools: EffectiveAclView['capabilities']['canApproveTools'] =
     owner || policy.capabilities.approvalAuthority === 'owner_full'
       ? 'full'
-      : policy.capabilities.approvalAuthority === 'low_risk_self_only'
-        ? 'low_risk_only'
-        : policy.capabilities.approvalAuthority === 'delegate_to_owner'
-          ? 'delegate_to_owner'
-          : 'none';
+      : policy.capabilities.approvalAuthority === 'self_including_high_risk'
+        ? 'self_high_risk'
+        : policy.capabilities.approvalAuthority === 'low_risk_self_only'
+          ? 'low_risk_only'
+          : policy.capabilities.approvalAuthority === 'delegate_to_owner'
+            ? 'delegate_to_owner'
+            : 'none';
 
   const activeDedicatedCount = owner
     ? 0
     : store
-        .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>('bots')
+        .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>(STORE_TABLES.bots)
         .filter((b) => !b.archived && b.dedicatedPrincipalId === policy.id).length;
-  const maxDedicated = policy.bots.maxDedicatedBots ?? 3;
+  const maxDedicated = policy.bots.maxDedicatedBots ?? DEFAULT_MAX_DEDICATED_BOTS;
+
+  const activePersonalSchedules = owner
+    ? 0
+    : store
+        .list<Item & { ownerPrincipalId?: string; deleted?: boolean }>(STORE_TABLES.schedules)
+        .filter((s) => !s.deleted && s.ownerPrincipalId === policy.id).length;
+  const maxPersonalSchedules = policy.flows.maxPersonalSchedules ?? DEFAULT_MAX_PERSONAL_SCHEDULES;
+  const entityMgmt = policy.capabilities.entityManagement;
 
   return {
     principalId: policy.id,
@@ -690,6 +793,15 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
       attachmentUpload: policy.capabilities.attachmentUpload,
       canSelectBotModel: policy.capabilities.canSelectBotModel,
       canToggleSchedules: policy.flows.canToggleSchedules,
+      canManagePersonalSchedules: owner ? true : policy.flows.canManagePersonalSchedules === true,
+      ...(!owner
+        ? {
+            remainingPersonalScheduleSlots:
+              policy.flows.canManagePersonalSchedules === true
+                ? Math.max(0, maxPersonalSchedules - activePersonalSchedules)
+                : 0,
+          }
+        : {}),
       canCreateDedicatedBot: owner ? true : policy.bots.canCreateDedicatedBot,
       ...(!owner
         ? {
@@ -699,11 +811,18 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
           }
         : {}),
       canManageBots: owner,
-      canManageFlows: owner,
-      canManageGroups: owner,
-      canManageProjects: owner,
-      canManageSchedules: owner,
+      canManageFlows: owner || entityMgmt?.flows === true,
+      canManageGroups: owner || entityMgmt?.groups === true,
+      canManageProjects: owner || entityMgmt?.projects === true,
+      canManageSchedules: owner || entityMgmt?.schedules === true,
       memoryAccess: policy.capabilities.memoryAccess,
+      skillAccess: owner ? 'bound_all' : (policy.capabilities.skillAccess ?? 'none'),
+      shellAccess: owner ? 'unsandboxed' : (policy.capabilities.shellAccess ?? 'none'),
+      allowTrustedMode: owner ? true : policy.capabilities.allowTrustedMode === true,
+      allowOverlayDirect: owner ? true : policy.capabilities.allowOverlayDirect === true,
+      allowHostUpdates: owner ? true : policy.capabilities.allowHostUpdates === true,
+      allowHostMcpAndCua: owner ? true : policy.capabilities.allowHostMcpAndCua === true,
+      ...(entityMgmt ? { entityManagement: { ...entityMgmt } } : {}),
     },
   };
 }

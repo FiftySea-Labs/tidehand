@@ -364,4 +364,14 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.hostUpdateReleaseNotes': 'Release notes (v{version})',
   'mobile.settings.hostUpdateShowMoreNotes': 'Show more',
   'mobile.settings.hostUpdateHideNotes': 'Show less',
+  'mobile.settings.ownHighRiskApprovals': 'Own high-risk approvals',
+  'mobile.settings.personalIsolatedMemory': 'Personal & shared memory',
+  'mobile.settings.boundSafeSkills': 'Safe skills',
+  'mobile.settings.boundAllSkills': 'All bound skills',
+  'mobile.settings.sandboxedShell': 'Sandboxed Shell',
+  'mobile.settings.unsandboxedShell': 'Unsandboxed Shell',
+  'mobile.settings.personalSchedules': 'Personal schedules',
+  'mobile.settings.remoteHostUpdates': 'Host updates',
+  'mobile.settings.shellSandboxRequired':
+    'Sandboxed Shell requires macOS Seatbelt on the host computer and is unavailable right now.',
 });
