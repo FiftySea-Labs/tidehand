@@ -4,6 +4,7 @@ import type { Run } from '../../../shared/host';
 import type { OverlayActionableItem, OverlayStateSnapshot } from '../../../shared/overlay';
 import { desktopBridge, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { OPTIMISTIC_ACK_TTL_MS } from '../bots/page/optimistic-send';
 import './overlay.css';
@@ -517,6 +518,24 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           </Show>
           <div class="mini-dock-spacer" />
           <div class="mini-dock-header-actions">
+            <Show when={selectedBot() && !sending()}>
+              <button
+                type="button"
+                class="overlay-icon-btn"
+                data-testid="mini-dock-new-conversation"
+                aria-label={t('desktop.base.newConversation')}
+                title={t('desktop.base.newConversation')}
+                onClick={() => {
+                  setSessionId('');
+                  setPersistedMessages([]);
+                  setOptimisticMessages([]);
+                  setErrorText('');
+                  setQueuedNotice('');
+                }}
+              >
+                <Icon name="squarePen" size="sm" />
+              </button>
+            </Show>
             <button type="button" class="overlay-btn" onClick={openInMainWindow}>
               {t('desktop.overlay.openInMain')}
             </button>

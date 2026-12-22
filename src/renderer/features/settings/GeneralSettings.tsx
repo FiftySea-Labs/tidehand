@@ -41,6 +41,12 @@ export function GeneralSettings(props: { desktop?: boolean }) {
   };
 
   const data = createHostQuery<DesktopSettingsData>('settings.get', () => (props.desktop ? {} : undefined), true);
+  const autoTitleQuery = createHostQuery<{ enabled: boolean }>(
+    'settings.sessionTitle.get',
+    () => (props.desktop && canEditProfile() ? {} : undefined),
+    true,
+  );
+  const autoTitleAction = createHostAction();
   const profileQuery = createHostQuery<UserProfileResponse>(
     'profile.get',
     () => (props.desktop && canEditProfile() ? {} : undefined),
@@ -417,6 +423,22 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                   onChange={(checked) => updateBehavior({ remoteChatContentEnabled: checked })}
                 />
               </div>
+              <Show when={canEditProfile()}>
+                <div class="setting-row" data-setting-target="general.autoTitle">
+                  <SwitchField
+                    label={t('common.session.autoTitleSetting')}
+                    description={t('common.session.autoTitleSettingDesc')}
+                    checked={autoTitleQuery.data()?.enabled ?? true}
+                    disabled={autoTitleAction.pending()}
+                    onChange={(checked) => {
+                      void autoTitleAction.execute(
+                        () => invoke('settings.sessionTitle.set', { enabled: checked }),
+                        () => autoTitleQuery.refresh(),
+                      );
+                    }}
+                  />
+                </div>
+              </Show>
               <div class="setting-row" data-setting-target="general.statusIsland">
                 <SwitchField
                   label={t('desktop.settingsGeneral.statusIsland')}

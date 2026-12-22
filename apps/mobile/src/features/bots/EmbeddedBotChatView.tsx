@@ -47,11 +47,13 @@ import {
   useSessionHasMore,
   useSessionMessages,
 } from '../../stores/remoteStores';
-import type {
-  MobileAsyncBotTask,
-  MobileChatAttachment,
-  MobileConversationItem,
-  MobileModelCatalog,
+import { buildBotFallbackMentionItems } from './botFallbackMentions';
+import {
+  isDraftNewSessionId,
+  type MobileAsyncBotTask,
+  type MobileChatAttachment,
+  type MobileConversationItem,
+  type MobileModelCatalog,
 } from '../../features/bots/botChatStore';
 import type {
   MobileControlActionRecord,
@@ -170,6 +172,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     updateQueuedMessage,
     reorderQueuedMessages,
     promoteQueuedToSteer,
+    splitQueuedRunToNewSession,
     resumePausedQueue,
     cancelRun,
     listModels,
@@ -285,10 +288,16 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     [conversations],
   );
   const isProjectScoped = Boolean(embedded && projectId);
-  const resolvedSessionId = isProjectScoped
-    ? (sessionId ?? initialSessionParam)
-    : (sessionId ?? initialSessionParam ?? defaultChatSessionId);
-  const draftKey = useMemo(() => (botId ? makeBotDraftKey(botId, resolvedSessionId) : ''), [botId, resolvedSessionId]);
+  const isDraftNew = isDraftNewSessionId(sessionId);
+  const resolvedSessionId = isDraftNew
+    ? undefined
+    : isProjectScoped
+      ? (sessionId ?? initialSessionParam)
+      : (sessionId ?? initialSessionParam ?? defaultChatSessionId);
+  const draftKey = useMemo(
+    () => (botId ? makeBotDraftKey(botId, isDraftNew ? sessionId : resolvedSessionId) : ''),
+    [botId, isDraftNew, resolvedSessionId, sessionId],
+  );
   const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
   const activeConversation = useMemo(
     () =>
@@ -320,22 +329,10 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   );
   const isStreaming = activeStreamState.isStreaming;
 
-  const fallbackMentionItems = useMemo<MentionCandidate[]>(() => {
-    const out: MentionCandidate[] = [];
-    for (const peer of bots) {
-      if (peer.archived || peer.id === botId) continue;
-      out.push({ kind: 'bot', id: peer.id, label: peer.name, subtitle: peer.summary || peer.role });
-    }
-    for (const flow of flows) {
-      if (flow.archived) continue;
-      out.push({ kind: 'flow', id: flow.id, label: flow.name });
-    }
-    for (const conv of conversations.slice(0, 10)) {
-      if (conv.archived || conv.id === resolvedSessionId) continue;
-      out.push({ kind: 'session', id: conv.id, label: conv.title, updatedAt: conv.updatedAt });
-    }
-    return out;
-  }, [bots, botId, flows, conversations, resolvedSessionId]);
+  const fallbackMentionItems = useMemo<MentionCandidate[]>(
+    () => buildBotFallbackMentionItems({ botId, bots, flows, conversations, resolvedSessionId }),
+    [bots, botId, flows, conversations, resolvedSessionId],
+  );
 
   const activeFlowsForSchedule = useMemo(() => flows.filter((f) => !f.archived), [flows]);
   const scheduleDefaultTarget = useMemo<{ mode: 'bot'; targetId: string } | undefined>(
@@ -667,6 +664,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     initialSessionParam,
     sessionId,
     resolvedSessionId,
+    draftText: draft,
     activeConversation,
     embedded,
     projectId,
@@ -834,12 +832,18 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     onCreateSession: () => void handleCreateSession(),
   });
 
-  const handleHeaderBackOrToggleSidebar = useCallback(() => {
-    if (shell.geometry.showRail) shell.toggleSidebar();
-    else router.back();
-  }, [router, shell]);
   const handleOpenSessions = useCallback(() => setShowSessions(true), []);
   const handleOpenHeaderMenu = useCallback(() => setShowHeaderMenu(true), []);
+  const handleSplitQueuedCb = useCallback(
+    async (runId: string) => {
+      const res = await splitQueuedRunToNewSession(runId);
+      if (!res?.sessionId) return;
+      setSessionId(res.sessionId);
+      onSessionResolved?.(res.sessionId);
+      flashNotice(tMobile(language, 'common.session.splitQueuedDone'), 'success');
+    },
+    [flashNotice, language, onSessionResolved, splitQueuedRunToNewSession],
+  );
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
@@ -923,6 +927,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             }}
             onUpdateQueuedMessage={updateQueuedMessage}
             onPromoteQueuedToSteer={promoteQueuedToSteer}
+            onSplitQueuedToNewSession={canCreateSession ? handleSplitQueuedCb : undefined}
             onResumePausedQueue={resumePausedQueue}
             onReorderQueuedMessages={(sid, runIds) => reorderQueuedMessages(botId ?? '', sid, runIds)}
             onCancelRun={cancelRun}
@@ -965,8 +970,10 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
               connectionState={connectionState}
               isStreaming={isStreaming}
               isWaiting={activeStreamState.isWaiting}
-              onBackOrToggleSidebar={handleHeaderBackOrToggleSidebar}
+              canCreateSession={canCreateSession && !bot?.archived}
+              onBackOrToggleSidebar={() => (shell.geometry.showRail ? shell.toggleSidebar() : router.back())}
               onOpenSessions={handleOpenSessions}
+              onCreateSession={() => void handleCreateSession()}
               onOpenMoreMenu={handleOpenHeaderMenu}
             />
           </>

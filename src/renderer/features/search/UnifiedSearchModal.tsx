@@ -310,6 +310,43 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
       },
     ];
 
+    const hashParts = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+    if (hashParts[0] === 'bots' && hashParts[1]) {
+      const activeBot = props.bots.find((b) => b.id === hashParts[1]);
+      if (activeBot) {
+        list.unshift({
+          id: `cmd:new-conv-bot:${activeBot.id}`,
+          title: t('desktop.nav.newConversationInCurrent', { name: activeBot.name }),
+          keywords: `new conversation chat session fresh clear ${activeBot.name}`,
+          icon: 'squarePen',
+          accentIcon: true,
+          execute: () => {
+            props.onClose();
+            go(`bots/${activeBot.id}/new`);
+          },
+        });
+      }
+    } else if (hashParts[0] === 'groups' && hashParts[1]) {
+      const activeGroup = (props.groupChats ?? []).find((g) => g.id === hashParts[1]);
+      if (activeGroup) {
+        list.unshift({
+          id: `cmd:new-conv-group:${activeGroup.id}`,
+          title: t('desktop.nav.newConversationInCurrent', { name: activeGroup.name }),
+          keywords: `new conversation chat group session fresh clear ${activeGroup.name}`,
+          icon: 'squarePen',
+          accentIcon: true,
+          execute: () => {
+            props.onClose();
+            void invoke<{ id?: string }>('groupChats.sessions.create', { groupChatId: activeGroup.id })
+              .then((created) => {
+                if (created?.id) go(`groups/${activeGroup.id}/${created.id}`);
+              })
+              .catch(() => {});
+          },
+        });
+      }
+    }
+
     if (canManage() && isDesktop() && props.bots.length > 0) {
       list.push({
         id: 'cmd:batch-switch',

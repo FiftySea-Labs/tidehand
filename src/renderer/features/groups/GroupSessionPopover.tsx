@@ -1,5 +1,10 @@
 import { matchesSessionFilter, type ConversationRuntimeState, type SessionFilterTab } from '@tidehand/composer-kit';
-import { formatEntitySessionSubtitle } from '@tidehand/remote-protocol';
+import {
+  formatEntitySessionSubtitle,
+  formatSessionDisplayTitle,
+  type SessionTitleSource,
+} from '@tidehand/remote-protocol';
+import { toast } from '../../ui/toast';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { createHostAction, invoke, refreshHostViews } from '../../app/host';
@@ -25,6 +30,8 @@ export function GroupSessionPopover(props: {
   triggerVariant?: 'icon' | 'titlePill';
   titleLabel?: string;
   sessionTitle?: string;
+  sessionTitleSource?: SessionTitleSource;
+  titleNaming?: boolean;
   mark?: JSX.Element;
   onSelect: (sessionId: string) => void;
   onCreate: () => void;
@@ -262,7 +269,21 @@ export function GroupSessionPopover(props: {
 
   const isTitlePill = () => props.triggerVariant === 'titlePill';
   const activeSessionSubtitle = () =>
-    formatEntitySessionSubtitle(props.titleLabel ?? props.groupChat.name, props.sessionTitle);
+    formatEntitySessionSubtitle(props.titleLabel ?? props.groupChat.name, props.sessionTitle, props.sessionTitleSource);
+
+  async function regenerateGroupTitle(sess: GroupSession) {
+    setMenuSessionId(undefined);
+    try {
+      await invoke('groupChats.sessions.regenerateTitle', {
+        groupChatId: props.groupChat.id,
+        groupSessionId: sess.id,
+      });
+      refreshHostViews();
+      toast.success(t('common.session.titleRegenerated'));
+    } catch {
+      toast.error(t('common.session.titleRegenerateFailed'));
+    }
+  }
 
   return (
     <div ref={wrapRef} class={['session-popover-wrap', { 'is-title-pill': isTitlePill() }]}>
@@ -304,7 +325,9 @@ export function GroupSessionPopover(props: {
                 <span class="session-title-pill-sep" aria-hidden="true">
                   ·
                 </span>
-                <span class="session-title-pill-session">{subtitle()}</span>
+                <span class={['session-title-pill-session', { 'is-title-naming': Boolean(props.titleNaming) }]}>
+                  {subtitle()}
+                </span>
               </>
             )}
           </Show>
@@ -348,7 +371,7 @@ export function GroupSessionPopover(props: {
                   props.onCreate();
                 }}
               >
-                <Icon name="plus" />
+                <Icon name="squarePen" size="sm" />
                 <span>{t('desktop.base.new')}</span>
               </button>
             </div>
@@ -417,7 +440,14 @@ export function GroupSessionPopover(props: {
                             <Show when={isCurrent() && st() === 'idle'}>
                               <span class="session-current-dot" aria-hidden="true" />
                             </Show>
-                            <strong>{sess.title}</strong>
+                            <strong class={{ 'is-title-naming': Boolean(sess.titleNaming) }}>
+                              {formatSessionDisplayTitle(
+                                sess.title,
+                                t('common.session.defaultTitle'),
+                                sess.titleSource,
+                                props.groupChat.name,
+                              )}
+                            </strong>
                             <Show when={sess.projectId ? props.projectNamesById?.get(sess.projectId) : undefined}>
                               {(projectName) => (
                                 <span class="session-project-badge" title={projectName()}>
@@ -485,11 +515,27 @@ export function GroupSessionPopover(props: {
                                 setOpen(false);
                                 setMenuSessionId(undefined);
                                 setRenaming(sess);
-                                setTitleDraft(sess.title);
+                                setTitleDraft(
+                                  formatSessionDisplayTitle(
+                                    sess.title,
+                                    t('common.session.defaultTitle'),
+                                    sess.titleSource,
+                                    props.groupChat.name,
+                                  ),
+                                );
                               }}
                             >
                               <Icon name="edit" size="sm" />
                               <span>{t('common.session.actionRename')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="nav-link"
+                              onClick={() => void regenerateGroupTitle(sess)}
+                            >
+                              <Icon name="sparkles" size="sm" />
+                              <span>{t('common.session.actionRegenerateTitle')}</span>
                             </button>
                           </Show>
                           <button type="button" role="menuitem" class="nav-link" onClick={() => toggleArchive(sess)}>

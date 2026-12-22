@@ -5,6 +5,7 @@ import type {
   MessageCardActionMeta,
   MessageTriggerMeta,
   MobileLocationSnapshot,
+  SessionTitleSource,
 } from '@tidehand/remote-protocol';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type {
@@ -77,6 +78,8 @@ export interface Conversation {
   botId: string;
   projectId?: string;
   title: string;
+  titleSource?: SessionTitleSource;
+  titleNaming?: boolean;
   purpose: 'chat' | 'schedule' | 'call' | 'channel';
   ownerPrincipalId?: string;
   forkedFromSessionId?: string;

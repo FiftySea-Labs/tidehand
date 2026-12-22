@@ -946,11 +946,10 @@ export function createFlows(
           const createdSession = extras.createGroupSession({
             groupChatId,
             title: `${versioned.name} · Handoff`,
+            titleSource: 'placeholder',
             origin: handoffOrigin,
           });
-          if (typeof createdSession?.id === 'string' && createdSession.id) {
-            resolvedGroupSessionId = createdSession.id;
-          }
+          if (typeof createdSession?.id === 'string' && createdSession.id) resolvedGroupSessionId = createdSession.id;
         }
         const groupResult = submitToGroup!({
           groupChatId,

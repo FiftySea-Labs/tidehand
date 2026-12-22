@@ -194,6 +194,7 @@ export function maybeAutoRolloverBotSession(params: {
       projectId?: string;
       rolloverFromSessionId?: string;
       handoffSummary?: string;
+      titleSource?: import('@tidehand/remote-protocol').SessionTitleSource;
     },
   ) => Session;
   appendHandoffMessage: (botId: string, sessionId: string, summary: string) => unknown;
@@ -266,6 +267,7 @@ export function maybeAutoRolloverBotSession(params: {
     modelOverride: session.modelOverride,
     rolloverFromSessionId: session.id,
     handoffSummary,
+    titleSource: 'placeholder',
   });
   if (handoffSummary) {
     params.appendHandoffMessage(bot.id, rolledSession.id, handoffSummary);

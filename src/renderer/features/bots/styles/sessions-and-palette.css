@@ -9,6 +9,38 @@
     transform: translateY(0) scale(1);
   }
 }
+.header-session-cluster {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  -webkit-app-region: no-drag;
+}
+.session-quick-new-btn {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 999px;
+}
+@keyframes sessionTitleNamingShimmer {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.is-title-naming {
+  animation: sessionTitleNamingShimmer 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-title-naming {
+    animation: none;
+  }
+}
 .session-popover-wrap {
   position: relative;
 }

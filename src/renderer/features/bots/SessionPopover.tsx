@@ -5,7 +5,13 @@ import {
   type SessionFilterTab,
 } from '@tidehand/composer-kit';
 import { createCardActionDisplayOptions } from '@tidehand/i18n';
-import { formatEntitySessionSubtitle, resolveUserMessagePlainDisplayText } from '@tidehand/remote-protocol';
+import {
+  formatEntitySessionSubtitle,
+  formatSessionDisplayTitle,
+  resolveUserMessagePlainDisplayText,
+  type SessionTitleSource,
+} from '@tidehand/remote-protocol';
+import { toast } from '../../ui/toast';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -31,10 +37,13 @@ export function SessionPopover(props: {
   selected?: string;
   draftSessionId?: string;
   canSplit?: boolean;
+  canCreate?: boolean;
   secondarySessionId?: string;
   triggerVariant?: 'icon' | 'titlePill';
   titleLabel?: string;
   sessionTitle?: string;
+  sessionTitleSource?: SessionTitleSource;
+  titleNaming?: boolean;
   mark?: JSX.Element;
   onSelect: (id: string) => void;
   onOpenSplit?: (id: string) => void;
@@ -295,7 +304,19 @@ export function SessionPopover(props: {
 
   const isTitlePill = () => props.triggerVariant === 'titlePill';
   const activeSessionSubtitle = () =>
-    formatEntitySessionSubtitle(props.titleLabel ?? props.bot.name, props.sessionTitle);
+    formatEntitySessionSubtitle(props.titleLabel ?? props.bot.name, props.sessionTitle, props.sessionTitleSource);
+  const canCreateSession = () => (props.canCreate ?? !props.bot.archived) && !props.bot.archived;
+
+  async function regenerateSessionTitle(session: Conversation) {
+    setMenuSessionId(undefined);
+    try {
+      await invoke('conversations.regenerateTitle', { botId: props.bot.id, sessionId: session.id });
+      refreshHostViews();
+      toast.success(t('common.session.titleRegenerated'));
+    } catch {
+      toast.error(t('common.session.titleRegenerateFailed'));
+    }
+  }
 
   return (
     <div ref={wrapRef} class={['session-popover-wrap', { 'is-title-pill': isTitlePill() }]}>
@@ -337,7 +358,9 @@ export function SessionPopover(props: {
                 <span class="session-title-pill-sep" aria-hidden="true">
                   ·
                 </span>
-                <span class="session-title-pill-session">{subtitle()}</span>
+                <span class={['session-title-pill-session', { 'is-title-naming': Boolean(props.titleNaming) }]}>
+                  {subtitle()}
+                </span>
               </>
             )}
           </Show>
@@ -375,11 +398,11 @@ export function SessionPopover(props: {
               <button
                 type="button"
                 class="session-new-btn"
-                disabled={props.bot.archived}
+                disabled={!canCreateSession()}
                 title={t('desktop.base.newConversation')}
                 onClick={() => choose('new')}
               >
-                <Icon name="plus" />
+                <Icon name="squarePen" size="sm" />
                 <span>{t('desktop.base.new')}</span>
               </button>
             </div>
@@ -458,6 +481,7 @@ export function SessionPopover(props: {
                                   : undefined
                               }
                               onRename={() => startRename(item)}
+                              onRegenerateTitle={() => void regenerateSessionTitle(item)}
                               onDelete={() => startDelete(item)}
                             />
                           )}
@@ -524,6 +548,7 @@ export function SessionPopover(props: {
                                       : undefined
                                   }
                                   onRename={() => startRename(item)}
+                                  onRegenerateTitle={() => void regenerateSessionTitle(item)}
                                   onDelete={() => startDelete(item)}
                                 />
                               )}
@@ -562,6 +587,7 @@ export function SessionPopover(props: {
                               compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
                               onSelect={() => choose(item.id)}
                               onRename={() => startRename(item)}
+                              onRegenerateTitle={() => void regenerateSessionTitle(item)}
                               onDelete={() => startDelete(item)}
                             />
                           )}
@@ -724,6 +750,7 @@ function SessionRow(props: {
   onExport?: () => void;
   onPromoteToFlow?: () => void;
   onRename: () => void;
+  onRegenerateTitle?: () => void;
   onDelete: () => void;
 }) {
   const { t, language } = usePreferences();
@@ -820,7 +847,13 @@ function SessionRow(props: {
           <Show when={props.current && props.runtimeState === 'idle'}>
             <span class="session-current-dot" aria-hidden="true" />
           </Show>
-          <strong>{props.session.title}</strong>
+          <strong class={{ 'is-title-naming': Boolean(props.session.titleNaming) }}>
+            {formatSessionDisplayTitle(
+              props.session.title,
+              t('common.session.defaultTitle'),
+              props.session.titleSource,
+            )}
+          </strong>
           <Show when={props.projectName}>
             {(projectName) => (
               <span class="session-project-badge" title={projectName()}>
@@ -934,6 +967,12 @@ function SessionRow(props: {
             <Icon name="edit" size="sm" />
             <span>{t('common.session.actionRename')}</span>
           </button>
+          <Show when={props.onRegenerateTitle}>
+            <button type="button" role="menuitem" class="nav-link" onClick={props.onRegenerateTitle}>
+              <Icon name="sparkles" size="sm" />
+              <span>{t('common.session.actionRegenerateTitle')}</span>
+            </button>
+          </Show>
         </Show>
         <Show when={!isSystem() && props.canSplit && props.onOpenSplit}>
           <button

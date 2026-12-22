@@ -369,7 +369,8 @@ export interface RunRequest {
     | 'memory_review'
     | 'memory_curation'
     | 'flow_retrospective'
-    | 'flow_builder';
+    | 'flow_builder'
+    | 'session_title';
   executor: ObjectRef;
   target: {
     sessionId?: string;

@@ -706,6 +706,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'conversations.editAndResend' ||
             action === 'runs.steerActive' ||
             action === 'runs.promoteQueuedToSteer' ||
+            action === 'runs.splitQueuedToNewSession' ||
             action === 'runs.resumePausedQueue' ||
             action === 'followUps.respond' ||
             action === 'flows.start' ||

@@ -11,6 +11,7 @@ import {
   type ListRenderItemInfo,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { formatSessionDisplayTitle } from '@tidehand/remote-protocol';
 import {
   matchesSessionFilter,
   mergeLocalDraftIntoRuntimeState,
@@ -32,6 +33,8 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { SessionProjectBadge } from './SessionProjectBadge';
+import { botModalStyles as styles } from './bot-modals/botModalStyles';
+import { SessionRegenerateTitlePill } from './bot-modals/SessionRegenerateTitlePill';
 import {
   buildGroupedModelPickerRows,
   ModelPickerSearchBar,
@@ -57,6 +60,7 @@ export function SessionSwitcherModal(props: {
   onStop?: (sessionId: string) => Promise<void> | void;
   onTogglePin?: (sessionId: string, nextPinned: boolean) => Promise<void> | void;
   onRename?: (sessionId: string, title: string) => Promise<void> | void;
+  onRegenerateTitle?: (sessionId: string) => Promise<void> | void;
   onCompact?: (sessionId: string) => Promise<void> | void;
   onExport?: (sessionId: string) => Promise<void> | void;
   onSaveAsFlow?: (sessionId: string) => void;
@@ -285,7 +289,11 @@ export function SessionSwitcherModal(props: {
                       numberOfLines={1}
                     >
                       {sourceTag ? `[${sourceTag}] ` : ''}
-                      {conv.title || conv.id}
+                      {formatSessionDisplayTitle(
+                        conv.title,
+                        tMobile(props.language, 'common.session.defaultTitle'),
+                        conv.titleSource,
+                      )}
                     </Text>
                     <SessionProjectBadge
                       name={conv.projectId ? props.projectNamesById?.get(conv.projectId) : undefined}
@@ -379,7 +387,13 @@ export function SessionSwitcherModal(props: {
                     setMenuSessionId(null);
                     setErrorText(null);
                     setEditingId(conv.id);
-                    setEditTitle(conv.title || '');
+                    setEditTitle(
+                      formatSessionDisplayTitle(
+                        conv.title,
+                        tMobile(props.language, 'common.session.defaultTitle'),
+                        conv.titleSource,
+                      ),
+                    );
                   }}
                   style={[
                     styles.trayActionPill,
@@ -390,6 +404,17 @@ export function SessionSwitcherModal(props: {
                     {tMobile(props.language, 'common.session.actionRename')}
                   </Text>
                 </Pressable>
+              ) : null}
+              {!isSystem && !conv.archived && props.onRegenerateTitle ? (
+                <SessionRegenerateTitlePill
+                  testID={`sessionSwitcher.regenerateTitle.${conv.id}`}
+                  language={props.language}
+                  theme={theme}
+                  onPress={() => {
+                    setMenuSessionId(null);
+                    void runRowTask(conv.id, () => props.onRegenerateTitle?.(conv.id));
+                  }}
+                />
               ) : null}
               {!isSystem && !conv.archived && props.onCompact ? (
                 <Pressable
@@ -1022,159 +1047,3 @@ export function ModelPickerModal(
     </KeyboardAwareBottomSheet>
   );
 }
-
-const styles = StyleSheet.create({
-  sheetHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  errorBanner: {
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  currentStrip: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    gap: 3,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  currentHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  effortBar: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  effortPills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  effortChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  newPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    gap: 12,
-  },
-  sessionRowContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 48,
-  },
-  sessionRowMainPress: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    minHeight: 48,
-    paddingLeft: 18,
-    paddingRight: 10,
-    paddingVertical: 14,
-  },
-  sessionRowActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingRight: 12,
-  },
-  sessionRowActionBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 10,
-  },
-  renameInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    fontSize: 14,
-  },
-  emptyBox: {
-    paddingVertical: 32,
-    paddingHorizontal: 18,
-    alignItems: 'center',
-  },
-  searchFilterWrap: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-  },
-  filterPillsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  filterPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  stateDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  metaPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  sessionTitleCluster: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  moreRowBtn: {
-    width: 36,
-    height: 44,
-    marginRight: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  inlineActionTray: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  trayActionPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'transparent',
-  },
-});

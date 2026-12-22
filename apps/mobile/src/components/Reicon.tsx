@@ -90,7 +90,8 @@ export type ReiconName =
   | 'camera'
   | 'clipboard'
   | 'textCursor'
-  | 'calendar';
+  | 'calendar'
+  | 'squarePen';
 
 interface ReiconProps {
   name: ReiconName;
@@ -1034,6 +1035,24 @@ export const Reicon = React.memo(function Reicon({
             <Line x1={3.75} y1={9.75} x2={20.25} y2={9.75} stroke={color} strokeWidth={strokeWidth} />
             <Line x1={8} y1={3.5} x2={8} y2={6.75} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
             <Line x1={16} y1={3.5} x2={16} y2={6.75} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'squarePen' && (
+          <>
+            <Path
+              d="M12 4.25H7.25a3 3 0 0 0-3 3v9.5a3 3 0 0 0 3 3h9.5a3 3 0 0 0 3-3V12"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="M18.375 3.625a1.85 1.85 0 0 1 2.616 2.616l-8.116 8.116-3.375.75.75-3.375 8.125-8.107Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           </>
         )}
       </Svg>

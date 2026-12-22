@@ -13,6 +13,8 @@ import {
 } from '../../app/host';
 import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
+import { canCreateGroupSessionForHost } from '../../app/remote-privilege-gates';
+import { formatShortcutDisplay, matchesAppShortcut, resolveShortcutChord } from '../../app/shortcuts';
 import { useForegroundAutoMarkRead } from '../../app/unread-suppression';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
@@ -483,6 +485,7 @@ export function GroupChatPage(props: {
   }
 
   function createSession() {
+    if (!canCreateSession()) return;
     const currentId = selectedSessionId();
     const currentSess = (sessions.data() ?? []).find((s) => s.id === currentId);
     const isEmpty =
@@ -493,11 +496,22 @@ export function GroupChatPage(props: {
       toast.info(t('common.session.alreadyEmptyHint'), { id: 'empty-session-guard' });
       return;
     }
+    const hadActive = Boolean(currentId && activeRuns().length > 0);
     void action.execute(
       () => invoke<GroupSession>('groupChats.sessions.create', { groupChatId: props.groupChat.id }),
       (sess) => {
         go(`groups/${props.groupChat.id}/${sess.id}`);
         refreshHostViews();
+        if (hadActive && currentId) {
+          toast.show(t('common.session.startedNewConversation'), {
+            tone: 'neutral',
+            action: {
+              label: t('common.session.returnToPrevious'),
+              accent: true,
+              onClick: () => go(`groups/${props.groupChat.id}/${currentId}`),
+            },
+          });
+        }
       },
     );
   }
@@ -556,6 +570,24 @@ export function GroupChatPage(props: {
   }
 
   const readOnly = () => props.groupChat.archived || props.groupChat.remoteGrantMode === 'read_only';
+  const canCreateSession = createMemo(
+    () => !readOnly() && canCreateGroupSessionForHost(remote.activeHost(), props.groupChat),
+  );
+  const newConvTooltip = createMemo(() => {
+    const chord = resolveShortcutChord('newConversation');
+    return chord
+      ? `${t('desktop.base.newConversation')} (${formatShortcutDisplay(chord, t)})`
+      : t('desktop.base.newConversation');
+  });
+  const onGroupShortcutKeyDown = (event: KeyboardEvent) => {
+    if (document.body.dataset.shortcutRecording === 'true') return;
+    if (matchesAppShortcut(event, 'newConversation') && !document.querySelector('dialog[open]') && canCreateSession()) {
+      event.preventDefault();
+      createSession();
+    }
+  };
+  document.addEventListener('keydown', onGroupShortcutKeyDown);
+  onCleanup(() => document.removeEventListener('keydown', onGroupShortcutKeyDown));
   const [shareMenuMsgId, setShareMenuMsgId] = createSignal<string | undefined>(undefined);
 
   const shareableMessages = createMemo<DesktopShareableMessage[]>(() => {
@@ -623,19 +655,35 @@ export function GroupChatPage(props: {
       inspectorSubtitle={t('desktop.nav.botsInGroup', { count: memberBots().length })}
       mark={<GroupAvatar members={memberBots()} size="small" />}
       headerCenter={
-        <GroupSessionPopover
-          triggerVariant="titlePill"
-          titleLabel={`${props.groupChat.name} · ${memberBots().length}`}
-          sessionTitle={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.title}
-          mark={<GroupAvatar members={memberBots()} size="small" />}
-          groupChat={props.groupChat}
-          sessions={sessions.data() ?? []}
-          projectNamesById={projectNamesById()}
-          selected={selectedSessionId()}
-          readOnly={readOnly()}
-          onSelect={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
-          onCreate={createSession}
-        />
+        <div class="header-session-cluster">
+          <GroupSessionPopover
+            triggerVariant="titlePill"
+            titleLabel={`${props.groupChat.name} · ${memberBots().length}`}
+            sessionTitle={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.title}
+            sessionTitleSource={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.titleSource}
+            titleNaming={(sessions.data() ?? []).find((s) => s.id === selectedSessionId())?.titleNaming}
+            mark={<GroupAvatar members={memberBots()} size="small" />}
+            groupChat={props.groupChat}
+            sessions={sessions.data() ?? []}
+            projectNamesById={projectNamesById()}
+            selected={selectedSessionId()}
+            readOnly={!canCreateSession()}
+            onSelect={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
+            onCreate={createSession}
+          />
+          <Show when={canCreateSession()}>
+            <button
+              type="button"
+              class="icon-button outlined session-quick-new-btn"
+              data-testid="group-header-new-conversation"
+              aria-label={t('desktop.base.newConversation')}
+              title={newConvTooltip()}
+              onClick={createSession}
+            >
+              <Icon name="squarePen" size="md" />
+            </button>
+          </Show>
+        </div>
       }
       scrollStageRef={(el) => navGuide.bindStage(el)}
       scrollRef={bindScrollRef}

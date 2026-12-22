@@ -753,6 +753,12 @@ export const evalGroupSessionOwnerWritePolicy: RpcAclEvaluator = (ctx, policy, i
 
 export const evalGroupSessionDeletePolicy: RpcAclEvaluator = evalGroupSessionOwnerWritePolicy;
 
+export const evalGroupSessionQuotaWritePolicy: RpcAclEvaluator = (ctx, policy, input, action) => {
+  const base = evalGroupSessionOwnerWritePolicy(ctx, policy, input, action);
+  if (!base.allowed) return base;
+  return ctx.checkQuota(policy);
+};
+
 export const evalGroupSendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
   const groupChatId = ctx.readGroupChatId(input);
   const base = ctx.checkGroupChatReadable(policy, groupChatId);

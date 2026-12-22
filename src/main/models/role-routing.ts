@@ -61,7 +61,8 @@ export function roleRoute(store: Store, _configured: ModelSelection, execution: 
   const isAuxiliary =
     run.request.trigger === 'memory_review' ||
     run.request.trigger === 'memory_curation' ||
-    run.request.trigger === 'flow_retrospective';
+    run.request.trigger === 'flow_retrospective' ||
+    run.request.trigger === 'session_title';
   const isChild = run.request.trigger === 'object_call';
   if (!isAuxiliary && !isChild) return;
   const auxList = Array.isArray(settings.auxiliary) ? settings.auxiliary : [];

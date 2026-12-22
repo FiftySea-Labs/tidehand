@@ -1,5 +1,9 @@
 import type { MentionCandidate } from '@tidehand/composer-kit';
-import { attentionMatchesScopedRuns, formatEntitySessionSubtitle } from '@tidehand/remote-protocol';
+import {
+  attentionMatchesScopedRuns,
+  formatEntitySessionSubtitle,
+  type SessionTitleSource,
+} from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../attention/attentionStore';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileGroupMessage, MobileGroupSession } from './groupChatStore';
@@ -26,12 +30,17 @@ export function formatGroupHeaderTitle(params: {
   groupName: string | undefined;
   fallbackGroupLabel: string;
   activeSessionTitle: string | undefined;
+  activeSessionTitleSource?: SessionTitleSource;
   sessionCount: number;
   memberCount: number;
 }): string {
   if (params.activeSessionTitle && params.sessionCount > 1) {
     const baseName = params.groupName ?? params.fallbackGroupLabel;
-    const subtitle = formatEntitySessionSubtitle(params.groupName, params.activeSessionTitle);
+    const subtitle = formatEntitySessionSubtitle(
+      params.groupName,
+      params.activeSessionTitle,
+      params.activeSessionTitleSource,
+    );
     return subtitle ? `${baseName} · ${subtitle}` : baseName;
   }
   return `${params.groupName ?? params.fallbackGroupLabel} (${params.memberCount})`;

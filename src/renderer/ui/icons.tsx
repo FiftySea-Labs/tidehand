@@ -104,6 +104,10 @@ const MapPinGlyph = createIcon('MapPin', {
   O: '<path d="M12 21s-6.5-5.35-6.5-10.5a6.5 6.5 0 1 1 13 0C18.5 15.65 12 21 12 21Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="12" cy="10.5" r="2.25" stroke="currentColor" stroke-width="1.5" fill="none"/>',
 });
 
+const SquarePenGlyph = createIcon('SquarePen', {
+  O: '<path d="M12 4.25H7.25a3 3 0 0 0-3 3v9.5a3 3 0 0 0 3 3h9.5a3 3 0 0 0 3-3V12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M18.375 3.625a1.85 1.85 0 0 1 2.616 2.616l-8.116 8.116-3.375.75.75-3.375 8.125-8.107Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+});
+
 export const icons = {
   alertCircle: AlertCircle,
   archive: ArchiveBox,
@@ -191,6 +195,7 @@ export const icons = {
   sliders: Sliders,
   sort: TransferV,
   sparkles: Sparkles,
+  squarePen: SquarePenGlyph,
   star: Star,
   stop: Stop,
   sun: Sun,

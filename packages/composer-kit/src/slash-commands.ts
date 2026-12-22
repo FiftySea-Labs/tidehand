@@ -12,6 +12,7 @@ export interface SlashCommandSpec {
   id: SlashCommandId;
   command: `/${SlashCommandId}`;
   icon: 'plus' | 'layers' | 'sparkles' | 'compass' | 'upload' | 'help' | 'checklist' | 'terminal';
+  aliases?: readonly string[];
   acceptsArgs?: boolean;
   supportsDesktop: boolean;
   supportsMobile: boolean;
@@ -23,6 +24,7 @@ export const SLASH_COMMAND_CATALOG: readonly SlashCommandSpec[] = [
     id: 'new',
     command: '/new',
     icon: 'plus',
+    aliases: ['clear'],
     supportsDesktop: true,
     supportsMobile: true,
     supportsGroup: true,
@@ -98,7 +100,11 @@ export function filterSlashCommands(
     if (options.platform === 'mobile' && !cmd.supportsMobile) return false;
     if (options.isGroupChat && !cmd.supportsGroup) return false;
     if (!q) return true;
-    return cmd.id.startsWith(q) || cmd.command.includes(q);
+    return (
+      cmd.id.startsWith(q) ||
+      cmd.command.includes(q) ||
+      Boolean(cmd.aliases?.some((alias) => alias.startsWith(q) || alias.includes(q)))
+    );
   });
 }
 
@@ -188,7 +194,9 @@ export function parseSlashInvocation(
   const [rawCmd, ...rest] = trimmed.split(/\s+/);
   const cmdName = (rawCmd ?? '').slice(1).toLowerCase();
   const spec = SLASH_COMMAND_CATALOG.find(
-    (entry) => entry.id === cmdName && (!options?.isGroupChat || entry.supportsGroup),
+    (entry) =>
+      (entry.id === cmdName || Boolean(entry.aliases?.includes(cmdName))) &&
+      (!options?.isGroupChat || entry.supportsGroup),
   );
   if (!spec) return undefined;
   return { id: spec.id, arg: rest.join(' ').trim() };

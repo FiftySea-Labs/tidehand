@@ -1,4 +1,4 @@
-import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
+import type { MessageCardActionMeta, SessionTitleSource } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, Item, UiBlock } from '../../shared/host';
 import type { GroupBotCompaction } from './group-chat-compaction';
 import type { GroupBotCursor } from './group-chat-history';
@@ -37,6 +37,7 @@ export interface GroupSession extends Item {
   groupChatId: string;
   projectId?: string;
   title: string;
+  titleSource?: SessionTitleSource;
   ownerPrincipalId?: string;
   visibility?: 'private' | 'shared';
   referencedRelPaths?: string[];

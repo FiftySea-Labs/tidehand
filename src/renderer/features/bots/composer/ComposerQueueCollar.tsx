@@ -21,6 +21,7 @@ export interface ComposerQueueCollarProps {
   nativeSteer: boolean;
   editingRunId?: string;
   onStartEdit: (runId: string, text: string) => void;
+  onSplitToNewSession?: (runId: string) => void;
   onNotice?: (text: string) => void;
   onError?: (error: unknown) => void;
 }
@@ -235,6 +236,18 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                         onClick={() => promoteQueuedToSteer(qRun.id)}
                       >
                         <Icon name="send" />
+                      </button>
+                    </Show>
+                    <Show when={props.onSplitToNewSession}>
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        aria-label={t('common.session.splitQueuedToNew')}
+                        title={t('common.session.splitQueuedToNew')}
+                        disabled={isOptimistic()}
+                        onClick={() => props.onSplitToNewSession?.(qRun.id)}
+                      >
+                        <Icon name="squarePen" size="sm" />
                       </button>
                     </Show>
                     <button

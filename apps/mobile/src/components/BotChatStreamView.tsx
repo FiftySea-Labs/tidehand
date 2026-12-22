@@ -83,6 +83,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  onSplitQueuedToNewSession?: (runId: string) => Promise<void>;
   onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
@@ -374,6 +375,19 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
                         {tMobile(props.language, 'mobile.bots.steer')}
                       </Text>
+                    </Pressable>
+                  ) : null}
+                  {props.onSplitQueuedToNewSession && !q.runId.startsWith('optimistic:') ? (
+                    <Pressable
+                      onPress={() =>
+                        void props.onSplitQueuedToNewSession!(q.runId).catch((err) =>
+                          props.onNotice(formatRemoteErrorMessage(err, props.language)),
+                        )
+                      }
+                      hitSlop={6}
+                      accessibilityLabel={tMobile(props.language, 'common.session.splitQueuedToNew')}
+                    >
+                      <Reicon name="squarePen" color={theme.colors.textSecondary} size={13} boxSize={16} />
                     </Pressable>
                   ) : null}
                   {qIdx > 0 && props.sessionId && !q.runId.startsWith('optimistic:') ? (
@@ -688,6 +702,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onRespondSwitchOffer={props.onRespondSwitchOffer}
           onUpdateQueuedMessage={props.onUpdateQueuedMessage}
           onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
+          onSplitQueuedToNewSession={props.onSplitQueuedToNewSession}
           onResumePausedQueue={props.onResumePausedQueue}
           onReorderQueuedMessages={props.onReorderQueuedMessages}
           onCancelRun={props.onCancelRun}
@@ -724,6 +739,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onOpenSchedule,
       props.onOpenTriggerDetail,
       props.onPromoteQueuedToSteer,
+      props.onSplitQueuedToNewSession,
       props.onResumePausedQueue,
       props.onReorderQueuedMessages,
       props.onRespondAttention,

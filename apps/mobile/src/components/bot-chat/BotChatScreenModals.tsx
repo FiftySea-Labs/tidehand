@@ -353,6 +353,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     loadBotConversation,
     listBotConversations,
     renameBotConversation,
+    regenerateBotSessionTitle,
     archiveBotConversation,
     setConversationPinned,
     exportConversationMarkdown,
@@ -479,6 +480,14 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
           await setConversationPinned(botId, sid, nextPinned);
         }}
         onRename={(sid, title) => (botId ? renameBotConversation(botId, sid, title) : undefined)}
+        onRegenerateTitle={
+          botId
+            ? async (sid) => {
+                await regenerateBotSessionTitle(botId, sid);
+                flashNotice(tMobile(language, 'common.session.titleRegenerated'), 'success');
+              }
+            : undefined
+        }
         onCompact={async (sid) => {
           if (!botId) return;
           await compactConversation(botId, sid);
@@ -487,12 +496,11 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onExport={async (sid) => {
           if (!botId) return;
           const exported = await exportConversationMarkdown(botId, sid);
-          if (exported?.markdown) {
-            await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
-              await Clipboard.setStringAsync(exported.markdown).catch(() => {});
-              flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
-            });
-          }
+          if (!exported?.markdown) return;
+          await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
+            await Clipboard.setStringAsync(exported.markdown).catch(() => {});
+            flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
+          });
         }}
         onSaveAsFlow={() => {
           setShowSessions(false);
@@ -1131,6 +1139,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         visible={showAttachSheet}
         language={language}
         locationEnabled={locationEnabled}
+        onNewConversation={canCreateSession ? onCreateSession : undefined}
         onClose={() => setShowAttachSheet(false)}
         onDismiss={handleModalDismissed}
         onPickAttachment={(kind) => {

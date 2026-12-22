@@ -38,6 +38,7 @@ export interface BotComposerProps {
   onSteer?: (text: string, attachmentIds: string[], options?: { voiceDictation?: true }) => ComposerSubmitResult;
   onStop: () => void;
   onNewConversation: () => void;
+  onSplitQueuedToNewSession?: (runId: string) => void;
   onCompact?: (focus?: string) => void;
   onTogglePlanMode?: () => void;
   compacting?: boolean;

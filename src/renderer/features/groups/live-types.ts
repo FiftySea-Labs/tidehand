@@ -1,4 +1,4 @@
-import type { MessageCardActionMeta } from '@tidehand/remote-protocol';
+import type { MessageCardActionMeta, SessionTitleSource } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, UiBlock } from '../../../shared/host';
 
 export type SidebarItemKind = 'bot' | 'group' | 'flow' | 'project';
@@ -67,6 +67,8 @@ export interface GroupSession {
   groupChatId: string;
   projectId?: string;
   title: string;
+  titleSource?: SessionTitleSource;
+  titleNaming?: boolean;
   ownerPrincipalId?: string;
   visibility?: 'private' | 'shared';
   nextSeq: number;

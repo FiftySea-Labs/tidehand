@@ -34,10 +34,12 @@ export const botChatScreenStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     zIndex: MOBILE_CHAT_CHROME_Z.floatingHeader,
   },
   headerEdgeControl: {
     zIndex: 2,
+    flexShrink: 0,
   },
   headerRightActions: {
     flexDirection: 'row',
@@ -51,12 +53,24 @@ export const botChatScreenStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  dualGlassCapsule: {
+    height: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  dualGlassHalfBtn: {
+    width: 38,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dualGlassDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 18,
+  },
   titlePillCenterLayer: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
+    flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 1,

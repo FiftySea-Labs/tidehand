@@ -22,7 +22,9 @@ import {
   type RemoteAclStore,
 } from '../../remote/acl';
 import type { Attachments } from '../attachments';
-import { digest, heading, id, optionalText, requestId, terminal, text } from '../common';
+import { DEFAULT_SESSION_TITLE, type SessionTitleSource } from '@tidehand/remote-protocol';
+import { digest, id, optionalText, requestId, terminal, text } from '../common';
+import { derivePlaceholderTitle, resolveForkLineageTitle } from '../session-title';
 import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
 import { queryActiveRuns } from '../../storage/indexed-queries';
@@ -159,7 +161,14 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
     const target = messages.find((msg) => msg.id === fromMessageId);
     if (!target) throw new HostError('MESSAGE_NOT_FOUND');
 
-    const title = optionalText(input.title, 'title', 120) ?? heading(`${source.title} (Fork)`, 'Forked conversation');
+    const explicitTitle = optionalText(input.title, 'title', 120);
+    const sameBotTitles = store
+      .list<Session>(STORE_TABLES.bot_sessions)
+      .filter((row) => row.botId === botId)
+      .map((row) => row.title);
+    const title =
+      explicitTitle ?? resolveForkLineageTitle(source.title, source.titleSource, sameBotTitles, DEFAULT_SESSION_TITLE);
+    const titleSource: SessionTitleSource = explicitTitle ? 'user' : 'fork_default';
     const now = Date.now();
     const slice = messages.filter((msg) => msg.seq <= target.seq);
     const forkedId = id();
@@ -252,6 +261,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       botId,
       ...(inheritedProjectId ? { projectId: inheritedProjectId } : {}),
       title,
+      titleSource,
       purpose: 'chat',
       ownerPrincipalId: forkOwner,
       visibility: 'private',
@@ -676,7 +686,25 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       delete nextTargetUser.location;
     }
     store.put<Message>(STORE_TABLES.messages, nextTargetUser);
-    bumpSessionHistoryEpoch(store, session, deps.now?.() ?? Date.now());
+    const isFirstUserMessage = !messages.some((msg) => msg.role === 'user' && msg.seq < targetUser.seq);
+    const sessionForEpoch =
+      isFirstUserMessage && session.titleSource !== 'user' && session.titleSource !== 'system_sync'
+        ? (() => {
+            const derived = derivePlaceholderTitle({
+              text: nextText,
+              attachmentNames: boundAttachments.map((a) => a.name),
+              locationLabel: preservedLocation?.label,
+              referencedFileNames: effectiveContextRefs.map((r) => r.label),
+              fallback: DEFAULT_SESSION_TITLE,
+            });
+            return {
+              ...session,
+              title: derived.title,
+              titleSource: (derived.title === DEFAULT_SESSION_TITLE ? 'default' : 'placeholder') as SessionTitleSource,
+            };
+          })()
+        : session;
+    bumpSessionHistoryEpoch(store, sessionForEpoch, deps.now?.() ?? Date.now());
     deps.onSessionReset?.(sessionId, botId);
     const output = { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
     store.put<ConversationRequest & { truncatedCount: number }>(STORE_TABLES.conversation_requests, {

@@ -653,7 +653,8 @@ export async function authorizeModelHandoffSwitch(params: {
     params.run.request.trigger === 'memory_review' ||
     params.run.request.trigger === 'memory_curation' ||
     params.run.request.trigger === 'flow_retrospective' ||
-    params.run.request.trigger === 'flow_builder'
+    params.run.request.trigger === 'flow_builder' ||
+    params.run.request.trigger === 'session_title'
   ) {
     throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
   }
@@ -882,7 +883,8 @@ export function resolveAttemptEffortAndRouting(params: {
       params.run.request.trigger === 'memory_review' ||
       params.run.request.trigger === 'memory_curation' ||
       params.run.request.trigger === 'flow_retrospective' ||
-      params.run.request.trigger === 'flow_builder');
+      params.run.request.trigger === 'flow_builder' ||
+      params.run.request.trigger === 'session_title');
   const effort = disallowPersistent ? clampAutomatedPersistentEffort(rawEffort, params.model.efforts) : rawEffort;
   const fastTier = params.selection.fast ? params.model.fastTier : undefined;
   const routing =
@@ -998,7 +1000,8 @@ export function resolveExplicitSwitchIntent(params: {
     !unattendedFailClosed &&
     run.request.trigger !== 'memory_review' &&
     run.request.trigger !== 'memory_curation' &&
-    run.request.trigger !== 'flow_retrospective';
+    run.request.trigger !== 'flow_retrospective' &&
+    run.request.trigger !== 'session_title';
   const allowMetadataExplicitSwitch =
     prepared.metadata?.explicitModelSwitch === true &&
     !subagentFallbackToBase &&
