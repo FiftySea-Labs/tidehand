@@ -19,6 +19,8 @@ export interface EffectiveMemoryLookupItem {
   tier: MemoryTier;
   pinned?: boolean;
   until?: string;
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
   updatedAt: number;
 }
 
@@ -73,6 +75,8 @@ export function searchEffectiveBotMemories(
       tier: effectiveTier(row),
       ...(row.pinned ? { pinned: true } : {}),
       ...(row.until ? { until: row.until } : {}),
+      ...(row.ownerPrincipalId ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
+      ...(row.visibility ? { visibility: row.visibility } : {}),
       updatedAt: row.updatedAt,
     };
     if (
@@ -115,6 +119,8 @@ export function listEffectiveBotMemoriesPage(
       tier: effectiveTier(row),
       ...(row.pinned ? { pinned: true } : {}),
       ...(row.until ? { until: row.until } : {}),
+      ...(row.ownerPrincipalId ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
+      ...(row.visibility ? { visibility: row.visibility } : {}),
       updatedAt: row.updatedAt,
     };
     if (

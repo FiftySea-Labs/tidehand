@@ -130,7 +130,14 @@ export function applyPreviewSaveDeviceAcl(
       version: (existing?.version ?? 0) + 1,
       displayName: params.savePrincipal.displayName,
       preset: params.savePrincipal.preset,
-      bots: { defaultMode: 'none', grants: params.savePrincipal.bots.grants, canCreateDedicatedBot: false },
+      bots: {
+        defaultMode: 'none',
+        grants: params.savePrincipal.bots.grants,
+        canCreateDedicatedBot: params.savePrincipal.bots.canCreateDedicatedBot === true,
+        ...(params.savePrincipal.bots.maxDedicatedBots !== undefined
+          ? { maxDedicatedBots: params.savePrincipal.bots.maxDedicatedBots }
+          : {}),
+      },
       ...(params.savePrincipal.groups
         ? { groups: { defaultMode: 'none' as const, grants: params.savePrincipal.groups.grants } }
         : {}),
@@ -138,6 +145,10 @@ export function applyPreviewSaveDeviceAcl(
         defaultMode: 'none',
         grants: params.savePrincipal.flows.grants,
         canToggleSchedules: params.savePrincipal.flows.canToggleSchedules,
+        canManagePersonalSchedules: params.savePrincipal.flows.canManagePersonalSchedules === true,
+        ...(params.savePrincipal.flows.maxPersonalSchedules !== undefined
+          ? { maxPersonalSchedules: params.savePrincipal.flows.maxPersonalSchedules }
+          : {}),
       },
       ...(params.savePrincipal.projects
         ? {

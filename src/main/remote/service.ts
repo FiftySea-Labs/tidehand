@@ -23,6 +23,7 @@ import { HostError, type Data, type Handler, type Store, type WebhookPublicRelay
 import { createLogger } from '../diagnostics/logger';
 import {
   createRemoteAclStore,
+  detectHighRiskCapabilityElevations,
   listLocalAclTargets,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
@@ -1192,7 +1193,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
 
     'remote.savePrincipal': (input) => {
       if (!input || typeof input !== 'object') throw new HostError('INVALID_INPUT');
-      const saved = aclStore.savePrincipal(input as unknown as SavePrincipalInput);
+      const saveInput = input as unknown as SavePrincipalInput;
+      const prev =
+        typeof saveInput.id === 'string' && saveInput.id.trim()
+          ? aclStore.getPrincipal(saveInput.id.trim())
+          : undefined;
+      const saved = aclStore.savePrincipal(saveInput);
       options.gateway.notifyAclChanged(saved.id);
       audit.record({
         deviceId: 'host',
@@ -1201,6 +1207,16 @@ export function createRemoteService(options: RemoteServiceOptions) {
         summary: `Updated Host ACL policy for ${saved.displayName} (v${saved.version})`,
         outcome: 'ok',
       });
+      for (const elevation of detectHighRiskCapabilityElevations(prev, saved)) {
+        audit.record({
+          deviceId: 'host',
+          deviceName: 'Mac Host',
+          event: 'acl.high_risk_granted',
+          action: elevation.capability,
+          summary: `[Tier ${elevation.tier}] ${elevation.summary} for ${saved.displayName}`,
+          outcome: 'ok',
+        });
+      }
       notifyChange();
       return saved;
     },

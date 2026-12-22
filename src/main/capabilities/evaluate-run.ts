@@ -9,7 +9,13 @@ import {
 } from '../policy/trusted-policy';
 import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../policy/workspace-scope';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../integrations/computer-use';
-import { isRunMemoryAllowed, type PrincipalAclPolicy } from '../remote/acl';
+import {
+  isNonOwnerTrustedAllowed,
+  isRunMemoryAllowed,
+  resolveEffectiveShellAccess,
+  resolveEffectiveSkillAccess,
+  type PrincipalAclPolicy,
+} from '../remote/acl';
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
 
 const COMPUTER_USE_OPTOUTS_TABLE = 'computer_use_optouts';
@@ -136,14 +142,24 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat,
+    allowNonOwnerTrusted: isNonOwnerTrustedAllowed(principalPolicy),
   });
 
   const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
   const entity = store.get<Item & { allowShell?: boolean }>(entityTable, run.request.executor.id);
+  const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const allowShell =
-    !isReadOnlyRun && !nonOwner && !isGroupChannel && isShellAllowed(run.request.executor.kind, entity);
+    !isReadOnlyRun &&
+    !isGroupChannel &&
+    isShellAllowed(run.request.executor.kind, entity) &&
+    (!nonOwner || shellAccess === 'sandboxed' || shellAccess === 'unsandboxed');
 
   const memoryAllowed = isRunMemoryAllowed(run, principalPolicy);
+  const skillAccess = resolveEffectiveSkillAccess(principalPolicy);
+  const canManagePersonalSchedules =
+    !nonOwner ||
+    principalPolicy?.flows.canManagePersonalSchedules === true ||
+    principalPolicy?.capabilities.entityManagement?.schedules === true;
   const allowBrowser = !nonOwner || principalPolicy?.capabilities.allowHostMcpAndCua === true;
   const allowHostMcpAndCua = !isGroupChannel && allowBrowser;
 
@@ -177,6 +193,8 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     memoryAllowed,
     allowHostMcpAndCua,
     allowBrowser,
+    skillAccess,
+    canManagePersonalSchedules,
     browserEnabled,
     browserProfileAvailable,
     computerUse,

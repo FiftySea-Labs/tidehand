@@ -19,13 +19,7 @@ import {
 } from '../policy/schedule-readiness';
 import { isShellAllowed } from '../policy/shell-policy';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
-import {
-  getBotGrantMode,
-  getFlowGrantMode,
-  isBotWritable,
-  isOwnerPolicy,
-  type PrincipalAclPolicy,
-} from '../remote/acl';
+import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { nextPoint } from '../schedules/calendar';
 import { resolveValidatedScheduleEndAt } from '../schedules/end-time-and-cleanup';
 import { listUnifiedScheduleOccurrences } from '../schedules/occurrence-history';
@@ -33,7 +27,11 @@ import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/appro
 import type { Flows } from './flows';
 import { executeScheduleComplete } from './schedule-complete-tool';
 import {
+  assertNonOwnerFlowScheduleTarget,
+  assertNonOwnerPersonalScheduleQuota,
   assertWritableRule,
+  canNonOwnerMutateSchedules,
+  canNonOwnerToggleRule,
   formatOccurrenceWithRun,
   getActiveRule,
   isCrossObjectScheduleRule,
@@ -47,6 +45,7 @@ import {
   resolveScheduleRule,
   resolveTargetMeta,
   resolveTimingWithDefaults,
+  selectNonOwnerScheduleSpecs,
   stripStaleTimingFields,
   type ScheduleOccurrenceRecord,
   type ScheduleRuleRecord,
@@ -134,12 +133,15 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
   }
   if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
-    // SEC-01: Non-owner runs never get schedule_create / schedule_update / schedule_delete.
-    const specs: BuiltinToolSpec[] = [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
-    if (principalPolicy.flows.canToggleSchedules) {
-      specs.push(SCHEDULE_SET_ENABLED_SPEC);
-    }
-    return specs;
+    return selectNonOwnerScheduleSpecs(principalPolicy, isInteractiveBotMessage(run), {
+      list: SCHEDULE_LIST_SPEC,
+      get: SCHEDULE_GET_SPEC,
+      create: SCHEDULE_CREATE_SPEC,
+      update: SCHEDULE_UPDATE_SPEC,
+      setEnabled: SCHEDULE_SET_ENABLED_SPEC,
+      del: SCHEDULE_DELETE_SPEC,
+      runNow: SCHEDULE_RUN_NOW_SPEC,
+    });
   }
   if (isInteractiveBotMessage(run)) {
     return [...ALL_SCHEDULE_SPECS];
@@ -274,13 +276,12 @@ export async function executeScheduleTool(
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
-  if (
-    nonOwner &&
-    (name === SCHEDULE_CREATE_SPEC.name ||
-      name === SCHEDULE_UPDATE_SPEC.name ||
-      name === SCHEDULE_DELETE_SPEC.name ||
-      name === SCHEDULE_RUN_NOW_SPEC.name)
-  ) {
+  const isMutatingScheduleTool =
+    name === SCHEDULE_CREATE_SPEC.name ||
+    name === SCHEDULE_UPDATE_SPEC.name ||
+    name === SCHEDULE_DELETE_SPEC.name ||
+    name === SCHEDULE_RUN_NOW_SPEC.name;
+  if (nonOwner && !canNonOwnerMutateSchedules(principalPolicy) && isMutatingScheduleTool) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
@@ -421,8 +422,12 @@ export async function executeScheduleTool(
         targetLabel = typeof targetBot.name === 'string' ? `BOT · ${targetBot.name}` : `BOT · ${targetBot.id}`;
       } else {
         if (input.bindToCurrentSession !== false && typeof run.request.target.sessionId === 'string') {
-          const session = store.get('bot_sessions', run.request.target.sessionId);
-          if (session && session.botId === botId && session.archived !== true && session.deleted !== true) {
+          const session = store.get<
+            Item & { botId?: string; archived?: boolean; deleted?: boolean; ownerPrincipalId?: string }
+          >('bot_sessions', run.request.target.sessionId);
+          const sessionOwner = session?.ownerPrincipalId?.trim() || 'owner';
+          const canBind = !nonOwner || (Boolean(principalPolicy?.id) && sessionOwner === principalPolicy!.id);
+          if (canBind && session && session.botId === botId && session.archived !== true && session.deleted !== true) {
             sessionId = run.request.target.sessionId;
           }
         }
@@ -436,6 +441,7 @@ export async function executeScheduleTool(
           reason: 'mode="flow" requires an active flowId from list_flows',
         });
       }
+      if (nonOwner) assertNonOwnerFlowScheduleTarget(principalPolicy, input.flowId);
       targetFlow = flows.active(input.flowId);
       validatedInput = flows.prepareInput(targetFlow, input.input ?? {});
       targetId = targetFlow.id;
@@ -534,10 +540,12 @@ export async function executeScheduleTool(
     intent();
     const canonicalOwner: ObjectRef = { kind: mode, id: targetId };
     const createdByCaller = canonicalOwner.kind !== 'bot' || canonicalOwner.id !== botId;
+    if (nonOwner) assertNonOwnerPersonalScheduleQuota(store, principalPolicy);
     const rule: ScheduleRuleRecord = {
       id: randomUUID(),
       version: 1,
       owner: canonicalOwner,
+      ...(nonOwner && principalPolicy?.id ? { ownerPrincipalId: principalPolicy.id } : {}),
       ...(createdByCaller ? { createdBy: { kind: 'bot', id: botId } } : {}),
       name: input.name,
       mode,
@@ -796,6 +804,7 @@ export async function executeScheduleTool(
       id: latest.id,
       version: latest.version + 1,
       owner: latest.owner,
+      ...(latest.ownerPrincipalId ? { ownerPrincipalId: latest.ownerPrincipalId } : {}),
       ...(latest.createdBy ? { createdBy: latest.createdBy } : {}),
       name: nextName,
       mode: latest.mode,
@@ -865,16 +874,11 @@ export async function executeScheduleTool(
     const existing = resolved.rule;
     if (principalPolicy && nonOwner) {
       if (
-        !principalPolicy.flows.canToggleSchedules ||
-        !isScheduleAccessibleToPrincipal(store, existing, principalPolicy)
+        !isScheduleAccessibleToPrincipal(store, existing, principalPolicy) ||
+        !canNonOwnerToggleRule(principalPolicy, existing)
       ) {
         throw new HostError('ACL_FORBIDDEN', { toolName: name });
       }
-      const targetWritable =
-        existing.mode === 'flow'
-          ? getFlowGrantMode(principalPolicy, existing.targetId) === 'run'
-          : isBotWritable(getBotGrantMode(principalPolicy, existing.targetId));
-      if (!targetWritable) throw new HostError('ACL_FORBIDDEN', { toolName: name });
     }
     assertWritableRule(run, existing, name, principalPolicy);
     if (resolved.deleted) {

@@ -113,12 +113,14 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
       executorKind === 'bot' && sessionId
         ? store.get<Item & { planMode?: boolean }>(STORE_TABLES.bot_sessions, sessionId)?.planMode === true
         : false;
+    const runPolicy = resolveRunPolicy(run);
     const trustedOwnerFlow =
       executorKind === 'flow' &&
       isTrustedOwnerBypass(permissionPolicy, {
         isGroupChannel: isExternalGroupChannel(run),
-        nonOwnerRun: isNonOwnerRun(run, resolveRunPolicy(run)),
+        nonOwnerRun: isNonOwnerRun(run, runPolicy),
         isNativeGroupChat: isNativeGroupChatRun(run),
+        allowNonOwnerTrusted: runPolicy?.capabilities.allowTrustedMode === true,
       });
     return {
       permissionPolicy,

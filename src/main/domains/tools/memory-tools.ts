@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
-import { isRunMemoryAllowed, isRunSessionHistoryAllowed } from '../../remote/acl';
+import {
+  canMutateMemoryRecord,
+  canReadMemoryRecord,
+  getBotGrantMode,
+  isOwnerPolicy,
+  isRunMemoryAllowed,
+  isRunSessionHistoryAllowed,
+} from '../../remote/acl';
 import type { Bots } from '../bots';
 import { formatMemoryReadPreview, recordRunMemoryReads } from '../bots/memory-read-collector';
 import type { readBotSessionHistory } from '../bots/session-history';
@@ -182,7 +189,11 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, memorySearchSchema, input, MEMORY_SEARCH_SPEC.inputSchema);
     intent();
-    const res = memory.searchEffective(botId, parsed.query, parsed.limit);
+    const rawRes = memory.searchEffective(botId, parsed.query, parsed.limit);
+    const res =
+      runPolicy && !isOwnerPolicy(runPolicy)
+        ? { ...rawRes, memories: rawRes.memories.filter((item) => canReadMemoryRecord(runPolicy, botId, item)) }
+        : rawRes;
     if (canRecordMemoryReads && res.memories.length > 0) {
       recordRunMemoryReads(
         execution.run.id,
@@ -205,7 +216,11 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, memoryListSchema, input, MEMORY_LIST_SPEC.inputSchema);
     intent();
-    const res = memory.listEffectivePage(botId, parsed.cursor, parsed.limit);
+    const rawRes = memory.listEffectivePage(botId, parsed.cursor, parsed.limit);
+    const res =
+      runPolicy && !isOwnerPolicy(runPolicy)
+        ? { ...rawRes, memories: rawRes.memories.filter((item) => canReadMemoryRecord(runPolicy, botId, item)) }
+        : rawRes;
     if (canRecordMemoryReads && res.memories.length > 0) {
       recordRunMemoryReads(
         execution.run.id,
@@ -239,14 +254,40 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
       : [];
     const sourceRefs = userMsgId ? [userMsgId] : historyIds.slice(-1);
     const existingTarget = parsed.targetMemoryId
-      ? store.get<Item & { botId?: string; userEdited?: boolean; pinned?: boolean }>('memories', parsed.targetMemoryId)
+      ? store.get<
+          Item & {
+            botId?: string;
+            userEdited?: boolean;
+            pinned?: boolean;
+            ownerPrincipalId?: string;
+            visibility?: 'private' | 'shared';
+          }
+        >('memories', parsed.targetMemoryId)
       : undefined;
+    if (
+      existingTarget &&
+      runPolicy &&
+      !isOwnerPolicy(runPolicy) &&
+      !canMutateMemoryRecord(runPolicy, botId, existingTarget)
+    ) {
+      throw new HostError('MEMORY_NOT_FOUND');
+    }
     const targetProtectedFromDirectEdit =
       existingTarget?.botId === botId && (existingTarget.userEdited === true || existingTarget.pinned === true);
-    const directApply = !targetProtectedFromDirectEdit && ctx.directApplyAllowed;
+    const ownerPidForWrite = runPolicy && !isOwnerPolicy(runPolicy) ? runPolicy.id : undefined;
+    // Scoped non-owner members (`member_isolated`, or `dedicated_only` on their own dedicated BOT)
+    // persist directly into their isolated `ownerPrincipalId` memory slot rather than into Owner's candidate review queue.
+    const memberPersonalDirectWrite = Boolean(
+      ownerPidForWrite &&
+        runPolicy &&
+        (runPolicy.capabilities.memoryAccess === 'member_isolated' ||
+          (runPolicy.capabilities.memoryAccess === 'dedicated_only' &&
+            getBotGrantMode(runPolicy, botId) === 'dedicated')),
+    );
+    const directApply = !targetProtectedFromDirectEdit && (ctx.directApplyAllowed || memberPersonalDirectWrite);
     intent();
     if (directApply) {
-      const saved = memory.saveDirect(botId, parsed, sourceRefs);
+      const saved = memory.saveDirect(botId, parsed, sourceRefs, ownerPidForWrite);
       const controlAction = !saved.duplicate
         ? controlActions?.record({
             runId: execution.run.id,
@@ -304,6 +345,9 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, forgetMemorySchema, input, FORGET_MEMORY_SPEC.inputSchema);
     const existing = memory.get(botId, parsed.memoryId);
+    if (runPolicy && !isOwnerPolicy(runPolicy) && !canMutateMemoryRecord(runPolicy, botId, existing)) {
+      throw new HostError('MEMORY_NOT_FOUND');
+    }
     const forgetDecision = evaluateToolApprovalPolicy({
       approvalTier: FORGET_MEMORY_SPEC.approvalTier,
       ctx,

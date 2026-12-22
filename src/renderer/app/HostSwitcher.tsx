@@ -74,10 +74,12 @@ export function HostSwitcher(props: {
   }
 
   function roleTag(entry: RemoteHostPublicEntry): string {
-    const preset = entry.effectiveAcl?.preset;
-    if (preset === 'family') return t('desktop.nav.family');
-    if (preset === 'viewer') return t('common.state.readOnly');
-    return t('desktop.nav.owner');
+    const acl = entry.effectiveAcl;
+    if (!acl || acl.isOwner || acl.preset === 'owner') return t('desktop.nav.owner');
+    if (acl.preset === 'collaborator') return t('desktop.settingsRemote.presetCollaborator');
+    if (acl.preset === 'viewer') return t('common.state.readOnly');
+    if (acl.preset === 'custom') return t('desktop.settingsGeneral.custom');
+    return t('desktop.nav.family');
   }
 
   function routeTag(entry: RemoteHostPublicEntry): string {

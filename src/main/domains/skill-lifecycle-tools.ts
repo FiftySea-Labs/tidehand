@@ -38,7 +38,9 @@ import {
   managedSkillsRoot,
   validateCompanionRelativePath,
 } from './skill-source-guard';
-import type { PrincipalAclPolicy } from '../remote/acl';
+import { resolveEffectiveSkillAccess, type PrincipalAclPolicy } from '../remote/acl';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { enforceNonOwnerSkillRead } from './skill-safety';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
@@ -333,17 +335,37 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
-  // -------------------------------------------------------------------------
-  // read_skill (L0 read-only; owner-only progressive disclosure for BOTs and Flows)
-  // -------------------------------------------------------------------------
+  const skillAccess = resolveEffectiveSkillAccess(principalPolicy);
+  const denySkillRead = (): never => {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  };
+  const guardNonOwnerRead = (skillId: string, skillRoot: string, isWorkspace: boolean) =>
+    enforceNonOwnerSkillRead({
+      store,
+      capabilityRefsTable: STORE_TABLES.capability_refs,
+      nonOwnerRun,
+      isGroupChannel: isExternalGroupChannel(run),
+      skillAccess,
+      executor: run.request.executor,
+      skillId,
+      skillRoot,
+      isSystem: isSystemSkillId(skillId),
+      isWorkspace,
+      isWorkspaceTrusted: skills.isExecutorWorkspaceSkillTrusted(run.request.executor),
+      deny: denySkillRead,
+    });
+
+  // read_skill (L0 read-only progressive disclosure)
   if (name === READ_SKILL_SPEC.name) {
-    // SEC-03: Non-owner principals and external IM group chats may never read host local skills.
-    if (nonOwnerRun || isExternalGroupChannel(run)) {
-      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    }
+    if (isExternalGroupChannel(run) || (nonOwnerRun && skillAccess === 'none')) denySkillRead();
     const parsed = parseToolArguments(name, readSkillSchema, input, READ_SKILL_SPEC.inputSchema);
     const isInteractiveOwnerBot =
       run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
+    if (nonOwnerRun) {
+      const target = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor, { includeOptedOut: false });
+      if (!target) denySkillRead();
+      guardNonOwnerRead(target!.id, target!.root ?? '', isWorkspaceSkillId(parsed.skillId));
+    }
 
     if (isSystemSkillId(parsed.skillId) || isWorkspaceSkillId(parsed.skillId)) {
       const isSystem = isSystemSkillId(parsed.skillId);
@@ -463,23 +485,15 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     };
   }
 
-  // -------------------------------------------------------------------------
-  // read_skill_file (L0 read-only; bounded companion file reader inside skill.root)
-  // -------------------------------------------------------------------------
+  // read_skill_file (L0 read-only companion file reader inside skill.root)
   if (name === READ_SKILL_FILE_SPEC.name) {
-    // SEC-03: Non-owner principals and external IM group chats may never read host or workspace skill companion files.
-    if (nonOwnerRun || isExternalGroupChannel(run)) {
-      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    }
+    if (isExternalGroupChannel(run) || (nonOwnerRun && skillAccess === 'none')) denySkillRead();
     const parsed = parseToolArguments(name, readSkillFileSchema, input, READ_SKILL_FILE_SPEC.inputSchema);
     const isInteractiveOwnerBot =
       run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
-    const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor, {
-      includeOptedOut: true,
-    });
-    if (!resolved) {
-      throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
-    }
+    const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor, { includeOptedOut: true });
+    if (!resolved) throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
+    guardNonOwnerRead(resolved.id, resolved.root ?? '', resolved.origin === 'workspace');
     if (!isInteractiveOwnerBot && (!resolved.enabled || skills.isOptedOut(run.request.executor, resolved.id))) {
       throw new HostError('SKILL_UNAVAILABLE', { skillId: resolved.id, reason: 'SKILL_OPTED_OUT' });
     }

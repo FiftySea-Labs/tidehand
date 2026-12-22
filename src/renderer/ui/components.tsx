@@ -39,6 +39,7 @@ export function Action(
     danger?: boolean;
     disabled?: boolean;
     autoFocus?: boolean;
+    'data-testid'?: string;
     onClick?: (event: MouseEvent) => void;
   }>,
 ) {
@@ -50,6 +51,7 @@ export function Action(
       }
       disabled={props.disabled}
       autofocus={props.autoFocus}
+      data-testid={props['data-testid']}
       onClick={props.onClick}
     >
       <Show when={props.icon}>{(icon) => <Icon name={icon()} />}</Show>

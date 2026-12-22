@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { getAclPresetLabel } from '../security/aclPermissions';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectDirResponse } from './projectClient';
 import { MobileProjectDirectoryPickerContent } from './MobileProjectDirectoryPickerSheet';
@@ -172,7 +173,7 @@ export function MobileProjectSharingPanel(props: {
             <View style={styles.memberHead}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.name, { color: c.text }]}>{m.displayName}</Text>
-                <Text style={[styles.meta, { color: c.muted }]}>{m.preset}</Text>
+                <Text style={[styles.meta, { color: c.muted }]}>{getAclPresetLabel(m.preset, language)}</Text>
               </View>
               <Pressable
                 disabled={savingId === m.principalId}

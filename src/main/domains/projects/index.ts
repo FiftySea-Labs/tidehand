@@ -30,9 +30,12 @@ import {
 } from '../../policy/project-scope';
 import {
   createRemoteAclStore,
+  getBotGrantMode,
   getProjectExcludedSubdirs,
   getProjectGrantMode,
+  isBotReadable,
   isProjectCollaborator,
+  isProjectManager,
   OWNER_PRINCIPAL_ID,
   type RemoteAclStore,
 } from '../../remote/acl';
@@ -224,6 +227,26 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     debounceMs: options.indexerDebounceMs,
     now: nowFn,
   });
+
+  function assertProjectManagerDirectOrigin(input: Data, projectId: string): string {
+    const origin = input.origin as Data | undefined;
+    const principalId =
+      origin && typeof origin.principalId === 'string' && origin.principalId.trim()
+        ? origin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    const source = origin && typeof origin.source === 'string' ? origin.source : '';
+    if (source === 'schedule' || source === 'watcher' || source === 'webhook' || source === 'channel') {
+      throw new HostError('ORIGIN_NOT_ALLOWED', {
+        reason:
+          'Automated schedules, watchers, webhooks, and external channels cannot mutate project boundaries or approvals.',
+      });
+    }
+    if (principalId === OWNER_PRINCIPAL_ID) return principalId;
+    if (!isProjectManager(getProjectGrantMode(aclStore.resolvePolicy(principalId), projectId))) {
+      throw new HostError('FORBIDDEN', { reason: 'Project management access is required for this action.' });
+    }
+    return principalId;
+  }
 
   // Hydrate persisted user-imported Scenario Packs into the process registry.
   for (const row of store.list<InstalledScenarioPackRecord>(STORE_TABLES.installed_scenario_packs)) {
@@ -465,14 +488,23 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
   }
 
   function updateProject(input: Data): ProjectRecord {
-    assertOwnerDirectOrigin(input);
     const projectId = text(input.projectId ?? input.id, 'projectId', 200);
+    const principalId = assertProjectManagerDirectOrigin(input, projectId);
+    const isOwner = principalId === OWNER_PRINCIPAL_ID;
     const current = get(projectId);
     if (input.expectedVersion !== undefined) {
       version(current, input.expectedVersion);
     }
 
     const patch = (input.patch && typeof input.patch === 'object' ? input.patch : input) as Data;
+    if (!isOwner) {
+      if (Object.hasOwn(patch, 'extraReadPaths') || Object.hasOwn(input, 'extraReadPaths')) {
+        throw new HostError('FORBIDDEN', { field: 'extraReadPaths' });
+      }
+      if (Object.hasOwn(patch, 'immutableDirs') || Object.hasOwn(input, 'immutableDirs')) {
+        throw new HostError('FORBIDDEN', { field: 'immutableDirs' });
+      }
+    }
     const nextName =
       patch.name !== undefined
         ? text(patch.name, 'name', MAX_PROJECT_NAME_CHARS).replace(/\s+/g, ' ').trim()
@@ -485,6 +517,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
         : current.extraReadPaths;
     const nextLeadBotId = patch.leadBotId !== undefined ? text(patch.leadBotId, 'leadBotId', 200) : current.leadBotId;
     if (!store.get(STORE_TABLES.bots, nextLeadBotId)) {
+      throw new HostError('BOT_NOT_FOUND', { botId: nextLeadBotId });
+    }
+    if (!isOwner && !isBotReadable(getBotGrantMode(aclStore.resolvePolicy(principalId), nextLeadBotId))) {
       throw new HostError('BOT_NOT_FOUND', { botId: nextLeadBotId });
     }
 
@@ -549,8 +584,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
   }
 
   function linkOrUnlinkEntity(input: Data, mode: 'link' | 'unlink'): ProjectRecord {
-    assertOwnerDirectOrigin(input);
     const projectId = text(input.projectId, 'projectId', 200);
+    assertProjectManagerDirectOrigin(input, projectId);
     const entityKind = text(input.entityKind ?? input.kind, 'entityKind', 32) as ProjectEntityKind;
     const entityId = text(input.entityId, 'entityId', 200);
     if (entityKind !== 'bot' && entityKind !== 'group' && entityKind !== 'flow') {
@@ -653,8 +688,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
   function approveAutomation(
     input: Data,
   ): ProjectAutomationConsentRecord & { materializedId?: string; materializedKind?: 'schedule' | 'watcher' } {
-    const principalId = assertOwnerDirectOrigin(input);
     const projectId = text(input.projectId, 'projectId', 200);
+    const principalId = assertProjectManagerDirectOrigin(input, projectId);
     const automationKey = text(input.automationKey ?? input.key, 'automationKey', 160);
     const expectedSha256 = text(input.sha256, 'sha256', 128);
     const project = get(projectId);
@@ -799,8 +834,8 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
     'projects.create': (input) => ({ project: createProject(input) }),
     'projects.update': (input) => ({ project: updateProject(input) }),
     'projects.archive': (input) => {
-      assertOwnerDirectOrigin(input);
       const projectId = text(input.projectId ?? input.id, 'projectId', 200);
+      assertProjectManagerDirectOrigin(input, projectId);
       const current = get(projectId);
       const archived = input.archived !== false;
       const updated: ProjectRecord = {
@@ -833,8 +868,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       return readProjectMemoryFile(project.rootPath, fileName);
     },
     'projects.memory.put': (input) => {
-      assertOwnerDirectOrigin(input);
-      const project = get(text(input.projectId, 'projectId', 200));
+      const projectId = text(input.projectId, 'projectId', 200);
+      assertProjectManagerDirectOrigin(input, projectId);
+      const project = get(projectId);
       const fileName = optionalText(input.fileName, 'fileName', 160);
       const content = typeof input.content === 'string' ? input.content : '';
       const expectedSha256 = optionalText(input.expectedSha256, 'expectedSha256', 128);
@@ -850,8 +886,9 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       return res;
     },
     'projects.memory.delete': (input) => {
-      assertOwnerDirectOrigin(input);
-      const project = get(text(input.projectId, 'projectId', 200));
+      const projectId = text(input.projectId, 'projectId', 200);
+      assertProjectManagerDirectOrigin(input, projectId);
+      const project = get(projectId);
       const fileName = text(input.fileName, 'fileName', 160);
       projectWatcher.markInternalWrite(project.id, `.tidehand/memory/${fileName}`);
       const res = deleteProjectMemoryFile(project, fileName, { isOwnerUiEdit: true });
@@ -862,6 +899,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       store,
       getProject: get,
       assertOwnerDirectOrigin,
+      assertProjectManagerDirectOrigin,
       resolveCallerAccess,
       nowFn,
       markInternalWrite: (projectId, relPath) => projectWatcher.markInternalWrite(projectId, relPath),
@@ -937,6 +975,7 @@ export function createProjectsDomain(store: Store, options: CreateProjectsDomain
       getProject: get,
       resolveCallerAccess,
       assertOwnerDirectOrigin,
+      assertProjectManagerDirectOrigin,
       nowFn,
       notify,
       trashItem: options.trashItem,

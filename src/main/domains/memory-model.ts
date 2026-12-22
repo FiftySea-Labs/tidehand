@@ -44,6 +44,8 @@ export type Memory = Item & {
   tier?: MemoryTier;
   enabled: boolean;
   status?: MemoryStatus;
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
   userEdited?: boolean;
   pinned?: boolean;
   pinnedAt?: number;
@@ -60,6 +62,97 @@ export type Memory = Item & {
   createdAt?: number;
   updatedAt: number;
 };
+
+export function resolveMemoryOwnerFromInput(
+  input: Record<string, unknown>,
+  previous?: Pick<Memory, 'ownerPrincipalId' | 'visibility'>,
+): { ownerPrincipalId?: string; visibility?: 'private' | 'shared' } {
+  const originPid =
+    typeof (input.origin as { principalId?: unknown } | undefined)?.principalId === 'string'
+      ? String((input.origin as { principalId: string }).principalId).trim()
+      : '';
+  const ownerPrincipalId =
+    previous?.ownerPrincipalId?.trim() || (originPid && originPid !== 'owner' ? originPid : undefined);
+  const visibility: 'private' | 'shared' | undefined =
+    ownerPrincipalId && ownerPrincipalId !== 'owner'
+      ? 'private'
+      : previous?.visibility === 'shared'
+        ? 'shared'
+        : undefined;
+  return {
+    ...(ownerPrincipalId ? { ownerPrincipalId } : {}),
+    ...(visibility ? { visibility } : {}),
+  };
+}
+
+export function buildVisibilityUpdatedMemory(row: Memory, rawVisibility: unknown, nowMs: number): Memory {
+  if (row.ownerPrincipalId && row.ownerPrincipalId !== 'owner') {
+    throw new HostError('ACL_FORBIDDEN', { reason: 'ONLY_OWNER_MEMORY_SHAREABLE' });
+  }
+  return {
+    ...row,
+    visibility: rawVisibility === 'shared' ? 'shared' : 'private',
+    version: row.version + 1,
+    updatedAt: nowMs,
+  };
+}
+
+export function matchesMemoryOwnerScope(row: Pick<Memory, 'ownerPrincipalId'>, ownerPrincipalId?: string): boolean {
+  return (row.ownerPrincipalId?.trim() || 'owner') === (ownerPrincipalId?.trim() || 'owner');
+}
+
+export function isActiveEssentialForOwner(row: Memory, botId: string, ownerPrincipalId?: string): boolean {
+  return (
+    row.botId === botId &&
+    matchesMemoryOwnerScope(row, ownerPrincipalId) &&
+    effectiveStatus(row) === 'active' &&
+    effectiveTier(row) === 'essential'
+  );
+}
+
+export function findActiveDuplicateMemory(
+  rows: readonly Memory[],
+  botId: string,
+  ownerPrincipalId: string | undefined,
+  normalizedText: string,
+): Memory | undefined {
+  return rows
+    .map(normalizeMemoryRecord)
+    .find(
+      (row) =>
+        row.botId === botId &&
+        matchesMemoryOwnerScope(row, ownerPrincipalId) &&
+        effectiveStatus(row) === 'active' &&
+        row.text.trim().toLowerCase() === normalizedText,
+    );
+}
+
+export function buildMemberScopedMemoryBudget(
+  snap: {
+    items: Memory[];
+    allEssentialItems: Memory[];
+    essentialLimit: number;
+    pinnedLimit: number;
+  },
+  originPrincipalId: string,
+) {
+  const ownItems = snap.items.filter((r) => matchesMemoryOwnerScope(r, originPrincipalId));
+  const ownEssentials = snap.allEssentialItems.filter((r) => matchesMemoryOwnerScope(r, originPrincipalId));
+  const ownPinned = ownEssentials.filter((r) => r.pinned === true);
+  return {
+    essentialBytes: byteLengthOfMemories(ownEssentials),
+    essentialLimit: snap.essentialLimit,
+    essentialCount: ownEssentials.length,
+    pinnedBytes: byteLengthOfMemories(ownPinned),
+    pinnedLimit: snap.pinnedLimit,
+    pinnedCount: ownPinned.length,
+    expiredActiveCount: 0,
+    retiredCount: 0,
+    searchableCount: ownItems.length - ownEssentials.length,
+    totalActiveCount: ownItems.length,
+    latestUndoableBatch: null,
+  };
+}
 
 export type MemoryRevision = Memory & { memoryId: string };
 

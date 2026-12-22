@@ -40,6 +40,7 @@ import { unregisterHostSealedPush } from '../../features/notifications/pushRegis
 import type { createMobileHostManager } from '../../features/security/hostManager';
 import { loadMobileTestRelayEnv, resolveMobileEffectiveRelayUrl } from '../../features/testing/testEnvironment';
 import { useHostUpdateStore } from '../../features/updates/hostUpdateStore';
+import { canManageHostUpdatesOnHost } from '../../features/security/aclPermissions';
 import { currentMobileI18n } from '../../i18n';
 import { useAttentionStore } from '../../stores/remoteStores';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
@@ -407,7 +408,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             })}`,
             { id: `host-update-result:${profile.hostId}` },
           );
-          if (conn.ready.effectiveAcl?.isOwner && conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)) {
+          if (
+            canManageHostUpdatesOnHost(conn.ready.effectiveAcl) &&
+            conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)
+          ) {
             void conn.rpc
               .invoke<unknown>('hostUpdates.getState', {})
               .then((raw) => {
@@ -423,7 +427,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             })}`,
             { id: `host-update-result:${profile.hostId}` },
           );
-          if (conn.ready.effectiveAcl?.isOwner && conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)) {
+          if (
+            canManageHostUpdatesOnHost(conn.ready.effectiveAcl) &&
+            conn.rpc.hasNegotiatedCapability(HOST_UPDATE_CAPABILITY)
+          ) {
             void conn.rpc
               .invoke<unknown>('hostUpdates.getState', {})
               .then((raw) => {

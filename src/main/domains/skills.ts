@@ -29,7 +29,8 @@ import type { CapabilitySnapshot } from '../capabilities/registry';
 import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../context/segments';
 import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { readBoundedFile, within } from '../platform/safe-fs';
-import { resolveEffectiveRunPolicy, type RemoteAclStore } from '../remote/acl';
+import { resolveEffectiveRunPolicy, resolveEffectiveSkillAccess, type RemoteAclStore } from '../remote/acl';
+import { buildExecutorSkillEntries, resolveNonOwnerSkillCandidates } from './skill-safety';
 import { isExternalGroupChannel, isNonOwnerRun } from '../policy/trusted-policy';
 import { swapStagedSkillDirAtomically, verifyManagedTargetDir } from '../skills/atomic-swap';
 import { parseSkillFrontmatter, sanitizeSkillMetadataText } from '../skills/frontmatter';
@@ -882,34 +883,22 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       checkExecutor(store, executor);
       const bindings = store.list<Binding>(bound);
       const optOuts = store.list<SkillOptOut>(optOutsTable);
-      const globalSkills = store
-        .list<Skill>(skills)
-        .filter((row) => row.enabled && row.status === 'ready')
-        .map((skill) => ({
-          ...formatSkillRow(skill, bindings, optOuts),
-          active: !isOptedOut(executor, skill.id),
-        }));
       const workspacePath = resolveExecutorWorkspacePath(executor);
-      const workspaceSkills = workspaceSkillsFor(executor).map((entry) => ({
-        ...entry,
-        enabled: true,
-        status: 'ready',
-        readonly: true,
-        active: !isOptedOut(executor, entry.id),
-      }));
-      const resolvedSystemSkills = systemSkillsFor(executor).map((entry) => ({
-        ...entry,
-        version: 1,
-        active: !isOptedOut(executor, entry.id),
-      }));
-      return {
-        globalSkills,
-        workspaceSkills,
-        systemSkills: resolvedSystemSkills,
+      return buildExecutorSkillEntries({
+        origin: input.origin,
+        resolveSkillAccess: (pid) =>
+          options?.aclStore ? resolveEffectiveSkillAccess(options.aclStore.resolvePolicy(pid)) : 'none',
+        executor,
+        isOptedOut: (skillId) => isOptedOut(executor, skillId),
+        globalRows: store
+          .list<Skill>(skills)
+          .filter((row) => row.enabled && row.status === 'ready')
+          .map((skill) => formatSkillRow(skill, bindings, optOuts)),
+        workspaceRows: workspaceSkillsFor(executor),
+        systemRows: systemSkillsFor(executor),
+        workspacePath,
         workspaceTrusted: isWorkspaceSkillTrusted(workspacePath),
-        ...(workspacePath ? { workspacePath } : {}),
-        workspaceSkillCount: workspaceSkills.length,
-      };
+      });
     },
     'skills.inspect': (input) => {
       const skillId = text(input.id ?? input.skillId, 'skillId', 200);
@@ -1421,9 +1410,22 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     const executor = run.request.executor;
     const principalPolicy = resolveEffectiveRunPolicy(options?.aclStore, run);
     const nonOwner = isNonOwnerRun(run, principalPolicy);
-    const hideSkills = nonOwner || isExternalGroupChannel(run);
-    const requiredPins = hideSkills ? [] : requiredPinsFor(executor, prepared);
-    const requiredIds = new Set(requiredPins.map((ref) => ref.skillId));
+    const skillAccess = resolveEffectiveSkillAccess(principalPolicy);
+    const bindings = nonOwner ? store.list<Binding>(bound) : [];
+    const wsTrusted = nonOwner ? isWorkspaceSkillTrusted(resolveExecutorWorkspacePath(executor)) : true;
+    const resolved = resolveNonOwnerSkillCandidates({
+      nonOwner,
+      isGroupChannel: isExternalGroupChannel(run),
+      skillAccess,
+      executor,
+      bindings,
+      workspaceTrusted: wsTrusted,
+      requiredPins: requiredPinsFor(executor, prepared),
+      activeSkills: activeFor(executor),
+      workspaceSkills: activeWorkspaceSkillsFor(executor),
+    });
+    const { hideSkills, requiredPins, workspaceCandidates } = resolved;
+    const rawCatalogCandidates = resolved.catalogCandidates;
     const active: Array<{ id: string; version: number; digest: string; mode: 'inline' | 'catalog' }> = [];
     const fingerprintSkills: SkillFingerprintEntry[] = [];
     const diagnostics: Data[] = [];
@@ -1474,12 +1476,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     const systemCandidates = hideSkills
       ? []
       : filterSystemSkillsForPrepared(store, executor, activeSystemSkillsFor(executor), prepared.metadata);
-    const workspaceCandidates = hideSkills ? [] : activeWorkspaceSkillsFor(executor);
-    const catalogCandidates = hideSkills
-      ? []
-      : activeFor(executor)
-          .filter((row) => !requiredIds.has(row.id))
-          .sort((a, b) => a.name.localeCompare(b.name));
+    const catalogCandidates = rawCatalogCandidates.sort((a, b) => a.name.localeCompare(b.name));
     const catalogItems: SkillCatalogCandidate[] = [];
     for (const sysSkill of systemCandidates) {
       catalogItems.push({

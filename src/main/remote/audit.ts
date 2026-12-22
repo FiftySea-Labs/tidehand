@@ -22,6 +22,7 @@ export type RemoteAuditEventType =
   | 'device.resumed'
   | 'remote.toggled'
   | 'acl.updated'
+  | 'acl.high_risk_granted'
   | 'host_update.checked'
   | 'host_update.downloaded'
   | 'host_update.install_requested'

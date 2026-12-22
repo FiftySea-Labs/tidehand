@@ -358,4 +358,78 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.outboundMcpTierAsk': 'Ask',
   'desktop.settingsRemote.outboundMcpTierWorkspaceAuto': 'Workspace auto',
   'desktop.settingsRemote.outboundMcpTierTrusted': 'Trusted',
+  'desktop.settingsRemote.presetCollaborator': 'Collaborator',
+  'desktop.settingsRemote.copyPermissionsFrom': 'Copy permissions from…',
+  'desktop.settingsRemote.copyPermissionsPlaceholder': 'Select existing member',
+  'desktop.settingsRemote.copyPermissionsHighRiskStripped':
+    'Copied permissions from {name}. High-risk switches were left off and require manual confirmation.',
+  'desktop.settingsRemote.allowCreateDedicatedBot': 'Allow creating personal dedicated BOTs',
+  'desktop.settingsRemote.maxDedicatedBotsLabel': 'Max dedicated BOTs',
+  'desktop.settingsRemote.allowPersonalSchedules': 'Allow creating personal schedules',
+  'desktop.settingsRemote.maxPersonalSchedulesLabel': 'Max personal schedules',
+  'desktop.settingsRemote.projectManage': 'Manage',
+  'desktop.settingsRemote.ownHighRiskSelf': 'Own high-risk',
+  'desktop.settingsRemote.approvalAuthorityBoundaryHint':
+    'Low-risk self-approval covers own read/standard actions; destructive, network, and host-owned confirmations stay with you unless Own high-risk is enabled.',
+  'desktop.settingsRemote.workspaceAccessLabel': 'Workspace access',
+  'desktop.settingsRemote.workspaceAccessOff': 'Off',
+  'desktop.settingsRemote.workspaceAccessBrowse': 'Browse & Diff',
+  'desktop.settingsRemote.workspaceAccessUndo': 'Browse & Undo own',
+  'desktop.settingsRemote.memoryAccessLabel': 'Memory access',
+  'desktop.settingsRemote.memoryAccessNone': 'Off',
+  'desktop.settingsRemote.memoryAccessDedicated': 'Dedicated BOTs only',
+  'desktop.settingsRemote.memoryAccessIsolated': 'Personal + shared facts',
+  'desktop.settingsRemote.memoryAccessFull': 'Full (incl. Owner)',
+  'desktop.settingsRemote.skillAccessLabel': 'Skills access',
+  'desktop.settingsRemote.skillAccessNone': 'Off',
+  'desktop.settingsRemote.skillAccessBoundSafe': 'Bound safe skills',
+  'desktop.settingsRemote.skillAccessBoundAll': 'All bound skills',
+  'desktop.settingsRemote.quotaSoftCapAutoHint': 'Soft warning triggers automatically at 80% of monthly cap.',
+  'desktop.settingsRemote.advancedHighRiskTitle': 'Advanced & High-Risk Permissions',
+  'desktop.settingsRemote.advancedHighRiskActiveCount': '{count} enabled',
+  'desktop.settingsRemote.shellAccessLabel': 'Shell execution',
+  'desktop.settingsRemote.shellAccessNone': 'Off',
+  'desktop.settingsRemote.shellAccessSandboxed': 'Sandboxed Shell',
+  'desktop.settingsRemote.shellAccessUnsandboxed': 'Unsandboxed Shell',
+  'desktop.settingsRemote.allowTrustedMode': 'Allow Trusted auto-approval mode',
+  'desktop.settingsRemote.allowTrustedModeDesc':
+    'Honors Trusted policy on authorized BOTs/Flows without prompting. Does not disable Shell sandbox by itself.',
+  'desktop.settingsRemote.allowOverlayDirect': 'Allow virtual LAN / Tailscale direct route',
+  'desktop.settingsRemote.allowOverlayDirectDesc':
+    'Shares this host’s virtual LAN / custom overlay endpoint with this member’s paired devices.',
+  'desktop.settingsRemote.allowHostUpdates': 'Allow remote host updates & restart',
+  'desktop.settingsRemote.allowHostUpdatesDesc':
+    'Allows checking, downloading, and installing TideHand updates on this computer remotely.',
+  'desktop.settingsRemote.delegatedManagementLabel': 'Delegated entity management',
+  'desktop.settingsRemote.manageFlows': 'Flows',
+  'desktop.settingsRemote.manageSchedules': 'Schedules',
+  'desktop.settingsRemote.manageProjects': 'Projects (unlocks Manage)',
+  'desktop.settingsRemote.manageGroups': 'Group chats',
+  'desktop.settingsRemote.highRiskModalTier1Title': 'Confirm High-Risk Permission',
+  'desktop.settingsRemote.highRiskModalTier2Title': 'Extreme Risk: Isolation Boundary Warning',
+  'desktop.settingsRemote.highRiskModalConfirm': 'Enable permission',
+  'desktop.settingsRemote.highRiskModalTier2Confirm': 'I understand, enable',
+  'desktop.settingsRemote.highRiskModalTier2Ack':
+    'I understand this can bypass folder exclusions and member privacy isolation on this computer.',
+  'desktop.settingsRemote.highRiskShellSandboxedBody':
+    'Allows Shell commands inside authorized workspaces wrapped in macOS Seatbelt sandbox. Fails closed if Seatbelt is unavailable. Keychain, Vault secrets, and TideHand DB stay blocked.',
+  'desktop.settingsRemote.highRiskShellUnsandboxedBody':
+    'Unsandboxed Shell runs under your macOS user account. Excluded folders, hidden BOTs, and local filesystem isolation can be bypassed via terminal commands. If you fully trust this person, assigning them as Owner is simpler and avoids false isolation.',
+  'desktop.settingsRemote.highRiskTrustedBody':
+    'Allows authorized BOTs/Flows set to Trusted to execute tools automatically without interactive approval prompts. Consider assigning Owner if you fully trust this person.',
+  'desktop.settingsRemote.highRiskApprovalBody':
+    'Allows this member to approve L1 high-risk tool calls on their own runs (still requires second confirmation; cannot alter tool inputs or approve your runs).',
+  'desktop.settingsRemote.highRiskMcpBody':
+    'Allows runs initiated by this member to use your Host’s global MCP apps, built-in Browser, and Computer Use.',
+  'desktop.settingsRemote.highRiskOverlayBody':
+    'Discloses this computer’s Tailscale / virtual LAN / custom direct endpoints to this member’s paired devices.',
+  'desktop.settingsRemote.highRiskHostUpdatesBody':
+    'Allows this member to check, download, and trigger TideHand desktop updates and restarts on this computer.',
+  'desktop.settingsRemote.highRiskSkillsAllBody':
+    'Allows reading all skills explicitly bound to authorized BOTs, including script-bearing and trusted workspace skills.',
+  'desktop.settingsRemote.highRiskMemoryFullBody':
+    'Exposes your private BOT memories on authorized BOTs (and read-only Project memory) to this member.',
+  'desktop.settingsRemote.highRiskEntityMgmtBody':
+    'Allows this member to create, edit, or archive authorized {scope} on this host (host folder paths and ACL settings remain locked to Owner).',
+  'desktop.settingsRemote.auditHighRiskGranted': 'High-risk ACL granted',
 });

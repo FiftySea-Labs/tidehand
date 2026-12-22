@@ -31,14 +31,18 @@ export function RemoteAuditSection(props: { rows: RemoteAuditRow[]; locale: stri
                       <strong>{row.deviceName}</strong>
                       <span
                         class={
-                          row.outcome === 'denied' || row.event === 'privilege.elevated'
+                          row.outcome === 'denied' ||
+                          row.event === 'privilege.elevated' ||
+                          row.event === 'acl.high_risk_granted'
                             ? 'status-chip warn'
                             : 'status-chip'
                         }
                       >
                         {row.event === 'privilege.elevated'
                           ? t('desktop.settingsRemote.auditPrivilegeElevated')
-                          : row.event}
+                          : row.event === 'acl.high_risk_granted'
+                            ? t('desktop.settingsRemote.auditHighRiskGranted')
+                            : row.event}
                       </span>
                     </div>
                     <p class="muted remote-device-meta">{row.summary}</p>

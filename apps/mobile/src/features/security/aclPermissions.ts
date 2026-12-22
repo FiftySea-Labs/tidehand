@@ -25,6 +25,14 @@ export function getAclRoleLabel(acl: EffectiveAclView | null | undefined, lang: 
   return tMobile(lang, 'mobile.settings.sharedMember2');
 }
 
+export function getAclPresetLabel(preset: string | null | undefined, lang: MobileLanguage): string {
+  if (preset === 'owner') return tMobile(lang, 'mobile.settings.hostOwner');
+  if (preset === 'collaborator') return tMobile(lang, 'mobile.settings.presetCollaborator');
+  if (preset === 'viewer') return tMobile(lang, 'common.state.readOnly');
+  if (preset === 'custom') return tMobile(lang, 'mobile.settings.presetCustom');
+  return tMobile(lang, 'mobile.settings.presetFamily');
+}
+
 export function getBotAclMode(acl: EffectiveAclView | null | undefined, botId?: string): MobileBotAclMode {
   if (!acl || acl.isOwner) return 'dedicated';
   if (!botId) return 'none';
@@ -93,12 +101,44 @@ export function canSelectFlowModel(acl: EffectiveAclView | null | undefined, flo
 
 export function canManageSchedules(acl: EffectiveAclView | null | undefined): boolean {
   if (!acl || acl.isOwner) return true;
-  return Boolean(acl.capabilities?.canToggleSchedules);
+  return Boolean(acl.capabilities?.canToggleSchedules || acl.capabilities?.canManageSchedules);
+}
+
+export function isOwnPersonalSchedule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+): boolean {
+  if (!acl || acl.isOwner) return false;
+  return Boolean(rule?.ownerPrincipalId && rule.ownerPrincipalId === acl.principalId);
+}
+
+export function canToggleScheduleRule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+): boolean {
+  if (canManageSchedules(acl)) return true;
+  return Boolean(acl?.capabilities?.canManagePersonalSchedules && isOwnPersonalSchedule(acl, rule));
 }
 
 export function canTriggerScheduleTrial(acl: EffectiveAclView | null | undefined): boolean {
-  if (!acl || acl.isOwner) return true;
-  return Boolean(acl.capabilities?.canToggleSchedules);
+  return canManageSchedules(acl);
+}
+
+export function canTrialScheduleRule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+): boolean {
+  return canToggleScheduleRule(acl, rule);
+}
+
+export function canEditScheduleRule(
+  acl: EffectiveAclView | null | undefined,
+  rule: { ownerPrincipalId?: string } | null | undefined,
+  hostCapabilities: ReadonlySet<string>,
+): boolean {
+  if (!hostCapabilities.has('mobile-manage-v1')) return false;
+  if (!acl || acl.isOwner || acl.capabilities?.canManageSchedules === true) return true;
+  return Boolean(acl.capabilities?.canManagePersonalSchedules && isOwnPersonalSchedule(acl, rule));
 }
 
 export function canCreateBotOnHost(
@@ -128,7 +168,7 @@ export function canManageFlowsOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return hostCapabilities.has('mobile-manage-v1') && isOwnerAcl(acl);
+  return hostCapabilities.has('mobile-manage-v1') && (isOwnerAcl(acl) || acl?.capabilities?.canManageFlows === true);
 }
 
 export function canElevateRemotePrivilege(
@@ -146,7 +186,16 @@ export function canEditSchedulesOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return hostCapabilities.has('mobile-manage-v1') && isOwnerAcl(acl);
+  return (
+    hostCapabilities.has('mobile-manage-v1') &&
+    (isOwnerAcl(acl) ||
+      acl?.capabilities?.canManageSchedules === true ||
+      acl?.capabilities?.canManagePersonalSchedules === true)
+  );
+}
+
+export function canManageHostUpdatesOnHost(acl: EffectiveAclView | null | undefined): boolean {
+  return isOwnerAcl(acl) || acl?.capabilities?.allowHostUpdates === true;
 }
 
 export function canWriteBotMemoryOnHost(
@@ -157,7 +206,7 @@ export function canWriteBotMemoryOnHost(
   if (!botId || !hostCapabilities.has('mobile-manage-v1')) return false;
   if (!acl || acl.isOwner) return true;
   const access = acl.capabilities?.memoryAccess;
-  if (access === 'full') return canChatWithBot(acl, botId);
+  if (access === 'full' || access === 'member_isolated') return canChatWithBot(acl, botId);
   if (access === 'dedicated_only') return getBotAclMode(acl, botId) === 'dedicated';
   return false;
 }
@@ -260,6 +309,8 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
       return tMobile(lang, 'mobile.settings.youHaveReachedTheUsage');
     case 'ACL_FORBIDDEN':
       return tMobile(lang, 'mobile.settings.yourSharedAccessRoleDoes');
+    case 'SHELL_SANDBOX_REQUIRED':
+      return tMobile(lang, 'mobile.settings.shellSandboxRequired');
     case 'HIGH_RISK_CONFIRMATION_REQUIRED':
       return tMobile(lang, 'mobile.settings.thisHighRiskActionRequires');
     case 'HOST_OFFLINE':

@@ -240,15 +240,35 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
         : tMobile(language, 'mobile.settings.grantedBotsOnly'),
     effectiveAcl?.capabilities?.canApproveTools === 'full'
       ? tMobile(language, 'mobile.settings.toolApprovals')
-      : effectiveAcl?.capabilities?.canApproveTools === 'low_risk_only'
-        ? tMobile(language, 'mobile.settings.lowRiskApprovals')
-        : tMobile(language, 'mobile.settings.approvalsDelegatedToOwner'),
+      : effectiveAcl?.capabilities?.canApproveTools === 'self_high_risk'
+        ? tMobile(language, 'mobile.settings.ownHighRiskApprovals')
+        : effectiveAcl?.capabilities?.canApproveTools === 'low_risk_only'
+          ? tMobile(language, 'mobile.settings.lowRiskApprovals')
+          : tMobile(language, 'mobile.settings.approvalsDelegatedToOwner'),
     effectiveAcl?.capabilities?.workspaceBrowseAndDiff ? tMobile(language, 'mobile.settings.workspaceBrowse') : null,
     effectiveAcl?.capabilities?.memoryAccess === 'full'
       ? tMobile(language, 'mobile.settings.fullMemory')
-      : effectiveAcl?.capabilities?.memoryAccess === 'dedicated_only'
-        ? tMobile(language, 'mobile.settings.dedicatedMemory')
+      : effectiveAcl?.capabilities?.memoryAccess === 'member_isolated'
+        ? tMobile(language, 'mobile.settings.personalIsolatedMemory')
+        : effectiveAcl?.capabilities?.memoryAccess === 'dedicated_only'
+          ? tMobile(language, 'mobile.settings.dedicatedMemory')
+          : null,
+    !effectiveAcl?.isOwner && effectiveAcl?.capabilities?.skillAccess === 'bound_safe'
+      ? tMobile(language, 'mobile.settings.boundSafeSkills')
+      : !effectiveAcl?.isOwner && effectiveAcl?.capabilities?.skillAccess === 'bound_all'
+        ? tMobile(language, 'mobile.settings.boundAllSkills')
         : null,
+    !effectiveAcl?.isOwner && effectiveAcl?.capabilities?.shellAccess === 'sandboxed'
+      ? tMobile(language, 'mobile.settings.sandboxedShell')
+      : !effectiveAcl?.isOwner && effectiveAcl?.capabilities?.shellAccess === 'unsandboxed'
+        ? tMobile(language, 'mobile.settings.unsandboxedShell')
+        : null,
+    !effectiveAcl?.isOwner && effectiveAcl?.capabilities?.canManagePersonalSchedules
+      ? tMobile(language, 'mobile.settings.personalSchedules')
+      : null,
+    !effectiveAcl?.isOwner && effectiveAcl?.capabilities?.allowHostUpdates
+      ? tMobile(language, 'mobile.settings.remoteHostUpdates')
+      : null,
   ].filter((x): x is string => Boolean(x));
 
   return (

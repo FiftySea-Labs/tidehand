@@ -25,7 +25,7 @@ import {
   type ShellRiskAssessment,
 } from '../policy/shell-guard';
 import { canAutoAllowSandboxedWorkspaceShell, isShellAllowed } from '../policy/shell-policy';
-import type { PrincipalAclPolicy } from '../remote/acl';
+import { isNonOwnerTrustedAllowed, resolveEffectiveShellAccess, type PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { within } from './skills';
@@ -279,7 +279,8 @@ export function assertShellAccessAndWorkspace(
   // SEC-03: Non-owner principals and external IM group chats may never execute host shell commands.
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  if (nonOwner || isGroupChannel) {
+  const shellAccess = resolveEffectiveShellAccess(principalPolicy);
+  if (isGroupChannel || (nonOwner && shellAccess === 'none')) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
   }
 
@@ -391,10 +392,12 @@ export async function prepareShellExecution(params: {
   }
   const assessment = assessShellCommand(command, realWorkspace);
   const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
     nonOwnerRun: nonOwner,
     isNativeGroupChat,
+    allowNonOwnerTrusted: isNonOwnerTrustedAllowed(principalPolicy),
   });
   const allowNetwork = trustedOwnerBypass ? true : params.allowNetwork === true;
 
@@ -405,11 +408,12 @@ export async function prepareShellExecution(params: {
     ? (execution.prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
     : undefined;
 
-  // Under owner 1:1 `trusted` mode, run directly in the host environment without process sandboxing
-  // so host SSH config/agent, git, rsync, and local ops scripts work seamlessly while preserving
-  // SEC-03 group/non-owner isolation.
+  // Under Owner 1:1 `trusted` mode, or when a non-owner is explicitly granted `shellAccess: 'unsandboxed'`,
+  // run directly in the host environment without process sandboxing.
+  // Enabling `allowTrustedMode` alone NEVER disables `macos-seatbelt` when `shellAccess === 'sandboxed'`.
   const secondaryReadDirs = ws.ownBotSandboxPath ? [ws.ownBotSandboxPath] : undefined;
-  const plan: SandboxedSpawnPlan = trustedOwnerBypass
+  const skipProcessSandbox = (!nonOwner && trustedOwnerBypass) || (nonOwner && shellAccess === 'unsandboxed');
+  const plan: SandboxedSpawnPlan = skipProcessSandbox
     ? { command: shellBin, args: shellArgs, sandboxed: false, engine: 'none' }
     : wrapWithProcessSandbox(shellBin, shellArgs, {
         workspacePath: realWorkspace,
@@ -420,6 +424,13 @@ export async function prepareShellExecution(params: {
         allowNetwork,
         dataRoot,
       });
+
+  // Fail closed when a non-owner holds `shellAccess === 'sandboxed'` on a host without a verified Seatbelt sandbox.
+  if (nonOwner && shellAccess === 'sandboxed' && (!plan.sandboxed || plan.engine !== 'macos-seatbelt')) {
+    throw new HostError('SHELL_SANDBOX_REQUIRED', {
+      reason: 'OS process sandbox (macos-seatbelt) is required for sandboxed non-owner Shell execution.',
+    });
+  }
 
   // Hard zero-floor invariants across ALL permission tiers (including owner `trusted` mode):
   // never allow shell commands to access macOS Keychains, runtime OAuth/ACP tokens, or

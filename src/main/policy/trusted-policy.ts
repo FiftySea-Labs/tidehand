@@ -198,9 +198,17 @@ export function requiresConfirmationUnderTrusted(category: TrustedSafetyFloorCat
  */
 export function isTrustedOwnerBypass(
   policy: ExecutorPermissionPolicy,
-  context: { isGroupChannel: boolean; nonOwnerRun: boolean; isNativeGroupChat?: boolean },
+  context: {
+    isGroupChannel: boolean;
+    nonOwnerRun: boolean;
+    isNativeGroupChat?: boolean;
+    allowNonOwnerTrusted?: boolean;
+  },
 ): boolean {
-  return policy === 'trusted' && !context.nonOwnerRun && !context.isGroupChannel && context.isNativeGroupChat !== true;
+  if (policy !== 'trusted') return false;
+  if (context.isGroupChannel || context.isNativeGroupChat === true) return false;
+  if (context.nonOwnerRun && context.allowNonOwnerTrusted !== true) return false;
+  return true;
 }
 
 /**

@@ -118,9 +118,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     const roleLabel =
       policy.preset === 'viewer'
         ? t('common.state.readOnly')
-        : policy.preset === 'custom'
-          ? t('desktop.settingsGeneral.custom')
-          : t('desktop.nav.family');
+        : policy.preset === 'collaborator'
+          ? t('desktop.settingsRemote.presetCollaborator')
+          : policy.preset === 'custom'
+            ? t('desktop.settingsGeneral.custom')
+            : t('desktop.nav.family');
     const botCount = Object.values(policy.bots.grants).filter((m) => m !== 'none').length;
     return t('desktop.settingsRemote.bot', { displayName: policy.displayName, roleLabel, botCount });
   }

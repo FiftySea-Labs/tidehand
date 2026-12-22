@@ -24,6 +24,7 @@ import {
   getBotGrantMode,
   getFlowGrantMode,
   isBotReadable,
+  isBotWritable,
   isOwnerPolicy,
   type PrincipalAclPolicy,
 } from '../remote/acl';
@@ -45,6 +46,7 @@ export type ScheduleRuleRecord = Item &
   Timing & {
     version: number;
     owner: ObjectRef;
+    ownerPrincipalId?: string;
     createdBy?: ObjectRef;
     name: string;
     mode: 'bot' | 'flow';
@@ -261,6 +263,8 @@ export function isScheduleAccessibleToPrincipal(
   policy?: PrincipalAclPolicy,
 ): boolean {
   if (!policy || isOwnerPolicy(policy)) return true;
+  const ruleOwner = rule.ownerPrincipalId?.trim() || 'owner';
+  if (ruleOwner !== 'owner' && ruleOwner !== policy.id) return false;
   if (rule.mode === 'flow') {
     return getFlowGrantMode(policy, rule.targetId) !== 'none';
   }
@@ -361,6 +365,7 @@ export function assertWritableRule(
   if (run.request.executor.kind !== 'bot') {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
   }
+  assertNonOwnerCanMutateRule(principalPolicy, rule, toolName);
   const isScheduledTrigger = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
   if (isScheduledTrigger) {
     const ownScheduleId =
@@ -468,4 +473,62 @@ export function resolveRequestedSchedulePreRunGuard(params: {
     return { preRunGuard: normalized, requiresHighRiskApproval: true };
   }
   return { preRunGuard: normalized, requiresHighRiskApproval: false };
+}
+
+export function canNonOwnerMutateSchedules(policy: PrincipalAclPolicy | undefined): boolean {
+  if (!policy || isOwnerPolicy(policy)) return true;
+  return policy.flows.canManagePersonalSchedules === true || policy.capabilities.entityManagement?.schedules === true;
+}
+
+export function selectNonOwnerScheduleSpecs<T>(
+  policy: PrincipalAclPolicy,
+  isInteractive: boolean,
+  specs: { list: T; get: T; create: T; update: T; setEnabled: T; del: T; runNow: T },
+): T[] {
+  if (canNonOwnerMutateSchedules(policy) && isInteractive) {
+    return [specs.list, specs.get, specs.create, specs.update, specs.setEnabled, specs.del, specs.runNow];
+  }
+  return policy.flows.canToggleSchedules ? [specs.list, specs.get, specs.setEnabled] : [specs.list, specs.get];
+}
+
+export function assertNonOwnerPersonalScheduleQuota(store: Store, policy: PrincipalAclPolicy | undefined): void {
+  if (!policy || isOwnerPolicy(policy)) return;
+  if (policy.capabilities.entityManagement?.schedules === true) return;
+  const limit = policy.flows.maxPersonalSchedules ?? 10;
+  const count = store
+    .list<ScheduleRuleRecord>(STORE_TABLES.schedules)
+    .filter((r) => !r.deleted && r.ownerPrincipalId === policy.id).length;
+  if (count >= limit) {
+    throw new HostError('QUOTA_EXCEEDED', { kind: 'personal_schedules', limit, used: count });
+  }
+}
+
+export function assertNonOwnerCanMutateRule(
+  policy: PrincipalAclPolicy | undefined,
+  rule: ScheduleRuleRecord,
+  toolName: string,
+): void {
+  if (!policy || isOwnerPolicy(policy)) return;
+  if (policy.capabilities.entityManagement?.schedules === true) return;
+  const ruleOwner = rule.ownerPrincipalId?.trim() || 'owner';
+  if (ruleOwner !== policy.id) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName, reason: 'SCHEDULE_OWNER_REQUIRED' });
+  }
+}
+
+export function canNonOwnerToggleRule(policy: PrincipalAclPolicy, rule: ScheduleRuleRecord): boolean {
+  const ruleOwner = rule.ownerPrincipalId?.trim() || 'owner';
+  const isPersonalOwner = policy.flows.canManagePersonalSchedules === true && ruleOwner === policy.id;
+  const hasDelegated = policy.capabilities.entityManagement?.schedules === true;
+  if (!policy.flows.canToggleSchedules && !isPersonalOwner && !hasDelegated) return false;
+  return rule.mode === 'flow'
+    ? getFlowGrantMode(policy, rule.targetId) === 'run'
+    : isBotWritable(getBotGrantMode(policy, rule.targetId));
+}
+
+export function assertNonOwnerFlowScheduleTarget(policy: PrincipalAclPolicy | undefined, flowId: string): void {
+  if (!policy || isOwnerPolicy(policy)) return;
+  const mode = getFlowGrantMode(policy, flowId);
+  if (mode === 'none') throw new HostError('FLOW_NOT_FOUND', { flowId });
+  if (mode !== 'run') throw new HostError('ACL_FORBIDDEN', { flowId });
 }

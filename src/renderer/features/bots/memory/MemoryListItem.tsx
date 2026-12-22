@@ -287,8 +287,26 @@ export function MemoryListItem(props: {
             </span>
           </Show>
 
-          <Show when={isPaused()}>
+          <Show when={!isRetired() && props.memory.visibility === 'shared'}>
             <Show when={showTierLabel() || props.memory.pinned || Boolean(props.memory.until)}>
+              <span class="memory-meta-sep" aria-hidden="true">
+                ·
+              </span>
+            </Show>
+            <span class="memory-meta-item" data-testid="memory-shared-badge">
+              {t('desktop.bots.memorySharedTag')}
+            </span>
+          </Show>
+
+          <Show when={isPaused()}>
+            <Show
+              when={
+                showTierLabel() ||
+                props.memory.pinned ||
+                Boolean(props.memory.until) ||
+                props.memory.visibility === 'shared'
+              }
+            >
               <span class="memory-meta-sep" aria-hidden="true">
                 ·
               </span>

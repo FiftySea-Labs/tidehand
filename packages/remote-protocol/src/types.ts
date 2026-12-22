@@ -118,12 +118,22 @@ export function isValidRemoteTopic(value: unknown): value is RemoteTopic {
   return false;
 }
 
-export type PrincipalRolePreset = 'owner' | 'family' | 'viewer' | 'custom';
+export type PrincipalRolePreset = 'owner' | 'family' | 'collaborator' | 'viewer' | 'custom';
 export type BotGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared' | 'dedicated';
 export type GroupGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared';
 export type FlowGrantMode = 'none' | 'view_results' | 'run';
 export type ProjectGrantMode = 'none' | 'view_only' | 'collaborate' | 'manage';
 export type ProjectConversationMode = 'isolated' | 'shared';
+export type MemoryAccessMode = 'none' | 'dedicated_only' | 'member_isolated' | 'full';
+export type SkillAccessMode = 'none' | 'bound_safe' | 'bound_all';
+export type ShellAccessMode = 'none' | 'sandboxed' | 'unsandboxed';
+
+export interface DelegatedEntityManagementGrants {
+  flows?: boolean;
+  schedules?: boolean;
+  projects?: boolean;
+  groups?: boolean;
+}
 
 export interface ProjectGrantScope {
   /** Normalized project-relative POSIX subdirs/files hidden from this principal (max 64 per project). */
@@ -132,7 +142,12 @@ export interface ProjectGrantScope {
   conversationMode?: ProjectConversationMode;
 }
 
-export type ApprovalAuthority = 'owner_full' | 'delegate_to_owner' | 'low_risk_self_only' | 'none';
+export type ApprovalAuthority =
+  | 'owner_full'
+  | 'self_including_high_risk'
+  | 'low_risk_self_only'
+  | 'delegate_to_owner'
+  | 'none';
 
 /** Canonical non-terminal run lifecycle statuses shared across Host, Desktop, and Mobile. */
 export const ACTIVE_RUN_STATUS_LIST = [
@@ -205,13 +220,15 @@ export interface EffectiveAclView {
   /** Effective conversation mode per authorized Project (never leaks `excludedSubdirs` paths). */
   projectConversationModes?: Record<string, ProjectConversationMode>;
   capabilities: {
-    canApproveTools: 'full' | 'low_risk_only' | 'delegate_to_owner' | 'none';
+    canApproveTools: 'full' | 'self_high_risk' | 'low_risk_only' | 'delegate_to_owner' | 'none';
     workspaceBrowseAndDiff: boolean;
     workspaceApplyUndo: boolean;
     artifactDownload: boolean;
     attachmentUpload: boolean;
     canSelectBotModel: boolean;
     canToggleSchedules: boolean;
+    canManagePersonalSchedules?: boolean;
+    remainingPersonalScheduleSlots?: number;
     canCreateDedicatedBot?: boolean;
     remainingDedicatedBotSlots?: number;
     canManageBots?: boolean;
@@ -219,7 +236,14 @@ export interface EffectiveAclView {
     canManageGroups?: boolean;
     canManageProjects?: boolean;
     canManageSchedules?: boolean;
-    memoryAccess?: 'full' | 'dedicated_only' | 'none';
+    memoryAccess?: MemoryAccessMode;
+    skillAccess?: SkillAccessMode;
+    shellAccess?: ShellAccessMode;
+    allowTrustedMode?: boolean;
+    allowOverlayDirect?: boolean;
+    allowHostUpdates?: boolean;
+    allowHostMcpAndCua?: boolean;
+    entityManagement?: DelegatedEntityManagementGrants;
   };
 }
 

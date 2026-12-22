@@ -36,6 +36,7 @@ import {
   type PrincipalUsageReader,
   type RemoteAclStore,
 } from './acl';
+import { autoGrantCreatedDelegatedEntity } from './acl/delegated-management-policies';
 import type { RemoteAuditStore } from './audit';
 import { createAttachmentPreviewService } from './attachment-preview';
 import { createVideoPreviewService } from './video-preview';
@@ -451,6 +452,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'groupChats.sessions.list' ||
           action === 'schedules.list' ||
           action === 'schedules.occurrences' ||
+          action === 'skills.listForExecutor' ||
+          action.startsWith('memory.') ||
           action.startsWith('workspace.') ||
           action.startsWith('projects.')
             ? {
@@ -474,6 +477,16 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       }
 
       if (kind === 'write') {
+        if (response.ok) {
+          autoGrantCreatedDelegatedEntity({
+            action,
+            input: sanitizedInput,
+            value: response.value,
+            policy,
+            aclStore,
+            notifyAclChanged,
+          });
+        }
         if (action === 'attention.respond') {
           const decision = sanitizedInput.decision === 'deny' ? 'deny' : 'allow';
           const highRisk = sanitizedInput.confirmedHighRisk === true;
@@ -945,12 +958,14 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       const liveLanHints = (deps.getLanHints?.() ?? [])
         .filter((item) => typeof item === 'string' && item.trim().length > 0)
         .slice(0, 8);
-      // Strict M18 privacy gate: never disclose virtual LAN / Tailscale / custom overlay endpoints to non-owner principals.
-      const liveOverlayHints = isOwnerPolicy(policy)
-        ? (deps.getOverlayHints?.(policy) ?? [])
-            .filter((item) => typeof item === 'string' && item.trim().length > 0)
-            .slice(0, 8)
-        : [];
+      // Strict M18 privacy gate: only disclose virtual LAN / Tailscale / custom overlay endpoints
+      // to Owner devices or non-owner principals explicitly granted `allowOverlayDirect`.
+      const liveOverlayHints =
+        isOwnerPolicy(policy) || policy.capabilities.allowOverlayDirect === true
+          ? (deps.getOverlayHints?.(policy) ?? [])
+              .filter((item) => typeof item === 'string' && item.trim().length > 0)
+              .slice(0, 8)
+          : [];
       const liveRelayEndpoint = agreed.has(RELAY_MIGRATE_CAPABILITY)
         ? relayMigrationHooks?.getRelayEndpoint()
         : undefined;

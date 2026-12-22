@@ -879,6 +879,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       isGroupChannel: access.isGroupChannel,
       nonOwnerRun: access.nonOwner,
       isNativeGroupChat: isNativeGroupChatRun(execution.run),
+      allowNonOwnerTrusted: principalPolicy?.capabilities.allowTrustedMode === true,
     });
     const parsed = parseToolArguments(
       TERMINAL_WRITE_SPEC.name,

@@ -12,9 +12,9 @@ import type { MobileScheduleSummary } from '../../src/features/flows/flowStore';
 import { readRootStackDepth } from '../../src/features/navigation/tabletShell';
 import { resolveScheduleTargetMeta } from '../../src/features/schedules/schedulePresentation';
 import {
-  canEditSchedulesOnHost,
-  canManageSchedules,
-  canTriggerScheduleTrial,
+  canEditScheduleRule,
+  canToggleScheduleRule,
+  canTrialScheduleRule,
 } from '../../src/features/security/aclPermissions';
 import { tMobile } from '../../src/i18n';
 import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
@@ -50,10 +50,6 @@ export default function ScheduleDetailScreen() {
   } = useRemoteActions();
 
   const [editingRule, setEditingRule] = useState<MobileScheduleSummary | null>(null);
-
-  const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
-  const allowToggleSchedules = canManageSchedules(effectiveAcl);
-  const allowTrialSchedules = canTriggerScheduleTrial(effectiveAcl);
 
   const rule = useMemo(
     () => (Array.isArray(schedules) ? schedules.find((item) => item.id === scheduleId) : undefined),
@@ -178,9 +174,9 @@ export default function ScheduleDetailScreen() {
             rule={rule}
             target={target}
             language={language}
-            allowToggle={allowToggleSchedules}
-            allowTrial={allowTrialSchedules}
-            allowEdit={allowEditSchedules}
+            allowToggle={canToggleScheduleRule(effectiveAcl, rule)}
+            allowTrial={canTrialScheduleRule(effectiveAcl, rule)}
+            allowEdit={canEditScheduleRule(effectiveAcl, rule, hostCapabilities)}
             onLoadOccurrences={listScheduleOccurrences}
             onLoadBotSessions={listBotConversations}
             isOnline={isOnline}
