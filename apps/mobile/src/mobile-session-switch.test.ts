@@ -168,7 +168,7 @@ test('BotChatScreen and GroupChatScreen wire SessionSwitchGuard across init, swi
 
   const groupScreen = readFileSync(join(mobileRoot, 'src/features/groups/EmbeddedGroupChatView.tsx'), 'utf8');
   assert.match(groupScreen, /createSessionSwitchGuard/);
-  assert.match(groupScreen, /beginRouteInit\(decodedId\)/);
+  assert.match(groupScreen, /beginRouteInit\(routeKey\)/);
   assert.match(groupScreen, /guard\.beginManualSwitch\(\)/);
   assert.match(groupScreen, /guard\.isCurrent\(seq\)/);
 });

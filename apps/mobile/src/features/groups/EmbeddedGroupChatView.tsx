@@ -240,7 +240,8 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       return;
     }
     const guard = sessionGuardRef.current!;
-    const init = guard.beginRouteInit(decodedId);
+    const routeKey = `${projectId ?? ''}::${decodedId}::${initialSessionId ?? ''}`;
+    const init = guard.beginRouteInit(routeKey);
     if (!init) return;
     if (init.routeChanged) {
       setSessionId(initialSessionId);
@@ -251,7 +252,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
         if (!active || !guard.isCurrent(init.seq)) return;
         if (sid) {
           if (shouldSettleRouteInit({ sessionId: sid, isOnline: isConnectionOnline })) {
-            guard.markInitSettled(init.seq, decodedId);
+            guard.markInitSettled(init.seq, routeKey);
           }
           setSessionId(sid);
         }

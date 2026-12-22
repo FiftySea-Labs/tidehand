@@ -109,12 +109,16 @@ test('mobile initial tracker prevents early onContentSizeChange from stealing in
   // Passive effect still receives full 'initial' (not downgraded to 'tail-append').
   assert.equal(tracker.onTailUpdate('bot-1:s1', 20, 'm20', { isNearBottom: true, nowMs: 1030 }), 'initial');
 
-  // Lands at bottom, then iPad trackpad wheel scrolls upward (onScroll without onScrollBeginDrag).
+  // Lands at bottom, then iPad trackpad wheel scrolls decisively upward after initial clamp floor.
   tracker.onScrollMetrics({ offsetY: 1700, contentHeight: 2400, viewportHeight: 700 }, 1060);
-  assert.equal(tracker.isSettling(1100), true);
+  // Early bounce inside 550ms LegendList clamp window must NOT falsely cancel settlement.
   tracker.onScrollMetrics({ offsetY: 1620, contentHeight: 2400, viewportHeight: 700 }, 1120);
-  assert.equal(tracker.isSettling(1120), false);
-  assert.equal(tracker.needsCorrection(1120), false);
+  assert.equal(tracker.isSettling(1150), true);
+  // Re-lands at bottom, then user scrolls decisively up with trackpad after 550ms floor -> cancels settle.
+  tracker.onScrollMetrics({ offsetY: 1700, contentHeight: 2400, viewportHeight: 700 }, 1500);
+  tracker.onScrollMetrics({ offsetY: 1580, contentHeight: 2400, viewportHeight: 700 }, 1620);
+  assert.equal(tracker.isSettling(1620), false);
+  assert.equal(tracker.needsCorrection(1620), false);
 });
 
 test('mobile settle scheduler keeps in-flight timers alive across same-session updates and cancels on session switch or drag', () => {

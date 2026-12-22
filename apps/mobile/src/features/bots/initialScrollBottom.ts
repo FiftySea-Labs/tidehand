@@ -69,12 +69,14 @@ export const DEFAULT_SETTLE_WINDOW_MS = 1800;
 export const TAIL_APPEND_SETTLE_WINDOW_MS = 600;
 export const INITIAL_SETTLE_LANDING_TOLERANCE_PX = 24;
 export const INITIAL_SETTLE_STABLE_LAND_MS = 260;
+export const MIN_INITIAL_SETTLE_CONVERGE_MS = 550;
 
 export function createInitialBottomScrollTracker(
   settleWindowMs = DEFAULT_SETTLE_WINDOW_MS,
 ): InitialBottomScrollTracker {
   let activeKey: string | undefined;
   let pendingInitial = false;
+  let settleStartedAtMs = 0;
   let settleUntilMs = 0;
   let initialInterrupted = false;
   let lastTailKey: string | undefined;
@@ -89,6 +91,7 @@ export function createInitialBottomScrollTracker(
   function resetForSession(nextKey: string | undefined): void {
     activeKey = nextKey;
     pendingInitial = Boolean(nextKey);
+    settleStartedAtMs = 0;
     settleUntilMs = 0;
     initialInterrupted = false;
     lastTailKey = undefined;
@@ -106,6 +109,13 @@ export function createInitialBottomScrollTracker(
     if (lastDistanceFromBottom > INITIAL_SETTLE_LANDING_TOLERANCE_PX) return;
     if (landedStableSinceMs <= 0) {
       landedStableSinceMs = nowMs;
+      return;
+    }
+    // Never close the settle window before the minimum layout-settle floor so heavy
+    // multi-block messages (e.g. 15+ code fences on narrow phone screens) cannot be
+    // prematurely converged by an early scroll event measured against estimated heights.
+    const minConvergeAge = Math.min(MIN_INITIAL_SETTLE_CONVERGE_MS, settleWindowMs);
+    if (nowMs < settleStartedAtMs + minConvergeAge) {
       return;
     }
     if (
@@ -128,6 +138,7 @@ export function createInitialBottomScrollTracker(
 
       if (messageCount > 0) {
         pendingInitial = false;
+        settleStartedAtMs = nowMs;
         settleUntilMs = nowMs + settleWindowMs;
         lastContentHeightChangeMs = nowMs;
         landedStableSinceMs = 0;
@@ -152,6 +163,7 @@ export function createInitialBottomScrollTracker(
           return 'none';
         }
         pendingInitial = false;
+        settleStartedAtMs = nowMs;
         settleUntilMs = nowMs + settleWindowMs;
         lastContentHeightChangeMs = nowMs;
         landedStableSinceMs = 0;
@@ -170,6 +182,7 @@ export function createInitialBottomScrollTracker(
       // (even after an earlier drag within the same session).
       if ((!initialInterrupted && nowMs <= settleUntilMs) || options?.isNearBottom) {
         initialInterrupted = false;
+        settleStartedAtMs = nowMs;
         settleUntilMs = Math.max(settleUntilMs, nowMs + TAIL_APPEND_SETTLE_WINDOW_MS);
         lastContentHeightChangeMs = nowMs;
         landedStableSinceMs = 0;
@@ -194,12 +207,17 @@ export function createInitialBottomScrollTracker(
       const contentStable = Math.abs(metrics.contentHeight - lastContentHeight) <= 2;
 
       // Detect iPad trackpad/mouse wheel upward scrolling (which fires `onScroll` without
-      // `onScrollBeginDrag`) after the viewport had already landed near the bottom.
+      // `onScrollBeginDrag`) only after LegendList's own 500ms `initialScroll` clamp window
+      // has passed and the viewport moves decisively away from the bottom.
+      const nextMaxScrollable = Math.max(0, metrics.contentHeight - metrics.viewportHeight);
+      const nextDistanceFromBottom = Math.max(0, nextMaxScrollable - clampedOffset);
       if (
         hasMeasuredScroll &&
         landedStableSinceMs > 0 &&
+        nowMs >= settleStartedAtMs + MIN_INITIAL_SETTLE_CONVERGE_MS &&
         contentStable &&
-        clampedOffset < lastOffsetY - 12 &&
+        clampedOffset < lastOffsetY - 40 &&
+        nextDistanceFromBottom > INITIAL_SETTLE_LANDING_TOLERANCE_PX * 3 &&
         nowMs <= settleUntilMs
       ) {
         initialInterrupted = true;
@@ -326,7 +344,7 @@ export interface MobileInitialSettleScheduler {
  */
 export function createMobileInitialSettleScheduler(params: {
   readonly tracker: InitialBottomScrollTracker;
-  readonly scrollToEnd: () => void;
+  readonly scrollToEnd: (phase: 'initial' | 'verify') => void;
   readonly onMarkNearBottom: () => void;
   readonly env?: Partial<MobileInitialSettleSchedulerEnv>;
 }): MobileInitialSettleScheduler {
@@ -357,7 +375,7 @@ export function createMobileInitialSettleScheduler(params: {
     rafId = raf(() => {
       rafId = null;
       if (!params.tracker.isSettling(now())) return;
-      params.scrollToEnd();
+      params.scrollToEnd('initial');
     });
 
     const checkpoints = mode === 'initial' ? INITIAL_SETTLE_CHECKPOINTS_MS : TAIL_APPEND_CHECKPOINTS_MS;
@@ -366,7 +384,7 @@ export function createMobileInitialSettleScheduler(params: {
         const ts = now();
         if (!params.tracker.isSettling(ts)) return;
         if (delay <= UNCONDITIONAL_SETTLE_PREFIX_MS || params.tracker.needsCorrection(ts)) {
-          params.scrollToEnd();
+          params.scrollToEnd(delay <= 60 ? 'initial' : 'verify');
         }
       }, delay);
       timers.push(tid);
@@ -464,10 +482,10 @@ export function estimateMobileMessageHeight(item: MobileMessageHeightHint | unde
   }
 
   const uiBlockCount = item.uiBlocks?.length ?? 0;
-  const hasRichBlock = text.includes('```') || text.includes('\n|');
-  return (
-    116 + Math.min(680, Math.round(textLen / 3.5)) + (hasRichBlock ? 120 : 0) + attachmentHeight + uiBlockCount * 220
-  );
+  const fenceCount = Math.floor((text.match(/```/g)?.length ?? 0) / 2);
+  const hasTable = text.includes('\n|');
+  const richBoost = Math.min(1800, fenceCount * 110 + (hasTable ? 120 : 0));
+  return 116 + Math.min(1600, Math.round(textLen / 2.2)) + richBoost + attachmentHeight + uiBlockCount * 220;
 }
 
 /**

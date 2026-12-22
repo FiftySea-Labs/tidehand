@@ -57,6 +57,23 @@ export function useMobileInitialBottomScroll(
   }
   const listInstanceKey = listKeyTrackerRef.current.resolve(entityId, sessionId);
 
+  const scrollListToBottom = useCallback((preferNative = false) => {
+    const list = envRef.current.listRef.current;
+    if (!list) return;
+    const nativeScroller = list.getNativeScrollRef?.() as
+      | { scrollToEnd?: (opts?: { animated?: boolean }) => void }
+      | null
+      | undefined;
+    if (preferNative && typeof nativeScroller?.scrollToEnd === 'function') {
+      // Once tail containers are mounted, scroll the native ScrollView directly so
+      // ultra-tall single messages (> viewport height) land at exact contentSize bottom
+      // without LegendList's `scrollingTo` MVCP clamping them back upward.
+      nativeScroller.scrollToEnd({ animated: false });
+      return;
+    }
+    list.scrollToEnd({ animated: false });
+  }, []);
+
   const schedulerRef = useRef<MobileInitialSettleScheduler | null>(null);
   if (!schedulerRef.current) {
     schedulerRef.current = createMobileInitialSettleScheduler({
@@ -64,9 +81,7 @@ export function useMobileInitialBottomScroll(
       onMarkNearBottom: () => {
         envRef.current.nearBottomRef.current = true;
       },
-      scrollToEnd: () => {
-        envRef.current.listRef.current?.scrollToEnd({ animated: false });
-      },
+      scrollToEnd: (phase) => scrollListToBottom(phase === 'verify'),
     });
   }
   const scheduler = schedulerRef.current;
@@ -107,9 +122,9 @@ export function useMobileInitialBottomScroll(
         return;
       }
       envRef.current.nearBottomRef.current = true;
-      envRef.current.listRef.current?.scrollToEnd({ animated: false });
+      scrollListToBottom(true);
     },
-    [tracker],
+    [scrollListToBottom, tracker],
   );
 
   const onUserDrag = useCallback(() => {
