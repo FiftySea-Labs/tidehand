@@ -83,7 +83,7 @@ test('normalizeDocumentPickerError maps native iOS PickingInProgress exception t
   assert.equal(requiresAttachSheetDismissBeforePick('file'), true);
   assert.equal(requiresAttachSheetDismissBeforePick('library'), true);
   assert.equal(requiresAttachSheetDismissBeforePick('camera'), true);
-  assert.equal(requiresAttachSheetDismissBeforePick('clipboard'), false);
+  assert.equal(requiresAttachSheetDismissBeforePick('clipboard'), true);
 });
 
 test('formatRemoteErrorMessage renders dynamic MB limits and picker errors cleanly in en and zh-CN', () => {
@@ -110,7 +110,7 @@ test('formatRemoteErrorMessage renders dynamic MB limits and picker errors clean
   assert.match(photoPermEn, /Settings/i);
 });
 
-test('modal transition handoff defers native pickers until onDismiss fires while clipboard runs immediately', () => {
+test('modal transition handoff defers all native pickers and clipboard reads until onDismiss fires', () => {
   const events: string[] = [];
   const ctrl = createModalTransitionController({
     fallbackMs: 0,
@@ -138,7 +138,12 @@ test('modal transition handoff defers native pickers until onDismiss fires while
   assert.equal(ctrl.hasPending(), false);
 
   dispatchAttachAction('clipboard');
+  assert.deepEqual(events, ['close-sheet:file', 'open-picker:file', 'close-sheet:clipboard']);
+  assert.equal(ctrl.hasPending(), true);
+
+  ctrl.notifyDismissed();
   assert.deepEqual(events, ['close-sheet:file', 'open-picker:file', 'close-sheet:clipboard', 'open-picker:clipboard']);
+  assert.equal(ctrl.hasPending(), false);
 });
 
 test('single-flight picker guard, video MIME fallback, and media error normalization behave deterministically', async () => {

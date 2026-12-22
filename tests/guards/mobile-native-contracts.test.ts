@@ -100,10 +100,17 @@ test('Android Live Updates module stays AGP 8.8.2 compatible (core-ktx:1.13.1), 
   assert.match(appConfig, /scheme:\s*'tidehand',\s*host:\s*'attention'/);
 });
 
-test('iOS & Android composer paste modules enforce metadata-only checks, item caps, regular-file checks, and shared daemon I/O executor', () => {
+test('iOS & Android composer paste modules enforce metadata-only checks, streaming clipboard image reads, item caps, regular-file checks, and safe daemon I/O executor', () => {
   const swift = readRepoFile('apps/mobile/modules/tidehand-composer-paste/ios/TideHandComposerPasteModule.swift');
   assert.match(swift, /UIPasteboard\.general\.types\(forItemSet:\s*nil\)/);
   assert.match(swift, /loadFileRepresentation\(forTypeIdentifier:/);
+  assert.match(swift, /loadDataRepresentation\(forTypeIdentifier:/);
+  assert.match(swift, /AsyncFunction\("readClipboardImageToFileAsync"\)[\s\S]*?\}\.runOnQueue\(\.main\)/);
+  assert.match(swift, /UIPasteboard\.general\.data\(forPasteboardType:\s*typeId,\s*inItemSet:\s*indexSet\)/);
+  assert.match(swift, /private func clampMaxPasteBytes\(/);
+  assert.match(swift, /private func isUserCancelledError\(/);
+  assert.match(swift, /if size <= 0 \{/);
+  assert.match(swift, /if self\.window != nil,/);
   assert.match(swift, /kMaxPasteItemsPerAction\s*=\s*10/);
   assert.match(swift, /\.typeRegular/);
   assert.doesNotMatch(swift, /\bkeyCommands\b/);
@@ -114,7 +121,13 @@ test('iOS & Android composer paste modules enforce metadata-only checks, item ca
   assert.match(kt, /sharedIoExecutor:\s*ExecutorService/);
   assert.match(kt, /isDaemon\s*=\s*true/);
   assert.match(kt, /MAX_PASTE_ITEMS_PER_ACTION\s*=\s*10/);
+  assert.match(kt, /AsyncFunction\("readClipboardImageToFileAsync"\)/);
+  assert.match(kt, /resolveClipFallbackImageMime\(/);
+  assert.match(kt, /Reference\.reachabilityFence\(payload\)/);
+  assert.match(kt, /if \(n < 0\) break/);
   assert.match(kt, /context\.contentResolver\.getType\(uri\)/);
+  assert.match(kt, /return try \{[\s\S]*?resolver\.getType\(uri\)/);
+  assert.match(kt, /if \(!isAttachedToWindow\) return@post/);
   assert.match(kt, /mimeType\.startsWith\("text\/"\)/);
   assert.match(kt, /raw == "\.\."/);
   assert.doesNotMatch(kt, /private val ioExecutor = Executors\.newSingleThreadExecutor\(\)/);

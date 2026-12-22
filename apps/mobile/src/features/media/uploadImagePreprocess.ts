@@ -174,8 +174,13 @@ async function deleteTempNative(uri: string): Promise<void> {
 
 async function probeDimensionsNative(uri: string): Promise<{ width: number; height: number } | null> {
   // Prefer React Native Image.getSize (reads image header metadata without full-res bitmap decode).
+  // Use CommonJS `require('react-native')` rather than `await import('react-native')`: Metro compiles
+  // dynamic `import()` to `metroImportAll`, which eagerly evaluates removed lazy getters on
+  // `react-native` (notably `PushNotificationIOS` -> `new NativeEventEmitter(null)` fatal SIGABRT
+  // under React Native New Architecture).
   try {
-    const rn = (await import('react-native')) as {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native') as {
       Image?: { getSize?: (u: string, ok: (w: number, h: number) => void, err?: (e: unknown) => void) => void };
     };
     if (typeof rn.Image?.getSize === 'function') {

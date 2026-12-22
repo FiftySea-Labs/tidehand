@@ -192,9 +192,10 @@ export function createSingleFlightPickerGuard(busyErrorCode?: string) {
 }
 
 /**
- * Returns true when an attachment picker action launches a native iOS/Android modal view controller
- * and must therefore wait for any presenting React Native `<Modal>` sheet to finish dismissing first.
+ * Returns true when an attachment picker action launches a native modal view controller or
+ * system permission alert (including iOS 16+ UIPasteboard paste prompts) and must therefore
+ * wait for any presenting React Native `<Modal>` sheet to finish dismissing first.
  */
 export function requiresAttachSheetDismissBeforePick(kind: 'camera' | 'library' | 'file' | 'clipboard'): boolean {
-  return kind === 'camera' || kind === 'library' || kind === 'file';
+  return kind === 'camera' || kind === 'library' || kind === 'file' || kind === 'clipboard';
 }

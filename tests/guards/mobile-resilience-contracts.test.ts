@@ -218,6 +218,7 @@ test('Expo native crash guards plugin dry-runs cleanly against real installed Sw
     applySharingModulePatch?: (src: string) => string;
     applyNetworkModulePatch?: (src: string) => string;
     applyDocumentPickerPatch?: (src: string) => string;
+    applyClipboardModulePatch?: (src: string) => string;
     patchExpoNativeGuardsInProject?: (
       projectRoot: string,
       options?: { dryRun?: boolean },
@@ -228,7 +229,7 @@ test('Expo native crash guards plugin dry-runs cleanly against real installed Sw
   assert.equal(typeof plugin.patchExpoNativeGuardsInProject, 'function');
 
   const results = plugin.patchExpoNativeGuardsInProject!(MOBILE_ROOT, { dryRun: true });
-  assert.equal(results.length, 3);
+  assert.equal(results.length, 4);
   const byPkg = new Map(results.map((r) => [r.pkgName, r.updated]));
 
   // 1. expo-sharing: single-settle completion handler.
@@ -252,10 +253,17 @@ test('Expo native crash guards plugin dry-runs cleanly against real installed Sw
   assert.match(docPickerPatched, /\} else \{\s*promise\.resolve\(DocumentPickerResponse\(canceled: true\)\)/);
   assert.equal(plugin.applyDocumentPickerPatch!(docPickerPatched), docPickerPatched);
 
+  // 4. expo-clipboard: route all UIPasteboard.general AsyncFunctions onto the main queue.
+  const clipboardPatched = byPkg.get('expo-clipboard') ?? '';
+  assert.match(clipboardPatched, /\[tidehand:clipboard-main-queue-guard\]/);
+  assert.equal((clipboardPatched.match(/\}\.runOnQueue\(\.main\)/g) ?? []).length, 9);
+  assert.equal(plugin.applyClipboardModulePatch!(clipboardPatched), clipboardPatched);
+
   // Missing anchors must throw loudly instead of silently writing half-patched files.
   assert.throws(() => plugin.applyDocumentPickerPatch!('/* missing anchor */'), /Missing expected anchor/);
   assert.throws(() => plugin.applyNetworkModulePatch!('/* missing anchor */'), /Missing expected anchor/);
   assert.throws(() => plugin.applySharingModulePatch!('/* missing anchor */'), /Missing expected anchor/);
+  assert.throws(() => plugin.applyClipboardModulePatch!('/* missing anchor */'), /Missing expected anchor/);
 });
 
 test('mobile AppState consumers route through appForegroundState reconciliation facade', () => {
@@ -573,4 +581,23 @@ test('iOS Fabric codegen guard enforces explicit ios.componentProvider on all th
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
+});
+
+test('mobile runtime code never uses dynamic import("react-native") which triggers Metro metroImportAll PushNotificationIOS crash', () => {
+  const offenders: string[] = [];
+  for (const absPath of collectAllMobileTsFiles()) {
+    const rel = relative(MOBILE_ROOT, absPath).replaceAll('\\', '/');
+    if (rel.endsWith('.test.ts') || rel.endsWith('.test.tsx')) continue;
+    const stripped = readFileSync(absPath, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    if (/(?<!typeof\s)\bimport\(\s*['"]react-native['"]\s*\)/.test(stripped)) {
+      offenders.push(rel);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    `Dynamic import('react-native') causes fatal SIGABRT via metroImportAll/PushNotificationIOS on iOS New Architecture: ${offenders.join(', ')}`,
+  );
 });

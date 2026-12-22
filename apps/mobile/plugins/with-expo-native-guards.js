@@ -108,6 +108,153 @@ const DOCPICKER_PATCHED = `      } else if let firstUrl = urls.first {
         promise.resolve(DocumentPickerResponse(canceled: true))
       }`;
 
+const CLIPBOARD_GUARD_MARKER = '[tidehand:clipboard-main-queue-guard]';
+const CLIPBOARD_ANCHOR = `    // MARK: - Strings
+
+    AsyncFunction("getStringAsync") { (options: GetStringOptions) -> String in
+      switch options.preferredFormat {
+      case .plainText:
+        return UIPasteboard.general.string ?? ""
+      case .html:
+        return UIPasteboard.general.html ?? ""
+      }
+    }
+
+    AsyncFunction("setStringAsync") { (content: String?, options: SetStringOptions) -> Bool in
+      switch options.inputFormat {
+      case .plainText:
+        UIPasteboard.general.string = content
+      case .html:
+        UIPasteboard.general.html = content
+      }
+
+      return true
+    }
+
+    AsyncFunction("hasStringAsync") { () -> Bool in
+      return UIPasteboard.general.hasStrings || UIPasteboard.general.hasHTML
+    }
+
+    // MARK: - URLs
+
+    AsyncFunction("getUrlAsync") { () -> String? in
+      return UIPasteboard.general.url?.absoluteString
+    }
+
+    AsyncFunction("setUrlAsync") { (url: URL) in
+      UIPasteboard.general.url = url
+    }
+
+    AsyncFunction("hasUrlAsync") { () -> Bool in
+      return UIPasteboard.general.hasURLs
+    }
+
+    // MARK: - Images
+
+    AsyncFunction("setImageAsync") { (content: String) in
+      guard let data = Data(base64Encoded: content),
+            let image = UIImage(data: data) else {
+        throw InvalidImageException(content)
+      }
+      UIPasteboard.general.image = image
+    }
+
+    AsyncFunction("hasImageAsync") { () -> Bool in
+      return UIPasteboard.general.hasImages
+    }
+
+    AsyncFunction("getImageAsync") { (options: GetImageOptions) -> [String: Any]? in
+      guard let image = UIPasteboard.general.image else {
+        return nil
+      }
+      guard let data = imageToData(image, options: options) else {
+        throw PasteFailureException()
+      }
+
+      let imgData = "data:\\(options.imageFormat.getMimeType());base64,\\(data.base64EncodedString())"
+      return [
+        "data": imgData,
+        // TODO (barthap): Use CGSize when returning Records is possible
+        "size": [
+          "width": image.size.width,
+          "height": image.size.height
+        ]
+      ]
+    }`;
+const CLIPBOARD_PATCHED = `    // MARK: - Strings
+    // ${CLIPBOARD_GUARD_MARKER} Route UIPasteboard.general calls onto the main queue for UIKit thread safety.
+
+    AsyncFunction("getStringAsync") { (options: GetStringOptions) -> String in
+      switch options.preferredFormat {
+      case .plainText:
+        return UIPasteboard.general.string ?? ""
+      case .html:
+        return UIPasteboard.general.html ?? ""
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("setStringAsync") { (content: String?, options: SetStringOptions) -> Bool in
+      switch options.inputFormat {
+      case .plainText:
+        UIPasteboard.general.string = content
+      case .html:
+        UIPasteboard.general.html = content
+      }
+
+      return true
+    }.runOnQueue(.main)
+
+    AsyncFunction("hasStringAsync") { () -> Bool in
+      return UIPasteboard.general.hasStrings || UIPasteboard.general.hasHTML
+    }.runOnQueue(.main)
+
+    // MARK: - URLs
+
+    AsyncFunction("getUrlAsync") { () -> String? in
+      return UIPasteboard.general.url?.absoluteString
+    }.runOnQueue(.main)
+
+    AsyncFunction("setUrlAsync") { (url: URL) in
+      UIPasteboard.general.url = url
+    }.runOnQueue(.main)
+
+    AsyncFunction("hasUrlAsync") { () -> Bool in
+      return UIPasteboard.general.hasURLs
+    }.runOnQueue(.main)
+
+    // MARK: - Images
+
+    AsyncFunction("setImageAsync") { (content: String) in
+      guard let data = Data(base64Encoded: content),
+            let image = UIImage(data: data) else {
+        throw InvalidImageException(content)
+      }
+      UIPasteboard.general.image = image
+    }.runOnQueue(.main)
+
+    AsyncFunction("hasImageAsync") { () -> Bool in
+      return UIPasteboard.general.hasImages
+    }.runOnQueue(.main)
+
+    AsyncFunction("getImageAsync") { (options: GetImageOptions) -> [String: Any]? in
+      guard let image = UIPasteboard.general.image else {
+        return nil
+      }
+      guard let data = imageToData(image, options: options) else {
+        throw PasteFailureException()
+      }
+
+      let imgData = "data:\\(options.imageFormat.getMimeType());base64,\\(data.base64EncodedString())"
+      return [
+        "data": imgData,
+        // TODO (barthap): Use CGSize when returning Records is possible
+        "size": [
+          "width": image.size.width,
+          "height": image.size.height
+        ]
+      ]
+    }.runOnQueue(.main)`;
+
 function replaceOnceRequired(source, anchor, replacement, label) {
   const firstIdx = source.indexOf(anchor);
   if (firstIdx < 0) {
@@ -167,6 +314,18 @@ function applyDocumentPickerPatch(source) {
     DOCPICKER_ANCHOR,
     DOCPICKER_PATCHED,
     'DocumentPickerModule.swift didPickDocumentsAt empty urls guard',
+  );
+}
+
+function applyClipboardModulePatch(source) {
+  if (source.includes(CLIPBOARD_GUARD_MARKER)) {
+    return source;
+  }
+  return replaceOnceRequired(
+    source,
+    CLIPBOARD_ANCHOR,
+    CLIPBOARD_PATCHED,
+    'ClipboardModule.swift UIPasteboard main-queue guard',
   );
 }
 
@@ -399,6 +558,11 @@ function patchExpoNativeGuardsInProject(projectRoot, options = {}) {
       relPath: 'ios/DocumentPickerModule.swift',
       apply: applyDocumentPickerPatch,
     },
+    {
+      pkgName: 'expo-clipboard',
+      relPath: 'ios/ClipboardModule.swift',
+      apply: applyClipboardModulePatch,
+    },
   ];
 
   // Validate every anchor across all files in memory first so a version mismatch
@@ -456,7 +620,8 @@ function applyPodfilePatch(source) {
 
 /**
  * Applies idempotent Expo SDK 53 iOS native crash guards via `withDangerousMod`
- * and CocoaPods `post_install` for `expo-sharing`, `expo-network`, and `expo-document-picker`.
+ * and CocoaPods `post_install` for `expo-sharing`, `expo-network`, `expo-document-picker`,
+ * and `expo-clipboard`.
  */
 function withExpoNativeGuards(config) {
   return withDangerousMod(config, [
@@ -503,6 +668,7 @@ module.exports.applyPodfilePatch = applyPodfilePatch;
 module.exports.applySharingModulePatch = applySharingModulePatch;
 module.exports.applyNetworkModulePatch = applyNetworkModulePatch;
 module.exports.applyDocumentPickerPatch = applyDocumentPickerPatch;
+module.exports.applyClipboardModulePatch = applyClipboardModulePatch;
 module.exports.patchExpoNativeGuardsInProject = patchExpoNativeGuardsInProject;
 module.exports.validateIosFabricCodegenConfigs = validateIosFabricCodegenConfigs;
 module.exports.validateGeneratedIosFabricProviders = validateGeneratedIosFabricProviders;
