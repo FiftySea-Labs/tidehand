@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
 import { HostError, type Data, type Handlers, type Models, type Store } from '../../../shared/host';
-import type { FrontmatterValue, ProjectRecord } from '../../../shared/projects';
+import type { FrontmatterValue, ProjectFsDeltaEvent, ProjectRecord } from '../../../shared/projects';
 import type { Secrets } from '../../models/types';
 import {
   classifyProjectFileCapability,
@@ -130,6 +130,7 @@ export interface ProjectSearchMediaHandlerDeps {
   localAudioRunner?: TranscribeProjectAudioOptions['localRunner'];
   cloudAudioTranscriber?: TranscribeProjectAudioOptions['cloudTranscriber'];
   pdfPageRenderer?: PdfPageRendererFn;
+  onProjectFsChanged?: (event: ProjectFsDeltaEvent) => void;
   nowFn: () => number;
   notify: () => void;
 }
@@ -296,6 +297,7 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
     'projects.files.transcribeAudio': async (input) => {
       const project = deps.getProject(text(input.projectId, 'projectId', 200));
       const relPath = text(input.relPath, 'relPath', 600);
+      const canonicalRelPath = normalizeProjectRelPath(relPath);
       const access = deps.resolveCallerAccess(input, project.id);
       const mode = input.mode === 'local' || input.mode === 'cloud' ? input.mode : 'auto';
       const rawLang = typeof input.language === 'string' ? input.language.trim() : '';
@@ -314,6 +316,22 @@ export function createProjectSearchAndMediaHandlers(deps: ProjectSearchMediaHand
         now: deps.nowFn,
         localRunner: deps.localAudioRunner,
         cloudTranscriber: deps.cloudAudioTranscriber,
+        onProgress: (progress) => {
+          deps.onProjectFsChanged?.({
+            projectId: project.id,
+            relPaths: [],
+            fullRefresh: false,
+            manifestChanged: false,
+            automationsChanged: false,
+            memoryChanged: false,
+            transcribeProgress: {
+              relPath: canonicalRelPath,
+              completedSegments: progress.completedSegments,
+              totalSegments: progress.totalSegments,
+              percent: progress.percent,
+            },
+          });
+        },
       });
       deps.markInternalWrite(project.id, result.companionNotesRelPath);
       await deps.indexer.indexFileNow(project, result.companionNotesRelPath);

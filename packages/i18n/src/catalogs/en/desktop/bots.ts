@@ -381,6 +381,9 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.retryDictationWithLocal': 'Retry with Local',
   'desktop.bots.retryDictationWithCloud': 'Retry with Cloud',
   'desktop.bots.speechPlaybackSpeed': 'Playback speed',
+  'desktop.bots.speechPrevChunk': 'Previous section',
+  'desktop.bots.speechNextChunk': 'Next section',
+  'desktop.bots.jumpToReadingProjectFile': 'Open document being read aloud',
   // Embedded browser split dock
   'desktop.bots.browserDockOpen': 'Embedded browser',
   'desktop.bots.browserDockClose': 'Close browser panel',

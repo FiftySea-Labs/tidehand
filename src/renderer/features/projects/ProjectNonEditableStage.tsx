@@ -1,4 +1,5 @@
 import { Match, Switch } from 'solid-js';
+import type { ProjectTranscribeProgressEvent } from '../../../shared/projects';
 import type { ProjectFileReadResult } from './live-types';
 import { IMAGE_EXTS, isAudioFile } from './project-file-utils';
 import { ProjectAudioView } from './ProjectAudioView';
@@ -34,6 +35,7 @@ export function ProjectNonEditableStage(props: {
   resolveLocalImageUrl?: (rawHref: string) => Promise<{ url: string; name: string } | null>;
   onOpenImageLightbox?: (url: string, alt: string) => void;
   onAssetSaved?: () => void;
+  transcribeProgress?: ProjectTranscribeProgressEvent;
   onAudioMutated: () => void;
 }) {
   return (
@@ -80,6 +82,7 @@ export function ProjectNonEditableStage(props: {
           projectId={props.projectId}
           file={props.file}
           canWrite={props.canWrite}
+          transcribeProgress={props.transcribeProgress}
           onMutated={props.onAudioMutated}
         />
       </Match>

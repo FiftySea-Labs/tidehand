@@ -3391,8 +3391,32 @@ pre.project-l2-card {
   display: flex;
   align-items: baseline;
   gap: 10px;
+  padding: 4px 6px;
+  border-radius: 8px;
   line-height: 1.55;
   font-size: 13.5px;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.project-audio-segment-row.is-active {
+  background: var(--hover);
+}
+
+.project-audio-progress-rail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-left: 10px;
+  border-left: 1.5px solid var(--accent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.project-audio-progress-pct {
+  color: var(--text);
+  font-weight: 500;
 }
 
 .project-audio-ts-chip {

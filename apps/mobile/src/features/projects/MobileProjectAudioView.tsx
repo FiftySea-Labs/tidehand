@@ -1,6 +1,6 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
-import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import { mobileToast } from '../../components/toast';
@@ -8,11 +8,69 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectFileReadResult } from './projectClient';
 import {
-  extractAudioTimestampChips,
   formatProjectFileBytes,
   MAX_MOBILE_MEDIA_STREAM_BYTES,
+  parseAudioTranscriptLines,
+  type MobileAudioTranscriptLine,
 } from './projectMediaClient';
 import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from './projectMarkdownHelpers';
+
+const TRANSCRIPT_WINDOW_PAGE_SIZE = 80;
+
+function findActiveTranscriptLineIndex(lines: readonly MobileAudioTranscriptLine[], playSec: number): number {
+  if (playSec <= 0 || lines.length === 0) return -1;
+  let best = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const sec = lines[i]?.seconds;
+    if (sec !== undefined && sec <= playSec + 0.25) best = i;
+  }
+  return best;
+}
+
+const TranscriptLineRow = memo(function TranscriptLineRow(props: {
+  line: MobileAudioTranscriptLine;
+  isActive: boolean;
+  canSeek: boolean;
+  onSeek: (seconds: number) => void;
+  colors: {
+    selected: string;
+    accent: string;
+    quiet: string;
+    border: string;
+    onCtaNeutral: string;
+    text: string;
+  };
+}) {
+  const { line, isActive, canSeek, onSeek, colors } = props;
+  const handlePress = useCallback(() => {
+    if (line.seconds !== undefined) {
+      onSeek(line.seconds);
+    }
+  }, [line.seconds, onSeek]);
+
+  return (
+    <Pressable
+      disabled={!canSeek}
+      onPress={handlePress}
+      style={[styles.transcriptRow, isActive ? { backgroundColor: colors.selected } : null]}
+    >
+      {line.label ? (
+        <View
+          style={[
+            styles.tsPill,
+            {
+              backgroundColor: isActive ? colors.accent : colors.quiet,
+              borderColor: isActive ? colors.accent : colors.border,
+            },
+          ]}
+        >
+          <Text style={[styles.tsText, { color: isActive ? colors.onCtaNeutral : colors.accent }]}>{line.label}</Text>
+        </View>
+      ) : null}
+      <Text style={[styles.transcriptText, { color: colors.text }]}>{line.text}</Text>
+    </Pressable>
+  );
+});
 
 interface ExpoVideoAudioBridge {
   useVideoPlayer: typeof import('expo-video').useVideoPlayer;
@@ -45,8 +103,9 @@ function NativeAudioPlayerBar(props: {
   uri: string;
   theme: MobileTheme;
   seekTarget: { seconds: number; seq: number } | null;
+  onTimeChange?: (seconds: number) => void;
 }) {
-  const { bridge, uri, theme, seekTarget } = props;
+  const { bridge, uri, theme, seekTarget, onTimeChange } = props;
   const c = theme.colors;
   const [playing, setPlaying] = useState(false);
   const [speedIdx, setSpeedIdx] = useState(0);
@@ -84,8 +143,10 @@ function NativeAudioPlayerBar(props: {
     const sync = () => {
       try {
         const isNowPlaying = Boolean(player.playing);
+        const nowSec = Number(player.currentTime) || 0;
         setPlaying(isNowPlaying);
-        setCurrentSec(Number(player.currentTime) || 0);
+        setCurrentSec(nowSec);
+        onTimeChange?.(nowSec);
         setDurationSec(Number(player.duration) || 0);
       } catch {
         // Ignore transient player state reads.
@@ -95,7 +156,7 @@ function NativeAudioPlayerBar(props: {
     if (!playing) return;
     const timer = setInterval(sync, 400);
     return () => clearInterval(timer);
-  }, [player, playing]);
+  }, [onTimeChange, player, playing]);
 
   useEffect(() => {
     if (!seekTarget) return;
@@ -104,10 +165,11 @@ function NativeAudioPlayerBar(props: {
       player.play();
       setPlaying(true);
       setCurrentSec(seekTarget.seconds);
+      onTimeChange?.(seekTarget.seconds);
     } catch {
       // Ignore seek errors if audio is not ready yet.
     }
-  }, [player, seekTarget]);
+  }, [onTimeChange, player, seekTarget]);
 
   const togglePlay = () => {
     try {
@@ -128,6 +190,7 @@ function NativeAudioPlayerBar(props: {
       const next = Math.max(0, Math.min(durationSec || 99999, (Number(player.currentTime) || 0) + delta));
       player.currentTime = next;
       setCurrentSec(next);
+      onTimeChange?.(next);
     } catch {
       // Ignore seek errors.
     }
@@ -184,6 +247,12 @@ export function MobileProjectAudioView(props: {
   file: MobileProjectFileReadResult;
   canEdit: boolean;
   isOnline: boolean;
+  transcribeProgress?: {
+    relPath: string;
+    completedSegments: number;
+    totalSegments: number;
+    percent: number;
+  };
   onDownloadMedia?: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
   onTranscribeAudio?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
   onReadCompanionNotes?: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
@@ -203,6 +272,8 @@ export function MobileProjectAudioView(props: {
   const [notesRelPath, setNotesRelPath] = useState<string | undefined>(file.capability.companionNotesRelPath);
   const [notesDoc, setNotesDoc] = useState<MobileProjectFileReadResult | null>(null);
   const [seekTarget, setSeekTarget] = useState<{ seconds: number; seq: number } | null>(null);
+  const [activeLineIndex, setActiveLineIndex] = useState(-1);
+  const [visibleLineCount, setVisibleLineCount] = useState(TRANSCRIPT_WINDOW_PAGE_SIZE);
 
   useEffect(() => {
     setNotesRelPath(file.capability.companionNotesRelPath);
@@ -210,6 +281,8 @@ export function MobileProjectAudioView(props: {
     setLocalUri(null);
     setDownloadErr(null);
     setSeekTarget(null);
+    setActiveLineIndex(-1);
+    setVisibleLineCount(TRANSCRIPT_WINDOW_PAGE_SIZE);
   }, [file.relPath, file.capability.companionNotesRelPath]);
 
   useEffect(() => {
@@ -250,7 +323,58 @@ export function MobileProjectAudioView(props: {
     };
   }, [notesRelPath, onReadCompanionNotes]);
 
-  const timestamps = useMemo(() => extractAudioTimestampChips(notesDoc?.content ?? ''), [notesDoc?.content]);
+  const transcriptLines = useMemo(() => parseAudioTranscriptLines(notesDoc?.content ?? ''), [notesDoc?.content]);
+  const hasTimestampedLines = useMemo(
+    () => transcriptLines.some((line) => line.seconds !== undefined),
+    [transcriptLines],
+  );
+  const transcriptLinesRef = useRef(transcriptLines);
+  const hasTimestampedLinesRef = useRef(hasTimestampedLines);
+  transcriptLinesRef.current = transcriptLines;
+  hasTimestampedLinesRef.current = hasTimestampedLines;
+
+  // Only update React state when the highlighted sentence index actually changes (avoids 400ms full-list re-renders).
+  const handlePlayerTimeChange = useCallback((nowSec: number) => {
+    if (!hasTimestampedLinesRef.current) return;
+    const nextIdx = findActiveTranscriptLineIndex(transcriptLinesRef.current, nowSec);
+    setActiveLineIndex((prev) => (prev === nextIdx ? prev : nextIdx));
+  }, []);
+
+  useEffect(() => {
+    if (activeLineIndex >= visibleLineCount) {
+      setVisibleLineCount(activeLineIndex + TRANSCRIPT_WINDOW_PAGE_SIZE);
+    }
+  }, [activeLineIndex, visibleLineCount]);
+
+  const handleSeekToSeconds = useCallback((seconds: number) => {
+    setSeekTarget({ seconds, seq: Date.now() });
+  }, []);
+
+  const rowColors = useMemo(
+    () => ({
+      selected: c.selected,
+      accent: c.accent,
+      quiet: c.quiet,
+      border: c.border,
+      onCtaNeutral: c.onCtaNeutral,
+      text: c.text,
+    }),
+    [c.accent, c.border, c.onCtaNeutral, c.quiet, c.selected, c.text],
+  );
+
+  const visibleTranscriptLines = useMemo(
+    () => transcriptLines.slice(0, visibleLineCount),
+    [transcriptLines, visibleLineCount],
+  );
+  const remainingTranscriptCount = Math.max(0, transcriptLines.length - visibleTranscriptLines.length);
+
+  const activeProgress =
+    transcribing &&
+    props.transcribeProgress &&
+    props.transcribeProgress.relPath === file.relPath &&
+    props.transcribeProgress.totalSegments > 0
+      ? props.transcribeProgress
+      : null;
 
   const handleTranscribe = async () => {
     if (!onTranscribeAudio || transcribing) return;
@@ -303,6 +427,20 @@ export function MobileProjectAudioView(props: {
         ) : null}
       </View>
 
+      {activeProgress ? (
+        <View style={[styles.noticeRail, { borderLeftColor: c.accent }]}>
+          <View style={styles.progressRow}>
+            <Text style={[styles.meta, { color: c.textSecondary }]}>
+              {tMobile(language, 'mobile.projects.transcribingProgress', {
+                completed: activeProgress.completedSegments,
+                total: activeProgress.totalSegments,
+              })}
+            </Text>
+            <Text style={[styles.meta, { color: c.text, fontWeight: '600' }]}>{`${activeProgress.percent}%`}</Text>
+          </View>
+        </View>
+      ) : null}
+
       {oversized ? (
         <View style={[styles.noticeRail, { borderLeftColor: c.warning }]}>
           <Text style={[styles.meta, { color: c.textSecondary }]}>
@@ -323,21 +461,13 @@ export function MobileProjectAudioView(props: {
           <Text style={[styles.meta, { color: c.textSecondary }]}>{downloadErr}</Text>
         </View>
       ) : localUri && bridge ? (
-        <NativeAudioPlayerBar bridge={bridge} uri={localUri} theme={theme} seekTarget={seekTarget} />
-      ) : null}
-
-      {timestamps.length > 0 && localUri ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tsRow}>
-          {timestamps.map((ts) => (
-            <Pressable
-              key={`${ts.label}-${ts.seconds}`}
-              onPress={() => setSeekTarget({ seconds: ts.seconds, seq: Date.now() })}
-              style={[styles.tsChip, { backgroundColor: c.surfaceL2, borderColor: c.border }]}
-            >
-              <Text style={[styles.tsText, { color: c.accent }]}>{ts.label}</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
+        <NativeAudioPlayerBar
+          bridge={bridge}
+          uri={localUri}
+          theme={theme}
+          seekTarget={seekTarget}
+          onTimeChange={handlePlayerTimeChange}
+        />
       ) : null}
 
       {notesDoc?.content ? (
@@ -354,12 +484,37 @@ export function MobileProjectAudioView(props: {
               </Pressable>
             ) : null}
           </View>
-          <RichMessageContent
-            text={formatProjectWikiLinksForPreview(stripProjectFrontmatter(notesDoc.content))}
-            language={language}
-            selectable
-            onOpenWikiLink={props.onOpenWikiLink}
-          />
+          {hasTimestampedLines ? (
+            <View style={styles.transcriptList}>
+              {visibleTranscriptLines.map((line, idx) => (
+                <TranscriptLineRow
+                  key={`${idx}-${line.label ?? 'txt'}`}
+                  line={line}
+                  isActive={idx === activeLineIndex}
+                  canSeek={line.seconds !== undefined && Boolean(localUri)}
+                  onSeek={handleSeekToSeconds}
+                  colors={rowColors}
+                />
+              ))}
+              {remainingTranscriptCount > 0 ? (
+                <Pressable
+                  onPress={() => setVisibleLineCount((prev) => prev + TRANSCRIPT_WINDOW_PAGE_SIZE)}
+                  style={[styles.loadMoreBtn, { borderColor: c.border }]}
+                >
+                  <Text style={[styles.loadMoreText, { color: c.accent }]}>
+                    {tMobile(language, 'mobile.bots.showMoreLines', { p0: remainingTranscriptCount })}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : (
+            <RichMessageContent
+              text={formatProjectWikiLinksForPreview(stripProjectFrontmatter(notesDoc.content))}
+              language={language}
+              selectable
+              onOpenWikiLink={props.onOpenWikiLink}
+            />
+          )}
         </View>
       ) : null}
     </View>
@@ -389,6 +544,7 @@ const styles = StyleSheet.create({
   },
   ctaText: { fontSize: 12, fontWeight: '600' },
   noticeRail: { borderLeftWidth: 2, paddingLeft: 10, paddingVertical: 4 },
+  progressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   playerCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -409,14 +565,33 @@ const styles = StyleSheet.create({
   trackFill: { height: 4, borderRadius: 2 },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between' },
   timeText: { fontSize: 10, fontVariant: ['tabular-nums'] },
-  tsRow: { gap: 6, paddingVertical: 2 },
-  tsChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+  transcriptList: { gap: 4 },
+  transcriptRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    borderRadius: 10,
+  },
+  tsPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 1,
+  },
+  tsText: { fontSize: 11, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  transcriptText: { flex: 1, fontSize: 13.5, lineHeight: 20 },
+  loadMoreBtn: {
+    alignSelf: 'center',
+    marginTop: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  tsText: { fontSize: 11, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  loadMoreText: { fontSize: 12, fontWeight: '500' },
   notesCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,

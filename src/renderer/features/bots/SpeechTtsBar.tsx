@@ -6,7 +6,9 @@ import { highlightMessageElement, tryActiveChatJump } from '../../shared/executi
 import { scheduleJumpMessage } from '../library/library-helpers';
 import {
   hasInlineSpeechHost,
+  isSpeechTtsActive,
   setSpeechTtsSpeed,
+  stepSpeechTtsChunk,
   stopSpeechTts,
   togglePauseSpeechTts,
   useSpeechTtsState,
@@ -24,12 +26,16 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffs
   const { t } = usePreferences();
   const state = useSpeechTtsState();
   const variant = () => props.variant ?? 'floating';
-  const active = () => state().status !== 'idle' && Boolean(state().messageId);
+  const active = () => isSpeechTtsActive(state());
   const visible = () => active() && (variant() === 'collar' || !hasInlineSpeechHost());
   const paused = () => state().status === 'paused';
 
-  function jumpToMessage() {
+  function jumpToSource() {
     const current = state();
+    if (current.sourceKind === 'project_file' && current.projectId && current.relPath) {
+      go(`projects/${current.projectId}?file=${encodeURIComponent(current.relPath)}`);
+      return;
+    }
     if (!current.messageId) return;
 
     if (tryActiveChatJump(current.messageId, { highlight: true, behavior: 'smooth' })) {
@@ -52,6 +58,9 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffs
     }
   }
 
+  const sourceLabel = () =>
+    state().sourceKind === 'project_file' ? state().title || state().projectName : state().botName;
+
   const content = () => (
     <div
       class={[variant() === 'collar' ? 'speech-tts-collar' : 'speech-tts-pill', { 'is-paused': paused() }]}
@@ -62,14 +71,18 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffs
       <button
         type="button"
         class="speech-tts-source"
-        title={t('desktop.bots.jumpToReadingMessage')}
-        onClick={jumpToMessage}
+        title={t(
+          state().sourceKind === 'project_file'
+            ? 'desktop.bots.jumpToReadingProjectFile'
+            : 'desktop.bots.jumpToReadingMessage',
+        )}
+        onClick={jumpToSource}
       >
         <span class={['speech-tts-dot', { 'is-paused': paused() }]} aria-hidden="true" />
         <span class="speech-tts-status">
           {paused() ? t('desktop.bots.readingAloudPaused') : t('desktop.bots.readingAloud')}
         </span>
-        <Show when={state().botName}>
+        <Show when={sourceLabel()}>
           {(name) => (
             <>
               <span class="speech-tts-sep" aria-hidden="true">
@@ -78,6 +91,12 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffs
               <span class="speech-tts-bot">{name()}</span>
             </>
           )}
+        </Show>
+        <Show when={state().chunkCount > 1}>
+          <span class="speech-tts-sep" aria-hidden="true">
+            ·
+          </span>
+          <span class="speech-tts-progress">{`${state().chunkIndex + 1}/${state().chunkCount}`}</span>
         </Show>
         <Show when={state().excerpt}>
           {(excerpt) => (
@@ -92,6 +111,28 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffs
       </button>
 
       <div class="speech-tts-actions">
+        <Show when={state().chunkCount > 1}>
+          <button
+            type="button"
+            class="speech-tts-icon-btn"
+            disabled={state().chunkIndex <= 0}
+            title={t('desktop.bots.speechPrevChunk')}
+            aria-label={t('desktop.bots.speechPrevChunk')}
+            onClick={() => stepSpeechTtsChunk(-1)}
+          >
+            <Icon name="prev" size="xs" />
+          </button>
+          <button
+            type="button"
+            class="speech-tts-icon-btn"
+            disabled={state().chunkIndex >= state().chunkCount - 1}
+            title={t('desktop.bots.speechNextChunk')}
+            aria-label={t('desktop.bots.speechNextChunk')}
+            onClick={() => stepSpeechTtsChunk(1)}
+          >
+            <Icon name="next" size="xs" />
+          </button>
+        </Show>
         <button
           type="button"
           class="speech-tts-speed-btn"

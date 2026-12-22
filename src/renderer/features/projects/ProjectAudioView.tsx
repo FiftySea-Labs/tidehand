@@ -1,11 +1,12 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import type { ProjectTranscribeProgressEvent } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { toast } from '../../ui/toast';
 import type { ProjectFileReadResult } from './live-types';
 
-const TIMESTAMP_LINE_RE = /^[-*]\s*\[(\d{1,3}):([0-5]\d)\]\s*(.*)$/;
+const TIMESTAMP_LINE_RE = /^[-*]\s*\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\]\s*(.*)$/;
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -34,13 +35,18 @@ function parseTranscriptLines(raw: string): TranscriptLine[] {
     if (!trimmed || trimmed.startsWith('#')) continue;
     const match = TIMESTAMP_LINE_RE.exec(trimmed);
     if (match) {
-      const mins = Number(match[1]);
-      const secs = Number(match[2]);
-      const seconds = mins * 60 + secs;
+      const a = Number(match[1]);
+      const b = Number(match[2]);
+      const c = match[3] !== undefined ? Number(match[3]) : undefined;
+      const seconds = c !== undefined ? a * 3600 + b * 60 + c : a * 60 + b;
+      const label =
+        c !== undefined
+          ? `${String(a).padStart(2, '0')}:${String(b).padStart(2, '0')}:${String(c).padStart(2, '0')}`
+          : `${String(a).padStart(2, '0')}:${String(b).padStart(2, '0')}`;
       out.push({
         seconds,
-        label: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
-        text: match[3] ?? '',
+        label,
+        text: match[4] ?? '',
       });
     } else {
       out.push({ text: trimmed });
@@ -53,11 +59,13 @@ export function ProjectAudioView(props: {
   projectId: string;
   file: ProjectFileReadResult;
   canWrite: boolean;
+  transcribeProgress?: ProjectTranscribeProgressEvent;
   onMutated: () => void;
 }) {
   const { t } = usePreferences();
   const [audioUrl, setAudioUrl] = createSignal<string>();
   const [transcribing, setTranscribing] = createSignal(false);
+  const [currentTime, setCurrentTime] = createSignal(0);
   let audioEl: HTMLAudioElement | undefined;
 
   const companionRelPath = createMemo(
@@ -78,6 +86,7 @@ export function ProjectAudioView(props: {
     ({ projectId, relPath }) => {
       let cancelled = false;
       setAudioUrl(undefined);
+      setCurrentTime(0);
       void invoke<{ url?: string }>('previewProtocol.registerProjectFile', { projectId, relPath })
         .then((res) => {
           if (!cancelled && res?.url) setAudioUrl(res.url);
@@ -121,10 +130,29 @@ export function ProjectAudioView(props: {
   function seekTo(seconds: number) {
     if (!audioEl) return;
     audioEl.currentTime = seconds;
+    setCurrentTime(seconds);
     void audioEl.play().catch(() => {});
   }
 
   const parsedLines = createMemo(() => parseTranscriptLines(notesQuery.data()?.content ?? ''));
+  const activeProgress = createMemo(() => {
+    if (!transcribing()) return undefined;
+    const prog = props.transcribeProgress;
+    if (prog && prog.relPath === props.file.relPath && prog.totalSegments > 0) return prog;
+    return undefined;
+  });
+
+  const activeLineIndex = createMemo(() => {
+    const lines = parsedLines();
+    const nowSec = currentTime();
+    if (nowSec <= 0 || lines.length === 0) return -1;
+    let best = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      const sec = lines[i]?.seconds;
+      if (sec !== undefined && sec <= nowSec + 0.25) best = i;
+    }
+    return best;
+  });
 
   return (
     <div class="project-audio-layout">
@@ -154,6 +182,20 @@ export function ProjectAudioView(props: {
           </Show>
         </div>
 
+        <Show when={activeProgress()}>
+          {(prog) => (
+            <div class="project-audio-progress-rail" role="status">
+              <span class="project-audio-progress-text">
+                {t('desktop.projects.transcribingProgress', {
+                  completed: prog().completedSegments,
+                  total: prog().totalSegments,
+                })}
+              </span>
+              <span class="project-audio-progress-pct">{`${prog().percent}%`}</span>
+            </div>
+          )}
+        </Show>
+
         <Show
           when={audioUrl()}
           fallback={<p class="project-conv-meta">{t('desktop.projects.audioRemotePlaybackHint')}</p>}
@@ -167,6 +209,7 @@ export function ProjectAudioView(props: {
               controls
               preload="metadata"
               src={src()}
+              onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             />
           )}
         </Show>
@@ -183,8 +226,8 @@ export function ProjectAudioView(props: {
         >
           <div class="project-audio-segments">
             <For each={parsedLines()}>
-              {(line) => (
-                <div class="project-audio-segment-row">
+              {(line, idx) => (
+                <div class={['project-audio-segment-row', { 'is-active': idx() === activeLineIndex() }]}>
                   <Show when={line.seconds !== undefined && line.label}>
                     <button type="button" class="project-audio-ts-chip" onClick={() => seekTo(line.seconds!)}>
                       {line.label}

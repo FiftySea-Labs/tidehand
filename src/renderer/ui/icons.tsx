@@ -15,6 +15,7 @@ import Check from 'reicon/icons/Check';
 import CheckCircle from 'reicon/icons/CheckCircle';
 import Checklist from 'reicon/icons/Checklist';
 import ChevronDown from 'reicon/icons/ChevronDown';
+import ChevronLeft from 'reicon/icons/ChevronLeft';
 import ChevronRight from 'reicon/icons/ChevronRight';
 import ChevronUp from 'reicon/icons/ChevronUp';
 import Clock from 'reicon/icons/Clock';
@@ -121,6 +122,7 @@ export const icons = {
   checklist: Checklist,
   closeCircle: CloseCircle,
   down: ChevronDown,
+  prev: ChevronLeft,
   next: ChevronRight,
   up: ChevronUp,
   clock: Clock,

@@ -373,6 +373,9 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.retryDictationWithLocal': '切换本地重试',
   'desktop.bots.retryDictationWithCloud': '切换云端重试',
   'desktop.bots.speechPlaybackSpeed': '朗读倍速',
+  'desktop.bots.speechPrevChunk': '上一句',
+  'desktop.bots.speechNextChunk': '下一句',
+  'desktop.bots.jumpToReadingProjectFile': '打开正在朗读的文档',
   // Embedded browser split dock
   'desktop.bots.browserDockOpen': '内置浏览器',
   'desktop.bots.browserDockClose': '收起浏览器分屏',

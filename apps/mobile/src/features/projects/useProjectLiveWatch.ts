@@ -94,6 +94,15 @@ export function useProjectLiveWatch(params: {
     const nextRev = projectFsEvent?.revision ?? 0;
     if (nextRev <= lastFsRevRef.current) return;
     const snap = projectFsEvent;
+    const isProgressOnly =
+      Boolean(snap?.transcribeProgress) &&
+      (snap?.relPaths.length ?? 0) === 0 &&
+      !snap?.manifestChanged &&
+      !snap?.automationsChanged;
+    if (isProgressOnly) {
+      lastFsRevRef.current = nextRev;
+      return;
+    }
     const timer = setTimeout(() => {
       lastFsRevRef.current = nextRev;
       void refreshDir();

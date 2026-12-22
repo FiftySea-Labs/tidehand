@@ -44,6 +44,7 @@ export function MobileProjectModals(props: {
   onChangeEntryDialog: (next: MobileProjectEntryDialogState) => void;
   onSubmitEntryDialog: () => void;
   onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  onRecordAudio?: () => void;
   uploadingFiles?: boolean;
   settingsOpen?: boolean;
   onCloseSettings?: () => void;
@@ -333,7 +334,7 @@ export function MobileProjectModals(props: {
                 </Text>
                 {props.entryDialog?.mode === 'create' ? (
                   <>
-                    {props.onAddFiles ? (
+                    {props.onAddFiles || props.onRecordAudio ? (
                       <View
                         style={{
                           gap: 8,
@@ -346,27 +347,60 @@ export function MobileProjectModals(props: {
                         <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
                           {tMobile(language, 'mobile.projects.importSection')}
                         </Text>
-                        <View style={{ flexDirection: 'row', gap: 8 }}>
-                          {(
-                            [
-                              ['camera', 'camera', 'mobile.projects.addFromCamera'],
-                              ['photos', 'image', 'mobile.projects.addFromPhotos'],
-                              ['files', 'fileText', 'mobile.projects.addFromFiles'],
-                            ] as const
-                          ).map(([source, icon, labelKey]) => (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          {props.onAddFiles
+                            ? (
+                                [
+                                  ['camera', 'camera', 'mobile.projects.addFromCamera'],
+                                  ['photos', 'image', 'mobile.projects.addFromPhotos'],
+                                  ['files', 'fileText', 'mobile.projects.addFromFiles'],
+                                ] as const
+                              ).map(([source, icon, labelKey]) => (
+                                <Pressable
+                                  key={source}
+                                  disabled={Boolean(props.uploadingFiles)}
+                                  testID={`projectFiles.add.${source}`}
+                                  onPress={() => runAfterEntryDialogDismiss(() => props.onAddFiles?.(source))}
+                                  style={{
+                                    flexBasis: props.onRecordAudio ? '47%' : '30%',
+                                    flexGrow: 1,
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: 6,
+                                    paddingVertical: 10,
+                                    paddingHorizontal: 10,
+                                    borderRadius: 12,
+                                    borderWidth: StyleSheet.hairlineWidth,
+                                    borderColor: theme.colors.border,
+                                    backgroundColor: theme.colors.surfaceL2,
+                                    opacity: props.uploadingFiles ? 0.5 : 1,
+                                  }}
+                                >
+                                  <Reicon name={icon} color={theme.colors.textSecondary} size={15} boxSize={18} />
+                                  <Text
+                                    style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}
+                                    numberOfLines={1}
+                                  >
+                                    {tMobile(language, labelKey)}
+                                  </Text>
+                                </Pressable>
+                              ))
+                            : null}
+                          {props.onRecordAudio ? (
                             <Pressable
-                              key={source}
                               disabled={Boolean(props.uploadingFiles)}
-                              testID={`projectFiles.add.${source}`}
-                              onPress={() => runAfterEntryDialogDismiss(() => props.onAddFiles?.(source))}
+                              testID="projectFiles.add.audio"
+                              onPress={() => runAfterEntryDialogDismiss(() => props.onRecordAudio?.())}
                               style={{
-                                flex: 1,
+                                flexBasis: '47%',
+                                flexGrow: 1,
                                 flexDirection: 'row',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 gap: 6,
                                 paddingVertical: 10,
-                                paddingHorizontal: 8,
+                                paddingHorizontal: 10,
                                 borderRadius: 12,
                                 borderWidth: StyleSheet.hairlineWidth,
                                 borderColor: theme.colors.border,
@@ -374,15 +408,15 @@ export function MobileProjectModals(props: {
                                 opacity: props.uploadingFiles ? 0.5 : 1,
                               }}
                             >
-                              <Reicon name={icon} color={theme.colors.textSecondary} size={15} boxSize={18} />
+                              <Reicon name="mic" color={theme.colors.textSecondary} size={15} boxSize={18} />
                               <Text
                                 style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}
                                 numberOfLines={1}
                               >
-                                {tMobile(language, labelKey)}
+                                {tMobile(language, 'mobile.projects.addFromAudio')}
                               </Text>
                             </Pressable>
-                          ))}
+                          ) : null}
                         </View>
                       </View>
                     ) : null}

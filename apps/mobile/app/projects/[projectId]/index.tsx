@@ -181,6 +181,7 @@ export default function ProjectDetailScreen() {
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [audioRecorderOpen, setAudioRecorderOpen] = useState(false);
   const [entryMenuTarget, setEntryMenuTarget] = useState<MobileProjectFileEntry | null>(null);
   const [entryDialog, setEntryDialog] = useState<MobileProjectEntryDialogState>(null);
   const [captureSheet, setCaptureSheet] = useState<{ title: string; targetDir: string; text: string } | null>(null);
@@ -301,6 +302,7 @@ export default function ProjectDetailScreen() {
     setSwitcherOpen(false);
     setProjectSwitcherOpen(false);
     setSettingsOpen(false);
+    setAudioRecorderOpen(false);
     setScheduleEditorOpen(false);
     setCaptureSheet(null);
     setEntryMenuTarget(null);
@@ -882,7 +884,9 @@ export default function ProjectDetailScreen() {
         activeHostId={activeHostId}
         cacheFence={cacheFence}
         projectId={projectId}
+        projectName={detail?.project.name}
         file={openedFile}
+        transcribeProgress={projectFsEvent?.transcribeProgress}
         schemaFields={fileEditing.activeFileSchemaFields}
         backlinks={backlinks}
         offlineCached={openedOffline}
@@ -923,6 +927,19 @@ export default function ProjectDetailScreen() {
         onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
       />
     ) : null;
+
+  const renderFlowsView = () => (
+    <MobileProjectFlowsView
+      theme={theme}
+      language={language}
+      flows={projectFlows}
+      canRun={isOnline && canChatInProject}
+      isOwner={Boolean(effectiveAcl?.isOwner) && isOnline}
+      onOpenFlow={(fid) => router.push(`/flows/${encodeURIComponent(fid)}` as Href)}
+      onManageFlows={openSettingsSheet}
+      onRunFlow={handleRunProjectFlow}
+    />
+  );
 
   const renderTasksView = () => (
     <MobileProjectStudioTasksStage
@@ -1039,11 +1056,7 @@ export default function ProjectDetailScreen() {
                 canManageSessions={canChatInProject}
                 canExportSessions={isOnline}
                 canSaveToNote={canEdit && isOnline}
-                onSelectConversation={(conv) => {
-                  setActiveEntity({ kind: conv.kind, id: conv.entityId });
-                  setActiveSessionId(conv.sessionId);
-                  setPadShowSplitChat(true);
-                }}
+                onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
                 onSearchConversations={convActions.handleSearchProjectConversations}
                 onStop={convActions.handleStopConversation}
                 onTogglePin={convActions.handleTogglePinConversation}
@@ -1060,16 +1073,7 @@ export default function ProjectDetailScreen() {
                 onCleanupEmpty={convActions.handleCleanupEmptyConversations}
               />
             ) : padRailTab === 'flows' ? (
-              <MobileProjectFlowsView
-                theme={theme}
-                language={language}
-                flows={projectFlows}
-                canRun={isOnline && canChatInProject}
-                isOwner={Boolean(effectiveAcl?.isOwner) && isOnline}
-                onOpenFlow={(fid) => router.push(`/flows/${encodeURIComponent(fid)}` as Href)}
-                onManageFlows={openSettingsSheet}
-                onRunFlow={handleRunProjectFlow}
-              />
+              renderFlowsView()
             ) : (
               renderTasksView()
             )}
@@ -1101,18 +1105,7 @@ export default function ProjectDetailScreen() {
 
           {phoneTab === 'chat' ? renderChatPane() : null}
           {phoneTab === 'files' ? (openedFile ? renderFileViewer(false) : renderFileBrowser()) : null}
-          {phoneTab === 'flows' ? (
-            <MobileProjectFlowsView
-              theme={theme}
-              language={language}
-              flows={projectFlows}
-              canRun={isOnline && canChatInProject}
-              isOwner={Boolean(effectiveAcl?.isOwner) && isOnline}
-              onOpenFlow={(fid) => router.push(`/flows/${encodeURIComponent(fid)}` as Href)}
-              onManageFlows={openSettingsSheet}
-              onRunFlow={handleRunProjectFlow}
-            />
-          ) : null}
+          {phoneTab === 'flows' ? renderFlowsView() : null}
           {phoneTab === 'tasks' ? renderTasksView() : null}
         </View>
       )}
@@ -1120,6 +1113,9 @@ export default function ProjectDetailScreen() {
       <MobileProjectStudioOverlays
         theme={theme}
         language={language}
+        activeHostId={activeHostId}
+        cacheFence={cacheFence}
+        relDir={relDir}
         projectId={projectId}
         detail={detail}
         isOwner={Boolean(effectiveAcl?.isOwner)}
@@ -1148,8 +1144,8 @@ export default function ProjectDetailScreen() {
         entryDialog={entryDialog}
         conflictSheetProps={fileEditing.conflictSheetProps}
         onCloseSwitcher={() => setSwitcherOpen(false)}
-        onSelectMember={(member) => {
-          setActiveEntity({ kind: member.kind, id: member.id });
+        onSelectMember={(m) => {
+          setActiveEntity({ kind: m.kind, id: m.id });
           setActiveSessionId(undefined);
           setSwitcherOpen(false);
         }}
@@ -1162,10 +1158,13 @@ export default function ProjectDetailScreen() {
         onSubmitCapture={() => void submitCapture()}
         onCloseEntryMenu={() => setEntryMenuTarget(null)}
         onStartRename={(target) => setEntryDialog({ mode: 'rename', entry: target, value: target.name })}
-        onStartMove={(target) => {
-          const parent = target.relPath.includes('/') ? target.relPath.slice(0, target.relPath.lastIndexOf('/')) : '';
-          setEntryDialog({ mode: 'move', entry: target, value: parent });
-        }}
+        onStartMove={(target) =>
+          setEntryDialog({
+            mode: 'move',
+            entry: target,
+            value: target.relPath.includes('/') ? target.relPath.slice(0, target.relPath.lastIndexOf('/')) : '',
+          })
+        }
         onClearOpenedFile={() => setOpenedFile(null)}
         onChangeEntryDialog={setEntryDialog}
         onSubmitEntryDialog={() => void submitEntryDialog()}
@@ -1173,14 +1172,13 @@ export default function ProjectDetailScreen() {
         onCloseRunInputFlow={() => setRunInputFlow(null)}
         onCloseScheduleEditor={() => setScheduleEditorOpen(false)}
         onCloseHistorySheet={() => setHistorySheetOpen(false)}
-        onSelectHistoryConversation={(conv) => {
-          setActiveEntity({ kind: conv.kind, id: conv.entityId });
-          setActiveSessionId(conv.sessionId);
-          setPhoneTab('chat');
-        }}
+        onSelectHistoryConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
         onCreateFreshSession={() => void handleCreateFreshSession()}
         canEditFiles={canEdit}
         onAddFiles={canEdit && isOnline ? handleAddProjectFiles : undefined}
+        audioRecorderOpen={audioRecorderOpen}
+        onOpenAudioRecorder={() => setAudioRecorderOpen(true)}
+        onCloseAudioRecorder={() => setAudioRecorderOpen(false)}
         uploadingFiles={Boolean(uploadingProgress)}
         convActions={convActions}
         onOpenRefFile={openProjectFileFromSheet}

@@ -2,9 +2,15 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import {
   canReadMobileMessageAloud,
+  handleMobileSpeechAppStateChange,
+  MOBILE_TTS_RATE_STORAGE_KEY,
   pauseMobileSpeechTts,
   resumeMobileSpeechTts,
+  setMobileSpeechContinueInBackground,
   setMobileSpeechTtsAdapterForTest,
+  setMobileSpeechTtsRate,
+  speakMobileProjectFile,
+  stepMobileSpeechChunk,
   stopMobileSpeechTts,
   toggleMobileSpeakMessage,
   useMobileSpeechTtsStore,
@@ -208,5 +214,136 @@ describe('mobileSpeechTts', () => {
     assert.equal(stopCount, stopsBeforeStaleResumeReject);
     assert.equal(useMobileSpeechTtsStore.getState().messageId, 'm3');
     assert.equal(useMobileSpeechTtsStore.getState().status, 'speaking');
+  });
+
+  it('persists playback rate, immediately re-speaks on rate change, supports background playback, and reads project files with chunk stepping', () => {
+    const storeMap = new Map<string, string>();
+    const fakePrefs = {
+      getItemSync: (k: string) => storeMap.get(k) ?? null,
+      setItemSync: (k: string, v: string) => {
+        storeMap.set(k, v);
+      },
+    };
+    const audioModes: boolean[] = [];
+    const fake = createFakeSpeechAdapter('ios');
+    fake.adapter.configureAudioMode = (bg) => {
+      audioModes.push(bg);
+    };
+    setMobileSpeechTtsAdapterForTest(fake.adapter, fakePrefs);
+
+    const longDoc = [
+      '---',
+      'title: Chapter One',
+      '---',
+      '',
+      'First paragraph about [[Characters#Aria|Aria]] starting her journey across the desert.',
+      '',
+      'Second paragraph with enough prose to create an independent chunk for stepping tests.',
+    ].join('\n');
+
+    const ok = speakMobileProjectFile(
+      { projectId: 'proj-1', projectName: 'Novel', relPath: '04-Chapters/ch01.md', title: 'ch01.md' },
+      longDoc,
+    );
+    assert.equal(ok, true);
+    const st = useMobileSpeechTtsStore.getState();
+    assert.equal(st.targetKind, 'project_file');
+    assert.equal(st.projectId, 'proj-1');
+    assert.equal(st.relPath, '04-Chapters/ch01.md');
+    assert.equal(st.chunkCount, 2);
+    assert.equal(fake.calls[0]!.options.rate, 1.0);
+    assert.equal(fake.calls[0]!.text.includes('title:'), false);
+    assert.ok(fake.calls[0]!.text.includes('Aria'));
+    assert.deepEqual(audioModes, [true]);
+
+    // Rate change persists and immediately re-speaks current chunk with updated rate
+    setMobileSpeechTtsRate(1.5);
+    assert.equal(storeMap.get(MOBILE_TTS_RATE_STORAGE_KEY), '1.5');
+    assert.equal(useMobileSpeechTtsStore.getState().rate, 1.5);
+    assert.equal(fake.calls[fake.calls.length - 1]!.options.rate, 1.5);
+
+    // Step forward and backward across chunks
+    stepMobileSpeechChunk(1);
+    assert.equal(useMobileSpeechTtsStore.getState().chunkIndex, 1);
+    stepMobileSpeechChunk(-1);
+    assert.equal(useMobileSpeechTtsStore.getState().chunkIndex, 0);
+
+    // Background transition does NOT stop playback when continueInBackground is true (default)
+    handleMobileSpeechAppStateChange('background');
+    assert.equal(useMobileSpeechTtsStore.getState().status, 'speaking');
+
+    // Disabling background playback stops cleanly on background transition
+    setMobileSpeechContinueInBackground(false);
+    handleMobileSpeechAppStateChange('background');
+    assert.equal(useMobileSpeechTtsStore.getState().status, 'idle');
+
+    // Reloading adapter restores persisted 1.5x rate from prefs storage
+    setMobileSpeechTtsAdapterForTest(fake.adapter, fakePrefs);
+    assert.equal(useMobileSpeechTtsStore.getState().rate, 1.5);
+  });
+
+  it('serializes async stop() before speak(), replays paused utterance at new rate on resume, and deactivates audio session', async () => {
+    const events: string[] = [];
+    let resolveStop: (() => void) | null = null;
+    let deactivateCount = 0;
+    const spokenRates: number[] = [];
+
+    setMobileSpeechTtsAdapterForTest({
+      platform: 'ios',
+      isAvailable: () => true,
+      speak: (_text, opts) => {
+        events.push(`speak:${opts.rate}`);
+        spokenRates.push(opts.rate);
+      },
+      stop: () =>
+        new Promise<void>((res) => {
+          events.push('stop:start');
+          resolveStop = () => {
+            events.push('stop:done');
+            res();
+          };
+        }),
+      pause: () => {
+        events.push('pause');
+      },
+      resume: () => {
+        events.push('resume');
+      },
+      configureAudioMode: async (bg) => {
+        events.push(`audioMode:${bg}`);
+      },
+      deactivateAudioSession: () => {
+        deactivateCount += 1;
+        events.push('deactivate');
+      },
+    });
+
+    toggleMobileSpeakMessage('m-async', 'First sentence for async ordering test.');
+    // speak() MUST NOT have been called yet while stop() is still pending
+    assert.deepEqual(events, ['stop:start']);
+
+    (resolveStop as (() => void) | null)?.();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(events, ['stop:start', 'stop:done', 'audioMode:true', 'speak:1']);
+
+    // Pause natively on iOS, change rate while paused, then resume -> must replay at 1.5x instead of calling native resume()
+    pauseMobileSpeechTts();
+    assert.equal(useMobileSpeechTtsStore.getState().status, 'paused');
+    setMobileSpeechTtsRate(1.5);
+    (resolveStop as (() => void) | null)?.();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const resumeEventsBefore = events.filter((e) => e === 'resume').length;
+    resumeMobileSpeechTts();
+    (resolveStop as (() => void) | null)?.();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(events.filter((e) => e === 'resume').length, resumeEventsBefore);
+    assert.equal(spokenRates[spokenRates.length - 1], 1.5);
+
+    // Stopping active playback deactivates audio session once stop() resolves
+    stopMobileSpeechTts();
+    (resolveStop as (() => void) | null)?.();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(deactivateCount, 1);
   });
 });

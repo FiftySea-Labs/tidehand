@@ -54,6 +54,8 @@ export interface ProjectOfflineQueueEntry {
   note?: string;
   askLeadBot?: boolean;
   leadBotId?: string;
+  /** When true on a `share_drop` audio capture, automatically trigger host transcription after sync. */
+  autoTranscribeAfterSync?: boolean;
   files?: ProjectOfflineStagedFile[];
 }
 

@@ -455,6 +455,12 @@ export interface ProjectFsChangeSignal {
   manifestChanged: boolean;
   automationsChanged: boolean;
   relPaths: string[];
+  transcribeProgress?: {
+    relPath: string;
+    completedSegments: number;
+    totalSegments: number;
+    percent: number;
+  };
 }
 
 export function makeProjectFsEventKey(hostId: string, projectId: string): string {
@@ -471,7 +477,12 @@ export interface RosterStoreState {
   recordProjectFsEvent: (
     hostId: string,
     projectId: string,
-    payload?: { manifestChanged?: boolean; automationsChanged?: boolean; relPaths?: readonly string[] },
+    payload?: {
+      manifestChanged?: boolean;
+      automationsChanged?: boolean;
+      relPaths?: readonly string[];
+      transcribeProgress?: ProjectFsChangeSignal['transcribeProgress'];
+    },
   ) => void;
   patch: (partial: Partial<Omit<RosterStoreState, 'patch' | 'recordProjectFsEvent'>>) => void;
 }
@@ -498,6 +509,7 @@ export const useRosterStore = create<RosterStoreState>((set) => ({
             manifestChanged: Boolean(payload?.manifestChanged),
             automationsChanged: Boolean(payload?.automationsChanged),
             relPaths: nextPaths,
+            ...(payload?.transcribeProgress ? { transcribeProgress: payload.transcribeProgress } : {}),
           },
         },
       };

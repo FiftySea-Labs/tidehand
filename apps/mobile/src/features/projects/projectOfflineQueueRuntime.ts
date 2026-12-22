@@ -18,6 +18,7 @@ import {
   type MobileCapabilitiesCollection,
   type RemoteRpcClient,
 } from './projectClient';
+import { isProjectAudioExt, transcribeRemoteProjectAudio } from './projectMediaClient';
 import { resolveProjectCacheFence } from './projectOfflineCache';
 import {
   createProjectOfflineQueueStore,
@@ -279,7 +280,7 @@ export async function flushProjectOfflineQueueOnConnect(
           const f = files[i]!;
           const bytes = await readLocalFileBytes(f.persistedUri);
           const isLast = i === files.length - 1;
-          await uploadRemoteProjectFile(rpc, capabilities, {
+          const uploaded = await uploadRemoteProjectFile(rpc, capabilities, {
             projectId: entry.projectId,
             name: f.name,
             mimeType: f.mimeType,
@@ -288,6 +289,19 @@ export async function flushProjectOfflineQueueOnConnect(
             autoTriggerLeadBot: isLast && Boolean(entry.askLeadBot),
             note: isLast ? entry.note : undefined,
           });
+          if (entry.autoTranscribeAfterSync && uploaded?.relPath) {
+            const dotIdx = uploaded.relPath.lastIndexOf('.');
+            const ext = dotIdx >= 0 ? uploaded.relPath.slice(dotIdx).toLowerCase() : '';
+            if (isProjectAudioExt(ext)) {
+              void transcribeRemoteProjectAudio(rpc, capabilities, {
+                projectId: entry.projectId,
+                relPath: uploaded.relPath,
+              }).catch(() => {
+                // Recording is already committed on the host; run auto-transcribe asynchronously
+                // so long transcription never stalls subsequent queued offline notes.
+              });
+            }
+          }
         }
         return { ok: true };
       }

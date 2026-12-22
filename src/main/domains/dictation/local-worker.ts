@@ -70,12 +70,16 @@ export function buildSherpaCliArgs(params: {
 export interface SherpaParsedResult {
   text: string;
   tokens?: number;
+  /** Optional per-token decoded strings emitted by `sherpa-onnx-offline` (e.g. SenseVoice/Parakeet). */
+  tokenTexts?: string[];
+  /** Optional per-token start timestamps in seconds aligned 1:1 with `tokenTexts`. */
+  timestamps?: number[];
 }
 
 /**
- * Extracts recognized transcript text and optional token count from `sherpa-onnx-offline` output.
- * Depending on build version, sherpa-onnx emits the JSON result line (`{"text":"...","tokens":[...]}`)
- * to `stderr` or `stdout`.
+ * Extracts recognized transcript text, token count, and optional token-level timestamps
+ * from `sherpa-onnx-offline` output. Depending on build version, sherpa-onnx emits the JSON
+ * result line (`{"text":"...","tokens":[...],"timestamps":[...]}`) to `stderr` or `stdout`.
  */
 export function parseSherpaResult(stdout: string, stderr: string): SherpaParsedResult {
   const combinedLines = [...stdout.split(/\r?\n/), ...stderr.split(/\r?\n/)].map((line) => line.trim()).filter(Boolean);
@@ -84,8 +88,21 @@ export function parseSherpaResult(stdout: string, stderr: string): SherpaParsedR
     const line = combinedLines[i]!;
     if (!line.startsWith('{') || !line.endsWith('}')) continue;
     try {
-      const parsed = JSON.parse(line) as { text?: unknown; tokens?: unknown };
+      const parsed = JSON.parse(line) as { text?: unknown; tokens?: unknown; timestamps?: unknown };
       if (typeof parsed.text === 'string') {
+        const tokenTexts =
+          Array.isArray(parsed.tokens) && parsed.tokens.every((t) => typeof t === 'string')
+            ? (parsed.tokens as string[])
+            : undefined;
+        const rawTimestamps =
+          Array.isArray(parsed.timestamps) &&
+          parsed.timestamps.every((n) => typeof n === 'number' && Number.isFinite(n))
+            ? (parsed.timestamps as number[])
+            : undefined;
+        const timestamps =
+          tokenTexts && rawTimestamps && tokenTexts.length > 0 && rawTimestamps.length === tokenTexts.length
+            ? rawTimestamps
+            : undefined;
         const tokenCount = Array.isArray(parsed.tokens)
           ? parsed.tokens.length
           : typeof parsed.tokens === 'number' && Number.isFinite(parsed.tokens)
@@ -94,6 +111,7 @@ export function parseSherpaResult(stdout: string, stderr: string): SherpaParsedR
         return {
           text: parsed.text.trim(),
           ...(tokenCount !== undefined ? { tokens: tokenCount } : {}),
+          ...(tokenTexts && timestamps ? { tokenTexts, timestamps } : {}),
         };
       }
     } catch {
@@ -233,6 +251,9 @@ export function createLocalDictationWorker(options?: {
           : {
               text: rawResult.text.trim(),
               ...(rawResult.tokens !== undefined ? { tokens: rawResult.tokens } : {}),
+              ...(rawResult.tokenTexts && rawResult.timestamps
+                ? { tokenTexts: rawResult.tokenTexts, timestamps: rawResult.timestamps }
+                : {}),
             };
       return parsed;
     } finally {

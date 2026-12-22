@@ -1,0 +1,7 @@
+# 2026-12-22 — P1-1 & P1-2 Mobile In-App AAC Audio Recording, Sentence-Level Transcription, and Cross-Platform Project TTS
+
+- Added Mobile in-app AAC-LC `.m4a` recording (`expo-audio`, 64 kbps mono 24 kHz, `requireOptionalNativeModule('ExpoAudio')` guard, crash-safe `th-audio-drafts/`, 90-minute segment warning, online chunked upload + optional auto-transcribe, and offline reuse of `projectOfflineQueue` with `autoTranscribeAfterSync`).
+- Upgraded Host project audio transcription with macOS `/usr/bin/afconvert` zero-`ffmpeg` fallback, video audio track extraction (`.mp4/.mov/.m4v`), `.opus` format alignment, local `sherpa-onnx-offline` token-timestamp sentence splitting, Cloud `verbose_json` with automatic HTTP 400 / `gpt-4o*-transcribe` fallback, and real-time `transcribeProgress` updates over `ProjectFsDeltaEvent`.
+- Upgraded Mobile audio transcript playback to clickable per-line `[mm:ss]` rows supporting `>= 100`-minute timestamps and active-sentence highlighting.
+- Added cross-platform Project document Read Aloud via `@tidehand/composer-kit` `prepareProjectMarkdownForSpeech` (YAML frontmatter stripping, `[[wiki-link]]` cleanup, up to 200k chars), Desktop `SpeechTtsBar` + `ProjectFileToolbar` integration with chunk stepping, and Mobile `mobileSpeechTts` persisted `0.75x–2.0x` speed, background/screen-off playback, and `MobileProjectFileViewer` `More ⋯` entry.
+- Updated `src/main/capabilities/product-catalog.ts` in sync.

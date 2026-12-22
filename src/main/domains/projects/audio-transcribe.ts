@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import {
   DEFAULT_DICTATION_CONFIG,
   encodePcm16ToWav,
@@ -16,18 +16,30 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { credentialsFor } from '../../models/settings';
 import type { Connection, Secrets } from '../../models/types';
 import { companionNotesRelPathFor, isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
-import { transcribeCloudOpenAi } from '../dictation/cloud';
+import { modelKnownNoVerboseJson, transcribeCloudOpenAi, transcribeCloudOpenAiSegments } from '../dictation/cloud';
 import { createLocalDictationAssets } from '../dictation/local-assets';
 import { joinDecodedPieces, MAX_LOCAL_ASR_SEGMENT_SECONDS, planDecodeSegments } from '../dictation/local-segments';
 import { createLocalDictationWorker, type LocalRunner } from '../dictation/local-worker';
+import {
+  splitPlainTranscriptIntoInterpolatedSentences,
+  splitSherpaTokensIntoSentences,
+  type TimestampedTranscriptSegment,
+} from './audio-transcribe-segments';
 import { resolveSafeProjectPath } from './files';
 import { writeFileAtomicChecked } from './manifest';
+
+export {
+  splitPlainTranscriptIntoInterpolatedSentences,
+  splitSherpaTokensIntoSentences,
+  type TimestampedTranscriptSegment,
+} from './audio-transcribe-segments';
 
 export const MAX_PROJECT_AUDIO_BYTES = 200 * 1024 * 1024; // 200 MiB
 export const MAX_PROJECT_AUDIO_SECONDS = 180 * 60; // 180 minutes
 const TARGET_SAMPLE_RATE = 16_000;
 const MAX_PCM16_BYTES = MAX_PROJECT_AUDIO_SECONDS * TARGET_SAMPLE_RATE * 2;
 const CLOUD_CHUNK_MAX_SECONDS = 10 * 60; // 10 minutes (~19.2 MiB WAV at 16kHz mono PCM16)
+const CLOUD_FALLBACK_CHUNK_MAX_SECONDS = 25; // Tighter RMS pause chunks when verbose_json is unavailable
 const DICTATION_CONFIG_TABLE = 'dictation_settings';
 const DICTATION_CONFIG_ID = 'default';
 const CUSTOM_API_KEY_SECRET_ID = 'dictation:cloudApiKey';
@@ -37,20 +49,53 @@ export const PROJECT_AUDIO_EXT_MIMES: Readonly<Record<string, string>> = {
   '.m4a': 'audio/mp4',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg',
   '.flac': 'audio/flac',
   '.aac': 'audio/aac',
   '.webm': 'audio/webm',
 };
 
+export const PROJECT_VIDEO_TRANSCRIBE_EXTS: ReadonlySet<string> = new Set(['.mp4', '.mov', '.m4v']);
+
+export const MACOS_AFCONVERT_EXTS: ReadonlySet<string> = new Set([
+  '.m4a',
+  '.aac',
+  '.mp3',
+  '.aiff',
+  '.aif',
+  '.caf',
+  '.wav',
+  '.mp4',
+  '.mov',
+  '.m4v',
+]);
+
 export function isProjectAudioExt(ext: string): boolean {
   return Object.hasOwn(PROJECT_AUDIO_EXT_MIMES, ext.toLowerCase());
+}
+
+export function isProjectTranscribableExt(ext: string): boolean {
+  const lower = ext.toLowerCase();
+  return isProjectAudioExt(lower) || PROJECT_VIDEO_TRANSCRIBE_EXTS.has(lower);
+}
+
+export function probeMacOsAfconvertBinary(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'darwin') return null;
+  const bin = '/usr/bin/afconvert';
+  return existsSync(bin) ? bin : null;
+}
+
+export function probeMacOsAfinfoBinary(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'darwin') return null;
+  const bin = '/usr/bin/afinfo';
+  return existsSync(bin) ? bin : null;
 }
 
 /**
  * Formats seconds as `[mm:ss]` timestamp anchor (supports durations up to 180+ min cleanly).
  */
 export function formatAudioTimestamp(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
+  const safe = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}]`;
@@ -177,19 +222,32 @@ export function decodeWavToPcm16Mono16k(wav: Uint8Array): { pcm16: Uint8Array; d
 }
 
 /**
- * Decodes `.wav`, `.mp3`, `.m4a`, `.ogg`, `.flac`, `.aac`, `.webm` into `16kHz mono PCM16`.
- * Performs zero-dependency WAV pass-through first and invokes `ffmpeg` for compressed containers.
+ * Decodes audio (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.opus`, `.flac`, `.aac`, `.webm`) and
+ * video audio tracks (`.mp4`, `.mov`, `.m4v`) into `16kHz mono PCM16`.
+ * Resolution order:
+ *   1. Pure-JS RIFF/WAV fast path;
+ *   2. `ffmpeg` (all formats + video track extraction);
+ *   3. macOS `/usr/bin/afconvert` zero-`ffmpeg` fallback for CoreAudio-supported containers.
  */
 export async function decodeAudioToPcm16Mono16k(
   filePath: string,
-  options: { ffmpegBin?: string | null } = {},
+  options: {
+    ffmpegBin?: string | null;
+    afconvertBin?: string | null;
+    afinfoBin?: string | null;
+    platform?: NodeJS.Platform;
+    execFileFn?: typeof execFile;
+  } = {},
 ): Promise<{ pcm16: Uint8Array; durationSeconds: number }> {
-  const ext = extname(filePath).toLowerCase();
-  if (!isProjectAudioExt(ext)) {
+  // Resolve to an absolute path up front so relative paths starting with `-` can never
+  // be interpreted as CLI options by `ffmpeg`, `afinfo`, or `afconvert`.
+  const absInputPath = resolve(filePath);
+  const ext = extname(absInputPath).toLowerCase();
+  if (!isProjectTranscribableExt(ext)) {
     throw new HostError('UNSUPPORTED_AUDIO_FORMAT', { ext });
   }
 
-  const st = statSync(filePath);
+  const st = statSync(absInputPath);
   if (!st.isFile() || st.size === 0) {
     throw new HostError('FILE_NOT_FOUND');
   }
@@ -198,72 +256,155 @@ export async function decodeAudioToPcm16Mono16k(
   }
 
   if (ext === '.wav') {
-    const raw = readFileSync(filePath);
+    const raw = readFileSync(absInputPath);
     const decoded = decodeWavToPcm16Mono16k(raw);
     if (decoded) return decoded;
   }
 
+  const execFn = options.execFileFn ?? execFile;
   const ffmpegBin = options.ffmpegBin !== undefined ? options.ffmpegBin : probeAudioFfmpegBinary();
-  if (!ffmpegBin) {
-    throw new HostError('AUDIO_DECODER_UNAVAILABLE', {
-      ext,
-      reason: 'Install ffmpeg to transcribe compressed audio formats (16-bit PCM WAV works without ffmpeg).',
-    });
+  if (ffmpegBin) {
+    const workDir = mkdtempSync(join(tmpdir(), 'tidehand-audio-pcm-'));
+    const outPath = join(workDir, 'mono16k.pcm');
+    try {
+      await new Promise<void>((res, reject) => {
+        execFn(
+          ffmpegBin,
+          [
+            '-y',
+            '-v',
+            'error',
+            '-i',
+            absInputPath,
+            '-vn',
+            '-t',
+            String(MAX_PROJECT_AUDIO_SECONDS),
+            '-ac',
+            '1',
+            '-ar',
+            String(TARGET_SAMPLE_RATE),
+            '-f',
+            's16le',
+            '-acodec',
+            'pcm_s16le',
+            outPath,
+          ],
+          { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+          (err, _stdout, stderr) => {
+            if (err) {
+              reject(
+                new HostError('AUDIO_DECODE_FAILED', {
+                  ext,
+                  detail: String(stderr || err.message || '').slice(-240),
+                }),
+              );
+              return;
+            }
+            res();
+          },
+        );
+      });
+      const outStat = statSync(outPath);
+      if (outStat.size > MAX_PCM16_BYTES + 1024 * 1024) {
+        throw new HostError('AUDIO_TOO_LONG', {
+          bytes: outStat.size,
+          maxBytes: MAX_PCM16_BYTES,
+          maxSeconds: MAX_PROJECT_AUDIO_SECONDS,
+        });
+      }
+      const pcmBuf = readFileSync(outPath);
+      if (pcmBuf.byteLength === 0) {
+        throw new HostError('AUDIO_DECODE_FAILED', { ext, detail: 'Empty decoded audio stream.' });
+      }
+      const clamped = pcmBuf.byteLength > MAX_PCM16_BYTES ? pcmBuf.subarray(0, MAX_PCM16_BYTES) : pcmBuf;
+      const alignedLen = clamped.byteLength - (clamped.byteLength % 2);
+      const pcm16 = new Uint8Array(clamped.buffer, clamped.byteOffset, alignedLen);
+      return {
+        pcm16,
+        durationSeconds: alignedLen / 2 / TARGET_SAMPLE_RATE,
+      };
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   }
 
-  const workDir = mkdtempSync(join(tmpdir(), 'tidehand-audio-pcm-'));
-  const outPath = join(workDir, 'mono16k.pcm');
-  try {
-    await new Promise<void>((resolve, reject) => {
-      execFile(
-        ffmpegBin,
-        [
-          '-y',
-          '-v',
-          'error',
-          '-i',
-          filePath,
-          '-t',
-          String(MAX_PROJECT_AUDIO_SECONDS),
-          '-ac',
-          '1',
-          '-ar',
-          String(TARGET_SAMPLE_RATE),
-          '-f',
-          's16le',
-          '-acodec',
-          'pcm_s16le',
-          outPath,
-        ],
-        { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
-        (err, _stdout, stderr) => {
-          if (err) {
-            reject(
-              new HostError('AUDIO_DECODE_FAILED', {
-                ext,
-                detail: String(stderr || err.message || '').slice(-240),
-              }),
-            );
+  const platform = options.platform ?? process.platform;
+  const afconvertBin = options.afconvertBin !== undefined ? options.afconvertBin : probeMacOsAfconvertBinary(platform);
+  if (platform === 'darwin' && afconvertBin && MACOS_AFCONVERT_EXTS.has(ext)) {
+    // Guard against compressed audio bombs (e.g. tiny silent M4A decoding to multi-GB WAV):
+    // probe duration with macOS `/usr/bin/afinfo` before decompressing.
+    const afinfoBin = options.afinfoBin !== undefined ? options.afinfoBin : probeMacOsAfinfoBinary(platform);
+    if (afinfoBin) {
+      const probedDuration = await new Promise<number | null>((res) => {
+        execFn(afinfoBin, [absInputPath], { timeout: 10_000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+          if (err || !stdout) {
+            res(null);
             return;
           }
-          resolve();
-        },
-      );
-    });
-    const pcmBuf = readFileSync(outPath);
-    if (pcmBuf.byteLength === 0) {
-      throw new HostError('AUDIO_DECODE_FAILED', { ext, detail: 'Empty decoded audio stream.' });
+          const match = /estimated duration:\s*([0-9]+(?:\.[0-9]+)?)\s*sec/i.exec(String(stdout));
+          const sec = match?.[1] ? Number(match[1]) : Number.NaN;
+          res(Number.isFinite(sec) && sec >= 0 ? sec : null);
+        });
+      });
+      if (probedDuration !== null && probedDuration > MAX_PROJECT_AUDIO_SECONDS) {
+        throw new HostError('AUDIO_TOO_LONG', {
+          durationSeconds: probedDuration,
+          maxSeconds: MAX_PROJECT_AUDIO_SECONDS,
+        });
+      }
     }
-    const clamped = pcmBuf.byteLength > MAX_PCM16_BYTES ? pcmBuf.subarray(0, MAX_PCM16_BYTES) : pcmBuf;
-    const alignedLen = clamped.byteLength - (clamped.byteLength % 2);
-    const pcm16 = new Uint8Array(clamped.buffer, clamped.byteOffset, alignedLen);
-    return {
-      pcm16,
-      durationSeconds: alignedLen / 2 / TARGET_SAMPLE_RATE,
-    };
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
+
+    const workDir = mkdtempSync(join(tmpdir(), 'tidehand-afconvert-'));
+    const tmpWav = join(workDir, 'mono16k.wav');
+    try {
+      await new Promise<void>((res, reject) => {
+        execFn(
+          afconvertBin,
+          ['-f', 'WAVE', '-d', `LEI16@${TARGET_SAMPLE_RATE}`, '-c', '1', absInputPath, tmpWav],
+          { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+          (err, _stdout, stderr) => {
+            if (err) {
+              reject(
+                new HostError('AUDIO_DECODE_FAILED', {
+                  ext,
+                  detail: String(stderr || err.message || '').slice(-240),
+                }),
+              );
+              return;
+            }
+            res();
+          },
+        );
+      });
+      try {
+        chmodSync(tmpWav, 0o600);
+      } catch {
+        // Best-effort permission tightening before immediate read & cleanup.
+      }
+      // Enforce decoded file-size cap BEFORE reading into Node heap to prevent OOM DoS.
+      const outStat = statSync(tmpWav);
+      if (outStat.size > MAX_PCM16_BYTES + 1024 * 1024) {
+        throw new HostError('AUDIO_TOO_LONG', {
+          bytes: outStat.size,
+          maxBytes: MAX_PCM16_BYTES,
+          maxSeconds: MAX_PROJECT_AUDIO_SECONDS,
+        });
+      }
+      const wavBuf = readFileSync(tmpWav);
+      const decoded = decodeWavToPcm16Mono16k(wavBuf);
+      if (!decoded || decoded.pcm16.byteLength === 0) {
+        throw new HostError('AUDIO_DECODE_FAILED', { ext, detail: 'Empty decoded WAV stream from afconvert.' });
+      }
+      return decoded;
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   }
+
+  throw new HostError('AUDIO_DECODER_UNAVAILABLE', {
+    ext,
+    reason: 'Install ffmpeg to transcribe compressed audio formats (16-bit PCM WAV works without ffmpeg).',
+  });
 }
 
 type StoredDictationConfig = Item & Omit<DictationConfig, 'hasCustomApiKey'>;
@@ -316,12 +457,6 @@ function readDictationConfig(store: Store): Omit<DictationConfig, 'hasCustomApiK
     polishEnabled: Boolean(row.polishEnabled),
     ...(Array.isArray(row.hotwords) ? { hotwords: row.hotwords } : {}),
   };
-}
-
-export interface TimestampedTranscriptSegment {
-  startSeconds: number;
-  endSeconds: number;
-  text: string;
 }
 
 export function formatAudioTranscriptNotesMarkdown(params: {
@@ -385,6 +520,7 @@ export interface TranscribeProjectAudioOptions {
   /** Test / custom hook overrides reusing dictation contracts cleanly. */
   localRunner?: LocalRunner;
   cloudTranscriber?: typeof transcribeCloudOpenAi;
+  cloudSegmentedTranscriber?: typeof transcribeCloudOpenAiSegments;
   onProgress?: (progress: { completedSegments: number; totalSegments: number; percent: number }) => void;
 }
 
@@ -458,19 +594,32 @@ export async function transcribeProjectAudio(
     try {
       for (let i = 0; i < slices.length; i++) {
         const slice = slices[i]!;
+        const sliceStartSec = slice.startSample / TARGET_SAMPLE_RATE;
+        const sliceEndSec = slice.endSample / TARGET_SAMPLE_RATE;
         const out = await worker.transcribe({
           wavBytes: encodePcm16ToWav(slice.pcm16, TARGET_SAMPLE_RATE),
           paths: resolvedPaths,
           modelId,
           language,
         });
-        const cleaned = joinDecodedPieces([out.text]);
-        if (cleaned) {
-          segments.push({
-            startSeconds: slice.startSample / TARGET_SAMPLE_RATE,
-            endSeconds: slice.endSample / TARGET_SAMPLE_RATE,
-            text: cleaned,
-          });
+        if (
+          out.tokenTexts &&
+          out.timestamps &&
+          out.tokenTexts.length > 0 &&
+          out.tokenTexts.length === out.timestamps.length
+        ) {
+          const sentenceSegs = splitSherpaTokensIntoSentences(
+            out.tokenTexts,
+            out.timestamps,
+            sliceStartSec,
+            sliceEndSec - sliceStartSec,
+          );
+          segments.push(...sentenceSegs);
+        } else {
+          const cleaned = joinDecodedPieces([out.text]);
+          if (cleaned) {
+            segments.push(...splitPlainTranscriptIntoInterpolatedSentences(cleaned, sliceStartSec, sliceEndSec));
+          }
         }
         options.onProgress?.({
           completedSegments: i + 1,
@@ -501,36 +650,101 @@ export async function transcribeProjectAudio(
         }
       }
     }
-    if (!baseUrl && !options.cloudTranscriber) {
+    if (!baseUrl && !options.cloudTranscriber && !options.cloudSegmentedTranscriber) {
       throw new HostError('DICTATION_CLOUD_NOT_CONFIGURED');
     }
     usedModel = cfg.cloudModel;
-    const cloudFn = options.cloudTranscriber ?? transcribeCloudOpenAi;
-    const slices = planDecodeSegments(pcm16, TARGET_SAMPLE_RATE, CLOUD_CHUNK_MAX_SECONDS);
-    for (let i = 0; i < slices.length; i++) {
-      const slice = slices[i]!;
-      const wavBytes = encodePcm16ToWav(slice.pcm16, TARGET_SAMPLE_RATE);
-      const out = await cloudFn({
-        wavBytes,
-        baseUrl: baseUrl || 'https://api.openai.com/v1',
-        apiKey,
-        model: usedModel,
-        language,
-        hotwords: cfg.hotwords,
-      });
-      const cleaned = out.text.trim();
-      if (cleaned) {
-        segments.push({
-          startSeconds: slice.startSample / TARGET_SAMPLE_RATE,
-          endSeconds: slice.endSample / TARGET_SAMPLE_RATE,
-          text: cleaned,
+    const effectiveBaseUrl = baseUrl || 'https://api.openai.com/v1';
+
+    if (options.cloudTranscriber && !options.cloudSegmentedTranscriber) {
+      const slices = planDecodeSegments(pcm16, TARGET_SAMPLE_RATE, CLOUD_CHUNK_MAX_SECONDS);
+      for (let i = 0; i < slices.length; i++) {
+        const slice = slices[i]!;
+        const sliceStartSec = slice.startSample / TARGET_SAMPLE_RATE;
+        const sliceEndSec = slice.endSample / TARGET_SAMPLE_RATE;
+        const wavBytes = encodePcm16ToWav(slice.pcm16, TARGET_SAMPLE_RATE);
+        const out = await options.cloudTranscriber({
+          wavBytes,
+          baseUrl: effectiveBaseUrl,
+          apiKey,
+          model: usedModel,
+          language,
+          hotwords: cfg.hotwords,
+        });
+        const cleaned = out.text.trim();
+        if (cleaned) {
+          segments.push(...splitPlainTranscriptIntoInterpolatedSentences(cleaned, sliceStartSec, sliceEndSec));
+        }
+        options.onProgress?.({
+          completedSegments: i + 1,
+          totalSegments: slices.length,
+          percent: Math.round(((i + 1) / Math.max(1, slices.length)) * 100),
         });
       }
-      options.onProgress?.({
-        completedSegments: i + 1,
-        totalSegments: slices.length,
-        percent: Math.round(((i + 1) / Math.max(1, slices.length)) * 100),
-      });
+    } else {
+      const segmentedFn = options.cloudSegmentedTranscriber ?? transcribeCloudOpenAiSegments;
+      let verboseJsonSupported = !modelKnownNoVerboseJson(usedModel);
+      const initialMaxSec = verboseJsonSupported ? CLOUD_CHUNK_MAX_SECONDS : CLOUD_FALLBACK_CHUNK_MAX_SECONDS;
+      let slices = planDecodeSegments(pcm16, TARGET_SAMPLE_RATE, initialMaxSec);
+      for (let i = 0; i < slices.length; i++) {
+        const slice = slices[i]!;
+        const sliceStartSec = slice.startSample / TARGET_SAMPLE_RATE;
+        const sliceEndSec = slice.endSample / TARGET_SAMPLE_RATE;
+        const sliceDurationSec = Math.max(0, sliceEndSec - sliceStartSec);
+        const wavBytes = encodePcm16ToWav(slice.pcm16, TARGET_SAMPLE_RATE);
+        const out = await segmentedFn({
+          wavBytes,
+          baseUrl: effectiveBaseUrl,
+          apiKey,
+          model: usedModel,
+          language,
+          hotwords: cfg.hotwords,
+          ...(verboseJsonSupported ? {} : { skipVerboseJson: true }),
+        });
+        if (verboseJsonSupported && out.usedVerboseJson === false) {
+          verboseJsonSupported = false;
+          const remainingByteOffset = slice.endSample * 2;
+          if (remainingByteOffset < pcm16.byteLength) {
+            const remainingSlices = planDecodeSegments(
+              pcm16.subarray(remainingByteOffset),
+              TARGET_SAMPLE_RATE,
+              CLOUD_FALLBACK_CHUNK_MAX_SECONDS,
+            ).map((rem) => ({
+              startSample: rem.startSample + slice.endSample,
+              endSample: rem.endSample + slice.endSample,
+              pcm16: rem.pcm16,
+            }));
+            slices = [...slices.slice(0, i + 1), ...remainingSlices];
+          }
+        }
+        if (out.segments && out.segments.length > 0) {
+          let lastSegEnd = 0;
+          for (const seg of out.segments) {
+            const trimmed = seg.text.trim();
+            if (!trimmed) continue;
+            const rawStart = Number.isFinite(seg.startSeconds) ? seg.startSeconds : lastSegEnd;
+            const clampedStart = Math.max(0, Math.min(sliceDurationSec, rawStart));
+            const rawEnd = Number.isFinite(seg.endSeconds) ? seg.endSeconds : clampedStart;
+            const clampedEnd = Math.max(clampedStart, Math.min(sliceDurationSec, rawEnd));
+            lastSegEnd = clampedEnd;
+            segments.push({
+              startSeconds: sliceStartSec + clampedStart,
+              endSeconds: sliceStartSec + clampedEnd,
+              text: trimmed,
+            });
+          }
+        } else {
+          const cleaned = out.text.trim();
+          if (cleaned) {
+            segments.push(...splitPlainTranscriptIntoInterpolatedSentences(cleaned, sliceStartSec, sliceEndSec));
+          }
+        }
+        options.onProgress?.({
+          completedSegments: i + 1,
+          totalSegments: slices.length,
+          percent: Math.round(((i + 1) / Math.max(1, slices.length)) * 100),
+        });
+      }
     }
   }
 

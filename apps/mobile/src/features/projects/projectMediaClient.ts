@@ -244,14 +244,22 @@ export interface AudioTimestampChip {
   seconds: number;
 }
 
+export interface MobileAudioTranscriptLine {
+  seconds?: number;
+  label?: string;
+  text: string;
+}
+
 /**
- * Extracts unique `[mm:ss]` / `[hh:mm:ss]` timestamps from an audio companion note
- * for quick seek jumps on Mobile.
+ * Extracts unique `[mm:ss]` / `[mmm:ss]` / `[hh:mm:ss]` timestamps from an audio
+ * companion note for quick seek jumps on Mobile (supports >= 100 minute recordings
+ * and unlimited segments by default).
  */
-export function extractAudioTimestampChips(markdown: string, limit = 40): AudioTimestampChip[] {
+export function extractAudioTimestampChips(markdown: string, limit?: number): AudioTimestampChip[] {
   const seen = new Set<number>();
   const out: AudioTimestampChip[] = [];
-  const re = /\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g;
+  const re = /\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\]/g;
+  const cap = typeof limit === 'number' && limit > 0 ? limit : Number.POSITIVE_INFINITY;
   let match: RegExpExecArray | null;
   while ((match = re.exec(markdown)) !== null) {
     const a = Number(match[1]);
@@ -261,7 +269,81 @@ export function extractAudioTimestampChips(markdown: string, limit = 40): AudioT
     if (!Number.isFinite(seconds) || seen.has(seconds)) continue;
     seen.add(seconds);
     out.push({ label: match[0].slice(1, -1), seconds });
-    if (out.length >= limit) break;
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+const MOBILE_TRANSCRIPT_LINE_RE = /^[-*]\s*\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\]\s*(.*)$/;
+
+const TRANSCRIPT_YAML_KEY_RE = /^(?:[A-Za-z_][A-Za-z0-9_.-]*|["'][^"']+["'])\s*:(?:\s|$)/;
+const TRANSCRIPT_MD_HEADING_RE = /^#{1,6}\s/;
+
+function isLikelyTranscriptFrontmatterBody(rawBody: string): boolean {
+  const lines = rawBody.split(/\r?\n/);
+  if (lines.length === 0 || lines[0]!.trim().length === 0) return false;
+  let hasMapping = false;
+  let sawBlankLine = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) {
+      sawBlankLine = true;
+      continue;
+    }
+    if (TRANSCRIPT_MD_HEADING_RE.test(trimmed)) return false;
+    if (trimmed.startsWith('#')) continue;
+    if (TRANSCRIPT_YAML_KEY_RE.test(line)) {
+      hasMapping = true;
+      continue;
+    }
+    const isIndented = /^[ \t]+/.test(line);
+    const isListItem = /^[ \t]*-\s+/.test(line);
+    if (isIndented || isListItem) {
+      if (!hasMapping) return false;
+      continue;
+    }
+    if (sawBlankLine || !isIndented) return false;
+  }
+  return hasMapping;
+}
+
+function stripTranscriptFrontmatter(raw: string): string {
+  const clean = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  const open = /^---[ \t]*\r?\n/.exec(clean);
+  if (!open) return raw;
+  const rest = clean.slice(open[0].length);
+  const close = /(?:^|\r?\n)---[ \t]*(?:\r?\n|$)/.exec(rest);
+  if (!close || close.index === undefined) return raw;
+  const body = rest.slice(0, close.index);
+  if (!isLikelyTranscriptFrontmatterBody(body)) return raw;
+  return rest.slice(close.index + close[0].length).replace(/^\r?\n+/, '');
+}
+
+/**
+ * Parses timestamped `- [mm:ss] ...` / `- [hh:mm:ss] ...` audio companion notes into
+ * structured clickable rows for Mobile playback seeking and active-sentence highlight.
+ */
+export function parseAudioTranscriptLines(rawMarkdown: string): MobileAudioTranscriptLine[] {
+  if (!rawMarkdown) return [];
+  const body = stripTranscriptFrontmatter(rawMarkdown);
+  const out: MobileAudioTranscriptLine[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = MOBILE_TRANSCRIPT_LINE_RE.exec(trimmed);
+    if (match) {
+      const a = Number(match[1]);
+      const b = Number(match[2]);
+      const c = match[3] !== undefined ? Number(match[3]) : undefined;
+      const seconds = c !== undefined ? a * 3600 + b * 60 + c : a * 60 + b;
+      const label =
+        c !== undefined
+          ? `${String(a).padStart(2, '0')}:${String(b).padStart(2, '0')}:${String(c).padStart(2, '0')}`
+          : `${String(a).padStart(2, '0')}:${String(b).padStart(2, '0')}`;
+      out.push({ seconds, label, text: match[4] ?? '' });
+    } else {
+      out.push({ text: trimmed });
+    }
   }
   return out;
 }

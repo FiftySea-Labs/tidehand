@@ -37,7 +37,14 @@ export function MobileProjectStudioViewerStage(props: {
   activeHostId: string;
   cacheFence: ProjectCacheSecurityFence | null;
   projectId?: string;
+  projectName?: string;
   file: MobileProjectFileReadResult;
+  transcribeProgress?: {
+    relPath: string;
+    completedSegments: number;
+    totalSegments: number;
+    percent: number;
+  };
   schemaFields?: readonly MobilePropertyFieldSchema[];
   backlinks?: MobileProjectBacklinkEntry[];
   offlineCached: boolean;
@@ -148,7 +155,9 @@ export function MobileProjectStudioViewerStage(props: {
       language={language}
       hostId={activeHostId}
       projectId={projectId}
+      projectName={props.projectName}
       file={file}
+      transcribeProgress={props.transcribeProgress}
       schemaFields={props.schemaFields}
       backlinks={props.backlinks}
       offlineCached={props.offlineCached}

@@ -1,12 +1,6 @@
 import { findOutlineHeadingByAnchor, toggleMarkdownTaskCheckboxAt } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, Match, Show, Switch } from 'solid-js';
-import type {
-  ProjectBacklinkEntry,
-  ProjectFrontmatterValue,
-  ProjectFsDeltaEvent,
-  ProjectManifestV1,
-  ProjectPropertiesSummary,
-} from '../../../shared/projects';
+import type { ProjectBacklinkEntry, ProjectFrontmatterValue, ProjectPropertiesSummary } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -22,6 +16,12 @@ import {
   writeProjectAutoSavePref,
 } from './editor/projectDraftStore';
 import { runProjectFileExportAction } from './editor/projectExportActions';
+import {
+  canSpeakProjectFile,
+  isProjectFileCurrentlyReading,
+  type ProjectFileStageProps,
+  toggleProjectFileSpeech,
+} from './editor/projectSpeechActions';
 import {
   analyzeProjectImageFile,
   attachUnsavedBeforeUnloadGuard,
@@ -40,11 +40,10 @@ import type { ProjectEditorMode, ProjectEditorSelectionAction } from './editor/P
 import { ProjectEditableDocView } from './ProjectEditableDocView';
 import type {
   ProjectActiveSelection,
-  ProjectConversationSummary,
   ProjectFileReadResult,
   ProjectFolderViewMode,
   ProjectListDirResponse,
-  ProjectRecord,
+  ProjectConversationSummary,
 } from './live-types';
 import {
   extractOutlineHeadings,
@@ -68,30 +67,7 @@ import { ProjectPluginViewerStage } from './ProjectPluginViewerStage';
 import type { ProjectRichPreviewPayload } from './ProjectRichPreview';
 import { ProjectFolderStageBody, ProjectStageDialogs } from './ProjectStageDialogs';
 
-export function ProjectFileStage(props: {
-  project: ProjectRecord;
-  manifest?: ProjectManifestV1;
-  selection: ProjectActiveSelection;
-  isFullWidth: boolean;
-  canWrite: boolean;
-  canManage?: boolean;
-  zenMode?: boolean;
-  outlineOpen?: boolean;
-  onOutlineOpenChange?: (next: boolean) => void;
-  onToggleZenMode?: () => void;
-  lastFsDelta?: { seq: number; event: ProjectFsDeltaEvent };
-  pdfTargetPage?: number;
-  pdfTargetPageSeq?: number;
-  onSelectEntry: (sel: ProjectActiveSelection | undefined) => void;
-  onOpenConversation: (conv: ProjectConversationSummary) => void;
-  onOpenSearchWithQuery?: (query: string) => void;
-  onAskAiSelection?: (payload: { relPath: string; selectedText: string; promptPrefix: string }) => void;
-  onQuoteFileToChat?: (relPath: string) => void;
-  onDirtyChange?: (isDirty: boolean) => void;
-  onFileMutated: () => void;
-  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onAskPdfPrompt?: (params: { prompt: string; sendImmediately?: boolean }) => void;
-}) {
+export function ProjectFileStage(props: ProjectFileStageProps) {
   const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const [folderMode, setFolderMode] = createSignal<ProjectFolderViewMode>('list');
@@ -842,6 +818,17 @@ export function ProjectFileStage(props: {
         outlineOpen={outlineOpen()}
         hasOutline={outlineHeadings().length > 0}
         onToggleOutline={() => setOutlineOpen((v) => !v)}
+        canReadAloud={canSpeakProjectFile(fileQuery.data())}
+        isReadingAloud={isProjectFileCurrentlyReading(props.project.id, fileQuery.data()?.relPath)}
+        onToggleReadAloud={() => {
+          const f = fileQuery.data();
+          if (f)
+            toggleProjectFileSpeech({
+              project: props.project,
+              file: f,
+              overrideContent: docMode() !== 'read' ? editDraft() : undefined,
+            });
+        }}
         onCopyRichText={() => void handleExportAction('rich')}
         onExportHtml={() => void handleExportAction('html')}
         onExportPdf={() => void handleExportAction('pdf')}
@@ -1098,6 +1085,7 @@ export function ProjectFileStage(props: {
                           resolveLocalImageUrl={resolveProjectImageForMarkdown}
                           onOpenImageLightbox={(url, alt) => setLightboxImage({ url, alt })}
                           onAssetSaved={() => props.onFileMutated()}
+                          transcribeProgress={props.lastFsDelta?.event.transcribeProgress}
                           onAudioMutated={() => {
                             fileQuery.refresh();
                             props.onFileMutated();

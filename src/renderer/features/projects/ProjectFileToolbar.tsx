@@ -44,6 +44,9 @@ export function ProjectFileToolbar(props: {
   outlineOpen?: boolean;
   hasOutline?: boolean;
   onToggleOutline?: () => void;
+  canReadAloud?: boolean;
+  isReadingAloud?: boolean;
+  onToggleReadAloud?: () => void;
   onCopyRichText?: () => void;
   onExportHtml?: () => void;
   onExportPdf?: () => void;
@@ -142,6 +145,18 @@ export function ProjectFileToolbar(props: {
               onClick={() => props.onToggleZenMode?.()}
             >
               <Icon name="expand" size="xs" />
+            </button>
+          </Show>
+
+          <Show when={props.canReadAloud && props.onToggleReadAloud}>
+            <button
+              type="button"
+              class={['icon-button', { 'is-active': Boolean(props.isReadingAloud) }]}
+              title={t(props.isReadingAloud ? 'desktop.projects.stopReadAloud' : 'desktop.projects.readAloud')}
+              aria-label={t(props.isReadingAloud ? 'desktop.projects.stopReadAloud' : 'desktop.projects.readAloud')}
+              onClick={() => props.onToggleReadAloud?.()}
+            >
+              <Icon name={props.isReadingAloud ? 'stop' : 'volume'} size="xs" />
             </button>
           </Show>
 

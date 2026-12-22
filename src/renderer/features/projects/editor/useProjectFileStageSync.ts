@@ -39,6 +39,7 @@ export function useProjectFileStageFsSync(params: {
       if (!deltaState) return;
       const ev = deltaState.event;
       if (ev.projectId !== params.projectId()) return;
+      if (ev.transcribeProgress && ev.relPaths.length === 0 && !ev.fullRefresh) return;
       const sel = params.selection();
       if (sel.kind === 'dir') {
         params.refreshDir();

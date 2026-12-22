@@ -148,6 +148,7 @@ export function ProjectPage(props: {
               manifestChanged?: boolean;
               automationsChanged?: boolean;
               memoryChanged?: boolean;
+              transcribeProgress?: ProjectFsDeltaEvent['transcribeProgress'];
             }
           | undefined;
         if (!rt) return;
@@ -160,6 +161,7 @@ export function ProjectPage(props: {
             manifestChanged: rt.manifestChanged === true,
             automationsChanged: rt.automationsChanged === true,
             memoryChanged: rt.memoryChanged === true,
+            ...(rt.transcribeProgress ? { transcribeProgress: rt.transcribeProgress } : {}),
           };
         } else if (
           rt.kind === 'remote_run_event' &&
@@ -173,11 +175,21 @@ export function ProjectPage(props: {
             manifestChanged: rt.payload.manifestChanged === true,
             automationsChanged: rt.payload.automationsChanged === true,
             memoryChanged: rt.payload.memoryChanged === true,
+            ...(rt.payload.transcribeProgress ? { transcribeProgress: rt.payload.transcribeProgress } : {}),
           };
         }
         if (!delta) return;
         fsDeltaSeq += 1;
-        setFileRefreshTick((v) => v + 1);
+        const isProgressOnly =
+          Boolean(delta.transcribeProgress) &&
+          delta.relPaths.length === 0 &&
+          !delta.fullRefresh &&
+          !delta.manifestChanged &&
+          !delta.automationsChanged &&
+          !delta.memoryChanged;
+        if (!isProgressOnly) {
+          setFileRefreshTick((v) => v + 1);
+        }
         setLastFsDelta({ seq: fsDeltaSeq, event: delta });
         if (delta.manifestChanged || delta.automationsChanged) {
           detail.refresh();
@@ -261,25 +273,38 @@ export function ProjectPage(props: {
     },
   );
 
-  // Support deep-link `?file=<relPath>` from global Cmd+K search on both initial mount and project switch.
+  // Support deep-link `?file=<relPath>` from global Cmd+K search and SpeechTtsBar on mount, project switch, and hashchange.
   createKeyedEffect(
     () => props.project.id,
-    () => {
-      try {
-        const hash = window.location.hash;
-        const qIdx = hash.indexOf('?');
-        if (qIdx >= 0) {
+    (projectId) => {
+      const applyFileParamFromHash = () => {
+        try {
+          const hash = window.location.hash;
+          const qIdx = hash.indexOf('?');
+          if (qIdx < 0) return;
+          const hashPath = hash.slice(0, qIdx).replace(/^#\/?/, '');
+          if (hashPath !== `projects/${projectId}`) return;
           const sp = new URLSearchParams(hash.slice(qIdx + 1));
           const fileParam = sp.get('file');
-          if (fileParam) {
-            setSelection({ kind: 'file', relPath: fileParam });
-            setChatMode('split');
-            props.onCollapseGlobalSidebar?.();
-          }
+          if (!fileParam) return;
+          setSelection({ kind: 'file', relPath: fileParam });
+          setChatMode('split');
+          props.onCollapseGlobalSidebar?.();
+          sp.delete('file');
+          const remainingQuery = sp.toString();
+          const nextHash = `#/${hashPath}${remainingQuery ? `?${remainingQuery}` : ''}`;
+          window.history.replaceState(
+            window.history.state,
+            '',
+            `${window.location.pathname}${window.location.search}${nextHash}`,
+          );
+        } catch {
+          // Ignore hash parsing failures.
         }
-      } catch {
-        // Ignore hash parsing failures.
-      }
+      };
+      applyFileParamFromHash();
+      window.addEventListener('hashchange', applyFileParamFromHash);
+      return () => window.removeEventListener('hashchange', applyFileParamFromHash);
     },
     { skipInitial: false },
   );

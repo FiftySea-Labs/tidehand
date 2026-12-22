@@ -169,10 +169,27 @@ export function handleHostStatusTopicEvent(
       const relPaths = Array.isArray(ev.payload?.relPaths)
         ? ev.payload.relPaths.filter((p): p is string => typeof p === 'string')
         : [];
+      const rawProg = ev.payload?.transcribeProgress as
+        | { relPath?: unknown; completedSegments?: unknown; totalSegments?: unknown; percent?: unknown }
+        | undefined;
+      const transcribeProgress =
+        rawProg &&
+        typeof rawProg.relPath === 'string' &&
+        typeof rawProg.completedSegments === 'number' &&
+        typeof rawProg.totalSegments === 'number' &&
+        typeof rawProg.percent === 'number'
+          ? {
+              relPath: rawProg.relPath,
+              completedSegments: rawProg.completedSegments,
+              totalSegments: rawProg.totalSegments,
+              percent: rawProg.percent,
+            }
+          : undefined;
       useRosterStore.getState().recordProjectFsEvent(ctx.hostId, pid, {
         manifestChanged: ev.payload?.manifestChanged === true,
         automationsChanged: ev.payload?.automationsChanged === true,
         relPaths,
+        ...(transcribeProgress ? { transcribeProgress } : {}),
       });
     }
     return true;
