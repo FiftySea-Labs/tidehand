@@ -235,7 +235,7 @@ docker run -d \
   tidehand/tidehand-relay:latest
 ```
 
-Put it behind Caddy/Nginx with HTTPS, deploy on Cloudflare Workers (`services/relay-cf`), or run domainless bare-IP Auto-TLS with SPKI pinning — then point **Settings → Remote & Mobile → Custom relay** to your endpoint. See the full [Self-Hosted Relay Guide](docs/self-hosted-relay.md).
+Put it behind Caddy/Nginx with HTTPS, deploy on Cloudflare Workers (`services/relay-cf`), or run domainless bare-IP Auto-TLS with SPKI pinning — then point **Settings → Remote Access → Custom relay** to your endpoint. See the full [Self-Hosted Relay Guide](docs/self-hosted-relay.md).
 
 </details>
 
@@ -267,7 +267,7 @@ TideHand's entire stack — desktop host, mobile app, E2EE remote protocol, and 
 
 - **Three-tier Permission Policies**: Configure `Ask`, `Workspace Auto` (default, with OS-enforced offline shell sandbox), or `Full Access` per BOT/Flow. Even under `Full Access`, OS Keychains, TideHand's internal SQLite DB, runtime OAuth tokens, `immutableDirs` project sources, and guest/group sessions remain strictly protected.
 - **Zero-Touch Encrypted Vault & All-Engine Redaction**: Never paste passwords or API keys into chat. Credentials are stored via dedicated handoff cards and injected in memory only; registered Vault/MCP secrets, Bearer tokens, and private keys are masked as `[REDACTED]` across all model engines during streaming and persistence.
-- **Zero-Official-Traffic Mode**: Choosing **Custom relay** (with blind push disabled) or **LAN only** in **Settings → Remote & Mobile** guarantees zero outbound requests to `*.tidehand.app`. Official signed builds enforce OS code signing and offline RSA-SHA256 OTA signature verification.
+- **Zero-Official-Traffic Mode**: Choosing **Custom relay** (with blind push disabled) or **LAN only** in **Settings → Remote Access** guarantees zero outbound requests to `*.tidehand.app`. Official signed builds enforce OS code signing and offline RSA-SHA256 OTA signature verification.
 - **Transparent Telemetry Contract**: Source builds send strictly **0 bytes**. Official signed builds keep crash reporting off by default, strip client IPs at the edge, and expose exact payload inspection in Settings.
 
 Read the full policies: [PRIVACY.md](PRIVACY.md) · [TELEMETRY.md](TELEMETRY.md) · [SECURITY.md](docs/SECURITY.md)

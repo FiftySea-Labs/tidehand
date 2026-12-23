@@ -848,6 +848,9 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
         onOpenConversation={props.onOpenConversation}
         onQuoteFileToChat={props.onQuoteFileToChat}
         onFileRestored={() => {
+          if (docMode() !== 'read') {
+            exitEditToRead({ clearDraft: true });
+          }
           fileQuery.refresh();
           props.onFileMutated();
         }}

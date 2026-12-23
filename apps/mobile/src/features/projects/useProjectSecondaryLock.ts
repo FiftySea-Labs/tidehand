@@ -31,12 +31,14 @@ export function lockMobileProjectNow(projectId: string): void {
 }
 
 let appStateBound = false;
-let authenticatingCount = 0;
 function ensureAppStateListener(): void {
   if (appStateBound) return;
   appStateBound = true;
   AppState.addEventListener('change', (nextState: AppStateStatus) => {
-    if (nextState === 'background' || (nextState === 'inactive' && authenticatingCount === 0)) {
+    // Only clear per-project secondary unlocks on true background transitions (or whole-app lock).
+    // Transient 'inactive' transitions (iPad Split View / Stage Manager focus shifts, iOS system
+    // sheets, document scanner, photo picker, share sheet) must not re-lock and unmount active work.
+    if (nextState === 'background') {
       clearMobileSecondaryProjectUnlocks();
     }
   });
@@ -77,7 +79,6 @@ export function useProjectSecondaryLock(params: {
     if (!projectId || authenticating) return false;
     setAuthenticating(true);
     setErrorMessage(null);
-    authenticatingCount += 1;
     try {
       const result = await LocalAuthentication.authenticateAsync({
         promptMessage,
@@ -96,7 +97,6 @@ export function useProjectSecondaryLock(params: {
       setErrorMessage(err instanceof Error ? err.message : String(err));
       return false;
     } finally {
-      authenticatingCount = Math.max(0, authenticatingCount - 1);
       setAuthenticating(false);
     }
   }, [authenticating, cancelLabel, projectId, promptMessage]);

@@ -375,6 +375,8 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.handedOffFromStep': 'Handed off from @{name} · Step {step}/{total}',
   'mobile.bots.handoffStep': 'Step {step}/{total}',
   'mobile.bots.sequentialStop': 'Stop',
+  'mobile.bots.groupRoundCappedSteps': 'Sequential handoff stopped after reaching the {maxHops}-step limit.',
+  'mobile.bots.groupRoundCappedQuota': 'Sequential handoff stopped because the usage quota limit was reached.',
   'mobile.bots.workspaceDefault': 'Workspace default',
   'mobile.bots.workspaceFiles': 'Workspace files',
   'mobile.bots.yourMacWillProbeLive':

@@ -62,7 +62,7 @@ Added `'appLock.'` to `LOCAL_ALWAYS_PREFIXES` in `src/shared/local-host-actions.
    - `window.control`
    - `appearance.getSnapshot`
    - `desktop.platformCapabilities`
-2. **All Primary Windows**: Broadcasts `appLock` state over `tidehand:changed`, enables `win.setContentProtection(true)` on every primary window (restored to `false` on unlock), and unmounts the entire main workspace DOM in `App.tsx` to render a calm L3 `DesktopAppLockScreen` (Clasp Tide vector mark, biometric/system auth CTA, passcode fallback, lockout countdown).
+2. **All Primary Windows**: Broadcasts `appLock` state over `tidehand:changed`, enables `win.setContentProtection(true)` on every primary window (restored to `false` on unlock), immediately stops active Read Aloud (`SpeechTts`) playback, disables global renderer keyboard shortcuts (`Cmd+K`, `Cmd+N`, `Cmd+I`, host switching) while locked, and unmounts the entire main workspace DOM in `App.tsx` to render a calm L3 `DesktopAppLockScreen` (Clasp Tide vector mark, biometric/system auth CTA, passcode fallback, lockout countdown).
 3. **Auxiliary Overlays & Global Shortcuts**: Immediately hides and suppresses Top Status Island (`#overlay/island`) and Quick Mini Dock (`#overlay/mini-dock`), and blocks `summonQuickDock` / `toggleStatusIsland` global shortcuts while locked.
 4. **Browser Dock**: Calls `host.closeBrowserDock()` immediately on lock so native `WebContentsView` surfaces cannot float above the lock screen.
 5. **Deep Links, DevTools & Menu**: Defers `openDeepLink` / `openPath` navigation until unlocked, closes open DevTools on lock and blocks `toggleDevTools` menu activation while locked, and adds a `"Lock TideHand"` (`CmdOrCtrl+Alt+L`) App menu item.

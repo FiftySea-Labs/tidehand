@@ -792,6 +792,8 @@ export function createSemanticIndexer(options: CreateSemanticIndexerOptions) {
     }
 
     indexing = true;
+    // Notify Settings subscribers immediately when draining starts so UI displays live indexing progress.
+    store.emitScopeChange?.('embedding_settings');
     let hadError = false;
     let lastActiveFingerprint: string | undefined;
 

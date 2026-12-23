@@ -265,34 +265,28 @@ export function PrincipalAclDrawer(props: {
 
   function applyPreset(nextPreset: PrincipalRolePreset) {
     setPreset(nextPreset);
-    if (nextPreset === 'viewer' || nextPreset === 'family' || nextPreset === 'collaborator') {
-      setCapabilities(defaultCapabilitiesForPreset(nextPreset));
-      setCanCreateDedicatedBot(nextPreset === 'collaborator');
-      setCanToggleSchedules(nextPreset === 'collaborator');
-      setCanManagePersonalSchedules(nextPreset === 'collaborator');
-      if (nextPreset === 'viewer') {
-        setBotGrants((prev) => {
-          const next: Record<string, BotGrantMode> = {};
-          for (const [id, mode] of Object.entries(prev)) {
-            if (mode !== 'none') next[id] = 'read_only';
-          }
-          return next;
-        });
-        setFlowGrants((prev) => {
-          const next: Record<string, FlowGrantMode> = {};
-          for (const [id, mode] of Object.entries(prev)) {
-            if (mode !== 'none') next[id] = 'view_results';
-          }
-          return next;
-        });
-        setProjectGrants((prev) => {
-          const next: Record<string, ProjectGrantMode> = {};
-          for (const [id, mode] of Object.entries(prev)) {
-            if (mode !== 'none') next[id] = 'view_only';
-          }
-          return next;
-        });
-      }
+    if (nextPreset !== 'viewer' && nextPreset !== 'family' && nextPreset !== 'collaborator') return;
+    const nextCaps = defaultCapabilitiesForPreset(nextPreset);
+    setCapabilities(nextCaps);
+    setCanCreateDedicatedBot(nextPreset === 'collaborator');
+    setCanToggleSchedules(nextPreset === 'collaborator');
+    setCanManagePersonalSchedules(nextPreset === 'collaborator');
+    if (nextPreset === 'viewer') {
+      const clamp = <T extends string>(prev: Record<string, T>, target: T) =>
+        Object.fromEntries(
+          Object.entries(prev)
+            .filter(([, m]) => m !== 'none')
+            .map(([id]) => [id, target]),
+        );
+      setBotGrants((prev) => clamp(prev, 'read_only'));
+      setGroupGrants((prev) => clamp(prev, 'read_only'));
+      setFlowGrants((prev) => clamp(prev, 'view_results'));
+      setProjectGrants((prev) => clamp(prev, 'view_only'));
+    } else if (nextCaps.entityManagement?.projects !== true) {
+      // Never leave orphaned project 'manage' grants when preset disables delegated project management.
+      setProjectGrants((prev) =>
+        Object.fromEntries(Object.entries(prev).map(([id, m]) => [id, m === 'manage' ? 'collaborate' : m])),
+      );
     }
   }
 

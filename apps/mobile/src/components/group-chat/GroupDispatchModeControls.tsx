@@ -58,41 +58,43 @@ export function GroupDispatchModeControls(props: {
         </View>
       </View>
 
-      <View style={styles.inlineRow}>
-        <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-          {tMobile(props.language, 'mobile.bots.maxHops')}
-        </Text>
-        <View style={styles.chipRow}>
-          {HOP_OPTIONS.map((count) => {
-            const active = clampedHops === count;
-            return (
-              <Pressable
-                key={count}
-                disabled={props.disabled}
-                onPress={() => props.onChangeMaxHops(count)}
-                style={[
-                  styles.chip,
-                  {
-                    backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                    borderColor: active ? theme.colors.accent : 'transparent',
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: active ? theme.colors.accent : theme.colors.textSecondary,
-                    fontSize: 12,
-                    fontWeight: active ? '600' : '500',
-                    fontVariant: ['tabular-nums'],
-                  }}
+      {props.dispatchMode === 'sequential' || props.allowHandoff ? (
+        <View style={styles.inlineRow}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.bots.maxHops')}
+          </Text>
+          <View style={styles.chipRow}>
+            {HOP_OPTIONS.map((count) => {
+              const active = clampedHops === count;
+              return (
+                <Pressable
+                  key={count}
+                  disabled={props.disabled}
+                  onPress={() => props.onChangeMaxHops(count)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                      borderColor: active ? theme.colors.accent : 'transparent',
+                    },
+                  ]}
                 >
-                  {tMobile(props.language, 'mobile.bots.maxHopsOption', { count })}
-                </Text>
-              </Pressable>
-            );
-          })}
+                  <Text
+                    style={{
+                      color: active ? theme.colors.accent : theme.colors.textSecondary,
+                      fontSize: 12,
+                      fontWeight: active ? '600' : '500',
+                      fontVariant: ['tabular-nums'],
+                    }}
+                  >
+                    {tMobile(props.language, 'mobile.bots.maxHopsOption', { count })}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-      </View>
+      ) : null}
 
       <View style={styles.switchRow}>
         <Text style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, lineHeight: 18 }}>
@@ -132,6 +134,8 @@ const styles = StyleSheet.create({
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    flexShrink: 1,
+    justifyContent: 'flex-end',
     gap: 6,
   },
   chip: {

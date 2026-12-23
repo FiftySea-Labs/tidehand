@@ -132,7 +132,7 @@ export function ProjectCompileExportModal(props: {
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
-  const defaultTitle = () => props.relDir.split('/').filter(Boolean).pop() || 'Manuscript';
+  const defaultTitle = () => props.relDir.split('/').filter(Boolean).pop() || t('desktop.projects.compileDefaultTitle');
 
   const [docTitle, setDocTitle] = createSignal(defaultTitle());
   const [format, setFormat] = createSignal<ProjectCompileExportFormat>('docx');

@@ -438,4 +438,6 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.quickCapture.scanStartBtn': '开始扫描',
   'mobile.quickCapture.cameraPermissionDenied': '需要相机权限才能扫描文档。',
   'mobile.quickCapture.privacyIsolatedHiddenHint': '开启隐私隔离的项目不会出现在系统小组件与 Siri 建议中。',
+  'mobile.projects.pptxImagesBadge': '{count} 张图片',
+  'mobile.projects.sharingManagedOnDesktop': '管理权限（请在桌面端调整）',
 });

@@ -220,7 +220,20 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
     };
   }, [effectiveLiveVisual, isShareSelecting, language, msg, onQuoteSelection, onShareErrorProp, props.writable]);
   if (msg.sender.kind === 'system') {
-    const label = msg.systemEvent === 'handoff' ? tMobile(language, 'mobile.projects.rolloverShort') : msg.text;
+    let label = msg.text;
+    if (msg.systemEvent === 'handoff') {
+      label = tMobile(language, 'mobile.projects.rolloverShort');
+    } else if (msg.systemEvent === 'round_capped') {
+      const raw = msg.text ?? '';
+      if (/quota/i.test(raw)) {
+        label = tMobile(language, 'mobile.bots.groupRoundCappedQuota');
+      } else {
+        const match = raw.match(/(\d+)-step/);
+        if (match?.[1]) {
+          label = tMobile(language, 'mobile.bots.groupRoundCappedSteps', { maxHops: match[1] });
+        }
+      }
+    }
     return (
       <ShareSelectableRow messageId={msg.id} selection={props.shareSelection} selectable={false}>
         <View style={styles.systemRow}>
@@ -487,7 +500,14 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                       : tMobile(language, 'mobile.bots.lead')}
                   </Text>
                 ) : !isLiveRow && msg.routingMeta?.reason === 'mention' ? (
-                  <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
+                  <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>
+                    {msg.routingMeta.hopIndex && msg.routingMeta.maxHops && msg.routingMeta.maxHops > 1
+                      ? `@ · ${tMobile(language, 'mobile.bots.handoffStep', {
+                          step: msg.routingMeta.hopIndex,
+                          total: msg.routingMeta.maxHops,
+                        })}`
+                      : '@'}
+                  </Text>
                 ) : !isLiveRow &&
                   msg.routingMeta?.hopIndex &&
                   msg.routingMeta?.maxHops &&

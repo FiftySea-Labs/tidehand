@@ -57,7 +57,14 @@ export function SemanticSearchSettingsSection(props: { connections: readonly Mod
 
   const availableConnections = createMemo(() =>
     props.connections.filter(
-      (conn) => !conn.removed && !conn.disconnected && conn.enabled && conn.authMode !== 'oauth',
+      (conn) =>
+        !conn.removed &&
+        !conn.disconnected &&
+        conn.enabled &&
+        conn.authMode !== 'oauth' &&
+        conn.protocol !== 'anthropic-messages' &&
+        conn.presetId !== 'anthropic' &&
+        conn.presetId !== 'anthropic-api',
     ),
   );
 
@@ -86,8 +93,10 @@ export function SemanticSearchSettingsSection(props: { connections: readonly Mod
     },
   );
 
-  // Poll index progress every 2s strictly while active indexing is running on the local host.
-  const isIndexing = createMemo(() => !remote.isRemote() && statusQuery.data()?.indexing === true);
+  // Poll index progress every 2s whenever indexing is active or dirty items are queued on the local host.
+  const isIndexing = createMemo(
+    () => !remote.isRemote() && (statusQuery.data()?.indexing === true || (statusQuery.data()?.queueDepth ?? 0) > 0),
+  );
   createEffect(isIndexing, (active) => {
     if (!active) return undefined;
     const timer = setInterval(() => {
@@ -415,7 +424,7 @@ export function SemanticSearchSettingsSection(props: { connections: readonly Mod
                         dims: res().dims ?? 0,
                         ms: res().latencyMs,
                       })
-                    : (res().error ?? 'Connection failed')}
+                    : (res().error ?? t('desktop.settingsModels.semanticSearchTestFailed'))}
                 </small>
               )}
             </Show>
@@ -442,7 +451,7 @@ export function SemanticSearchSettingsSection(props: { connections: readonly Mod
               <div class="setting-label">
                 <span>{t('desktop.settingsModels.semanticSearchStatusIndex')}</span>
                 <small class="muted">
-                  {statusQuery.data()?.indexing
+                  {isIndexing()
                     ? t('desktop.settingsModels.semanticSearchIndexing', {
                         count: statusQuery.data()?.queueDepth ?? 0,
                       })

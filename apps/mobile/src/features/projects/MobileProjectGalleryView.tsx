@@ -37,7 +37,7 @@ export function MobileProjectGalleryView(props: {
   const { theme, language, projectId, fenceKey, entries, onLoadThumb, onSelectFile } = props;
   const c = theme.colors;
   const width = usePaneWidth();
-  const columns = width >= 900 ? 5 : 3;
+  const columns = width >= 900 ? 5 : width < 340 ? 2 : 3;
   const images = entries.filter((e) => e.kind === 'file' && isProjectImageExt(e.ext));
 
   const [thumbs, setThumbs] = useState<Record<string, string>>(() => {

@@ -22,6 +22,7 @@ export function useGuardedGroupSessionCreate(params: {
   createGroupSession: RemoteAppActionsValue['createGroupSession'];
   setSessionId: (id: string | undefined) => void;
   onSessionResolved?: (sessionId: string) => void;
+  onCreated?: () => void;
   flashNotice: (text: string, tone?: 'neutral' | 'info' | 'success' | 'warning' | 'error') => void;
 }) {
   const {
@@ -35,6 +36,7 @@ export function useGuardedGroupSessionCreate(params: {
     createGroupSession,
     setSessionId,
     onSessionResolved,
+    onCreated,
     flashNotice,
   } = params;
   const creatingRef = useRef(false);
@@ -64,6 +66,7 @@ export function useGuardedGroupSessionCreate(params: {
       if (!guard.isCurrent(seq) || !created) return false;
       setSessionId(created.id);
       onSessionResolved?.(created.id);
+      onCreated?.();
       return true;
     } catch (err) {
       if (guard.isCurrent(seq)) flashNotice(formatRemoteErrorMessage(err, language), 'error');
@@ -79,6 +82,7 @@ export function useGuardedGroupSessionCreate(params: {
     groupId,
     hasActiveRun,
     language,
+    onCreated,
     onSessionResolved,
     projectId,
     sessionGuardRef,

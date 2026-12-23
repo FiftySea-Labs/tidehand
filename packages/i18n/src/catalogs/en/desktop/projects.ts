@@ -590,4 +590,8 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.secondaryLockFailed': 'Verification failed. Please try again.',
   'desktop.projects.secondaryLockNeedsAppLock': 'Configure Touch ID or a local passcode in App Lock first.',
   'desktop.projects.secondaryLockOpenSettings': 'Open App Lock settings',
+  'desktop.projects.pptxSlideLabel': 'Slide {index} / {total}',
+  'desktop.projects.pptxImagesBadge': '{count} img',
+  'desktop.projects.pptxSpeakerNotes': 'Speaker notes',
+  'desktop.projects.compileDefaultTitle': 'Manuscript',
 });

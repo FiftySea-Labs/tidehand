@@ -227,6 +227,7 @@ export function ProjectPdfNotesStage(props: {
               relPath={props.file.relPath}
               fileName={props.file.name}
               canWrite={props.canWrite}
+              onAnnotationsMutated={props.onAssetSaved}
               targetPage={props.pdfPageAnchor}
               targetPageSeq={props.pdfPageJumpSeq}
               onPageChange={props.onPageChange}

@@ -449,4 +449,6 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.quickCapture.cameraPermissionDenied': 'Camera permission is required to scan documents.',
   'mobile.quickCapture.privacyIsolatedHiddenHint':
     'Privacy-isolated projects stay hidden from OS widgets and Siri suggestions.',
+  'mobile.projects.pptxImagesBadge': '{count} img',
+  'mobile.projects.sharingManagedOnDesktop': 'Manage (configured on Desktop)',
 });

@@ -206,6 +206,8 @@ const quickstartItems = [
               sc.previewSteps.map((step, i) => (
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={i === 0 ? 'true' : 'false'}
                   class={`mobile-lite-tab ${i === 0 ? 'is-active' : ''}`}
                   data-tab-target={step.id}
                 >

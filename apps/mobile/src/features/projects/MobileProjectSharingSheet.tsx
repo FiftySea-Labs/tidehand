@@ -177,6 +177,7 @@ export function MobileProjectSharingPanel(props: {
   return (
     <View style={styles.root}>
       {members.map((m) => {
+        const isDesktopManaged = m.mode === 'manage';
         const draft = getDraft(m);
         const shared = draft.mode !== 'none';
         return (
@@ -190,111 +191,127 @@ export function MobileProjectSharingPanel(props: {
                 <Text style={[styles.name, { color: c.text }]}>{m.displayName}</Text>
                 <Text style={[styles.meta, { color: c.muted }]}>{getAclPresetLabel(m.preset, language)}</Text>
               </View>
-              <Pressable
-                disabled={savingId === m.principalId}
-                onPress={() => void handleSave(m)}
-                style={[
-                  styles.ctaBtn,
-                  { backgroundColor: c.ctaNeutral, opacity: savingId === m.principalId ? 0.55 : 1 },
-                ]}
-                testID={`projectSharing.save.${m.principalId}`}
-              >
-                <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
-                  {tMobile(language, savingId === m.principalId ? 'mobile.projects.saving' : 'mobile.projects.save')}
-                </Text>
-              </Pressable>
-            </View>
-
-            <View style={styles.pillRow}>
-              {(
-                [
-                  ['none', 'mobile.projects.sharingNone'],
-                  ['view_only', 'mobile.projects.sharingViewOnly'],
-                  ['collaborate', 'mobile.projects.sharingCollaborate'],
-                ] as const
-              ).map(([mode, labelKey]) => (
+              {!isDesktopManaged ? (
                 <Pressable
-                  key={mode}
-                  onPress={() => patchDraft(m, (cur) => ({ ...cur, mode }))}
+                  disabled={savingId === m.principalId}
+                  onPress={() => void handleSave(m)}
                   style={[
-                    styles.pill,
-                    {
-                      backgroundColor: draft.mode === mode ? c.selected : c.surface,
-                      borderColor: c.border,
-                    },
+                    styles.ctaBtn,
+                    { backgroundColor: c.ctaNeutral, opacity: savingId === m.principalId ? 0.55 : 1 },
                   ]}
+                  testID={`projectSharing.save.${m.principalId}`}
                 >
-                  <Text style={[styles.pillText, { color: draft.mode === mode ? c.text : c.muted }]}>
-                    {tMobile(language, labelKey)}
+                  <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
+                    {tMobile(language, savingId === m.principalId ? 'mobile.projects.saving' : 'mobile.projects.save')}
                   </Text>
                 </Pressable>
-              ))}
+              ) : null}
             </View>
 
-            {shared ? (
-              <>
-                <View style={styles.subRow}>
-                  <Text style={[styles.meta, { color: c.muted }]}>
-                    {tMobile(language, 'mobile.projects.sharingConvLabel')}
+            {isDesktopManaged ? (
+              <View style={styles.pillRow}>
+                <View style={[styles.pill, { backgroundColor: c.selected, borderColor: c.border }]}>
+                  <Text style={[styles.pillText, { color: c.text }]}>
+                    {tMobile(language, 'mobile.projects.sharingManagedOnDesktop')}
                   </Text>
-                  <View style={styles.pillRow}>
-                    {(
-                      [
-                        ['isolated', 'mobile.projects.sharingConvIsolated'],
-                        ['shared', 'mobile.projects.sharingConvShared'],
-                      ] as const
-                    ).map(([cm, labelKey]) => (
+                </View>
+              </View>
+            ) : (
+              <>
+                <View style={styles.pillRow}>
+                  {(
+                    [
+                      ['none', 'mobile.projects.sharingNone'],
+                      ['view_only', 'mobile.projects.sharingViewOnly'],
+                      ['collaborate', 'mobile.projects.sharingCollaborate'],
+                    ] as const
+                  ).map(([mode, labelKey]) => (
+                    <Pressable
+                      key={mode}
+                      onPress={() => patchDraft(m, (cur) => ({ ...cur, mode }))}
+                      style={[
+                        styles.pill,
+                        {
+                          backgroundColor: draft.mode === mode ? c.selected : c.surface,
+                          borderColor: c.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: draft.mode === mode ? c.text : c.muted }]}>
+                        {tMobile(language, labelKey)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                {shared ? (
+                  <>
+                    <View style={styles.subRow}>
+                      <Text style={[styles.meta, { color: c.muted }]}>
+                        {tMobile(language, 'mobile.projects.sharingConvLabel')}
+                      </Text>
+                      <View style={styles.pillRow}>
+                        {(
+                          [
+                            ['isolated', 'mobile.projects.sharingConvIsolated'],
+                            ['shared', 'mobile.projects.sharingConvShared'],
+                          ] as const
+                        ).map(([cm, labelKey]) => (
+                          <Pressable
+                            key={cm}
+                            onPress={() => patchDraft(m, (cur) => ({ ...cur, conversationMode: cm }))}
+                            style={[
+                              styles.pill,
+                              {
+                                backgroundColor: draft.conversationMode === cm ? c.selected : c.surface,
+                                borderColor: c.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[styles.pillText, { color: draft.conversationMode === cm ? c.text : c.muted }]}
+                            >
+                              {tMobile(language, labelKey)}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+
+                    <View style={styles.subRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.meta, { color: c.muted }]}>
+                          {tMobile(language, 'mobile.projects.sharingExcludedLabel')}
+                        </Text>
+                        <Text style={[styles.meta, { color: c.textSecondary }]} numberOfLines={2}>
+                          {draft.excludedSubdirs.length > 0
+                            ? draft.excludedSubdirs.join(', ')
+                            : tMobile(language, 'mobile.projects.noneConfigured')}
+                        </Text>
+                      </View>
                       <Pressable
-                        key={cm}
-                        onPress={() => patchDraft(m, (cur) => ({ ...cur, conversationMode: cm }))}
-                        style={[
-                          styles.pill,
-                          {
-                            backgroundColor: draft.conversationMode === cm ? c.selected : c.surface,
-                            borderColor: c.border,
-                          },
-                        ]}
+                        onPress={() => setPickerMemberId(m.principalId)}
+                        style={[styles.pill, { borderColor: c.border, backgroundColor: c.surface }]}
                       >
-                        <Text style={[styles.pillText, { color: draft.conversationMode === cm ? c.text : c.muted }]}>
-                          {tMobile(language, labelKey)}
+                        <Text style={[styles.pillText, { color: c.text }]}>
+                          {tMobile(language, 'mobile.projects.chooseFolder')}
                         </Text>
                       </Pressable>
-                    ))}
-                  </View>
-                </View>
+                    </View>
 
-                <View style={styles.subRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.meta, { color: c.muted }]}>
-                      {tMobile(language, 'mobile.projects.sharingExcludedLabel')}
-                    </Text>
-                    <Text style={[styles.meta, { color: c.textSecondary }]} numberOfLines={2}>
-                      {draft.excludedSubdirs.length > 0
-                        ? draft.excludedSubdirs.join(', ')
-                        : tMobile(language, 'mobile.projects.noneConfigured')}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => setPickerMemberId(m.principalId)}
-                    style={[styles.pill, { borderColor: c.border, backgroundColor: c.surface }]}
-                  >
-                    <Text style={[styles.pillText, { color: c.text }]}>
-                      {tMobile(language, 'mobile.projects.chooseFolder')}
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <View style={styles.subRow}>
-                  <Text style={[styles.meta, { color: c.textSecondary, flex: 1 }]}>
-                    {tMobile(language, 'mobile.projects.sharingSyncExecutors')}
-                  </Text>
-                  <Switch
-                    value={draft.syncBaseExecutors}
-                    onValueChange={(v) => patchDraft(m, (cur) => ({ ...cur, syncBaseExecutors: v }))}
-                  />
-                </View>
+                    <View style={styles.subRow}>
+                      <Text style={[styles.meta, { color: c.textSecondary, flex: 1 }]}>
+                        {tMobile(language, 'mobile.projects.sharingSyncExecutors')}
+                      </Text>
+                      <Switch
+                        value={draft.syncBaseExecutors}
+                        onValueChange={(v) => patchDraft(m, (cur) => ({ ...cur, syncBaseExecutors: v }))}
+                      />
+                    </View>
+                  </>
+                ) : null}
               </>
-            ) : null}
+            )}
           </View>
         );
       })}

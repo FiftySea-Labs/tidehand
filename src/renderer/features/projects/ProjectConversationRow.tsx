@@ -223,7 +223,7 @@ export function ProjectConversationRow(props: {
             <Icon name="edit" size="sm" />
             <span>{t('common.session.actionRename')}</span>
           </button>
-          <Show when={props.conv.messageCount > 0}>
+          <Show when={props.canWrite && props.conv.messageCount > 0}>
             <button
               type="button"
               role="menuitem"

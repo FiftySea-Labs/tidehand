@@ -537,28 +537,30 @@ export default function QuickCaptureScreen() {
             <Text style={[styles.sheetTitle, { color: c.text }]}>
               {tMobile(language, 'mobile.projects.switchProject')}
             </Text>
-            {writableProjects.map((project) => (
-              <Pressable
-                key={project.id}
-                onPress={() => handleSelectProject(project)}
-                style={[
-                  styles.sheetRow,
-                  {
-                    backgroundColor: project.id === targetProject?.id ? c.selected : 'transparent',
-                  },
-                ]}
-              >
-                <Reicon
-                  name={project.privacyIsolated ? 'lock' : 'folder'}
-                  color={c.textSecondary}
-                  size={15}
-                  boxSize={18}
-                />
-                <Text style={[styles.sheetRowText, { color: c.text }]} numberOfLines={1}>
-                  {project.name}
-                </Text>
-              </Pressable>
-            ))}
+            <ScrollView style={{ maxHeight: 360 }}>
+              {writableProjects.map((project) => (
+                <Pressable
+                  key={project.id}
+                  onPress={() => handleSelectProject(project)}
+                  style={[
+                    styles.sheetRow,
+                    {
+                      backgroundColor: project.id === targetProject?.id ? c.selected : 'transparent',
+                    },
+                  ]}
+                >
+                  <Reicon
+                    name={project.privacyIsolated ? 'lock' : 'folder'}
+                    color={c.textSecondary}
+                    size={15}
+                    boxSize={18}
+                  />
+                  <Text style={[styles.sheetRowText, { color: c.text }]} numberOfLines={1}>
+                    {project.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
           </View>
         </View>
       </SafeModal>

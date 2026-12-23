@@ -343,4 +343,8 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.mapProgressFailed': '{failed} failed',
   'mobile.flows.mapItemsShowAll': 'Show all {total} items',
   'mobile.flows.mapItemsCollapse': 'Show fewer items',
+  'mobile.flows.mapGlobInvalid': 'File pattern must be relative and cannot contain "..".',
+  'mobile.flows.mapBaseDirInvalid': 'Base directory must be relative and cannot contain "..".',
+  'mobile.flows.mapMaxItemsInvalid': 'Max items must be a whole number between 1 and {max}.',
+  'mobile.flows.mapOutputKeyInvalid': 'Output field key must start with a letter and use letters, digits, or "_".',
 });

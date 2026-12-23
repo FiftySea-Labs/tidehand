@@ -386,10 +386,13 @@ export function ProjectRichPreview(props: {
             {(slide) => (
               <div class="project-l2-card">
                 <div class="project-conv-meta" style={{ 'margin-bottom': '6px' }}>
-                  Slide {slide.index}
-                  {props.richPreview?.pptx?.totalSlides ? ` / ${props.richPreview.pptx.totalSlides}` : ''}
+                  {t('desktop.projects.pptxSlideLabel', {
+                    index: slide.index,
+                    total:
+                      props.richPreview?.pptx?.totalSlides ?? props.richPreview?.pptx?.slides.length ?? slide.index,
+                  })}
                   {slide.title ? ` · ${slide.title}` : ''}
-                  {slide.imageCount ? ` · ${slide.imageCount} img` : ''}
+                  {slide.imageCount ? ` · ${t('desktop.projects.pptxImagesBadge', { count: slide.imageCount })}` : ''}
                 </div>
                 <For each={slide.lines}>{(line) => <p style={{ margin: '0 0 6px' }}>{line}</p>}</For>
                 <For each={slide.tables ?? []}>
@@ -412,7 +415,7 @@ export function ProjectRichPreview(props: {
                 <Show when={slide.notes}>
                   <details style={{ 'margin-top': '8px' }}>
                     <summary class="project-conv-meta" style={{ cursor: 'pointer' }}>
-                      Notes
+                      {t('desktop.projects.pptxSpeakerNotes')}
                     </summary>
                     <p class="project-conv-meta" style={{ margin: '6px 0 0', 'white-space': 'pre-wrap' }}>
                       {slide.notes}

@@ -167,22 +167,24 @@ export function GroupInspector(props: {
               if (props.canManage && !props.groupChat.archived) savePatch({ dispatchMode: next });
             }}
           />
-          <div class="group-inspector-inline-row">
-            <span class="group-inspector-label">{t('desktop.nav.maxHops')}</span>
-            <SelectMenu
-              variant="compact"
-              ariaLabel={t('desktop.nav.maxHops')}
-              disabled={!props.canManage || props.groupChat.archived}
-              value={String(Math.min(5, Math.max(2, props.groupChat.maxHops ?? 4)))}
-              options={[2, 3, 4, 5].map((n) => ({
-                value: String(n),
-                label: t('desktop.nav.maxHopsOption', { count: n }),
-              }))}
-              onChange={(next) => {
-                if (props.canManage && !props.groupChat.archived) savePatch({ maxHops: Number(next) || 4 });
-              }}
-            />
-          </div>
+          <Show when={props.groupChat.dispatchMode === 'sequential' || props.groupChat.allowHandoff === true}>
+            <div class="group-inspector-inline-row">
+              <span class="group-inspector-label">{t('desktop.nav.maxHops')}</span>
+              <SelectMenu
+                variant="compact"
+                ariaLabel={t('desktop.nav.maxHops')}
+                disabled={!props.canManage || props.groupChat.archived}
+                value={String(Math.min(5, Math.max(2, props.groupChat.maxHops ?? 4)))}
+                options={[2, 3, 4, 5].map((n) => ({
+                  value: String(n),
+                  label: t('desktop.nav.maxHopsOption', { count: n }),
+                }))}
+                onChange={(next) => {
+                  if (props.canManage && !props.groupChat.archived) savePatch({ maxHops: Number(next) || 4 });
+                }}
+              />
+            </div>
+          </Show>
           <label class="group-seed-checkbox">
             <input
               type="checkbox"

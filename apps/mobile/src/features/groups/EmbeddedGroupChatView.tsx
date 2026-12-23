@@ -354,12 +354,10 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   useMobileToastKeyboardAnchor('group-chat', isFocused ? composerClosedBottom : 0, isFocused ? composerDockHeight : 0);
 
   const flashNotice = useCallback(
-    (text: string, tone: 'neutral' | 'info' | 'success' | 'warning' | 'error' = 'neutral') => {
-      mobileToast.show(text, { tone });
-    },
+    (text: string, tone: 'neutral' | 'info' | 'success' | 'warning' | 'error' = 'neutral') =>
+      mobileToast.show(text, { tone }),
     [],
   );
-
   const createFreshGroupSessionGuarded = useGuardedGroupSessionCreate({
     groupId: decodedId,
     projectId,
@@ -371,6 +369,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     createGroupSession,
     setSessionId,
     onSessionResolved,
+    onCreated: () => (setReplyTo(null), composerKit.clearComposerState()),
     flashNotice,
   });
 
@@ -379,14 +378,12 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     if (cmd.id === 'new') {
       voiceCtrlRef.current?.stop();
       setDraft('');
-      composerKit.clearComposerState();
       void createFreshGroupSessionGuarded();
       return;
     }
     if (cmd.id === 'help') {
-      if (keepDraft) {
-        composerKit.dismissPalette();
-      } else {
+      if (keepDraft) composerKit.dismissPalette();
+      else {
         setDraft('');
         composerKit.clearComposerState();
       }
@@ -926,6 +923,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
           sessionId={activeSessionId}
           messages={messages}
           language={language}
+          readOnly={!writable}
           onRespondAttention={respondAttention}
           onLoadFullPayload={getAttentionFullPayload}
           onRespondSwitchOffer={respondSwitchOffer}

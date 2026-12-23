@@ -33,6 +33,7 @@ export interface ProjectPdfReaderProps {
   onAskLeadBot?: (params: { page: number; quote: string }) => void;
   onClipToNotes?: (params: { page: number; quote: string }) => void;
   onExtractTable?: (page: number) => void;
+  onAnnotationsMutated?: () => void;
 }
 
 type ZoomOption = 'fit' | 0.5 | 0.75 | 1 | 1.25 | 1.5 | 2;
@@ -121,6 +122,7 @@ export function ProjectPdfReader(props: ProjectPdfReaderProps) {
   const pdfAnn = useProjectPdfAnnotations({
     projectId: () => props.projectId,
     relPath: () => props.relPath,
+    onMutated: () => props.onAnnotationsMutated?.(),
   });
   const [lowTextPages, setLowTextPages] = createSignal<number[]>([]);
   const [isScannedSuspected, setIsScannedSuspected] = createSignal(false);

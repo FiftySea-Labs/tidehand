@@ -155,7 +155,9 @@ export function MobileProjectFileBrowser(props: {
   const t = translateForMobile(language);
   const [viewMode, setViewMode] = useState<'list' | 'table' | 'gallery' | 'calendar'>('list');
   const [compiling, setCompiling] = useState(false);
+  const [compileSheetOpen, setCompileSheetOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     if (props.defaultFolderView === 'calendar' && props.supportsV6) {
@@ -217,19 +219,15 @@ export function MobileProjectFileBrowser(props: {
         : activeMode === 'gallery'
           ? 'grid'
           : 'list';
+  const runCompileFormat = (fmt: MobileProjectCompileFormat) => {
+    setCompileSheetOpen(false);
+    if (!props.onCompileShare || compiling) return;
+    setCompiling(true);
+    void props.onCompileShare(fmt).finally(() => setCompiling(false));
+  };
   const promptCompileShare = () => {
     if (!props.onCompileShare || compiling) return;
-    const run = (fmt: MobileProjectCompileFormat) => {
-      setCompiling(true);
-      void props.onCompileShare?.(fmt).finally(() => setCompiling(false));
-    };
-    Alert.alert(t('mobile.projects.compileAndShare'), t('mobile.projects.compileFormatTitle'), [
-      { text: t('mobile.projects.compileFormatDocx'), onPress: () => run('docx') },
-      { text: t('mobile.projects.compileFormatEpub'), onPress: () => run('epub') },
-      { text: t('mobile.projects.compileFormatHtml'), onPress: () => run('html') },
-      { text: t('mobile.projects.compileFormatMd'), onPress: () => run('md') },
-      { text: t('common.action.cancel'), style: 'cancel' },
-    ]);
+    setCompileSheetOpen(true);
   };
   const wordSummary = props.wordCountSummary;
   const wordTargetPercent =
@@ -656,6 +654,75 @@ export function MobileProjectFileBrowser(props: {
           )}
         </>
       )}
+
+      {/* Cross-platform Compile & Share format picker (avoids Android AlertDialog 3-button limit) */}
+      <SafeModal
+        visible={compileSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCompileSheetOpen(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: 'flex-end',
+            padding: 12,
+            paddingBottom: Math.max(12, insets.bottom + 8),
+            backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet,
+          }}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setCompileSheetOpen(false)} />
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 480,
+              alignSelf: 'center',
+              borderRadius: 20,
+              borderWidth: StyleSheet.hairlineWidth,
+              backgroundColor: c.surfaceL3,
+              borderColor: c.fieldBorder,
+              padding: 16,
+              gap: 8,
+            }}
+          >
+            <Text style={{ fontSize: 15, fontWeight: '600', color: c.text }}>
+              {t('mobile.projects.compileAndShare')}
+            </Text>
+            <Text style={{ fontSize: 12.5, color: c.muted, marginBottom: 4 }}>
+              {t('mobile.projects.compileFormatTitle')}
+            </Text>
+            {(
+              [
+                ['docx', 'mobile.projects.compileFormatDocx'],
+                ['epub', 'mobile.projects.compileFormatEpub'],
+                ['html', 'mobile.projects.compileFormatHtml'],
+                ['md', 'mobile.projects.compileFormatMd'],
+              ] as const
+            ).map(([fmt, key]) => (
+              <Pressable
+                key={fmt}
+                onPress={() => runCompileFormat(fmt)}
+                style={{
+                  paddingVertical: 12,
+                  paddingHorizontal: 14,
+                  borderRadius: 12,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.border,
+                  backgroundColor: c.surfaceL2,
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '500', color: c.text }}>{t(key)}</Text>
+              </Pressable>
+            ))}
+            <Pressable
+              onPress={() => setCompileSheetOpen(false)}
+              style={{ paddingVertical: 10, alignItems: 'center', marginTop: 2 }}
+            >
+              <Text style={{ fontSize: 14, fontWeight: '500', color: c.muted }}>{t('common.action.cancel')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </SafeModal>
     </ScrollView>
   );
 }

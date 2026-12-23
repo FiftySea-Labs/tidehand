@@ -179,7 +179,7 @@ pnpm dev
 <details open>
 <summary><strong>示例 1：将搭把手的 BOT、项目与 Flow 暴露给 Claude Code / Cursor（Outbound MCP）</strong></summary>
 
-在 **设置 → 远程访问 → Outbound MCP Server** 中开启服务（默认关闭，仅监听 `127.0.0.1`），创建最小权限授权并勾选希望开放的 BOT、项目或 Flow，随后配置到外部本地 Agent（零 Vault 暴露）：
+在 **设置 → 远程连接 → 对外 MCP 服务** 中开启服务（默认关闭，仅监听 `127.0.0.1`），创建最小权限授权并勾选希望开放的 BOT、项目或 Flow，随后配置到外部本地 Agent（零 Vault 暴露）：
 
 ```json
 {
@@ -267,7 +267,7 @@ docker compose exec -it tidehand-server tidehand-server pair
 
 - **三级权限策略与零底线保护**：每个 BOT/Flow 可独立设为 `询问`、`工作区自动`（默认，内置离线沙箱 Shell）或 `完全访问`；即便开启完全访问，系统钥匙串、内部 SQLite 数据库、运行时 OAuth 令牌、项目 `immutableDirs` 原件以及家庭成员/群聊隔离依然受零底线强保护。
 - **零触碰加密 Vault 与全引擎脱敏**：密码与 API Key 经专用卡片直接加密落盘、仅在内存注入，绝不在对话框明文流转；全模型引擎在流式输出与持久化阶段自动将已注册密钥、Bearer 令牌与私钥掩码为 `[REDACTED]`。
-- **零官方流量模式**：在 **设置 → 远程与移动端** 中选择 **自定义中继** 且关闭加密盲推送（或选择 **仅局域网**），即可保证零请求发往 `*.tidehand.app`。官方安装包强制系统签名与离线 RSA-SHA256 热更新验签。
+- **零官方流量模式**：在 **设置 → 远程连接** 中选择 **自定义中继** 且关闭加密盲推送（或选择 **仅局域网**），即可保证零请求发往 `*.tidehand.app`。官方安装包强制系统签名与离线 RSA-SHA256 热更新验签。
 - **可审计遥测合约**：源码构建默认发送 **0 字节**；官方签名包默认关闭崩溃上报、边缘剥离客户端 IP，并可在设置页实时预览上报载荷。
 
 完整文档：[隐私政策](../PRIVACY.md) · [遥测透明合约](../TELEMETRY.md) · [安全规范](SECURITY.zh.md)

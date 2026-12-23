@@ -576,4 +576,8 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.secondaryLockFailed': '验证未通过，请重试。',
   'desktop.projects.secondaryLockNeedsAppLock': '请先在「设置 → 通用 → 应用锁」中设置本地口令或启用系统认证。',
   'desktop.projects.secondaryLockOpenSettings': '前往应用锁设置',
+  'desktop.projects.pptxSlideLabel': '第 {index} / {total} 页',
+  'desktop.projects.pptxImagesBadge': '{count} 张图片',
+  'desktop.projects.pptxSpeakerNotes': '演讲者备注',
+  'desktop.projects.compileDefaultTitle': '合集文稿',
 });

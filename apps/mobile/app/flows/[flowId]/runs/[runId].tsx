@@ -743,7 +743,13 @@ export default function FlowRunDetailScreen() {
                     </Text>
                     <Text style={{ color: toneColor, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
                       {st?.mapProgress
-                        ? `${st.mapProgress.completed} / ${st.mapProgress.total}`
+                        ? st.mapProgress.failed > 0
+                          ? `${st.mapProgress.completed} / ${st.mapProgress.total} · ${tMobile(
+                              language,
+                              'mobile.flows.mapProgressFailed',
+                              { failed: st.mapProgress.failed },
+                            )}`
+                          : `${st.mapProgress.completed} / ${st.mapProgress.total}`
                         : st
                           ? formatFlowRunStatusLabel(st.status, language)
                           : tMobile(language, 'mobile.flows.pending')}

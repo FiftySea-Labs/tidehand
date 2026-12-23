@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
+import { PaneWidthProvider, useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import type { MobileFlowSummary } from '../../../src/features/flows/flowStore';
 import { useProjectScreenKeyboardShortcuts } from '../../../src/features/projects/useProjectScreenKeyboardShortcuts';
@@ -811,6 +811,15 @@ export default function ProjectDetailScreen() {
     else setPhoneTab('chat');
   };
 
+  const handleLoadProjectThumb = useCallback(
+    (rel: string) => getProjectFileThumb(projectId, rel),
+    [getProjectFileThumb, projectId],
+  );
+  const handleLoadProjectTimeline = useCallback(
+    (p: Parameters<typeof listProjectTimeline>[0]) => listProjectTimeline(p),
+    [listProjectTimeline],
+  );
+
   const renderFileBrowser = (selectedPath?: string) => (
     <MobileProjectFileBrowser
       theme={theme}
@@ -840,8 +849,8 @@ export default function ProjectDetailScreen() {
       onSearchChange={setSearchQuery}
       onOpenCreate={() => setEntryDialog({ mode: 'create', kind: 'md', value: 'note.md' })}
       onAddFiles={(src) => void handleAddProjectFiles(src)}
-      onLoadThumb={projectId && isOnline ? (rel) => getProjectFileThumb(projectId, rel) : undefined}
-      onLoadTimeline={supportsV6 && isOnline ? (p) => listProjectTimeline(p) : undefined}
+      onLoadThumb={projectId && isOnline ? handleLoadProjectThumb : undefined}
+      onLoadTimeline={supportsV6 && isOnline ? handleLoadProjectTimeline : undefined}
       onCreateDailyForDate={canEdit ? handleCreateDailyForDate : undefined}
       onCompileShare={supportsV6 && isOnline ? handleCompileShare : undefined}
       onBatchOcrImages={onBatchOcrImages}
@@ -1022,51 +1031,53 @@ export default function ProjectDetailScreen() {
                 },
               ]}
             >
-              <View style={styles.padSegMargin}>
-                <MobileSlidingSegmentedControl
-                  theme={theme}
-                  options={padRailOptions}
-                  value={padRailTab}
-                  onChange={(nextTab) => {
-                    setPadRailTab(nextTab);
-                    if (nextTab === 'history') void refreshMetadata();
-                  }}
-                />
-              </View>
-              {padRailTab === 'files' ? (
-                renderFileBrowser(openedFile?.relPath)
-              ) : padRailTab === 'history' ? (
-                <MobileProjectConversationsList
-                  theme={theme}
-                  language={language}
-                  conversations={enrichedConvs}
-                  boundMembers={boundMembers}
-                  activeSessionId={effectiveSessionId}
-                  openedFileRelPath={openedFile?.relPath}
-                  canManageSessions={canChatInProject}
-                  canExportSessions={isOnline}
-                  canSaveToNote={canEdit && isOnline}
-                  onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
-                  onSearchConversations={convActions.handleSearchProjectConversations}
-                  onStop={convActions.handleStopConversation}
-                  onTogglePin={convActions.handleTogglePinConversation}
-                  onRename={convActions.handleRenameConversation}
-                  onMarkRead={convActions.handleMarkConversationRead}
-                  onCompact={convActions.handleCompactConversation}
-                  onExport={convActions.handleExportConversation}
-                  onSaveToNote={convActions.handleSaveConversationToNote}
-                  onOpenInFullPage={convActions.handleOpenInFullPage}
-                  onOpenRefFile={openProjectFileFromSheet}
-                  onArchive={convActions.handleArchiveConversation}
-                  onRestore={convActions.handleRestoreConversation}
-                  onDelete={convActions.handleDeleteConversation}
-                  onCleanupEmpty={convActions.handleCleanupEmptyConversations}
-                />
-              ) : padRailTab === 'flows' ? (
-                renderFlowsView()
-              ) : (
-                renderTasksView()
-              )}
+              <PaneWidthProvider width={padRailWidth}>
+                <View style={styles.padSegMargin}>
+                  <MobileSlidingSegmentedControl
+                    theme={theme}
+                    options={padRailOptions}
+                    value={padRailTab}
+                    onChange={(nextTab) => {
+                      setPadRailTab(nextTab);
+                      if (nextTab === 'history') void refreshMetadata();
+                    }}
+                  />
+                </View>
+                {padRailTab === 'files' ? (
+                  renderFileBrowser(openedFile?.relPath)
+                ) : padRailTab === 'history' ? (
+                  <MobileProjectConversationsList
+                    theme={theme}
+                    language={language}
+                    conversations={enrichedConvs}
+                    boundMembers={boundMembers}
+                    activeSessionId={effectiveSessionId}
+                    openedFileRelPath={openedFile?.relPath}
+                    canManageSessions={canChatInProject}
+                    canExportSessions={isOnline}
+                    canSaveToNote={canEdit && isOnline}
+                    onSelectConversation={(conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId)}
+                    onSearchConversations={convActions.handleSearchProjectConversations}
+                    onStop={convActions.handleStopConversation}
+                    onTogglePin={convActions.handleTogglePinConversation}
+                    onRename={convActions.handleRenameConversation}
+                    onMarkRead={convActions.handleMarkConversationRead}
+                    onCompact={convActions.handleCompactConversation}
+                    onExport={convActions.handleExportConversation}
+                    onSaveToNote={convActions.handleSaveConversationToNote}
+                    onOpenInFullPage={convActions.handleOpenInFullPage}
+                    onOpenRefFile={openProjectFileFromSheet}
+                    onArchive={convActions.handleArchiveConversation}
+                    onRestore={convActions.handleRestoreConversation}
+                    onDelete={convActions.handleDeleteConversation}
+                    onCleanupEmpty={convActions.handleCleanupEmptyConversations}
+                  />
+                ) : padRailTab === 'flows' ? (
+                  renderFlowsView()
+                ) : (
+                  renderTasksView()
+                )}
+              </PaneWidthProvider>
             </View>
 
             <View style={styles.padStage}>

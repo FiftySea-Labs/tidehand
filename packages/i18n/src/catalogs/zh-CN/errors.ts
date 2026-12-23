@@ -399,6 +399,12 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.APP_LOCK_CREDENTIAL_REQUIRED': '请先设置本地口令或确认系统生物识别可用，再开启应用锁。',
   'errors.host.APP_LOCK_PASSCODE_POLICY': '本地口令长度须在 6 到 128 个字符之间。',
   'errors.host.APP_LOCK_NO_PASSCODE': '当前尚未设置本地口令。',
+  'errors.host.APP_LOCK_SYSTEM_AUTH_UNAVAILABLE': '当前设备暂不支持系统生物识别或系统密码解锁。',
+  'errors.host.FLOW_MAP_WORKSPACE_REQUIRED': '批量映射步骤按文件匹配前，请先为该流程绑定工作区或项目文件夹。',
+  'errors.host.FLOW_MAP_LIMIT_EXCEEDED':
+    '批量映射匹配到的条目超出上限，请缩小文件匹配范围或调高最大条目数（最高 50）。',
+  'errors.host.FLOW_MAP_INPUT_NOT_ARRAY': '批量映射期望上游步骤输出 JSON 数组，但当前输出不是有效数组。',
+  'errors.host.FLOW_MAP_ITEM_FAILED': '批量映射执行过程中存在条目失败。',
   'errors.host.PRIVACY_ISOLATED_PROJECT': '隐私隔离项目内禁止执行该跨上下文操作。',
   'errors.host.PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED': '该项目已开启隐私隔离，向远端成员共享前需二次确认。',
   'errors.host.PROJECT_PRIVACY_ISOLATED_HAS_ACTIVE_SHARES':
