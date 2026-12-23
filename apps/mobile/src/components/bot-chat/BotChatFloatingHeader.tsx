@@ -15,6 +15,7 @@ import { BotHeaderAvatar } from '../avatar/BotHeaderAvatar';
 import { ConnectionDot } from '../ConnectionDot';
 import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { Reicon } from '../Reicon';
+import { useFloatingHeaderCentering } from '../useFloatingHeaderCentering';
 
 export interface BotChatFloatingHeaderProps {
   readonly topOffset: number;
@@ -59,6 +60,7 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
     onOpenMoreMenu,
   } = props;
   const { theme } = useMobileTheme();
+  const centering = useFloatingHeaderCentering();
 
   const { runningCount, hasAwaiting, hasErr } = computeBotHeaderRunSummary(conversations, isStreaming);
   const connIndicator = resolveClientConnectionIndicator(connectionState);
@@ -72,7 +74,11 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
   const showQuickNew = Boolean(canCreateSession && onCreateSession);
 
   return (
-    <View pointerEvents="box-none" style={[styles.floatingHeader, { top: topOffset }]}>
+    <View
+      pointerEvents="box-none"
+      onLayout={centering.onHeaderLayout}
+      style={[styles.floatingHeader, { top: topOffset }]}
+    >
       <Pressable
         onPress={() => {
           if (Platform.OS === 'ios') {
@@ -95,15 +101,16 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
         </LiquidGlassSurface>
       </Pressable>
 
-      <View
-        pointerEvents="box-none"
-        style={[styles.titlePillCenterLayer, showQuickNew && showRail ? { paddingLeft: 36 } : null]}
-      >
+      <View pointerEvents="box-none" onLayout={centering.onSlotLayout} style={styles.titlePillCenterLayer}>
         <Pressable
           testID="chat.headerSessionSwitcher"
           accessibilityRole="button"
           onPress={onOpenSessions}
-          style={styles.titlePillWrap}
+          onLayout={centering.onPillLayout}
+          style={[
+            styles.titlePillWrap,
+            centering.shiftX !== 0 ? { transform: [{ translateX: centering.shiftX }] } : null,
+          ]}
         >
           <LiquidGlassSurface
             cornerRadius={999}
