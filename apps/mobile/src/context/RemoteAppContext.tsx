@@ -1160,9 +1160,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         viewedGroupSessions: getSubscribedGroupSessionsSnapshot(),
         loadBotConversation,
         loadGroupConversation: loadGroupConversationRef.current ?? undefined,
-        flushOutbox: (targetHostId) => {
-          void flushHostOutboxRef.current?.(targetHostId);
-        },
+        flushOutbox: (targetHostId) => void flushHostOutboxRef.current?.(targetHostId),
       });
     };
     return () => {

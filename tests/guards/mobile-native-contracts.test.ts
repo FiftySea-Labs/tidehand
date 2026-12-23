@@ -281,3 +281,25 @@ test('Mobile selectable-text native module guards Fabric layout, constructor saf
   const mentionText = readRepoFile('apps/mobile/src/components/MobileMentionText.tsx');
   assert.doesNotMatch(mentionText, /InlineNativeSelectableRun/);
 });
+
+test('iOS pinned WebSocket module reports send errors via contentProcessed, guards closed receive callbacks, and stays tracked in OTA fingerprint', () => {
+  const fp = readRepoFile('apps/mobile/fingerprint.config.cjs');
+  assert.match(fp, /modules\/tidehand-pinned-transport\/ios/);
+
+  const swiftSrc = readRepoFile(
+    'apps/mobile/modules/tidehand-pinned-transport/ios/TideHandPinnedTransportModule.swift',
+  );
+  const wsSendStart = swiftSrc.indexOf('private func handleWsSend');
+  const wsCloseStart = swiftSrc.indexOf('private func handleWsClose');
+  assert.ok(wsSendStart > 0 && wsCloseStart > wsSendStart, 'handleWsSend must precede handleWsClose');
+  const wsSendSection = swiftSrc.slice(wsSendStart, wsCloseStart);
+  assert.match(wsSendSection, /\.contentProcessed/);
+  assert.doesNotMatch(wsSendSection, /\.idempotent/);
+  assert.match(wsSendSection, /closeManagedSocket\(/);
+
+  // Receive callback checks `!entry.closed` before emitting trailing cancellation errors.
+  assert.match(
+    swiftSrc,
+    /conn\.receiveMessage\s*\{\s*\[weak self\]\s*content,\s*context,\s*_,\s*error in\s*guard !entry\.closed else \{ return \}/,
+  );
+});

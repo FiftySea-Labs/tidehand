@@ -35,6 +35,9 @@ export function createOutboxFlushScheduler(options: OutboxFlushSchedulerOptions)
   let backoffIndex = 0;
   let timer: OutboxTimerHandle | null = null;
   let inFlightHostId: string | null = null;
+  let flushSeq = 0;
+  let activeFlushToken = 0;
+  let generation = 0;
   let immediateRequested = false;
   let disposed = false;
 
@@ -50,15 +53,24 @@ export function createOutboxFlushScheduler(options: OutboxFlushSchedulerOptions)
     backoffIndex = 0;
   }
 
+  function invalidateInFlightGeneration(): void {
+    generation += 1;
+    inFlightHostId = null;
+    activeFlushToken = 0;
+    immediateRequested = false;
+    resetBackoff();
+  }
+
   function scheduleNextRetry(hostId: string): void {
     if (disposed || !online || activeHostId !== hostId) return;
     if (inFlightHostId === hostId || timer !== null) return;
     if (!options.hasQueuedEntries(hostId) || !options.canFlush(hostId)) return;
 
     const delayMs = steps[Math.min(backoffIndex, steps.length - 1)] ?? 20_000;
+    const capturedGeneration = generation;
     timer = setTimer(() => {
       timer = null;
-      if (disposed || !online || activeHostId !== hostId) return;
+      if (disposed || generation !== capturedGeneration || !online || activeHostId !== hostId) return;
       void runFlush(hostId);
     }, delayMs);
   }
@@ -76,11 +88,14 @@ export function createOutboxFlushScheduler(options: OutboxFlushSchedulerOptions)
     }
 
     cancelTimer();
-    if (inFlightHostId === hostId) {
+    if (inFlightHostId === hostId && activeFlushToken !== 0) {
       immediateRequested = true;
       return undefined;
     }
 
+    const capturedGeneration = generation;
+    const token = ++flushSeq;
+    activeFlushToken = token;
     inFlightHostId = hostId;
     immediateRequested = false;
     let result: DurableOutboxFlushResult | undefined;
@@ -91,12 +106,18 @@ export function createOutboxFlushScheduler(options: OutboxFlushSchedulerOptions)
       // Transient scheduler flush errors keep entries queued for bounded backoff retry.
       threw = true;
     } finally {
-      if (inFlightHostId === hostId) {
+      if (activeFlushToken === token) {
         inFlightHostId = null;
+        activeFlushToken = 0;
       }
     }
 
-    if (disposed || activeHostId !== hostId || !online) {
+    // Ignore completions from stale generations (host switch / disconnect) or superseded flush tokens.
+    if (disposed || generation !== capturedGeneration || token !== flushSeq) {
+      return result;
+    }
+
+    if (activeHostId !== hostId || !online) {
       if (!online || activeHostId !== hostId) resetBackoff();
       return result;
     }
@@ -135,12 +156,12 @@ export function createOutboxFlushScheduler(options: OutboxFlushSchedulerOptions)
       online = isOnline;
 
       if (!hostId || !isOnline) {
-        resetBackoff();
+        invalidateInFlightGeneration();
         return;
       }
 
       if (hostChanged) {
-        resetBackoff();
+        invalidateInFlightGeneration();
       }
 
       if (becameOnline && options.hasQueuedEntries(hostId) && options.canFlush(hostId)) {
@@ -179,7 +200,7 @@ export function createOutboxFlushScheduler(options: OutboxFlushSchedulerOptions)
 
     dispose(): void {
       disposed = true;
-      resetBackoff();
+      invalidateInFlightGeneration();
     },
   };
 }

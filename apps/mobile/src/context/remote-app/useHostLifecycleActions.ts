@@ -580,7 +580,9 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
     const flowCtrl = flowCtrlRef.current;
     if (hostId && rpc && chatCtrl && attCtrl && flowCtrl) {
-      void flushHostOutboxRef?.current?.(hostId);
+      void Promise.resolve(flushHostOutboxRef?.current?.(hostId)).catch(() => {
+        // Best-effort outbox flush on manual workspace refresh.
+      });
       // Fast-path incremental revision sync (`sync-v1`, P2-2): 1 RTT or 304-like no-op.
       const prevCursor = syncCursorByHostRef.current.get(hostId);
       const canUseCursor = Boolean(

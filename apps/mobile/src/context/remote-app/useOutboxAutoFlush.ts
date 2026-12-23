@@ -35,10 +35,17 @@ export function useOutboxAutoFlush(params: {
   flushFnRef.current = flushHostOutbox;
   const getActiveRpcRef = useRef(getActiveRpc);
   getActiveRpcRef.current = getActiveRpc;
+  const latestConnRef = useRef({ activeHostId, isOnline });
+  latestConnRef.current = { activeHostId, isOnline };
   const schedulerRef = useRef<OutboxFlushScheduler | null>(null);
 
   flushHostOutboxRef.current = (hostId: string) =>
-    schedulerRef.current ? schedulerRef.current.triggerImmediateFlush(hostId) : flushFnRef.current(hostId);
+    Promise.resolve(
+      schedulerRef.current ? schedulerRef.current.triggerImmediateFlush(hostId) : flushFnRef.current(hostId),
+    ).catch(() => {
+      // Best-effort outbox flush; transient failures remain queued for bounded retry.
+      return undefined;
+    });
 
   useEffect(() => {
     const scheduler = createOutboxFlushScheduler({
@@ -48,6 +55,7 @@ export function useOutboxAutoFlush(params: {
       flushHost: (hostId) => flushFnRef.current(hostId),
     });
     schedulerRef.current = scheduler;
+    scheduler.notifyConnectionState(latestConnRef.current.activeHostId, latestConnRef.current.isOnline);
     const unsubscribe = durableOutbox.subscribe((changedHostId) => {
       scheduler.notifyOutboxChanged(changedHostId);
     });

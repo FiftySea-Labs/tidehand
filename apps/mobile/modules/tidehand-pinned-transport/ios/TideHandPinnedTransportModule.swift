@@ -440,6 +440,7 @@ public final class TideHandPinnedTransportModule: Module {
 
     func receiveMessage() {
       conn.receiveMessage { [weak self] content, context, _, error in
+        guard !entry.closed else { return }
         if let err = error {
           let msg = formatWsFailureMessage(err)
           self?.sendEvent("onWsError", ["socketId": socketId, "message": msg])

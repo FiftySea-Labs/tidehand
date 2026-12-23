@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { encodeRelaySpkiPin, RemoteProtocolError } from '@tidehand/remote-protocol';
 import { runConnectivityProbe } from '../features/diagnostics/connectivityProbe';
@@ -153,7 +151,7 @@ describe('mobile pinnedTransport bridge & OTA fallback (AC-IP-8..10)', () => {
     assert.equal(probeSummary.pinMismatch, true);
   });
 
-  it('throws WS_NOT_OPEN when sending on a non-open pinned WebSocket and reports iOS send failures via contentProcessed', async () => {
+  it('throws WS_NOT_OPEN when sending on a non-open pinned WebSocket', async () => {
     const listeners = new Map<string, (ev: Record<string, unknown>) => void>();
     const fakeNative: TideHandPinnedTransportNativeModule = {
       async pinnedFetch() {
@@ -176,20 +174,5 @@ describe('mobile pinnedTransport bridge & OTA fallback (AC-IP-8..10)', () => {
     assert.throws(() => ws.send('early'), /WS_NOT_OPEN/);
     ws.close(1000, 'done');
     assert.throws(() => ws.send('after-close'), /WS_NOT_OPEN/);
-
-    // Static contract guard: iOS native pinned WebSocket must observe send errors via `.contentProcessed`
-    // and close the broken socket immediately instead of silently swallowing errors with `.idempotent`.
-    const swiftPath = resolve(
-      process.cwd(),
-      'modules/tidehand-pinned-transport/ios/TideHandPinnedTransportModule.swift',
-    );
-    const swiftSrc = readFileSync(swiftPath, 'utf8');
-    const wsSendSection = swiftSrc.slice(
-      swiftSrc.indexOf('private func handleWsSend'),
-      swiftSrc.indexOf('private func handleWsClose'),
-    );
-    assert.match(wsSendSection, /\.contentProcessed/);
-    assert.doesNotMatch(wsSendSection, /\.idempotent/);
-    assert.match(wsSendSection, /closeManagedSocket\(/);
   });
 });

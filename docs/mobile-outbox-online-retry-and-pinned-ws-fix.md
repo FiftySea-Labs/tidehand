@@ -69,7 +69,7 @@ Introduce a pure, framework-free domain scheduler `createOutboxFlushScheduler`:
 
 ## Impact & Compatibility
 
-- **OTA compatibility**: Improvements 1–3 are 100% pure JS/TS and fully resolve the stuck-while-online symptom even on existing native binaries over OTA; Improvement 4 further accelerates dead-socket detection on future iOS native builds.
+- **OTA & native fingerprint note**: Improvements 1–3 are pure JS/TS. Improvement 4 modifies `apps/mobile/modules/tidehand-pinned-transport/ios/TideHandPinnedTransportModule.swift`, which is tracked in `apps/mobile/fingerprint.config.cjs` (`modules/tidehand-pinned-transport/ios`) and therefore rotates the iOS Expo `runtimeVersion` fingerprint on `main` (requiring a new iOS native/TestFlight build to receive the full bundle, whereas existing iOS binaries need either a native update or a JS-only cherry-pick against the prior fingerprint). Android's native fingerprint is unaffected.
 - **No protocol or host changes**: Reuses existing `clientRequestId` idempotency on `conversations.send` and `runs.steerActive`.
 - **No nested UI chrome**: Preserves TideHand's calm borderless L1 inline status row beneath user bubbles.
 

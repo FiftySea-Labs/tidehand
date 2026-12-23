@@ -481,11 +481,13 @@ export async function runWithGuaranteedOutboxFlush(params: {
       })
       .finally(() => {
         if (params.getCurrentHostId() === params.hostId && params.getCurrentRpc() === params.rpc) {
-          void params.flushOutbox(params.hostId);
+          void Promise.resolve(params.flushOutbox(params.hostId)).catch(() => {
+            // Best-effort outbox flush on connect.
+          });
+          void Promise.resolve(params.flushProjectOfflineQueue?.()).catch(() => {
+            // Best-effort project offline queue flush on connect.
+          });
         }
       });
-    void Promise.resolve(params.flushProjectOfflineQueue?.()).catch(() => {
-      // Best-effort project offline queue flush on connect.
-    });
   }
 }

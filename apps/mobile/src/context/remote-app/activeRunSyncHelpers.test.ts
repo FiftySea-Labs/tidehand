@@ -689,10 +689,11 @@ test('runForegroundSessionCatchUp triggers flushOutbox for reused foreground con
   }
 });
 
-test('runWithGuaranteedOutboxFlush still flushes outbox in finally when hydration throws, and skips when rpc changed', async () => {
+test('runWithGuaranteedOutboxFlush still flushes outbox in finally when hydration throws, and skips both queues when rpc changed', async () => {
   const rpc1 = { id: 1 } as unknown as RemoteRpcClient;
   const rpc2 = { id: 2 } as unknown as RemoteRpcClient;
   const flushed: string[] = [];
+  let projectFlushedCount = 0;
   let loadedCount = 0;
 
   await assert.rejects(
@@ -711,6 +712,9 @@ test('runWithGuaranteedOutboxFlush still flushes outbox in finally when hydratio
         flushOutbox: (hostId) => {
           flushed.push(hostId);
         },
+        flushProjectOfflineQueue: () => {
+          projectFlushedCount += 1;
+        },
         hydrate: async () => {
           throw new Error('snapshot transient failure');
         },
@@ -722,8 +726,9 @@ test('runWithGuaranteedOutboxFlush still flushes outbox in finally when hydratio
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(loadedCount, 1);
   assert.deepEqual(flushed, ['host-1']);
+  assert.equal(projectFlushedCount, 1);
 
-  // If the connection was replaced before finally settled, flush is skipped.
+  // If the connection was replaced before finally settled, BOTH outbox and project queue flushes are skipped.
   await runWithGuaranteedOutboxFlush({
     hostId: 'host-1',
     rpc: rpc1,
@@ -733,8 +738,12 @@ test('runWithGuaranteedOutboxFlush still flushes outbox in finally when hydratio
     flushOutbox: (hostId) => {
       flushed.push(hostId);
     },
+    flushProjectOfflineQueue: () => {
+      projectFlushedCount += 1;
+    },
     hydrate: async () => {},
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(flushed, ['host-1']);
+  assert.equal(projectFlushedCount, 1);
 });

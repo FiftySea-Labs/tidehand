@@ -772,11 +772,13 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         return;
       }
       // Preserve strict FIFO ordering: if earlier outbox entries for this session are still pending/sending,
-      // append to the durable outbox behind them and trigger a flush rather than jumping the queue.
+      // append to the durable outbox behind them and trigger a flush through the scheduler rather than jumping the queue.
       if (hostId && durableOutbox.hasPendingSessionEntries(hostId, botId, sessionId)) {
         await durableOutbox.enqueue({ hostId, ...outboxBase });
         syncSessionOutboxMessages(hostId, botId, sessionId);
-        void flushHostOutbox(hostId);
+        void (flushHostOutboxRef?.current ? flushHostOutboxRef.current(hostId) : flushHostOutbox(hostId)).catch(() => {
+          // Best-effort FIFO outbox flush; transient failures remain queued for backoff retry.
+        });
         return;
       }
       useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
@@ -880,6 +882,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       chatCtrlRef,
       durableOutbox,
       flushHostOutbox,
+      flushHostOutboxRef,
       getActiveRpc,
       registerRunTarget,
       registerSentRunAndRefresh,
@@ -965,7 +968,9 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           ...(voiceDictation ? { voiceDictation } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
-        void flushHostOutbox(hostId);
+        void (flushHostOutboxRef?.current ? flushHostOutboxRef.current(hostId) : flushHostOutbox(hostId)).catch(() => {
+          // Best-effort FIFO outbox flush; transient failures remain queued for backoff retry.
+        });
         return { delivery: 'queued_offline', outboxEntryId: entry.id };
       }
       const clientRequestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;

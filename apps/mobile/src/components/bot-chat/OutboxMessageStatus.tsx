@@ -147,6 +147,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     fontWeight: '400',
+    flexShrink: 1,
   },
   captionRow: {
     flexDirection: 'row',

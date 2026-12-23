@@ -233,3 +233,61 @@ test('resolveManualOutboxRetryTarget allows immediate retry for queued_offline a
   await outbox.markAccepted(queued.id, { messageId: 'm1' });
   assert.equal(await resolveManualOutboxRetryTarget(outbox, queued.id), undefined);
 });
+
+test('rapid host-A -> host-B -> host-A switch ignores stale flush completion without clearing active in-flight state or arming premature timers', async () => {
+  const harness = createFakeTimerHarness();
+  let releaseFlushA1!: (res: DurableOutboxFlushResult) => void;
+  let releaseFlushA2!: (res: DurableOutboxFlushResult) => void;
+  let flushACalls = 0;
+  let flushBCalls = 0;
+
+  const scheduler = createOutboxFlushScheduler({
+    hasQueuedEntries: () => true,
+    canFlush: () => true,
+    flushHost: (hostId) => {
+      if (hostId === 'host-A') {
+        flushACalls += 1;
+        return new Promise<DurableOutboxFlushResult>((resolve) => {
+          if (flushACalls === 1) releaseFlushA1 = resolve;
+          else releaseFlushA2 = resolve;
+        });
+      }
+      flushBCalls += 1;
+      return Promise.resolve({ sent: 1, failed: 0, deferred: 0 });
+    },
+    setTimer: harness.setTimer,
+    clearTimer: harness.clearTimer,
+  });
+
+  // 1. Start slow flush #1 on host-A.
+  scheduler.notifyConnectionState('host-A', true);
+  assert.equal(flushACalls, 1);
+
+  // 2. Switch to host-B (fast flush completes), then immediately back to host-A (starts flush #2).
+  scheduler.notifyConnectionState('host-B', true);
+  await Promise.resolve();
+  assert.equal(flushBCalls, 1);
+
+  scheduler.notifyConnectionState('host-A', true);
+  assert.equal(flushACalls, 2);
+  assert.equal(harness.activeTimers().length, 0);
+
+  // 3. Stale flush #1 resolves with deferred=1 while flush #2 is still in flight.
+  releaseFlushA1({ sent: 0, failed: 0, deferred: 1 });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Must NOT clear flush #2's in-flight state or arm any retry timer while flush #2 is still running.
+  assert.equal(harness.activeTimers().length, 0);
+  // Outbox change while flush #2 is in flight must still see flush #2 as active (no duplicate timer).
+  scheduler.notifyOutboxChanged('host-A');
+  assert.equal(harness.activeTimers().length, 0);
+
+  // 4. When flush #2 itself finishes with deferred=1, it arms backoff step 1 (5s) cleanly.
+  releaseFlushA2({ sent: 0, failed: 0, deferred: 1 });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.activeTimers().length, 1);
+  assert.equal(harness.activeTimers()[0]!.delayMs, 5_000);
+  scheduler.dispose();
+});
