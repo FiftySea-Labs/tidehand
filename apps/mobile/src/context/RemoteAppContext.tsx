@@ -146,9 +146,11 @@ import {
   catchUpAndReconcileReconnectRuns,
   refreshActiveBotSessionPage,
   runForegroundSessionCatchUp,
+  runWithGuaranteedOutboxFlush,
 } from './remote-app/activeRunSyncHelpers';
 import { applyHydratedBotActiveRuns, type HydrateBotActiveRunsOptions } from './remote-app/hydrateBotActiveRuns';
 import { useOsAndPushLifecycle } from './remote-app/useOsAndPushLifecycle';
+import { useOutboxAutoFlush } from './remote-app/useOutboxAutoFlush';
 import { useRunStreamControllers } from './remote-app/useRunStreamControllers';
 
 export type {
@@ -280,7 +282,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const conversationsByBotRef = useRef<Record<string, MobileConversationItem[]>>(conversationsByBot);
   conversationsByBotRef.current = conversationsByBot;
   const foregroundCatchUpRef = useRef<(() => void) | null>(null);
-  const flushHostOutboxRef = useRef<((hostId: string) => Promise<void>) | null>(null);
+  const flushHostOutboxRef = useRef<((hostId: string) => Promise<unknown>) | null>(null);
   const loadGroupConversationRef = useRef<
     ((groupChatId: string, sessionId?: string) => Promise<string | undefined>) | null
   >(null);
@@ -689,23 +691,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         reconcileCaughtTerminalRun: (rid, caught) => {
           reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, rid, caught);
         },
-        setEffectiveAcl,
-        setConversationsByBot,
+        ...workspaceSetters,
         setProjectedBotConversations,
-        setBots,
-        setFlows,
-        setSchedules,
-        setAttentions,
-        setHostSummary,
-        setBotGroups,
-        setFlowGroups,
-        setSidebarPrefs,
-        setGroupChats,
-        setProjects,
         setProjectedGroupSessions,
         setProjectedGroupMessages,
         setProjectedSessionMessages,
-        setHasMoreBySession,
         runPageCacheWrite,
       };
 
@@ -781,99 +771,95 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         subscribedGroupIds: getSubscribedGroupSessionsSnapshot().keys(),
       });
 
-      const fetched = await fetchHostSnapshotOrLegacy({
+      await runWithGuaranteedOutboxFlush({
         hostId,
         rpc,
-        chatCtrl,
-        flowCtrl,
-        attCtrl,
-        initialTopics,
-        activeRunCursors,
-        activeHostId: () => activeHostRef.current?.hostId,
-        syncCursorByHost: syncCursorByHostRef.current,
-        hasLocalWorkspaceState: hydrationStateRef.current !== 'empty',
-      });
-
-      await catchUpAndReconcileReconnectRuns({
-        runIds: activeRunCursors.keys(),
-        hostId,
-        authoritativeActiveRunIds: fetched.activeRunIds,
-        chatCtrl,
-        rpc,
+        durableOutbox,
         getCurrentHostId: () => activeHostRef.current?.hostId,
-        deleteBatchedRun,
-        clearRunTarget,
-        reconcileCaughtTerminalRun: (runId, caught) =>
-          reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught),
+        getCurrentRpc: getActiveRpc,
+        flushOutbox: (targetHostId) => flushHostOutboxRef.current?.(targetHostId),
+        flushProjectOfflineQueue: () => flushProjectOfflineQueueOnConnect(encryptedMetaStorage, hostId, rpc),
+        hydrate: async () => {
+          const fetched = await fetchHostSnapshotOrLegacy({
+            hostId,
+            rpc,
+            chatCtrl,
+            flowCtrl,
+            attCtrl,
+            initialTopics,
+            activeRunCursors,
+            activeHostId: () => activeHostRef.current?.hostId,
+            syncCursorByHost: syncCursorByHostRef.current,
+            hasLocalWorkspaceState: hydrationStateRef.current !== 'empty',
+          });
+          await catchUpAndReconcileReconnectRuns({
+            runIds: activeRunCursors.keys(),
+            hostId,
+            authoritativeActiveRunIds: fetched.activeRunIds,
+            chatCtrl,
+            rpc,
+            getCurrentHostId: () => activeHostRef.current?.hostId,
+            deleteBatchedRun,
+            clearRunTarget,
+            reconcileCaughtTerminalRun: (runId, caught) =>
+              reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught),
+          });
+          await Promise.all([
+            durableOutbox.loadHost(hostId).catch(() => []),
+            durableReadQueue.loadHost(hostId).catch(() => []),
+          ]);
+          await commitHostSnapshotAndOpenFirstBot({
+            hostId,
+            rpc,
+            chatCtrl,
+            fetched,
+            activeHostRef,
+            hydrationStateRef,
+            languageRef,
+            poolRef,
+            activeBotSessionRef,
+            isReconnect: hydrationStateRef.current === 'live',
+            syncCursorByHost: syncCursorByHostRef.current,
+            onSettleStaleStreamingRows: (ids) => setMessagesBySession((prev) => settleStaleStreamingRows(prev, ids)),
+            pageEtagBySessionRef,
+            nextBeforeSeqRef,
+            secretStorage,
+            nativePushSealBridge,
+            workspaceCache,
+            metaPersister,
+            reconcileAttentionNotifications,
+            hydrateBotActiveRuns,
+            ...workspaceSetters,
+            setPushStatus,
+            setProjectedSessionMessages,
+            runPageCacheWrite,
+          });
+          reconcilePendingReadQueueOnConnect({
+            hostId,
+            activeHostId: activeHostRef.current?.hostId,
+            durableReadQueue,
+            chatCtrl,
+            rpc,
+            setBots,
+            setGroupChats,
+          });
+          if (activeHostRef.current?.hostId === hostId) {
+            for (const [groupChatId, groupSessionId] of getSubscribedGroupSessionsSnapshot().entries()) {
+              void loadGroupConversationRef.current?.(groupChatId, groupSessionId).catch(() => {});
+            }
+          }
+        },
       });
-
-      await Promise.all([
-        durableOutbox.loadHost(hostId).catch(() => []),
-        durableReadQueue.loadHost(hostId).catch(() => []),
-      ]);
-      await commitHostSnapshotAndOpenFirstBot({
-        hostId,
-        rpc,
-        chatCtrl,
-        fetched,
-        activeHostRef,
-        hydrationStateRef,
-        languageRef,
-        poolRef,
-        activeBotSessionRef,
-        isReconnect: hydrationStateRef.current === 'live',
-        syncCursorByHost: syncCursorByHostRef.current,
-        onSettleStaleStreamingRows: (ids) => setMessagesBySession((prev) => settleStaleStreamingRows(prev, ids)),
-        pageEtagBySessionRef,
-        nextBeforeSeqRef,
-        secretStorage,
-        nativePushSealBridge,
-        workspaceCache,
-        metaPersister,
-        reconcileAttentionNotifications,
-        hydrateBotActiveRuns,
-        setHostSummary,
-        setAttentions,
-        setBots,
-        setBotGroups,
-        setFlowGroups,
-        setSidebarPrefs,
-        setGroupChats,
-        setProjects,
-        setFlows,
-        setSchedules,
-        setHydrationState,
-        setQuietStartUntil,
-        setPushStatus,
-        setConversationsByBot,
-        setHasMoreBySession,
-        setProjectedSessionMessages,
-        runPageCacheWrite,
-      });
-      reconcilePendingReadQueueOnConnect({
-        hostId,
-        activeHostId: activeHostRef.current?.hostId,
-        durableReadQueue,
-        chatCtrl,
-        rpc,
-        setBots,
-        setGroupChats,
-      });
-      if (activeHostRef.current?.hostId === hostId) {
-        for (const [groupChatId, groupSessionId] of getSubscribedGroupSessionsSnapshot().entries()) {
-          void loadGroupConversationRef.current?.(groupChatId, groupSessionId).catch(() => {});
-        }
-      }
-      void flushHostOutboxRef.current?.(hostId);
-      void flushProjectOfflineQueueOnConnect(encryptedMetaStorage, hostId, rpc).catch(() => {});
     },
     [
       clearRunTarget,
       deleteBatchedRun,
+      getActiveRpc,
       hydrateBotActiveRuns,
       reconcileCaughtTerminalRun,
       removeQueuedRun,
       runPageCacheWrite,
+      workspaceSetters,
     ],
   );
 
@@ -950,6 +936,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     deleteBatchedRun,
     reconcileCaughtTerminalRun: reconcileActiveCaughtTerminalRun,
     getActiveRpc,
+    flushHostOutboxRef,
     rebuildMultiHostPool,
     clearActiveWorkspaceView,
     syncPoolView,
@@ -1104,6 +1091,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     chatCtrlRef,
     activeHostRef,
     languageRef,
+    flushHostOutboxRef,
     ...resilienceDeps,
     botsRef,
     conversationsByBotRef,
@@ -1117,7 +1105,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setProjectedSessionMessages,
     ...workspaceSetters,
   });
-  flushHostOutboxRef.current = flushHostOutbox;
+  useOutboxAutoFlush({
+    activeHostId: activeHost?.hostId,
+    isOnline: connectionState.kind === 'online',
+    durableOutbox,
+    activeHostRef,
+    chatCtrlRef,
+    getActiveRpc,
+    flushHostOutbox,
+    flushHostOutboxRef,
+  });
 
   const { createBotConversation, listBotConversations } = botConversationActions;
   const flowAndScheduleActions = useFlowAndScheduleActions({
@@ -1163,6 +1160,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         viewedGroupSessions: getSubscribedGroupSessionsSnapshot(),
         loadBotConversation,
         loadGroupConversation: loadGroupConversationRef.current ?? undefined,
+        flushOutbox: (targetHostId) => {
+          void flushHostOutboxRef.current?.(targetHostId);
+        },
       });
     };
     return () => {

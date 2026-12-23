@@ -8,7 +8,7 @@ import { renderMentionDisplayText, type SlashCommandSpec, type StructuredContext
 import type { BotChatComposerQuote } from '../../components/bot-chat/BotChatComposerAttachmentsBar';
 import { useRemoteActions, type RemoteAppActionsValue } from '../../context/RemoteAppContext';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
-import { useRunStreamStore } from '../../stores/remoteStores';
+import { useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
 import { cleanupPastedTempUri, isPastedTempUri } from '../media/composerPasteHelpers';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
@@ -423,7 +423,10 @@ export function useBotChatSlashAndSend(params: {
             wasVoiceDictated ? { voiceDictation: true } : undefined,
           );
           if (res.delivery === 'queued_offline') {
-            flashNotice(tMobile(language, 'mobile.bots.outboxWaitingForConnection'));
+            const online = useHostSessionStore.getState().connectionState.kind === 'online';
+            flashNotice(
+              tMobile(language, online ? 'mobile.bots.outboxWaitingToRetry' : 'mobile.bots.outboxWaitingForConnection'),
+            );
           } else if (res.delivery !== 'answered_input') {
             flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
           }

@@ -580,3 +580,28 @@ test('failed outbox entries (pending: false) never self-deduplicate across repea
   assert.equal(pass3[1]?.outboxEntryId, failed.id);
   assert.equal(pass3[1]?.outboxStatus, 'queued_offline');
 });
+
+test('hasQueuedHostEntries tracks only unaccepted queued_offline entries while retryEntry preserves failed-only contract', async () => {
+  const storage = createMemoryStorage();
+  const outbox = createDurableOutboxStore({ storage, now: () => 5_000 });
+  const entry = await outbox.enqueue({
+    hostId: 'host-1',
+    botId: 'b1',
+    sessionId: 's1',
+    text: 'Stuck after RPC_TIMEOUT',
+  });
+  assert.equal(outbox.hasQueuedHostEntries('host-1'), true);
+  assert.equal(outbox.hasQueuedHostEntries('host-other'), false);
+
+  await outbox.markSending(entry.id);
+  assert.equal(outbox.hasQueuedHostEntries('host-1'), false);
+
+  await outbox.markQueuedOffline(entry.id, 'RPC_TIMEOUT', 'RPC_TIMEOUT');
+  assert.equal(outbox.hasQueuedHostEntries('host-1'), true);
+  // retryEntry remains strictly scoped to failed -> queued_offline; manual retry of queued_offline flushes directly.
+  assert.equal(await outbox.retryEntry(entry.id), undefined);
+
+  // Accepted entries are no longer queued for flush.
+  await outbox.markAccepted(entry.id, { messageId: 'srv-1' });
+  assert.equal(outbox.hasQueuedHostEntries('host-1'), false);
+});

@@ -10,6 +10,7 @@ import {
   resolveBotRunFromSwitchOfferResponse,
   resolveTargetContextForAttention,
   runForegroundSessionCatchUp,
+  runWithGuaranteedOutboxFlush,
   seedOptimisticActiveRun,
   shouldSeedOptimisticRun,
   shouldSettleRouteInit,
@@ -652,4 +653,88 @@ test('applyHydratedBotActiveRuns with real fresh createBotChatController converg
   } finally {
     resetAllRemoteStores();
   }
+});
+
+test('runForegroundSessionCatchUp triggers flushOutbox for reused foreground connections', () => {
+  resetAllRemoteStores();
+  try {
+    const flushedHosts: string[] = [];
+    const loadedBots: Array<{ botId: string; sessionId?: string }> = [];
+    const fakeRpc = {} as unknown as RemoteRpcClient;
+    const fakeChatCtrl = {} as unknown as ReturnType<typeof createBotChatController>;
+
+    runForegroundSessionCatchUp({
+      hostId: 'host-relay',
+      rpc: fakeRpc,
+      chatCtrl: fakeChatCtrl,
+      getCurrentHostId: () => 'host-relay',
+      runTargets: new Map(),
+      deleteBatchedRun: () => {},
+      reconcileCaughtTerminalRun: () => {},
+      viewedBotSessions: new Map([['bot-1', 'sess-1']]),
+      viewedGroupSessions: new Map(),
+      loadBotConversation: async (botId, sessionId) => {
+        loadedBots.push({ botId, sessionId });
+        return sessionId;
+      },
+      flushOutbox: (hostId) => {
+        flushedHosts.push(hostId);
+      },
+    });
+
+    assert.deepEqual(flushedHosts, ['host-relay']);
+    assert.deepEqual(loadedBots, [{ botId: 'bot-1', sessionId: 'sess-1' }]);
+  } finally {
+    resetAllRemoteStores();
+  }
+});
+
+test('runWithGuaranteedOutboxFlush still flushes outbox in finally when hydration throws, and skips when rpc changed', async () => {
+  const rpc1 = { id: 1 } as unknown as RemoteRpcClient;
+  const rpc2 = { id: 2 } as unknown as RemoteRpcClient;
+  const flushed: string[] = [];
+  let loadedCount = 0;
+
+  await assert.rejects(
+    () =>
+      runWithGuaranteedOutboxFlush({
+        hostId: 'host-1',
+        rpc: rpc1,
+        durableOutbox: {
+          loadHost: async () => {
+            loadedCount += 1;
+            return [];
+          },
+        },
+        getCurrentHostId: () => 'host-1',
+        getCurrentRpc: () => rpc1,
+        flushOutbox: (hostId) => {
+          flushed.push(hostId);
+        },
+        hydrate: async () => {
+          throw new Error('snapshot transient failure');
+        },
+      }),
+    /snapshot transient failure/,
+  );
+
+  // Flush runs inside loadHost().finally(...) microtask chain.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(loadedCount, 1);
+  assert.deepEqual(flushed, ['host-1']);
+
+  // If the connection was replaced before finally settled, flush is skipped.
+  await runWithGuaranteedOutboxFlush({
+    hostId: 'host-1',
+    rpc: rpc1,
+    durableOutbox: { loadHost: async () => [] },
+    getCurrentHostId: () => 'host-1',
+    getCurrentRpc: () => rpc2,
+    flushOutbox: (hostId) => {
+      flushed.push(hostId);
+    },
+    hydrate: async () => {},
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(flushed, ['host-1']);
 });

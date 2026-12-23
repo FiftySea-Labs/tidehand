@@ -527,7 +527,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           setEffectiveAcl(conn.ready.effectiveAcl ?? null);
           setHostCapabilities(new Set(conn.ready.capabilities ?? []));
           // Full mode subscribes & hydrates via `remote.syncSnapshot` in parallel without redundant presence RPCs.
-          void hydrateActiveHostFull(profile.hostId, conn.rpc);
+          void hydrateActiveHostFull(profile.hostId, conn.rpc).catch(() => {
+            // Hydration errors must not leak unhandled rejections; outbox flush runs inside `finally`.
+          });
         } else {
           const [, attList, presenceInbox] = await Promise.all([
             conn.rpc.subscribe(['host:status', 'attention:inbox']).catch(() => {

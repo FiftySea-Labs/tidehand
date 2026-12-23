@@ -282,7 +282,9 @@ export function createPinnedWebSocket(url: string, spkiPin: string): WebSocketLi
     onerror: null,
     onclose: null,
     send(data: string) {
-      if (readyState !== WS_OPEN) return;
+      if (readyState !== WS_OPEN) {
+        throw new Error('WS_NOT_OPEN');
+      }
       void mod.wsSend(socketId, data).catch((err) => {
         wrapper.onerror?.(err);
       });
