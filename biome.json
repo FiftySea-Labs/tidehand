@@ -388,6 +388,31 @@
       }
     },
     {
+      "includes": [
+        "packages/composer-kit/src/**/*.ts",
+        "packages/composer-kit/src/**/*.tsx",
+        "packages/remote-protocol/src/**/*.ts",
+        "packages/remote-protocol/src/**/*.tsx",
+        "packages/remote-client/src/**/*.ts",
+        "packages/remote-client/src/**/*.tsx",
+        "packages/i18n/src/**/*.ts",
+        "packages/i18n/src/**/*.tsx",
+        "packages/avatar-kit/src/**/*.ts",
+        "packages/avatar-kit/src/**/*.tsx",
+        "!packages/remote-protocol/src/crypto/node.ts",
+        "!packages/remote-client/src/node*.ts",
+        "!**/*.test.ts",
+        "!**/*.test.tsx"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          }
+        }
+      }
+    },
+    {
       "includes": ["services/*/src/**/*.ts", "services/*/src/**/*.tsx", "!services/*/src/**/*.test.ts"],
       "linter": {
         "rules": {

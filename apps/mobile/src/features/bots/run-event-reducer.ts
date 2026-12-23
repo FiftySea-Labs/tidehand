@@ -1,12 +1,26 @@
 import {
+  applyDeltaSegment,
+  applySettledOverlayText,
   deriveMessageTriggerMeta,
+  didOverlayStepNotesAdvance,
   isTerminalRunStatus,
   isValidRunStatus,
+  mapRawRunEventType,
+  MAX_OVERLAY_STEP_NOTES,
+  MAX_OVERLAY_STEPS,
+  MAX_OVERLAY_UI_BLOCKS,
+  mergeOverlaySteeredInputs,
+  mergeOverlayStepNotes,
   normalizeMessageTriggerMeta,
+  parseDeltaFromSeq,
+  parseOverlaySteerInput,
+  parseOverlayStep,
+  parseOverlayStepNote,
+  upsertOverlayStep,
+  upsertOverlayUiBlocks,
   type FlowStepExecutionState,
   type MessageTriggerMeta,
 } from '@tidehand/remote-protocol';
-import { extractMobileSubagentMeta } from './subagentStepMeta';
 import type { MobileActiveRunStream, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
 
 /**
@@ -17,13 +31,7 @@ export function didStepNotesAdvance(
   existingNotes: readonly MobileRunStepNote[] | undefined,
   snapshotNotes: readonly MobileRunStepNote[] | undefined,
 ): boolean {
-  const existingLen = existingNotes?.length ?? 0;
-  const snapshotLen = snapshotNotes?.length ?? 0;
-  if (snapshotLen === 0) return false;
-  if (snapshotLen > existingLen) return true;
-  const latestSnapshotId = snapshotNotes![snapshotLen - 1]?.id;
-  if (!latestSnapshotId) return false;
-  return !(existingNotes ?? []).some((note) => note.id === latestSnapshotId);
+  return didOverlayStepNotesAdvance(existingNotes, snapshotNotes);
 }
 
 /**
@@ -34,14 +42,7 @@ export function mergeMobileStepNotes(
   existingNotes: readonly MobileRunStepNote[] | undefined,
   snapshotNotes: readonly MobileRunStepNote[] | undefined,
 ): MobileRunStepNote[] | undefined {
-  if (!snapshotNotes || snapshotNotes.length === 0) return existingNotes ? [...existingNotes] : undefined;
-  const merged = existingNotes ? [...existingNotes] : [];
-  for (const note of snapshotNotes) {
-    if (!merged.some((item) => item.id === note.id)) {
-      merged.push(note);
-    }
-  }
-  return merged.slice(-80);
+  return mergeOverlayStepNotes(existingNotes, snapshotNotes, MAX_OVERLAY_STEP_NOTES);
 }
 
 /**
@@ -106,10 +107,12 @@ export function mergeHydratedActiveRunStream(
         snapshotNewer || snapshot.reasoningText.length > existing.reasoningText.length
           ? snapshot.reasoningText
           : existing.reasoningText,
-      steps: snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps],
+      steps: (snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps]).slice(
+        -MAX_OVERLAY_STEPS,
+      ),
       ...(mergedStepNotes && mergedStepNotes.length > 0 ? { stepNotes: mergedStepNotes } : {}),
       ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
-        ? { uiBlocks: [...snapshot.uiBlocks] }
+        ? { uiBlocks: snapshot.uiBlocks.slice(-MAX_OVERLAY_UI_BLOCKS) }
         : {}),
       ...(snapshot.trigger ? { trigger: snapshot.trigger } : {}),
       ...(snapshot.startedAt !== undefined ? { startedAt: snapshot.startedAt } : {}),
@@ -126,119 +129,129 @@ export function mergeHydratedActiveRunStream(
 export function applyRunEventToStream(
   current: MobileActiveRunStream,
   seq: number,
-  type: string,
-  payload: Record<string, unknown>,
+  rawType: string,
+  rawPayload: Record<string, unknown>,
   asErrorDetail: (raw: unknown) => MobileRunErrorDetail | undefined,
+  options?: { isCatchUpReplay?: boolean; nowMs?: number },
 ): void {
-  current.lastSeq = Math.max(current.lastSeq, seq);
+  const isCatchUpReplay = Boolean(options?.isCatchUpReplay);
+  const mapped = mapRawRunEventType(rawType, rawPayload);
+  const type = mapped ? mapped.type : rawType;
+  const payload = mapped ? mapped.payload : rawPayload;
 
-  if (type === 'delta' || type === 'run.delta') {
-    const chunk =
-      typeof payload.text === 'string' ? payload.text : typeof payload.delta === 'string' ? payload.delta : '';
-    if (payload.replace === true) {
-      current.text = chunk;
-    } else if (chunk) {
-      current.text += chunk;
+  // Hold all live non-settled events while catch-up is pending so non-delta events
+  // never advance `lastSeq` before missing coalesced text is replayed.
+  if (!isCatchUpReplay && current.needsCatchUp && type !== 'run.settled') {
+    if (seq > 0) {
+      current.catchUpTargetSeq = Math.max(current.catchUpTargetSeq ?? 0, seq);
     }
-    const reasoning = typeof payload.reasoning === 'string' ? payload.reasoning : '';
-    if (reasoning) current.reasoningText += reasoning;
-  } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
-    const reasoning = typeof payload.text === 'string' ? payload.text : '';
-    if (payload.replace === true) {
-      current.reasoningText = reasoning;
-    } else if (reasoning) {
-      current.reasoningText += reasoning;
+    return;
+  }
+
+  if (type === 'run.delta' || type === 'run.reasoning') {
+    const isText = type === 'run.delta';
+    const chunk = isText
+      ? typeof payload.text === 'string'
+        ? payload.text
+        : typeof payload.delta === 'string'
+          ? payload.delta
+          : ''
+      : typeof payload.text === 'string'
+        ? payload.text
+        : '';
+    const fromSeq = parseDeltaFromSeq(payload, seq > 0 ? seq : undefined);
+    const result = applyDeltaSegment({
+      chunk,
+      replace: payload.replace === true,
+      seq: seq > 0 ? seq : undefined,
+      fromSeq,
+      currentText: isText ? current.text : current.reasoningText,
+      cursorSeq: !isCatchUpReplay && current.lastSeq > 0 ? current.lastSeq : undefined,
+    });
+    if (result.kind === 'overlap') {
+      current.needsCatchUp = true;
+      current.catchUpTargetSeq = Math.max(current.catchUpTargetSeq ?? 0, result.targetSeq);
+      return;
     }
-  } else if (type === 'step_note' || type === 'run.stepNote') {
-    if (payload.resetText === true) {
-      current.text = '';
-    }
-    const rawNote = payload.note;
-    if (rawNote && typeof rawNote === 'object' && !Array.isArray(rawNote)) {
-      const row = rawNote as Record<string, unknown>;
-      const noteText = typeof row.text === 'string' ? row.text.trim() : '';
-      if (noteText) {
-        const noteId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${seq}`;
-        const existingNotes = current.stepNotes ?? [];
-        if (!existingNotes.some((n) => n.id === noteId)) {
-          current.stepNotes = [
-            ...existingNotes,
-            {
-              id: noteId,
-              text: noteText,
-              createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
-              afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : current.steps.length,
-            },
-          ];
-        }
+    current.lastSeq = Math.max(current.lastSeq, seq);
+    if (result.hasContent) {
+      if (isText) {
+        current.text = result.text ?? '';
+        if (result.replacedSeq !== undefined) current.textReplacedSeq = result.replacedSeq;
+      } else {
+        current.reasoningText = result.text ?? '';
       }
     }
-  } else if (type === 'step' || type === 'run.step' || type === 'tool_start' || type === 'tool_end') {
-    const stepId =
-      typeof payload.stepId === 'string' && payload.stepId.trim()
-        ? payload.stepId.trim()
-        : typeof payload.id === 'string' && payload.id.trim()
-          ? payload.id.trim()
-          : `step-${seq}`;
-    const name = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined;
-    const title =
-      typeof payload.label === 'string' && payload.label.trim()
-        ? payload.label.trim()
-        : typeof payload.title === 'string' && payload.title.trim()
-          ? payload.title.trim()
-          : (name ?? 'Step');
-    const status =
-      typeof payload.status === 'string' ? payload.status : type === 'tool_start' ? 'running' : 'confirmed';
-    const summary = typeof payload.summary === 'string' && payload.summary.trim() ? payload.summary.trim() : undefined;
-    const isSucceededStatus = status === 'confirmed' || status === 'succeeded' || status === 'completed';
-    const error =
-      !isSucceededStatus && typeof payload.error === 'string' && payload.error.trim()
-        ? payload.error.trim()
-        : undefined;
-    const errorDetail =
-      !isSucceededStatus && typeof payload.errorDetail === 'string' && payload.errorDetail.trim()
-        ? payload.errorDetail.trim()
-        : undefined;
-    const subagent = extractMobileSubagentMeta(payload.subagent);
-    const idx = current.steps.findIndex((s) => s.id === stepId);
-    const prev = idx >= 0 ? current.steps[idx] : undefined;
-    const nextStep = {
-      id: stepId,
-      ...(name || prev?.name ? { name: name ?? prev?.name } : {}),
-      title,
-      status,
-      ...(summary !== undefined ? { summary } : prev?.summary !== undefined ? { summary: prev.summary } : {}),
-      ...(error !== undefined ? { error } : !isSucceededStatus && prev?.error ? { error: prev.error } : {}),
-      ...(errorDetail !== undefined
-        ? { errorDetail }
-        : !isSucceededStatus && prev?.errorDetail
-          ? { errorDetail: prev.errorDetail }
-          : {}),
-      ...(subagent ? { subagent } : prev?.subagent ? { subagent: prev.subagent } : {}),
-    };
-    if (idx >= 0) current.steps[idx] = nextStep;
-    else current.steps.push(nextStep);
-  } else if (type === 'dag_steps' || type === 'run.dagSteps') {
+    if (isText && typeof payload.reasoning === 'string' && payload.reasoning) {
+      current.reasoningText += payload.reasoning;
+    }
+  } else if (type === 'run.stepNote') {
+    current.lastSeq = Math.max(current.lastSeq, seq);
+    if (payload.resetText === true) current.text = '';
+    const note = parseOverlayStepNote(payload, seq, current.steps.length);
+    if (note) {
+      current.stepNotes = mergeOverlayStepNotes(current.stepNotes, [note], MAX_OVERLAY_STEP_NOTES);
+    }
+  } else if (type === 'run.step') {
+    current.lastSeq = Math.max(current.lastSeq, seq);
+    const parsed = parseOverlayStep(payload, seq, { defaultStatus: 'confirmed', nowMs: options?.nowMs });
+    if (parsed) {
+      const explicitName = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined;
+      const rawStatus = typeof payload.status === 'string' ? payload.status : parsed.status;
+      current.steps = upsertOverlayStep(
+        current.steps,
+        {
+          id: parsed.id,
+          ...(explicitName ? { name: explicitName } : {}),
+          title: parsed.label,
+          status: rawStatus,
+          ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
+          ...(parsed.error !== undefined ? { error: parsed.error } : {}),
+          ...(parsed.errorDetail !== undefined ? { errorDetail: parsed.errorDetail } : {}),
+          ...(parsed.subagent ? { subagent: parsed.subagent } : {}),
+        },
+        MAX_OVERLAY_STEPS,
+      );
+    }
+  } else if (type === 'run.dagSteps') {
+    current.lastSeq = Math.max(current.lastSeq, seq);
     const nextStepResults = payload.stepResults;
     if (nextStepResults && typeof nextStepResults === 'object' && !Array.isArray(nextStepResults)) {
       current.stepResults = nextStepResults as Record<string, FlowStepExecutionState>;
     }
-  } else if (type === 'ui_block' || type === 'run.uiBlock') {
+  } else if (type === 'run.uiBlock') {
+    current.lastSeq = Math.max(current.lastSeq, seq);
     const candidate = payload.block ?? payload;
     if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-      const block = candidate as Record<string, unknown>;
-      const blockId = typeof block.id === 'string' && block.id.length > 0 ? block.id : undefined;
-      if (blockId) {
-        const existingBlocks = current.uiBlocks ?? [];
-        const idx = existingBlocks.findIndex((item) => item && typeof item === 'object' && item.id === blockId);
-        current.uiBlocks =
-          idx >= 0 ? existingBlocks.map((item, i) => (i === idx ? block : item)) : [...existingBlocks, block];
-      }
+      current.uiBlocks = upsertOverlayUiBlocks(
+        current.uiBlocks,
+        candidate as Record<string, unknown>,
+        MAX_OVERLAY_UI_BLOCKS,
+      );
     }
-  } else if (type === 'settled' || type === 'run.settled') {
-    current.status = typeof payload.status === 'string' ? payload.status : 'succeeded';
-    if (typeof payload.text === 'string' && payload.text.length > current.text.length) {
-      current.text = payload.text;
+  } else if (type === 'run.steer') {
+    current.lastSeq = Math.max(current.lastSeq, seq);
+    const entry = parseOverlaySteerInput(payload, seq > 0 ? seq : undefined, options?.nowMs);
+    if (entry) {
+      current.steeredInputs = mergeOverlaySteeredInputs(current.steeredInputs, [entry]);
+    }
+  } else if (type === 'run.settled') {
+    const incomingSeq = seq > 0 ? seq : undefined;
+    const settledText = applySettledOverlayText({
+      currentText: current.text,
+      incomingText: payload.text,
+      currentLastSeq: current.lastSeq > 0 ? current.lastSeq : undefined,
+      incomingSeq,
+      replace: payload.replace === true,
+    });
+    current.lastSeq = Math.max(current.lastSeq, seq);
+    const statusCandidate = payload.runStatus ?? payload.status;
+    current.status = typeof statusCandidate === 'string' ? statusCandidate : 'succeeded';
+    if (settledText.replaced && settledText.text !== undefined) {
+      current.text = settledText.text;
+      if (settledText.textReplacedSeq !== undefined) {
+        current.textReplacedSeq = settledText.textReplacedSeq;
+      }
     }
     if (typeof payload.error === 'string' && payload.error.trim()) {
       current.error = payload.error.trim();
@@ -247,28 +260,25 @@ export function applyRunEventToStream(
     if (detail) {
       current.errorDetail = detail;
     }
-    current.endedAt = Date.now();
-  } else if (
-    type === 'run.status' ||
-    type === 'preparing' ||
-    type === 'started' ||
-    type === 'waiting' ||
-    type === 'resumed' ||
-    type === 'cancelling' ||
-    type === 'attempt_phase'
-  ) {
-    const candidate =
-      payload.runStatus ??
-      payload.status ??
-      (type === 'started'
-        ? 'running'
-        : type === 'preparing'
-          ? 'preparing'
-          : type === 'cancelling'
-            ? 'cancelling'
-            : undefined);
+    current.needsCatchUp = undefined;
+    current.catchUpTargetSeq = undefined;
+    current.endedAt = options?.nowMs ?? Date.now();
+  } else if (type === 'run.status') {
+    current.lastSeq = Math.max(current.lastSeq, seq);
+    const candidate = payload.runStatus ?? payload.status;
     if (isValidRunStatus(candidate) && !isTerminalRunStatus(current.status)) {
       current.status = candidate;
     }
+  } else {
+    current.lastSeq = Math.max(current.lastSeq, seq);
+  }
+
+  if (
+    isCatchUpReplay &&
+    current.needsCatchUp &&
+    (current.catchUpTargetSeq === undefined || current.lastSeq >= current.catchUpTargetSeq)
+  ) {
+    current.needsCatchUp = undefined;
+    current.catchUpTargetSeq = undefined;
   }
 }

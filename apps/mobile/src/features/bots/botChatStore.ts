@@ -12,6 +12,7 @@ import {
   type MessageTriggerMeta,
   type MobileClientContext,
   type MobileLocationSnapshot,
+  type OverlayRunSteeredInput,
   type RemoteRpcClient,
   type SteerFallbackReason,
 } from '@tidehand/remote-protocol';
@@ -65,6 +66,7 @@ export function isDraftNewSessionId(sessionId: string | undefined | null): boole
 export interface MobileConversationItem {
   id: string;
   botId: string;
+  ownerPrincipalId?: string;
   projectId?: string;
   title: string;
   titleSource?: import('@tidehand/remote-protocol').SessionTitleSource;
@@ -305,12 +307,16 @@ export interface MobileActiveRunStream {
   stepNotes?: MobileRunStepNote[];
   stepResults?: Record<string, FlowStepExecutionState>;
   uiBlocks?: Array<Record<string, unknown>>;
+  steeredInputs?: OverlayRunSteeredInput[];
   trigger?: MessageTriggerMeta;
   startedAt?: number;
   error?: string;
   errorDetail?: MobileRunErrorDetail;
   endedAt?: number;
   lastSeq: number;
+  needsCatchUp?: boolean;
+  catchUpTargetSeq?: number;
+  textReplacedSeq?: number;
 }
 
 export interface MobileHydratedActiveRun extends MobileActiveRunStream {
@@ -676,6 +682,7 @@ export function createBotChatController(
       steps: [...stream.steps],
       ...(stream.stepNotes ? { stepNotes: [...stream.stepNotes] } : {}),
       ...(stream.uiBlocks ? { uiBlocks: [...stream.uiBlocks] } : {}),
+      ...(stream.steeredInputs ? { steeredInputs: [...stream.steeredInputs] } : {}),
     };
   }
 
@@ -684,8 +691,9 @@ export function createBotChatController(
     seq: number,
     type: string,
     payload: Record<string, unknown>,
+    options?: { isCatchUpReplay?: boolean },
   ): void {
-    reduceRunEventToStream(current, seq, type, payload, asErrorDetail);
+    reduceRunEventToStream(current, seq, type, payload, asErrorDetail, options);
   }
 
   function isTerminalStatus(status: string | undefined): boolean {
@@ -727,10 +735,10 @@ export function createBotChatController(
     if (normalizedNotes && (notesAdvanced || normalizedNotes.length >= (next.stepNotes?.length ?? 0))) {
       next.stepNotes = mergeMobileStepNotes(next.stepNotes, normalizedNotes);
     }
-    if (typeof raw.text === 'string' && (raw.text.length >= next.text.length || (isNewerSnapshot && notesAdvanced))) {
+    if (typeof raw.text === 'string' && (isNewerSnapshot || raw.text.length >= next.text.length || notesAdvanced)) {
       next.text = raw.text;
     }
-    if (typeof raw.reasoning === 'string' && raw.reasoning.length >= next.reasoningText.length) {
+    if (typeof raw.reasoning === 'string' && (isNewerSnapshot || raw.reasoning.length >= next.reasoningText.length)) {
       next.reasoningText = raw.reasoning;
     }
     if (typeof raw.error === 'string' && raw.error.trim()) {
@@ -808,7 +816,7 @@ export function createBotChatController(
           const seq = typeof item.seq === 'number' ? item.seq : 0;
           if (seq > maxSeqInPage) maxSeqInPage = seq;
           if (seq > 0 && seq <= current.lastSeq) continue;
-          applyRunEventToStream(current, seq, item.type ?? '', item.payload ?? {});
+          applyRunEventToStream(current, seq, item.type ?? '', item.payload ?? {}, { isCatchUpReplay: true });
         }
         if (isTerminalStatus(current.status)) break;
         if (events.length < PAGE_LIMIT || maxSeqInPage <= cursor) break;
@@ -824,6 +832,8 @@ export function createBotChatController(
           current = applyAuthoritativeRunSnapshot(current, snapshot);
         }
       }
+      current.needsCatchUp = undefined;
+      current.catchUpTargetSeq = undefined;
 
       activeRuns.set(runId, current);
       emit(runId);
@@ -846,35 +856,15 @@ export function createBotChatController(
     const existing = activeRuns.get(runId);
     if (existing && ev.seq > 0 && ev.seq <= existing.lastSeq) return;
 
-    // If a coalesced delta frame overlaps with a hydrated snapshot cursor (`fromSeq <= lastSeq < seq`),
-    // avoid blind string concatenation and replay exact un-coalesced events after `lastSeq`.
-    const isCoalescedDelta =
-      ev.type === 'delta' || ev.type === 'run.delta' || ev.type === 'reasoning_delta' || ev.type === 'run.reasoning';
-    const fromSeq = typeof ev.payload.fromSeq === 'number' ? ev.payload.fromSeq : undefined;
-    if (
-      isCoalescedDelta &&
-      existing &&
-      existing.lastSeq > 0 &&
-      fromSeq !== undefined &&
-      fromSeq <= existing.lastSeq &&
-      ev.seq > existing.lastSeq
-    ) {
+    const current: MobileActiveRunStream = existing
+      ? cloneStream(existing)
+      : { runId, status: 'running', text: '', reasoningText: '', steps: [], lastSeq: 0 };
+    applyRunEventToStream(current, ev.seq, ev.type, ev.payload);
+    activeRuns.set(runId, current);
+    if (current.needsCatchUp) {
       void catchUpRunInternal(runId).catch(() => {});
       return;
     }
-
-    const current: MobileActiveRunStream = existing
-      ? cloneStream(existing)
-      : {
-          runId,
-          status: 'running',
-          text: '',
-          reasoningText: '',
-          steps: [],
-          lastSeq: 0,
-        };
-    applyRunEventToStream(current, ev.seq, ev.type, ev.payload);
-    activeRuns.set(runId, current);
     emit();
   });
 

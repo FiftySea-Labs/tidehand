@@ -276,7 +276,6 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const canChat = canChatWithBot(effectiveAcl, botId);
   const canCreateSession = canCreateBotSession(effectiveAcl, botId) && !bot?.archived;
   const canUploadAttach = canUploadBotAttachment(effectiveAcl, botId);
-  const canSwitchModel = canSwitchBotModel(effectiveAcl, botId);
   const canReadWorkspace = canReadBotWorkspace(effectiveAcl, botId);
   const canUndoDiff = canUndoBotTurnChanges(effectiveAcl, botId);
   const allowDownloadAttach = canDownloadAttachmentsOnHost(effectiveAcl, hostCapabilities);
@@ -304,6 +303,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
       archivedConversations.find((c) => c.id === resolvedSessionId),
     [archivedConversations, conversations, resolvedSessionId],
   );
+  const canSwitchModel = !bot?.archived && canSwitchBotModel(effectiveAcl, botId, activeConversation);
   const messages = useSessionMessages(resolvedSessionId);
   const hasMore = useSessionHasMore(resolvedSessionId);
   // Subscribe only to active run ID + status so per-token text deltas never re-render BotChatScreen.

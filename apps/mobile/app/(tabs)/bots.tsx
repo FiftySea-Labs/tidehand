@@ -664,7 +664,7 @@ export default function BotsTab() {
           onNotice={(msg) => Alert.alert(msg)}
         />
 
-        {!ownerAccess ? (
+        {effectiveAcl && !ownerAccess ? (
           <View style={[styles.aclBanner, { backgroundColor: theme.colors.quiet }]}>
             <Reicon name="shieldCheck" color={theme.colors.textSecondary} size={15} boxSize={18} />
             <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500', flex: 1 }}>

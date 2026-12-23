@@ -66,4 +66,47 @@ test('mobile run hydration and live step reducer preserve subagent metadata clea
   assert.equal(stream.steps[0]?.status, 'confirmed');
   assert.equal(stream.steps[0]?.subagent?.stepsCount, 4);
   assert.equal(stream.steps[0]?.subagent?.latestActivity, 'No issues found');
+
+  // Missing batchId defaults cleanly to subagentId rather than silently dropping metadata.
+  const noBatchMeta = extractMobileSubagentMeta({
+    subagentId: 'sub_no_batch',
+    childRunId: 'run-child-2',
+    role: 'Researcher',
+  });
+  assert.equal(noBatchMeta?.batchId, 'sub_no_batch');
+});
+
+test('mobile run-event-reducer handles retroactive secret redaction on settled, steer events, bounds, and overlap catch-up', () => {
+  const stream = {
+    runId: 'run-mobile-p04',
+    status: 'running',
+    text: 'Token is sk-live-very-long-secret-token-1234567890',
+    reasoningText: '',
+    steps: [] as Array<{ id: string; title: string; status: string }>,
+    lastSeq: 4,
+  };
+
+  // Coalesced partial overlap [3..6] sets needsCatchUp without corrupting text or advancing lastSeq.
+  applyRunEventToStream(stream, 6, 'run.delta', { text: 'overlap', fromSeq: 3 }, () => undefined);
+  assert.equal((stream as { needsCatchUp?: boolean }).needsCatchUp, true);
+  assert.equal(stream.lastSeq, 4);
+
+  // Live non-delta events while catch-up is pending are held without advancing lastSeq.
+  applyRunEventToStream(stream, 7, 'run.steer', { messageId: 'st-hold', text: 'Held steer' }, () => undefined);
+  assert.equal(stream.lastSeq, 4);
+
+  // Catch-up replay resolves needsCatchUp and applies run.steer / steer_injected.
+  applyRunEventToStream(stream, 5, 'delta', { text: '!' }, () => undefined, { isCatchUpReplay: true });
+  applyRunEventToStream(stream, 6, 'delta', { text: '!' }, () => undefined, { isCatchUpReplay: true });
+  applyRunEventToStream(stream, 7, 'steer_injected', { messageId: 'st-1', text: 'Focus on P0' }, () => undefined, {
+    isCatchUpReplay: true,
+  });
+  assert.equal((stream as { needsCatchUp?: boolean }).needsCatchUp, undefined);
+  assert.equal(stream.lastSeq, 7);
+  assert.equal((stream as { steeredInputs?: Array<{ text: string }> }).steeredInputs?.[0]?.text, 'Focus on P0');
+
+  // Shorter retroactively redacted text on settled MUST replace longer unredacted buffer.
+  applyRunEventToStream(stream, 8, 'settled', { status: 'succeeded', text: 'Token is [REDACTED]' }, () => undefined);
+  assert.equal(stream.text, 'Token is [REDACTED]');
+  assert.equal(stream.status, 'succeeded');
 });
