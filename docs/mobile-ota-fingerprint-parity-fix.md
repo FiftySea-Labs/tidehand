@@ -6,7 +6,7 @@ TideHand Mobile uses Expo's `runtimeVersion: { policy: 'fingerprint' }` (`apps/m
 
 During the `v0.1.17` / `iOS v0.1.2 (94)` hotfix release, real installed binaries missed OTA updates (`HTTP 204` / "Up to date") even though the hotfix contained only pure JS changes, because native build environments and `.github/workflows/mobile-ota.yml` computed different `runtimeVersion` hashes for the same commit:
 
-1. **`postinstall` vs. `expo prebuild` native patch drift**: `apps/mobile/package.json` ran `with-ios-rnscreens-fabric-fix.js` in `postinstall`, while `with-expo-native-guards.js` (patching `expo-sharing`, `expo-network`, `expo-document-picker`, `expo-clipboard` iOS Swift sources) and `with-ios-scene-lifecycle.js` (patching React Native 0.79 UIScene Objective-C++ files) only ran during `expo prebuild`. Consequently, CI OTA jobs (`npm ci` without `expo prebuild`) hashed unpatched `node_modules` sources while local Xcode archives hashed post-`prebuild` patched sources.
+1. **`postinstall` vs. `expo prebuild` native patch drift**: `apps/mobile/package.json` ran `with-ios-rnscreens-fabric-fix.js` in `postinstall`, while `with-expo-native-guards.js` (patching `expo-sharing`, `expo-network`, `expo-document-picker`, `expo-clipboard` iOS Swift sources — all hashed by `@expo/fingerprint`) only ran during `expo prebuild`. Consequently, CI OTA jobs (`npm ci` without `expo prebuild`) hashed unpatched `node_modules/expo-*/ios` sources while local Xcode archives hashed post-`prebuild` patched sources.
 2. **Non-ABI EAS metadata in `expoConfig`**: `apps/mobile/fingerprint.config.cjs` did not skip `ExpoConfigEASProject` (`owner`, `extra.eas.projectId`, `updates.url`), so GitHub Actions / EAS builds (where `EAS_PROJECT_ID` / `EAS_OWNER` are set) diverged from local macOS builds (where they are unset).
 3. **Signing-only `ios.appleTeamId` in `expoConfig`**: Local macOS Xcode builds set `TIDEHAND_APPLE_TEAM_ID`, injecting `ios.appleTeamId` into `expoConfig`, whereas CI OTA jobs never set an Apple Team ID. `appleTeamId` only affects Xcode signing (`DEVELOPMENT_TEAM`) and has zero impact on the native runtime ABI.
 4. **Missing platform/variant environment variables in `.github/workflows/mobile-ota.yml`**:
@@ -24,11 +24,10 @@ During the `v0.1.17` / `iOS v0.1.2 (94)` hotfix release, real installed binaries
 ### 2. Unified Idempotent `postinstall` Native Patching
 
 - Add `--skip-provider-validation` CLI support to `apps/mobile/plugins/with-expo-native-guards.js` so `postinstall` can apply the 4 Expo native Swift guard patches cleanly before `ios/` exists (while CocoaPods `post_install` keeps `--require-generated-providers` strict).
-- Add `apps/mobile/scripts/apply-native-patches.mjs` and invoke it from `apps/mobile/package.json`'s `postinstall` script to apply all three cross-platform, idempotent `node_modules` patches consistently on every `npm install` / `npm ci`:
+- Invoke both fingerprint-tracked `node_modules` native patches from `apps/mobile/package.json`'s `postinstall` script on every `npm install` / `npm ci`:
   1. `with-ios-rnscreens-fabric-fix.js --apply-project .`
   2. `with-expo-native-guards.js --apply-project . --skip-provider-validation`
-  3. `with-ios-scene-lifecycle.js --apply-rn-uiscene .`
-- Result: `expo-updates fingerprint:generate --platform ios` produces the exact same SHA-1 hash on Linux CI (`npm ci`), local macOS pre-`prebuild`, and local macOS post-`prebuild` / `xcodebuild archive`.
+- Result: `expo-updates fingerprint:generate --platform ios` produces the exact same SHA-1 hash on Linux CI (`npm ci`), local macOS pre-`prebuild`, and local macOS post-`prebuild` / `xcodebuild archive`. (`with-ios-scene-lifecycle.js` patches `node_modules/react-native/React/**`, which `@expo/fingerprint` does not hash, so it stays in `expo prebuild` and `Podfile`.)
 
 ### 3. Real Embedded Fingerprint Inspection in `scripts/verify-ios-release.mjs`
 
@@ -45,11 +44,11 @@ During the `v0.1.17` / `iOS v0.1.2 (94)` hotfix release, real installed binaries
 - Add optional `android_variant` workflow input (`all` | `production-apk` | `production-aab`, defaulting to `all`, ignored when `platform=ios` or explicit `runtime_version` is given):
   - `channel=preview` + `platform=android`: sets `TIDEHAND_ENABLE_SELF_UPDATE_APK="1"` to match `eas.json` `preview`.
   - `channel=production` + `platform=android` + `runtime_version=""` + `android_variant=all`: resolves and publishes/operates on both the `production-apk` (`TIDEHAND_ENABLE_SELF_UPDATE_APK="1"`) and `production` AAB (`TIDEHAND_ENABLE_SELF_UPDATE_APK="0"`) fingerprints (deduplicated if equal), archiving both in the GitHub Release.
-- Explicit `runtime_version` overrides continue to work identically for targeted hotfixes or legacy binaries (such as `v0.1.2 (94)`).
+- Explicit `runtime_version` overrides remain available for targeted rollbacks or status inspection.
 
-## Rollout Compatibility Note
+## Rollout Note
 
-Updating `fingerprint.config.cjs` and applying native patches in `postinstall` intentionally establishes a canonical deterministic fingerprint for all future native builds (`v0.1.2 (95)+` / `v0.1.18 (61)+`). Any already-distributed older binary (such as `v0.1.2 (94)`) can still receive targeted OTA updates via the explicit `runtime_version` input on `mobile-ota.yml`.
+Updating `fingerprint.config.cjs` and applying `with-expo-native-guards` in `postinstall` establishes a single canonical deterministic fingerprint across local macOS builds, EAS builds, and CI OTA jobs going forward.
 
 ## Acceptance Criteria
 
