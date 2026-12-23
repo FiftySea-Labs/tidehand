@@ -54,7 +54,7 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
 ### 移动端 OTA（`Mobile OTA Release` — `.github/workflows/mobile-ota.yml`）
 
 - **触发方式**：在 **Actions → Mobile OTA Release → Run workflow** 选择 `action`（`publish` / `rollout` / `rollback` / `status`）。
-- `runtime_version` 留空时会自动基于 `apps/mobile` 计算当前原生指纹。
+- `runtime_version` 留空时会自动基于 `apps/mobile` 计算当前原生指纹（如需在原生指纹过渡期内一并覆盖历史已发冷包，可在 `extra_runtime_versions` 中传入逗号分隔的额外指纹）。
 - 执行 `publish` 时，除签名发布至 Cloudflare R2 外，还会自动将 OTA 导出包与元数据打包为 `tidehand-mobile-ota-<channel>-<platform>-<指纹前12位>-<短SHA>.tar.gz` + `.sha256` 上传至 GitHub Release。
 
 ### 自建中继（`Publish Relay Docker Image` — `.github/workflows/publish-relay-docker.yml`）

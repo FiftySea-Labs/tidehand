@@ -11,14 +11,19 @@ module.exports = {
   // and CI/EAS OTA publish jobs compute identical fingerprints regardless of EAS env secrets.
   sourceSkips: ['PackageJsonAndroidAndIosScriptsIfNotContainRun', 'ExpoConfigEASProject'],
   fileHookTransform(source, chunk, isEndOfFile) {
-    // Strip signing-only `ios.appleTeamId` from `expoConfig` so local builds setting
-    // `TIDEHAND_APPLE_TEAM_ID` match CI OTA jobs that have no Apple Team ID configured.
+    // Strip non-ABI EAS `slug` (not removed by `ExpoConfigEASProject`, while `ExpoConfigSchemes`
+    // would also strip native deep-link `scheme`) and signing-only `ios.appleTeamId` from
+    // `expoConfig` so local macOS builds, CI/EAS OTA jobs, and custom-slug forks compute
+    // identical fingerprints.
     if (source.type === 'contents' && source.id === 'expoConfig' && isEndOfFile && chunk != null) {
       try {
         const raw = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && parsed.ios && typeof parsed.ios === 'object') {
-          delete parsed.ios.appleTeamId;
+        if (parsed && typeof parsed === 'object') {
+          delete parsed.slug;
+          if (parsed.ios && typeof parsed.ios === 'object') {
+            delete parsed.ios.appleTeamId;
+          }
         }
         return JSON.stringify(parsed);
       } catch {

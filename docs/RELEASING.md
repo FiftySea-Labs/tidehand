@@ -54,7 +54,7 @@ All manual release runs default to **`draft: true`** so maintainers can inspect 
 ### Mobile OTA (`Mobile OTA Release` — `.github/workflows/mobile-ota.yml`)
 
 - **Trigger**: **Actions → Mobile OTA Release → Run workflow** (`action: publish | rollout | rollback | status`).
-- Leave `runtime_version` empty to auto-compute the current native fingerprint from `apps/mobile`.
+- Leave `runtime_version` empty to auto-compute the current native fingerprint from `apps/mobile` (and optionally pass comma-separated `extra_runtime_versions` to co-target legacy shipped binaries during a native fingerprint transition window).
 - On `action: publish`, the signed OTA bundle is uploaded to Cloudflare R2 **and** archived as `tidehand-mobile-ota-<channel>-<platform>-<fingerprint>-<sha>.tar.gz` + `.sha256` on GitHub Release `mobile-ota-<channel>-v<version>-<sha>`.
 
 ### Self-Hosted Relay (`Publish Relay Docker Image` — `.github/workflows/publish-relay-docker.yml`)
