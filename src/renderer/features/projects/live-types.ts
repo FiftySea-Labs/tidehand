@@ -45,6 +45,7 @@ export interface ProjectListResponse {
 export interface ProjectDetailResponse {
   project: ProjectRecord;
   folderLabel: string;
+  resolvedInstructionsFile?: string;
   manifest?: ProjectManifestV1;
   manifestSha256?: string;
   manifestError?: string;

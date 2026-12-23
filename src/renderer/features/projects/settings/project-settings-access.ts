@@ -13,6 +13,7 @@ export interface ProjectSettingsAccess {
   canEditMembers: boolean;
   canEditMemory: boolean;
   canEditWorkflow: boolean;
+  canApplyScenarioPack: boolean;
   canEditOwnerSecurity: boolean;
   canEditExtraReadPaths: boolean;
   canManageSharing: boolean;
@@ -44,6 +45,7 @@ export function resolveProjectSettingsAccess(params: {
       canEditMembers: true,
       canEditMemory: true,
       canEditWorkflow: true,
+      canApplyScenarioPack: true,
       canEditOwnerSecurity: true,
       canEditExtraReadPaths: isLocalHost,
       canManageSharing: isLocalHost,
@@ -65,11 +67,12 @@ export function resolveProjectSettingsAccess(params: {
       canEditMembers: true,
       canEditMemory: true,
       canEditWorkflow: true,
+      canApplyScenarioPack: false,
       canEditOwnerSecurity: false,
       canEditExtraReadPaths: false,
       canManageSharing: false,
       canRebuildIndex: true,
-      canExportImport: true,
+      canExportImport: false,
       canArchive: true,
       canDelete: false,
       visibleSections: ['general', 'members', 'memory', 'workflow', 'access', 'advanced'],
@@ -85,6 +88,7 @@ export function resolveProjectSettingsAccess(params: {
     canEditMembers: false,
     canEditMemory: false,
     canEditWorkflow: false,
+    canApplyScenarioPack: false,
     canEditOwnerSecurity: false,
     canEditExtraReadPaths: false,
     canManageSharing: false,

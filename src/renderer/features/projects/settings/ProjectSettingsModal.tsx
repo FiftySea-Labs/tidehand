@@ -4,6 +4,7 @@ import type { ProjectMemoryProposalRecord } from '../../../../shared/projects';
 import { createHostQuery } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
+import { Action, Modal } from '../../../ui/components';
 import { Icon, type IconName } from '../../../ui/icons';
 import { createKeyedEffect } from '../../../ui/reactivity';
 import type { Bot } from '../../bots/live-types';
@@ -68,6 +69,7 @@ export function ProjectSettingsModal(props: {
   const remote = useRemoteContext();
   const [section, setSection] = createSignal<ProjectSettingsSectionId>(props.initialSection ?? 'general');
   const [dirtyState, setDirtyState] = createSignal<DirtySectionState | null>(null);
+  const [pendingAction, setPendingAction] = createSignal<(() => void) | null>(null);
 
   const access = createMemo(() =>
     resolveProjectSettingsAccess({
@@ -101,11 +103,18 @@ export function ProjectSettingsModal(props: {
   function guardDirtyThen(action: () => void) {
     const curDirty = dirtyState();
     if (curDirty?.dirty) {
-      if (!window.confirm(t('desktop.projects.settingsUnsavedConfirm'))) return;
-      curDirty.onDiscard();
-      setDirtyState(null);
+      setPendingAction(() => action);
+      return;
     }
     action();
+  }
+
+  function confirmDiscardAndRun() {
+    const act = pendingAction();
+    setPendingAction(null);
+    dirtyState()?.onDiscard();
+    setDirtyState(null);
+    act?.();
   }
 
   function handleSwitchSection(next: ProjectSettingsSectionId) {
@@ -125,8 +134,11 @@ export function ProjectSettingsModal(props: {
     () => {
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape') {
-          const openNestedModal = document.querySelector('.modal-backdrop');
-          if (openNestedModal) return;
+          if (e.defaultPrevented) return;
+          const openOverlay = document.querySelector(
+            'dialog[open], .modal-backdrop, .anchored-menu-portal, .select-menu-portal, [role="listbox"], [role="menu"]',
+          );
+          if (openOverlay) return;
           e.preventDefault();
           handleRequestClose();
           return;
@@ -320,6 +332,18 @@ export function ProjectSettingsModal(props: {
             />
           </section>
         </div>
+
+        <Show when={pendingAction()}>
+          <Modal title={t('desktop.projects.settingsUnsavedChanges')} onClose={() => setPendingAction(null)}>
+            <p class="ps-confirm-desc">{t('desktop.projects.settingsUnsavedConfirm')}</p>
+            <div class="project-modal-actions">
+              <Action onClick={() => setPendingAction(null)}>{t('common.action.cancel')}</Action>
+              <button type="button" class="project-neutral-cta" onClick={confirmDiscardAndRun}>
+                {t('desktop.projects.settingsDiscardChanges')}
+              </button>
+            </div>
+          </Modal>
+        </Show>
       </div>
     </Portal>
   );

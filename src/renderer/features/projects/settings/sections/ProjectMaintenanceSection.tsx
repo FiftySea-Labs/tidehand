@@ -37,20 +37,24 @@ export function ProjectMaintenanceSection(props: {
     false,
   );
 
+  const semanticBlockedByPrivacy = () => {
+    const snap = embeddingStatusQuery.data();
+    if (!snap || snap.settings.mode === 'disabled') return false;
+    if (snap.settings.isLoopback === true) return false;
+    return Boolean(props.project.privacyIsolated && !props.project.allowCloudEmbeddingsOnIsolated);
+  };
+
   const semanticStatusLabel = () => {
     const snap = embeddingStatusQuery.data();
     if (!snap || snap.settings.mode === 'disabled') return t('desktop.projects.settingsSemanticOff');
-    if (props.project.privacyIsolated && !props.project.allowCloudEmbeddingsOnIsolated) {
-      return t('desktop.projects.settingsSemanticFenced');
-    }
+    if (semanticBlockedByPrivacy()) return t('desktop.projects.settingsSemanticFenced');
     return t('desktop.projects.settingsSemanticOn');
   };
 
   const semanticActive = () => {
     const snap = embeddingStatusQuery.data();
     if (!snap || snap.settings.mode === 'disabled') return false;
-    if (props.project.privacyIsolated && !props.project.allowCloudEmbeddingsOnIsolated) return false;
-    return true;
+    return !semanticBlockedByPrivacy();
   };
 
   async function rebuildIndex() {

@@ -2,6 +2,7 @@ import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearAllQueryCache } from '../../src/renderer/app/query-cache';
 import { ProjectCreateModal } from '../../src/renderer/features/projects/ProjectCreateModal';
+import { HostProjectExtensionsSettings } from '../../src/renderer/features/settings/HostProjectExtensionsSettings';
 import { TrustedLanEndpointsSection } from '../../src/renderer/features/settings/TrustedLanEndpointsSection';
 import { ProjectPluginViewerStage } from '../../src/renderer/features/projects/ProjectPluginViewerStage';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
@@ -210,5 +211,45 @@ describe('Scenario Packs, Sandboxed Plugin Viewer, and Trusted LAN renderer UI',
       host: '192.168.1.50',
       port: 7125,
     });
+  });
+
+  it('HostProjectExtensionsSettings deletes custom scenario pack with templateId contract', async () => {
+    view = renderWithProviders(() => <HostProjectExtensionsSettings />, {
+      handlers: {
+        'plugins.catalog.list': () => ({ plugins: [] }),
+        'toolPacks.catalog.list': () => ({ toolPacks: [] }),
+        'projects.templates.list': () => ({
+          templates: [
+            {
+              id: 'custom-lab',
+              version: 1,
+              category: 'research',
+              name: 'Custom Lab',
+              description: 'Lab pack',
+              icon: 'folder',
+              color: 'coral',
+              directories: [],
+              defaultImmutableDirs: [],
+              actions: [],
+              automationsCount: 0,
+              recommendedPlugins: [],
+              source: 'user',
+            },
+          ],
+        }),
+        'projects.templates.deletePack': () => ({ deleted: true }),
+      },
+    });
+    await flushUi();
+
+    const delBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.toLowerCase().includes('delete'),
+    );
+    expect(delBtn).toBeTruthy();
+    delBtn!.click();
+    await flushUi();
+
+    const delCall = view.bridge.calls.find((c) => c.action === 'projects.templates.deletePack');
+    expect(delCall?.input).toEqual({ templateId: 'custom-lab' });
   });
 });

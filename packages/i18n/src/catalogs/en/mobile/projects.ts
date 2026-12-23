@@ -496,4 +496,8 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.settingsPortabilitySection': 'Backup & portability',
   'mobile.projects.exportScenarioPack': 'Export scenario pack',
   'mobile.projects.settingsDangerZone': 'Danger zone',
+  'mobile.projects.settingsUnsavedChanges': 'Unsaved changes',
+  'mobile.projects.settingsUnsavedConfirm': 'Discard unsaved changes?',
+  'mobile.projects.settingsDiscardChanges': 'Discard',
+  'mobile.projects.settingsBack': 'Back',
 });

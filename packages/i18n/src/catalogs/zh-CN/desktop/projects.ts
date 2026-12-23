@@ -608,6 +608,7 @@ export const zhCNDesktopProjects = defineTranslation(enDesktopProjects, {
   'desktop.projects.memoryNewTopicBtn': '新建主题',
   'desktop.projects.memoryNewTopicPlaceholder': '主题名称（如 architecture）',
   'desktop.projects.memoryDeleteTopicConfirm': '确定删除主题记忆文件「{file}」吗？',
+  'desktop.projects.memoryTopicExistsToast': '「{file}」已存在，已直接为你切换过去。',
   'desktop.projects.settingsCurrentPack': '当前场景包',
   'desktop.projects.settingsPackBlank': '空白文件夹',
   'desktop.projects.settingsFocusMode': '聚焦模式',

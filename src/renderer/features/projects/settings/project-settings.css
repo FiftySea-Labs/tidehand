@@ -275,6 +275,14 @@
   gap: 10px;
 }
 
+.ps-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
 .ps-row-copy {
   display: flex;
   flex-direction: column;
@@ -296,6 +304,8 @@
   font-size: 12px;
   line-height: 1.45;
   color: var(--muted);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ps-row-control {
@@ -317,6 +327,10 @@
 .ps-row-mono {
   font-family: var(--font-mono);
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .ps-inline-link {
@@ -804,12 +818,17 @@
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ps-dirty-bar-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: none;
 }
 
 .ps-dirty-kbd {

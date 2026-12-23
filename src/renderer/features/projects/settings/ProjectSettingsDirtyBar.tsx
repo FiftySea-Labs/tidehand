@@ -11,6 +11,8 @@ export function ProjectSettingsDirtyBar(props: {
 }) {
   const { t } = usePreferences();
 
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+
   return (
     <Show when={props.visible}>
       <div class="ps-dirty-bar-wrap" role="region" aria-live="polite">
@@ -31,7 +33,7 @@ export function ProjectSettingsDirtyBar(props: {
                   ? t('desktop.projects.saving')
                   : (props.saveLabel ?? t('desktop.projects.settingsSaveChanges'))}
               </span>
-              <kbd class="ps-dirty-kbd">⌘S</kbd>
+              <kbd class="ps-dirty-kbd">{isMac ? '⌘S' : 'Ctrl+S'}</kbd>
             </button>
           </div>
         </div>

@@ -13,7 +13,7 @@ export function ProjectDirectoryPicker(props: {
   busy?: boolean;
   onSelectSingle?: (relDir: string | null) => void;
   onToggleMulti?: (relDir: string) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const { t } = usePreferences();
   const [currentDir, setCurrentDir] = createSignal('');
@@ -58,9 +58,11 @@ export function ProjectDirectoryPicker(props: {
               <span>{t('desktop.projects.settingsInboxDirSelectHere')}</span>
             </button>
           </Show>
-          <button type="button" class="project-ghost-btn" onClick={props.onClose}>
-            {t('desktop.projects.sharingPickerDone')}
-          </button>
+          <Show when={props.onClose}>
+            <button type="button" class="project-ghost-btn" onClick={() => props.onClose?.()}>
+              {t('desktop.projects.sharingPickerDone')}
+            </button>
+          </Show>
         </div>
       </div>
 

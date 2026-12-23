@@ -19,6 +19,7 @@ export function MobileProjectMemorySection(props: {
   detail: MobileProjectDetail;
   botNamesById: ReadonlyMap<string, string>;
   access: MobileProjectSettingsAccess;
+  onDirtyChange?: (dirty: boolean) => void;
   onUpdateProject: (patch: Omit<MobileProjectUpdateParams, 'projectId' | 'expectedVersion'>) => Promise<void>;
   onReadMemory: (fileName?: string) => Promise<{ content: string; sha256: string }>;
   onWriteMemory: (content: string, expectedSha256?: string, fileName?: string) => Promise<void>;
@@ -55,6 +56,8 @@ export function MobileProjectMemorySection(props: {
         language={language}
         projectId={detail.project.id}
         botNamesById={props.botNamesById}
+        readOnly={!access.canEditMemory}
+        onDirtyChange={props.onDirtyChange}
         onReadMemory={props.onReadMemory}
         onWriteMemory={props.onWriteMemory}
         onListMemoryFiles={props.onListMemoryFiles}

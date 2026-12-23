@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show, untrack } from 'soli
 import type { ProjectMemoryFileEntry, ProjectMemoryProposalRecord } from '../../../../../shared/projects';
 import { createHostQuery, invoke, refreshHostViews } from '../../../../app/host';
 import { usePreferences } from '../../../../i18n/preferences';
+import { Action, Modal } from '../../../../ui/components';
 import { Icon } from '../../../../ui/icons';
 import { SwitchField } from '../../../../ui/live';
 import { toast } from '../../../../ui/toast';
@@ -26,6 +27,8 @@ export function ProjectMemorySection(props: {
   const [savingRollover, setSavingRollover] = createSignal(false);
   const [creatingTopic, setCreatingTopic] = createSignal(false);
   const [newTopicName, setNewTopicName] = createSignal('');
+  const [pendingSwitchFile, setPendingSwitchFile] = createSignal<string | null>(null);
+  const [pendingDeleteTopic, setPendingDeleteTopic] = createSignal<string | null>(null);
   const [busyProposalId, setBusyProposalId] = createSignal<string | null>(null);
   const [conflictProposalIds, setConflictProposalIds] = createSignal<ReadonlySet<string>>(new Set());
 
@@ -109,9 +112,19 @@ export function ProjectMemorySection(props: {
 
   function switchFile(fileName: string) {
     if (fileName === activeFile()) return;
-    if (memoryDirty() && !window.confirm(t('desktop.projects.settingsUnsavedConfirm'))) return;
-    setMemoryDirty(false);
+    if (memoryDirty()) {
+      setPendingSwitchFile(fileName);
+      return;
+    }
     setActiveFile(fileName);
+  }
+
+  function confirmSwitchFile() {
+    const next = pendingSwitchFile();
+    setPendingSwitchFile(null);
+    if (!next) return;
+    setMemoryDirty(false);
+    setActiveFile(next);
   }
 
   async function createTopicFile(e: Event) {
@@ -120,11 +133,22 @@ export function ProjectMemorySection(props: {
     const clean = raw.replace(/[^a-zA-Z0-9._\u4e00-\u9fff-]/g, '-').replace(/^-+|-+$/g, '');
     if (!clean) return;
     const fileName = `${clean}.md`;
+    const lower = fileName.toLowerCase();
+    const existing = memoryFiles().find((f) => f.fileName.toLowerCase() === lower);
+    if (lower === 'memory.md' || existing) {
+      toast.warning(t('desktop.projects.memoryTopicExistsToast', { file: existing?.fileName ?? 'MEMORY.md' }));
+      setCreatingTopic(false);
+      setNewTopicName('');
+      if (existing) switchFile(existing.fileName);
+      else switchFile('MEMORY.md');
+      return;
+    }
     try {
       await invoke('projects.memory.put', {
         projectId: props.project.id,
         fileName,
         content: `# ${raw}\n\n`,
+        expectedSha256: '',
       });
       setCreatingTopic(false);
       setNewTopicName('');
@@ -138,9 +162,10 @@ export function ProjectMemorySection(props: {
     }
   }
 
-  async function deleteTopicFile(fileName: string) {
-    if (fileName === 'MEMORY.md' || !props.access.canEditMemory) return;
-    if (!window.confirm(t('desktop.projects.memoryDeleteTopicConfirm', { file: fileName }))) return;
+  async function confirmDeleteTopicFile() {
+    const fileName = pendingDeleteTopic();
+    setPendingDeleteTopic(null);
+    if (!fileName || fileName === 'MEMORY.md' || !props.access.canEditMemory) return;
     try {
       await invoke('projects.memory.delete', { projectId: props.project.id, fileName });
       if (activeFile() === fileName) {
@@ -336,7 +361,7 @@ export function ProjectMemorySection(props: {
                       type="button"
                       class="ps-memory-pill-del"
                       aria-label={t('common.action.delete')}
-                      onClick={() => void deleteTopicFile(f.fileName)}
+                      onClick={() => setPendingDeleteTopic(f.fileName)}
                     >
                       <Icon name="close" size="xs" />
                     </button>
@@ -420,6 +445,36 @@ export function ProjectMemorySection(props: {
             />
           </div>
         </section>
+      </Show>
+
+      <Show when={pendingSwitchFile()}>
+        <Modal title={t('desktop.projects.settingsUnsavedChanges')} onClose={() => setPendingSwitchFile(null)}>
+          <p class="ps-confirm-desc">{t('desktop.projects.settingsUnsavedConfirm')}</p>
+          <div class="project-modal-actions">
+            <Action onClick={() => setPendingSwitchFile(null)}>{t('common.action.cancel')}</Action>
+            <button type="button" class="project-neutral-cta" onClick={confirmSwitchFile}>
+              {t('desktop.projects.settingsDiscardChanges')}
+            </button>
+          </div>
+        </Modal>
+      </Show>
+
+      <Show when={pendingDeleteTopic()}>
+        {(target) => (
+          <Modal title={t('common.action.delete')} onClose={() => setPendingDeleteTopic(null)}>
+            <p class="ps-confirm-desc">{t('desktop.projects.memoryDeleteTopicConfirm', { file: target() })}</p>
+            <div class="project-modal-actions">
+              <Action onClick={() => setPendingDeleteTopic(null)}>{t('common.action.cancel')}</Action>
+              <button
+                type="button"
+                class="project-neutral-cta is-danger-cta"
+                onClick={() => void confirmDeleteTopicFile()}
+              >
+                {t('common.action.delete')}
+              </button>
+            </div>
+          </Modal>
+        )}
       </Show>
     </>
   );

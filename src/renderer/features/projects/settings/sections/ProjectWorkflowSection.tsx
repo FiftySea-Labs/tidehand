@@ -67,7 +67,7 @@ export function ProjectWorkflowSection(props: {
 
   const scenarioPacksQuery = createHostQuery<{ templates: ScenarioPackSummary[] }>(
     'projects.templates.list',
-    () => (props.access.canEditWorkflow ? {} : undefined),
+    () => (props.access.canApplyScenarioPack ? {} : undefined),
     false,
   );
   const pluginsQuery = createHostQuery<{ plugins: PluginCatalogItem[] }>(
@@ -150,7 +150,7 @@ export function ProjectWorkflowSection(props: {
   );
 
   async function applyPack(templateId: string, focusMode?: string) {
-    if (!props.access.canEditWorkflow || applyingPack()) return;
+    if (!props.access.canApplyScenarioPack || applyingPack()) return;
     setApplyingPack(true);
     try {
       await invoke('projects.templates.apply', {
@@ -275,17 +275,22 @@ export function ProjectWorkflowSection(props: {
   function submitTemplateDraft(e: Event) {
     e.preventDefault();
     const d = templateDraft();
-    if (!d || !d.label.trim() || !d.fileNameTemplate.trim()) return;
+    if (!d?.label.trim() || !d.fileNameTemplate.trim()) return;
+    const next = [...docTemplates()];
+    const existing =
+      d.editingIndex !== null && d.editingIndex >= 0 && d.editingIndex < next.length ? next[d.editingIndex] : undefined;
     const item: ProjectDocumentTemplate = {
+      ...(existing ?? {}),
       id: d.id.trim() || `tpl-${Date.now().toString(36)}`,
       label: d.label.trim(),
-      ...(d.defaultDir.trim() ? { defaultDir: d.defaultDir.trim() } : {}),
       fileNameTemplate: d.fileNameTemplate.trim(),
       onExists: d.onExists,
       bodyTemplate: d.bodyTemplate,
     };
-    const next = [...docTemplates()];
-    if (d.editingIndex !== null && d.editingIndex >= 0 && d.editingIndex < next.length) {
+    if (d.defaultDir.trim()) item.defaultDir = d.defaultDir.trim();
+    else delete item.defaultDir;
+
+    if (existing && d.editingIndex !== null) {
       next[d.editingIndex] = item;
     } else {
       next.push(item);
@@ -309,7 +314,7 @@ export function ProjectWorkflowSection(props: {
                 : t('desktop.projects.settingsPackBlank')}
             </span>
           </div>
-          <Show when={props.access.canEditWorkflow && applicablePacks().length > 0}>
+          <Show when={props.access.canApplyScenarioPack && applicablePacks().length > 0}>
             <button
               type="button"
               class="project-ghost-btn"
@@ -327,7 +332,7 @@ export function ProjectWorkflowSection(props: {
           </Show>
         </div>
 
-        <Show when={(currentPack()?.focusModes?.length ?? 0) > 1 && props.access.canEditWorkflow}>
+        <Show when={(currentPack()?.focusModes?.length ?? 0) > 1 && props.access.canApplyScenarioPack}>
           <div class="ps-row">
             <div class="ps-row-copy">
               <span class="ps-row-label">{t('desktop.projects.settingsFocusMode')}</span>
@@ -438,7 +443,7 @@ export function ProjectWorkflowSection(props: {
         </div>
 
         <div class="ps-row is-stacked">
-          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '12px' }}>
+          <div class="ps-row-head">
             <div class="ps-row-copy">
               <span class="ps-row-label">{t('desktop.projects.settingsDocTemplates')}</span>
               <span class="ps-row-desc">{t('desktop.projects.settingsDocTemplatesHint')}</span>
@@ -494,7 +499,7 @@ export function ProjectWorkflowSection(props: {
         </div>
 
         <div class="ps-row is-stacked">
-          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '12px' }}>
+          <div class="ps-row-head">
             <div class="ps-row-copy">
               <span class="ps-row-label">{t('desktop.projects.settingsImmutableDirs')}</span>
               <span class="ps-row-desc">{t('desktop.projects.settingsImmutableDirsHint')}</span>
@@ -548,13 +553,12 @@ export function ProjectWorkflowSection(props: {
               selectedList={immutableDirs()}
               busy={busyInstant()}
               onToggleMulti={(relDir) => void toggleImmutableDir(relDir)}
-              onClose={() => setImmutablePickerOpen(false)}
             />
           </Show>
         </div>
 
         <div class="ps-row is-stacked">
-          <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '12px' }}>
+          <div class="ps-row-head">
             <div class="ps-row-copy">
               <span class="ps-row-label">{t('desktop.projects.extraReadPathsLabel')}</span>
               <span class="ps-row-desc">{t('desktop.projects.settingsExtraReadPathsHint')}</span>

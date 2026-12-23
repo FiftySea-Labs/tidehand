@@ -30,6 +30,9 @@ test('resolveProjectSettingsAccess distinguishes local owner, remote owner, dele
   });
   assert.equal(delegatedManager.role, 'manager');
   assert.equal(delegatedManager.canEditGeneral, true);
+  assert.equal(delegatedManager.canEditWorkflow, true);
+  assert.equal(delegatedManager.canApplyScenarioPack, false);
+  assert.equal(delegatedManager.canExportImport, false);
   assert.equal(delegatedManager.canEditOwnerSecurity, false);
   assert.equal(delegatedManager.canManageSharing, false);
   assert.equal(delegatedManager.canDelete, false);

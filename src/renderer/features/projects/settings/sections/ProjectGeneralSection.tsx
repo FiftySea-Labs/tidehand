@@ -42,7 +42,8 @@ export function ProjectGeneralSection(props: {
   const currentTone = () => resolveProjectTone(props.project.color, props.project.id);
   const currentIcon = () => resolveProjectIcon(props.project.icon, props.project.templateId);
   const currentInboxDir = () => props.detail?.manifest?.inboxDir ?? '';
-  const currentInstructionsFile = () => props.detail?.manifest?.instructionsFile ?? 'PROJECT.md';
+  const currentInstructionsFile = () =>
+    props.detail?.manifest?.instructionsFile ?? props.detail?.resolvedInstructionsFile ?? 'PROJECT.md';
   const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
 
   const syncEnvSummary = createMemo(() => {
@@ -124,9 +125,9 @@ export function ProjectGeneralSection(props: {
   }
 
   async function revealInFinder() {
-    if (!props.access.isLocalHost || !props.project.rootPath) return;
+    if (!props.access.isLocalHost) return;
     try {
-      await invoke('files.reveal', { path: props.project.rootPath });
+      await invoke('projects.files.revealInFinder', { projectId: props.project.id, relPath: '' });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -201,7 +202,14 @@ export function ProjectGeneralSection(props: {
                 <span class="ps-member-tag">{syncEnvSummary()}</span>
               </Show>
             </span>
-            <span class="ps-row-desc ps-row-mono">
+            <span
+              class="ps-row-desc ps-row-mono"
+              title={
+                props.access.isLocalHost && props.project.rootPath
+                  ? props.project.rootPath
+                  : (props.detail?.folderLabel ?? props.project.name)
+              }
+            >
               {props.access.isLocalHost && props.project.rootPath
                 ? props.project.rootPath
                 : (props.detail?.folderLabel ?? props.project.name)}
@@ -222,15 +230,7 @@ export function ProjectGeneralSection(props: {
         </div>
 
         <div class={['ps-row', { 'is-stacked': inboxPickerOpen() }]}>
-          <div
-            style={{
-              display: 'flex',
-              'align-items': 'center',
-              'justify-content': 'space-between',
-              gap: '16px',
-              width: '100%',
-            }}
-          >
+          <div class="ps-row-head">
             <div class="ps-row-copy">
               <span class="ps-row-label">{t('desktop.projects.settingsInboxDir')}</span>
               <span class="ps-row-desc">

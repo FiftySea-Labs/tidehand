@@ -622,6 +622,7 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.memoryNewTopicBtn': 'New topic',
   'desktop.projects.memoryNewTopicPlaceholder': 'Topic name (e.g. architecture)',
   'desktop.projects.memoryDeleteTopicConfirm': 'Delete topic memory file "{file}"?',
+  'desktop.projects.memoryTopicExistsToast': '"{file}" already exists — switched to it instead.',
   'desktop.projects.settingsCurrentPack': 'Active scenario pack',
   'desktop.projects.settingsPackBlank': 'Blank folder',
   'desktop.projects.settingsFocusMode': 'Focus mode',

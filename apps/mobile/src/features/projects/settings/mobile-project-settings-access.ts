@@ -13,6 +13,7 @@ export interface MobileProjectSettingsAccess {
   canEditMembers: boolean;
   canEditMemory: boolean;
   canEditWorkflow: boolean;
+  canApplyScenarioPack: boolean;
   canEditOwnerSecurity: boolean;
   canManageSharing: boolean;
   canRebuildIndex: boolean;
@@ -37,6 +38,7 @@ export function resolveMobileProjectSettingsAccess(params: {
       canEditMembers: false,
       canEditMemory: false,
       canEditWorkflow: false,
+      canApplyScenarioPack: false,
       canEditOwnerSecurity: false,
       canManageSharing: false,
       canRebuildIndex: false,
@@ -57,6 +59,7 @@ export function resolveMobileProjectSettingsAccess(params: {
       canEditMembers: true,
       canEditMemory: true,
       canEditWorkflow: true,
+      canApplyScenarioPack: true,
       canEditOwnerSecurity: true,
       canManageSharing: true,
       canRebuildIndex: true,
@@ -77,10 +80,11 @@ export function resolveMobileProjectSettingsAccess(params: {
       canEditMembers: true,
       canEditMemory: true,
       canEditWorkflow: true,
+      canApplyScenarioPack: false,
       canEditOwnerSecurity: false,
       canManageSharing: false,
       canRebuildIndex: true,
-      canExportImport: true,
+      canExportImport: false,
       canArchive: true,
       canDelete: false,
       visibleSections: ['general', 'members', 'memory', 'workflow', 'access', 'advanced'],
@@ -96,6 +100,7 @@ export function resolveMobileProjectSettingsAccess(params: {
     canEditMembers: false,
     canEditMemory: false,
     canEditWorkflow: false,
+    canApplyScenarioPack: false,
     canEditOwnerSecurity: false,
     canManageSharing: false,
     canRebuildIndex: false,

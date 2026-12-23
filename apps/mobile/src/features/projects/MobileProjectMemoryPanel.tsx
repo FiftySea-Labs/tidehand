@@ -16,6 +16,8 @@ export function MobileProjectMemoryPanel(props: {
   language: MobileLanguage;
   projectId: string;
   botNamesById?: ReadonlyMap<string, string>;
+  readOnly?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
   onReadMemory: (fileName?: string) => Promise<{ content: string; sha256: string }>;
   onWriteMemory: (content: string, expectedSha256?: string, fileName?: string) => Promise<void>;
   onListMemoryFiles: () => Promise<{ files: MobileProjectMemoryFileSummary[] }>;
@@ -31,9 +33,15 @@ export function MobileProjectMemoryPanel(props: {
   const [files, setFiles] = useState<MobileProjectMemoryFileSummary[]>([]);
   const [proposals, setProposals] = useState<MobileProjectMemoryProposal[]>([]);
   const [content, setContent] = useState('');
+  const [loadedContent, setLoadedContent] = useState('');
   const [sha, setSha] = useState('');
   const [saving, setSaving] = useState(false);
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
+  const readOnly = props.readOnly === true;
+
+  useEffect(() => {
+    props.onDirtyChange?.(!readOnly && content !== loadedContent);
+  }, [content, loadedContent, props.onDirtyChange, readOnly]);
 
   const loadAll = async (targetFile = activeFile) => {
     setLoading(true);
@@ -41,12 +49,14 @@ export function MobileProjectMemoryPanel(props: {
       const [memRes, filesRes, propRes] = await Promise.all([
         props.onReadMemory(targetFile).catch(() => ({ content: '', sha256: '' })),
         props.onListMemoryFiles().catch(() => ({ files: [] })),
-        props.onListProposals().catch(() => ({ proposals: [] })),
+        readOnly ? Promise.resolve({ proposals: [] }) : props.onListProposals().catch(() => ({ proposals: [] })),
       ]);
-      setContent(memRes.content ?? '');
+      const nextContent = memRes.content ?? '';
+      setContent(nextContent);
+      setLoadedContent(nextContent);
       setSha(memRes.sha256 ?? '');
       setFiles(filesRes.files ?? []);
-      setProposals(propRes.proposals ?? []);
+      setProposals(readOnly ? [] : (propRes.proposals ?? []));
     } finally {
       setLoading(false);
     }
@@ -54,16 +64,19 @@ export function MobileProjectMemoryPanel(props: {
 
   useEffect(() => {
     void loadAll('MEMORY.md');
-  }, [projectId]);
+  }, [projectId, readOnly]);
 
   const switchFile = async (fileName: string) => {
     setActiveFile(fileName);
     try {
       const res = await props.onReadMemory(fileName);
-      setContent(res.content ?? '');
+      const nextContent = res.content ?? '';
+      setContent(nextContent);
+      setLoadedContent(nextContent);
       setSha(res.sha256 ?? '');
     } catch {
       setContent('');
+      setLoadedContent('');
       setSha('');
     }
   };
@@ -170,7 +183,7 @@ export function MobileProjectMemoryPanel(props: {
 
   return (
     <View style={styles.root}>
-      {proposals.length > 0 ? (
+      {!readOnly && proposals.length > 0 ? (
         <View style={[styles.proposalsBox, { backgroundColor: c.surfaceL2, borderColor: c.border }]}>
           <Text style={[styles.sectionLabel, { color: c.text }]}>
             {tMobile(language, 'mobile.projects.memoryProposalsTitle', { count: proposals.length })}
@@ -230,7 +243,7 @@ export function MobileProjectMemoryPanel(props: {
                     {f.fileName}
                   </Text>
                 </Pressable>
-                {f.fileName !== 'MEMORY.md' ? (
+                {!readOnly && f.fileName !== 'MEMORY.md' ? (
                   <Pressable onPress={() => handleDeleteTopic(f.fileName)} hitSlop={6}>
                     <Reicon name="x" color={c.muted} size={11} boxSize={14} />
                   </Pressable>
@@ -259,21 +272,24 @@ export function MobileProjectMemoryPanel(props: {
 
       <TextInput
         multiline
+        editable={!readOnly}
         value={content}
         onChangeText={setContent}
         textAlignVertical="top"
         style={[styles.editor, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
       />
 
-      <Pressable
-        disabled={saving || overCap}
-        onPress={() => void handleSave()}
-        style={[styles.saveBtn, { backgroundColor: c.ctaNeutral, opacity: saving || overCap ? 0.5 : 1 }]}
-      >
-        <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
-          {tMobile(language, saving ? 'mobile.projects.saving' : 'mobile.projects.save')}
-        </Text>
-      </Pressable>
+      {!readOnly ? (
+        <Pressable
+          disabled={saving || overCap}
+          onPress={() => void handleSave()}
+          style={[styles.saveBtn, { backgroundColor: c.ctaNeutral, opacity: saving || overCap ? 0.5 : 1 }]}
+        >
+          <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
+            {tMobile(language, saving ? 'mobile.projects.saving' : 'mobile.projects.save')}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

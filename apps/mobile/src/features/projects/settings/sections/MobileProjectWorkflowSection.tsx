@@ -1,3 +1,4 @@
+import { enSharedCatalog, normalizeLocale, translateForShared, type SharedStaticKey } from '@tidehand/i18n';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { mobileToast } from '../../../../components/toast';
@@ -33,10 +34,19 @@ export function MobileProjectWorkflowSection(props: {
   onApplyTemplate?: (params: { templateId: string; focusMode?: string }) => Promise<void>;
   onUpdateProject: (patch: Omit<MobileProjectUpdateParams, 'projectId' | 'expectedVersion'>) => Promise<void>;
   onOpenImmutableDirPicker: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { theme, language, detail, access } = props;
   const c = theme.colors;
   const manifest = detail.manifest;
+  const locale = normalizeLocale(language);
+  const tShared = translateForShared(locale);
+  const resolvePackText = (key: string | undefined, fallback: string): string => {
+    if (key && Object.hasOwn(enSharedCatalog, key)) {
+      return tShared(key as SharedStaticKey);
+    }
+    return fallback;
+  };
 
   const [templates, setTemplates] = useState<MobileProjectTemplateItem[]>([]);
   const [packPickerOpen, setPackPickerOpen] = useState(false);
@@ -57,7 +67,7 @@ export function MobileProjectWorkflowSection(props: {
   }, [manifest?.assetsDir, manifest?.dailyNote?.pathTemplate, manifest?.dailyNote?.titleTemplate]);
 
   useEffect(() => {
-    if (!access.canEditWorkflow || !props.onListTemplates) return;
+    if (!access.canApplyScenarioPack || !props.onListTemplates) return;
     let cancelled = false;
     void props
       .onListTemplates()
@@ -83,6 +93,10 @@ export function MobileProjectWorkflowSection(props: {
     (dailyPath.trim() !== (manifest?.dailyNote?.pathTemplate ?? '') ||
       dailyTitle.trim() !== (manifest?.dailyNote?.titleTemplate ?? '') ||
       assetsDir.trim() !== (manifest?.assetsDir ?? ''));
+
+  useEffect(() => {
+    props.onDirtyChange?.(authoringDirty || Boolean(tplDraft));
+  }, [authoringDirty, props.onDirtyChange, tplDraft]);
 
   const handleSaveAuthoring = async () => {
     if (!access.canEditWorkflow || savingAuthoring) return;
@@ -141,16 +155,23 @@ export function MobileProjectWorkflowSection(props: {
   };
 
   const handleSubmitTemplateDraft = () => {
-    if (!tplDraft || !tplDraft.label.trim() || !tplDraft.fileNameTemplate.trim()) return;
+    if (!tplDraft?.label.trim() || !tplDraft.fileNameTemplate.trim()) return;
+    const next = [...docTemplates];
+    const existing =
+      tplDraft.editingIndex !== null && tplDraft.editingIndex >= 0 && tplDraft.editingIndex < next.length
+        ? next[tplDraft.editingIndex]
+        : undefined;
     const item: MobileProjectDocumentTemplate = {
+      ...(existing ?? {}),
       id: tplDraft.id.trim() || `tpl-${Date.now().toString(36)}`,
       label: tplDraft.label.trim(),
-      ...(tplDraft.defaultDir.trim() ? { defaultDir: tplDraft.defaultDir.trim() } : {}),
       fileNameTemplate: tplDraft.fileNameTemplate.trim(),
       bodyTemplate: tplDraft.bodyTemplate,
     };
-    const next = [...docTemplates];
-    if (tplDraft.editingIndex !== null && tplDraft.editingIndex >= 0 && tplDraft.editingIndex < next.length) {
+    if (tplDraft.defaultDir.trim()) item.defaultDir = tplDraft.defaultDir.trim();
+    else delete item.defaultDir;
+
+    if (existing && tplDraft.editingIndex !== null) {
       next[tplDraft.editingIndex] = item;
     } else {
       next.push(item);
@@ -164,14 +185,24 @@ export function MobileProjectWorkflowSection(props: {
         <SettingsNavRow
           icon="sparkles"
           title={tMobile(language, 'mobile.projects.settingsCurrentPack')}
-          value={currentPack?.name ?? tMobile(language, 'mobile.projects.settingsPackBlank')}
-          chevron={access.canEditWorkflow && applicablePacks.length > 0 ? (packPickerOpen ? 'down' : 'right') : 'none'}
-          disabled={!access.canEditWorkflow || applyingPack || applicablePacks.length === 0}
+          value={
+            currentPack
+              ? resolvePackText(currentPack.nameKey, currentPack.name)
+              : tMobile(language, 'mobile.projects.settingsPackBlank')
+          }
+          chevron={
+            access.canApplyScenarioPack && applicablePacks.length > 0 ? (packPickerOpen ? 'down' : 'right') : 'none'
+          }
+          disabled={!access.canApplyScenarioPack || applyingPack || applicablePacks.length === 0}
           onPress={() => setPackPickerOpen((v) => !v)}
         />
-        {packPickerOpen && access.canEditWorkflow ? (
+        {packPickerOpen && access.canApplyScenarioPack ? (
           <SettingsOptionList
-            options={applicablePacks.map((p) => ({ value: p.id, label: p.name, subtitle: p.description }))}
+            options={applicablePacks.map((p) => ({
+              value: p.id,
+              label: resolvePackText(p.nameKey, p.name),
+              subtitle: p.description ? resolvePackText(p.descriptionKey, p.description) : undefined,
+            }))}
             selectedValue={currentPackId}
             disabled={applyingPack}
             onSelect={(id) => {
@@ -182,16 +213,17 @@ export function MobileProjectWorkflowSection(props: {
           />
         ) : null}
 
-        {currentPack && (currentPack.focusModes?.length ?? 0) > 1 && access.canEditWorkflow ? (
+        {currentPack && (currentPack.focusModes?.length ?? 0) > 1 && access.canApplyScenarioPack ? (
           <>
             <SettingsNavRow
               icon="sliders"
               title={tMobile(language, 'mobile.projects.settingsFocusMode')}
-              value={
-                currentPack.focusModes?.find((m) => m.id === currentFocusMode)?.label ??
-                currentPack.focusModes?.find((m) => m.isDefault)?.label ??
-                ''
-              }
+              value={(() => {
+                const activeMode =
+                  currentPack.focusModes?.find((m) => m.id === currentFocusMode) ??
+                  currentPack.focusModes?.find((m) => m.isDefault);
+                return activeMode ? resolvePackText(activeMode.labelKey, activeMode.label) : '';
+              })()}
               chevron={focusPickerOpen ? 'down' : 'right'}
               disabled={applyingPack}
               onPress={() => setFocusPickerOpen((v) => !v)}
@@ -200,8 +232,8 @@ export function MobileProjectWorkflowSection(props: {
               <SettingsOptionList
                 options={(currentPack.focusModes ?? []).map((m) => ({
                   value: m.id,
-                  label: m.label,
-                  subtitle: m.description,
+                  label: resolvePackText(m.labelKey, m.label),
+                  subtitle: m.description ? resolvePackText(m.descriptionKey, m.description) : undefined,
                 }))}
                 selectedValue={currentFocusMode || currentPack.focusModes?.find((m) => m.isDefault)?.id || ''}
                 disabled={applyingPack}

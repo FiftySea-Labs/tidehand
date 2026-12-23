@@ -118,7 +118,7 @@ export function TrustedLanEndpointsSection() {
             </label>
             <div class="lan-endpoint-form-row">
               <label class="field" style={{ width: '110px' }}>
-                <span>Scheme</span>
+                <span>{t('desktop.settingsGeneral.trustedLanScheme')}</span>
                 <SelectMenu
                   value={lanScheme()}
                   options={[
@@ -126,11 +126,11 @@ export function TrustedLanEndpointsSection() {
                     { value: 'https', label: 'https' },
                   ]}
                   onChange={(v) => setLanScheme(v === 'https' ? 'https' : 'http')}
-                  ariaLabel="Scheme"
+                  ariaLabel={t('desktop.settingsGeneral.trustedLanScheme')}
                 />
               </label>
               <label class="field" style={{ flex: 1 }}>
-                <span>Host</span>
+                <span>{t('desktop.settingsGeneral.trustedLanHost')}</span>
                 <input
                   type="text"
                   class="field-input"
@@ -141,7 +141,7 @@ export function TrustedLanEndpointsSection() {
                 />
               </label>
               <label class="field" style={{ width: '96px' }}>
-                <span>Port</span>
+                <span>{t('desktop.settingsGeneral.trustedLanPort')}</span>
                 <input
                   type="number"
                   class="field-input"

@@ -77,6 +77,7 @@ export interface MobileProjectSummary {
 export interface MobileProjectDetail {
   project: MobileProjectSummary;
   folderLabel: string;
+  resolvedInstructionsFile?: string;
   manifest?: {
     schemaVersion: number;
     name?: string;

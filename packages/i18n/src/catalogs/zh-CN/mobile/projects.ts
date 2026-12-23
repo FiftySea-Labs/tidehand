@@ -482,4 +482,8 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.settingsPortabilitySection': '配置迁移与场景包',
   'mobile.projects.exportScenarioPack': '导出为场景包',
   'mobile.projects.settingsDangerZone': '危险区',
+  'mobile.projects.settingsUnsavedChanges': '有未保存的更改',
+  'mobile.projects.settingsUnsavedConfirm': '有未保存的更改，确定放弃吗？',
+  'mobile.projects.settingsDiscardChanges': '放弃',
+  'mobile.projects.settingsBack': '返回',
 });

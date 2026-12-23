@@ -114,7 +114,7 @@ export function HostProjectExtensionsSettings() {
   async function handleDeleteCustomPack(pack: ScenarioPackSummary) {
     setBusyPackId(pack.id);
     try {
-      await invoke('projects.templates.deletePack', { packId: pack.id });
+      await invoke('projects.templates.deletePack', { templateId: pack.id });
       packsQuery.refresh();
       refreshHostViews();
       toast.success(t('desktop.projects.saved'));
@@ -126,8 +126,8 @@ export function HostProjectExtensionsSettings() {
   }
 
   return (
-    <RemoteLockBox class="host-extensions-settings" data-setting-target="mcp.projectExtensions">
-      <section class="settings-rows">
+    <RemoteLockBox class="host-extensions-settings">
+      <section class="settings-rows" data-setting-target="mcp.projectExtensions">
         <header class="settings-section-head">
           <h3>{t('desktop.projects.pluginsSectionTitle')}</h3>
         </header>

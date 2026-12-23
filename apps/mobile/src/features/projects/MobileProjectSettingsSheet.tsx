@@ -1,5 +1,5 @@
 import type { ProjectGrantMode } from '@tidehand/remote-protocol';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon, type ReiconName } from '../../components/Reicon';
@@ -91,6 +91,10 @@ export function MobileProjectSettingsSheet(props: {
   const c = theme.colors;
   const adaptive = useAdaptiveLayout();
   const isSplit = adaptive.width >= 720;
+  const sheetHeight = Math.min(
+    isSplit ? 740 : 760,
+    Math.max(440, Math.round(adaptive.height * (isSplit ? 0.8 : 0.82))),
+  );
   const project = detail?.project;
 
   const access = useMemo(
@@ -109,19 +113,50 @@ export function MobileProjectSettingsSheet(props: {
   const [subOverlay, setSubOverlay] = useState<SubOverlay>(null);
   const [immutableDraft, setImmutableDraft] = useState<string[]>([]);
   const [busyIdentity, setBusyIdentity] = useState(false);
+  const [sectionDirty, setSectionDirty] = useState(false);
+  const wasVisibleRef = useRef(false);
+  const prevProjectIdRef = useRef<string | undefined>(undefined);
 
+  // Reset navigation strictly on sheet open or project switch — never on metadata refresh or split resize.
   useEffect(() => {
-    if (!props.visible) return;
-    setSubOverlay(null);
-    setActiveSection(isSplit ? 'general' : null);
-    setImmutableDraft([...(detail?.manifest?.immutableDirs ?? [])]);
-  }, [detail?.manifest?.immutableDirs, isSplit, props.visible]);
+    const opening = props.visible && !wasVisibleRef.current;
+    const switchedProject = props.visible && prevProjectIdRef.current !== project?.id;
+    wasVisibleRef.current = props.visible;
+    prevProjectIdRef.current = project?.id;
+    if (opening || switchedProject) {
+      setSubOverlay(null);
+      setSectionDirty(false);
+      setActiveSection(isSplit ? 'general' : null);
+    }
+  }, [isSplit, project?.id, props.visible]);
 
   useEffect(() => {
     if (isSplit && activeSection === null) {
       setActiveSection('general');
     }
   }, [activeSection, isSplit]);
+
+  const guardDirty = (proceed: () => void) => {
+    if (!sectionDirty) {
+      proceed();
+      return;
+    }
+    Alert.alert(
+      tMobile(language, 'mobile.projects.settingsUnsavedChanges'),
+      tMobile(language, 'mobile.projects.settingsUnsavedConfirm'),
+      [
+        { text: tMobile(language, 'mobile.projects.cancel'), style: 'cancel' },
+        {
+          text: tMobile(language, 'mobile.projects.settingsDiscardChanges'),
+          style: 'destructive',
+          onPress: () => {
+            setSectionDirty(false);
+            proceed();
+          },
+        },
+      ],
+    );
+  };
 
   const botNamesById = useMemo(() => new Map(props.allBots.map((b) => [b.id, b.name])), [props.allBots]);
 
@@ -256,11 +291,14 @@ export function MobileProjectSettingsSheet(props: {
           onUpdateProject={props.onUpdateProject}
           onOpenIdentityPicker={() => setSubOverlay('identity')}
           onOpenInboxDirPicker={() => setSubOverlay('inbox_picker')}
+          onDirtyChange={setSectionDirty}
           onOpenProjectRules={
             props.onOpenProjectRules
               ? (relPath) => {
-                  props.onClose();
-                  props.onOpenProjectRules?.(relPath);
+                  guardDirty(() => {
+                    props.onClose();
+                    props.onOpenProjectRules?.(relPath);
+                  });
                 }
               : undefined
           }
@@ -289,6 +327,7 @@ export function MobileProjectSettingsSheet(props: {
           detail={detail}
           botNamesById={botNamesById}
           access={access}
+          onDirtyChange={setSectionDirty}
           onUpdateProject={props.onUpdateProject}
           onReadMemory={props.onReadMemory}
           onWriteMemory={props.onWriteMemory}
@@ -310,6 +349,7 @@ export function MobileProjectSettingsSheet(props: {
           onListTemplates={props.onListTemplates}
           onApplyTemplate={props.onApplyTemplate}
           onUpdateProject={props.onUpdateProject}
+          onDirtyChange={setSectionDirty}
           onOpenImmutableDirPicker={() => {
             setImmutableDraft([...(detail.manifest?.immutableDirs ?? [])]);
             setSubOverlay('immutable_picker');
@@ -369,20 +409,24 @@ export function MobileProjectSettingsSheet(props: {
       return;
     }
     if (!isSplit && activeSection !== null) {
-      setActiveSection(null);
+      guardDirty(() => setActiveSection(null));
     }
+  };
+
+  const handleRequestClose = () => {
+    guardDirty(() => props.onClose());
   };
 
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible}
-      onClose={props.onClose}
+      onClose={handleRequestClose}
       maxWidth={isSplit ? 820 : 540}
       maxHeightRatio={isSplit ? 0.86 : 0.9}
       sheetStyle={{ backgroundColor: c.background }}
       testID="projectSettings.modal"
     >
-      <View style={[styles.container, isSplit && styles.containerSplit]}>
+      <View style={[styles.container, { height: sheetHeight }, isSplit && styles.containerSplit]}>
         {isSplit ? (
           <View style={[styles.splitRail, { backgroundColor: c.surfaceL2, borderRightColor: c.border }]}>
             <View style={[styles.railProjectHead, { borderBottomColor: c.border }]}>
@@ -412,10 +456,14 @@ export function MobileProjectSettingsSheet(props: {
                 return (
                   <Pressable
                     key={id}
+                    accessibilityRole="button"
                     testID={`projectSettings.tab.${id}`}
                     onPress={() => {
-                      setSubOverlay(null);
-                      setActiveSection(id);
+                      if (id === currentSection && subOverlay === null) return;
+                      guardDirty(() => {
+                        setSubOverlay(null);
+                        setActiveSection(id);
+                      });
                     }}
                     style={[styles.railNavItem, selected && { backgroundColor: c.selected }]}
                   >
@@ -445,9 +493,11 @@ export function MobileProjectSettingsSheet(props: {
           <View style={[styles.header, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
             <View style={styles.headerSide}>
               {showBackBtn ? (
-                <Pressable onPress={handleBack} hitSlop={10} style={styles.backBtn}>
+                <Pressable testID="projectSettings.back" onPress={handleBack} hitSlop={10} style={styles.backBtn}>
                   <Reicon name="chevronLeft" color={c.accent} size={18} boxSize={20} />
-                  <Text style={[styles.backText, { color: c.accent }]}>{modalTitle}</Text>
+                  <Text style={[styles.backText, { color: c.accent }]} numberOfLines={1}>
+                    {tMobile(language, 'mobile.projects.settingsBack')}
+                  </Text>
                 </Pressable>
               ) : null}
             </View>
@@ -455,7 +505,7 @@ export function MobileProjectSettingsSheet(props: {
               {activeHeaderTitle}
             </Text>
             <View style={[styles.headerSide, styles.headerRight]}>
-              <Pressable onPress={props.onClose} hitSlop={10}>
+              <Pressable onPress={handleRequestClose} hitSlop={10}>
                 <Reicon name="x" color={c.muted} size={17} boxSize={22} />
               </Pressable>
             </View>
@@ -525,8 +575,8 @@ export function MobileProjectSettingsSheet(props: {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, minHeight: 420 },
-  containerSplit: { flexDirection: 'row', minHeight: 560 },
+  container: { width: '100%' },
+  containerSplit: { flexDirection: 'row' },
   splitRail: {
     width: 220,
     borderRightWidth: StyleSheet.hairlineWidth,
@@ -560,10 +610,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  headerSide: { minWidth: 72, flexDirection: 'row', alignItems: 'center' },
+  headerSide: { width: 76, flexDirection: 'row', alignItems: 'center' },
   headerRight: { justifyContent: 'flex-end' },
-  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  backText: { fontSize: 13.5, fontWeight: '500' },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, maxWidth: 76 },
+  backText: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
   headerTitle: { flex: 1, textAlign: 'center', fontSize: 15, fontWeight: '600' },
   offlineBanner: {
     paddingHorizontal: 16,

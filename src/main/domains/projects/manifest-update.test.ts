@@ -14,8 +14,9 @@ test('projects.update validates and persists instructionsFile, assetsDir, dailyN
   const projectDir = join(baseDir, 'space');
   mkdirSync(dbDir, { recursive: true });
   mkdirSync(projectDir, { recursive: true });
+  let store: ReturnType<typeof openWorkspace> | undefined;
   try {
-    const store = openWorkspace(dbDir);
+    store = openWorkspace(dbDir);
     store.put(STORE_TABLES.bots, {
       id: 'bot-1',
       version: 1,
@@ -69,7 +70,17 @@ test('projects.update validates and persists instructionsFile, assetsDir, dailyN
     assert.equal(m2?.dailyNote, undefined);
     assert.equal(m2?.documentTemplates, undefined);
 
-    // Rejects unsafe values.
+    // Explicit undefined keys (e.g., from structured clone) are treated as no-ops rather than throwing.
+    const unchanged = domain.updateProject({
+      projectId: created.id,
+      instructionsFile: undefined,
+      assetsDir: undefined,
+      dailyNote: undefined,
+      documentTemplates: undefined,
+    });
+    assert.ok(unchanged.version > updated1.version);
+
+    // Rejects unsafe values and invalid document template entries explicitly instead of dropping them silently.
     assert.throws(() => domain.updateProject({ projectId: created.id, instructionsFile: 'README.md' }), {
       code: 'INVALID_FIELD',
     });
@@ -79,7 +90,22 @@ test('projects.update validates and persists instructionsFile, assetsDir, dailyN
     assert.throws(() => domain.updateProject({ projectId: created.id, dailyNote: { pathTemplate: '/etc/passwd' } }), {
       code: 'INVALID_FIELD',
     });
+    assert.throws(
+      () =>
+        domain.updateProject({
+          projectId: created.id,
+          documentTemplates: [{ id: 'bad', label: 'Bad', fileNameTemplate: '../escape.md', bodyTemplate: '' }],
+        }),
+      { code: 'INVALID_FIELD' },
+    );
+
+    // projects.get returns resolvedInstructionsFile matching existing rules files.
+    const detail = domain.handlers['projects.get']!({ projectId: created.id }) as {
+      resolvedInstructionsFile?: string;
+    };
+    assert.equal(detail.resolvedInstructionsFile, 'PROJECT.md');
   } finally {
+    store?.close?.();
     rmSync(baseDir, { recursive: true, force: true });
   }
 });

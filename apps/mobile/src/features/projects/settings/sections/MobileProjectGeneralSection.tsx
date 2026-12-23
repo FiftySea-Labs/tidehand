@@ -34,6 +34,7 @@ export function MobileProjectGeneralSection(props: {
   onOpenIdentityPicker: () => void;
   onOpenInboxDirPicker: () => void;
   onOpenProjectRules?: (relPath: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { theme, language, detail, access } = props;
   const c = theme.colors;
@@ -52,8 +53,12 @@ export function MobileProjectGeneralSection(props: {
   const activeBots = props.allBots.filter((b) => !b.archived);
   const leadBotName = activeBots.find((b) => b.id === project.leadBotId)?.name ?? project.leadBotId;
   const inboxDir = detail.manifest?.inboxDir ?? project.inboxDir ?? '';
-  const instructionsFile = detail.manifest?.instructionsFile ?? 'PROJECT.md';
+  const instructionsFile = detail.manifest?.instructionsFile ?? detail.resolvedInstructionsFile ?? 'PROJECT.md';
   const nameDirty = access.canEditGeneral && nameDraft.trim().length > 0 && nameDraft.trim() !== project.name;
+
+  useEffect(() => {
+    props.onDirtyChange?.(nameDirty);
+  }, [nameDirty, props.onDirtyChange]);
 
   const syncEnvParts: string[] = [];
   if (project.syncEnvFlags?.isGitRepo) syncEnvParts.push('Git');

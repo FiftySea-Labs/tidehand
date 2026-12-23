@@ -12,6 +12,9 @@ test('resolveMobileProjectSettingsAccess enforces owner, manager, readonly, and 
   const manager = resolveMobileProjectSettingsAccess({ isOnline: true, isOwner: false, grantMode: 'manage' });
   assert.equal(manager.role, 'manager');
   assert.equal(manager.canEditGeneral, true);
+  assert.equal(manager.canEditWorkflow, true);
+  assert.equal(manager.canApplyScenarioPack, false);
+  assert.equal(manager.canExportImport, false);
   assert.equal(manager.canEditOwnerSecurity, false);
   assert.equal(manager.canDelete, false);
 

@@ -79,6 +79,15 @@ describe('ProjectSettingsModal centered dual-pane architecture', () => {
     const modal = document.body.querySelector('.ps-modal');
     expect(modal).toBeTruthy();
 
+    // Verify Reveal in Finder calls projects.files.revealInFinder (never files.reveal)
+    const revealBtn = Array.from(modal!.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.toLowerCase().includes('reveal'),
+    );
+    expect(revealBtn).toBeTruthy();
+    revealBtn!.click();
+    await flushUi();
+    expect(view.bridge.calls.some((c) => c.action === 'projects.files.revealInFinder')).toBe(true);
+
     const navButtons = Array.from(modal!.querySelectorAll<HTMLButtonElement>('.ps-nav-item'));
     expect(navButtons.length).toBe(6);
 
