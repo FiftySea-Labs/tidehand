@@ -46,9 +46,34 @@ function createMemoryKv(): KeyValueStoreLike {
 test('AC-UPD-4: fingerprint.config.cjs tracks native modules/tidehand-glass sources strictly', () => {
   const fp = require('../fingerprint.config.cjs') as {
     preset: string;
+    sourceSkips?: string[];
+    fileHookTransform?: (
+      source: { type: 'file'; filePath: string } | { type: 'contents'; id: string },
+      chunk: Buffer | string | null,
+      isEndOfFile: boolean,
+      encoding: BufferEncoding,
+    ) => Buffer | string | null;
     extraSources: Array<{ filePath: string }>;
   };
   equal(fp.preset, 'strict');
+  ok(fp.sourceSkips?.includes('ExpoConfigEASProject'));
+  equal(typeof fp.fileHookTransform, 'function');
+
+  // Verify `fileHookTransform` strips signing-only `ios.appleTeamId` without mutating other fields.
+  const rawExpoConfig = JSON.stringify({
+    name: 'TideHand',
+    ios: { bundleIdentifier: 'com.fiftysea.tidehand.mobile', appleTeamId: 'TEAM123456', buildNumber: '94' },
+    android: { package: 'com.fiftysea.tidehand.mobile', versionCode: 60 },
+  });
+  const transformed = fp.fileHookTransform?.({ type: 'contents', id: 'expoConfig' }, rawExpoConfig, true, 'utf8');
+  const parsed = JSON.parse(String(transformed)) as { ios?: { appleTeamId?: string; bundleIdentifier?: string } };
+  equal(parsed.ios?.appleTeamId, undefined);
+  equal(parsed.ios?.bundleIdentifier, 'com.fiftysea.tidehand.mobile');
+
+  // Non-expoConfig sources must pass through unmodified.
+  const passthrough = fp.fileHookTransform?.({ type: 'file', filePath: 'eas.json' }, '{"keep":true}', true, 'utf8');
+  equal(passthrough, '{"keep":true}');
+
   ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-glass/ios'));
   ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-glass/expo-module.config.json'));
   ok(fp.extraSources.some((s) => s.filePath === 'modules/tidehand-push-seal/ios'));

@@ -656,6 +656,7 @@ if (require.main === module) {
     const platformProjectRoot = platformIdx !== -1 ? args[platformIdx + 1] : undefined;
     patchExpoNativeGuardsInProject(args[applyIdx + 1], {
       ...(platformProjectRoot ? { platformProjectRoot } : {}),
+      validateGeneratedProviders: !args.includes('--skip-provider-validation'),
       requireGeneratedProviders: args.includes('--require-generated-providers'),
     });
   }

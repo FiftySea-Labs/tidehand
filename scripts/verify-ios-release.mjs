@@ -63,6 +63,15 @@ function resolveExtensionEntry(meta, expectedBundleId, fallbackKeyPrefix, nameHi
   return null;
 }
 
+export function resolveIosEmbeddedRuntimeVersion(meta) {
+  const raw = meta?.expoPlist?.EXUpdatesRuntimeVersion;
+  if (raw === 'file:fingerprint') {
+    const embedded = typeof meta?.embeddedFingerprint === 'string' ? meta.embeddedFingerprint.trim() : '';
+    return embedded || null;
+  }
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
 /**
  * Evaluates extracted iOS `.ipa` plist & entitlements metadata against
  * TestFlight / App Store release gates.
@@ -190,9 +199,15 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
     ) {
       errors.push('Expo.plist missing embedded X.509 EXUpdatesCodeSigningCertificate.');
     }
-    if (options.expectedRuntimeVersion && expoPlist.EXUpdatesRuntimeVersion !== options.expectedRuntimeVersion) {
+    const resolvedRuntimeVersion = resolveIosEmbeddedRuntimeVersion(meta);
+    if (expoPlist.EXUpdatesRuntimeVersion === 'file:fingerprint' && !resolvedRuntimeVersion) {
       errors.push(
-        `EXUpdatesRuntimeVersion mismatch: expected "${options.expectedRuntimeVersion}", got "${expoPlist.EXUpdatesRuntimeVersion ?? 'missing'}".`,
+        'Expo.plist specifies EXUpdatesRuntimeVersion="file:fingerprint" but EXUpdates.bundle/fingerprint is missing or empty.',
+      );
+    }
+    if (options.expectedRuntimeVersion && resolvedRuntimeVersion !== options.expectedRuntimeVersion) {
+      errors.push(
+        `EXUpdatesRuntimeVersion mismatch: expected "${options.expectedRuntimeVersion}", got "${resolvedRuntimeVersion ?? 'missing'}".`,
       );
     }
   }
@@ -259,6 +274,10 @@ export async function inspectIosIpa(ipaPath) {
     const mainEntitlements = await readCodesignEntitlementsJson(appDir);
     const expoPlistPath = join(appDir, 'Expo.plist');
     const expoPlist = existsSync(expoPlistPath) ? await readPlistJson(expoPlistPath) : null;
+    const embeddedFingerprintPath = join(appDir, 'EXUpdates.bundle', 'fingerprint');
+    const embeddedFingerprint = existsSync(embeddedFingerprintPath)
+      ? readFileSync(embeddedFingerprintPath, 'utf8').trim() || null
+      : null;
 
     const pluginsDir = join(appDir, 'PlugIns');
     const extensions = [];
@@ -287,6 +306,7 @@ export async function inspectIosIpa(ipaPath) {
       mainPlist,
       mainEntitlements,
       expoPlist,
+      embeddedFingerprint,
       extensions,
       extensionPlist: notifEntry?.plist ?? null,
       extensionEntitlements: notifEntry?.entitlements ?? null,
@@ -333,9 +353,11 @@ async function main() {
   const fabricSummary = hasCodegenFlag
     ? `, fabric=${meta.fabricComponents?.length ?? 0}c/${meta.fabricModules?.length ?? 0}m`
     : '';
+  const resolvedRuntimeVersion = resolveIosEmbeddedRuntimeVersion(meta);
+  const runtimeSummary = resolvedRuntimeVersion ? `, runtimeVersion=${resolvedRuntimeVersion}` : '';
   console.info(
     `[tidehand:verify-ios] OK ${meta.mainPlist.CFBundleIdentifier} v${meta.mainPlist.CFBundleShortVersionString} (${meta.mainPlist.CFBundleVersion}), ` +
-      `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}, shareExt=${meta.shareExtensionPlist?.CFBundleIdentifier ?? 'none'}${fabricSummary}`,
+      `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}, shareExt=${meta.shareExtensionPlist?.CFBundleIdentifier ?? 'none'}${fabricSummary}${runtimeSummary}`,
   );
 }
 
