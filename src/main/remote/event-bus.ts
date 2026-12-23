@@ -140,14 +140,31 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     return next;
   }
 
-  function flushDelta(state: DeviceSubscriptionState, runId: string): void {
+  function deliverToDevice(
+    deviceId: string,
+    state: DeviceSubscriptionState,
+    message: Extract<RemoteMessage, { kind: 'topic.event' }>,
+  ): void {
+    try {
+      state.sink(message);
+    } catch (err) {
+      eventBusLog.warn('Remote event sink delivery failed', {
+        deviceId,
+        topic: message.topic,
+        type: message.type,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  function flushDelta(deviceId: string, state: DeviceSubscriptionState, runId: string): void {
     const key = `run:${runId}` as RemoteTopic;
     const pending = state.deltaBuffers.get(key);
     if (!pending) return;
     if (pending.timer) clearTimeout(pending.timer);
     state.deltaBuffers.delete(key);
     if (!state.topics.has(key)) return;
-    state.sink({
+    deliverToDevice(deviceId, state, {
       kind: 'topic.event',
       topic: key,
       seq: pending.seq,
@@ -166,13 +183,13 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     if (!state || state.deltaBuffers.size === 0) return;
     if (runIds && runIds.length > 0) {
       for (const runId of runIds) {
-        flushDelta(state, runId);
+        flushDelta(deviceId, state, runId);
       }
       return;
     }
     for (const topic of [...state.deltaBuffers.keys()]) {
       if (topic.startsWith('run:')) {
-        flushDelta(state, topic.slice(4));
+        flushDelta(deviceId, state, topic.slice(4));
       }
     }
   }
@@ -323,7 +340,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   function emitAclUpdated(deviceId: string, effectiveAcl: EffectiveAclView): boolean {
     const state = devices.get(deviceId);
     if (!state) return false;
-    state.sink({
+    deliverToDevice(deviceId, state, {
       kind: 'topic.event',
       topic: 'host:status',
       seq: nextSyntheticSeq(state, 'host:status'),
@@ -349,7 +366,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   ): boolean {
     const state = devices.get(deviceId);
     if (!state) return false;
-    state.sink({
+    deliverToDevice(deviceId, state, {
       kind: 'topic.event',
       topic: 'host:status',
       seq: nextSyntheticSeq(state, 'host:status'),
@@ -473,7 +490,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
             if (stale.timer) clearTimeout(stale.timer);
             state.deltaBuffers.delete(topic);
           }
-          state.sink({
+          deliverToDevice(deviceId, state, {
             kind: 'topic.event',
             topic,
             seq,
@@ -484,23 +501,23 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         }
         const existing = state.deltaBuffers.get(topic);
         if (existing && existing.type !== deltaType) {
-          flushDelta(state, runId);
+          flushDelta(deviceId, state, runId);
         }
         const current = state.deltaBuffers.get(topic);
         if (current) {
           current.seq = seq;
           current.text += sanitizedPayload.text;
           if (current.text.length >= DELTA_FLUSH_CHARS) {
-            flushDelta(state, runId);
+            flushDelta(deviceId, state, runId);
           }
         } else {
           const entry: PendingDelta = { type: deltaType, fromSeq: seq, seq, text: sanitizedPayload.text };
           state.deltaBuffers.set(topic, entry);
           if (entry.text.length >= DELTA_FLUSH_CHARS) {
-            flushDelta(state, runId);
+            flushDelta(deviceId, state, runId);
           } else {
             const flushDelayMs = state.transportMode === 'relay' ? DELTA_FLUSH_MS_RELAY : DELTA_FLUSH_MS;
-            entry.timer = setTimeout(() => flushDelta(state, runId), flushDelayMs);
+            entry.timer = setTimeout(() => flushDelta(deviceId, state, runId), flushDelayMs);
             entry.timer.unref?.();
           }
         }
@@ -508,8 +525,8 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       }
 
       // Flush any buffered deltas before emitting status/step/settled events to preserve order.
-      flushDelta(state, runId);
-      state.sink({
+      flushDelta(deviceId, state, runId);
+      deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic,
         seq,
@@ -550,7 +567,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           }
         }
       }
-      state.sink({
+      deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic,
         seq: 0,
@@ -573,7 +590,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         }
       }
       const sanitized = projectRemoteResult('attention.list', outbound) as Record<string, unknown>;
-      state.sink({
+      deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic: 'attention:inbox',
         seq: nextSyntheticSeq(state, 'attention:inbox'),
@@ -592,7 +609,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     // Emit only a privacy-safe invalidation signal (`revision`, `ts`) so owner counts,
     // `host_local_only` IDs, and private session IDs NEVER leak to remote or non-owner devices.
     // Clients re-fetch `inbox.snapshot` through full per-principal ACL filtering.
-    for (const [, state] of devices.entries()) {
+    for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has('attention:inbox')) continue;
       if (!state.capabilities?.has('unified-inbox-v1')) continue;
       if (!state.inboxCoalesce) {
@@ -610,7 +627,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           const current = state.inboxCoalesce;
           state.inboxCoalesce = undefined;
           if (!current || !state.topics.has('attention:inbox')) return;
-          state.sink({
+          deliverToDevice(deviceId, state, {
             kind: 'topic.event',
             topic: 'attention:inbox',
             seq: nextSyntheticSeq(state, 'attention:inbox'),
@@ -669,7 +686,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           const current = state.sessionCoalesce.get(topic);
           state.sessionCoalesce.delete(topic);
           if (!current || !state.topics.has(topic)) return;
-          state.sink({
+          deliverToDevice(deviceId, state, {
             kind: 'topic.event',
             topic,
             seq: nextSyntheticSeq(state, topic),
@@ -735,7 +752,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           const current = state.sessionCoalesce.get(topic);
           state.sessionCoalesce.delete(topic);
           if (!current || !state.topics.has(topic)) return;
-          state.sink({
+          deliverToDevice(deviceId, state, {
             kind: 'topic.event',
             topic,
             seq: nextSyntheticSeq(state, topic),
@@ -755,9 +772,9 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     sidebarChangedTimer = setTimeout(() => {
       sidebarChangedTimer = undefined;
       const ts = Date.now();
-      for (const [, state] of devices.entries()) {
+      for (const [deviceId, state] of devices.entries()) {
         if (!state.topics.has('host:status')) continue;
-        state.sink({
+        deliverToDevice(deviceId, state, {
           kind: 'topic.event',
           topic: 'host:status',
           seq: nextSyntheticSeq(state, 'host:status'),
@@ -880,7 +897,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           const current = state.flowsCoalesce;
           state.flowsCoalesce = undefined;
           if (!current || !state.topics.has('flows:overview')) return;
-          state.sink({
+          deliverToDevice(deviceId, state, {
             kind: 'topic.event',
             topic: 'flows:overview',
             seq: nextSyntheticSeq(state, 'flows:overview'),
@@ -906,7 +923,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         }
       }
       const sanitized = projectRemoteResult('remote.hostSummary', outbound) as Record<string, unknown>;
-      state.sink({
+      deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic: 'host:status',
         seq: nextSyntheticSeq(state, 'host:status'),
@@ -931,7 +948,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     const sanitized = projectRemoteResult('hostUpdates.getState', payload) as Record<string, unknown>;
     for (const [deviceId, state] of devices.entries()) {
       if (!isOwnerHostUpdateSubscriber(deviceId, state)) continue;
-      state.sink({
+      deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic: 'host:status',
         seq: nextSyntheticSeq(state, 'host:status'),
@@ -946,7 +963,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     const sanitized = projectRemoteResult('hostUpdates.install', payload) as Record<string, unknown>;
     for (const [deviceId, state] of devices.entries()) {
       if (!isOwnerHostUpdateSubscriber(deviceId, state)) continue;
-      state.sink({
+      deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic: 'host:status',
         seq: nextSyntheticSeq(state, 'host:status'),
@@ -1011,7 +1028,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
           ...(transcribeProgress ? { transcribeProgress } : {}),
         };
       }
-      state.sink({
+      deliverToDevice(deviceId, state, {
         kind: 'topic.event',
         topic,
         seq: nextSyntheticSeq(state, topic),

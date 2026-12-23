@@ -233,4 +233,10 @@ export const zhCNPresets = defineTranslation(enPresets, {
   'presets.scenarioPack.field.mood': '此刻心情',
   'presets.scenarioPack.field.energyScale': '精力状态（1–5）',
   'presets.scenarioPack.field.whatHappenedThoughts': '发生了什么 / 此刻想法',
+  'presets.scenarioPack.flow.batchPaperExtraction.name': '批量文献精读与综述矩阵',
+  'presets.scenarioPack.flow.batchPaperExtraction.description':
+    '对 01-Papers/ 中的多篇论文独立上下文批量提炼方法、指标与局限，再汇总生成结构化文献对比矩阵。',
+  'presets.scenarioPack.flow.batchChapterContinuity.name': '长篇分章连续性与伏笔核查',
+  'presets.scenarioPack.flow.batchChapterContinuity.description':
+    '对 04-Chapters/ 多章内容分批对照世界观、人物设定与伏笔台账核查，汇总输出全局防吃书修订清单。',
 });

@@ -22,6 +22,8 @@ function kindIcon(kind: FlowStepKindShared | undefined): ReiconName {
       return 'chevronRight';
     case 'approval':
       return 'shieldCheck';
+    case 'map':
+      return 'layers';
     default:
       return 'fileText';
   }
@@ -39,6 +41,8 @@ function kindLabel(kind: FlowStepKindShared | undefined, lang: MobileLanguage): 
       return tMobile(lang, 'mobile.flows.check');
     case 'approval':
       return tMobile(lang, 'mobile.flows.approval');
+    case 'map':
+      return tMobile(lang, 'mobile.flows.batchMap');
     default:
       return tMobile(lang, 'mobile.flows.step2');
   }
@@ -49,6 +53,22 @@ function statusPillMeta(
   lang: MobileLanguage,
 ): { label: string; tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' } | null {
   if (!state) return null;
+  if (state.mapProgress) {
+    const mp = state.mapProgress;
+    const failedSuffix =
+      mp.failed > 0 ? ` · ${tMobile(lang, 'mobile.flows.mapProgressFailed', { failed: mp.failed })}` : '';
+    const tone =
+      state.status === 'failed'
+        ? 'danger'
+        : state.status === 'running'
+          ? 'accent'
+          : mp.failed > 0
+            ? 'warning'
+            : state.status === 'succeeded' || state.status === 'cached'
+              ? 'success'
+              : 'neutral';
+    return { label: `${mp.completed} / ${mp.total}${failedSuffix}`, tone };
+  }
   const iter = state.iteration && state.iteration > 1 ? ` · ×${state.iteration}` : '';
   switch (state.status) {
     case 'running':

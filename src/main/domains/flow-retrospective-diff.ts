@@ -219,6 +219,12 @@ export function computeFlowOptimizationDiff(before: Flow, after: Partial<Flow>):
     'approvalPrompt',
     'answerSpec',
     'maxIterations',
+    'mapSource',
+    'mapConcurrency',
+    'mapMaxItems',
+    'mapErrorPolicy',
+    'mapItemRetries',
+    'mapOutputKey',
   ];
 
   for (const step of afterSteps) {
@@ -399,14 +405,34 @@ export function validateAndBuildProposedPatch(params: {
     }
 
     candidate.steps = applied.steps;
-    // Preserve single_turn executionMode unless the Flow already uses DAG or edges were explicitly touched.
+    const hasMapStep = applied.steps.some((s) => s.kind === 'map');
+    const explicitPatchMode = Object.hasOwn(safeDefinitionPatch, 'executionMode')
+      ? safeDefinitionPatch.executionMode
+      : undefined;
+    // Preserve single_turn executionMode unless the Flow already uses DAG, edges were touched,
+    // or a map step was added without explicitly requesting single_turn.
     const touchedEdges = safeOps.some((o) => o.op === 'connect' || o.op === 'disconnect' || o.op === 'tidy');
-    if (flow.executionMode === 'dag' || touchedEdges || (applied.edges.length > 0 && flow.edges?.length)) {
+    if (
+      flow.executionMode === 'dag' ||
+      touchedEdges ||
+      hasMapStep ||
+      (applied.edges.length > 0 && flow.edges?.length)
+    ) {
       candidate.edges = applied.edges;
-      if (!candidate.executionMode) candidate.executionMode = 'dag';
+      if ((hasMapStep && explicitPatchMode !== 'single_turn') || !candidate.executionMode) {
+        candidate.executionMode = 'dag';
+      }
     } else if (!flow.edges) {
       delete candidate.edges;
     }
+  }
+
+  const candidateSteps = Array.isArray(candidate.steps) ? (candidate.steps as FlowStep[]) : flow.steps;
+  const explicitModeInPatch = Object.hasOwn(safeDefinitionPatch, 'executionMode')
+    ? safeDefinitionPatch.executionMode
+    : undefined;
+  if (explicitModeInPatch !== 'single_turn' && candidateSteps.some((s) => s.kind === 'map')) {
+    candidate.executionMode = 'dag';
   }
 
   let validated: ReturnType<typeof validateFlowDefinition>;

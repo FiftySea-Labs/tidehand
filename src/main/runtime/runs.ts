@@ -1094,13 +1094,9 @@ export function createRuntime(
   function permitsReadOnlyCatchUp(request: RunRequest) {
     const target = store.get(request.executor.kind === 'bot' ? 'bots' : 'flows', request.executor.id);
     if (!target || target.archived === true) return false;
-    if (
-      Array.isArray(target.steps) &&
-      target.steps.some(
-        (step) => step && (step.kind === 'tool' || step.kind === 'object_call') && step.required !== false,
-      )
-    )
-      return false;
+    const isBlockedStep = (s: { kind?: string; required?: boolean } | null | undefined) =>
+      Boolean(s && (s.kind === 'map' || ((s.kind === 'tool' || s.kind === 'object_call') && s.required !== false)));
+    if (Array.isArray(target.steps) && target.steps.some(isBlockedStep)) return false;
     return (
       models.supportsReadOnly?.(
         request.modelOverride ?? (target.selection as ModelSelection | undefined),

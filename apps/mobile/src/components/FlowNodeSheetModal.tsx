@@ -2,6 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
+  FLOW_MAP_DEFAULT_CONCURRENCY,
+  FLOW_MAP_DEFAULT_MAX_ITEMS,
+  FLOW_MAP_MAX_CONCURRENCY,
+  FLOW_MAP_MAX_ITEM_RETRIES,
+  FLOW_MAP_MAX_ITEMS,
+  FLOW_MAP_MIN_CONCURRENCY,
   FLOW_MAX_LOOP_ITERATIONS,
   detectLoopEdges,
   parseFlowAnswerSpec,
@@ -11,6 +17,8 @@ import {
   type FlowEdge,
   type FlowGraphOp,
   type FlowGraphStep,
+  type FlowMapErrorPolicy,
+  type FlowMapSource,
   type FlowStepExecutionState,
   type FlowStepKindShared,
 } from '@tidehand/remote-protocol';
@@ -19,6 +27,7 @@ import type { MobileFlowStepSummary, MobileFlowSummary } from '../features/flows
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { FlowMapProgressSection } from './FlowMapProgressSection';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -29,6 +38,7 @@ const STEP_KIND_CHOICES: readonly FlowStepKindShared[] = [
   'tool',
   'condition',
   'approval',
+  'map',
 ];
 
 function stepKindName(kind: FlowStepKindShared, lang: MobileLanguage): string {
@@ -43,6 +53,8 @@ function stepKindName(kind: FlowStepKindShared, lang: MobileLanguage): string {
       return tMobile(lang, 'mobile.flows.condition');
     case 'approval':
       return tMobile(lang, 'mobile.flows.approval3');
+    case 'map':
+      return tMobile(lang, 'mobile.flows.batchMap');
     default:
       return tMobile(lang, 'mobile.flows.step5');
   }
@@ -81,6 +93,16 @@ export function FlowNodeSheetModal(props: {
   const [approvalPrompt, setApprovalPrompt] = useState('');
   const [answerSpec, setAnswerSpec] = useState('');
   const [maxIterations, setMaxIterations] = useState(FLOW_DEFAULT_LOOP_ITERATIONS);
+  const [mapSourceKind, setMapSourceKind] = useState<FlowMapSource['kind']>('upstream_array');
+  const [mapGlob, setMapGlob] = useState('**/*.md');
+  const [mapBaseDir, setMapBaseDir] = useState('');
+  const [mapField, setMapField] = useState('');
+  const [mapFromStepId, setMapFromStepId] = useState('');
+  const [mapConcurrency, setMapConcurrency] = useState(FLOW_MAP_DEFAULT_CONCURRENCY);
+  const [mapMaxItemsText, setMapMaxItemsText] = useState(String(FLOW_MAP_DEFAULT_MAX_ITEMS));
+  const [mapErrorPolicy, setMapErrorPolicy] = useState<FlowMapErrorPolicy>('continue_on_error');
+  const [mapItemRetries, setMapItemRetries] = useState(0);
+  const [mapOutputKey, setMapOutputKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -101,6 +123,17 @@ export function FlowNodeSheetModal(props: {
     setApprovalPrompt(step.approvalPrompt ?? '');
     setAnswerSpec(step.answerSpec ?? '');
     setMaxIterations(step.maxIterations ?? FLOW_DEFAULT_LOOP_ITERATIONS);
+    const src = step.mapSource;
+    setMapSourceKind(src?.kind ?? 'upstream_array');
+    setMapGlob(src?.kind === 'project_glob' ? src.glob : '**/*.md');
+    setMapBaseDir(src?.kind === 'project_glob' ? (src.baseDir ?? '') : '');
+    setMapField(src?.kind === 'upstream_array' ? (src.field ?? '') : '');
+    setMapFromStepId(src?.kind === 'upstream_array' ? (src.fromStepId ?? '') : '');
+    setMapConcurrency(step.mapConcurrency ?? FLOW_MAP_DEFAULT_CONCURRENCY);
+    setMapMaxItemsText(String(step.mapMaxItems ?? FLOW_MAP_DEFAULT_MAX_ITEMS));
+    setMapErrorPolicy(step.mapErrorPolicy ?? 'continue_on_error');
+    setMapItemRetries(step.mapItemRetries ?? 0);
+    setMapOutputKey(step.mapOutputKey ?? '');
     setConfirmDelete(false);
     setErrorText(null);
   }, [props.visible, step]);
@@ -153,6 +186,24 @@ export function FlowNodeSheetModal(props: {
     setBusy(true);
     setErrorText(null);
     try {
+      const parsedMaxItems = Number.parseInt(mapMaxItemsText.trim(), 10);
+      const boundedMaxItems = Number.isInteger(parsedMaxItems)
+        ? Math.max(1, Math.min(FLOW_MAP_MAX_ITEMS, parsedMaxItems))
+        : FLOW_MAP_DEFAULT_MAX_ITEMS;
+      const nextMapSource: FlowMapSource | undefined =
+        kind === 'map'
+          ? mapSourceKind === 'project_glob'
+            ? {
+                kind: 'project_glob',
+                glob: mapGlob.trim() || '**/*.md',
+                ...(mapBaseDir.trim() ? { baseDir: mapBaseDir.trim() } : {}),
+              }
+            : {
+                kind: 'upstream_array',
+                ...(mapField.trim() ? { field: mapField.trim() } : {}),
+                ...(mapFromStepId.trim() ? { fromStepId: mapFromStepId.trim() } : {}),
+              }
+          : undefined;
       const patch: Partial<Omit<FlowGraphStep, 'id'>> = {
         title: title.trim() || undefined,
         kind,
@@ -164,6 +215,12 @@ export function FlowNodeSheetModal(props: {
         conditionExpr: kind === 'condition' ? conditionExpr.trim() || undefined : undefined,
         approvalPrompt: kind === 'approval' ? approvalPrompt.trim() || undefined : undefined,
         answerSpec: kind !== 'condition' && kind !== 'approval' ? answerSpec.trim() || undefined : undefined,
+        mapSource: nextMapSource,
+        mapConcurrency: kind === 'map' ? mapConcurrency : undefined,
+        mapMaxItems: kind === 'map' ? boundedMaxItems : undefined,
+        mapErrorPolicy: kind === 'map' ? mapErrorPolicy : undefined,
+        mapItemRetries: kind === 'map' ? mapItemRetries : undefined,
+        mapOutputKey: kind === 'map' ? mapOutputKey.trim() || undefined : undefined,
         ...(isLoopTarget ? { maxIterations } : {}),
       };
       await props.onApplyOps([{ op: 'update', stepId: step.id, patch }]);
@@ -278,6 +335,9 @@ export function FlowNodeSheetModal(props: {
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
               {tMobile(props.language, 'mobile.flows.latestStepOutput')}
             </Text>
+            {props.stepState.mapProgress ? (
+              <FlowMapProgressSection progress={props.stepState.mapProgress} language={props.language} />
+            ) : null}
             {props.stepState.error ? (
               <View style={[styles.codeBox, { backgroundColor: theme.colors.dangerBg }]}>
                 <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>{props.stepState.error}</Text>
@@ -522,6 +582,277 @@ export function FlowNodeSheetModal(props: {
                   },
                 ]}
               />
+            </View>
+          ) : null}
+
+          {kind === 'map' ? (
+            <View style={{ gap: 10 }}>
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.mapSourceKind')}
+                </Text>
+                <View style={styles.chipRow}>
+                  {(['project_glob', 'upstream_array'] as const).map((srcKind) => {
+                    const active = mapSourceKind === srcKind;
+                    return (
+                      <Pressable
+                        key={srcKind}
+                        disabled={!props.canEdit}
+                        onPress={() => setMapSourceKind(srcKind)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: active ? theme.colors.accent : 'transparent',
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12 }}>
+                          {srcKind === 'project_glob'
+                            ? tMobile(props.language, 'mobile.flows.mapSourceProjectGlob')
+                            : tMobile(props.language, 'mobile.flows.mapSourceUpstreamArray')}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {mapSourceKind === 'project_glob' ? (
+                <>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                      {tMobile(props.language, 'mobile.flows.mapSourceGlob')}
+                    </Text>
+                    <TextInput
+                      editable={props.canEdit}
+                      value={mapGlob}
+                      onChangeText={setMapGlob}
+                      placeholder="**/*.pdf"
+                      placeholderTextColor={theme.colors.muted}
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.colors.surface,
+                          borderColor: theme.colors.fieldBorder,
+                          color: theme.colors.text,
+                          fontFamily: theme.typography.fontMono,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                      {tMobile(props.language, 'mobile.flows.mapSourceBaseDir')}
+                    </Text>
+                    <TextInput
+                      editable={props.canEdit}
+                      value={mapBaseDir}
+                      onChangeText={setMapBaseDir}
+                      placeholder="01-Papers"
+                      placeholderTextColor={theme.colors.muted}
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.colors.surface,
+                          borderColor: theme.colors.fieldBorder,
+                          color: theme.colors.text,
+                        },
+                      ]}
+                    />
+                  </View>
+                </>
+              ) : (
+                <>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                      {tMobile(props.language, 'mobile.flows.mapSourceField')}
+                    </Text>
+                    <TextInput
+                      editable={props.canEdit}
+                      value={mapField}
+                      onChangeText={setMapField}
+                      placeholder="items"
+                      placeholderTextColor={theme.colors.muted}
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.colors.surface,
+                          borderColor: theme.colors.fieldBorder,
+                          color: theme.colors.text,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                      {tMobile(props.language, 'mobile.flows.mapSourceFromStep')}
+                    </Text>
+                    <TextInput
+                      editable={props.canEdit}
+                      value={mapFromStepId}
+                      onChangeText={setMapFromStepId}
+                      placeholder="step_1"
+                      placeholderTextColor={theme.colors.muted}
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.colors.surface,
+                          borderColor: theme.colors.fieldBorder,
+                          color: theme.colors.text,
+                        },
+                      ]}
+                    />
+                  </View>
+                </>
+              )}
+
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.mapConcurrency')}
+                </Text>
+                <View style={styles.chipRow}>
+                  {Array.from(
+                    { length: FLOW_MAP_MAX_CONCURRENCY - FLOW_MAP_MIN_CONCURRENCY + 1 },
+                    (_, i) => FLOW_MAP_MIN_CONCURRENCY + i,
+                  ).map((n) => {
+                    const active = mapConcurrency === n;
+                    return (
+                      <Pressable
+                        key={`conc-${n}`}
+                        disabled={!props.canEdit}
+                        onPress={() => setMapConcurrency(n)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: active ? theme.colors.accent : 'transparent',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? theme.colors.accent : theme.colors.text,
+                            fontSize: 12,
+                            fontVariant: ['tabular-nums'],
+                          }}
+                        >
+                          {`×${n}`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.mapMaxItems')}
+                </Text>
+                <TextInput
+                  editable={props.canEdit}
+                  keyboardType="number-pad"
+                  value={mapMaxItemsText}
+                  onChangeText={setMapMaxItemsText}
+                  placeholder="50"
+                  placeholderTextColor={theme.colors.muted}
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: theme.colors.surface,
+                      borderColor: theme.colors.fieldBorder,
+                      color: theme.colors.text,
+                    },
+                  ]}
+                />
+              </View>
+
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.mapErrorPolicy')}
+                </Text>
+                <View style={styles.chipRow}>
+                  {(['continue_on_error', 'fail_fast'] as const).map((policy) => {
+                    const active = mapErrorPolicy === policy;
+                    return (
+                      <Pressable
+                        key={policy}
+                        disabled={!props.canEdit}
+                        onPress={() => setMapErrorPolicy(policy)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: active ? theme.colors.accent : 'transparent',
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12 }}>
+                          {policy === 'continue_on_error'
+                            ? tMobile(props.language, 'mobile.flows.mapErrorContinue')
+                            : tMobile(props.language, 'mobile.flows.mapErrorFailFast')}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.mapItemRetries')}
+                </Text>
+                <View style={styles.chipRow}>
+                  {Array.from({ length: FLOW_MAP_MAX_ITEM_RETRIES + 1 }, (_, i) => i).map((r) => {
+                    const active = mapItemRetries === r;
+                    return (
+                      <Pressable
+                        key={`retry-${r}`}
+                        disabled={!props.canEdit}
+                        onPress={() => setMapItemRetries(r)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: active ? theme.colors.accent : 'transparent',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? theme.colors.accent : theme.colors.text,
+                            fontSize: 12,
+                            fontVariant: ['tabular-nums'],
+                          }}
+                        >
+                          {String(r)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.mapOutputKey')}
+                </Text>
+                <TextInput
+                  editable={props.canEdit}
+                  value={mapOutputKey}
+                  onChangeText={setMapOutputKey}
+                  placeholder={`${step.id}_items`}
+                  placeholderTextColor={theme.colors.muted}
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: theme.colors.surface,
+                      borderColor: theme.colors.fieldBorder,
+                      color: theme.colors.text,
+                    },
+                  ]}
+                />
+              </View>
             </View>
           ) : null}
 

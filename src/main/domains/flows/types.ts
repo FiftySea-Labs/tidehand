@@ -1,6 +1,13 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { BrowserProfileBinding } from '../../../shared/browser';
-import type { FlowEdge, FlowExecutionMode, FlowGraphLayout, FlowPoint } from '../../../shared/flow-graph';
+import type {
+  FlowEdge,
+  FlowExecutionMode,
+  FlowGraphLayout,
+  FlowMapErrorPolicy,
+  FlowMapSource,
+  FlowPoint,
+} from '../../../shared/flow-graph';
 import type { Data, ExecutorPermissionPolicy, Item, ModelSelection } from '../../../shared/host';
 import type { FlowPreRunGuard } from '../flow-guard';
 
@@ -73,7 +80,7 @@ export type FlowField = {
 export type FlowInputPreset = { id: string; name: string; values: Data };
 export type FlowOutputMode = 'markdown' | 'json' | 'table';
 export type FlowNotifyPolicy = 'always' | 'on_error_only' | 'never';
-export type FlowStepKind = 'instruction' | 'object_call' | 'tool' | 'condition' | 'approval' | 'flow_call';
+export type FlowStepKind = 'instruction' | 'object_call' | 'tool' | 'condition' | 'approval' | 'flow_call' | 'map';
 
 export type FlowStep = {
   id: string;
@@ -94,6 +101,12 @@ export type FlowStep = {
   approvalPrompt?: string;
   answerSpec?: string;
   maxIterations?: number;
+  mapSource?: FlowMapSource;
+  mapConcurrency?: number;
+  mapMaxItems?: number;
+  mapErrorPolicy?: FlowMapErrorPolicy;
+  mapItemRetries?: number;
+  mapOutputKey?: string;
   repeatable?: boolean;
   position?: FlowPoint;
 };

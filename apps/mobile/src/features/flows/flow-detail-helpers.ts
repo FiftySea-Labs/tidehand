@@ -110,6 +110,7 @@ export const STEP_KIND_CHOICES: readonly FlowStepKindShared[] = [
   'condition',
   'approval',
   'flow_call',
+  'map',
 ];
 
 export function resolveFlowEntityStatus(
@@ -193,6 +194,8 @@ export function stepKindLabel(kind: FlowStepKindShared, lang: MobileLanguage): s
       return tMobile(lang, 'mobile.flows.condition');
     case 'approval':
       return tMobile(lang, 'mobile.flows.approval3');
+    case 'map':
+      return tMobile(lang, 'mobile.flows.batchMap');
     default:
       return tMobile(lang, 'mobile.flows.step5');
   }
@@ -261,11 +264,26 @@ export function buildAddStepGraphOps(params: {
       ref: 'new_step',
       kind: params.kind,
       title: `${stepKindLabel(params.kind, params.language)} ${stepNum}`,
-      instruction: tMobile(params.language, 'mobile.flows.describeWhatThisStepShould'),
+      instruction:
+        params.kind === 'map'
+          ? tMobile(params.language, 'mobile.flows.batchMapInstructionDefault', {
+              itemPath: '{{item_path}}',
+              itemIndex: '{{item_index}}',
+              itemTotal: '{{item_total}}',
+            })
+          : tMobile(params.language, 'mobile.flows.describeWhatThisStepShould'),
       required: true,
       ...(params.kind === 'condition' ? { conditionExpr: 'score >= 80' } : {}),
       ...(params.kind === 'approval'
         ? { approvalPrompt: tMobile(params.language, 'mobile.flows.approvalPrompt') }
+        : {}),
+      ...(params.kind === 'map'
+        ? {
+            mapSource: { kind: 'project_glob' as const, glob: '**/*.md' },
+            mapConcurrency: 2,
+            mapMaxItems: 50,
+            mapErrorPolicy: 'continue_on_error' as const,
+          }
         : {}),
     },
     ...(shouldConnect && lastStep

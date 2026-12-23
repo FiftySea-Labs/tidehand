@@ -1,3 +1,4 @@
+import { isSafeFlowMapRelPath } from '../../../shared/flow-graph';
 import type { Data } from '../../../shared/host';
 import { stripUntrustedCheckScriptGuard } from '../flow-guard';
 import type { FlowField, FlowInputPreset } from './types';
@@ -6,6 +7,22 @@ const ABSOLUTE_PATH_RE = /^(?:\/|[a-zA-Z]:[\\/])/;
 
 export function isUnsafePortableGuardPath(rawPath: string): boolean {
   return rawPath.length > 0 && (ABSOLUTE_PATH_RE.test(rawPath) || rawPath.split(/[\\/]/).includes('..'));
+}
+
+export function isUnsafePortableMapSource(rawSource: unknown): boolean {
+  if (!rawSource || typeof rawSource !== 'object' || Array.isArray(rawSource)) return false;
+  const src = rawSource as Record<string, unknown>;
+  if (src.kind !== 'project_glob') return false;
+  if (typeof src.glob !== 'string' || !isSafeFlowMapRelPath(src.glob)) return true;
+  if (
+    src.baseDir !== undefined &&
+    src.baseDir !== null &&
+    src.baseDir !== '' &&
+    (typeof src.baseDir !== 'string' || !isSafeFlowMapRelPath(src.baseDir))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -59,6 +76,7 @@ export function sanitizeFlowDirectoryBindingsForImport(rawFlow: Data): {
   inputFields: unknown;
   inputPresets: unknown;
   preRunGuard: unknown;
+  steps?: unknown;
   warnings: string[];
 } {
   const warnings: string[] = [];
@@ -116,5 +134,22 @@ export function sanitizeFlowDirectoryBindingsForImport(rawFlow: Data): {
     }
   }
 
-  return { inputFields, inputPresets, preRunGuard, warnings };
+  let steps: unknown = undefined;
+  if (Array.isArray(rawFlow.steps)) {
+    let stepsChanged = false;
+    const sanitizedSteps = rawFlow.steps.map((rawStep) => {
+      if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) return rawStep;
+      const step = rawStep as Data;
+      if (step.kind === 'map' && isUnsafePortableMapSource(step.mapSource)) {
+        stepsChanged = true;
+        const stepLabel = typeof step.id === 'string' && step.id.trim() ? step.id.trim() : 'map';
+        warnings.push(`Stripped unsafe project_glob mapSource from imported step "${stepLabel}".`);
+        return { ...step, mapSource: { kind: 'upstream_array' } };
+      }
+      return rawStep;
+    });
+    if (stepsChanged) steps = sanitizedSteps;
+  }
+
+  return { inputFields, inputPresets, preRunGuard, ...(steps !== undefined ? { steps } : {}), warnings };
 }

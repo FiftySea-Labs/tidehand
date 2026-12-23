@@ -12,8 +12,10 @@ export function executeDagFlowWithStreamBridge(params: {
   runs: DagFlowArgs['runs'];
   execution: DagFlowArgs['execution'];
   executeModelStep: DagFlowArgs['executeModelStep'];
+  aclStore?: DagFlowArgs['aclStore'];
+  dataRoot?: DagFlowArgs['dataRoot'];
 }): ReturnType<typeof executeDagFlow> {
-  const { store, runs, execution, executeModelStep } = params;
+  const { store, runs, execution, executeModelStep, aclStore, dataRoot } = params;
   const rawSteps = (
     Array.isArray(execution.prepared.metadata?.allSteps)
       ? execution.prepared.metadata.allSteps
@@ -44,6 +46,8 @@ export function executeDagFlowWithStreamBridge(params: {
     runs,
     execution,
     executeModelStep,
+    aclStore,
+    dataRoot,
     streamHooks: {
       hasStreamedToExecution: (stepId?: string) => (stepId ? streamedStepIds.has(stepId) : hasStreamedText),
       onStepDelta: (event) => {

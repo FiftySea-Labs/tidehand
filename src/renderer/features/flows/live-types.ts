@@ -5,6 +5,8 @@ import type {
   FlowEdge,
   FlowExecutionMode,
   FlowGraphLayout,
+  FlowMapErrorPolicy,
+  FlowMapSource,
   FlowPoint,
   FlowStepKindShared,
 } from '../../../shared/flow-graph';
@@ -54,6 +56,12 @@ export type FlowStep = {
   approvalPrompt?: string;
   answerSpec?: string;
   maxIterations?: number;
+  mapSource?: FlowMapSource;
+  mapConcurrency?: number;
+  mapMaxItems?: number;
+  mapErrorPolicy?: FlowMapErrorPolicy;
+  mapItemRetries?: number;
+  mapOutputKey?: string;
   position?: FlowPoint;
 };
 

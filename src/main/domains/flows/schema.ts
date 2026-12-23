@@ -3,7 +3,12 @@ import { normalizeEntityAvatarConfig, resolveDefaultFlowAvatar } from '@tidehand
 import { normalizeBrowserProfileBinding } from '../../../shared/browser';
 import {
   FLOW_FORMAT_VERSION,
+  FLOW_MAP_MAX_CONCURRENCY,
+  FLOW_MAP_MAX_ITEM_RETRIES,
+  FLOW_MAP_MAX_ITEMS,
+  FLOW_MAP_MIN_CONCURRENCY,
   FLOW_MAX_LOOP_ITERATIONS,
+  isSafeFlowMapRelPath,
   makeEdgeId,
   parseFlowAnswerSpec,
   syncConditionTargetsFromEdges,
@@ -11,6 +16,8 @@ import {
   type FlowEdge,
   type FlowExecutionMode,
   type FlowGraphLayout,
+  type FlowMapErrorPolicy,
+  type FlowMapSource,
   type FlowPoint,
 } from '../../../shared/flow-graph';
 import { HostError, type Data, type ExecutorPermissionPolicy, type Run } from '../../../shared/host';
@@ -356,6 +363,57 @@ function hasNonEmptyField(raw: unknown): boolean {
   return typeof raw === 'string' ? raw.trim().length > 0 : raw !== undefined && raw !== null;
 }
 
+const MAP_OUTPUT_KEY_RE = /^(?!__)[A-Za-z_][A-Za-z0-9_]{0,39}$/;
+
+function readMapSource(raw: unknown, stepId: string, index: number): FlowMapSource | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const src = object(raw, `steps[${index}].mapSource`);
+  if (src.kind === 'upstream_array') {
+    const field = optionalText(src.field, `steps[${index}].mapSource.field`, 80);
+    const fromStepId = optionalText(src.fromStepId, `steps[${index}].mapSource.fromStepId`, 120);
+    return {
+      kind: 'upstream_array',
+      ...(field ? { field } : {}),
+      ...(fromStepId ? { fromStepId } : {}),
+    };
+  }
+  if (src.kind === 'project_glob') {
+    const rawGlob = typeof src.glob === 'string' ? src.glob.trim() : '';
+    if (!isSafeFlowMapRelPath(rawGlob)) {
+      throw new HostError('INVALID_FLOW_STEP', {
+        stepId,
+        field: `steps[${index}].mapSource.glob`,
+        reason:
+          'mapSource.glob must be a relative glob pattern (1..256 chars) with no absolute path, "..", or control characters.',
+      });
+    }
+    let baseDir: string | undefined;
+    if (src.baseDir !== undefined && src.baseDir !== null && src.baseDir !== '') {
+      const rawBase = typeof src.baseDir === 'string' ? src.baseDir.trim() : '';
+      if (!isSafeFlowMapRelPath(rawBase)) {
+        throw new HostError('INVALID_FLOW_STEP', {
+          stepId,
+          field: `steps[${index}].mapSource.baseDir`,
+          reason:
+            'mapSource.baseDir must be a relative path (1..256 chars) with no absolute path, "..", or control characters.',
+        });
+      }
+      baseDir = rawBase.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    }
+    return {
+      kind: 'project_glob',
+      glob: rawGlob.replace(/\\/g, '/'),
+      ...(baseDir ? { baseDir } : {}),
+    };
+  }
+  throw new HostError('INVALID_FLOW_STEP', {
+    stepId,
+    field: `steps[${index}].mapSource.kind`,
+    reason: 'mapSource.kind must be one of: upstream_array, project_glob',
+    allowedValues: ['upstream_array', 'project_glob'],
+  });
+}
+
 export function readSteps(source: unknown, options?: { allowConditionCycles?: boolean; strictKinds?: boolean }) {
   if (!Array.isArray(source) || !source.length || source.length > 40) {
     throw new HostError('INVALID_FIELD', {
@@ -371,6 +429,7 @@ export function readSteps(source: unknown, options?: { allowConditionCycles?: bo
     'condition',
     'approval',
     'flow_call',
+    'map',
   ]);
   const parsed = source.map((item, index): FlowStep => {
     const value = typeof item === 'string' ? { instruction: item } : object(item, `steps[${index}]`);
@@ -382,8 +441,8 @@ export function readSteps(source: unknown, options?: { allowConditionCycles?: bo
       throw new HostError('INVALID_FLOW_STEP', {
         stepId,
         field: `steps[${index}].kind`,
-        reason: 'Step kind must be one of: instruction, object_call, tool, condition, approval, flow_call',
-        allowedValues: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call'],
+        reason: 'Step kind must be one of: instruction, object_call, tool, condition, approval, flow_call, map',
+        allowedValues: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call', 'map'],
       });
     }
     const title = optionalText(value.title, `steps[${index}].title`, 120);
@@ -426,6 +485,24 @@ export function readSteps(source: unknown, options?: { allowConditionCycles?: bo
           field: `steps[${index}].approvalPrompt`,
           reason: `approvalPrompt is only valid on kind="approval" steps (step "${stepId}" has kind="${kind}").`,
         });
+      }
+      if (kind !== 'map') {
+        for (const fieldName of [
+          'mapSource',
+          'mapConcurrency',
+          'mapMaxItems',
+          'mapErrorPolicy',
+          'mapItemRetries',
+          'mapOutputKey',
+        ] as const) {
+          if (hasNonEmptyField(value[fieldName])) {
+            throw new HostError('INVALID_FLOW_STEP', {
+              stepId,
+              field: `steps[${index}].${fieldName}`,
+              reason: `${fieldName} is only valid on kind="map" steps (step "${stepId}" has kind="${kind}").`,
+            });
+          }
+        }
       }
     }
     const targetBotId =
@@ -477,6 +554,82 @@ export function readSteps(source: unknown, options?: { allowConditionCycles?: bo
       }
       maxIterations = value.maxIterations;
     }
+    let mapSource: FlowMapSource | undefined;
+    let mapConcurrency: number | undefined;
+    let mapMaxItems: number | undefined;
+    let mapErrorPolicy: FlowMapErrorPolicy | undefined;
+    let mapItemRetries: number | undefined;
+    let mapOutputKey: string | undefined;
+    if (kind === 'map') {
+      mapSource = readMapSource(value.mapSource, stepId, index) ?? { kind: 'upstream_array' };
+      if (value.mapConcurrency !== undefined && value.mapConcurrency !== null) {
+        if (
+          typeof value.mapConcurrency !== 'number' ||
+          !Number.isInteger(value.mapConcurrency) ||
+          value.mapConcurrency < FLOW_MAP_MIN_CONCURRENCY ||
+          value.mapConcurrency > FLOW_MAP_MAX_CONCURRENCY
+        ) {
+          throw new HostError('INVALID_FLOW_STEP', {
+            stepId,
+            field: `steps[${index}].mapConcurrency`,
+            reason: `mapConcurrency must be an integer between ${FLOW_MAP_MIN_CONCURRENCY} and ${FLOW_MAP_MAX_CONCURRENCY}.`,
+          });
+        }
+        mapConcurrency = value.mapConcurrency;
+      }
+      if (value.mapMaxItems !== undefined && value.mapMaxItems !== null) {
+        if (
+          typeof value.mapMaxItems !== 'number' ||
+          !Number.isInteger(value.mapMaxItems) ||
+          value.mapMaxItems < 1 ||
+          value.mapMaxItems > FLOW_MAP_MAX_ITEMS
+        ) {
+          throw new HostError('INVALID_FLOW_STEP', {
+            stepId,
+            field: `steps[${index}].mapMaxItems`,
+            reason: `mapMaxItems must be an integer between 1 and ${FLOW_MAP_MAX_ITEMS}.`,
+          });
+        }
+        mapMaxItems = value.mapMaxItems;
+      }
+      if (value.mapErrorPolicy !== undefined && value.mapErrorPolicy !== null && value.mapErrorPolicy !== '') {
+        if (value.mapErrorPolicy !== 'continue_on_error' && value.mapErrorPolicy !== 'fail_fast') {
+          throw new HostError('INVALID_FLOW_STEP', {
+            stepId,
+            field: `steps[${index}].mapErrorPolicy`,
+            reason: 'mapErrorPolicy must be one of: continue_on_error, fail_fast',
+            allowedValues: ['continue_on_error', 'fail_fast'],
+          });
+        }
+        mapErrorPolicy = value.mapErrorPolicy;
+      }
+      if (value.mapItemRetries !== undefined && value.mapItemRetries !== null) {
+        if (
+          typeof value.mapItemRetries !== 'number' ||
+          !Number.isInteger(value.mapItemRetries) ||
+          value.mapItemRetries < 0 ||
+          value.mapItemRetries > FLOW_MAP_MAX_ITEM_RETRIES
+        ) {
+          throw new HostError('INVALID_FLOW_STEP', {
+            stepId,
+            field: `steps[${index}].mapItemRetries`,
+            reason: `mapItemRetries must be an integer between 0 and ${FLOW_MAP_MAX_ITEM_RETRIES}.`,
+          });
+        }
+        mapItemRetries = value.mapItemRetries;
+      }
+      const rawOutputKey = optionalText(value.mapOutputKey, `steps[${index}].mapOutputKey`, 40);
+      if (rawOutputKey) {
+        if (!MAP_OUTPUT_KEY_RE.test(rawOutputKey)) {
+          throw new HostError('INVALID_FLOW_STEP', {
+            stepId,
+            field: `steps[${index}].mapOutputKey`,
+            reason: 'mapOutputKey must be a valid identifier (letters, digits, underscores, not starting with "__").',
+          });
+        }
+        mapOutputKey = rawOutputKey;
+      }
+    }
     let position: FlowPoint | undefined;
     if (value.position !== undefined && value.position !== null) {
       const posObj = object(value.position, `steps[${index}].position`);
@@ -511,6 +664,12 @@ export function readSteps(source: unknown, options?: { allowConditionCycles?: bo
       ...(approvalPrompt ? { approvalPrompt } : {}),
       ...(answerSpec ? { answerSpec } : {}),
       ...(maxIterations !== undefined ? { maxIterations } : {}),
+      ...(mapSource ? { mapSource } : {}),
+      ...(mapConcurrency !== undefined ? { mapConcurrency } : {}),
+      ...(mapMaxItems !== undefined ? { mapMaxItems } : {}),
+      ...(mapErrorPolicy ? { mapErrorPolicy } : {}),
+      ...(mapItemRetries !== undefined ? { mapItemRetries } : {}),
+      ...(mapOutputKey ? { mapOutputKey } : {}),
       ...(value.repeatable === true ? { repeatable: true } : {}),
       ...(position ? { position } : {}),
     };
@@ -777,6 +936,12 @@ export function validateFlowDefinition(
     : fallback && Object.hasOwn(fallback, 'executionMode')
       ? normalizeExecutionMode(fallback.executionMode)
       : previous?.executionMode;
+  if (executionMode === 'single_turn' && syncedSteps.some((s) => s.kind === 'map')) {
+    throw new HostError('INVALID_FLOW_STEP', {
+      field: 'executionMode',
+      reason: 'Steps with kind="map" require DAG execution mode and are not allowed under executionMode="single_turn".',
+    });
+  }
   const paused = Object.hasOwn(source, 'paused')
     ? source.paused === true
     : fallback && Object.hasOwn(fallback, 'paused')
@@ -832,7 +997,9 @@ export function formatFlowStepLines(steps: readonly FlowStep[]): string[] {
               ? ` (flow_request_approval stepId=${step.id}${step.approvalPrompt ? `, prompt=${step.approvalPrompt}` : ''})`
               : step.kind === 'condition'
                 ? ` (condition${step.conditionExpr ? `: ${step.conditionExpr}` : ''}${step.onTrueStepId ? ` -> true:${step.onTrueStepId}` : ''}${step.onFalseStepId ? ` -> false:${step.onFalseStepId}` : ''})`
-                : '';
+                : step.kind === 'map'
+                  ? ` (map stepId=${step.id}, source=${step.mapSource?.kind === 'project_glob' ? `project_glob:${step.mapSource.glob}` : 'upstream_array'})`
+                  : '';
     return `${index + 1}. [id=${step.id}] ${tag}${step.instruction}${suffix}`;
   });
 }

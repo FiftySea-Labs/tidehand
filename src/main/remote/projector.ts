@@ -1,6 +1,13 @@
 import { basename } from 'node:path';
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
 import { redactOutboundText } from '../channels/redact';
+import {
+  compactStepResultsForDetail,
+  projectDagStepsEventPayload,
+  projectMapProgressCountsOnly,
+  projectSubagentMeta,
+  stripMapProgressItemsFromResult,
+} from './projector-map-helpers';
 import { projectRemoteControlActionRow } from './control-action-projection';
 
 /**
@@ -461,12 +468,14 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
     for (const [stepId, entry] of Object.entries(raw.stepResults as Record<string, unknown>)) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       const item = entry as Record<string, unknown>;
+      const mapProgress = projectMapProgressCountsOnly(item.mapProgress);
       compactSteps[stepId] = {
         ...(item.status !== undefined ? { status: item.status } : {}),
         ...(item.startedAt !== undefined ? { startedAt: item.startedAt } : {}),
         ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
         ...(typeof item.durationMs === 'number' ? { durationMs: item.durationMs } : {}),
         ...(typeof item.error === 'string' ? { error: truncateSanitizedText(item.error, 240) } : {}),
+        ...(mapProgress ? { mapProgress } : {}),
       };
     }
     compact.stepResults = compactSteps;
@@ -584,36 +593,10 @@ const RUN_DETAIL_STEP_NOTES_TIER1_MAX_CHARS = 600;
 const RUN_DETAIL_STEP_NOTES_TIER2_MAX_ITEMS = 20;
 const RUN_DETAIL_STEP_NOTES_TIER2_MAX_CHARS = 240;
 
-function projectSubagentMeta(raw: unknown): unknown {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  if (typeof rec.subagentId !== 'string' || typeof rec.childRunId !== 'string' || typeof rec.role !== 'string') {
-    return undefined;
-  }
-  return {
-    subagentId: rec.subagentId,
-    ...(typeof rec.batchId === 'string' ? { batchId: rec.batchId } : {}),
-    childRunId: rec.childRunId,
-    role: truncateSanitizedText(rec.role, 80),
-    ...(typeof rec.preset === 'string' ? { preset: rec.preset } : {}),
-    ...(typeof rec.toolProfile === 'string' ? { toolProfile: rec.toolProfile } : {}),
-    ...(typeof rec.mode === 'string' ? { mode: rec.mode } : {}),
-    ...(typeof rec.readOnly === 'boolean' ? { readOnly: rec.readOnly } : {}),
-    ...(typeof rec.maxSteps === 'number' ? { maxSteps: rec.maxSteps } : {}),
-    ...(typeof rec.stepsCount === 'number' ? { stepsCount: rec.stepsCount } : {}),
-    ...(typeof rec.modelId === 'string' ? { modelId: truncateSanitizedText(rec.modelId, 120) } : {}),
-    ...(typeof rec.latestActivity === 'string'
-      ? { latestActivity: truncateSanitizedText(rec.latestActivity, 240) }
-      : {}),
-    ...(rec.stepLimitReached === true ? { stepLimitReached: true } : {}),
-    ...(rec.timedOut === true ? { timedOut: true } : {}),
-  };
-}
-
 function projectRunStepMetadataOnly(step: unknown): unknown {
   if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
   const raw = step as Record<string, unknown>;
-  const subagent = projectSubagentMeta(raw.subagent);
+  const subagent = projectSubagentMeta(raw.subagent, truncateSanitizedText);
   return {
     ...(raw.id !== undefined ? { id: raw.id } : {}),
     ...(raw.kind !== undefined ? { kind: raw.kind } : {}),
@@ -688,22 +671,18 @@ export function projectRunDetail(raw: unknown): unknown {
   }
   if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
 
+  projected.result = stripMapProgressItemsFromResult(projected.result);
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
   if (projected.result && typeof projected.result === 'object' && !Array.isArray(projected.result)) {
     const res = projected.result as Record<string, unknown>;
     if (res.stepResults && typeof res.stepResults === 'object' && !Array.isArray(res.stepResults)) {
-      const nextStepResults: Record<string, unknown> = {};
-      for (const [stepId, entry] of Object.entries(res.stepResults as Record<string, unknown>)) {
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-          nextStepResults[stepId] = entry;
-          continue;
-        }
-        const item = { ...(entry as Record<string, unknown>) };
-        if (typeof item.output === 'string' && item.output.length > RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS) {
-          item.output = `${item.output.slice(0, RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS)}…`;
-        }
-        nextStepResults[stepId] = item;
-      }
-      projected.result = { ...res, stepResults: nextStepResults };
+      projected.result = {
+        ...res,
+        stepResults: compactStepResultsForDetail(
+          res.stepResults as Record<string, unknown>,
+          RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS,
+        ),
+      };
     }
   }
   if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
@@ -757,6 +736,27 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
 
   if ((action === 'runs.list' || action === 'flows.history') && Array.isArray(value)) {
     return value.map((item) => projectRunSummary(item));
+  }
+
+  if (action === 'runs.events') {
+    if (Array.isArray(value)) {
+      return value.map((ev) => {
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return sanitizeGenericValue(ev);
+        const rec = sanitizeGenericValue(ev) as Record<string, unknown>;
+        if (
+          rec.payload &&
+          typeof rec.payload === 'object' &&
+          !Array.isArray(rec.payload) &&
+          'stepResults' in rec.payload
+        ) {
+          return { ...rec, payload: projectDagStepsEventPayload(rec.payload as Record<string, unknown>) };
+        }
+        return rec;
+      });
+    }
+    if (value && typeof value === 'object' && 'stepResults' in (value as Record<string, unknown>)) {
+      return projectDagStepsEventPayload(sanitizeGenericValue(value) as Record<string, unknown>);
+    }
   }
 
   if (action === 'runs.get' && value && typeof value === 'object' && !Array.isArray(value)) {

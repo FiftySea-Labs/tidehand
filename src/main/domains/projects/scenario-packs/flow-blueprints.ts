@@ -1,4 +1,15 @@
-import { FLOW_FORMAT_VERSION, type FlowEdge } from '../../../../shared/flow-graph';
+import {
+  FLOW_FORMAT_VERSION,
+  FLOW_MAP_MAX_CONCURRENCY,
+  FLOW_MAP_MAX_ITEM_RETRIES,
+  FLOW_MAP_MAX_ITEMS,
+  FLOW_MAP_MIN_CONCURRENCY,
+  isSafeFlowMapRelPath,
+  parseFlowAnswerSpec,
+  type FlowEdge,
+  type FlowMapErrorPolicy,
+  type FlowMapSource,
+} from '../../../../shared/flow-graph';
 import { HostError, type Item, type Store } from '../../../../shared/host';
 import type { ProjectRecord } from '../../../../shared/projects';
 import type {
@@ -19,7 +30,64 @@ const MAX_FLOW_EDGES = 48;
 const MAX_FLOW_INPUT_FIELDS = 16;
 const SAFE_FLOW_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const SAFE_STEP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
-const VALID_STEP_KINDS = new Set<ScenarioPackFlowStepBlueprint['kind']>(['instruction', 'condition', 'approval']);
+const VALID_STEP_KINDS = new Set<ScenarioPackFlowStepBlueprint['kind']>([
+  'instruction',
+  'condition',
+  'approval',
+  'map',
+]);
+const SAFE_MAP_OUTPUT_KEY_RE = /^(?!__)[A-Za-z_][A-Za-z0-9_]{0,39}$/;
+
+function sanitizeBlueprintMapSource(raw: unknown, fieldPath: string): FlowMapSource {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { kind: 'upstream_array' };
+  }
+  const src = raw as Record<string, unknown>;
+  if (src.kind === 'upstream_array') {
+    const field =
+      typeof src.field === 'string' && src.field.trim()
+        ? redactInlineSecrets(src.field.trim()).slice(0, 80)
+        : undefined;
+    const fromStepId =
+      typeof src.fromStepId === 'string' && SAFE_STEP_ID_RE.test(src.fromStepId.trim())
+        ? src.fromStepId.trim()
+        : undefined;
+    return {
+      kind: 'upstream_array',
+      ...(field ? { field } : {}),
+      ...(fromStepId ? { fromStepId } : {}),
+    };
+  }
+  if (src.kind === 'project_glob') {
+    const rawGlob = typeof src.glob === 'string' ? src.glob.trim() : '';
+    if (!isSafeFlowMapRelPath(rawGlob)) {
+      throw new HostError('INVALID_FIELD', {
+        field: `${fieldPath}.mapSource.glob`,
+        reason: 'mapSource.glob must be a safe relative glob pattern (1..256 chars) without ".." or absolute path.',
+      });
+    }
+    let baseDir: string | undefined;
+    if (src.baseDir !== undefined && src.baseDir !== null && src.baseDir !== '') {
+      const rawBase = typeof src.baseDir === 'string' ? src.baseDir.trim() : '';
+      if (!isSafeFlowMapRelPath(rawBase)) {
+        throw new HostError('INVALID_FIELD', {
+          field: `${fieldPath}.mapSource.baseDir`,
+          reason: 'mapSource.baseDir must be a safe relative path (1..256 chars) without ".." or absolute path.',
+        });
+      }
+      baseDir = rawBase.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    }
+    return {
+      kind: 'project_glob',
+      glob: rawGlob.replace(/\\/g, '/'),
+      ...(baseDir ? { baseDir } : {}),
+    };
+  }
+  throw new HostError('INVALID_FIELD', {
+    field: `${fieldPath}.mapSource.kind`,
+    reason: 'Unsupported mapSource kind.',
+  });
+}
 const VALID_EDGE_BRANCHES = new Set<NonNullable<ScenarioPackFlowEdgeBlueprint['branch']>>(['yes', 'no']);
 const VALID_FIELD_TYPES = new Set<ScenarioPackFlowInputFieldBlueprint['type']>([
   'text',
@@ -164,6 +232,59 @@ export function validateImportFlowBlueprints(
         }
         onFalseStepId = s.onFalseStepId.trim();
       }
+      let answerSpec: string | undefined;
+      if (typeof s.answerSpec === 'string' && s.answerSpec.trim()) {
+        const cleanedSpec = redactInlineSecrets(s.answerSpec.trim()).slice(0, 2000);
+        const parsedSpec = parseFlowAnswerSpec(cleanedSpec);
+        if (parsedSpec.problems.length > 0) {
+          throw new HostError('INVALID_FIELD', {
+            field: `${fieldPrefix}.${key}.steps.${sid}.answerSpec`,
+            reason: parsedSpec.problems[0]!.message,
+          });
+        }
+        answerSpec = cleanedSpec;
+      }
+      let mapFields: Partial<ScenarioPackFlowStepBlueprint> = {};
+      if (kind === 'map') {
+        const mapSource = sanitizeBlueprintMapSource(s.mapSource, `${fieldPrefix}.${key}.steps.${sid}`);
+        const mapConcurrency =
+          typeof s.mapConcurrency === 'number' && Number.isInteger(s.mapConcurrency)
+            ? Math.max(FLOW_MAP_MIN_CONCURRENCY, Math.min(FLOW_MAP_MAX_CONCURRENCY, s.mapConcurrency))
+            : undefined;
+        const mapMaxItems =
+          typeof s.mapMaxItems === 'number' && Number.isInteger(s.mapMaxItems)
+            ? Math.max(1, Math.min(FLOW_MAP_MAX_ITEMS, s.mapMaxItems))
+            : undefined;
+        const mapErrorPolicy: FlowMapErrorPolicy | undefined =
+          s.mapErrorPolicy === 'fail_fast'
+            ? 'fail_fast'
+            : s.mapErrorPolicy === 'continue_on_error'
+              ? 'continue_on_error'
+              : undefined;
+        const mapItemRetries =
+          typeof s.mapItemRetries === 'number' && Number.isInteger(s.mapItemRetries)
+            ? Math.max(0, Math.min(FLOW_MAP_MAX_ITEM_RETRIES, s.mapItemRetries))
+            : undefined;
+        let mapOutputKey: string | undefined;
+        if (typeof s.mapOutputKey === 'string' && s.mapOutputKey.trim()) {
+          const cleanKey = s.mapOutputKey.trim();
+          if (!SAFE_MAP_OUTPUT_KEY_RE.test(cleanKey)) {
+            throw new HostError('INVALID_FIELD', {
+              field: `${fieldPrefix}.${key}.steps.${sid}.mapOutputKey`,
+              reason: 'Invalid mapOutputKey identifier.',
+            });
+          }
+          mapOutputKey = cleanKey;
+        }
+        mapFields = {
+          mapSource,
+          ...(mapConcurrency !== undefined ? { mapConcurrency } : {}),
+          ...(mapMaxItems !== undefined ? { mapMaxItems } : {}),
+          ...(mapErrorPolicy ? { mapErrorPolicy } : {}),
+          ...(mapItemRetries !== undefined ? { mapItemRetries } : {}),
+          ...(mapOutputKey ? { mapOutputKey } : {}),
+        };
+      }
       const stepObj: ScenarioPackFlowStepBlueprint = {
         id: sid,
         ...(typeof s.title === 'string' && s.title.trim()
@@ -180,10 +301,12 @@ export function validateImportFlowBlueprints(
         ...(kind === 'approval' && typeof s.approvalPrompt === 'string' && s.approvalPrompt.trim()
           ? { approvalPrompt: redactInlineSecrets(s.approvalPrompt.trim()).slice(0, 400) }
           : {}),
+        ...(answerSpec ? { answerSpec } : {}),
         ...(typeof s.maxIterations === 'number' && Number.isInteger(s.maxIterations)
           ? { maxIterations: Math.max(1, Math.min(5, s.maxIterations)) }
           : {}),
         ...(s.repeatable === true ? { repeatable: true } : {}),
+        ...mapFields,
       };
       seenStepIds.add(sid);
       stepKindById.set(sid, kind);
@@ -276,6 +399,12 @@ export function validateImportFlowBlueprints(
 
     const executionMode =
       obj.executionMode === 'dag' ? 'dag' : obj.executionMode === 'single_turn' ? 'single_turn' : undefined;
+    if (executionMode === 'single_turn' && steps.some((s) => s.kind === 'map')) {
+      throw new HostError('INVALID_FIELD', {
+        field: `${fieldPrefix}.${key}.executionMode`,
+        reason: 'Flow blueprints containing kind="map" steps cannot use executionMode="single_turn".',
+      });
+    }
 
     // Validate directed graph cycles: reject all cycles in single_turn mode, and reject unguarded cycles in DAG mode.
     const adjacency = new Map<string, string[]>();
@@ -434,8 +563,52 @@ export function exportSanitizedPackFlows(
     for (const s of (flow.steps ?? []).slice(0, MAX_FLOW_STEPS)) {
       if (!SAFE_STEP_ID_RE.test(s.id)) continue;
       const kind: ScenarioPackFlowStepBlueprint['kind'] =
-        s.kind === 'condition' || s.kind === 'approval' ? s.kind : 'instruction';
+        s.kind === 'condition' || s.kind === 'approval' || s.kind === 'map' ? s.kind : 'instruction';
       keptStepIds.add(s.id);
+      let sanitizedMap: Partial<ScenarioPackFlowStepBlueprint> = {};
+      if (kind === 'map') {
+        const safeSource: FlowMapSource =
+          s.mapSource?.kind === 'project_glob' &&
+          isSafeFlowMapRelPath(s.mapSource.glob) &&
+          (!s.mapSource.baseDir || isSafeFlowMapRelPath(s.mapSource.baseDir))
+            ? {
+                kind: 'project_glob',
+                glob: s.mapSource.glob.replace(/\\/g, '/'),
+                ...(s.mapSource.baseDir ? { baseDir: s.mapSource.baseDir.replace(/\\/g, '/') } : {}),
+              }
+            : {
+                kind: 'upstream_array',
+                ...(s.mapSource?.kind === 'upstream_array' && s.mapSource.field
+                  ? { field: redactInlineSecrets(s.mapSource.field).slice(0, 80) }
+                  : {}),
+                ...(s.mapSource?.kind === 'upstream_array' &&
+                s.mapSource.fromStepId &&
+                SAFE_STEP_ID_RE.test(s.mapSource.fromStepId)
+                  ? { fromStepId: s.mapSource.fromStepId }
+                  : {}),
+              };
+        sanitizedMap = {
+          mapSource: safeSource,
+          ...(typeof s.mapConcurrency === 'number'
+            ? {
+                mapConcurrency: Math.max(
+                  FLOW_MAP_MIN_CONCURRENCY,
+                  Math.min(FLOW_MAP_MAX_CONCURRENCY, s.mapConcurrency),
+                ),
+              }
+            : {}),
+          ...(typeof s.mapMaxItems === 'number'
+            ? { mapMaxItems: Math.max(1, Math.min(FLOW_MAP_MAX_ITEMS, s.mapMaxItems)) }
+            : {}),
+          ...(s.mapErrorPolicy === 'fail_fast' || s.mapErrorPolicy === 'continue_on_error'
+            ? { mapErrorPolicy: s.mapErrorPolicy }
+            : {}),
+          ...(typeof s.mapItemRetries === 'number'
+            ? { mapItemRetries: Math.max(0, Math.min(FLOW_MAP_MAX_ITEM_RETRIES, s.mapItemRetries)) }
+            : {}),
+          ...(s.mapOutputKey && SAFE_MAP_OUTPUT_KEY_RE.test(s.mapOutputKey) ? { mapOutputKey: s.mapOutputKey } : {}),
+        };
+      }
       steps.push({
         id: s.id,
         ...(s.title ? { title: redactInlineSecrets(s.title).slice(0, 120) } : {}),
@@ -446,8 +619,10 @@ export function exportSanitizedPackFlows(
         ...(s.onTrueStepId && SAFE_STEP_ID_RE.test(s.onTrueStepId) ? { onTrueStepId: s.onTrueStepId } : {}),
         ...(s.onFalseStepId && SAFE_STEP_ID_RE.test(s.onFalseStepId) ? { onFalseStepId: s.onFalseStepId } : {}),
         ...(s.approvalPrompt ? { approvalPrompt: redactInlineSecrets(s.approvalPrompt).slice(0, 400) } : {}),
+        ...(s.answerSpec ? { answerSpec: redactInlineSecrets(s.answerSpec).slice(0, 2000) } : {}),
         ...(typeof s.maxIterations === 'number' ? { maxIterations: Math.max(1, Math.min(5, s.maxIterations)) } : {}),
         ...(s.repeatable ? { repeatable: true } : {}),
+        ...sanitizedMap,
       });
     }
     if (steps.length === 0) continue;
@@ -554,8 +729,15 @@ export function materializeScenarioPackFlows(params: {
       ...(s.onTrueStepId ? { onTrueStepId: s.onTrueStepId } : {}),
       ...(s.onFalseStepId ? { onFalseStepId: s.onFalseStepId } : {}),
       ...(s.approvalPrompt ? { approvalPrompt: s.approvalPrompt } : {}),
+      ...(s.answerSpec ? { answerSpec: s.answerSpec } : {}),
       ...(typeof s.maxIterations === 'number' ? { maxIterations: s.maxIterations } : {}),
       ...(s.repeatable ? { repeatable: true } : {}),
+      ...(s.kind === 'map' && s.mapSource ? { mapSource: s.mapSource } : {}),
+      ...(s.kind === 'map' && typeof s.mapConcurrency === 'number' ? { mapConcurrency: s.mapConcurrency } : {}),
+      ...(s.kind === 'map' && typeof s.mapMaxItems === 'number' ? { mapMaxItems: s.mapMaxItems } : {}),
+      ...(s.kind === 'map' && s.mapErrorPolicy ? { mapErrorPolicy: s.mapErrorPolicy } : {}),
+      ...(s.kind === 'map' && typeof s.mapItemRetries === 'number' ? { mapItemRetries: s.mapItemRetries } : {}),
+      ...(s.kind === 'map' && s.mapOutputKey ? { mapOutputKey: s.mapOutputKey } : {}),
     }));
 
     const edges: FlowEdge[] | undefined =
@@ -588,7 +770,9 @@ export function materializeScenarioPackFlows(params: {
       output: bp.output ?? 'Clean structured Markdown deliverable saved or summarized for the project.',
       completion: bp.completion ?? 'All required steps complete and verified against project files.',
       outputMode: bp.outputMode ?? 'markdown',
-      executionMode: bp.executionMode ?? (edges && edges.length > 0 ? 'dag' : 'single_turn'),
+      executionMode:
+        bp.executionMode ??
+        (steps.some((s) => s.kind === 'map') || (edges && edges.length > 0) ? 'dag' : 'single_turn'),
       ...(edges ? { edges } : {}),
       workspacePath: params.project.rootPath,
       allowShell: false,

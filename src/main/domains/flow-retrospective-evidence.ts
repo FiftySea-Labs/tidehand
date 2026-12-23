@@ -49,10 +49,25 @@ function summarizeStepResultsForEvidence(raw: unknown): Record<string, unknown> 
     const isFailed = status === 'failed' || status === 'unknown';
     const rawError = typeof rec.error === 'string' ? rec.error : undefined;
     const rawOutput = typeof rec.output === 'string' ? rec.output : undefined;
+    const rawMapProgress =
+      rec.mapProgress && typeof rec.mapProgress === 'object' && !Array.isArray(rec.mapProgress)
+        ? (rec.mapProgress as Record<string, unknown>)
+        : undefined;
+    const mapProgressSummary = rawMapProgress
+      ? {
+          total: typeof rawMapProgress.total === 'number' ? rawMapProgress.total : 0,
+          completed: typeof rawMapProgress.completed === 'number' ? rawMapProgress.completed : 0,
+          succeeded: typeof rawMapProgress.succeeded === 'number' ? rawMapProgress.succeeded : 0,
+          failed: typeof rawMapProgress.failed === 'number' ? rawMapProgress.failed : 0,
+          skipped: typeof rawMapProgress.skipped === 'number' ? rawMapProgress.skipped : 0,
+          ...(typeof rawMapProgress.errorPolicy === 'string' ? { errorPolicy: rawMapProgress.errorPolicy } : {}),
+        }
+      : undefined;
     summary[stepId] = {
       status,
       ...(typeof rec.required === 'boolean' ? { required: rec.required } : {}),
       ...(typeof rec.branch === 'string' ? { branch: rec.branch } : {}),
+      ...(mapProgressSummary ? { mapProgress: mapProgressSummary } : {}),
       ...(rawError ? { error: redactText(rawError, 200) } : {}),
       ...(isFailed && rawOutput?.trim() ? { outputExcerpt: redactText(rawOutput.trim(), 200) } : {}),
     };

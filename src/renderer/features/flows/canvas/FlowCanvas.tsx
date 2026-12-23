@@ -2,6 +2,8 @@ import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../../ui/reactivity';
 import {
+  FLOW_MAP_DEFAULT_CONCURRENCY,
+  FLOW_MAP_DEFAULT_MAX_ITEMS,
   FLOW_NODE_HEIGHT,
   FLOW_NODE_WIDTH,
   computeAutoLayout,
@@ -51,6 +53,7 @@ function kindIcon(kind?: FlowStepKindShared): IconName {
     case 'approval':
       return 'shield';
     case 'flow_call':
+    case 'map':
       return 'layers';
     default:
       return 'sparkles';
@@ -385,6 +388,7 @@ export function FlowCanvas(props: {
       condition: t('desktop.flows.condition'),
       approval: t('desktop.flows.humanApproval'),
       flow_call: t('desktop.flows.subFlow'),
+      map: t('desktop.flows.batchMap'),
     };
     const defaultInstructions: Record<FlowStepKindShared, string> = {
       instruction: t('desktop.flows.processTheInputAndProduce'),
@@ -393,6 +397,11 @@ export function FlowCanvas(props: {
       condition: t('desktop.flows.evaluateConditionAndRouteYes'),
       approval: t('desktop.flows.waitForHumanApprovalBefore'),
       flow_call: t('desktop.flows.runTheLinkedSubFlow'),
+      map: t('desktop.flows.batchMapInstructionDefault', {
+        itemPath: '{{item_path}}',
+        itemIndex: '{{item_index}}',
+        itemTotal: '{{item_total}}',
+      }),
     };
 
     const newStep: FlowStep = {
@@ -403,6 +412,14 @@ export function FlowCanvas(props: {
       required: true,
       ...(kind === 'condition' ? { conditionExpr: 'score >= 80' } : {}),
       ...(kind === 'approval' ? { approvalPrompt: t('desktop.flows.approveContinuingThisFlow') } : {}),
+      ...(kind === 'map'
+        ? {
+            mapSource: { kind: 'project_glob' as const, glob: '**/*.md' },
+            mapConcurrency: FLOW_MAP_DEFAULT_CONCURRENCY,
+            mapMaxItems: FLOW_MAP_DEFAULT_MAX_ITEMS,
+            mapErrorPolicy: 'continue_on_error' as const,
+          }
+        : {}),
       position: basePos,
     };
     const nextSteps = [...steps(), newStep];
@@ -671,6 +688,7 @@ export function FlowCanvas(props: {
     { kind: 'condition', label: t('desktop.flows.conditionBranch') },
     { kind: 'approval', label: t('desktop.flows.humanApproval2') },
     { kind: 'flow_call', label: t('desktop.flows.subFlow2') },
+    { kind: 'map', label: t('desktop.flows.batchMap') },
   ];
 
   const [liveNow, setLiveNow] = createSignal(Date.now());
@@ -916,9 +934,16 @@ export function FlowCanvas(props: {
             const state = () => props.stepResults?.[step().id];
             const status = () => state()?.status;
             const badge = () => stepStatusLabel(status(), t);
+            const mapProgress = () => state()?.mapProgress;
             const dualPorts = () => hasDualBranchPorts(step().kind);
             const fieldCount = () => parseFlowAnswerSpec(step().answerSpec).fields.length;
             const isDeterministic = () => step().kind === 'condition' && parseFlowCheck(step().conditionExpr) !== null;
+            const mapTag = () => {
+              if (step().kind !== 'map') return undefined;
+              const src = step().mapSource;
+              if (src?.kind === 'project_glob') return src.glob;
+              return src?.field ? `${src.field}[]` : 'JSON[]';
+            };
             const pos = () => step().position ?? { x: 64, y: 64 };
 
             return (
@@ -945,7 +970,15 @@ export function FlowCanvas(props: {
                     <Icon name={kindIcon(step().kind)} />
                   </span>
                   <span class="flow-node-title">{step().title || step().id}</span>
-                  <Show when={badge()}>
+                  <Show when={mapProgress()}>
+                    {(mp) => (
+                      <span class={['flow-node-status', 'is-tabular', status() ? `is-${status()}` : '']}>
+                        {mp().completed} / {mp().total}
+                        {mp().failed > 0 ? ` · ${t('desktop.flows.mapProgressFailed', { failed: mp().failed })}` : ''}
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={!mapProgress() && badge()}>
                     {(label) => (
                       <span class={['flow-node-status', status() ? `is-${status()}` : '']}>
                         {label()}
@@ -977,8 +1010,14 @@ export function FlowCanvas(props: {
                       : step().instruction}
                 </p>
 
-                <Show when={isDeterministic() || fieldCount() > 0 || !step().required}>
+                <Show when={isDeterministic() || fieldCount() > 0 || !step().required || step().kind === 'map'}>
                   <div class="flow-node-meta">
+                    <Show when={step().kind === 'map'}>
+                      <span class="flow-node-tag is-tabular">
+                        ×{step().mapConcurrency ?? FLOW_MAP_DEFAULT_CONCURRENCY}
+                      </span>
+                      <Show when={mapTag()}>{(tag) => <span class="flow-node-tag">{tag()}</span>}</Show>
+                    </Show>
                     <Show when={isDeterministic()}>
                       <span class="flow-node-tag">{t('desktop.flows.0TokenCheck')}</span>
                     </Show>

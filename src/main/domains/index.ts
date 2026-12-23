@@ -1151,6 +1151,6 @@ export function createDomains(
     approveNativeTool: tools.approveNativeTool,
     controlActions,
     executeDagFlow: (execution, executeModelStep) =>
-      executeDagFlowWithStreamBridge({ store, runs, execution, executeModelStep }),
+      executeDagFlowWithStreamBridge({ store, runs, execution, executeModelStep, aclStore, dataRoot: root }),
   };
 }

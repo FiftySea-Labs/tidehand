@@ -18,6 +18,7 @@ import { ModelPickerModal } from '../../../../src/components/BotModals';
 import { FlowUnattendedBlockedBanner } from '../../../../src/components/flow-detail/FlowUnattendedBlockedBanner';
 import type { MobileModelCatalog } from '../../../../src/features/bots/botChatStore';
 import { FlowStructuredResultView } from '../../../../src/components/FlowStructuredResult';
+import { FlowMapProgressSection } from '../../../../src/components/FlowMapProgressSection';
 import { KeyboardAwareBottomSheet } from '../../../../src/components/KeyboardAwareBottomSheet';
 import { confirmMobileTrustedMode } from '../../../../src/components/PermissionPolicyPicker';
 import { Reicon } from '../../../../src/components/Reicon';
@@ -741,17 +742,24 @@ export default function FlowRunDetailScreen() {
                       {`${idx + 1}. ${step.title?.trim() || step.id}`}
                     </Text>
                     <Text style={{ color: toneColor, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
-                      {st ? formatFlowRunStatusLabel(st.status, language) : tMobile(language, 'mobile.flows.pending')}
+                      {st?.mapProgress
+                        ? `${st.mapProgress.completed} / ${st.mapProgress.total}`
+                        : st
+                          ? formatFlowRunStatusLabel(st.status, language)
+                          : tMobile(language, 'mobile.flows.pending')}
                       {st?.durationMs !== undefined ? ` · ${Math.max(1, Math.round(st.durationMs / 1000))}s` : ''}
                       {stepTokensLabel ? ` · ${stepTokensLabel}` : ''}
                     </Text>
                   </Pressable>
                   {isOpen ? (
                     <View style={{ gap: 8 }}>
+                      {st?.mapProgress ? (
+                        <FlowMapProgressSection progress={st.mapProgress} language={language} />
+                      ) : null}
                       {st?.error ? (
                         <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>{st.error}</Text>
                       ) : null}
-                      {st?.typedAnswer ? (
+                      {st?.typedAnswer && !st?.mapProgress ? (
                         <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
                           <Text
                             style={{
@@ -764,7 +772,7 @@ export default function FlowRunDetailScreen() {
                           </Text>
                         </View>
                       ) : null}
-                      {st?.output ? (
+                      {st?.output && !st?.mapProgress ? (
                         <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
                           <Text style={{ color: theme.colors.codeText, fontSize: 12, lineHeight: 18 }}>
                             {st.output}

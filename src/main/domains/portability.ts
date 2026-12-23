@@ -6,6 +6,7 @@ import { text } from './common';
 import { portableAvatar } from './entity-avatars';
 import type { Flow, Flows } from './flows';
 import {
+  isUnsafePortableMapSource,
   sanitizeFlowDirectoryBindingsForExport,
   sanitizeFlowDirectoryBindingsForImport,
 } from './flows/portable-sanitize';
@@ -83,11 +84,26 @@ function sanitizeBotForExport(bot: Bot): Data {
   };
 }
 
+function sanitizeMapSourceStrings(rawSource: unknown): unknown {
+  if (!rawSource || typeof rawSource !== 'object' || Array.isArray(rawSource)) return rawSource;
+  const src = { ...(rawSource as Data) };
+  if (typeof src.glob === 'string') src.glob = sanitizeText(src.glob);
+  if (typeof src.baseDir === 'string') src.baseDir = sanitizeText(src.baseDir);
+  if (typeof src.field === 'string') src.field = sanitizeText(src.field);
+  if (typeof src.fromStepId === 'string') src.fromStepId = sanitizeText(src.fromStepId);
+  return src;
+}
+
 function sanitizeFlowForExport(flow: Flow): { data: Data; strippedExtra: string[] } {
   const strippedExtra = new Set<string>();
   const steps = flow.steps.map((step) => {
     if (step.targetBotId) strippedExtra.add('step.targetBotId');
     if (step.targetFlowId) strippedExtra.add('step.targetFlowId');
+    let exportedMapSource = step.mapSource ? sanitizeMapSourceStrings(step.mapSource) : undefined;
+    if (step.kind === 'map' && isUnsafePortableMapSource(exportedMapSource)) {
+      strippedExtra.add('step.mapSource');
+      exportedMapSource = { kind: 'upstream_array' };
+    }
     return {
       id: step.id,
       ...(step.title ? { title: sanitizeText(step.title) } : {}),
@@ -102,6 +118,12 @@ function sanitizeFlowForExport(flow: Flow): { data: Data; strippedExtra: string[
       ...(step.approvalPrompt ? { approvalPrompt: sanitizeText(step.approvalPrompt) } : {}),
       ...(step.answerSpec ? { answerSpec: sanitizeText(step.answerSpec) } : {}),
       ...(typeof step.maxIterations === 'number' ? { maxIterations: step.maxIterations } : {}),
+      ...(exportedMapSource ? { mapSource: exportedMapSource } : {}),
+      ...(typeof step.mapConcurrency === 'number' ? { mapConcurrency: step.mapConcurrency } : {}),
+      ...(typeof step.mapMaxItems === 'number' ? { mapMaxItems: step.mapMaxItems } : {}),
+      ...(step.mapErrorPolicy ? { mapErrorPolicy: step.mapErrorPolicy } : {}),
+      ...(typeof step.mapItemRetries === 'number' ? { mapItemRetries: step.mapItemRetries } : {}),
+      ...(step.mapOutputKey ? { mapOutputKey: sanitizeText(step.mapOutputKey) } : {}),
       ...(step.position ? { position: { x: step.position.x, y: step.position.y } } : {}),
     };
   });
@@ -308,9 +330,10 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       if (typeof cleanData.output === 'string') cleanData.output = sanitizeText(cleanData.output);
       if (typeof cleanData.completion === 'string') cleanData.completion = sanitizeText(cleanData.completion);
 
-      // Strip host-bound directory defaultValues, presets, and preRunGuard unsafe paths.
+      // Strip host-bound directory defaultValues, presets, unsafe preRunGuard paths, and unsafe mapSource paths.
       const cleanedBindings = sanitizeFlowDirectoryBindingsForImport(cleanData);
       warnings.push(...cleanedBindings.warnings);
+      if (cleanedBindings.steps !== undefined) cleanData.steps = cleanedBindings.steps;
       if (cleanedBindings.inputFields !== undefined) cleanData.inputFields = cleanedBindings.inputFields;
       if (cleanedBindings.inputPresets !== undefined) cleanData.inputPresets = cleanedBindings.inputPresets;
       if (cleanData.preRunGuard !== undefined) {
@@ -334,6 +357,12 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
             sanitizedStep.approvalPrompt = sanitizeText(sanitizedStep.approvalPrompt);
           if (typeof sanitizedStep.answerSpec === 'string')
             sanitizedStep.answerSpec = sanitizeText(sanitizedStep.answerSpec);
+          if (sanitizedStep.mapSource !== undefined) {
+            sanitizedStep.mapSource = sanitizeMapSourceStrings(sanitizedStep.mapSource);
+          }
+          if (typeof sanitizedStep.mapOutputKey === 'string') {
+            sanitizedStep.mapOutputKey = sanitizeText(sanitizedStep.mapOutputKey);
+          }
           return sanitizedStep;
         });
       }

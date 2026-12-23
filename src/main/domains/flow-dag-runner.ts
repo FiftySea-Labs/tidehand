@@ -1,15 +1,5 @@
 /**
- * Host-driven DAG step execution engine for visual & typed Flows.
- *
- * Features:
- * - Parallel fan-out of independent ready steps (`Promise.all`)
- * - Multi-edge Join aggregation (combining upstream text + typed fields + optional error notes)
- * - Controlled loop back-edges with bounded `maxIterations` (default 5, hard cap 10)
- * - Zero-token deterministic `condition` evaluation via `parseFlowCheck` / `evaluateFlowCheck`
- * - Native `approval` checkpoint branching (`yes` / `no`) via `execution.ask('approval', ...)`
- * - Typed `answerSpec` fail-closed validation with 1 automatic self-correction retry
- * - Input-fingerprint upstream answer caching for `fromStepId` partial reruns and `onlyStepId` solo runs
- * - Live step status persistence onto `runs` so the SolidJS visual canvas highlights nodes in real time
+ * Host-driven DAG step execution engine for visual, typed, and bounded Map-Reduce Flows.
  */
 
 import {
@@ -32,8 +22,15 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { digest, terminal } from './common';
+import type { RemoteAclStore } from '../remote/acl';
 import { extractFallbackAttachmentsFromPrepared } from './flow-dag-attachments';
+import { createDagMidRunQuotaChecker } from './flow-dag-map-executor';
+import {
+  computeStepFingerprint,
+  persistLiveStepResults,
+  reachableFrom,
+  type FlowFingerprintContext,
+} from './flow-dag-runner-helpers';
 import {
   MAX_STEP_OUTPUT_CHARS,
   ancestorsOf,
@@ -71,101 +68,6 @@ export type {
 
 const MAX_DAG_TICKS = 120;
 
-interface FlowFingerprintContext {
-  goal: string | null;
-  workspacePath: string | null;
-}
-
-function computeStepOutputDigest(state: FlowStepExecutionState | undefined): string | null {
-  if (!state) return null;
-  if (state.output === undefined && state.branch === undefined && state.typedAnswer === undefined) {
-    return null;
-  }
-  return digest({
-    output: state.output ?? null,
-    branch: state.branch ?? null,
-    typedAnswer: state.typedAnswer ?? null,
-  });
-}
-
-function computeStepFingerprint(
-  step: FlowGraphStep,
-  forwardIncomingEdges: readonly FlowEdge[],
-  entries: ReadonlyMap<string, StepRuntimeEntry>,
-  flowInput: Data,
-  flowContext: FlowFingerprintContext,
-): string {
-  const upstreamDeps = forwardIncomingEdges
-    .map((e) => {
-      const upstream = entries.get(e.from)?.state;
-      return [e.from, e.branch ?? null, upstream?.fingerprint ?? null, computeStepOutputDigest(upstream)] as const;
-    })
-    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : String(a[1] ?? '').localeCompare(String(b[1] ?? ''))));
-  return digest([
-    step.id,
-    step.kind,
-    step.instruction,
-    step.required === true,
-    step.repeatable === true,
-    step.maxIterations ?? null,
-    step.conditionExpr ?? null,
-    step.approvalPrompt ?? null,
-    step.answerSpec ?? null,
-    step.targetBotId ?? null,
-    step.targetFlowId ?? null,
-    step.toolName ?? null,
-    flowContext.goal,
-    flowContext.workspacePath,
-    upstreamDeps,
-    flowInput,
-  ]);
-}
-
-function reachableFrom(startId: string, outgoing: ReadonlyMap<string, readonly FlowEdge[]>): Set<string> {
-  const seen = new Set<string>([startId]);
-  const stack = [startId];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    for (const edge of outgoing.get(id) ?? []) {
-      if (!seen.has(edge.to)) {
-        seen.add(edge.to);
-        stack.push(edge.to);
-      }
-    }
-  }
-  return seen;
-}
-
-function persistLiveStepResults(
-  store: Store,
-  runs: Runs,
-  execution: Execution,
-  entries: ReadonlyMap<string, StepRuntimeEntry>,
-) {
-  const stepResults: Record<string, FlowStepExecutionState> = {};
-  for (const [stepId, entry] of entries.entries()) {
-    stepResults[stepId] = entry.state;
-  }
-  execution.prepared.metadata = {
-    ...execution.prepared.metadata,
-    stepResults,
-  };
-  if (execution.recordDagSteps) {
-    execution.recordDagSteps(stepResults);
-    return;
-  }
-  const liveRun = runs.get(execution.run.id);
-  if (liveRun && !terminal.has(liveRun.status)) {
-    store.put<Run>(STORE_TABLES.runs, {
-      ...liveRun,
-      result: {
-        ...liveRun.result,
-        stepResults,
-      },
-    });
-  }
-}
-
 /**
  * Executes a DAG-mode Flow step by step on the host with parallel fan-out,
  * multi-edge Join, controlled loop back-edges, deterministic checks, and
@@ -179,6 +81,9 @@ export async function executeDagFlow(params: {
   streamHooks?: FlowDagStreamHooks;
   checkpoint?: FlowDagCheckpointHooks;
   maxTicks?: number;
+  aclStore?: RemoteAclStore;
+  dataRoot?: string;
+  checkMidRunBudget?: () => void;
 }): Promise<ExecutionResult> {
   const { store, runs, execution, executeModelStep, streamHooks } = params;
   const maxDagTicks =
@@ -199,9 +104,17 @@ export async function executeDagFlow(params: {
 
   const flowId = typeof meta.flowId === 'string' ? meta.flowId : execution.run.request.executor.id;
   const storedFlow = store.get<Flow>(STORE_TABLES.flows, flowId);
+  const effectiveDataRoot = params.dataRoot ?? (typeof meta.dataRoot === 'string' ? meta.dataRoot : undefined);
+  const checkMidRunBudget =
+    params.checkMidRunBudget ??
+    createDagMidRunQuotaChecker({ store, run: execution.run, aclStore: params.aclStore, usageAccumulator });
   const flowContext: FlowFingerprintContext = {
     goal: typeof meta.flowGoal === 'string' ? meta.flowGoal : (storedFlow?.goal ?? null),
     workspacePath: typeof meta.workspacePath === 'string' ? meta.workspacePath : (storedFlow?.workspacePath ?? null),
+    store,
+    run: execution.run,
+    aclStore: params.aclStore,
+    dataRoot: effectiveDataRoot,
   };
   const flowInput = execution.run.request.input ?? {};
   const fromStepId = typeof meta.fromStepId === 'string' ? meta.fromStepId : undefined;
@@ -727,6 +640,23 @@ export async function executeDagFlow(params: {
             executeModelStep,
             streamHooks: stepStreamHooks,
             onDirectModelUsage: recordDirectUsage,
+            aclStore: params.aclStore,
+            dataRoot: effectiveDataRoot,
+            checkMidRunBudget,
+            onMapProgress: (progress) => {
+              const cur = entries.get(step.id)!;
+              entries.set(step.id, { ...cur, state: { ...cur.state, mapProgress: progress } });
+              execution.recordStep?.({
+                id: `dag:${step.id}:${iteration}`,
+                kind: 'tool',
+                name: step.title || step.id,
+                label: step.title || step.instruction.slice(0, 60),
+                status: 'running',
+                summary: `${progress.completed} / ${progress.total}`,
+                startedAt,
+              });
+              persistLiveStepResults(store, runs, execution, entries);
+            },
             onWaitingApproval: () => {
               const cur = entries.get(step.id)!;
               entries.set(step.id, {
@@ -821,11 +751,13 @@ export async function executeDagFlow(params: {
         const cumulativeModelCalls = (prev?.state.modelCalls ?? prev?.priorModelCalls ?? 0) + iterModelCalls;
         const usageSummary = toStepUsageSummary(cumulativeUsage);
         const stepRecordKind = step.kind === 'object_call' || step.kind === 'flow_call' ? 'child_run' : 'tool';
+        const preservedMapProgress = outcome.mapProgress ?? prev?.state.mapProgress;
         if (pausedError) {
           entries.set(step.id, {
             state: {
               status: 'cancelled',
               required: step.required,
+              ...(preservedMapProgress ? { mapProgress: preservedMapProgress } : {}),
               iteration,
               startedAt,
               endedAt,
@@ -863,6 +795,7 @@ export async function executeDagFlow(params: {
               ...(outcome.output !== undefined ? { output: outcome.output.slice(0, MAX_STEP_OUTPUT_CHARS) } : {}),
               ...(outcome.typedAnswer ? { typedAnswer: outcome.typedAnswer } : {}),
               ...(outcome.branch ? { branch: outcome.branch } : {}),
+              ...(preservedMapProgress ? { mapProgress: preservedMapProgress } : {}),
               ...(outcome.status !== 'cancelled' && outcome.error ? { error: outcome.error } : {}),
               iteration,
               fingerprint: fp,
@@ -920,12 +853,14 @@ export async function executeDagFlow(params: {
       const cumulativeUsage = mergeRunUsage(prev?.state.usage ?? prev?.priorUsage, iterUsage);
       const cumulativeModelCalls = (prev?.state.modelCalls ?? prev?.priorModelCalls ?? 0) + iterModelCalls;
       const usageSummary = toStepUsageSummary(cumulativeUsage);
+      const preservedMapProgress = outcome.mapProgress ?? prev?.state.mapProgress;
       const nextState: FlowStepExecutionState = {
         status: outcome.status,
         required: step.required,
         ...(outcome.output !== undefined ? { output: outcome.output.slice(0, MAX_STEP_OUTPUT_CHARS) } : {}),
         ...(outcome.typedAnswer ? { typedAnswer: outcome.typedAnswer } : {}),
         ...(outcome.branch ? { branch: outcome.branch } : {}),
+        ...(preservedMapProgress ? { mapProgress: preservedMapProgress } : {}),
         ...(outcome.status !== 'cancelled' && outcome.error ? { error: outcome.error } : {}),
         iteration,
         fingerprint: fp,
@@ -956,6 +891,9 @@ export async function executeDagFlow(params: {
           name: step.title || step.id,
           label: step.title || step.instruction.slice(0, 60),
           status: outcome.status === 'succeeded' ? 'confirmed' : 'failed',
+          ...(outcome.mapProgress
+            ? { summary: `${outcome.mapProgress.completed} / ${outcome.mapProgress.total}` }
+            : {}),
           startedAt,
           endedAt,
           ...(outcome.error ? { error: outcome.error } : {}),

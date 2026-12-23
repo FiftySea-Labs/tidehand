@@ -580,11 +580,19 @@ describe('P1-6: media safe-merge, scanned PDF & gallery batch OCR, Watcher->Flow
     seedBot(store);
     const projects = createProjectsDomain(store, { dataRoot });
 
-    const cases: Array<{ packId: string; focusMode: string; expectedFlowKey: string }> = [
-      { packId: 'academic-research-v1', focusMode: 'research', expectedFlowKey: 'literature-comparison-matrix' },
-      { packId: 'academic-research-v1', focusMode: 'semester', expectedFlowKey: 'exam-review-mistake-quiz' },
-      { packId: 'personal-ops-v1', focusMode: 'journal', expectedFlowKey: 'monthly-reflection-theme-digest' },
-      { packId: 'content-studio-v1', focusMode: 'novel', expectedFlowKey: 'novel-chapter-editorial-loop' },
+    const cases: Array<{ packId: string; focusMode: string; expectedFlowKeys: string[] }> = [
+      {
+        packId: 'academic-research-v1',
+        focusMode: 'research',
+        expectedFlowKeys: ['literature-comparison-matrix', 'batch-paper-extraction-matrix'],
+      },
+      { packId: 'academic-research-v1', focusMode: 'semester', expectedFlowKeys: ['exam-review-mistake-quiz'] },
+      { packId: 'personal-ops-v1', focusMode: 'journal', expectedFlowKeys: ['monthly-reflection-theme-digest'] },
+      {
+        packId: 'content-studio-v1',
+        focusMode: 'novel',
+        expectedFlowKeys: ['novel-chapter-editorial-loop', 'novel-batch-chapter-continuity-audit'],
+      },
     ];
     const roots: string[] = [];
 
@@ -599,16 +607,26 @@ describe('P1-6: media safe-merge, scanned PDF & gallery batch OCR, Watcher->Flow
           templateId: tc.packId,
           focusMode: tc.focusMode,
         });
-        assert.equal(created.flowIds.length, 1, `Expected 1 materialized flow for ${tc.packId}:${tc.focusMode}`);
-        const flow = store.get<{ id: string; packFlowKey?: string; steps: Array<{ kind: string }> }>(
-          STORE_TABLES.flows,
-          created.flowIds[0]!,
+        assert.equal(
+          created.flowIds.length,
+          tc.expectedFlowKeys.length,
+          `Expected ${tc.expectedFlowKeys.length} materialized flows for ${tc.packId}:${tc.focusMode}`,
         );
-        assert.equal(flow?.packFlowKey, tc.expectedFlowKey);
+        const materializedFlows = created.flowIds.map((id) =>
+          store.get<{ id: string; packFlowKey?: string; steps: Array<{ kind: string }> }>(STORE_TABLES.flows, id),
+        );
+        assert.deepEqual(
+          materializedFlows.map((f) => f?.packFlowKey),
+          tc.expectedFlowKeys,
+        );
         if (tc.focusMode === 'novel') {
           assert.ok(
-            flow?.steps.some((s) => s.kind === 'approval'),
+            materializedFlows.some((f) => f?.steps.some((s) => s.kind === 'approval')),
             'Novel editorial flow must include human approval step',
+          );
+          assert.ok(
+            materializedFlows.some((f) => f?.steps.some((s) => s.kind === 'map')),
+            'Novel continuity audit flow must include map step',
           );
         }
 
@@ -623,19 +641,25 @@ describe('P1-6: media safe-merge, scanned PDF & gallery batch OCR, Watcher->Flow
 
         // Export sanitized pack preserves flows[] while stripping local paths & secrets.
         const exported = exportSanitizedScenarioPack(created, { store });
-        assert.equal(exported.pack.flows?.length, 1);
-        assert.equal(exported.pack.flows?.[0]?.key, tc.expectedFlowKey);
+        assert.equal(exported.pack.flows?.length, tc.expectedFlowKeys.length);
+        assert.deepEqual(
+          exported.pack.flows?.map((f) => f.key),
+          tc.expectedFlowKeys,
+        );
         assert.equal(JSON.stringify(exported).includes(root), false);
 
         // Import validation round-trips cleanly.
         const validated = validateScenarioPackImportBundle(exported);
-        assert.equal(validated.flows?.length, 1);
-        assert.equal(validated.flows?.[0]?.key, tc.expectedFlowKey);
+        assert.equal(validated.flows?.length, tc.expectedFlowKeys.length);
+        assert.deepEqual(
+          validated.flows?.map((f) => f.key),
+          tc.expectedFlowKeys,
+        );
       }
 
       // Summary counts reflect declared overlayFlows cleanly.
       const novelSummary = DEFAULT_SCENARIO_PACK_REGISTRY.list().find((p) => p.id === 'content-studio-v1');
-      assert.equal(novelSummary?.focusModes?.find((m) => m.id === 'novel')?.extraFlowsCount, 1);
+      assert.equal(novelSummary?.focusModes?.find((m) => m.id === 'novel')?.extraFlowsCount, 2);
 
       // Reject imported pack with dangling flow edge, self-loop, duplicate edge, bad branch, empty select options, unguarded cycle, or 'tool' kind.
       const basePack = {
