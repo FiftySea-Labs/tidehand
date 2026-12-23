@@ -78,6 +78,8 @@ export function MobilePdfPreview(props: {
   languageRef.current = language;
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
+  const onTapHighlightRef = useRef(onTapHighlight);
+  onTapHighlightRef.current = onTapHighlight;
   const targetPageRef = useRef(targetPage);
   targetPageRef.current = targetPage;
   const lastHandledJumpSeqRef = useRef(0);
@@ -333,7 +335,7 @@ export function MobilePdfPreview(props: {
         return;
       }
       if (msg.type === 'highlightTap') {
-        onTapHighlight?.({ id: msg.id, page: msg.page });
+        onTapHighlightRef.current?.({ id: msg.id, page: msg.page });
         return;
       }
       if (msg.type === 'cmapRequest') {

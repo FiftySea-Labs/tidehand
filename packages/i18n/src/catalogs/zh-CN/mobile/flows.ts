@@ -331,4 +331,8 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.mapProgressFailed': '{failed} 失败',
   'mobile.flows.mapItemsShowAll': '展开全部 {total} 项',
   'mobile.flows.mapItemsCollapse': '收起列表',
+  'mobile.flows.mapGlobInvalid': '文件匹配规则必须为相对路径且不能包含 ".."。',
+  'mobile.flows.mapBaseDirInvalid': '基准目录必须为相对路径且不能包含 ".."。',
+  'mobile.flows.mapMaxItemsInvalid': '最大条目数必须为 1 到 {max} 之间的整数。',
+  'mobile.flows.mapOutputKeyInvalid': '输出字段名须以字母开头，仅支持字母、数字与下划线。',
 });

@@ -95,7 +95,10 @@ export const BotChatFloatingHeader = React.memo(function BotChatFloatingHeader(p
         </LiquidGlassSurface>
       </Pressable>
 
-      <View pointerEvents="box-none" style={styles.titlePillCenterLayer}>
+      <View
+        pointerEvents="box-none"
+        style={[styles.titlePillCenterLayer, showQuickNew && showRail ? { paddingLeft: 36 } : null]}
+      >
         <Pressable
           testID="chat.headerSessionSwitcher"
           accessibilityRole="button"

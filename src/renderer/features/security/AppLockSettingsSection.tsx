@@ -17,6 +17,7 @@ export function AppLockSettingsSection() {
   const [newPasscode, setNewPasscode] = createSignal('');
   const [confirmPasscode, setConfirmPasscode] = createSignal('');
   const [modalError, setModalError] = createSignal<string | undefined>(undefined);
+  const [modalSubmitting, setModalSubmitting] = createSignal(false);
   const [pendingEnableAfterPasscode, setPendingEnableAfterPasscode] = createSignal(false);
 
   const timeoutOptions = () => [
@@ -50,6 +51,7 @@ export function AppLockSettingsSection() {
 
   async function submitPasscodeModal(event: Event) {
     event.preventDefault();
+    if (modalSubmitting()) return;
     const mode = modalMode();
     if (!mode) return;
     const cur = stateQuery.data();
@@ -64,6 +66,7 @@ export function AppLockSettingsSection() {
         setModalError(t('desktop.settingsGeneral.appLockPasscodeMismatch'));
         return;
       }
+      setModalSubmitting(true);
       try {
         await invoke<AppLockState>('appLock.setPasscode', {
           passcode: newPasscode().trim(),
@@ -78,10 +81,13 @@ export function AppLockSettingsSection() {
         toast.success(t('desktop.settingsGeneral.appLockPasscodeSaved'));
       } catch (err) {
         setModalError(formatError(err).message);
+      } finally {
+        setModalSubmitting(false);
       }
       return;
     }
 
+    setModalSubmitting(true);
     try {
       await invoke<AppLockState>('appLock.clearPasscode', {
         currentPasscode: currentPasscode().trim(),
@@ -91,6 +97,8 @@ export function AppLockSettingsSection() {
       toast.success(t('desktop.settingsGeneral.appLockPasscodeCleared'));
     } catch (err) {
       setModalError(formatError(err).message);
+    } finally {
+      setModalSubmitting(false);
     }
   }
 
@@ -151,6 +159,9 @@ export function AppLockSettingsSection() {
                 {lockState().hasPasscode
                   ? t('desktop.settingsGeneral.appLockPasscodeConfigured')
                   : t('desktop.settingsGeneral.appLockPasscodeNotSet')}
+                <Show when={lockState().systemAuthAvailable || lockState().touchIdAvailable}>
+                  {` · ${t('desktop.settingsGeneral.appLockSystemAuthAvailable')}`}
+                </Show>
               </small>
             </div>
             <div style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
@@ -234,10 +245,17 @@ export function AppLockSettingsSection() {
                   </label>
                 </Show>
 
-                <Show when={modalError()}>{(msg) => <p class="form-error">{msg()}</p>}</Show>
+                <Show when={modalError()}>
+                  {(msg) => (
+                    <p class="form-error" role="alert">
+                      {msg()}
+                    </p>
+                  )}
+                </Show>
 
                 <div class="project-modal-actions">
                   <Action
+                    disabled={modalSubmitting()}
                     onClick={() => {
                       setModalMode(null);
                       setPendingEnableAfterPasscode(false);
@@ -245,7 +263,7 @@ export function AppLockSettingsSection() {
                   >
                     {t('common.action.cancel')}
                   </Action>
-                  <button type="submit" class="project-neutral-cta">
+                  <button type="submit" class="project-neutral-cta" disabled={modalSubmitting()}>
                     {t('common.action.save')}
                   </button>
                 </div>

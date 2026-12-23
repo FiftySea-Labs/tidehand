@@ -480,6 +480,14 @@ export const enErrors = defineMessages('errors', {
     'Configure a local passcode or system authentication before enabling App Lock.',
   'errors.host.APP_LOCK_PASSCODE_POLICY': 'Passcode must be between 6 and 128 characters.',
   'errors.host.APP_LOCK_NO_PASSCODE': 'No local passcode is configured.',
+  'errors.host.APP_LOCK_SYSTEM_AUTH_UNAVAILABLE': 'System authentication is unavailable on this device.',
+  'errors.host.FLOW_MAP_WORKSPACE_REQUIRED':
+    'Bind a workspace or project folder to this Flow before running a Batch Map file match step.',
+  'errors.host.FLOW_MAP_LIMIT_EXCEEDED':
+    'Batch Map matched more items than the allowed limit. Narrow the file pattern or increase Max items (up to 50).',
+  'errors.host.FLOW_MAP_INPUT_NOT_ARRAY':
+    'Batch Map expected a JSON array from the upstream step, but received non-array output.',
+  'errors.host.FLOW_MAP_ITEM_FAILED': 'One or more items failed during Batch Map execution.',
   'errors.host.PRIVACY_ISOLATED_PROJECT':
     'This action is blocked inside a privacy-isolated project to prevent cross-context leakage.',
   'errors.host.PROJECT_PRIVACY_ISOLATED_SHARING_BLOCKED':

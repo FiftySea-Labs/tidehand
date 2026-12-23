@@ -176,8 +176,13 @@ export default function IncomingShareScreen() {
     const shouldTriggerLead = askLeadBot && canAskLeadBot;
     const isAppendDaily = batch.files.length === 0 && appendDaily;
     const now = new Date();
+    const yyyy = String(now.getFullYear());
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
     const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const dailyRelPath = '01-Daily/{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md';
+    // Expand the capture-time local calendar date so offline shares queued before midnight
+    // never drift into tomorrow's daily note upon reconnect.
+    const dailyRelPath = `01-Daily/${yyyy}/${yyyy}-${mm}/${yyyy}-${mm}-${dd}.md`;
     const appendBody = [trimmedNote, batch.text?.trim(), batch.url?.trim()].filter(Boolean).join('\n\n');
 
     if (!isOnline) {

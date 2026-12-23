@@ -23,6 +23,7 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
   sessionId: string | undefined;
   messages: readonly MobileGroupMessage[];
   language: MobileLanguage;
+  readOnly?: boolean;
   onRespondAttention: GroupFooterActions['respondAttention'];
   onLoadFullPayload: GroupFooterActions['getAttentionFullPayload'];
   onRespondSwitchOffer: GroupFooterActions['respondSwitchOffer'];
@@ -79,7 +80,12 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
 
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
-      <GroupSequentialStepTrail sessionId={props.sessionId} liveRunIdsKey={liveRunIdsKey} language={props.language} />
+      <GroupSequentialStepTrail
+        sessionId={props.sessionId}
+        liveRunIdsKey={liveRunIdsKey}
+        language={props.language}
+        readOnly={props.readOnly}
+      />
       {inlineAttentions.length > 0 ? (
         <View style={{ gap: 8 }}>
           <Pressable

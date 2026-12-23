@@ -95,13 +95,20 @@ export function DesktopAppLockScreen(props: {
     setBusy(true);
     setError(undefined);
     try {
-      const res = await invoke<{ unlocked: boolean; cancelled?: boolean; error?: string; state: AppLockState }>(
-        'appLock.unlockBiometric',
-        {},
-      );
+      const res = await invoke<{
+        unlocked: boolean;
+        cancelled?: boolean;
+        error?: string;
+        errorCode?: string;
+        state: AppLockState;
+      }>('appLock.unlockBiometric', {});
       if (res.state) props.onUnlocked(res.state);
-      if (!res.unlocked && !res.cancelled && res.error) {
-        setError(res.error);
+      if (!res.unlocked && !res.cancelled && (res.errorCode || res.error)) {
+        setError(
+          res.errorCode === 'APP_LOCK_SYSTEM_AUTH_UNAVAILABLE'
+            ? t('errors.host.APP_LOCK_SYSTEM_AUTH_UNAVAILABLE')
+            : res.error,
+        );
       }
     } catch (err) {
       setError(formatError(err).message);

@@ -767,6 +767,7 @@ export function App() {
   }
 
   function handleKeys(event: KeyboardEvent) {
+    if (isAppLocked()) return;
     if (document.body.dataset.shortcutRecording === 'true') return;
     const modalOpen = Boolean(document.querySelector('dialog[open]'));
     if (!modalOpen && matchesAppShortcut(event, 'search')) {
@@ -828,6 +829,16 @@ export function App() {
   }
   window.addEventListener('keydown', handleKeys);
   onCleanup(() => window.removeEventListener('keydown', handleKeys));
+
+  // Immediately silence active Read Aloud playback whenever Desktop App Lock engages.
+  createEffect(
+    () => isAppLocked(),
+    (locked) => {
+      if (locked) {
+        stopSpeechTts();
+      }
+    },
+  );
 
   createEffect(
     () => parts(),

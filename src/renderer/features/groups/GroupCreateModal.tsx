@@ -198,19 +198,21 @@ export function GroupCreateForm(props: {
             onChange={(next) => setDispatchMode(next)}
           />
         </div>
-        <div class="field group-handoff-hops">
-          <span>{t('desktop.nav.maxHops')}</span>
-          <SelectMenu
-            variant="field"
-            ariaLabel={t('desktop.nav.maxHops')}
-            value={String(maxHops())}
-            options={[2, 3, 4, 5].map((n) => ({
-              value: String(n),
-              label: t('desktop.nav.maxHopsOption', { count: n }),
-            }))}
-            onChange={(next) => setMaxHops(Number(next) || 4)}
-          />
-        </div>
+        <Show when={dispatchMode() === 'sequential' || allowHandoff()}>
+          <div class="field group-handoff-hops">
+            <span>{t('desktop.nav.maxHops')}</span>
+            <SelectMenu
+              variant="field"
+              ariaLabel={t('desktop.nav.maxHops')}
+              value={String(maxHops())}
+              options={[2, 3, 4, 5].map((n) => ({
+                value: String(n),
+                label: t('desktop.nav.maxHopsOption', { count: n }),
+              }))}
+              onChange={(next) => setMaxHops(Number(next) || 4)}
+            />
+          </div>
+        </Show>
       </div>
 
       <label class="group-seed-checkbox">

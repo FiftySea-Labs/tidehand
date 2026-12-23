@@ -567,7 +567,9 @@ export function SessionPopover(props: {
                                       : undefined
                                   }
                                   onRename={() => startRename(item)}
-                                  onRegenerateTitle={() => void regenerateSessionTitle(item)}
+                                  onRegenerateTitle={
+                                    canRegenerateForSession(item) ? () => void regenerateSessionTitle(item) : undefined
+                                  }
                                   onDelete={() => startDelete(item)}
                                 />
                               )}

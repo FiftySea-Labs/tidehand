@@ -273,7 +273,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
   const handleUpgradeBotTrusted = useBotTrustUpgradeHandler(bot);
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const canChat = canChatWithBot(effectiveAcl, botId);
-  const canCreateSession = canCreateBotSession(effectiveAcl, botId);
+  const canCreateSession = canCreateBotSession(effectiveAcl, botId) && !bot?.archived;
   const canUploadAttach = canUploadBotAttachment(effectiveAcl, botId);
   const canSwitchModel = canSwitchBotModel(effectiveAcl, botId);
   const canReadWorkspace = canReadBotWorkspace(effectiveAcl, botId);

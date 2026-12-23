@@ -271,8 +271,10 @@ export function GroupSessionPopover(props: {
   }
 
   const isTitlePill = () => props.triggerVariant === 'titlePill';
+  // Pass props.groupChat.name (not the member-count decorated titleLabel) so legacy sessions
+  // titled identically to the group name do not duplicate as "Group · 3 · Group".
   const activeSessionSubtitle = () =>
-    formatEntitySessionSubtitle(props.titleLabel ?? props.groupChat.name, props.sessionTitle, props.sessionTitleSource);
+    formatEntitySessionSubtitle(props.groupChat.name, props.sessionTitle, props.sessionTitleSource);
 
   async function regenerateGroupTitle(sess: GroupSession) {
     setMenuSessionId(undefined);

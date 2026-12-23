@@ -92,6 +92,32 @@ export function MobileProjectPdfView(props: {
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [editingAnn, setEditingAnn] = useState<MobileProjectPdfAnnotation | null>(null);
+  const handleUpdateEditingAnn = async (
+    ann: MobileProjectPdfAnnotation,
+    patch: { color?: MobileProjectPdfHighlightColor; note?: string; syncToCompanionNotes?: boolean },
+  ) => {
+    await props.onUpdateHighlight?.(ann, patch);
+    if (!patch.syncToCompanionNotes || !mountedRef.current || prevRelPathRef.current !== file.relPath) return;
+    const refreshed = onReadCompanionNotes ? await onReadCompanionNotes(companionRelPath).catch(() => null) : null;
+    if (mountedRef.current && prevRelPathRef.current === file.relPath) {
+      companionNotesRef.current = refreshed;
+      setCompanionNotes(refreshed);
+    }
+  };
+  const renderAnnSheet = (inline: boolean) =>
+    editingAnn ? (
+      <MobileProjectPdfAnnotationSheet
+        inline={inline}
+        visible
+        theme={theme}
+        language={language}
+        annotation={editingAnn}
+        canEdit={props.canEdit}
+        onUpdate={handleUpdateEditingAnn}
+        onDelete={(ann) => props.onDeleteHighlight?.(ann) ?? Promise.resolve()}
+        onClose={() => setEditingAnn(null)}
+      />
+    ) : null;
   const [companionNotes, setCompanionNotes] = useState<MobileProjectFileReadResult | null>(null);
   const [notesEditing, setNotesEditing] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
@@ -1163,32 +1189,11 @@ export function MobileProjectPdfView(props: {
               />
             </View>
           ) : null}
+          {fullscreenOpen ? renderAnnSheet(true) : null}
         </View>
       </SafeModal>
 
-      <MobileProjectPdfAnnotationSheet
-        visible={Boolean(editingAnn)}
-        theme={theme}
-        language={language}
-        annotation={editingAnn}
-        canEdit={props.canEdit}
-        onUpdate={async (ann, patch) => {
-          await props.onUpdateHighlight?.(ann, patch);
-          if (patch.syncToCompanionNotes && mountedRef.current && prevRelPathRef.current === file.relPath) {
-            const refreshed = onReadCompanionNotes
-              ? await onReadCompanionNotes(companionRelPath).catch(() => null)
-              : null;
-            if (mountedRef.current && prevRelPathRef.current === file.relPath) {
-              companionNotesRef.current = refreshed;
-              setCompanionNotes(refreshed);
-            }
-          }
-        }}
-        onDelete={async (ann) => {
-          await props.onDeleteHighlight?.(ann);
-        }}
-        onClose={() => setEditingAnn(null)}
-      />
+      {!fullscreenOpen ? renderAnnSheet(false) : null}
     </View>
   );
 }

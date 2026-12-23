@@ -663,6 +663,7 @@ export function EmbeddedGroupChatPane(props: EmbeddedGroupChatPaneProps) {
                 round={activeRound.data()}
                 activeRuns={activeRuns()}
                 botsById={botsById()}
+                readOnly={readOnly()}
                 onStop={cancelRound}
               />
 

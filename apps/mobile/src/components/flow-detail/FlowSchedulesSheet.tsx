@@ -1,7 +1,9 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileScheduleSummary } from '../../features/flows/flowStore';
+import { canEditScheduleRule, canToggleScheduleRule } from '../../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { CompactSwitch } from '../CompactSwitch';
 import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
@@ -15,6 +17,8 @@ interface FlowSchedulesSheetProps {
   schedules: readonly MobileScheduleSummary[];
   allowEditSchedule: boolean;
   allowToggleSchedule: boolean;
+  isArchived?: boolean;
+  canExecuteFlow?: boolean;
   onEditSchedule: (rule: MobileScheduleSummary) => void;
   onToggleSchedule: (rule: MobileScheduleSummary) => void;
   onAddSchedule: () => void;
@@ -29,6 +33,8 @@ export function FlowSchedulesSheet({
   schedules,
   allowEditSchedule,
   allowToggleSchedule,
+  isArchived,
+  canExecuteFlow,
   onEditSchedule,
   onToggleSchedule,
   onAddSchedule,
@@ -36,6 +42,8 @@ export function FlowSchedulesSheet({
   onDismiss,
 }: FlowSchedulesSheetProps) {
   const { theme } = useMobileTheme();
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
 
   return (
     <KeyboardAwareBottomSheet visible={visible} onClose={onClose} onDismiss={onDismiss} maxHeightRatio={0.75}>
@@ -55,38 +63,45 @@ export function FlowSchedulesSheet({
             </Text>
           </View>
         ) : (
-          schedules.map((rule, idx) => (
-            <View
-              key={rule.id}
-              style={[
-                styles.sheetRow,
-                {
-                  borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                  borderTopColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Pressable
-                style={{ flex: 1, gap: 3 }}
-                onPress={() => {
-                  if (!allowEditSchedule) return;
-                  onEditSchedule(rule);
-                }}
+          schedules.map((rule, idx) => {
+            const ruleEditable =
+              !isArchived &&
+              (effectiveAcl?.isOwner || canExecuteFlow !== false) &&
+              canEditScheduleRule(effectiveAcl, rule, hostCapabilities);
+            const ruleToggleable = !isArchived && (allowToggleSchedule || canToggleScheduleRule(effectiveAcl, rule));
+            return (
+              <View
+                key={rule.id}
+                style={[
+                  styles.sheetRow,
+                  {
+                    borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                    borderTopColor: theme.colors.border,
+                  },
+                ]}
               >
-                <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{rule.name}</Text>
-                <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
-                  {formatRemoteScheduleHuman(rule, language)}
-                </Text>
-              </Pressable>
-              <CompactSwitch
-                size="sm"
-                accessibilityLabel={rule.name}
-                value={rule.enabled}
-                disabled={!allowToggleSchedule}
-                onValueChange={() => onToggleSchedule(rule)}
-              />
-            </View>
-          ))
+                <Pressable
+                  style={{ flex: 1, gap: 3 }}
+                  onPress={() => {
+                    if (!ruleEditable) return;
+                    onEditSchedule(rule);
+                  }}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{rule.name}</Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
+                    {formatRemoteScheduleHuman(rule, language)}
+                  </Text>
+                </Pressable>
+                <CompactSwitch
+                  size="sm"
+                  accessibilityLabel={rule.name}
+                  value={rule.enabled}
+                  disabled={!ruleToggleable}
+                  onValueChange={() => onToggleSchedule(rule)}
+                />
+              </View>
+            );
+          })
         )}
       </ScrollView>
       {allowEditSchedule ? (

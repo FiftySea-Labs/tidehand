@@ -245,8 +245,9 @@ export function useEmbeddedBotChatNavigation(params: {
     [botId, searchBotConversations],
   );
 
-  const effectiveScrollSessionId =
-    resolvedSessionId ?? (isDraftNewSessionId(sessionId) ? DRAFT_NEW_SESSION_ID : undefined);
+  // Pass `undefined` during the local lazy draft (`__draft_new__`) so first-send materialization
+  // (`undefined -> created.id`) binds cleanly without remounting `<LegendList>` mid-send.
+  const effectiveScrollSessionId = resolvedSessionId;
   const sessionScrollKey = botId && effectiveScrollSessionId ? `${botId}:${effectiveScrollSessionId}` : undefined;
   const sessionFailedRun = useSessionFailedRun(resolvedSessionId);
   const { displayCount: displayMessageCount, tailActivityKey } = useMemo(

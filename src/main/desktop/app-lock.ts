@@ -552,6 +552,7 @@ export function createDesktopAppLock(deps: DesktopAppLockDeps): DesktopAppLockSe
     unlocked: boolean;
     cancelled?: boolean;
     error?: string;
+    errorCode?: string;
     state: AppLockState;
   }> {
     if (!locked) {
@@ -599,7 +600,12 @@ export function createDesktopAppLock(deps: DesktopAppLockDeps): DesktopAppLockSe
         }
       }
 
-      return { unlocked: false, error: 'System authentication is unavailable.', state: buildState() };
+      return {
+        unlocked: false,
+        error: 'System authentication is unavailable.',
+        errorCode: 'APP_LOCK_SYSTEM_AUTH_UNAVAILABLE',
+        state: buildState(),
+      };
     } finally {
       biometricInProgress = false;
     }
@@ -630,7 +636,7 @@ export function createDesktopAppLock(deps: DesktopAppLockDeps): DesktopAppLockSe
   async function verifyLocalAuth(input?: {
     passcode?: string;
     reason?: string;
-  }): Promise<{ verified: boolean; cancelled?: boolean; error?: string; state: AppLockState }> {
+  }): Promise<{ verified: boolean; cancelled?: boolean; error?: string; errorCode?: string; state: AppLockState }> {
     if (input?.passcode !== undefined) {
       if (!secret) {
         throw new HostError('APP_LOCK_NO_PASSCODE', { reason: 'No local passcode is configured.' });
@@ -683,7 +689,12 @@ export function createDesktopAppLock(deps: DesktopAppLockDeps): DesktopAppLockSe
         }
       }
 
-      return { verified: false, error: 'System authentication is unavailable.', state: buildState() };
+      return {
+        verified: false,
+        error: 'System authentication is unavailable.',
+        errorCode: 'APP_LOCK_SYSTEM_AUTH_UNAVAILABLE',
+        state: buildState(),
+      };
     } finally {
       biometricInProgress = false;
     }

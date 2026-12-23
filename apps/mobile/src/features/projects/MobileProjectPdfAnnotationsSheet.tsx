@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon } from '../../components/Reicon';
 import { SafeModal } from '../../components/SafeModal';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -23,6 +24,8 @@ export const MOBILE_PDF_HIGHLIGHT_SWATCHES: ReadonlyArray<{
  */
 export function MobileProjectPdfAnnotationSheet(props: {
   visible: boolean;
+  /** Render inside an existing modal (e.g. fullscreen PDF) to avoid iOS sibling `<Modal>` drop. */
+  inline?: boolean;
   theme: MobileTheme;
   language: MobileLanguage;
   annotation: MobileProjectPdfAnnotation | null;
@@ -36,6 +39,7 @@ export function MobileProjectPdfAnnotationSheet(props: {
 }) {
   const { theme, language, annotation } = props;
   const c = theme.colors;
+  const insets = useSafeAreaInsets();
   const [note, setNote] = useState('');
   const [color, setColor] = useState<MobileProjectPdfHighlightColor>('amber');
   const [busy, setBusy] = useState(false);
@@ -47,7 +51,7 @@ export function MobileProjectPdfAnnotationSheet(props: {
     }
   }, [annotation]);
 
-  if (!annotation) return null;
+  if (!annotation || !props.visible) return null;
 
   const handleSave = async (syncToCompanionNotes = false) => {
     if (busy) return;
@@ -71,114 +75,132 @@ export function MobileProjectPdfAnnotationSheet(props: {
     }
   };
 
-  return (
-    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
-      <KeyboardAvoidingView
-        style={[styles.backdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+  const body = (
+    <KeyboardAvoidingView
+      style={[
+        styles.backdrop,
+        {
+          backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet,
+          paddingBottom: Math.max(12, insets.bottom + 8),
+        },
+      ]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <Pressable style={StyleSheet.absoluteFill} onPress={props.onClose} />
+      <View
+        style={[
+          styles.sheet,
+          { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder, shadowColor: MOBILE_OVERLAY_COLORS.shadow },
+        ]}
       >
-        <Pressable style={StyleSheet.absoluteFill} onPress={props.onClose} />
+        <View style={styles.header}>
+          <Text style={[styles.title, { color: c.text }]}>
+            {tMobile(language, 'mobile.projects.pdfHighlightSheetTitle')} · p.{annotation.page}
+          </Text>
+          <Pressable onPress={props.onClose} hitSlop={8}>
+            <Reicon name="x" color={c.muted} size={16} boxSize={20} />
+          </Pressable>
+        </View>
+
         <View
           style={[
-            styles.sheet,
-            { backgroundColor: c.surfaceL3, borderColor: c.fieldBorder, shadowColor: MOBILE_OVERLAY_COLORS.shadow },
+            styles.quoteRail,
+            {
+              borderLeftColor:
+                MOBILE_PDF_HIGHLIGHT_SWATCHES.find((s) => s.color === color)?.hex ??
+                MOBILE_PDF_HIGHLIGHT_TOKENS.swatches.amber,
+            },
           ]}
         >
-          <View style={styles.header}>
-            <Text style={[styles.title, { color: c.text }]}>
-              {tMobile(language, 'mobile.projects.pdfHighlightSheetTitle')} · p.{annotation.page}
-            </Text>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={c.muted} size={16} boxSize={20} />
-            </Pressable>
-          </View>
-
-          <View
-            style={[
-              styles.quoteRail,
-              {
-                borderLeftColor:
-                  MOBILE_PDF_HIGHLIGHT_SWATCHES.find((s) => s.color === color)?.hex ??
-                  MOBILE_PDF_HIGHLIGHT_TOKENS.swatches.amber,
-              },
-            ]}
-          >
-            <Text style={[styles.quoteText, { color: c.text }]} numberOfLines={4}>
-              {annotation.quote}
-            </Text>
-          </View>
-
-          {props.canEdit ? (
-            <>
-              <View style={styles.swatchRow}>
-                {MOBILE_PDF_HIGHLIGHT_SWATCHES.map((swatch) => {
-                  const active = color === swatch.color;
-                  return (
-                    <Pressable
-                      key={swatch.color}
-                      onPress={() => setColor(swatch.color)}
-                      style={[
-                        styles.swatch,
-                        {
-                          backgroundColor: swatch.hex,
-                          borderColor: active ? c.text : MOBILE_PDF_HIGHLIGHT_TOKENS.swatchBorder,
-                          borderWidth: active ? 2 : 1,
-                        },
-                      ]}
-                    />
-                  );
-                })}
-              </View>
-
-              <TextInput
-                multiline
-                value={note}
-                onChangeText={setNote}
-                placeholder={tMobile(language, 'mobile.projects.pdfAnnotationNotePlaceholder')}
-                placeholderTextColor={c.muted}
-                textAlignVertical="top"
-                style={[styles.noteInput, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
-              />
-
-              <View style={styles.actions}>
-                <Pressable
-                  disabled={busy}
-                  onPress={() => void handleDelete()}
-                  style={[styles.ghostBtn, { borderColor: c.border }]}
-                >
-                  <Reicon name="trash" color={c.danger} size={13} boxSize={16} />
-                  <Text style={[styles.ghostText, { color: c.danger }]}>
-                    {tMobile(language, 'mobile.projects.delete')}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  disabled={busy}
-                  onPress={() => void handleSave(true)}
-                  style={[styles.ghostBtn, { borderColor: c.border }]}
-                >
-                  <Reicon name="arrowUpRight" color={c.text} size={13} boxSize={16} />
-                  <Text style={[styles.ghostText, { color: c.text }]}>
-                    {tMobile(language, 'mobile.projects.pdfAnnotationSyncNotes')}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  disabled={busy}
-                  onPress={() => void handleSave(false)}
-                  style={[styles.ctaBtn, { backgroundColor: c.ctaNeutral, opacity: busy ? 0.6 : 1 }]}
-                >
-                  <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
-                    {tMobile(language, 'mobile.projects.save')}
-                  </Text>
-                </Pressable>
-              </View>
-            </>
-          ) : annotation.note ? (
-            <Text style={[styles.noteReadOnly, { color: c.textSecondary }]}>{annotation.note}</Text>
-          ) : null}
+          <Text style={[styles.quoteText, { color: c.text }]} numberOfLines={4}>
+            {annotation.quote}
+          </Text>
         </View>
-      </KeyboardAvoidingView>
+
+        {props.canEdit ? (
+          <>
+            <View style={styles.swatchRow}>
+              {MOBILE_PDF_HIGHLIGHT_SWATCHES.map((swatch) => {
+                const active = color === swatch.color;
+                return (
+                  <Pressable
+                    key={swatch.color}
+                    onPress={() => setColor(swatch.color)}
+                    style={[
+                      styles.swatch,
+                      {
+                        backgroundColor: swatch.hex,
+                        borderColor: active ? c.text : MOBILE_PDF_HIGHLIGHT_TOKENS.swatchBorder,
+                        borderWidth: active ? 2 : 1,
+                      },
+                    ]}
+                  />
+                );
+              })}
+            </View>
+
+            <TextInput
+              multiline
+              value={note}
+              onChangeText={setNote}
+              placeholder={tMobile(language, 'mobile.projects.pdfAnnotationNotePlaceholder')}
+              placeholderTextColor={c.muted}
+              textAlignVertical="top"
+              style={[styles.noteInput, { backgroundColor: c.surfaceL2, borderColor: c.fieldBorder, color: c.text }]}
+            />
+
+            <View style={styles.actions}>
+              <Pressable
+                disabled={busy}
+                onPress={() => void handleDelete()}
+                style={[styles.ghostBtn, { borderColor: c.border }]}
+              >
+                <Reicon name="trash" color={c.danger} size={13} boxSize={16} />
+                <Text style={[styles.ghostText, { color: c.danger }]}>
+                  {tMobile(language, 'mobile.projects.delete')}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                disabled={busy}
+                onPress={() => void handleSave(true)}
+                style={[styles.ghostBtn, { borderColor: c.border }]}
+              >
+                <Reicon name="arrowUpRight" color={c.text} size={13} boxSize={16} />
+                <Text style={[styles.ghostText, { color: c.text }]}>
+                  {tMobile(language, 'mobile.projects.pdfAnnotationSyncNotes')}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                disabled={busy}
+                onPress={() => void handleSave(false)}
+                style={[styles.ctaBtn, { backgroundColor: c.ctaNeutral, opacity: busy ? 0.6 : 1 }]}
+              >
+                <Text style={[styles.ctaText, { color: c.onCtaNeutral }]}>
+                  {tMobile(language, 'mobile.projects.save')}
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        ) : annotation.note ? (
+          <Text style={[styles.noteReadOnly, { color: c.textSecondary }]}>{annotation.note}</Text>
+        ) : null}
+      </View>
+    </KeyboardAvoidingView>
+  );
+
+  if (props.inline) {
+    return (
+      <View style={[StyleSheet.absoluteFill, { zIndex: 40 }]} pointerEvents="box-none">
+        {body}
+      </View>
+    );
+  }
+
+  return (
+    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+      {body}
     </SafeModal>
   );
 }
@@ -190,6 +212,9 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   sheet: {
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
     borderRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 16,

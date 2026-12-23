@@ -460,4 +460,6 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.memoryMakePrivate': '设为仅自己可见',
   'desktop.bots.memorySharedToast': '已共享给已授权成员',
   'desktop.bots.memoryPrivateToast': '已设为仅自己可见',
+  'desktop.bots.groupRoundCappedSteps': '按序接力已达 {maxHops} 步上限，自动停止。',
+  'desktop.bots.groupRoundCappedQuota': '已达到使用配额上限，按序接力自动停止。',
 });

@@ -42,7 +42,7 @@
 
 - Adds `secondaryLock?: boolean` to `ProjectRecord` and `ProjectManifestV1` (Owner-only field on `projects.update`).
 - Desktop: adds `appLock.verifyLocalAuth` in `src/main/desktop/app-lock.ts` (verifying Touch ID / macOS `LAContext` or existing local passcode without locking the whole app). `ProjectPage.tsx` gates locked projects behind `ProjectSecondaryLockGate.tsx` using a session-scoped unlocked set cleared on whole-app lock, manual re-lock, or window close. `ProjectSettingsDrawer.tsx` disables enabling `secondaryLock` unless `hasPasscode || systemAuthAvailable` and provides a direct link to Settings -> General -> App Lock.
-- Mobile: `useProjectSecondaryLock.ts` + `MobileProjectLockGate.tsx` authenticate via `LocalAuthentication.authenticateAsync` and automatically clear session unlocks when `AppState` transitions to `background` or whole-app lock engages.
+- Mobile: `useProjectSecondaryLock.ts` + `MobileProjectLockGate.tsx` authenticate via `LocalAuthentication.authenticateAsync` and automatically clear session unlocks when `AppState` transitions to `background` or whole-app lock engages (preserving active sessions across transient `inactive` transitions such as iPad Split View focus changes and iOS system sheets).
 
 ## 4. P1 Minor Polish Items
 

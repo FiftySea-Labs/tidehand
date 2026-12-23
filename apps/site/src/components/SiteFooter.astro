@@ -15,6 +15,9 @@ const langHref = switchLangHref ?? c.nav.switchLangHref;
 
 const resolveHref = (href: string, external?: boolean) => {
   if (external || href.startsWith('/') || href.startsWith('http')) return href;
+  // Subpages (such as /use-cases/ and /use-cases/<slug>/) render their own #download matrix;
+  // keep #download anchored on-page (matching SiteHeader) while redirecting other homepage-only anchors.
+  if (href === '#download') return href;
   if (href.startsWith('#') && !isHome) return `${homeHref}${href}`;
   return href;
 };

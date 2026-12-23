@@ -406,7 +406,8 @@ export function listProjectTimeline(
   let filtered = resolvedItems;
   if (axisKind === 'iso_date' && hasDateBounds) {
     filtered = resolvedItems.filter((item) => {
-      if (!item.resolvedDate || !isValidIsoDate(item.resolvedDate)) return false;
+      // Retain undated items so Month Calendar views can surface them in the Undated section below the grid.
+      if (!item.resolvedDate || !isValidIsoDate(item.resolvedDate)) return true;
       if (from && item.resolvedDate < from) return false;
       if (to && item.resolvedDate > to) return false;
       return true;

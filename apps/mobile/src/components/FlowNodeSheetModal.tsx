@@ -183,6 +183,30 @@ export function FlowNodeSheetModal(props: {
       setErrorText(parsedSpec.problems[0]!.message);
       return;
     }
+    if (kind === 'map') {
+      if (mapSourceKind === 'project_glob') {
+        const g = mapGlob.trim() || '**/*.md';
+        if (g.includes('..') || g.startsWith('/') || g.startsWith('\\')) {
+          setErrorText(tMobile(props.language, 'mobile.flows.mapGlobInvalid'));
+          return;
+        }
+        const bd = mapBaseDir.trim();
+        if (bd && (bd.includes('..') || bd.startsWith('/') || bd.startsWith('\\'))) {
+          setErrorText(tMobile(props.language, 'mobile.flows.mapBaseDirInvalid'));
+          return;
+        }
+      }
+      const parsedMax = Number.parseInt(mapMaxItemsText.trim(), 10);
+      if (mapMaxItemsText.trim() && (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > FLOW_MAP_MAX_ITEMS)) {
+        setErrorText(tMobile(props.language, 'mobile.flows.mapMaxItemsInvalid', { max: FLOW_MAP_MAX_ITEMS }));
+        return;
+      }
+      const ok = mapOutputKey.trim();
+      if (ok && !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(ok)) {
+        setErrorText(tMobile(props.language, 'mobile.flows.mapOutputKeyInvalid'));
+        return;
+      }
+    }
     setBusy(true);
     setErrorText(null);
     try {
@@ -343,14 +367,14 @@ export function FlowNodeSheetModal(props: {
                 <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>{props.stepState.error}</Text>
               </View>
             ) : null}
-            {props.stepState.output ? (
+            {props.stepState.output && !props.stepState.mapProgress ? (
               <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
                 <Text style={{ color: theme.colors.codeText, fontSize: 12, lineHeight: 18 }}>
                   {props.stepState.output}
                 </Text>
               </View>
             ) : null}
-            {props.stepState.typedAnswer ? (
+            {props.stepState.typedAnswer && !props.stepState.mapProgress ? (
               <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
                 <Text
                   style={{

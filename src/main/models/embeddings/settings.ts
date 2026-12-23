@@ -289,6 +289,11 @@ export function createEmbeddingSettingsHandlers(deps: EmbeddingSettingsHandlersD
       let secretId = current.secretId;
       let effectiveProtocol: EmbeddingProtocol = protocol;
 
+      if (input.clearApiKey === true && secretId) {
+        await secrets.remove(secretId).catch(() => {});
+        secretId = undefined;
+      }
+
       if (mode === 'connection') {
         connectionId =
           typeof input.connectionId === 'string' && input.connectionId.trim()

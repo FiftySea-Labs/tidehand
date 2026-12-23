@@ -17,7 +17,9 @@ import {
 } from '../../features/bots/bot-inspector-helpers';
 import type { MobileFollowUpRecord } from '../../features/bots/controlAndInsightsStore';
 import type { MobileScheduleSummary } from '../../features/flows/flowStore';
+import { canToggleScheduleRule } from '../../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { CompactSwitch } from '../CompactSwitch';
 import { Reicon } from '../Reicon';
@@ -513,7 +515,8 @@ export function BotInspectorActivityTab(props: {
                   {`${formatRemoteScheduleHuman(rule, props.language)} · ${deliveryTag}`}
                 </Text>
               </Pressable>
-              {props.canManageSchedules && props.onToggleSchedule ? (
+              {(props.canManageSchedules || canToggleScheduleRule(useHostSessionStore.getState().effectiveAcl, rule)) &&
+              props.onToggleSchedule ? (
                 <CompactSwitch
                   size="sm"
                   accessibilityLabel={rule.name}

@@ -830,6 +830,7 @@ export function GroupChatPage(props: {
             round={activeRound.data()}
             activeRuns={activeRuns()}
             botsById={botsById()}
+            readOnly={readOnly()}
             onStop={cancelRound}
           />
 

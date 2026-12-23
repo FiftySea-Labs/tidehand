@@ -114,9 +114,22 @@ export function GroupTranscriptRow(props: GroupTranscriptRowProps) {
         </div>
       );
     }
+    const systemPillText = () => {
+      if (props.entry.message.systemEvent === 'round_capped') {
+        const raw = props.entry.message.text ?? '';
+        if (/quota/i.test(raw)) {
+          return t('desktop.bots.groupRoundCappedQuota');
+        }
+        const match = raw.match(/(\d+)-step/);
+        if (match?.[1]) {
+          return t('desktop.bots.groupRoundCappedSteps', { maxHops: match[1] });
+        }
+      }
+      return props.entry.message.text;
+    };
     return (
       <div class="group-system-event" data-message-id={props.entry.id}>
-        <div class="group-system-pill">{props.entry.message.text}</div>
+        <div class="group-system-pill">{systemPillText()}</div>
       </div>
     );
   }

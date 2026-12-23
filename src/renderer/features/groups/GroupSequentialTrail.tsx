@@ -12,6 +12,7 @@ export function GroupSequentialTrail(props: {
   round?: GroupRound;
   activeRuns: readonly Run[];
   botsById: ReadonlyMap<string, Bot>;
+  readOnly?: boolean;
   onStop: () => void;
 }) {
   const { t } = usePreferences();
@@ -78,9 +79,11 @@ export function GroupSequentialTrail(props: {
             )}
           </For>
         </div>
-        <button type="button" class="group-sequential-stop" onClick={() => props.onStop()}>
-          {t('desktop.nav.sequentialStop')}
-        </button>
+        <Show when={!props.readOnly}>
+          <button type="button" class="group-sequential-stop" onClick={() => props.onStop()}>
+            {t('desktop.nav.sequentialStop')}
+          </button>
+        </Show>
       </div>
     </Show>
   );

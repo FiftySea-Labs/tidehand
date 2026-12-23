@@ -78,7 +78,10 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
           </LiquidGlassSurface>
         </Pressable>
 
-        <View pointerEvents="box-none" style={styles.titlePillCenterLayer}>
+        <View
+          pointerEvents="box-none"
+          style={[styles.titlePillCenterLayer, showQuickNew && showRail ? { paddingLeft: 36 } : null]}
+        >
           <Pressable onPress={onOpenSessions} style={styles.titlePillWrap}>
             <LiquidGlassSurface
               cornerRadius={999}
@@ -132,8 +135,14 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
               </Pressable>
               <View style={[styles.dualGlassDivider, { backgroundColor: theme.colors.border }]} />
               <Pressable
-                onPress={onOpenInspector}
+                onPress={() => {
+                  if (Platform.OS === 'ios') {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  }
+                  onOpenInspector();
+                }}
                 hitSlop={{ top: 6, bottom: 6, left: 0, right: 6 }}
+                accessibilityRole="button"
                 accessibilityLabel={tMobile(language, 'mobile.bots.groupDetails')}
                 testID="group.headerMoreButton"
                 style={styles.dualGlassHalfBtn}

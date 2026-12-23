@@ -468,4 +468,6 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.memoryMakePrivate': 'Make private',
   'desktop.bots.memorySharedToast': 'Memory shared with authorized members',
   'desktop.bots.memoryPrivateToast': 'Memory set to private',
+  'desktop.bots.groupRoundCappedSteps': 'Sequential handoff stopped after reaching the {maxHops}-step limit.',
+  'desktop.bots.groupRoundCappedQuota': 'Sequential handoff stopped because the usage quota limit was reached.',
 });

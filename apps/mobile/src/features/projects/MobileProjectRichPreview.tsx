@@ -489,7 +489,9 @@ export function MobileProjectRichPreview(props: {
               #{slide.index}
               {preview.pptx?.totalSlides ? ` / ${preview.pptx.totalSlides}` : ''}
               {slide.title ? ` · ${slide.title}` : ''}
-              {slide.imageCount ? ` · ${slide.imageCount} img` : ''}
+              {slide.imageCount
+                ? ` · ${tMobile(language, 'mobile.projects.pptxImagesBadge', { count: slide.imageCount })}`
+                : ''}
             </Text>
             {(Array.isArray(slide.lines) ? slide.lines : []).map((line, i) => (
               <Text key={`sl-${slide.index}-${i}`} selectable style={[styles.prose, { color: c.text }]}>

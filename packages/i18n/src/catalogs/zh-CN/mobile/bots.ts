@@ -371,6 +371,8 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.handedOffFromStep': '接力自 @{name} · 第 {step}/{total} 步',
   'mobile.bots.handoffStep': '第 {step}/{total} 步',
   'mobile.bots.sequentialStop': '停止',
+  'mobile.bots.groupRoundCappedSteps': '按序接力已达 {maxHops} 步上限，自动停止。',
+  'mobile.bots.groupRoundCappedQuota': '已达到使用配额上限，按序接力自动停止。',
   'mobile.bots.workspaceDefault': '跟随工作区默认',
   'mobile.bots.workspaceFiles': '工作区文件',
   'mobile.bots.yourMacWillProbeLive': 'Mac 主机将先探测该服务连通性，若探活失败会自动回滚关闭。',

@@ -14,6 +14,7 @@ export const GroupSequentialStepTrail = React.memo(function GroupSequentialStepT
   sessionId: string | undefined;
   liveRunIdsKey: string;
   language: MobileLanguage;
+  readOnly?: boolean;
 }) {
   const { theme } = useMobileTheme();
   const { getGroupRound, cancelGroupRound } = useRemoteActions();
@@ -101,11 +102,20 @@ export const GroupSequentialStepTrail = React.memo(function GroupSequentialStepT
           </View>
         ))}
       </View>
-      <Pressable hitSlop={8} onPress={() => void cancelGroupRound(round.id)}>
-        <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-          {tMobile(props.language, 'mobile.bots.sequentialStop')}
-        </Text>
-      </Pressable>
+      {!props.readOnly ? (
+        <Pressable
+          hitSlop={8}
+          onPress={() => {
+            void cancelGroupRound(round.id).catch(() => {
+              // Best-effort cancellation; unauthorized or offline failures must not throw unhandled rejections.
+            });
+          }}
+        >
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.bots.sequentialStop')}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 });

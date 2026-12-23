@@ -984,6 +984,8 @@ export default function FlowDetailScreen() {
         schedules={flowSchedules}
         allowEditSchedule={allowEditSchedule}
         allowToggleSchedule={allowToggleSchedule}
+        isArchived={isArchived}
+        canExecuteFlow={canExecuteFlow}
         onEditSchedule={(rule) => {
           setShowFlowSchedules(false);
           setEditingSchedule(rule);
