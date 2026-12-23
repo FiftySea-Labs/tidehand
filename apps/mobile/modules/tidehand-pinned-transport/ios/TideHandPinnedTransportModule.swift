@@ -379,6 +379,20 @@ public final class TideHandPinnedTransportModule: Module {
 
   // MARK: - Pinned WebSocket over Apple Network.framework (NWProtocolTLS + NWProtocolWebSocket)
 
+  private func closeManagedSocket(socketId: String, entry: ManagedSocket, code: Int, reason: String) {
+    guard !entry.closed else { return }
+    entry.closed = true
+    entry.connectTimeoutWork?.cancel()
+    entry.connectTimeoutWork = nil
+    entry.conn.stateUpdateHandler = nil
+    entry.conn.viabilityUpdateHandler = nil
+    if let current = self.sockets[socketId], current === entry {
+      self.sockets.removeValue(forKey: socketId)
+    }
+    entry.conn.cancel()
+    self.sendEvent("onWsClose", ["socketId": socketId, "code": code, "reason": reason])
+  }
+
   private func handleWsConnect(socketId: String, opts: [String: Any]) throws {
     guard let urlString = opts["url"] as? String,
           let url = URL(string: urlString),
@@ -410,17 +424,7 @@ public final class TideHandPinnedTransportModule: Module {
     entryRef = entry
 
     let emitClose: (Int, String) -> Void = { [weak self] code, reason in
-      guard !entry.closed else { return }
-      entry.closed = true
-      entry.connectTimeoutWork?.cancel()
-      entry.connectTimeoutWork = nil
-      conn.stateUpdateHandler = nil
-      conn.viabilityUpdateHandler = nil
-      if let current = self?.sockets[socketId], current === entry {
-        self?.sockets.removeValue(forKey: socketId)
-      }
-      conn.cancel()
-      self?.sendEvent("onWsClose", ["socketId": socketId, "code": code, "reason": reason])
+      self?.closeManagedSocket(socketId: socketId, entry: entry, code: code, reason: reason)
     }
 
     func formatWsFailureMessage(_ err: NWError) -> String {
@@ -436,6 +440,7 @@ public final class TideHandPinnedTransportModule: Module {
 
     func receiveMessage() {
       conn.receiveMessage { [weak self] content, context, _, error in
+        guard !entry.closed else { return }
         if let err = error {
           let msg = formatWsFailureMessage(err)
           self?.sendEvent("onWsError", ["socketId": socketId, "message": msg])
@@ -520,7 +525,17 @@ public final class TideHandPinnedTransportModule: Module {
       guard let entry = self.sockets[socketId], entry.hasOpened, !entry.closed else { return }
       let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
       let context = NWConnection.ContentContext(identifier: "text", metadata: [metadata])
-      entry.conn.send(content: Data(data.utf8), contentContext: context, isComplete: true, completion: .idempotent)
+      entry.conn.send(
+        content: Data(data.utf8),
+        contentContext: context,
+        isComplete: true,
+        completion: .contentProcessed { [weak self] error in
+          guard let self = self, let err = error, !entry.closed else { return }
+          let msg = err.localizedDescription
+          self.sendEvent("onWsError", ["socketId": socketId, "message": msg])
+          self.closeManagedSocket(socketId: socketId, entry: entry, code: 1006, reason: msg)
+        }
+      )
     }
   }
 

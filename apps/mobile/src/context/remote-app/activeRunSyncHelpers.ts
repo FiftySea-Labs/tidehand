@@ -309,9 +309,11 @@ export function runForegroundSessionCatchUp(params: {
   viewedGroupSessions: ReadonlyMap<string, string | undefined>;
   loadBotConversation: (botId: string, sessionId?: string) => Promise<string | undefined>;
   loadGroupConversation?: (groupChatId: string, sessionId?: string) => Promise<string | undefined>;
+  flushOutbox?: (hostId: string) => void;
 }): void {
   const { hostId, rpc, chatCtrl } = params;
   if (!hostId || !rpc || !chatCtrl) return;
+  params.flushOutbox?.(hostId);
   const trackedIds = Object.entries(useRunStreamStore.getState().activeRuns)
     .filter(([runId, stream]) => isRunStatusActive(stream.status) || params.runTargets.has(runId))
     .map(([runId]) => runId);
@@ -450,5 +452,42 @@ export async function catchUpAndReconcileReconnectRuns(params: {
       deleteBatchedRun: params.deleteBatchedRun,
       clearRunTarget: params.clearRunTarget,
     });
+  }
+}
+
+/**
+ * Wraps post-connect host hydration so durable outbox and project offline queues
+ * still flush in `finally` whenever the host remains active on the same live RPC,
+ * even if snapshot loading or active-run catch-up throws transiently.
+ */
+export async function runWithGuaranteedOutboxFlush(params: {
+  hostId: string;
+  rpc: RemoteRpcClient;
+  durableOutbox: { loadHost(hostId: string): Promise<unknown> };
+  getCurrentHostId: () => string | undefined;
+  getCurrentRpc: () => RemoteRpcClient | null;
+  flushOutbox: (hostId: string) => unknown;
+  flushProjectOfflineQueue?: () => unknown;
+  hydrate: () => Promise<void>;
+}): Promise<void> {
+  try {
+    await params.hydrate();
+  } finally {
+    void params.durableOutbox
+      .loadHost(params.hostId)
+      .catch(() => {
+        // Best-effort outbox load before guaranteed reconnect flush.
+        return [];
+      })
+      .finally(() => {
+        if (params.getCurrentHostId() === params.hostId && params.getCurrentRpc() === params.rpc) {
+          void Promise.resolve(params.flushOutbox(params.hostId)).catch(() => {
+            // Best-effort outbox flush on connect.
+          });
+          void Promise.resolve(params.flushProjectOfflineQueue?.()).catch(() => {
+            // Best-effort project offline queue flush on connect.
+          });
+        }
+      });
   }
 }

@@ -501,6 +501,10 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     return listHost(hostId).filter((e) => e.botId === botId && e.sessionId === sessionId);
   }
 
+  function hasQueuedHostEntries(hostId: string): boolean {
+    return listHost(hostId).some((e) => e.status === 'queued_offline' && e.deliveryAcceptedAt === undefined);
+  }
+
   function hasPendingSessionEntries(hostId: string, botId: string, sessionId: string): boolean {
     return listSession(hostId, botId, sessionId).some(isPendingUnacceptedOutboxEntry);
   }
@@ -843,6 +847,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     loadHost,
     listHost,
     listSession,
+    hasQueuedHostEntries,
     hasPendingSessionEntries,
     getEntry,
     enqueue,

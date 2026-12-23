@@ -471,6 +471,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.outboxValidationFailed': 'Message could not be validated by the host.',
   'mobile.bots.outboxSendFailed': 'Message failed to send. Retry or cancel it.',
   'mobile.bots.outboxWaitingForConnection': 'Waiting for connection…',
+  'mobile.bots.outboxWaitingToRetry': 'Waiting to retry…',
   'mobile.bots.outboxSending': 'Sending…',
   'mobile.bots.outboxRemove': 'Remove',
   'mobile.bots.permissionPolicy': 'Permission policy',

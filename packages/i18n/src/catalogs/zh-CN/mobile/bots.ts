@@ -463,6 +463,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.outboxValidationFailed': '消息格式无效，无法发送。',
   'mobile.bots.outboxSendFailed': '发送失败，请重试或删除该消息。',
   'mobile.bots.outboxWaitingForConnection': '等待连接恢复…',
+  'mobile.bots.outboxWaitingToRetry': '等待重试…',
   'mobile.bots.outboxSending': '发送中…',
   'mobile.bots.outboxRemove': '移除',
   'mobile.bots.permissionPolicy': '权限策略',

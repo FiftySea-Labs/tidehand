@@ -56,6 +56,7 @@ import {
 } from './botQueueSendHelpers';
 import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
 import type { QueuedSessionRun, RunTarget } from './types';
+import { resolveManualOutboxRetryTarget } from '../../features/bots/outboxFlushScheduler';
 import { useBotTitleAndQueueActions } from './useBotTitleAndQueueActions';
 import { useBotModelActions } from './useBotModelActions';
 
@@ -64,6 +65,7 @@ export interface BotConversationActionDeps {
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   languageRef: React.MutableRefObject<MobileLanguage>;
+  flushHostOutboxRef?: React.MutableRefObject<((hostId: string) => Promise<unknown>) | null>;
   durableOutbox: DurableOutboxStore;
   durableReadQueue: DurableReadQueueStore;
   hostAccessRevisions: HostAccessRevisionTracker;
@@ -85,12 +87,24 @@ export interface BotConversationActionDeps {
   setQueuedBySession: React.Dispatch<React.SetStateAction<Record<string, QueuedSessionRun[]>>>;
 }
 
+function buildCurrentMobileClientContext(location?: MobileLocationSnapshot) {
+  const calendar = Localization.getCalendars()[0];
+  const localeInfo = Localization.getLocales()[0];
+  return buildMobileClientContext({
+    platform: Platform.OS === 'android' ? 'android' : 'ios',
+    timezone: calendar?.timeZone ?? undefined,
+    locale: localeInfo?.languageTag ?? undefined,
+    location,
+  });
+}
+
 export function useBotConversationActions(deps: BotConversationActionDeps) {
   const {
     getActiveRpc,
     chatCtrlRef,
     activeHostRef,
     languageRef,
+    flushHostOutboxRef,
     durableOutbox,
     durableReadQueue,
     hostAccessRevisions,
@@ -664,22 +678,15 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   const flushHostOutbox = useCallback(
     async (hostId: string) => {
       const ctrl = chatCtrlRef.current;
-      if (!ctrl || !getActiveRpc() || !hostId || activeHostRef.current?.hostId !== hostId) return;
-      await durableOutbox.flushHost(
+      if (!ctrl || !getActiveRpc() || !hostId || activeHostRef.current?.hostId !== hostId) return undefined;
+      const result = await durableOutbox.flushHost(
         hostId,
         async (entry) => {
           const activeCtrl = chatCtrlRef.current;
           if (!activeCtrl || !getActiveRpc() || activeHostRef.current?.hostId !== hostId) {
             throw Object.assign(new Error('Host disconnected'), { code: 'NOT_CONNECTED' });
           }
-          const calendar = Localization.getCalendars()[0];
-          const localeInfo = Localization.getLocales()[0];
-          const clientContext = buildMobileClientContext({
-            platform: Platform.OS === 'android' ? 'android' : 'ios',
-            timezone: calendar?.timeZone ?? undefined,
-            locale: localeInfo?.languageTag ?? undefined,
-            location: entry.location ?? undefined,
-          });
+          const clientContext = buildCurrentMobileClientContext(entry.location);
           const ack = await activeCtrl.sendMessage({
             botId: entry.botId,
             sessionId: entry.sessionId,
@@ -714,6 +721,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         const [botId, sessionId] = pair.split('\0');
         if (botId && sessionId) syncSessionOutboxMessages(hostId, botId, sessionId);
       }
+      return result;
     },
     [
       activeHostRef,
@@ -764,11 +772,13 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         return;
       }
       // Preserve strict FIFO ordering: if earlier outbox entries for this session are still pending/sending,
-      // append to the durable outbox behind them and trigger a flush rather than jumping the queue.
+      // append to the durable outbox behind them and trigger a flush through the scheduler rather than jumping the queue.
       if (hostId && durableOutbox.hasPendingSessionEntries(hostId, botId, sessionId)) {
         await durableOutbox.enqueue({ hostId, ...outboxBase });
         syncSessionOutboxMessages(hostId, botId, sessionId);
-        void flushHostOutbox(hostId);
+        void (flushHostOutboxRef?.current ? flushHostOutboxRef.current(hostId) : flushHostOutbox(hostId)).catch(() => {
+          // Best-effort FIFO outbox flush; transient failures remain queued for backoff retry.
+        });
         return;
       }
       useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
@@ -798,14 +808,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       } else {
         setMessagesBySession((prev) => ({ ...prev, [sessionId]: [...(prev[sessionId] ?? []), optimistic] }));
       }
-      const calendar = Localization.getCalendars()[0];
-      const localeInfo = Localization.getLocales()[0];
-      const clientContext = buildMobileClientContext({
-        platform: Platform.OS === 'android' ? 'android' : 'ios',
-        timezone: calendar?.timeZone ?? undefined,
-        locale: localeInfo?.languageTag ?? undefined,
-        location: location ?? undefined,
-      });
+      const clientContext = buildCurrentMobileClientContext(location);
       let res: Awaited<ReturnType<typeof ctrl.sendMessage>>;
       try {
         res = await ctrl.sendMessage({
@@ -879,6 +882,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       chatCtrlRef,
       durableOutbox,
       flushHostOutbox,
+      flushHostOutboxRef,
       getActiveRpc,
       registerRunTarget,
       registerSentRunAndRefresh,
@@ -890,14 +894,24 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
 
   const retryOutboxMessage = useCallback(
     async (entryId: string) => {
-      const updated = await durableOutbox.retryEntry(entryId);
-      if (!updated) return;
-      syncSessionOutboxMessages(updated.hostId, updated.botId, updated.sessionId);
-      if (chatCtrlRef.current && activeHostRef.current?.hostId === updated.hostId) {
-        await flushHostOutbox(updated.hostId);
+      const target = await resolveManualOutboxRetryTarget(durableOutbox, entryId);
+      if (!target) return;
+      syncSessionOutboxMessages(target.hostId, target.botId, target.sessionId);
+      if (chatCtrlRef.current && getActiveRpc() && activeHostRef.current?.hostId === target.hostId) {
+        await (flushHostOutboxRef?.current
+          ? flushHostOutboxRef.current(target.hostId)
+          : flushHostOutbox(target.hostId));
       }
     },
-    [activeHostRef, chatCtrlRef, durableOutbox, flushHostOutbox, syncSessionOutboxMessages],
+    [
+      activeHostRef,
+      chatCtrlRef,
+      durableOutbox,
+      flushHostOutbox,
+      flushHostOutboxRef,
+      getActiveRpc,
+      syncSessionOutboxMessages,
+    ],
   );
 
   const cancelOutboxMessage = useCallback(
@@ -954,7 +968,9 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           ...(voiceDictation ? { voiceDictation } : {}),
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
-        void flushHostOutbox(hostId);
+        void (flushHostOutboxRef?.current ? flushHostOutboxRef.current(hostId) : flushHostOutbox(hostId)).catch(() => {
+          // Best-effort FIFO outbox flush; transient failures remain queued for backoff retry.
+        });
         return { delivery: 'queued_offline', outboxEntryId: entry.id };
       }
       const clientRequestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;

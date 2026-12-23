@@ -119,6 +119,7 @@ export interface HostLifecycleActionDeps {
     caught: MobileActiveRunStream,
   ) => void;
   getActiveRpc: () => RemoteRpcClient | null;
+  flushHostOutboxRef?: React.MutableRefObject<((hostId: string) => Promise<unknown>) | null>;
   onBeforeRealHostActivated?: () => void;
   rebuildMultiHostPool: (preferredHostId?: string) => Promise<void>;
   clearActiveWorkspaceView: () => void;
@@ -178,6 +179,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     deleteBatchedRun,
     reconcileCaughtTerminalRun,
     getActiveRpc,
+    flushHostOutboxRef,
     onBeforeRealHostActivated,
     rebuildMultiHostPool,
     clearActiveWorkspaceView,
@@ -578,6 +580,9 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
     const flowCtrl = flowCtrlRef.current;
     if (hostId && rpc && chatCtrl && attCtrl && flowCtrl) {
+      void Promise.resolve(flushHostOutboxRef?.current?.(hostId)).catch(() => {
+        // Best-effort outbox flush on manual workspace refresh.
+      });
       // Fast-path incremental revision sync (`sync-v1`, P2-2): 1 RTT or 304-like no-op.
       const prevCursor = syncCursorByHostRef.current.get(hostId);
       const canUseCursor = Boolean(
@@ -699,6 +704,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     attentionCtrlsByHostRef,
     chatCtrlRef,
     flowCtrlRef,
+    flushHostOutboxRef,
     getActiveRpc,
     hostAccessRevisions,
     modelCatalogCache,

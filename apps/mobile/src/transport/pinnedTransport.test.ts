@@ -150,4 +150,29 @@ describe('mobile pinnedTransport bridge & OTA fallback (AC-IP-8..10)', () => {
     assert.equal(probeSummary.httpsOk, false);
     assert.equal(probeSummary.pinMismatch, true);
   });
+
+  it('throws WS_NOT_OPEN when sending on a non-open pinned WebSocket', async () => {
+    const listeners = new Map<string, (ev: Record<string, unknown>) => void>();
+    const fakeNative: TideHandPinnedTransportNativeModule = {
+      async pinnedFetch() {
+        return { status: 200, headers: {}, body: '{}' };
+      },
+      async inspectPeerPin() {
+        return { spkiPin: VALID_PIN, shortFingerprint: '1111-1111-1111-1111' };
+      },
+      async wsConnect() {},
+      async wsSend() {},
+      async wsClose() {},
+      addListener(eventName, fn) {
+        listeners.set(eventName, fn);
+        return { remove() {} };
+      },
+    };
+    setPinnedTransportModuleForTest(fakeNative);
+
+    const ws = createPinnedWebSocket('wss://203.0.113.10:8443/v1/ws', VALID_PIN);
+    assert.throws(() => ws.send('early'), /WS_NOT_OPEN/);
+    ws.close(1000, 'done');
+    assert.throws(() => ws.send('after-close'), /WS_NOT_OPEN/);
+  });
 });

@@ -1,7 +1,9 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { MobileChatMessage } from '../../features/bots/botChatStore';
+import { resolvePendingOutboxStatusPresentation } from '../../features/bots/outboxFlushScheduler';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
 
@@ -9,18 +11,21 @@ export interface OutboxMessageStatusProps {
   message: Pick<MobileChatMessage, 'outboxEntryId' | 'outboxStatus' | 'outboxError'>;
   language: MobileLanguage;
   maxWidth: number;
+  isOnline?: boolean;
   onRetry?: (entryId: string) => void;
   onCancel?: (entryId: string) => void;
 }
 
 /**
  * Calm, borderless inline outbox delivery status anchored beneath a user prompt pill.
- * Renders offline queue / sending indicators and failed-delivery Retry / Remove actions
+ * Renders offline queue / online retry / sending indicators and Retry / Remove actions
  * without introducing nested cards or heavy borders.
  */
 export const OutboxMessageStatus = React.memo(function OutboxMessageStatus(props: OutboxMessageStatusProps) {
   const { theme } = useMobileTheme();
+  const storeOnline = useHostSessionStore((s) => s.connectionState.kind === 'online');
   const { message, language, maxWidth, onRetry, onCancel } = props;
+  const isOnline = props.isOnline ?? storeOnline;
   const status = message.outboxStatus;
   if (!status) return null;
 
@@ -71,10 +76,14 @@ export const OutboxMessageStatus = React.memo(function OutboxMessageStatus(props
     );
   }
 
-  const label =
-    status === 'sending'
-      ? tMobile(language, 'mobile.bots.outboxSending')
-      : tMobile(language, 'mobile.bots.outboxWaitingForConnection');
+  const presentation = resolvePendingOutboxStatusPresentation({
+    status,
+    isOnline,
+    hasEntryId: Boolean(entryId),
+    hasRetryHandler: Boolean(onRetry),
+    hasCancelHandler: Boolean(onCancel),
+  });
+  const label = tMobile(language, presentation.labelKey);
 
   return (
     <View style={[styles.container, { maxWidth }]} testID={`chat.outboxStatus.${status}`}>
@@ -83,7 +92,23 @@ export const OutboxMessageStatus = React.memo(function OutboxMessageStatus(props
         <Text style={[styles.pendingText, { color: theme.colors.muted }]} numberOfLines={1}>
           {label}
         </Text>
-        {status === 'queued_offline' && entryId && onCancel ? (
+        {presentation.showRetry && entryId && onRetry ? (
+          <>
+            <Text style={[styles.dotSeparator, { color: theme.colors.muted }]}>·</Text>
+            <Pressable
+              onPress={() => onRetry(entryId)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'mobile.bots.retry')}
+              testID="chat.outboxRetry"
+            >
+              <Text style={[styles.actionText, { color: theme.colors.accent, fontWeight: '600' }]}>
+                {tMobile(language, 'mobile.bots.retry')}
+              </Text>
+            </Pressable>
+          </>
+        ) : null}
+        {presentation.showRemove && entryId && onCancel ? (
           <>
             <Text style={[styles.dotSeparator, { color: theme.colors.muted }]}>·</Text>
             <Pressable
@@ -122,6 +147,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     fontWeight: '400',
+    flexShrink: 1,
   },
   captionRow: {
     flexDirection: 'row',
