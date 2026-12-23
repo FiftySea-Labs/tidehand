@@ -49,6 +49,15 @@ on:
         options:
           - ios
           - android
+      android_variant:
+        description: Android variant when auto-computing runtime_version (ignored for iOS or explicit runtime_version)
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - production-apk
+          - production-aab
       runtime_version:
         description: Native runtime fingerprint (leave empty to auto-compute from apps/mobile)
         required: false
@@ -170,6 +179,7 @@ jobs:
           INPUT_RUNTIME_VERSION: ${{ inputs.runtime_version }}
           CHANNEL: ${{ inputs.channel }}
           PLATFORM: ${{ inputs.platform }}
+          ANDROID_VARIANT: ${{ inputs.android_variant }}
           INPUT_TAG: ${{ inputs.release_tag }}
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
@@ -177,10 +187,12 @@ jobs:
         run: |
           set -euo pipefail
           mobile_version=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("apps/mobile/package.json","utf8")).version)')
-          rt="${INPUT_RUNTIME_VERSION}"
-          if [[ -z "$rt" ]]; then
-            rt=$(
+          compute_fp() {
+            local self_update_apk="$1"
+            (
               cd apps/mobile && \
+              TIDEHAND_MOBILE_PLATFORM="${PLATFORM}" \
+              TIDEHAND_ENABLE_SELF_UPDATE_APK="${self_update_apk}" \
               EXPO_PUBLIC_APP_ENV="${CHANNEL}" \
               TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
               TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
@@ -190,12 +202,50 @@ jobs:
                   console.log(data.hash);
                 '
             )
-            echo "Auto-computed runtime fingerprint: ${rt}"
+          }
+
+          targets=()
+          add_target() {
+            local label="$1"
+            local hash="$2"
+            local existing
+            for existing in "${targets[@]:-}"; do
+              if [[ "${existing#*:}" == "$hash" ]]; then
+                return 0
+              fi
+            done
+            targets+=("${label}:${hash}")
+            echo "Resolved runtime fingerprint (${label}): ${hash}"
+          }
+
+          if [[ -n "${INPUT_RUNTIME_VERSION}" ]]; then
+            add_target "explicit" "${INPUT_RUNTIME_VERSION}"
+          elif [[ "${PLATFORM}" == "ios" ]]; then
+            add_target "ios" "$(compute_fp "")"
+          elif [[ "${CHANNEL}" == "preview" ]]; then
+            # Preview Android builds enable TIDEHAND_ENABLE_SELF_UPDATE_APK=1 in eas.json.
+            add_target "preview-apk" "$(compute_fp "1")"
+          else
+            if [[ "${ANDROID_VARIANT}" == "all" || "${ANDROID_VARIANT}" == "production-aab" ]]; then
+              add_target "production-aab" "$(compute_fp "")"
+            fi
+            if [[ "${ANDROID_VARIANT}" == "all" || "${ANDROID_VARIANT}" == "production-apk" ]]; then
+              add_target "production-apk" "$(compute_fp "1")"
+            fi
           fi
+
+          if (( ${#targets[@]} == 0 )); then
+            echo "No runtime fingerprint targets resolved." >&2
+            exit 1
+          fi
+
+          primary_rt="${targets[0]#*:}"
+          joined_targets=$(IFS=','; echo "${targets[*]}")
           short_sha="${GITHUB_SHA::7}"
-          rt_short="${rt::12}"
+          rt_short="${primary_rt::12}"
           release_tag="${INPUT_TAG:-mobile-ota-${CHANNEL}-v${mobile_version}-${short_sha}}"
-          echo "runtime_version=${rt}" >> "$GITHUB_OUTPUT"
+          echo "runtime_version=${primary_rt}" >> "$GITHUB_OUTPUT"
+          echo "runtime_targets=${joined_targets}" >> "$GITHUB_OUTPUT"
           echo "runtime_short=${rt_short}" >> "$GITHUB_OUTPUT"
           echo "mobile_version=${mobile_version}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
@@ -211,7 +261,9 @@ jobs:
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
           EAS_SLUG: ${{ vars.EAS_SLUG }}
-          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
+          CHANNEL: ${{ inputs.channel }}
+          PLATFORM: ${{ inputs.platform }}
+          RUNTIME_TARGETS: ${{ steps.runtime.outputs.runtime_targets }}
           TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.channel == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
           EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.channel == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
           TIDEHAND_TELEMETRY_ENV: ${{ inputs.channel == 'preview' && 'staging' || 'production' }}
@@ -219,30 +271,47 @@ jobs:
           TIDEHAND_SENTRY_DSN_MOBILE: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
           EXPO_PUBLIC_TIDEHAND_SENTRY_DSN: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
         run: |
-          rm -rf apps/mobile/.ota-export apps/mobile/.ota-expo-client.json
+          set -euo pipefail
+          rm -rf apps/mobile/.ota-export apps/mobile/.ota-expo-client.json apps/mobile/.ota-expo-client-*.json
           (
             cd apps/mobile
-            EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
+            TIDEHAND_MOBILE_PLATFORM="${PLATFORM}" \
+            EXPO_PUBLIC_APP_ENV="${CHANNEL}" \
             EXPO_PUBLIC_GIT_COMMIT="${GITHUB_SHA}" \
             TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
             TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
-              ./node_modules/.bin/expo export --platform ${{ inputs.platform }} --output-dir .ota-export
-            EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
-            TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
-            TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
-              ./node_modules/.bin/expo config --type public --json > .ota-expo-client.json
+              ./node_modules/.bin/expo export --platform "${PLATFORM}" --output-dir .ota-export
           )
-          npx tsx scripts/mobile-ota.ts publish \
-            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
-            --channel "${{ inputs.channel }}" \
-            --platform "${{ inputs.platform }}" \
-            --runtime-version "${RUNTIME_VERSION}" \
-            --export-dir apps/mobile/.ota-export \
-            --expo-config apps/mobile/.ota-expo-client.json \
-            --assets-url "${MOBILE_OTA_ORIGIN_URL}" \
-            --rollout "${{ inputs.rollout }}" \
-            --commit "${GITHUB_SHA}" \
-            --message "${{ inputs.message }}"
+          IFS=',' read -r -a target_list <<< "${RUNTIME_TARGETS}"
+          for entry in "${target_list[@]}"; do
+            label="${entry%%:*}"
+            rt="${entry#*:}"
+            self_update_apk=""
+            if [[ "${label}" == *-apk ]]; then
+              self_update_apk="1"
+            fi
+            cfg_file="apps/mobile/.ota-expo-client-${label}.json"
+            (
+              cd apps/mobile
+              TIDEHAND_MOBILE_PLATFORM="${PLATFORM}" \
+              TIDEHAND_ENABLE_SELF_UPDATE_APK="${self_update_apk}" \
+              EXPO_PUBLIC_APP_ENV="${CHANNEL}" \
+              TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
+              TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
+                ./node_modules/.bin/expo config --type public --json > ".ota-expo-client-${label}.json"
+            )
+            npx tsx scripts/mobile-ota.ts publish \
+              --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+              --channel "${CHANNEL}" \
+              --platform "${PLATFORM}" \
+              --runtime-version "${rt}" \
+              --export-dir apps/mobile/.ota-export \
+              --expo-config "${cfg_file}" \
+              --assets-url "${MOBILE_OTA_ORIGIN_URL}" \
+              --rollout "${{ inputs.rollout }}" \
+              --commit "${GITHUB_SHA}" \
+              --message "${{ inputs.message }}"
+          done
 
       - name: Archive OTA bundle & SHA-256 for GitHub Release
         if: inputs.action == 'publish' && inputs.publish_github_release == true
@@ -252,36 +321,44 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
           ROLLOUT: ${{ inputs.rollout }}
           MESSAGE: ${{ inputs.message }}
-          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
-          RUNTIME_SHORT: ${{ steps.runtime.outputs.runtime_short }}
+          RUNTIME_TARGETS: ${{ steps.runtime.outputs.runtime_targets }}
           MOBILE_VERSION: ${{ steps.runtime.outputs.mobile_version }}
         run: |
           set -euo pipefail
           short_sha="${GITHUB_SHA::7}"
-          stage_dir="$RUNNER_TEMP/ota-stage"
           out_dir="$RUNNER_TEMP/ota-release"
-          rm -rf "$stage_dir" "$out_dir"
-          mkdir -p "$stage_dir" "$out_dir"
-          cp -R apps/mobile/.ota-export "$stage_dir/ota-export"
-          cp apps/mobile/.ota-expo-client.json "$stage_dir/expo-client.json"
-          node -e '
-            const fs = require("node:fs");
-            const meta = {
-              channel: process.env.CHANNEL,
-              platform: process.env.PLATFORM,
-              mobileVersion: process.env.MOBILE_VERSION,
-              runtimeVersion: process.env.RUNTIME_VERSION,
-              rolloutPercent: Number(process.env.ROLLOUT || 100),
-              commit: process.env.GITHUB_SHA,
-              message: process.env.MESSAGE,
-              originUrl: process.env.MOBILE_OTA_ORIGIN_URL,
-              archivedAt: new Date().toISOString(),
-            };
-            fs.writeFileSync(process.argv[1], JSON.stringify(meta, null, 2) + "\n");
-          ' "$stage_dir/ota-release-metadata.json"
-          archive_name="tidehand-mobile-ota-${CHANNEL}-${PLATFORM}-${RUNTIME_SHORT}-${short_sha}.tar.gz"
-          tar -czf "${out_dir}/${archive_name}" -C "$stage_dir" .
-          (cd "$out_dir" && sha256sum "${archive_name}" > "${archive_name}.sha256")
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+          IFS=',' read -r -a target_list <<< "${RUNTIME_TARGETS}"
+          for entry in "${target_list[@]}"; do
+            label="${entry%%:*}"
+            rt="${entry#*:}"
+            rt_short="${rt::12}"
+            stage_dir="$RUNNER_TEMP/ota-stage-${label}"
+            rm -rf "$stage_dir"
+            mkdir -p "$stage_dir"
+            cp -R apps/mobile/.ota-export "$stage_dir/ota-export"
+            cp "apps/mobile/.ota-expo-client-${label}.json" "$stage_dir/expo-client.json"
+            RUNTIME_VERSION="${rt}" VARIANT_LABEL="${label}" node -e '
+              const fs = require("node:fs");
+              const meta = {
+                channel: process.env.CHANNEL,
+                platform: process.env.PLATFORM,
+                variant: process.env.VARIANT_LABEL,
+                mobileVersion: process.env.MOBILE_VERSION,
+                runtimeVersion: process.env.RUNTIME_VERSION,
+                rolloutPercent: Number(process.env.ROLLOUT || 100),
+                commit: process.env.GITHUB_SHA,
+                message: process.env.MESSAGE,
+                originUrl: process.env.MOBILE_OTA_ORIGIN_URL,
+                archivedAt: new Date().toISOString(),
+              };
+              fs.writeFileSync(process.argv[1], JSON.stringify(meta, null, 2) + "\n");
+            ' "$stage_dir/ota-release-metadata.json"
+            archive_name="tidehand-mobile-ota-${CHANNEL}-${PLATFORM}-${rt_short}-${short_sha}.tar.gz"
+            tar -czf "${out_dir}/${archive_name}" -C "$stage_dir" .
+            (cd "$out_dir" && sha256sum "${archive_name}" > "${archive_name}.sha256")
+          done
           ls -lh "$out_dir"
 
       - name: Upload OTA archive to GitHub Release
@@ -302,14 +379,19 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
-          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
+          RUNTIME_TARGETS: ${{ steps.runtime.outputs.runtime_targets }}
         run: |
-          npx tsx scripts/mobile-ota.ts rollout \
-            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
-            --channel "${{ inputs.channel }}" \
-            --platform "${{ inputs.platform }}" \
-            --runtime-version "${RUNTIME_VERSION}" \
-            --rollout "${{ inputs.rollout }}"
+          set -euo pipefail
+          IFS=',' read -r -a target_list <<< "${RUNTIME_TARGETS}"
+          for entry in "${target_list[@]}"; do
+            rt="${entry#*:}"
+            npx tsx scripts/mobile-ota.ts rollout \
+              --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+              --channel "${{ inputs.channel }}" \
+              --platform "${{ inputs.platform }}" \
+              --runtime-version "${rt}" \
+              --rollout "${{ inputs.rollout }}"
+          done
 
       - name: Sign & publish rollBackToEmbedded directive to Cloudflare R2
         if: inputs.action == 'rollback'
@@ -318,13 +400,18 @@ jobs:
           MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
           MOBILE_OTA_SIGNING_PRIVATE_KEY: ${{ secrets.MOBILE_OTA_SIGNING_PRIVATE_KEY }}
-          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
+          RUNTIME_TARGETS: ${{ steps.runtime.outputs.runtime_targets }}
         run: |
-          npx tsx scripts/mobile-ota.ts rollback \
-            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
-            --channel "${{ inputs.channel }}" \
-            --platform "${{ inputs.platform }}" \
-            --runtime-version "${RUNTIME_VERSION}"
+          set -euo pipefail
+          IFS=',' read -r -a target_list <<< "${RUNTIME_TARGETS}"
+          for entry in "${target_list[@]}"; do
+            rt="${entry#*:}"
+            npx tsx scripts/mobile-ota.ts rollback \
+              --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+              --channel "${{ inputs.channel }}" \
+              --platform "${{ inputs.platform }}" \
+              --runtime-version "${rt}"
+          done
 
       - name: Inspect live R2 pointer status
         if: inputs.action == 'status'
@@ -332,10 +419,17 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
-          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
+          RUNTIME_TARGETS: ${{ steps.runtime.outputs.runtime_targets }}
         run: |
-          npx tsx scripts/mobile-ota.ts status \
-            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
-            --channel "${{ inputs.channel }}" \
-            --platform "${{ inputs.platform }}" \
-            --runtime-version "${RUNTIME_VERSION}"
+          set -euo pipefail
+          IFS=',' read -r -a target_list <<< "${RUNTIME_TARGETS}"
+          for entry in "${target_list[@]}"; do
+            label="${entry%%:*}"
+            rt="${entry#*:}"
+            echo "=== ${label} (${rt}) ==="
+            npx tsx scripts/mobile-ota.ts status \
+              --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+              --channel "${{ inputs.channel }}" \
+              --platform "${{ inputs.platform }}" \
+              --runtime-version "${rt}"
+          done

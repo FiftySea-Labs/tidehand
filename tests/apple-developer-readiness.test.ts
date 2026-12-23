@@ -37,7 +37,11 @@ function createMemoryStore(): Store {
 }
 import { generateOtaCodeSigningCertificate, signExpoPart, verifyExpoPartSignature } from '../scripts/mobile-ota-lib';
 import { buildNotarytoolSubmitArgs } from '../scripts/notarize-mac-dmg.mjs';
-import { evaluateIosReleaseMetadata, inspectIosCodegenProviders } from '../scripts/verify-ios-release.mjs';
+import {
+  evaluateIosReleaseMetadata,
+  inspectIosCodegenProviders,
+  resolveIosEmbeddedRuntimeVersion,
+} from '../scripts/verify-ios-release.mjs';
 import { evaluateMacSignatureReport, parseCodesignDetails } from '../scripts/verify-mac-release.mjs';
 
 test('AC-APPLE-2: verify-mac-release parses codesign metadata and enforces Developer ID + Hardened Runtime + Notarization', () => {
@@ -241,6 +245,37 @@ test('AC-APPLE-7: verify-ios-release enforces bundle IDs, shared Keychain entitl
     }).ok,
     true,
   );
+
+  // `file:fingerprint` runtimeVersion resolves via `EXUpdates.bundle/fingerprint` and fails closed when missing.
+  const fileFpMeta = {
+    ...validMeta,
+    expoPlist: {
+      ...validMeta.expoPlist,
+      EXUpdatesRuntimeVersion: 'file:fingerprint',
+    },
+    embeddedFingerprint: 'f9c73fae24a9e18653d7e073c500fc185b6444d7',
+  };
+  equal(resolveIosEmbeddedRuntimeVersion(fileFpMeta), 'f9c73fae24a9e18653d7e073c500fc185b6444d7');
+  equal(
+    evaluateIosReleaseMetadata(fileFpMeta, {
+      requireOta: true,
+      expectedOtaUrl: 'https://ota.tidehand.app/manifest',
+      expectedRuntimeVersion: 'f9c73fae24a9e18653d7e073c500fc185b6444d7',
+    }).ok,
+    true,
+  );
+  const missingEmbeddedFp = evaluateIosReleaseMetadata(
+    { ...fileFpMeta, embeddedFingerprint: null },
+    { requireOta: true },
+  );
+  equal(missingEmbeddedFp.ok, false);
+  ok(missingEmbeddedFp.errors.some((e: string) => e.includes('EXUpdates.bundle/fingerprint')));
+  const wrongEmbeddedFp = evaluateIosReleaseMetadata(fileFpMeta, {
+    requireOta: true,
+    expectedRuntimeVersion: '0000000000000000000000000000000000000000',
+  });
+  equal(wrongEmbeddedFp.ok, false);
+  ok(wrongEmbeddedFp.errors.some((e: string) => e.includes('EXUpdatesRuntimeVersion mismatch')));
 
   const missingKeychain = evaluateIosReleaseMetadata(
     {

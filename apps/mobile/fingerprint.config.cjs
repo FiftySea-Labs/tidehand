@@ -7,7 +7,26 @@
  */
 module.exports = {
   preset: 'strict',
-  sourceSkips: ['PackageJsonAndroidAndIosScriptsIfNotContainRun'],
+  // Skip EAS project metadata (`owner`, `extra.eas`, `updates.url`) so local macOS Xcode builds
+  // and CI/EAS OTA publish jobs compute identical fingerprints regardless of EAS env secrets.
+  sourceSkips: ['PackageJsonAndroidAndIosScriptsIfNotContainRun', 'ExpoConfigEASProject'],
+  fileHookTransform(source, chunk, isEndOfFile) {
+    // Strip signing-only `ios.appleTeamId` from `expoConfig` so local builds setting
+    // `TIDEHAND_APPLE_TEAM_ID` match CI OTA jobs that have no Apple Team ID configured.
+    if (source.type === 'contents' && source.id === 'expoConfig' && isEndOfFile && chunk != null) {
+      try {
+        const raw = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.ios && typeof parsed.ios === 'object') {
+          delete parsed.ios.appleTeamId;
+        }
+        return JSON.stringify(parsed);
+      } catch {
+        return chunk;
+      }
+    }
+    return chunk;
+  },
   extraSources: [
     {
       type: 'dir',

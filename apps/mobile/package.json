@@ -8,7 +8,7 @@
     "start": "expo start",
     "ios": "expo run:ios",
     "android": "expo run:android",
-    "postinstall": "node ./plugins/with-ios-rnscreens-fabric-fix.js --apply-project .",
+    "postinstall": "node ./plugins/with-ios-rnscreens-fabric-fix.js --apply-project . && node ./plugins/with-expo-native-guards.js --apply-project . --skip-provider-validation && node ./plugins/with-ios-scene-lifecycle.js --apply-rn-uiscene .",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test 'src/**/*.test.ts'",
     "test:maestro:lint": "node scripts/validate-maestro-flows.mjs",

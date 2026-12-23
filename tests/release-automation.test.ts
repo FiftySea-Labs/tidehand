@@ -235,6 +235,14 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
   assert.match(mobileRelease, /profile=production-apk is Android-only/);
   assert.match(mobileRelease, /inputs\.profile == 'preview' \|\| inputs\.profile == 'production-apk'/);
   assert.match(mobileRelease, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG\s*\}\}/);
+
+  // Mobile OTA workflow passes platform explicitly and resolves Android production APK + AAB variants.
+  const mobileOta = readWf('mobile-ota.yml');
+  assert.match(mobileOta, /TIDEHAND_MOBILE_PLATFORM="\$\{PLATFORM\}"/);
+  assert.match(mobileOta, /TIDEHAND_ENABLE_SELF_UPDATE_APK="\$\{self_update_apk\}"/);
+  assert.match(mobileOta, /android_variant:/);
+  assert.match(mobileOta, /production-apk/);
+  assert.match(mobileOta, /production-aab/);
 });
 
 test('materializeAppleApiKey decodes raw PEM and base64 secrets to a 0600 file and validates completeness', () => {
