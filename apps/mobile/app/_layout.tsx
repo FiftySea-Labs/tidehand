@@ -14,6 +14,7 @@ import { DemoModeBanner } from '../src/components/DemoModeBanner';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { KeyCommandHost } from '../src/components/KeyCommandHost';
 import { LiveActivitySyncBridge } from '../src/components/LiveActivitySyncBridge';
+import { QuickCaptureWidgetSyncBridge } from '../src/features/projects/quick-capture/QuickCaptureWidgetSyncBridge';
 import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
 import { MobileSpeechTtsBar } from '../src/components/MobileSpeechTtsBar';
 import { MobileTelemetryNoticePill } from '../src/components/MobileTelemetryNoticePill';
@@ -101,6 +102,7 @@ function RootNavigator() {
           <AppLockProvider language={language}>
             <KeyCommandHost language={language}>
               <NativeShareIntentBridge />
+              <QuickCaptureWidgetSyncBridge />
               <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
               <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
                 <DemoModeBanner />

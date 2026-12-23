@@ -1,0 +1,2 @@
+-keep class com.fiftysea.tidehand.mobile.quickcapture.TideHandQuickCaptureModule { *; }
+-keep class com.fiftysea.tidehand.mobile.quickcapture.TideHandQuickCaptureWidgetProvider { *; }

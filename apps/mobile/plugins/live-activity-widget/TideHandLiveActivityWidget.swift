@@ -136,7 +136,7 @@ public struct TideHandLiveActivityAttributes: ActivityAttributes {
 
 // MARK: - Editorial Translucent Glass Palette (Pure SwiftUI Value Colors)
 
-private enum TideHandPalette {
+enum TideHandPalette {
   private static func rgba(_ hex: UInt32, alpha: Double = 1) -> Color {
     Color(
       red: Double((hex >> 16) & 0xFF) / 255.0,
@@ -297,7 +297,7 @@ private enum TideHandPalette {
 
 // MARK: - Canonical Clasp Tide Vector Brand Mark (1:1 with ClaspTideMark.tsx)
 
-private struct ClaspTideArmShape: Shape {
+struct ClaspTideArmShape: Shape {
   let isPrimary: Bool
 
   func path(in rect: CGRect) -> Path {
@@ -340,7 +340,7 @@ private struct ClaspTideArmShape: Shape {
   }
 }
 
-private struct ClaspTideMarkView: View {
+struct ClaspTideMarkView: View {
   let size: CGFloat
   let onIsland: Bool
   let colorScheme: ColorScheme
@@ -1129,5 +1129,6 @@ struct TideHandLiveActivityWidget: Widget {
 struct TideHandLiveActivityWidgetBundle: WidgetBundle {
   var body: some Widget {
     TideHandLiveActivityWidget()
+    TideHandQuickCaptureWidget()
   }
 }

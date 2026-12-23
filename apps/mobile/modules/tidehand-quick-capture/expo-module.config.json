@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["TideHandQuickCaptureModule"]
+  },
+  "android": {
+    "modules": ["com.fiftysea.tidehand.mobile.quickcapture.TideHandQuickCaptureModule"]
+  }
+}

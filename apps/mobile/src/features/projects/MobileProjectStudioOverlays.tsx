@@ -85,7 +85,7 @@ export function MobileProjectStudioOverlays(props: {
   onSelectHistoryConversation: (conv: MobileProjectConversationSummary) => void;
   onCreateFreshSession: () => void;
   canEditFiles?: boolean;
-  onAddFiles?: (source: 'camera' | 'photos' | 'files') => void;
+  onAddFiles?: (source: 'camera' | 'photos' | 'files' | 'scan') => void;
   audioRecorderOpen?: boolean;
   onOpenAudioRecorder?: () => void;
   onCloseAudioRecorder?: () => void;

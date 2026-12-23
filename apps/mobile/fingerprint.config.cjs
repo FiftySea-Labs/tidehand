@@ -166,6 +166,36 @@ module.exports = {
     },
     {
       type: 'dir',
+      filePath: 'modules/tidehand-quick-capture/ios',
+      reasons: ['TideHand iOS Siri App Intents and Quick-Capture WidgetKit bridge Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-quick-capture/android',
+      reasons: ['TideHand Android Home Screen Quick-Capture AppWidget Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-quick-capture/expo-module.config.json',
+      reasons: ['TideHand Quick-Capture native module config'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-doc-scanner/ios',
+      reasons: ['TideHand iOS VisionKit and PDFKit document scanner Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-doc-scanner/android',
+      reasons: ['TideHand Android ML Kit document scanner Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-doc-scanner/expo-module.config.json',
+      reasons: ['TideHand document scanner native module config'],
+    },
+    {
+      type: 'dir',
       filePath: 'assets/icons/alternates',
       reasons: ['TideHand compiled iOS/Android alternate App Icon raster assets'],
     },

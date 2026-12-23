@@ -1,8 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, View, type AppStateStatus } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import type { MobileAppState } from '@tidehand/remote-protocol';
 import { setKeyCommandBlocker } from '../features/keyboard/keyCommands';
+import { notifyAppLockPreferenceChanged } from '../features/projects/quick-capture/widgetSnapshotSync';
 import {
   createAppLockController,
   type AppLockController,
@@ -86,6 +88,7 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
       .then((raw) => {
         if (!mounted || !isValidTimeout(raw)) return;
         controllerRef.current?.setTimeoutPreset(raw);
+        notifyAppLockPreferenceChanged();
       })
       .catch(() => {});
     return () => {
@@ -113,7 +116,11 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
 
   const setTimeoutPreset = useCallback((preset: AppLockTimeoutPreset) => {
     controllerRef.current?.setTimeoutPreset(preset);
-    void Promise.resolve(storage.setItem(APP_LOCK_STORAGE_KEY, preset)).catch(() => {});
+    void Promise.resolve(storage.setItem(APP_LOCK_STORAGE_KEY, preset))
+      .catch(() => {})
+      .finally(() => {
+        notifyAppLockPreferenceChanged();
+      });
   }, []);
 
   const value = useMemo<AppLockContextValue>(

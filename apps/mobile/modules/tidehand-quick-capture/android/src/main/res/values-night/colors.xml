@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="tidehand_widget_canvas">#1C1B1A</color>
+  <color name="tidehand_widget_border">#2F2D2A</color>
+  <color name="tidehand_widget_tile">#262523</color>
+  <color name="tidehand_widget_tile_border">#363431</color>
+  <color name="tidehand_widget_ink_primary">#F4F2EF</color>
+  <color name="tidehand_widget_ink_secondary">#A6A29C</color>
+  <color name="tidehand_widget_accent">#E86A53</color>
+</resources>
