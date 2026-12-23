@@ -12,6 +12,7 @@ import { ConnectionDot } from '../ConnectionDot';
 import { LiquidGlassSurface } from '../LiquidGlassSurface';
 import { MobileChatTopScrim } from '../MobileChatTopScrim';
 import { Reicon } from '../Reicon';
+import { useFloatingHeaderCentering } from '../useFloatingHeaderCentering';
 import { resolveMobileChatTopScrimHeight } from '../../features/bots/mobileChatChromeLayers';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
 
@@ -38,6 +39,7 @@ export interface GroupChatFloatingHeaderProps {
  */
 export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
   const { theme } = useMobileTheme();
+  const centering = useFloatingHeaderCentering();
   const {
     topInset,
     topChromeHeight,
@@ -60,7 +62,11 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
     <>
       <MobileChatTopScrim height={resolveMobileChatTopScrimHeight(topChromeHeight)} />
 
-      <View pointerEvents="box-none" style={[styles.floatingHeader, { top: topInset + 8 }]}>
+      <View
+        pointerEvents="box-none"
+        onLayout={centering.onHeaderLayout}
+        style={[styles.floatingHeader, { top: topInset + 8 }]}
+      >
         <Pressable
           onPress={onBackOrToggleSidebar}
           hitSlop={8}
@@ -78,11 +84,17 @@ export function GroupChatFloatingHeader(props: GroupChatFloatingHeaderProps) {
           </LiquidGlassSurface>
         </Pressable>
 
-        <View
-          pointerEvents="box-none"
-          style={[styles.titlePillCenterLayer, showQuickNew && showRail ? { paddingLeft: 36 } : null]}
-        >
-          <Pressable onPress={onOpenSessions} style={styles.titlePillWrap}>
+        <View pointerEvents="box-none" onLayout={centering.onSlotLayout} style={styles.titlePillCenterLayer}>
+          <Pressable
+            testID="group.headerSessionSwitcher"
+            accessibilityRole="button"
+            onPress={onOpenSessions}
+            onLayout={centering.onPillLayout}
+            style={[
+              styles.titlePillWrap,
+              centering.shiftX !== 0 ? { transform: [{ translateX: centering.shiftX }] } : null,
+            ]}
+          >
             <LiquidGlassSurface
               cornerRadius={999}
               glassStyle="regular"
