@@ -708,6 +708,7 @@ export function createCoreHost(
 
   runtime.onAttention({
     onCreated: (record) => {
+      if (awake && settings) settings.deliverAttention(record);
       channels.onAttentionCreated(record);
       remoteEventBus.emitAttention('attention.created', record as unknown as Data);
       if (record.kind === 'approval' || record.kind === 'input') {
@@ -769,6 +770,7 @@ export function createCoreHost(
 
   let settledRunsCountForTelemetry = 0;
   runtime.onSettled((run) => {
+    if (awake && settings) settings.deliverRun(run);
     settledRunsCountForTelemetry += 1;
     usage.onRunSettled(run);
     for (const ev of buildRunHealthEvents(run)) {

@@ -17,9 +17,14 @@ import {
   type HostSecurityAlertRecord,
 } from '../remote/privilege-notification';
 import {
+  queryActiveChatBotSessions,
+  queryActiveGroupSessions,
   queryAttentionRecords,
   queryFlowOptimizationSuggestions,
   queryInboxRunProjections,
+  queryLatestAssistantMessagesForBotSessions,
+  queryLatestBotMessagesForGroupSessions,
+  queryMessagesWithUiBlocksSince,
   queryOpenFollowUps,
   queryPendingAttentionRecords,
   queryPendingMemoryCandidates,
@@ -813,17 +818,13 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
     // Pure informational proactive reminders clear once read; archived sessions are excluded;
     // proposal-backed cards in active sessions stay until acted on or dismissed.
     const { activeSessionIds, readCursorBySessionId } = collectActiveBotSessionReadState(
-      ctx.store.list<BotSessionRow>('bot_sessions'),
+      queryActiveChatBotSessions<BotSessionRow>(ctx.store, ctx.activeBotIds),
       ctx.activeBotIds,
       ctx.principalId,
       OWNER_PRINCIPAL_ID,
     );
     const cutoff = ctx.nowMs - 7 * 24 * 60 * 60_000;
-    const recentMsgs = ctx.store
-      .list<MessageRow>('messages')
-      .filter((m) => Array.isArray(m.uiBlocks) && m.uiBlocks.length > 0 && (m.createdAt ?? 0) >= cutoff)
-      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-      .slice(0, 120);
+    const recentMsgs = queryMessagesWithUiBlocksSince<MessageRow>(ctx.store, cutoff, 120);
 
     let feedbackDetailBytesUsed = 0;
     for (const msg of recentMsgs) {
@@ -1007,8 +1008,7 @@ export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConve
 
   // Build quick latest assistant message preview lookup for unread sessions
   const unreadBotSessions: BotSessionRow[] = [];
-  for (const sess of ctx.store.list<BotSessionRow>('bot_sessions')) {
-    if (sess.archived || sess.purpose !== 'chat' || !ctx.activeBotIds.has(sess.botId)) continue;
+  for (const sess of queryActiveChatBotSessions<BotSessionRow>(ctx.store, ctx.activeBotIds)) {
     if (typeof sess.lastAssistantMessageAt !== 'number') continue;
     const readCursor = isOwner
       ? Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
@@ -1019,8 +1019,7 @@ export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConve
   }
 
   const unreadGroupSessions: GroupSessionRow[] = [];
-  for (const sess of ctx.store.list<GroupSessionRow>('group_sessions')) {
-    if (sess.archived || !ctx.activeGroupIds.has(sess.groupChatId)) continue;
+  for (const sess of queryActiveGroupSessions<GroupSessionRow>(ctx.store, ctx.activeGroupIds)) {
     if (typeof sess.lastBotMessageAt !== 'number') continue;
     const readCursor = isOwner
       ? Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
@@ -1030,19 +1029,10 @@ export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConve
     }
   }
 
-  const botSessionSet = new Set(unreadBotSessions.map((s) => s.id));
-  const botPreview = new Map<string, { text: string; createdAt: number }>();
-  if (botSessionSet.size > 0) {
-    for (const msg of ctx.store.list<MessageRow>('messages')) {
-      if (msg.role !== 'assistant' || !botSessionSet.has(msg.sessionId)) continue;
-      const at = msg.createdAt ?? 0;
-      const prev = botPreview.get(msg.sessionId);
-      if (!prev || at >= prev.createdAt) {
-        botPreview.set(msg.sessionId, { text: clip(msg.text, 180), createdAt: at });
-      }
-    }
-  }
-
+  const latestBotMsgBySession = queryLatestAssistantMessagesForBotSessions<MessageRow>(
+    ctx.store,
+    unreadBotSessions.map((s) => ({ botId: s.botId, sessionId: s.id })),
+  );
   for (const sess of unreadBotSessions) {
     unread.push({
       id: `unread:bot:${sess.botId}:${sess.id}`,
@@ -1052,39 +1042,25 @@ export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConve
       sessionId: sess.id,
       sessionTitle: clip(sess.title || ctx.botNames.get(sess.botId) || 'Chat', 120),
       lastMessageAt: sess.lastAssistantMessageAt ?? sess.updatedAt,
-      preview: botPreview.get(sess.id)?.text ?? '',
+      preview: clip(latestBotMsgBySession.get(sess.id)?.text, 180),
       unreadCount: 1,
     });
   }
 
-  const groupSessionSet = new Set(unreadGroupSessions.map((s) => s.id));
-  const groupPreview = new Map<string, { text: string; createdAt: number }>();
-  if (groupSessionSet.size > 0) {
-    for (const msg of ctx.store.list<
-      Item & {
-        groupSessionId?: string;
-        sender?: { kind?: string };
-        hiddenNoReply?: boolean;
-        text?: string;
-        createdAt?: number;
-      }
-    >('group_messages')) {
-      if (
-        msg.sender?.kind !== 'bot' ||
-        msg.hiddenNoReply === true ||
-        !msg.groupSessionId ||
-        !groupSessionSet.has(msg.groupSessionId)
-      ) {
-        continue;
-      }
-      const at = msg.createdAt ?? 0;
-      const prev = groupPreview.get(msg.groupSessionId);
-      if (!prev || at >= prev.createdAt) {
-        groupPreview.set(msg.groupSessionId, { text: clip(msg.text, 180), createdAt: at });
-      }
+  const latestGroupMsgBySession = queryLatestBotMessagesForGroupSessions<
+    Item & {
+      groupChatId?: string;
+      groupSessionId?: string;
+      sender?: { kind?: string };
+      hiddenNoReply?: boolean;
+      text?: string;
+      createdAt?: number;
+      seq?: number;
     }
-  }
-
+  >(
+    ctx.store,
+    unreadGroupSessions.map((s) => ({ groupChatId: s.groupChatId, groupSessionId: s.id })),
+  );
   for (const sess of unreadGroupSessions) {
     unread.push({
       id: `unread:group:${sess.groupChatId}:${sess.id}`,
@@ -1094,7 +1070,7 @@ export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConve
       sessionId: sess.id,
       sessionTitle: clip(sess.title || ctx.groupNames.get(sess.groupChatId) || 'Group chat', 120),
       lastMessageAt: sess.lastBotMessageAt ?? sess.updatedAt,
-      preview: groupPreview.get(sess.id)?.text ?? '',
+      preview: clip(latestGroupMsgBySession.get(sess.id)?.text, 180),
       unreadCount: 1,
     });
   }

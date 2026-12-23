@@ -10,6 +10,7 @@ import { classifyPendingMigrations } from './migration-backup-policy';
 import { migrateTaskToFlow } from './migrate-task-to-flow';
 import { createProjectFileFtsIndex } from './project-fts';
 import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPruneResult } from './retention-pruner';
+import { clearStatementCache, prepareCached } from './statement-cache';
 import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
 
 export interface WorkspaceStore extends Store {
@@ -600,6 +601,22 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
     ON vector_embeddings (entity_kind, owner_id, entity_id);
   CREATE INDEX IF NOT EXISTS idx_vec_session_cleanup
     ON vector_embeddings (entity_kind, session_id);`,
+  // Migration 23: Additive partial expression indexes for P0-1 hot-path full-table scan elimination.
+  `CREATE INDEX IF NOT EXISTS idx_records_messages_uiblocks_created
+    ON records(json_type(body, '$.uiBlocks'), json_extract(body, '$.createdAt') DESC)
+    WHERE scope = 'messages';
+  CREATE INDEX IF NOT EXISTS idx_records_bot_sessions_chat_unread
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.lastAssistantMessageAt') DESC)
+    WHERE scope = 'bot_sessions' AND json_extract(body, '$.purpose') = 'chat';
+  CREATE INDEX IF NOT EXISTS idx_records_group_sessions_group_updated
+    ON records(json_extract(body, '$.groupChatId'), json_extract(body, '$.updatedAt') DESC)
+    WHERE scope = 'group_sessions';
+  CREATE INDEX IF NOT EXISTS idx_records_run_attempts_run
+    ON records(json_extract(body, '$.runId'))
+    WHERE scope = 'run_attempts';
+  CREATE INDEX IF NOT EXISTS idx_records_runs_mcp_auth_server
+    ON records(json_extract(body, '$.result.mcpAuthRequired.serverId'), json_extract(body, '$.createdAt') DESC)
+    WHERE scope = 'runs' AND json_extract(body, '$.result.mcpAuthRequired.serverId') IS NOT NULL;`,
 ];
 
 export function openWorkspace(
@@ -611,7 +628,7 @@ export function openWorkspace(
   const db = new DatabaseSync(path);
   try {
     chmodSync(path, 0o600);
-    db.exec('PRAGMA busy_timeout=250;');
+    db.exec('PRAGMA busy_timeout=5000;');
     const pageCount = Number(
       (db.prepare('PRAGMA page_count').get() as { page_count?: number } | undefined)?.page_count ?? 0,
     );
@@ -620,7 +637,7 @@ export function openWorkspace(
       // so bounded `PRAGMA incremental_vacuum(N)` genuinely reclaims freelist pages without full VACUUM.
       db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
     }
-    db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;');
     const current = Number(db.prepare('PRAGMA user_version').get()?.user_version);
     if (current > migrations.length) throw new HostError('STORAGE_NEWER_VERSION');
     const pendingMigrations = current < migrations.length ? migrations.slice(current) : [];
@@ -746,29 +763,27 @@ export function openWorkspace(
       } else {
         const shortClauses = extraShortTerms.map(() => 'AND instr(lower(content), lower(?)) > 0').join(' ');
         if (parsed.trigramTerms.length > 0) {
-          ftsRows = db
-            .prepare(
-              `SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
+          ftsRows = prepareCached(
+            db,
+            `SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
                ON records.scope=records_fts.scope AND records.id=records_fts.item_id
                WHERE records_fts MATCH ? AND records_fts.scope=? AND owner_id=? ${shortClauses}
                  AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
                ORDER BY rank, item_id LIMIT 200`,
-            )
-            .all(buildFts5MatchExpr(parsed.trigramTerms), scope, ownerId, ...extraShortTerms) as Array<{
+          ).all(buildFts5MatchExpr(parsed.trigramTerms), scope, ownerId, ...extraShortTerms) as Array<{
             item_id?: string;
             fts_content?: string;
             body?: string;
           }>;
         } else {
-          ftsRows = db
-            .prepare(
-              `SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
+          ftsRows = prepareCached(
+            db,
+            `SELECT records.id AS item_id, records_fts.content AS fts_content, records.body FROM records_fts JOIN records
                ON records.scope=records_fts.scope AND records.id=records_fts.item_id
                WHERE records_fts.scope=? AND owner_id=? AND instr(lower(content), lower(?)) > 0 ${shortClauses}
                  AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
                ORDER BY item_id LIMIT 200`,
-            )
-            .all(scope, ownerId, parsed.shortTerms[0]!, ...extraShortTerms) as Array<{
+          ).all(scope, ownerId, parsed.shortTerms[0]!, ...extraShortTerms) as Array<{
             item_id?: string;
             fts_content?: string;
             body?: string;
@@ -828,16 +843,15 @@ export function openWorkspace(
       } else {
         const shortClauses = extraShortTerms.map(() => 'AND instr(lower(content), lower(?)) > 0').join(' ');
         if (parsed.trigramTerms.length > 0) {
-          ftsRows = db
-            .prepare(
-              `SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
+          ftsRows = prepareCached(
+            db,
+            `SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
                FROM records_fts JOIN records
                ON records.scope=records_fts.scope AND records.id=records_fts.item_id
                WHERE records_fts MATCH ? ${shortClauses}
                  AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
                ORDER BY rank, records_fts.item_id LIMIT ?`,
-            )
-            .all(buildFts5MatchExpr(parsed.trigramTerms), ...extraShortTerms, capped) as Array<{
+          ).all(buildFts5MatchExpr(parsed.trigramTerms), ...extraShortTerms, capped) as Array<{
             scope?: string;
             item_id?: string;
             owner_id?: string;
@@ -845,16 +859,15 @@ export function openWorkspace(
             body?: string;
           }>;
         } else {
-          ftsRows = db
-            .prepare(
-              `SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
+          ftsRows = prepareCached(
+            db,
+            `SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records_fts.content AS fts_content, records.body
                FROM records_fts JOIN records
                ON records.scope=records_fts.scope AND records.id=records_fts.item_id
                WHERE instr(lower(content), lower(?)) > 0 ${shortClauses}
                  AND NOT EXISTS (SELECT 1 FROM records_fts_pending p WHERE p.scope = records_fts.scope AND p.item_id = records_fts.item_id)
                ORDER BY records_fts.item_id LIMIT ?`,
-            )
-            .all(parsed.shortTerms[0]!, ...extraShortTerms, capped) as Array<{
+          ).all(parsed.shortTerms[0]!, ...extraShortTerms, capped) as Array<{
             scope?: string;
             item_id?: string;
             owner_id?: string;
@@ -1024,6 +1037,7 @@ export function openWorkspace(
     },
     close() {
       ftsIndexer.stopSync();
+      clearStatementCache(db);
       try {
         db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
       } catch {

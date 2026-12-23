@@ -7,6 +7,7 @@ import {
   type QuietHoursConfig,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { isGlobalShortcutId, validateGlobalShortcutChord } from '../../shared/overlay';
 import {
   ALLOWED_SHORTCUT_IDS,
@@ -21,6 +22,7 @@ import { defaultBotWorkspacesRoot } from '../domains/bot-workspace';
 import { redactOutboundText } from '../channels/redact';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, type FlowNotifyPolicy } from '../desktop/notification-policy';
+import { queryPendingAttentionRecords, queryRecentUndeliveredTerminalRuns } from '../storage/indexed-queries';
 
 type Preferences = DesktopNotificationPreferences;
 export {
@@ -525,48 +527,82 @@ export function createCoreSettings(
     activeClosers.add(dispose);
   }
 
+  type NotifiableEntity = Item & {
+    name?: string;
+    notifyPolicy?: FlowNotifyPolicy;
+    notificationLevel?: BotNotificationLevel;
+  };
+
+  function deliverAttention(record: AttentionSummary, language = getLanguage()) {
+    if (record.status !== 'pending') return;
+    const deliveryId = `attention:${record.id}`;
+    if (store.get(STORE_TABLES.notification_deliveries, deliveryId)) return;
+    const copy = buildAttentionNotificationCopy(record, language);
+    show(deliveryId, 'approval', copy.path, copy.summaryBody, copy.title);
+  }
+
+  function deliverRun(
+    run: Run,
+    opts?: {
+      language?: DesktopLanguage;
+      quietHours?: QuietHoursConfig;
+      entityCache?: Map<string, NotifiableEntity | undefined>;
+    },
+  ) {
+    const deliveryId = `run:${run.id}`;
+    if (store.get(STORE_TABLES.notification_deliveries, deliveryId)) return;
+    const entityTable = run.request.executor.kind === 'flow' ? STORE_TABLES.flows : STORE_TABLES.bots;
+    const cacheKey = `${entityTable}:${run.request.executor.id}`;
+    let entity: NotifiableEntity | undefined;
+    if (opts?.entityCache?.has(cacheKey)) {
+      entity = opts.entityCache.get(cacheKey);
+    } else {
+      entity = store.get<NotifiableEntity>(entityTable, run.request.executor.id);
+      opts?.entityCache?.set(cacheKey, entity);
+    }
+    const decision = evaluateRunNotification(run, {
+      flowNotifyPolicy: run.request.executor.kind === 'flow' ? entity?.notifyPolicy : undefined,
+      botNotificationLevel: run.request.executor.kind === 'bot' ? entity?.notificationLevel : undefined,
+      quietHours: opts?.quietHours ?? get().quietHours,
+    });
+    if (!decision.deliver || !decision.kind) return;
+    const language = opts?.language ?? getLanguage();
+    const entityName =
+      run.request.trigger === 'group_message' && run.request.target.groupChatId
+        ? (resolveEntityName(run) ?? entity?.name)
+        : entity?.name;
+    const snippet = run.text?.replace(/\s+/g, ' ').trim().slice(0, 120);
+    const errorText = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
+    const t = translateForMain(language);
+    const statusLabel =
+      decision.kind === 'failure' ? t('main.notifications.runFailed') : t('main.notifications.runFinished');
+    const customTitle = entityName ? `${entityName} · ${statusLabel}` : undefined;
+    const summaryBody =
+      decision.kind === 'failure'
+        ? errorText
+          ? t('main.notifications.errorReason', { error: errorText })
+          : snippet || t('main.notifications.inspectErrorDetails')
+        : snippet || (entityName ? t('main.notifications.entityFinished', { entity: entityName }) : undefined);
+    const targetPath =
+      run.request.trigger === 'group_message' && run.request.target.groupChatId
+        ? run.request.target.groupSessionId
+          ? `groups/${run.request.target.groupChatId}/${run.request.target.groupSessionId}`
+          : `groups/${run.request.target.groupChatId}`
+        : run.request.executor.kind === 'bot' && run.request.target.sessionId
+          ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`
+          : `runs/${run.id}`;
+    show(deliveryId, decision.kind, targetPath, summaryBody, customTitle);
+  }
+
   function deliver() {
     const language = getLanguage();
-    for (const record of store.list<AttentionSummary>('attention_requests')) {
-      if (record.status === 'pending') {
-        const copy = buildAttentionNotificationCopy(record, language);
-        show(`attention:${record.id}`, 'approval', copy.path, copy.summaryBody, copy.title);
-      }
+    for (const record of queryPendingAttentionRecords<AttentionSummary>(store)) {
+      deliverAttention(record, language);
     }
     const quietHours = get().quietHours;
-    for (const run of store.list<Run>('runs')) {
-      const entityTable = run.request.executor.kind === 'flow' ? 'flows' : 'bots';
-      const entity = store.get<
-        Item & { name?: string; notifyPolicy?: FlowNotifyPolicy; notificationLevel?: BotNotificationLevel }
-      >(entityTable, run.request.executor.id);
-      const decision = evaluateRunNotification(run, {
-        flowNotifyPolicy: run.request.executor.kind === 'flow' ? entity?.notifyPolicy : undefined,
-        botNotificationLevel: run.request.executor.kind === 'bot' ? entity?.notificationLevel : undefined,
-        quietHours,
-      });
-      if (!decision.deliver || !decision.kind) continue;
-      const entityName = resolveEntityName(run) ?? entity?.name;
-      const snippet = run.text?.replace(/\s+/g, ' ').trim().slice(0, 120);
-      const errorText = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
-      const t = translateForMain(language);
-      const statusLabel =
-        decision.kind === 'failure' ? t('main.notifications.runFailed') : t('main.notifications.runFinished');
-      const customTitle = entityName ? `${entityName} · ${statusLabel}` : undefined;
-      const summaryBody =
-        decision.kind === 'failure'
-          ? errorText
-            ? t('main.notifications.errorReason', { error: errorText })
-            : snippet || t('main.notifications.inspectErrorDetails')
-          : snippet || (entityName ? t('main.notifications.entityFinished', { entity: entityName }) : undefined);
-      const targetPath =
-        run.request.trigger === 'group_message' && run.request.target.groupChatId
-          ? run.request.target.groupSessionId
-            ? `groups/${run.request.target.groupChatId}/${run.request.target.groupSessionId}`
-            : `groups/${run.request.target.groupChatId}`
-          : run.request.executor.kind === 'bot' && run.request.target.sessionId
-            ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`
-            : `runs/${run.id}`;
-      show(`run:${run.id}`, decision.kind, targetPath, summaryBody, customTitle);
+    const entityCache = new Map<string, NotifiableEntity | undefined>();
+    for (const run of queryRecentUndeliveredTerminalRuns(store, 50)) {
+      deliverRun(run, { language, quietHours, entityCache });
     }
     primed = true;
   }
@@ -574,6 +610,8 @@ export function createCoreSettings(
   return {
     handlers,
     deliver,
+    deliverRun,
+    deliverAttention,
     notifyBriefing(params: { key: string; botId: string; sessionId: string; title: string; body: string }) {
       show(params.key, 'completion', `bots/${params.botId}/${params.sessionId}`, params.body, params.title);
     },

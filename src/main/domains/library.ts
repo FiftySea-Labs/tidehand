@@ -12,6 +12,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   classifyLibraryCategory,
   emptyCategoryCounts,
@@ -42,6 +43,8 @@ import {
   type RemoteAclStore,
 } from '../remote/acl';
 import type { ArtifactRecord } from '../storage/artifacts';
+import { queryMessagesWithAttachments, queryRecordsByIds } from '../storage/indexed-queries';
+import { prepareCached } from '../storage/statement-cache';
 import { classifyAttachment, MAX_ATTACHMENT_BYTES, type Attachments } from './attachments';
 import { isDefaultBotWorkspace } from './bot-workspace';
 import { integer, optionalText, text } from './common';
@@ -336,45 +339,165 @@ export function createLibrary(options: LibraryDomainOptions) {
     return docs;
   }
 
-  function buildLookupMaps() {
+  type LookupMaps = {
+    bots: Map<string, BotRecord>;
+    flows: Map<string, FlowRecord>;
+    groups: Map<string, GroupChatRecord>;
+    sessions: Map<string, SessionRecord>;
+    groupSessions: Map<string, GroupSessionRecord>;
+    runs: Map<string, Run>;
+  };
+
+  function buildScopedLookupMaps(
+    rawAttachments: readonly AttachmentMeta[],
+    rawArtifacts: readonly ArtifactRecord[],
+    fallbackMsgs: ReadonlyMap<string, { messageId: string; sessionId?: string; groupChatId?: string }>,
+  ): LookupMaps {
     const bots = new Map<string, BotRecord>();
-    for (const bot of store.list<BotRecord>('bots')) bots.set(bot.id, bot);
+    for (const bot of store.list<BotRecord>(STORE_TABLES.bots)) bots.set(bot.id, bot);
 
     const flows = new Map<string, FlowRecord>();
-    for (const flow of store.list<FlowRecord>('flows')) flows.set(flow.id, flow);
+    for (const flow of store.list<FlowRecord>(STORE_TABLES.flows)) flows.set(flow.id, flow);
 
     const groups = new Map<string, GroupChatRecord>();
-    for (const gc of store.list<GroupChatRecord>('group_chats')) groups.set(gc.id, gc);
+    for (const gc of store.list<GroupChatRecord>(STORE_TABLES.group_chats)) groups.set(gc.id, gc);
 
-    const sessions = new Map<string, SessionRecord>();
-    for (const sess of store.list<SessionRecord>('bot_sessions')) sessions.set(sess.id, sess);
+    const runIds = new Set<string>();
+    const botSessionIds = new Set<string>();
+    const groupSessionIds = new Set<string>();
 
-    const groupSessions = new Map<string, GroupSessionRecord>();
-    for (const gs of store.list<GroupSessionRecord>('group_sessions')) groupSessions.set(gs.id, gs);
+    for (const att of rawAttachments) {
+      if (att.runId) runIds.add(att.runId);
+      const fb = fallbackMsgs.get(att.id);
+      const isGroup = Boolean(att.groupChatId || fb?.groupChatId);
+      const sid = att.sessionId ?? fb?.sessionId;
+      if (sid) {
+        if (isGroup) groupSessionIds.add(sid);
+        else botSessionIds.add(sid);
+      }
+    }
+    for (const art of rawArtifacts) {
+      if (art.runId) runIds.add(art.runId);
+    }
 
-    const runs = new Map<string, Run>();
-    for (const run of store.list<Run>('runs')) runs.set(run.id, run);
+    const runs = queryRecordsByIds<Run>(store, STORE_TABLES.runs, runIds);
+    for (const run of runs.values()) {
+      if (run.request.trigger === 'group_message') {
+        if (typeof run.request.target.groupSessionId === 'string' && run.request.target.groupSessionId) {
+          groupSessionIds.add(run.request.target.groupSessionId);
+        }
+      } else if (typeof run.request.target.sessionId === 'string' && run.request.target.sessionId) {
+        botSessionIds.add(run.request.target.sessionId);
+      }
+    }
+
+    const sessions = queryRecordsByIds<SessionRecord>(store, STORE_TABLES.bot_sessions, botSessionIds);
+    const groupSessions = queryRecordsByIds<GroupSessionRecord>(store, STORE_TABLES.group_sessions, groupSessionIds);
 
     return { bots, flows, groups, sessions, groupSessions, runs };
   }
 
-  function buildAttachmentMessageFallbackIndex(attachmentsList: readonly AttachmentMeta[]) {
-    const needsFallback = attachmentsList.some((att) => !att.messageId && !att.runId);
-    const byAttId = new Map<string, { messageId: string; sessionId?: string; groupChatId?: string }>();
-    if (!needsFallback) return byAttId;
+  function buildSingleLookupMaps(refs: {
+    botId?: string;
+    flowId?: string;
+    groupChatId?: string;
+    sessionId?: string;
+    groupSessionId?: string;
+    run?: Run;
+  }): LookupMaps {
+    const bots = new Map<string, BotRecord>();
+    const flows = new Map<string, FlowRecord>();
+    const groups = new Map<string, GroupChatRecord>();
+    const sessions = new Map<string, SessionRecord>();
+    const groupSessions = new Map<string, GroupSessionRecord>();
+    const runs = new Map<string, Run>();
 
-    for (const msg of store.list<MessageRecord>('messages')) {
+    if (refs.run) runs.set(refs.run.id, refs.run);
+    if (refs.botId) {
+      const bot = store.get<BotRecord>(STORE_TABLES.bots, refs.botId);
+      if (bot) bots.set(bot.id, bot);
+    }
+    if (refs.flowId) {
+      const flow = store.get<FlowRecord>(STORE_TABLES.flows, refs.flowId);
+      if (flow) flows.set(flow.id, flow);
+    }
+    if (refs.groupChatId) {
+      const gc = store.get<GroupChatRecord>(STORE_TABLES.group_chats, refs.groupChatId);
+      if (gc) groups.set(gc.id, gc);
+    }
+    if (refs.sessionId) {
+      const sess = store.get<SessionRecord>(STORE_TABLES.bot_sessions, refs.sessionId);
+      if (sess) sessions.set(sess.id, sess);
+    }
+    if (refs.groupSessionId) {
+      const gs = store.get<GroupSessionRecord>(STORE_TABLES.group_sessions, refs.groupSessionId);
+      if (gs) groupSessions.set(gs.id, gs);
+    }
+    return { bots, flows, groups, sessions, groupSessions, runs };
+  }
+
+  function buildLookupMapsForAttachment(
+    att: AttachmentMeta,
+    fallback?: { messageId: string; sessionId?: string; groupChatId?: string },
+  ): LookupMaps {
+    const run = att.runId ? store.get<Run>(STORE_TABLES.runs, att.runId) : undefined;
+    const groupChatId =
+      att.groupChatId ??
+      fallback?.groupChatId ??
+      (run?.request.trigger === 'group_message' ? run.request.target.groupChatId : undefined);
+    const owner: ObjectRef = att.owner ?? { kind: 'bot', id: att.botId };
+    const sessionId =
+      att.sessionId ??
+      fallback?.sessionId ??
+      (groupChatId ? run?.request.target.groupSessionId : run?.request.target.sessionId);
+    return buildSingleLookupMaps({
+      run,
+      ...(groupChatId
+        ? { groupChatId, ...(sessionId ? { groupSessionId: sessionId } : {}) }
+        : owner.kind === 'flow'
+          ? { flowId: owner.id }
+          : { botId: owner.id, ...(sessionId ? { sessionId } : {}) }),
+    });
+  }
+
+  function buildLookupMapsForArtifact(art: ArtifactRecord): LookupMaps {
+    const run = art.runId ? store.get<Run>(STORE_TABLES.runs, art.runId) : undefined;
+    const owner: ObjectRef | undefined = art.owner ?? run?.request.executor;
+    const groupChatId = run?.request.trigger === 'group_message' ? run.request.target.groupChatId : undefined;
+    const sessionId = groupChatId ? run?.request.target.groupSessionId : run?.request.target.sessionId;
+    return buildSingleLookupMaps({
+      run,
+      ...(groupChatId
+        ? { groupChatId, ...(sessionId ? { groupSessionId: sessionId } : {}) }
+        : owner?.kind === 'flow'
+          ? { flowId: owner.id }
+          : owner?.id
+            ? { botId: owner.id, ...(sessionId ? { sessionId } : {}) }
+            : {}),
+    });
+  }
+
+  function buildAttachmentMessageFallbackIndex(attachmentsList: readonly AttachmentMeta[]) {
+    const missingIds = new Set<string>();
+    for (const att of attachmentsList) {
+      if (!att.messageId && !att.runId) missingIds.add(att.id);
+    }
+    const byAttId = new Map<string, { messageId: string; sessionId?: string; groupChatId?: string }>();
+    if (missingIds.size === 0) return byAttId;
+
+    for (const msg of queryMessagesWithAttachments<MessageRecord>(store, STORE_TABLES.messages)) {
       if (!Array.isArray(msg.attachments)) continue;
       for (const att of msg.attachments) {
-        if (att?.id && !byAttId.has(att.id)) {
+        if (att?.id && missingIds.has(att.id) && !byAttId.has(att.id)) {
           byAttId.set(att.id, { messageId: msg.id, sessionId: msg.sessionId });
         }
       }
+      if (byAttId.size === missingIds.size) return byAttId;
     }
-    for (const gm of store.list<GroupMessageRecord>('group_messages')) {
+    for (const gm of queryMessagesWithAttachments<GroupMessageRecord>(store, STORE_TABLES.group_messages)) {
       if (!Array.isArray(gm.attachments)) continue;
       for (const att of gm.attachments) {
-        if (att?.id && !byAttId.has(att.id)) {
+        if (att?.id && missingIds.has(att.id) && !byAttId.has(att.id)) {
           byAttId.set(att.id, {
             messageId: gm.id,
             sessionId: gm.groupSessionId,
@@ -382,6 +505,7 @@ export function createLibrary(options: LibraryDomainOptions) {
           });
         }
       }
+      if (byAttId.size === missingIds.size) break;
     }
     return byAttId;
   }
@@ -400,11 +524,13 @@ export function createLibrary(options: LibraryDomainOptions) {
       if (fingerprint === lastSqlSyncFingerprint) return;
 
       const existingIds = new Set(
-        (db.prepare('SELECT id FROM library_items').all() as Array<{ id: string }>).map((r) => r.id),
+        (prepareCached(db, 'SELECT id FROM library_items').all() as Array<{ id: string }>).map((r) => r.id),
       );
       const currentIds = new Set(l1.map((i) => i.id));
 
-      const upsert = db.prepare(`INSERT INTO library_items (
+      const upsert = prepareCached(
+        db,
+        `INSERT INTO library_items (
         id, entry_kind, origin, source_kind, source_id, session_id, message_id, run_id,
         name, category, mime_type, bytes, sha256, width, height, dangerous, caption,
         original_attachment_id, created_at
@@ -421,8 +547,9 @@ export function createLibrary(options: LibraryDomainOptions) {
         mime_type=excluded.mime_type,
         bytes=excluded.bytes,
         sha256=excluded.sha256,
-        caption=excluded.caption`);
-      const del = db.prepare('DELETE FROM library_items WHERE id=?');
+        caption=excluded.caption`,
+      );
+      const del = prepareCached(db, 'DELETE FROM library_items WHERE id=?');
 
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -463,7 +590,7 @@ export function createLibrary(options: LibraryDomainOptions) {
   }
 
   function resolveSourceInfo(
-    maps: ReturnType<typeof buildLookupMaps>,
+    maps: LookupMaps,
     sourceKind: LibrarySourceKind,
     sourceId: string,
   ): {
@@ -500,7 +627,7 @@ export function createLibrary(options: LibraryDomainOptions) {
   function isItemAccessibleByPolicy(
     item: LibraryItem,
     policy: PrincipalAclPolicy | undefined,
-    maps: ReturnType<typeof buildLookupMaps>,
+    maps: LookupMaps,
     uploadedByPrincipalId?: string,
   ): boolean {
     if (!policy || isOwnerPolicy(policy)) return true;
@@ -556,7 +683,7 @@ export function createLibrary(options: LibraryDomainOptions) {
 
   function buildSingleAttachmentItem(
     att: AttachmentMeta,
-    maps: ReturnType<typeof buildLookupMaps>,
+    maps: LookupMaps,
     fallback?: { messageId: string; sessionId?: string; groupChatId?: string },
   ): LibraryItem | undefined {
     const run = att.runId ? maps.runs.get(att.runId) : undefined;
@@ -624,10 +751,7 @@ export function createLibrary(options: LibraryDomainOptions) {
     };
   }
 
-  function buildSingleArtifactItem(
-    art: ArtifactRecord,
-    maps: ReturnType<typeof buildLookupMaps>,
-  ): LibraryItem | undefined {
+  function buildSingleArtifactItem(art: ArtifactRecord, maps: LookupMaps): LibraryItem | undefined {
     const run = maps.runs.get(art.runId);
     const owner: ObjectRef | undefined = art.owner ?? run?.request.executor;
     const groupChatId = run?.request.trigger === 'group_message' ? run.request.target.groupChatId : undefined;
@@ -684,11 +808,11 @@ export function createLibrary(options: LibraryDomainOptions) {
     policy?: PrincipalAclPolicy;
     includeWorkspaceDocs: boolean;
     forceRefresh?: boolean;
-  }): { items: LibraryItem[]; maps: ReturnType<typeof buildLookupMaps> } {
-    const maps = buildLookupMaps();
-    const rawAttachments = store.list<AttachmentMeta>('attachments');
-    const rawArtifacts = store.list<ArtifactRecord>('artifacts');
+  }): { items: LibraryItem[]; maps: LookupMaps } {
+    const rawAttachments = store.list<AttachmentMeta>(STORE_TABLES.attachments);
+    const rawArtifacts = store.list<ArtifactRecord>(STORE_TABLES.artifacts);
     const fallbackMsgs = buildAttachmentMessageFallbackIndex(rawAttachments);
+    const maps = buildScopedLookupMaps(rawAttachments, rawArtifacts, fallbackMsgs);
 
     const l1Entries: Array<{ item: LibraryItem; uploadedByPrincipalId?: string }> = [];
     const l1HashesByBot = new Map<string, Set<string>>();
@@ -775,7 +899,7 @@ export function createLibrary(options: LibraryDomainOptions) {
   function resolveWorkspaceDocTarget(
     itemId: string,
     policy: PrincipalAclPolicy | undefined,
-    maps: ReturnType<typeof buildLookupMaps>,
+    maps?: LookupMaps,
   ): { bot: BotRecord; targetReal: string; normalizedRel: string; info: Stats } | undefined {
     const decoded = decodeWorkspaceDocId(itemId);
     if (!decoded || !dataRoot) return undefined;
@@ -787,7 +911,7 @@ export function createLibrary(options: LibraryDomainOptions) {
         throw new HostError('LIBRARY_ITEM_NOT_FOUND');
       }
     }
-    const bot = maps.bots.get(decoded.botId);
+    const bot = maps ? maps.bots.get(decoded.botId) : store.get<BotRecord>(STORE_TABLES.bots, decoded.botId);
     if (
       !bot ||
       bot.archived === true ||
@@ -838,13 +962,13 @@ export function createLibrary(options: LibraryDomainOptions) {
   }
 
   function resolveSingleItemMeta(itemId: string, policy: PrincipalAclPolicy | undefined): LibraryItem {
-    const maps = buildLookupMaps();
     if (itemId.startsWith('att:')) {
       const attId = itemId.slice(4);
-      const meta = store.get<AttachmentMeta>('attachments', attId);
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attId);
       if (!meta) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
       const fallback =
         !meta.messageId && !meta.runId ? buildAttachmentMessageFallbackIndex([meta]).get(meta.id) : undefined;
+      const maps = buildLookupMapsForAttachment(meta, fallback);
       const item = buildSingleAttachmentItem(meta, maps, fallback);
       if (!item || !isItemAccessibleByPolicy(item, policy, maps, meta.uploadedByPrincipalId)) {
         throw new HostError('LIBRARY_ITEM_NOT_FOUND');
@@ -853,15 +977,16 @@ export function createLibrary(options: LibraryDomainOptions) {
     }
     if (itemId.startsWith('art:')) {
       const artId = itemId.slice(4);
-      const art = store.get<ArtifactRecord>('artifacts', artId);
+      const art = store.get<ArtifactRecord>(STORE_TABLES.artifacts, artId);
       if (!art) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      const maps = buildLookupMapsForArtifact(art);
       const item = buildSingleArtifactItem(art, maps);
       if (!item || !isItemAccessibleByPolicy(item, policy, maps)) {
         throw new HostError('LIBRARY_ITEM_NOT_FOUND');
       }
       return item;
     }
-    const ws = resolveWorkspaceDocTarget(itemId, policy, maps);
+    const ws = resolveWorkspaceDocTarget(itemId, policy);
     if (ws) {
       const name = basename(ws.targetReal);
       const { mimeType, dangerous } = classifyAttachment(name);
@@ -903,14 +1028,13 @@ export function createLibrary(options: LibraryDomainOptions) {
       throw new HostError('ACL_FORBIDDEN', { capability: 'artifactDownload' });
     }
 
-    const maps = buildLookupMaps();
-
     if (itemId.startsWith('att:')) {
       const attId = itemId.slice(4);
-      const meta = store.get<AttachmentMeta>('attachments', attId);
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attId);
       if (!meta) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
       const fallback =
         !meta.messageId && !meta.runId ? buildAttachmentMessageFallbackIndex([meta]).get(meta.id) : undefined;
+      const maps = buildLookupMapsForAttachment(meta, fallback);
       const item = buildSingleAttachmentItem(meta, maps, fallback);
       if (!item || !isItemAccessibleByPolicy(item, policy, maps, meta.uploadedByPrincipalId)) {
         throw new HostError('LIBRARY_ITEM_NOT_FOUND');
@@ -923,8 +1047,9 @@ export function createLibrary(options: LibraryDomainOptions) {
 
     if (itemId.startsWith('art:')) {
       const artId = itemId.slice(4);
-      const art = store.get<ArtifactRecord>('artifacts', artId);
+      const art = store.get<ArtifactRecord>(STORE_TABLES.artifacts, artId);
       if (!art || !artifacts) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      const maps = buildLookupMapsForArtifact(art);
       const item = buildSingleArtifactItem(art, maps);
       if (!item || !isItemAccessibleByPolicy(item, policy, maps)) {
         throw new HostError('LIBRARY_ITEM_NOT_FOUND');
@@ -934,7 +1059,7 @@ export function createLibrary(options: LibraryDomainOptions) {
       return { item, bytes, localPath };
     }
 
-    const ws = resolveWorkspaceDocTarget(itemId, policy, maps);
+    const ws = resolveWorkspaceDocTarget(itemId, policy);
     if (ws) {
       const bytes = readFileSync(ws.targetReal);
       const name = basename(ws.targetReal);

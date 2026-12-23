@@ -12,6 +12,7 @@ import type {
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { normalizeProjectRelPath } from '../../policy/project-scope';
 import { findFirstTermIndex, matchesAllTerms, parseFtsQuery } from '../../storage/fts-query';
+import { queryProjectFileIndexByProject } from '../../storage/indexed-queries';
 import { deleteVectorEmbeddingsForEntity, deleteVectorEmbeddingsForOwner } from '../../storage/vector-store';
 import type { SemanticIndexer } from '../semantic-indexer';
 import {
@@ -180,10 +181,8 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     }
 
     const existingMap = new Map<string, ProjectFileIndexRecord>();
-    for (const row of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
-      if (row.projectId === project.id) {
-        existingMap.set(row.relPath, row);
-      }
+    for (const row of queryProjectFileIndexByProject<ProjectFileIndexRecord>(store, project.id)) {
+      existingMap.set(row.relPath, row);
     }
 
     const diskRelPaths = listProjectFileRelPaths(realRoot);
@@ -237,15 +236,13 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     }
 
     flushBatch(pendingUpserts, pendingDeletes);
-    markProjectIndexSynced(project.id, nowMs);
+    markProjectIndexSynced(project.id, nowMs, store, diskRelPaths.length);
 
     // Best-effort low-priority extraction for unopened project PDFs (<= 15 MiB) so they become searchable automatically.
     if (!closed && options.dataRoot) {
-      const pdfCandidates = store
-        .list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)
+      const pdfCandidates = queryProjectFileIndexByProject<ProjectFileIndexRecord>(store, project.id)
         .filter(
           (rec) =>
-            rec.projectId === project.id &&
             rec.ext === '.pdf' &&
             !rec.pageCount &&
             rec.size <= MAX_AUTO_PDF_INDEX_BYTES &&
@@ -420,10 +417,8 @@ export function createProjectIndexer(store: Store, options: CreateProjectIndexer
     jobs.delete(projectId);
     invalidateProjectIndexCache(projectId);
     store.transaction(() => {
-      for (const row of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
-        if (row.projectId === projectId) {
-          store.remove(STORE_TABLES.project_file_index, row.id);
-        }
+      for (const row of queryProjectFileIndexByProject<ProjectFileIndexRecord>(store, projectId)) {
+        store.remove(STORE_TABLES.project_file_index, row.id);
       }
       deleteAllFts(projectId);
       deleteVectorEmbeddingsForOwner(store, 'project_chunk', projectId);

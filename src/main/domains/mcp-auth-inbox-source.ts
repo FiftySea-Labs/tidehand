@@ -1,6 +1,7 @@
 import { makeInboxItemId, type InboxEntityRef, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type { Item, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { queryLatestRunsForMcpAuthServers } from '../storage/indexed-queries';
 import { clipInboxText as clip, type InboxSourceContext, type InboxSourceProvider } from './inbox-types';
 
 type McpAuthRequiredInfo = {
@@ -121,29 +122,24 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
       });
     }
 
-    // Correlate historical runs ONLY to enrich entity/run context for currently active candidates.
-    const latestRunByServer = new Map<string, Run>();
-    if (candidates.size > 0) {
-      for (const run of ctx.store.list<Run>(STORE_TABLES.runs)) {
-        const raw = run.result?.mcpAuthRequired as McpAuthRequiredInfo | undefined;
-        if (!raw || typeof raw !== 'object' || typeof raw.serverId !== 'string' || !candidates.has(raw.serverId)) {
-          continue;
-        }
-        const prevRun = latestRunByServer.get(raw.serverId);
-        if (
-          !prevRun ||
-          run.createdAt > prevRun.createdAt ||
-          (run.createdAt === prevRun.createdAt && run.id > prevRun.id)
-        ) {
-          latestRunByServer.set(raw.serverId, run);
-        }
+    // Correlate historical runs ONLY for active candidates lacking a resolvable direct runId.
+    const directRuns = new Map<string, Run>();
+    const unresolvedServerIds: string[] = [];
+    for (const cand of candidates.values()) {
+      const directRun = cand.runId ? ctx.store.get<Run>(STORE_TABLES.runs, cand.runId) : undefined;
+      if (directRun) {
+        directRuns.set(cand.serverId, directRun);
+      } else {
+        unresolvedServerIds.push(cand.serverId);
       }
     }
+    const latestRunByServer =
+      unresolvedServerIds.length > 0
+        ? queryLatestRunsForMcpAuthServers(ctx.store, unresolvedServerIds)
+        : new Map<string, Run>();
 
     for (const cand of candidates.values()) {
-      const linkedRun =
-        (cand.runId ? ctx.store.get<Run>(STORE_TABLES.runs, cand.runId) : undefined) ??
-        latestRunByServer.get(cand.serverId);
+      const linkedRun = directRuns.get(cand.serverId) ?? latestRunByServer.get(cand.serverId);
       const entity = resolveEntityFromRun(linkedRun, ctx, cand.serverName, cand.serverId);
       const summary =
         cand.authKind !== 'oauth'
