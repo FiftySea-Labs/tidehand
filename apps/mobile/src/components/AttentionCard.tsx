@@ -128,7 +128,8 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const isSwitchOffer = details.kind === 'switch_offer' || Boolean(details.switchOffer);
   const isInput = item.kind === 'input';
   const isLocationRequest = isInput && details.type === DEVICE_LOCATION_REQUEST_TYPE;
-  const delegatedToOwner = !isInput && !isSwitchOffer && item.delegatedToOwner === true;
+  const delegatedToOwner =
+    !isInput && !isSwitchOffer && (item.approvalViewMode === 'readonly_waiting' || item.delegatedToOwner === true);
   const requestedByName =
     !props.hideDelegationBanner && typeof item.requestedByDisplayName === 'string' && item.requestedByDisplayName.trim()
       ? item.requestedByDisplayName.trim()
@@ -171,7 +172,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const legacyOptions = isInput && !isAskUser && !isSecretHandoff && !isMcpSetup ? extractLegacyOptions(details) : [];
   const multiSelect = details.multiSelect === true || details.multiple === true;
 
-  const rawArgsText = loadedFullJson ?? presentation.technical.rawArguments;
+  const rawArgsText = delegatedToOwner ? undefined : (loadedFullJson ?? presentation.technical.rawArguments);
 
   const { sourceBotId, sourceFlowId, sourceSessionId } = resolveMobileAttentionSourceIds(details);
   const expiryText = useMemo(
@@ -1376,7 +1377,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
         ) : delegatedToOwner ? (
           <View style={[styles.commandBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
             <Text style={{ color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19 }}>
-              {translateAny('attention.ui.waitingOwner')}
+              {translateAny('attention.ui.waitingAdminPrompt')}
             </Text>
           </View>
         ) : (

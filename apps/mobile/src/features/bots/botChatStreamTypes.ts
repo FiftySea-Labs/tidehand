@@ -94,6 +94,7 @@ export interface BotChatMessageListProps {
     truncated: boolean;
     capped?: boolean;
   } | null>;
+  onCancelAttentionRequest?: (attentionId: string) => Promise<void>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;

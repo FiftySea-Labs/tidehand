@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import type { Item, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
 
 export const REMOTE_AUDIT_TABLE = 'remote_audit_logs';
@@ -14,6 +15,7 @@ export type RemoteAuditEventType =
   | 'session.disconnected'
   | 'run.started'
   | 'attention.responded'
+  | 'attention.cancelled_by_requester'
   | 'high_risk.confirmed'
   | 'privilege.elevated'
   | 'privilege.denied'
@@ -115,3 +117,44 @@ export function createRemoteAuditStore(store: Store, now: () => number = Date.no
 }
 
 export type RemoteAuditStore = ReturnType<typeof createRemoteAuditStore>;
+
+export function recordAttentionGatewayAudit(params: {
+  audit?: RemoteAuditStore;
+  store: Store;
+  deviceId: string;
+  deviceName: string;
+  action: 'attention.respond' | 'attention.cancelRequest';
+  input: Record<string, unknown>;
+  ok: boolean;
+  locationRequestType: string;
+}): void {
+  if (!params.audit) return;
+  if (params.action === 'attention.cancelRequest') {
+    params.audit.record({
+      deviceId: params.deviceId,
+      deviceName: params.deviceName,
+      event: 'attention.cancelled_by_requester',
+      action: params.action,
+      summary: 'Requester cancelled pending approval request',
+      outcome: params.ok ? 'ok' : 'error',
+    });
+    return;
+  }
+  const decision = params.input.decision === 'deny' ? 'deny' : 'allow';
+  const highRisk = params.input.confirmedHighRisk === true;
+  const attentionId = typeof params.input.attentionId === 'string' ? params.input.attentionId.trim() : '';
+  const attentionRecord = attentionId
+    ? params.store.get<Item & { details?: Record<string, unknown> }>(STORE_TABLES.attention_requests, attentionId)
+    : undefined;
+  const isLocationRequest = attentionRecord?.details?.type === params.locationRequestType;
+  params.audit.record({
+    deviceId: params.deviceId,
+    deviceName: params.deviceName,
+    event: highRisk ? 'high_risk.confirmed' : 'attention.responded',
+    action: params.action,
+    summary: isLocationRequest
+      ? `Location ${decision === 'allow' ? 'shared' : 'declined'}`
+      : `Attention ${decision}${highRisk ? ' (high-risk confirmed)' : ''}`,
+    outcome: params.ok ? 'ok' : 'error',
+  });
+}

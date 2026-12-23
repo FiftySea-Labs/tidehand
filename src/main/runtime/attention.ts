@@ -919,6 +919,62 @@ export function createAttention(
       invalidate((record) => record.runId === runId && record.details?.nonBlocking !== true, 'cancelled');
     },
     /**
+     * Validates a pending approval record, enforces requester ownership, resolves
+     * bubbled child runs to their shared-owner root run, and cancels the run.
+     */
+    cancelRequest(
+      input: Data,
+      cancelRun: (runId: string) => unknown,
+    ): { attentionId: string; runId: string; cancelled: boolean; status: string; version?: number } {
+      const attentionId = typeof input.attentionId === 'string' ? input.attentionId.trim() : '';
+      if (!attentionId) throw new HostError('INVALID_INPUT');
+      const expectedVersion =
+        typeof input.expectedVersion === 'number' && Number.isSafeInteger(input.expectedVersion)
+          ? input.expectedVersion
+          : undefined;
+      const record = store.get<AttentionRecord>(STORE_TABLES.attention_requests, attentionId);
+      if (!record) throw new HostError('NOT_FOUND');
+      if (record.kind !== 'approval') throw new HostError('INVALID_INPUT');
+      if (record.status !== 'pending') throw new HostError('ATTENTION_INACTIVE');
+      if (typeof expectedVersion === 'number' && record.version !== expectedVersion) {
+        throw new HostError('VERSION_CONFLICT');
+      }
+      const run = getRun(record.runId);
+      if (!run) throw new HostError('NOT_FOUND');
+
+      const callerOrigin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      const callerPrincipalId = resolveOriginPrincipalId(callerOrigin);
+      const isDetached = run.request.detachFromParent === true || run.request.origin?.asyncTask === true;
+      const rawRootRunId =
+        typeof record.details?.rootRunId === 'string' && record.details.rootRunId.trim().length > 0
+          ? record.details.rootRunId.trim()
+          : '';
+      const rootRun = rawRootRunId && rawRootRunId !== run.id && !isDetached ? getRun(rawRootRunId) : undefined;
+      const targetRun = rootRun && resolveRunPrincipalId(rootRun) === resolveRunPrincipalId(run) ? rootRun : run;
+
+      if (callerPrincipalId !== 'owner' && resolveRunPrincipalId(targetRun) !== callerPrincipalId) {
+        throw new HostError('ACL_FORBIDDEN', { reason: 'REQUESTER_ONLY' });
+      }
+
+      cancelRun(targetRun.id);
+      let settled = store.get<AttentionRecord>(STORE_TABLES.attention_requests, attentionId);
+      if (settled && settled.status === 'pending') {
+        const { updated } = close(settled, 'cancelled');
+        answers.get(settled.id)?.(undefined);
+        settled = updated;
+      }
+      return {
+        attentionId,
+        runId: targetRun.id,
+        cancelled: true,
+        status: settled?.status ?? 'cancelled',
+        ...(typeof settled?.version === 'number' ? { version: settled.version } : {}),
+      };
+    },
+    /**
      * Auto-settles eligible pending owner approvals for a BOT or Flow that was
      * just upgraded to `trusted` (per `isTrustedUpgradeEligibleApprovalDetails`),
      * while strictly preserving privilege-escalation safety floors, explicit

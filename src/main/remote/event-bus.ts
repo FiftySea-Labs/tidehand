@@ -26,6 +26,7 @@ import {
   getGroupGrantMode,
   getProjectExcludedSubdirs,
   getProjectGrantMode,
+  hasPendingDelegatedApprovalForRun,
   isBotReadable,
   isGroupReadable,
   isMemoryStepLike,
@@ -34,6 +35,7 @@ import {
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
   redactMemoryStepRecord,
+  redactWaitingDelegatedStepRecord,
   type RemoteAclStore,
   resolveRunAccess,
   resolveRunPrincipalId,
@@ -478,6 +480,13 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         if (isMemoryStepEvent && !canPolicyAccessRunMemory(policy, rec)) {
           redactedMemoryOutboundPayload ??= redactMemoryStepRecord(outboundPayload);
           payloadToSend = redactedMemoryOutboundPayload;
+        }
+        if (
+          mappedType === 'run.step' &&
+          options?.store &&
+          hasPendingDelegatedApprovalForRun(options.store, policy, rec)
+        ) {
+          payloadToSend = redactWaitingDelegatedStepRecord(payloadToSend);
         }
       }
       if (isTextDelta && typeof sanitizedPayload.text === 'string') {

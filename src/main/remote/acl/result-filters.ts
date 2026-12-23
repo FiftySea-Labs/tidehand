@@ -8,6 +8,8 @@ import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isOccurrenceVisibleToPrincipal } from '../../schedules/occurrence-history';
 import { projectRemoteControlActionRow } from '../control-action-projection';
+import { evaluateAttentionAccess, scopeSessionRuntimeSummaryForPolicy } from './attention-policy';
+import { hasPendingDelegatedApprovalForRun, redactWaitingDelegatedStepRecord } from './attention-redaction';
 import {
   canAccessBotMemory,
   canAccessGroupSession,
@@ -207,7 +209,10 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         }
         if (item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff') {
           if (item.payload?.attention && typeof item.payload.attention === 'object') {
-            const decorated = ctx.decorateAttentionForPolicy(policy, item.payload.attention as Record<string, unknown>);
+            const rawAtt = item.payload.attention as Record<string, unknown>;
+            const access = evaluateAttentionAccess(ctx.store, policy, rawAtt);
+            if (!access.visible || !access.countsAsActionable) continue;
+            const decorated = ctx.decorateAttentionForPolicy(policy, rawAtt);
             if (!decorated) continue;
             filteredItems.push({
               ...item,
@@ -220,8 +225,12 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
               STORE_TABLES.attention_requests,
               item.ref,
             );
-            if (att && !ctx.decorateAttentionForPolicy(policy, att as unknown as Record<string, unknown>)) {
-              continue;
+            if (att) {
+              const access = evaluateAttentionAccess(ctx.store, policy, att as unknown as Record<string, unknown>);
+              if (!access.visible || !access.countsAsActionable) continue;
+              if (!ctx.decorateAttentionForPolicy(policy, att as unknown as Record<string, unknown>)) {
+                continue;
+              }
             }
           }
         }
@@ -263,8 +272,12 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             STORE_TABLES.attention_requests,
             entry.ref,
           );
-          if (att && !ctx.decorateAttentionForPolicy(policy, att as unknown as Record<string, unknown>)) {
-            return false;
+          if (att) {
+            const access = evaluateAttentionAccess(ctx.store, policy, att as unknown as Record<string, unknown>);
+            if (!access.visible || !access.countsAsActionable) return false;
+            if (!ctx.decorateAttentionForPolicy(policy, att as unknown as Record<string, unknown>)) {
+              return false;
+            }
           }
         }
         return isEntityVisible(entry.entity);
@@ -421,7 +434,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         })
         .map((item) => {
           const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = item as Record<string, unknown>;
-          return rest;
+          const sid = typeof rest.id === 'string' ? rest.id : '';
+          return sid ? scopeSessionRuntimeSummaryForPolicy(ctx.store, policy, 'group', groupChatId, sid, rest) : rest;
         });
     },
   },
@@ -475,10 +489,16 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       if (!Array.isArray(value)) return value;
       const botId = ctx.readBotId(input);
       const botMode = getBotGrantMode(policy, botId);
-      return value.filter((item) => {
-        if (!item || typeof item !== 'object') return false;
-        return canAccessSession(policy, botMode, item as BotSessionAclRow, { store: ctx.store, botId });
-      });
+      return value
+        .filter((item) => {
+          if (!item || typeof item !== 'object') return false;
+          return canAccessSession(policy, botMode, item as BotSessionAclRow, { store: ctx.store, botId });
+        })
+        .map((item) => {
+          const rec = item as Record<string, unknown>;
+          const sid = typeof rec.id === 'string' ? rec.id : '';
+          return sid ? scopeSessionRuntimeSummaryForPolicy(ctx.store, policy, 'bot', botId, sid, rec) : item;
+        });
     },
   },
 
@@ -694,15 +714,27 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           ? String((value[0] as { runId?: unknown }).runId ?? '')
           : inputRunId;
       const storedRun = firstRunId ? ctx.store.get<Run>(STORE_TABLES.runs, firstRunId) : undefined;
-      if (canPolicyAccessRunMemory(policy, storedRun)) return value;
+      const redactMemory = !canPolicyAccessRunMemory(policy, storedRun);
+      const redactWaitingApproval = hasPendingDelegatedApprovalForRun(ctx.store, policy, storedRun);
+      if (!redactMemory && !redactWaitingApproval) return value;
       return value.map((ev) => {
         if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
         const record = ev as { type?: unknown; payload?: unknown; [key: string]: unknown };
-        if (
-          (record.type === 'tool_start' || record.type === 'tool_end' || record.type === 'step') &&
-          isMemoryStepLike(record.payload)
-        ) {
-          return { ...record, payload: redactMemoryStepRecord(record.payload) };
+        if (record.type === 'tool_start' || record.type === 'tool_end' || record.type === 'step') {
+          let payload = record.payload;
+          if (redactMemory && isMemoryStepLike(payload)) {
+            payload = redactMemoryStepRecord(payload);
+          }
+          if (redactWaitingApproval) {
+            payload = redactWaitingDelegatedStepRecord(
+              record.type === 'tool_start' && payload && typeof payload === 'object' && !Array.isArray(payload)
+                ? { ...(payload as Record<string, unknown>), rawType: 'tool_start' }
+                : payload,
+            );
+          }
+          if (payload !== record.payload) {
+            return { ...record, payload };
+          }
         }
         return ev;
       });
@@ -719,10 +751,19 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             ? input.id.trim()
             : '';
       const storedRun = runId ? ctx.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
-      if (canPolicyAccessRunMemory(policy, storedRun)) return value;
+      const redactMemory = !canPolicyAccessRunMemory(policy, storedRun);
+      const redactWaitingApproval = hasPendingDelegatedApprovalForRun(ctx.store, policy, storedRun);
+      if (!redactMemory && !redactWaitingApproval) return value;
       const record = value as { steps?: unknown[]; [key: string]: unknown };
       if (!Array.isArray(record.steps)) return value;
-      return { ...record, steps: record.steps.map(redactMemoryStepRecord) };
+      return {
+        ...record,
+        steps: record.steps.map((step) => {
+          let next = redactMemory ? redactMemoryStepRecord(step) : step;
+          if (redactWaitingApproval) next = redactWaitingDelegatedStepRecord(next);
+          return next;
+        }),
+      };
     },
   },
 

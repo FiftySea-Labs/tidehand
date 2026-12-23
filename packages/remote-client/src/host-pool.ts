@@ -426,7 +426,12 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
       .map((profile) => {
         const controller = controllers.get(profile.hostId);
         const handle = handles.get(profile.hostId);
-        const pending = (attentionsByHost.get(profile.hostId) ?? []).filter((a) => a.status === 'pending');
+        const pending = (attentionsByHost.get(profile.hostId) ?? []).filter(
+          (a) =>
+            a.status === 'pending' &&
+            a.approvalViewMode !== 'readonly_waiting' &&
+            !(a.kind !== 'input' && a.delegatedToOwner === true),
+        );
         const baseState = controller?.currentState ?? { kind: 'unpaired' as const };
         const connectionState: ConnectionState =
           baseState.kind === 'online' && handle ? { ...baseState, route: handle.route } : baseState;

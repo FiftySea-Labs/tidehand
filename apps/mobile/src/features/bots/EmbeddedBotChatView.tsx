@@ -191,6 +191,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
     cancelBotTask,
     respondAttention,
     getAttentionFullPayload,
+    cancelAttentionRequest,
     submitA2uiAction,
     respondSwitchOffer,
     listWorkspaceFiles,
@@ -910,6 +911,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
             onRespondAttention={respondAttention}
             onUpgradeTrusted={handleUpgradeBotTrusted}
             onLoadAttentionFullPayload={getAttentionFullPayload}
+            onCancelAttentionRequest={cancelAttentionRequest}
             onRespondSwitchOffer={respondSwitchOffer}
             onProactiveFeedbackAction={async (input) => {
               if (hostCapabilities.has('proactive-v1')) {

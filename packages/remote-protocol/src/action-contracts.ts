@@ -152,6 +152,7 @@ const REMOTE_ACTION_SPECS = {
   'settings.sessionTitle.get': read(),
   'settings.sessionTitle.set': write(),
   'attention.respond': write(),
+  'attention.cancelRequest': write(),
   'mcpApps.recordA2uiAction': write(),
   'followUps.respond': write(),
   'followUps.ignore': write(),

@@ -12,6 +12,7 @@ import {
   canAccessGroupSession,
   canAccessSession,
   canWriteSession,
+  evaluateAttentionAccess,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
   getFlowGrantMode,
@@ -153,11 +154,19 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
         if (item.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel) {
           return false;
         }
-        const { isAttentionItem, attRunId } = resolveAttentionMeta(item);
+        const { isAttentionItem, attentionRecord, attRunId } = resolveAttentionMeta(item);
         if (isAttentionItem) {
           if (!attRunId) return false;
           const attRun = store.get<Run>(STORE_TABLES.runs, attRunId);
           if (!attRun || !resolveRunAccess(store, policy, attRun).readable) {
+            return false;
+          }
+          const evalTarget = attentionRecord ?? {
+            runId: attRunId,
+            kind: item.kind === 'attention_input' ? 'input' : 'approval',
+          };
+          const access = evaluateAttentionAccess(store, policy, evalTarget, attRun);
+          if (!access.visible || !access.countsAsActionable) {
             return false;
           }
         }

@@ -864,6 +864,26 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     [activeHostRef, attentionCtrlsByHostRef],
   );
 
+  const cancelAttentionRequest = useCallback(
+    async (attentionId: string, hostId?: string) => {
+      const resolvedHostId =
+        hostId ??
+        activeHostRef.current?.hostId ??
+        (attentionCtrlsByHostRef.current.has(DEMO_HOST_ID) ? DEMO_HOST_ID : undefined);
+      if (!resolvedHostId) return;
+      const attCtrl = attentionCtrlsByHostRef.current.get(resolvedHostId);
+      if (!attCtrl) return;
+      await attCtrl.cancelRequest(attentionId);
+      if (
+        activeHostRef.current?.hostId === resolvedHostId ||
+        (!activeHostRef.current && resolvedHostId === DEMO_HOST_ID)
+      ) {
+        setAttentions(attCtrl.listAll());
+      }
+    },
+    [activeHostRef, attentionCtrlsByHostRef, setAttentions],
+  );
+
   const respondSwitchOffer = useCallback(
     async (params: { runId: string; accept: boolean; candidateIndex?: number }) => {
       const hostId = activeHostRef.current?.hostId;
@@ -982,11 +1002,13 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       respondHostAttention,
       respondAttention,
       getAttentionFullPayload,
+      cancelAttentionRequest,
       respondSwitchOffer,
       clearLocalOfflineCache,
       disconnectAndReset,
     }),
     [
+      cancelAttentionRequest,
       cancelPairing,
       clearLocalOfflineCache,
       disconnectAndReset,

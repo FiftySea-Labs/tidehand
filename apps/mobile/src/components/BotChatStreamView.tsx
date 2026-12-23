@@ -22,6 +22,7 @@ import {
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import {
+  useAttentionStore,
   useFlowStore,
   useRosterStore,
   useRunStreamStore,
@@ -30,7 +31,9 @@ import {
 } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
+import { isReadonlyDelegatedApproval } from '@tidehand/remote-protocol';
 import { AttentionCard } from './AttentionCard';
+import { MobileReadonlyApprovalBar, useMobileReadonlyApprovalTransitions } from './MobileReadonlyApprovalBar';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
 import { Reicon } from './Reicon';
 import { BotChatMessageRow } from './bot-chat/BotChatMessageRow';
@@ -80,6 +83,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
     truncated: boolean;
     capped?: boolean;
   } | null>;
+  onCancelAttentionRequest?: (attentionId: string) => Promise<void>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
@@ -100,6 +104,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
 }) {
   const { theme } = useMobileTheme();
   const rosterBots = useRosterStore((s) => s.bots);
+  const allAttentions = useAttentionStore((s) => s.attentions);
   const failedRun = useSessionFailedRun(props.sessionId);
   const rawQueuedItems = useSessionQueued(props.sessionId);
   const queuedItems = useMemo(
@@ -113,7 +118,21 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const [activeAttentionIdx, setActiveAttentionIdx] = useState(0);
   const prevAttentionIdsRef = useRef<string>('');
 
-  const attentionIdsKey = props.inlineAttentions.map((a) => a.id).join(',');
+  const actionableAttentions = useMemo(
+    () => props.inlineAttentions.filter((a) => !isReadonlyDelegatedApproval(a)),
+    [props.inlineAttentions],
+  );
+  const readonlyAttentions = useMemo(
+    () => props.inlineAttentions.filter((a) => isReadonlyDelegatedApproval(a)),
+    [props.inlineAttentions],
+  );
+  const settledReadonlyTransitions = useMobileReadonlyApprovalTransitions(
+    allAttentions,
+    readonlyAttentions,
+    props.sessionId,
+  );
+
+  const attentionIdsKey = actionableAttentions.map((a) => a.id).join(',');
 
   useEffect(() => {
     setActiveAttentionIdx(0);
@@ -127,9 +146,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
     prevAttentionIdsRef.current = attentionIdsKey;
   }, [attentionIdsKey]);
 
-  const attentionCount = props.inlineAttentions.length;
+  const attentionCount = actionableAttentions.length;
   const clampedIdx = attentionCount > 0 ? Math.min(activeAttentionIdx, attentionCount - 1) : 0;
-  const activeAttention = attentionCount > 0 ? props.inlineAttentions[clampedIdx] : undefined;
+  const activeAttention = attentionCount > 0 ? actionableAttentions[clampedIdx] : undefined;
 
   useEffect(() => {
     if (failedRun && failedRun.source === 'live' && failedRun.runId !== lastNotifiedFailedRunRef.current) {
@@ -199,6 +218,27 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
             onDismiss={props.onDismissFailedRun}
             onNotice={props.onNotice}
           />
+        </View>
+      ) : null}
+
+      {readonlyAttentions.length > 0 || settledReadonlyTransitions.length > 0 ? (
+        <View style={{ gap: 8 }}>
+          {readonlyAttentions.map((att) => (
+            <MobileReadonlyApprovalBar
+              key={att.id}
+              item={att}
+              language={props.language}
+              onCancelRequest={att.canCancelRequest ? props.onCancelAttentionRequest : undefined}
+            />
+          ))}
+          {settledReadonlyTransitions.map((entry) => (
+            <MobileReadonlyApprovalBar
+              key={`settled-${entry.item.id}`}
+              item={entry.item}
+              language={props.language}
+              outcome={entry.outcome}
+            />
+          ))}
         </View>
       ) : null}
 
@@ -699,6 +739,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onRespondAttention={props.onRespondAttention}
           onUpgradeTrusted={props.onUpgradeTrusted}
           onLoadAttentionFullPayload={props.onLoadAttentionFullPayload}
+          onCancelAttentionRequest={props.onCancelAttentionRequest}
           onRespondSwitchOffer={props.onRespondSwitchOffer}
           onUpdateQueuedMessage={props.onUpdateQueuedMessage}
           onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
@@ -735,6 +776,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onEditFailedUserMessage,
       props.onInspectFailedRun,
       props.onLoadAttentionFullPayload,
+      props.onCancelAttentionRequest,
       props.onNotice,
       props.onOpenSchedule,
       props.onOpenTriggerDetail,

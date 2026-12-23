@@ -878,7 +878,10 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     const router = deps.getHostRouter?.();
     if (!router) return { ok: false, error: { code: 'REMOTE_HOST_UNAVAILABLE' } };
     const res = await router.invoke(action, input);
-    if ((action === 'attention.respond' || action === 'runs.cancel') && res.ok) {
+    if (
+      (action === 'attention.respond' || action === 'attention.cancelRequest' || action === 'runs.cancel') &&
+      res.ok
+    ) {
       void refreshRemoteStatus(targetHostId, true);
     }
     return res;

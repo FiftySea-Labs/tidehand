@@ -77,6 +77,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'runs.reorderQueued',
   'runs.promoteQueuedToSteer',
   'attention.respond',
+  'attention.cancelRequest',
   'mcpApps.recordA2uiAction',
   'followUps.ignore',
   'followUps.close',

@@ -2,6 +2,7 @@ import {
   buildFallbackAttentionPresentation,
   extractAttentionPresentation,
   formatBytesCompact,
+  isReadonlyDelegatedApproval,
   isTrustedUpgradeEligibleApprovalDetails,
   resolveAttentionExecutor,
   resolveLocalizedText,
@@ -142,9 +143,11 @@ export function AttentionCardView(props: {
 
   const presentation = createMemo(() => resolveDesktopPresentation(props.item));
   const isApproval = () => props.item.kind === 'approval';
+  const isReadonlyWaiting = () => isReadonlyDelegatedApproval(props.item);
   const isBrowserHandoff = () => presentation().category === 'browser_handoff';
-  const isHighRisk = () => presentation().capabilities.requireStrongConfirm;
-  const isTruncatedLocked = () => isApproval() && presentation().technical.truncated && !fullPayloadUnlocked();
+  const isHighRisk = () => !isReadonlyWaiting() && presentation().capabilities.requireStrongConfirm;
+  const isTruncatedLocked = () =>
+    isApproval() && !isReadonlyWaiting() && presentation().technical.truncated && !fullPayloadUnlocked();
 
   const browserProfileKey = () =>
     typeof props.item.details.profileKey === 'string' ? props.item.details.profileKey : 'default';
@@ -299,9 +302,9 @@ export function AttentionCardView(props: {
         'sem-attention-card',
         { 'is-danger': isHighRisk(), 'is-inbox': props.surface === 'inbox', 'is-flat': props.flat === true },
       ]}
-      tabindex={props.pending && !props.flat ? 0 : undefined}
+      tabindex={props.pending && !props.flat && !isReadonlyWaiting() ? 0 : undefined}
       onKeyDown={(event) => {
-        if (!props.pending || event.isComposing || props.actionPending) return;
+        if (!props.pending || isReadonlyWaiting() || event.isComposing || props.actionPending) return;
         const targetEl = event.target as HTMLElement | null;
         const insideEditable = Boolean(targetEl?.closest('input, textarea, select'));
         const insideInteractive = Boolean(targetEl?.closest('button, a, input, textarea, select'));
@@ -705,7 +708,12 @@ export function AttentionCardView(props: {
 
         {/* Layer 3: Collapsed Technical Details (Expand on Demand) */}
         <Show
-          when={rawJsonText() && presentation().category !== 'ask_user' && presentation().category !== 'secret_handoff'}
+          when={
+            !isReadonlyWaiting() &&
+            rawJsonText() &&
+            presentation().category !== 'ask_user' &&
+            presentation().category !== 'secret_handoff'
+          }
         >
           <div class="sem-tech-section">
             <div class="sem-tech-bar">
@@ -753,7 +761,12 @@ export function AttentionCardView(props: {
       </div>
 
       {/* Layer 4: Honest Decision Action Footer */}
-      <Show when={props.pending}>
+      <Show when={props.pending && isReadonlyWaiting()}>
+        <div class="inline-attention-footer sem-attention-footer">
+          <span class="muted">{translateAny('attention.ui.waitingAdminPrompt')}</span>
+        </div>
+      </Show>
+      <Show when={props.pending && !isReadonlyWaiting()}>
         <div class="inline-attention-footer sem-attention-footer">
           <Show
             when={

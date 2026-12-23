@@ -1384,6 +1384,7 @@ export function createRuntime(
       return listAllRunSteps(store, run, parseListAllRunStepsArgs(input));
     },
     'runs.cancel': (input) => runs.cancel(runId(input)),
+    'attention.cancelRequest': (input) => attention.cancelRequest(input, (id) => runs.cancel(id)),
     ...createRunSteerAndQueueHandlers({
       store,
       now,

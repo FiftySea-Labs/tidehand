@@ -5,7 +5,12 @@ import {
   formatLiveActivityStepAction,
   sanitizeLiveActivityCopy,
 } from '@tidehand/i18n';
-import type { ConnectionState, UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
+import {
+  isReadonlyDelegatedApproval,
+  type ConnectionState,
+  type EffectiveAclView,
+  type UnifiedInboxSnapshot,
+} from '@tidehand/remote-protocol';
 import type {
   LiveActivityAvatarKind,
   LiveActivityEntityKind,
@@ -44,6 +49,7 @@ export interface LiveActivityInputSnapshot {
   allPendingAttentions: readonly RemoteCrossHostAttentionItem[];
   unifiedInbox: UnifiedInboxSnapshot | null;
   activeHostId: string | null;
+  effectiveAcl?: EffectiveAclView | null;
   connectionState?: ConnectionState;
   subscriptionMode?: 'full' | 'presence' | 'disconnected';
   language: MobileLanguage;
@@ -554,11 +560,27 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
 
   const pendingFromAll = input.allPendingAttentions.filter((a) => a.status === 'pending');
   const pendingFromActive = input.attentions.filter((a) => a.status === 'pending');
-  const pendingList = pendingFromAll.length > 0 ? pendingFromAll : pendingFromActive;
+  const rawPendingList = pendingFromAll.length > 0 ? pendingFromAll : pendingFromActive;
+  const pendingList = rawPendingList.filter((a) => !isReadonlyDelegatedApproval(a));
+  const delegatedWaitingRunIds = new Set<string>();
+  for (const att of rawPendingList) {
+    if (!isReadonlyDelegatedApproval(att)) continue;
+    if (att.runId) delegatedWaitingRunIds.add(att.runId);
+    const rootRunId = typeof att.details?.rootRunId === 'string' ? att.details.rootRunId.trim() : '';
+    if (rootRunId) delegatedWaitingRunIds.add(rootRunId);
+  }
+  const canApproveTools = input.effectiveAcl?.capabilities?.canApproveTools;
+  const principalCannotApprove =
+    input.effectiveAcl?.isOwner === false && (canApproveTools === 'none' || canApproveTools === 'delegate_to_owner');
+  const isActionableWaitingRun = (entry: { runId: string; stream: MobileActiveRunStream }): boolean => {
+    if (entry.stream.status === 'waiting_input') return true;
+    if (entry.stream.status !== 'waiting_approval') return false;
+    if (delegatedWaitingRunIds.has(entry.runId)) return false;
+    if (principalCannotApprove) return false;
+    return true;
+  };
   const inboxActionable = input.unifiedInbox?.counts?.actionable ?? 0;
-  const waitingRunCount = activeRunEntries.filter(
-    (entry) => entry.stream.status === 'waiting_approval' || entry.stream.status === 'waiting_input',
-  ).length;
+  const waitingRunCount = activeRunEntries.filter(isActionableWaitingRun).length;
   const attentionCount = Math.max(pendingList.length, inboxActionable, waitingRunCount);
   const runningCount = activeRunEntries.length;
 
@@ -571,9 +593,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   // Attention items take visual priority so pending user decisions surface immediately.
   if (attentionCount > 0) {
     const primaryAtt = pendingList[0];
-    const waitingRun = activeRunEntries.find(
-      (entry) => entry.stream.status === 'waiting_approval' || entry.stream.status === 'waiting_input',
-    );
+    const waitingRun = activeRunEntries.find(isActionableWaitingRun);
     const primaryTarget = (primaryAtt?.runId ? input.runTargets[primaryAtt.runId] : undefined) ?? waitingRun?.target;
     const details = primaryAtt?.details;
     const fallbackName =
@@ -633,6 +653,9 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
 
   // Active running state.
   const primary = activeRunEntries[0]!;
+  const primaryWaitingAdmin =
+    delegatedWaitingRunIds.has(primary.runId) ||
+    (primary.stream.status === 'waiting_approval' && principalCannotApprove);
   const visual = resolveEntityVisual(
     primary.target,
     input.bots,
@@ -643,9 +666,18 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   );
   const flowTarget = primary.target?.kind === 'flow' ? primary.target : undefined;
   const flow = flowTarget ? input.flows.find((f) => f.id === flowTarget.flowId) : undefined;
-  const presentation = flowTarget
-    ? resolveFlowDeterminateProgress(primary.stream, flow, lang)
-    : resolveBotRunningPresentation(primary.stream, lang);
+  const presentation: RunningPresentation = primaryWaitingAdmin
+    ? {
+        phase: 'starting',
+        phaseLabel: tMobile(lang, 'mobile.settings.liveActivityPhaseWaitingAdmin'),
+        detail: tMobile(lang, 'mobile.settings.liveActivityWaitingAdmin'),
+        progressMode: 'indeterminate',
+        stepCompleted: 0,
+        stepTotal: 0,
+      }
+    : flowTarget
+      ? resolveFlowDeterminateProgress(primary.stream, flow, lang)
+      : resolveBotRunningPresentation(primary.stream, lang);
   const rawStartedMs = primary.stream.startedAt ?? input.fallbackStartedAtMs ?? nowMs;
   const startedMs = Math.min(rawStartedMs, nowMs);
 

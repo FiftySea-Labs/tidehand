@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveMobileTheme } from '../../theme/tokens';
-import { buildMobileArtifactThemeCss, buildSandboxedArtifactHtml } from './attentionStore';
+import {
+  buildMobileArtifactThemeCss,
+  buildSandboxedArtifactHtml,
+  createAttentionController,
+  type MobileAttentionItem,
+} from './attentionStore';
 
 test('buildMobileArtifactThemeCss exports --th-* host theme variables', () => {
   const theme = resolveMobileTheme({
@@ -36,4 +41,55 @@ test('buildSandboxedArtifactHtml enforces zero-egress CSP and injects theme + re
   assert.ok(html.includes('color-scheme:dark'));
   assert.ok(html.includes("type: 'artifact/resize'"));
   assert.ok(html.includes('<circle cx="20" cy="20" r="15"/>'));
+});
+
+test('createMobileAttentionController excludes readonly delegated approvals from pendingCount and supports cancelRequest', async () => {
+  const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
+  const client = {
+    subscribe: async () => [],
+    onTopicEvent: () => () => {},
+    invoke: async (action: string, input: Record<string, unknown>) => {
+      calls.push({ action, input });
+      if (action === 'attention.cancelRequest') {
+        return { attentionId: input.attentionId, runId: 'run-1', cancelled: true, status: 'cancelled', version: 2 };
+      }
+      return [];
+    },
+  };
+  const ctrl = createAttentionController(client as never);
+  const items: MobileAttentionItem[] = [
+    {
+      id: 'att-del',
+      version: 1,
+      runId: 'run-1',
+      kind: 'approval',
+      status: 'pending',
+      createdAt: 1000,
+      delegatedToOwner: true,
+      approvalViewMode: 'readonly_waiting',
+      canCancelRequest: true,
+      details: {},
+    },
+    {
+      id: 'att-input',
+      version: 1,
+      runId: 'run-2',
+      kind: 'input',
+      status: 'pending',
+      createdAt: 1100,
+      details: { type: 'ask_user' },
+    },
+  ];
+  ctrl.hydrate(items);
+  assert.equal(ctrl.listPending().length, 2);
+  assert.equal(ctrl.pendingCount(), 1);
+
+  const res = await ctrl.cancelRequest('att-del');
+  assert.equal(res.cancelled, true);
+  assert.equal(res.status, 'cancelled');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.action, 'attention.cancelRequest');
+  assert.equal(calls[0]?.input.attentionId, 'att-del');
+  assert.equal(calls[0]?.input.expectedVersion, 1);
+  assert.equal(ctrl.listAll().find((i) => i.id === 'att-del')?.status, 'cancelled');
 });

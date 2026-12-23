@@ -266,6 +266,8 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.liveActivityPhaseTool': '执行中',
   'mobile.settings.liveActivityPhaseReplying': '回复中',
   'mobile.settings.liveActivityPhaseApproval': '待批准',
+  'mobile.settings.liveActivityPhaseWaitingAdmin': '等待中',
+  'mobile.settings.liveActivityWaitingAdmin': '等待管理员审批',
   'mobile.settings.liveActivityPhaseQuestion': '待回复',
   'mobile.settings.liveActivityPhaseTakeover': '待接管',
   'mobile.settings.liveActivityPhaseAttention': '待确认',

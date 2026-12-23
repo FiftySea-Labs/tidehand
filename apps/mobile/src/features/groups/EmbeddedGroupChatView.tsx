@@ -176,6 +176,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     deleteGroupSession,
     respondAttention,
     getAttentionFullPayload,
+    cancelAttentionRequest,
     respondSwitchOffer,
     submitA2uiAction,
     downloadAttachment,
@@ -926,6 +927,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
           readOnly={!writable}
           onRespondAttention={respondAttention}
           onLoadFullPayload={getAttentionFullPayload}
+          onCancelAttentionRequest={cancelAttentionRequest}
           onRespondSwitchOffer={respondSwitchOffer}
         />
       </View>
@@ -935,6 +937,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       centeredColumnStyle,
       decodedId,
       getAttentionFullPayload,
+      cancelAttentionRequest,
       language,
       messages,
       respondAttention,

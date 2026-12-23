@@ -1,3 +1,4 @@
+import { isReadonlyDelegatedApproval } from '@tidehand/remote-protocol';
 import { useEffect } from 'react';
 import { cacheLiveActivityAvatarImage } from '../../modules/tidehand-live-activity';
 import { subscribeEffectiveAppState } from '../context/remote-app/appForegroundState';
@@ -115,7 +116,7 @@ export function LiveActivitySyncBridge() {
       const pendingAttentions =
         attention.allPendingAttentions.length > 0 ? attention.allPendingAttentions : attention.attentions;
       for (const att of pendingAttentions) {
-        if (att.status !== 'pending') continue;
+        if (att.status !== 'pending' || isReadonlyDelegatedApproval(att)) continue;
         if (att.runId && runs.runTargets[att.runId]) {
           warmForTarget(runs.runTargets[att.runId]);
           continue;
@@ -160,6 +161,7 @@ export function LiveActivitySyncBridge() {
         allPendingAttentions: attention.allPendingAttentions,
         unifiedInbox: attention.unifiedInbox,
         activeHostId: host.activeHost?.hostId ?? null,
+        effectiveAcl: host.effectiveAcl,
         connectionState: host.connectionState,
         subscriptionMode: activePoolEntry?.subscriptionMode,
         language: host.language,

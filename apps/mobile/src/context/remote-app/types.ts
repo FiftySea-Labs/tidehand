@@ -496,6 +496,7 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
     truncated: boolean;
     capped?: boolean;
   } | null>;
+  cancelAttentionRequest: (attentionId: string, hostId?: string) => Promise<void>;
   submitA2uiAction: (input: A2uiSurfaceActionInput) => Promise<void>;
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   fetchUnifiedInbox: (hostId?: string) => Promise<UnifiedInboxSnapshot | null>;

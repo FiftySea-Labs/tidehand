@@ -9,6 +9,7 @@ import {
   formatCardActionDisplayText,
   getPointer,
   isHighRiskAttentionDetails,
+  isReadonlyDelegatedApproval,
   orderedSurfaceComponents,
   RemoteProtocolError,
   resolveA2uiSurfaceSubmission,
@@ -33,6 +34,10 @@ export interface MobileAttentionItem {
   createdAt: number;
   expiresAt?: number;
   delegatedToOwner?: boolean;
+  approvalViewMode?: 'actionable' | 'readonly_waiting';
+  canCancelRequest?: boolean;
+  cancelTargetRunId?: string;
+  redactedCategory?: string;
   requestedByPrincipalId?: string;
   requestedByDisplayName?: string;
 }
@@ -689,7 +694,7 @@ export function createAttentionController(
     },
 
     pendingCount(): number {
-      return this.listPending().length;
+      return this.listPending().filter((item) => !isReadonlyDelegatedApproval(item)).length;
     },
 
     listAll(): MobileAttentionItem[] {
@@ -820,6 +825,37 @@ export function createAttentionController(
 
     async getFullPayload(attentionId: string): Promise<AttentionFullPayloadResponse> {
       return client.invoke<AttentionFullPayloadResponse>('attention.getFullPayload', { attentionId });
+    },
+
+    async cancelRequest(
+      attentionId: string,
+      requestId?: string,
+    ): Promise<{ cancelled: boolean; status: 'cancelled' | 'already_settled'; errorCode?: string }> {
+      const record = items.get(attentionId);
+      if (!record) throw new RemoteProtocolError('NOT_FOUND');
+      try {
+        await client.invoke('attention.cancelRequest', {
+          attentionId: record.id,
+          expectedVersion: record.version,
+          requestId: requestId ?? makeId(),
+        });
+        items.set(record.id, {
+          ...record,
+          status: 'cancelled',
+          version: record.version + 1,
+        });
+        emit();
+        return { cancelled: true, status: 'cancelled' };
+      } catch (error) {
+        if (
+          error instanceof RemoteProtocolError &&
+          (error.code === 'ATTENTION_INACTIVE' || error.code === 'VERSION_CONFLICT')
+        ) {
+          await this.sync().catch(() => {});
+          return { cancelled: false, status: 'already_settled', errorCode: error.code };
+        }
+        throw error;
+      }
     },
 
     dispose() {

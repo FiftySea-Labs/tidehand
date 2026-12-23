@@ -2,10 +2,11 @@ import type { RemoteTopic } from '@tidehand/remote-protocol';
 import type { AttachmentMeta, Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isScheduleOwnedByPrincipal } from './delegated-management-policies';
+import { evaluateAttentionAccess } from './attention-policy';
+import { redactAttentionForReadonlyViewer } from './attention-redaction';
 import {
   canAccessGroupSession,
   canAccessSession,
-  canApproveAttention,
   canWriteGroupSession,
   canWriteSession,
   filterAuthorizedGroupMembers,
@@ -21,9 +22,7 @@ import {
   isProjectReadable,
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
-  resolveRunPrincipalId,
 } from './grants';
-import { canPolicyAccessRunMemory, isMemoryAttentionRecord } from './memory-step-redaction';
 import { applyRpcResultFilter } from './result-filters';
 import { evaluateRpcAclPolicy, type RpcAclContext } from './rpc-policies';
 import { defaultReadUsageFromStore, type RemoteAclStore } from './store';
@@ -345,44 +344,25 @@ export function createRemoteAclEnforcer(params: {
     policy: PrincipalAclPolicy,
     record: Record<string, unknown>,
   ): Record<string, unknown> | undefined {
-    const runId = typeof record.runId === 'string' ? record.runId : '';
-    const run = runId ? params.store.get<Run>('runs', runId) : undefined;
-    const owner = isOwnerPolicy(policy);
-    if (!run) return owner ? record : undefined;
+    const access = evaluateAttentionAccess(params.store, policy, record);
+    if (!access.visible) return undefined;
 
-    const access = resolveRunAccess(params.store, policy, run);
-    if (!access.readable) return undefined;
-
-    // Defense-in-depth: memory tool attention cards carry BOT memory plaintext and must
-    // fail closed for any principal lacking memory access on the target BOT/run.
-    if (isMemoryAttentionRecord(record) && !canPolicyAccessRunMemory(policy, run)) {
-      return undefined;
-    }
-
-    const requesterId = resolveRunPrincipalId(run);
-    // Privacy-bound device capability requests (e.g. location) are strictly visible only to the initiating principal.
-    if (record.details && typeof record.details === 'object' && (record.details as Data).requesterOnly === true) {
-      if (policy.id !== requesterId) return undefined;
-      return record;
-    }
-
-    if (owner) {
-      if (requesterId !== OWNER_PRINCIPAL_ID) {
-        const requester = params.aclStore.resolvePolicy(requesterId);
+    if (isOwnerPolicy(policy)) {
+      if (access.requesterPrincipalId && access.requesterPrincipalId !== OWNER_PRINCIPAL_ID) {
+        const requester = params.aclStore.resolvePolicy(access.requesterPrincipalId);
         return {
           ...record,
-          requestedByPrincipalId: requesterId,
+          requestedByPrincipalId: access.requesterPrincipalId,
           requestedByDisplayName: requester.displayName,
         };
       }
       return record;
     }
 
-    const approvalBlocked =
-      record.kind === 'approval' &&
-      (!access.writable ||
-        !canApproveAttention(policy, { kind: 'approval', details: record.details as Data | undefined }));
-    return approvalBlocked ? { ...record, delegatedToOwner: true } : record;
+    if (access.delegatedToOwner) {
+      return redactAttentionForReadonlyViewer(record, access);
+    }
+    return record;
   }
 
   const resultFilterContext = {
@@ -409,11 +389,11 @@ export function createRemoteAclEnforcer(params: {
       .filter((r) => ACTIVE_RUN_STATUSES.has(r.status) && resolveRunAccess(params.store, policy, r).readable);
     const pendingAttentions = params.store
       .list<Item & { status?: string; runId?: string; kind?: string; details?: Data }>('attention_requests')
-      .filter(
-        (a) =>
-          a.status === 'pending' &&
-          Boolean(decorateAttentionForPolicy(policy, a as unknown as Record<string, unknown>)),
-      );
+      .filter((a) => {
+        if (a.status !== 'pending') return false;
+        const access = evaluateAttentionAccess(params.store, policy, a as unknown as Record<string, unknown>);
+        return access.visible && access.countsAsActionable;
+      });
 
     return {
       botCount: bots.length,

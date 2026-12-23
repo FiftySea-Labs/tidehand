@@ -5,6 +5,7 @@ import type { ProjectRecord } from '../../../shared/projects';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { within } from '../../platform/safe-fs';
 import { findProjectForExecutor, isPathInExcludedSubdir } from '../../policy/project-scope';
+import { scopeSessionRuntimeSummaryForPolicy } from './attention-policy';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -155,13 +156,21 @@ function filterProjectConversations(
       continue;
     }
 
-    if (rootPath && excludedSubdirs.length > 0 && Array.isArray(row.referencedRelPaths)) {
-      const scrubbed = row.referencedRelPaths.filter(
+    const scopedRow = scopeSessionRuntimeSummaryForPolicy(
+      ctx.store,
+      policy,
+      row.kind === 'group' ? 'group' : 'bot',
+      entityId,
+      sessionId,
+      row,
+    );
+    if (rootPath && excludedSubdirs.length > 0 && Array.isArray(scopedRow.referencedRelPaths)) {
+      const scrubbed = scopedRow.referencedRelPaths.filter(
         (rel): rel is string => typeof rel === 'string' && !isPathInExcludedSubdir(rootPath, rel, excludedSubdirs),
       );
-      filtered.push({ ...row, referencedRelPaths: scrubbed });
+      filtered.push({ ...scopedRow, referencedRelPaths: scrubbed });
     } else {
-      filtered.push(row);
+      filtered.push(scopedRow);
     }
   }
   const requestedLimit =

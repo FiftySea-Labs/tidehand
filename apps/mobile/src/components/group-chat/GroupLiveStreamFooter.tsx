@@ -1,3 +1,4 @@
+import { isReadonlyDelegatedApproval } from '@tidehand/remote-protocol';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import type { useRemoteActions } from '../../context/RemoteAppContext';
@@ -8,6 +9,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import { useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { AttentionCard } from '../AttentionCard';
+import { MobileReadonlyApprovalBar, useMobileReadonlyApprovalTransitions } from '../MobileReadonlyApprovalBar';
 import { GroupSequentialStepTrail } from './GroupSequentialStepTrail';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
 
@@ -26,6 +28,7 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
   readOnly?: boolean;
   onRespondAttention: GroupFooterActions['respondAttention'];
   onLoadFullPayload: GroupFooterActions['getAttentionFullPayload'];
+  onCancelAttentionRequest?: GroupFooterActions['cancelAttentionRequest'];
   onRespondSwitchOffer: GroupFooterActions['respondSwitchOffer'];
 }) {
   const { theme } = useMobileTheme();
@@ -59,10 +62,24 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
     [attentions, props.groupChatId, props.sessionId, liveRunIds, props.messages],
   );
 
-  const attentionCount = inlineAttentions.length;
+  const actionableAttentions = useMemo(
+    () => inlineAttentions.filter((a) => !isReadonlyDelegatedApproval(a)),
+    [inlineAttentions],
+  );
+  const readonlyAttentions = useMemo(
+    () => inlineAttentions.filter((a) => isReadonlyDelegatedApproval(a)),
+    [inlineAttentions],
+  );
+  const settledReadonlyTransitions = useMobileReadonlyApprovalTransitions(
+    attentions,
+    readonlyAttentions,
+    props.sessionId,
+  );
+
+  const attentionCount = actionableAttentions.length;
   const clampedIdx = attentionCount > 0 ? Math.min(activeAttentionIdx, attentionCount - 1) : 0;
-  const activeAttention = attentionCount > 0 ? inlineAttentions[clampedIdx] : undefined;
-  const attentionIdsKey = inlineAttentions.map((a) => a.id).join(',');
+  const activeAttention = attentionCount > 0 ? actionableAttentions[clampedIdx] : undefined;
+  const attentionIdsKey = actionableAttentions.map((a) => a.id).join(',');
 
   useEffect(() => {
     setActiveAttentionIdx(0);
@@ -76,7 +93,7 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
     prevAttentionIdsRef.current = attentionIdsKey;
   }, [attentionIdsKey]);
 
-  if (inlineAttentions.length === 0 && !liveRunIdsKey) return null;
+  if (inlineAttentions.length === 0 && settledReadonlyTransitions.length === 0 && !liveRunIdsKey) return null;
 
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
@@ -86,7 +103,27 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
         language={props.language}
         readOnly={props.readOnly}
       />
-      {inlineAttentions.length > 0 ? (
+      {readonlyAttentions.length > 0 || settledReadonlyTransitions.length > 0 ? (
+        <View style={{ gap: 8 }}>
+          {readonlyAttentions.map((att) => (
+            <MobileReadonlyApprovalBar
+              key={att.id}
+              item={att}
+              language={props.language}
+              onCancelRequest={att.canCancelRequest ? props.onCancelAttentionRequest : undefined}
+            />
+          ))}
+          {settledReadonlyTransitions.map((entry) => (
+            <MobileReadonlyApprovalBar
+              key={`settled-${entry.item.id}`}
+              item={entry.item}
+              language={props.language}
+              outcome={entry.outcome}
+            />
+          ))}
+        </View>
+      ) : null}
+      {actionableAttentions.length > 0 ? (
         <View style={{ gap: 8 }}>
           <Pressable
             onPress={() => setAttentionsCollapsed((v) => !v)}

@@ -78,6 +78,8 @@ export interface LegacyAttentionLike {
   runId?: string;
   createdAt?: number;
   expiresAt?: number;
+  delegatedToOwner?: boolean;
+  approvalViewMode?: string;
   details?: Record<string, unknown>;
 }
 
@@ -401,6 +403,9 @@ export function deriveEntityAttentionMap(input: DeriveEntityAttentionInput): Map
 
   for (const item of input.attentions ?? []) {
     if (!isPending(item)) continue;
+    if (item.approvalViewMode === 'readonly_waiting' || (item.kind !== 'input' && item.delegatedToOwner === true)) {
+      continue;
+    }
     if (typeof item.expiresAt === 'number' && item.expiresAt <= nowMs) continue;
     const details = item.details;
     const detailType = nonEmptyString(details?.type);

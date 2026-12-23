@@ -46,7 +46,9 @@ import { tMobile } from '../i18n';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
+import { isReadonlyDelegatedApproval } from '@tidehand/remote-protocol';
 import { AttentionCard } from './AttentionCard';
+import { MobileReadonlyApprovalBar } from './MobileReadonlyApprovalBar';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -104,6 +106,7 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
     downloadArtifact,
     respondAttention,
     getAttentionFullPayload,
+    cancelAttentionRequest,
   } = useRemoteActions();
 
   const [detail, setDetail] = useState<MobileRunDetail | null>(null);
@@ -671,18 +674,34 @@ export const RunDetailScreenContent = React.memo(function RunDetailScreenContent
         </View>
 
         {/* Inline Pending Approvals for this Run */}
-        {pendingAttentionsForRun.map((att) => (
-          <AttentionCard
-            key={att.id}
-            item={att}
-            language={language}
-            onRespond={async (id, decision, opts) => {
-              await respondAttention(id, decision, opts);
-              await loadAll('silent');
-            }}
-            onLoadFullPayload={getAttentionFullPayload}
-          />
-        ))}
+        {pendingAttentionsForRun.map((att) =>
+          isReadonlyDelegatedApproval(att) ? (
+            <MobileReadonlyApprovalBar
+              key={att.id}
+              item={att}
+              language={language}
+              onCancelRequest={
+                att.canCancelRequest
+                  ? async (id) => {
+                      await cancelAttentionRequest(id);
+                      await loadAll('silent');
+                    }
+                  : undefined
+              }
+            />
+          ) : (
+            <AttentionCard
+              key={att.id}
+              item={att}
+              language={language}
+              onRespond={async (id, decision, opts) => {
+                await respondAttention(id, decision, opts);
+                await loadAll('silent');
+              }}
+              onLoadFullPayload={getAttentionFullPayload}
+            />
+          ),
+        )}
 
         {/* L2 Failure Card */}
         {isFailedRunStatus(detail.status) && displayError ? (
