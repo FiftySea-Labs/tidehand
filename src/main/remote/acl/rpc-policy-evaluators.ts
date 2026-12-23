@@ -879,6 +879,7 @@ export const PROJECT_READ_ACTIONS = [
   'projects.files.history.diff',
   'projects.files.wordCountSummary',
   'projects.files.listTimeline',
+  'projects.files.pdfAnnotations.list',
 ] as const;
 
 export const PROJECT_COLLABORATE_ACTIONS = [
@@ -903,6 +904,8 @@ export const PROJECT_COLLABORATE_ACTIONS = [
   'projects.files.aiInlineEdit',
   'projects.files.aiInlineEditCancel',
   'projects.files.history.restore',
+  'projects.files.pdfAnnotations.upsert',
+  'projects.files.pdfAnnotations.delete',
 ] as const;
 
 const PROJECT_CUSTOM_EVAL_ACTIONS = new Set<string>([

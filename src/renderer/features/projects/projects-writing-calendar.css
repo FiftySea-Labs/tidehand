@@ -477,3 +477,422 @@
     font-size: 11.5px;
   }
 }
+
+/* P2-4: EPUB Reader, PDF Sidecar Coordinate Highlights, and Per-Project Secondary Lock */
+
+.project-epub-reader {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.project-epub-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.project-epub-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.project-epub-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-epub-meta .project-conv-meta {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.project-epub-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.project-epub-toc-select {
+  min-width: 150px;
+  max-width: 240px;
+}
+
+.project-epub-counter {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.project-epub-body {
+  padding: 20px 24px;
+}
+
+.project-epub-heading {
+  margin: 18px 0 8px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--text);
+}
+
+.project-epub-para,
+.project-epub-list-item {
+  margin: 0 0 11px;
+  line-height: 1.72;
+  color: var(--text);
+}
+
+.project-epub-quote {
+  margin: 10px 0 12px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--line);
+  color: var(--text-secondary);
+  line-height: 1.65;
+}
+
+.project-epub-code {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  font-size: 12.5px;
+}
+
+.project-epub-footer-nav {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* PDF Sidecar Highlight Layer & Drawer */
+.project-pdf-highlight-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+
+.project-pdf-hl-rect {
+  position: absolute;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  border-radius: 2px;
+  pointer-events: none;
+  background: var(--pdf-hl-amber-bg);
+  transition: opacity var(--motion-instant) var(--ease-out);
+}
+
+.project-pdf-hl-rect.is-color-amber {
+  background: var(--pdf-hl-amber-bg);
+}
+.project-pdf-hl-rect.is-color-coral {
+  background: var(--pdf-hl-coral-bg);
+}
+.project-pdf-hl-rect.is-color-sage {
+  background: var(--pdf-hl-sage-bg);
+}
+.project-pdf-hl-rect.is-color-sky {
+  background: var(--pdf-hl-sky-bg);
+}
+.project-pdf-hl-rect.is-color-lavender {
+  background: var(--pdf-hl-lavender-bg);
+}
+
+.project-pdf-hl-rect.is-active {
+  outline: 1.5px solid var(--accent);
+}
+
+.project-pdf-hl-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+}
+
+.project-pdf-hl-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1px solid var(--pdf-hl-swatch-border);
+  cursor: pointer;
+  padding: 0;
+  transition: transform var(--motion-instant) var(--ease-out);
+}
+
+.project-pdf-hl-swatch:hover {
+  transform: scale(1.14);
+}
+.project-pdf-hl-swatch.is-active {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3.5px var(--text);
+}
+.project-pdf-hl-swatch.is-color-amber {
+  background: var(--pdf-hl-amber);
+}
+.project-pdf-hl-swatch.is-color-coral {
+  background: var(--pdf-hl-coral);
+}
+.project-pdf-hl-swatch.is-color-sage {
+  background: var(--pdf-hl-sage);
+}
+.project-pdf-hl-swatch.is-color-sky {
+  background: var(--pdf-hl-sky);
+}
+.project-pdf-hl-swatch.is-color-lavender {
+  background: var(--pdf-hl-lavender);
+}
+
+.project-pdf-drawer-tabs {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-pdf-drawer-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.project-pdf-drawer-tab.is-active {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.project-pdf-drawer-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.project-pdf-ann-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.project-pdf-ann-item {
+  padding-left: 10px;
+  border-left: 2px solid var(--pdf-hl-amber);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.project-pdf-ann-item.is-color-coral {
+  border-left-color: var(--pdf-hl-coral);
+}
+.project-pdf-ann-item.is-color-sage {
+  border-left-color: var(--pdf-hl-sage);
+}
+.project-pdf-ann-item.is-color-sky {
+  border-left-color: var(--pdf-hl-sky);
+}
+.project-pdf-ann-item.is-color-lavender {
+  border-left-color: var(--pdf-hl-lavender);
+}
+
+.project-pdf-ann-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.project-pdf-ann-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.project-pdf-ann-page-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.project-pdf-ann-quote {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  cursor: pointer;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.project-pdf-ann-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+.project-pdf-ann-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.project-pdf-ann-textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--field-line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.project-pdf-ann-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* Per-Project Secondary Lock Gate */
+.project-lock-gate {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.project-lock-gate-inner {
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.project-lock-gate-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+}
+
+.project-lock-gate-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.project-lock-gate-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.project-lock-gate-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 200px;
+}
+
+.project-lock-gate-form {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.project-lock-gate-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-lock-gate-hint,
+.project-lock-setting-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.project-inline-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.project-inline-link-btn:hover {
+  text-decoration: underline;
+}
+
+.project-lock-gate-error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--status-danger);
+}

@@ -96,6 +96,7 @@ const SPILL_ELIGIBLE_TOOLS = new Set([
   'run_shell',
   'docs_read_docx',
   'docs_read_pptx',
+  'docs_read_epub',
   'read_file',
   'search_files',
   'docs_inspect_pdf',

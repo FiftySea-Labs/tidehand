@@ -445,6 +445,24 @@ export const MOBILE_STATUS_COLORS: Record<MobileColorScheme, MobileStatusTokens>
   },
 };
 
+export const MOBILE_PDF_HIGHLIGHT_TOKENS = {
+  swatchBorder: 'rgba(0, 0, 0, 0.14)',
+  swatches: {
+    amber: '#f2be42',
+    coral: '#e87a64',
+    sage: '#77b785',
+    sky: '#6baee5',
+    lavender: '#a88cdd',
+  },
+  overlay: {
+    amber: 'rgba(245, 196, 81, 0.42)',
+    coral: 'rgba(235, 128, 108, 0.38)',
+    sage: 'rgba(126, 189, 138, 0.38)',
+    sky: 'rgba(114, 178, 232, 0.38)',
+    lavender: 'rgba(173, 146, 224, 0.38)',
+  },
+} as const;
+
 export function resolveMobileTheme(options: {
   mode: MobileAppearanceMode;
   systemScheme: MobileColorScheme;

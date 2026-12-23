@@ -97,3 +97,30 @@ export function formatMobileClippedPdfQuote(params: {
     .join('\n');
   return `${base}${lines}\n> — [p.${params.page}]\n`;
 }
+
+export function flattenMobilePdfOutline(
+  items: ReadonlyArray<{
+    title: string;
+    page?: number;
+    children?: ReadonlyArray<{ title: string; page?: number; children?: unknown[] }>;
+  }>,
+  depth = 0,
+): Array<{ title: string; page?: number; depth: number }> {
+  const out: Array<{ title: string; page?: number; depth: number }> = [];
+  for (const item of items) {
+    out.push({ title: item.title, page: item.page, depth });
+    if (Array.isArray(item.children) && item.children.length > 0) {
+      out.push(
+        ...flattenMobilePdfOutline(
+          item.children as ReadonlyArray<{
+            title: string;
+            page?: number;
+            children?: ReadonlyArray<{ title: string; page?: number; children?: unknown[] }>;
+          }>,
+          depth + 1,
+        ),
+      );
+    }
+  }
+  return out;
+}

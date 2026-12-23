@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { TurnChangeSetSummary } from '../../../shared/host';
+import type { ProjectDocumentTemplate, ProjectManifestV1 } from '../../../shared/projects';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -71,6 +72,7 @@ function extractDroppedLocalPaths(files: FileList | null): string[] {
 
 export function ProjectLeftRail(props: {
   project: ProjectRecord;
+  manifest?: ProjectManifestV1;
   bots: readonly Bot[];
   groupChats: readonly GroupChat[];
   railTab: ProjectLeftRailTab;
@@ -104,7 +106,7 @@ export function ProjectLeftRail(props: {
   const [createMenuOpen, setCreateMenuOpen] = createSignal(false);
   let createBtnRef: HTMLButtonElement | undefined;
   const [nameDialog, setNameDialog] = createSignal<
-    | { mode: 'create'; kind: 'md' | 'thesis' | 'csv' | 'folder'; value: string }
+    | { mode: 'create'; kind: 'md' | 'thesis' | 'csv' | 'folder'; value: string; template?: ProjectDocumentTemplate }
     | { mode: 'rename'; entry: ProjectFileEntry; value: string }
     | { mode: 'move'; entry: ProjectFileEntry; value: string }
   >();
@@ -186,17 +188,53 @@ export function ProjectLeftRail(props: {
     }
   }
 
-  function openCreateDialog(kind: 'md' | 'thesis' | 'csv' | 'folder') {
+  function openCreateDialog(kind: 'md' | 'thesis' | 'csv' | 'folder', template?: ProjectDocumentTemplate) {
     setCreateMenuOpen(false);
-    const defaultLabel =
-      kind === 'folder'
+    if (template && !template.fileNameTemplate.includes('{{title}}') && !template.bodyTemplate.includes('{{title}}')) {
+      // One-click creation for date-based templates (e.g. `{{YYYY}}/{{YYYY-MM}}/{{YYYY-MM-DD}}.md`).
+      void createEntryDirect({ kind: 'md', name: '', template });
+      return;
+    }
+    const defaultLabel = template
+      ? ''
+      : kind === 'folder'
         ? 'New-Folder'
         : kind === 'csv'
           ? 'tracker.csv'
           : kind === 'thesis'
             ? 'ticker-thesis.md'
             : 'note.md';
-    setNameDialog({ mode: 'create', kind, value: defaultLabel });
+    setNameDialog({ mode: 'create', kind, value: defaultLabel, ...(template ? { template } : {}) });
+  }
+
+  async function createEntryDirect(params: {
+    kind: 'md' | 'thesis' | 'csv' | 'folder';
+    name: string;
+    template?: ProjectDocumentTemplate;
+  }) {
+    const parentRelDir = params.template?.defaultDir
+      ? params.template.defaultDir
+      : props.selection?.kind === 'dir'
+        ? props.selection.relPath
+        : props.selection?.relPath.includes('/')
+          ? props.selection.relPath.slice(0, props.selection.relPath.lastIndexOf('/'))
+          : '';
+    try {
+      const res = await invoke<{ relPath: string; kind: 'file' | 'dir' }>('projects.files.createEntry', {
+        projectId: props.project.id,
+        parentRelDir,
+        name: params.name,
+        kind: params.kind,
+        ...(params.template ? { templateId: params.template.id } : {}),
+        ...(params.template && params.name.trim() ? { templateVars: { title: params.name.trim() } } : {}),
+        ...(params.template?.onExists === 'open_or_append' ? { onExists: 'open_or_append' } : {}),
+      });
+      props.onFilesMutated();
+      rootDir.refresh();
+      props.onSelectEntry({ kind: res.kind, relPath: res.relPath });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function submitNameDialog(e: Event) {
@@ -204,29 +242,12 @@ export function ProjectLeftRail(props: {
     const dlg = nameDialog();
     if (!dlg) return;
     const trimmed = dlg.value.trim();
-    if (dlg.mode !== 'move' && !trimmed) return;
+    const allowEmpty = dlg.mode === 'move' || (dlg.mode === 'create' && Boolean(dlg.template));
+    if (!allowEmpty && !trimmed) return;
     setNameDialog(undefined);
 
     if (dlg.mode === 'create') {
-      const parentRelDir =
-        props.selection?.kind === 'dir'
-          ? props.selection.relPath
-          : props.selection?.relPath.includes('/')
-            ? props.selection.relPath.slice(0, props.selection.relPath.lastIndexOf('/'))
-            : '';
-      try {
-        const res = await invoke<{ relPath: string; kind: 'file' | 'dir' }>('projects.files.createEntry', {
-          projectId: props.project.id,
-          parentRelDir,
-          name: trimmed,
-          kind: dlg.kind,
-        });
-        props.onFilesMutated();
-        rootDir.refresh();
-        props.onSelectEntry({ kind: res.kind, relPath: res.relPath });
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
+      await createEntryDirect({ kind: dlg.kind, name: trimmed, template: dlg.template });
       return;
     }
 
@@ -570,10 +591,18 @@ export function ProjectLeftRail(props: {
                         <Icon name="file" size="sm" />
                         <span>{t('desktop.projects.newMarkdown')}</span>
                       </button>
-                      <button type="button" class="project-popover-item" onClick={() => openCreateDialog('thesis')}>
-                        <Icon name="sparkles" size="sm" />
-                        <span>{t('desktop.projects.newThesis')}</span>
-                      </button>
+                      <For each={props.manifest?.documentTemplates ?? []}>
+                        {(tpl) => (
+                          <button
+                            type="button"
+                            class="project-popover-item"
+                            onClick={() => openCreateDialog('md', tpl)}
+                          >
+                            <Icon name="sparkles" size="sm" />
+                            <span>{tpl.label}</span>
+                          </button>
+                        )}
+                      </For>
                       <button type="button" class="project-popover-item" onClick={() => openCreateDialog('csv')}>
                         <Icon name="fileSheet" size="sm" />
                         <span>{t('desktop.projects.newCsv')}</span>
@@ -707,7 +736,10 @@ export function ProjectLeftRail(props: {
                     : 'desktop.projects.enterNamePlaceholder',
                 )}
                 onInput={(val) => setNameDialog((cur) => (cur ? { ...cur, value: val } : undefined))}
-                required={dlg().mode !== 'move'}
+                required={
+                  dlg().mode !== 'move' &&
+                  !(dlg().mode === 'create' && Boolean((dlg() as { template?: unknown }).template))
+                }
               />
               <div class="project-modal-actions">
                 <Action onClick={() => setNameDialog(undefined)}>{t('desktop.projects.cancelEdit')}</Action>

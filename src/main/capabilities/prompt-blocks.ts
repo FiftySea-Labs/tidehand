@@ -29,7 +29,7 @@ const CAPABILITY_BLOCK_COMPUTER_USE =
   '- Computer Use: macOS desktop automation (cua_*) is active. Prefer accessibility-tree inspection before coordinate clicks, handle sensitive credential or system apps carefully, and yield immediately if the user moves the mouse.';
 
 const CAPABILITY_BLOCK_DOCS =
-  '- Office docs & deliverables: use deferred docs_inspect_pdf, docs_read_sheet, docs_read_docx, docs_read_pptx, docs_make_xlsx, docs_make_docx, docs_make_pptx (verify outputs with inspect/read), and attach_file to deliver generated files cleanly.';
+  '- Office docs & deliverables: use deferred docs_inspect_pdf, docs_read_sheet, docs_read_docx, docs_read_pptx, docs_read_epub, docs_make_xlsx, docs_make_docx, docs_make_pptx (verify outputs with inspect/read), and attach_file to deliver generated files cleanly.';
 
 const CAPABILITY_BLOCK_CODE_NAV =
   '- Code navigation: use deferred code_outline and code_references for fast symbol and usage lookup.';
@@ -106,7 +106,7 @@ const FLOW_BLOCK_WORKSPACE_WRITE =
   '- Writable outputs & deliverables: use write_file/edit_file inside the bound workspace or isolated run output directory, and call attach_file (via tool_call) to deliver generated reports cleanly in the Flow result.';
 
 const FLOW_BLOCK_DOCS =
-  '- Native Office documents: use deferred docs_inspect_pdf, docs_read_sheet, docs_read_docx, docs_read_pptx, docs_make_xlsx, docs_make_docx, and docs_make_pptx (then attach_file to deliver).';
+  '- Native Office documents: use deferred docs_inspect_pdf, docs_read_sheet, docs_read_docx, docs_read_pptx, docs_read_epub, docs_make_xlsx, docs_make_docx, and docs_make_pptx (then attach_file to deliver).';
 
 const FLOW_BLOCK_CODE_NAV =
   '- Code navigation: use deferred code_outline and code_references for fast symbol and usage lookup.';

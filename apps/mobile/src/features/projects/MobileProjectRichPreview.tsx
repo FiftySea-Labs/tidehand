@@ -189,13 +189,14 @@ export function MobileProjectRichPreview(props: {
   file: MobileProjectFileReadResult;
   supportsV2: boolean;
   isOnline: boolean;
-  onLoadPreview?: (relPath: string, sheet?: string) => Promise<MobileProjectRichPreviewResult>;
+  onLoadPreview?: (relPath: string, sheet?: string, chapter?: number) => Promise<MobileProjectRichPreviewResult>;
   onDownloadMedia?: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
 }) {
   const { theme, language, file, supportsV2, isOnline, onLoadPreview, onDownloadMedia } = props;
   const c = theme.colors;
   const isVideo = isProjectVideoExt(file.ext);
   const isRich = isProjectOfficeOrHtmlExt(file.ext);
+  const isEpub = file.ext.toLowerCase() === '.epub';
   const oversized = file.size > MAX_MOBILE_MEDIA_STREAM_BYTES;
 
   const [videoUri, setVideoUri] = useState<string | null>(null);
@@ -204,12 +205,14 @@ export function MobileProjectRichPreview(props: {
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<MobileProjectRichPreviewResult | null>(null);
   const [activeSheet, setActiveSheet] = useState<string | undefined>(undefined);
+  const [activeChapter, setActiveChapter] = useState<number>(1);
   const [sharing, setSharing] = useState(false);
 
   useEffect(() => {
     setVideoUri(null);
     setPreview(null);
     setActiveSheet(undefined);
+    setActiveChapter(1);
     setError(null);
   }, [file.relPath]);
 
@@ -237,13 +240,13 @@ export function MobileProjectRichPreview(props: {
     };
   }, [file.relPath, isVideo, onDownloadMedia, oversized]);
 
-  // Office / HTML preview via projects.files.preview (v2)
+  // Office / EPUB / HTML preview via projects.files.preview (v2)
   useEffect(() => {
     if (!isRich || !supportsV2 || !isOnline || !onLoadPreview) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void onLoadPreview(file.relPath, activeSheet)
+    void onLoadPreview(file.relPath, activeSheet, isEpub ? activeChapter : undefined)
       .then((res) => {
         if (!cancelled) setPreview(res);
       })
@@ -256,7 +259,7 @@ export function MobileProjectRichPreview(props: {
     return () => {
       cancelled = true;
     };
-  }, [activeSheet, file.relPath, isOnline, isRich, onLoadPreview, supportsV2]);
+  }, [activeChapter, activeSheet, file.relPath, isEpub, isOnline, isRich, onLoadPreview, supportsV2]);
 
   const handleDownloadAndShare = async () => {
     if (!onDownloadMedia || sharing || oversized) return;
@@ -545,6 +548,197 @@ export function MobileProjectRichPreview(props: {
             ) : null}
           </View>
         ))}
+      </View>
+    );
+  }
+
+  if (preview?.previewKind === 'epub' && preview.epub) {
+    const epub = preview.epub;
+    const canPrev = epub.activeChapter > 1;
+    const canNext = epub.activeChapter < epub.totalChapters;
+    const seenChapters = new Set<number>();
+    const tocItems = (Array.isArray(epub.toc) ? epub.toc : []).filter((item) => {
+      if (seenChapters.has(item.chapterIndex)) return false;
+      seenChapters.add(item.chapterIndex);
+      return true;
+    });
+    return (
+      <View style={styles.root}>
+        <View style={[styles.card, { backgroundColor: c.surfaceL2, borderColor: c.border, gap: 10 }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>
+                {epub.title}
+              </Text>
+              {epub.author ? (
+                <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
+                  {epub.author}
+                </Text>
+              ) : null}
+            </View>
+            <Text style={[styles.meta, { color: c.muted }]}>
+              {epub.activeChapter} / {epub.totalChapters}
+            </Text>
+          </View>
+
+          {tocItems.length > 1 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sheetTabs}>
+              {tocItems.map((item) => {
+                const active = item.chapterIndex === epub.activeChapter;
+                return (
+                  <Pressable
+                    key={`epub-toc-${item.chapterIndex}`}
+                    onPress={() => setActiveChapter(item.chapterIndex)}
+                    style={[
+                      styles.sheetPill,
+                      {
+                        borderColor: c.border,
+                        backgroundColor: active ? c.selected : c.surface,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.sheetPillText, { color: active ? c.text : c.textSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {item.title}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
+
+          <View style={{ gap: 8 }}>
+            {(Array.isArray(epub.blocks) ? epub.blocks : []).map((block, idx) => {
+              if (block.kind === 'heading') {
+                return (
+                  <Text
+                    key={`eb-${idx}`}
+                    selectable
+                    style={{
+                      color: c.text,
+                      fontWeight: '600',
+                      fontSize: block.level === 1 ? 18 : block.level === 2 ? 16 : 15,
+                      lineHeight: 24,
+                      marginTop: idx > 0 ? 6 : 0,
+                    }}
+                  >
+                    {block.text}
+                  </Text>
+                );
+              }
+              if (block.kind === 'blockquote') {
+                return (
+                  <View key={`eb-${idx}`} style={{ borderLeftWidth: 2, borderLeftColor: c.border, paddingLeft: 10 }}>
+                    <Text selectable style={[styles.prose, { color: c.textSecondary }]}>
+                      {block.text}
+                    </Text>
+                  </View>
+                );
+              }
+              if (block.kind === 'list_item') {
+                return (
+                  <Text
+                    key={`eb-${idx}`}
+                    selectable
+                    style={[styles.prose, { color: c.text, paddingLeft: ((block.depth ?? 0) + 1) * 10 }]}
+                  >
+                    • {block.text}
+                  </Text>
+                );
+              }
+              if (block.kind === 'code') {
+                return (
+                  <View
+                    key={`eb-${idx}`}
+                    style={[styles.codeCard, { backgroundColor: c.surface, borderColor: c.border, padding: 10 }]}
+                  >
+                    <Text selectable style={[styles.meta, { color: c.text, fontFamily: 'Courier' }]}>
+                      {block.text}
+                    </Text>
+                  </View>
+                );
+              }
+              if (block.kind === 'table') {
+                const colWidths = computeOfficeTableColWidths(block.rows);
+                return (
+                  <ScrollView key={`eb-${idx}`} horizontal showsHorizontalScrollIndicator>
+                    <View style={[styles.tableCard, { borderColor: c.border, backgroundColor: c.surface }]}>
+                      {block.rows.map((row, rIdx) => (
+                        <View
+                          key={`er-${rIdx}`}
+                          style={{
+                            flexDirection: 'row',
+                            borderBottomWidth: rIdx < block.rows.length - 1 ? 1 : 0,
+                            borderBottomColor: c.border,
+                            backgroundColor: block.hasHeaderRow && rIdx === 0 ? c.quiet : 'transparent',
+                          }}
+                        >
+                          {row.map((cell, cIdx) => (
+                            <Text
+                              key={`ec-${cIdx}`}
+                              selectable
+                              style={[
+                                styles.prose,
+                                {
+                                  color: block.hasHeaderRow && rIdx === 0 ? c.textSecondary : c.text,
+                                  width: colWidths[cIdx] ?? OFFICE_TABLE_MIN_COL_W,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 6,
+                                },
+                              ]}
+                            >
+                              {cell}
+                            </Text>
+                          ))}
+                        </View>
+                      ))}
+                    </View>
+                  </ScrollView>
+                );
+              }
+              return (
+                <Text key={`eb-${idx}`} selectable style={[styles.prose, { color: c.text }]}>
+                  {block.text}
+                </Text>
+              );
+            })}
+          </View>
+
+          {epub.truncated ? (
+            <Text style={[styles.meta, { color: c.muted }]}>{tMobile(language, 'mobile.projects.epubTruncated')}</Text>
+          ) : null}
+
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              paddingTop: 10,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: c.border,
+            }}
+          >
+            <Pressable
+              disabled={!canPrev}
+              onPress={() => setActiveChapter(epub.activeChapter - 1)}
+              style={[styles.ghostBtn, { borderColor: c.border, opacity: canPrev ? 1 : 0.4 }]}
+            >
+              <Text style={[styles.ghostText, { color: c.text }]}>
+                {tMobile(language, 'mobile.projects.epubPrevChapter')}
+              </Text>
+            </Pressable>
+            <Pressable
+              disabled={!canNext}
+              onPress={() => setActiveChapter(epub.activeChapter + 1)}
+              style={[styles.ghostBtn, { borderColor: c.border, opacity: canNext ? 1 : 0.4 }]}
+            >
+              <Text style={[styles.ghostText, { color: c.text }]}>
+                {tMobile(language, 'mobile.projects.epubNextChapter')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
       </View>
     );
   }

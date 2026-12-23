@@ -24,6 +24,7 @@ import { MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
 import {
   computeMobilePdfSplitMetrics,
   extractMobileCitedPdfPages,
+  flattenMobilePdfOutline,
   formatMobileClippedPdfQuote,
   type MobilePdfViewMode,
   resolveInitialMobilePdfMode,
@@ -33,23 +34,12 @@ import type { MobileProjectFileReadResult } from './projectClient';
 import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from './projectMarkdownHelpers';
 import type {
   MobileProjectOcrPdfPagesResult,
+  MobileProjectPdfAnnotation,
+  MobileProjectPdfHighlightColor,
+  MobileProjectPdfHighlightRect,
   MobileProjectPdfInfoResult,
-  MobileProjectPdfOutlineItem,
 } from './projectMediaClient';
-
-function flattenPdfOutline(
-  items: readonly MobileProjectPdfOutlineItem[],
-  depth = 0,
-): Array<{ title: string; page?: number; depth: number }> {
-  const out: Array<{ title: string; page?: number; depth: number }> = [];
-  for (const item of items) {
-    out.push({ title: item.title, page: item.page, depth });
-    if (item.children?.length) {
-      out.push(...flattenPdfOutline(item.children, depth + 1));
-    }
-  }
-  return out;
-}
+import { MobileProjectPdfAnnotationSheet } from './MobileProjectPdfAnnotationsSheet';
 
 export function MobileProjectPdfView(props: {
   theme: MobileTheme;
@@ -74,6 +64,18 @@ export function MobileProjectPdfView(props: {
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onOpenWikiLink?: (target: string) => void;
   onNotesDirtyChange?: (dirty: boolean) => void;
+  annotations?: readonly MobileProjectPdfAnnotation[];
+  onCreateHighlight?: (params: {
+    page: number;
+    quote: string;
+    rects: MobileProjectPdfHighlightRect[];
+    color: MobileProjectPdfHighlightColor;
+  }) => Promise<void>;
+  onUpdateHighlight?: (
+    ann: MobileProjectPdfAnnotation,
+    patch: { color?: MobileProjectPdfHighlightColor; note?: string; syncToCompanionNotes?: boolean },
+  ) => Promise<void>;
+  onDeleteHighlight?: (ann: MobileProjectPdfAnnotation) => Promise<void>;
 }) {
   const { theme, language, file, onDownloadProjectPdf, onLoadPdfInfo, onReadCompanionNotes } = props;
   const insets = useSafeAreaInsets();
@@ -89,6 +91,7 @@ export function MobileProjectPdfView(props: {
   const ocrCancelledRef = useRef(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  const [editingAnn, setEditingAnn] = useState<MobileProjectPdfAnnotation | null>(null);
   const [companionNotes, setCompanionNotes] = useState<MobileProjectFileReadResult | null>(null);
   const [notesEditing, setNotesEditing] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
@@ -692,29 +695,18 @@ export function MobileProjectPdfView(props: {
 
       {props.canEdit && props.onOcrPdfPages && (pdfInfo?.isScannedSuspected || ocrProgress) ? (
         <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 8,
-            paddingHorizontal: flushPhonePdf ? 12 : 10,
-            paddingVertical: 7,
-            borderBottomWidth: StyleSheet.hairlineWidth,
-            borderBottomColor: theme.colors.border,
-            borderLeftWidth: 2,
-            borderLeftColor: theme.colors.accent,
-            backgroundColor: theme.colors.surface,
-          }}
+          style={[
+            styles.ocrBanner,
+            {
+              paddingHorizontal: flushPhonePdf ? 12 : 10,
+              borderBottomColor: theme.colors.border,
+              borderLeftColor: theme.colors.accent,
+              backgroundColor: theme.colors.surface,
+            },
+          ]}
         >
           <Reicon name="sparkles" color={theme.colors.accent} size={13} boxSize={16} />
-          <Text
-            style={{
-              flex: 1,
-              fontSize: 12,
-              color: theme.colors.muted,
-              fontVariant: ['tabular-nums'],
-            }}
-            numberOfLines={1}
-          >
+          <Text style={[styles.ocrBannerText, { color: theme.colors.muted }]} numberOfLines={1}>
             {ocrProgress
               ? tMobile(language, 'mobile.projects.pdfOcrProgress', {
                   done: ocrProgress.done,
@@ -786,6 +778,11 @@ export function MobileProjectPdfView(props: {
               onExpandFullscreen={handleOpenFullscreen}
               onClipSelection={props.canEdit && props.onSaveCompanionNotes ? handleClipPdfSelection : undefined}
               onAskSelection={props.onAskPdfPrompt ? handleAskPdfSelection : undefined}
+              highlights={props.annotations}
+              onHighlightSelection={
+                props.canEdit && props.onCreateHighlight ? (p) => void props.onCreateHighlight?.(p) : undefined
+              }
+              onTapHighlight={(hit) => setEditingAnn((props.annotations ?? []).find((a) => a.id === hit.id) ?? null)}
             />
           ) : (
             <View style={styles.pdfCenterState}>
@@ -1086,7 +1083,7 @@ export function MobileProjectPdfView(props: {
               </Pressable>
             </View>
             <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: 6, paddingTop: 10 }}>
-              {flattenPdfOutline(pdfInfo?.outline ?? []).map((item, idx) => (
+              {flattenMobilePdfOutline(pdfInfo?.outline ?? []).map((item, idx) => (
                 <Pressable
                   key={`${item.title}-${idx}`}
                   onPress={() => {
@@ -1158,11 +1155,40 @@ export function MobileProjectPdfView(props: {
                 onPageChange={(pg) => setActivePdfPage(pg)}
                 onClipSelection={props.canEdit && props.onSaveCompanionNotes ? handleClipPdfSelection : undefined}
                 onAskSelection={props.onAskPdfPrompt ? handleAskPdfSelection : undefined}
+                highlights={props.annotations}
+                onHighlightSelection={
+                  props.canEdit && props.onCreateHighlight ? (p) => void props.onCreateHighlight?.(p) : undefined
+                }
+                onTapHighlight={(hit) => setEditingAnn((props.annotations ?? []).find((a) => a.id === hit.id) ?? null)}
               />
             </View>
           ) : null}
         </View>
       </SafeModal>
+
+      <MobileProjectPdfAnnotationSheet
+        visible={Boolean(editingAnn)}
+        theme={theme}
+        language={language}
+        annotation={editingAnn}
+        canEdit={props.canEdit}
+        onUpdate={async (ann, patch) => {
+          await props.onUpdateHighlight?.(ann, patch);
+          if (patch.syncToCompanionNotes && mountedRef.current && prevRelPathRef.current === file.relPath) {
+            const refreshed = onReadCompanionNotes
+              ? await onReadCompanionNotes(companionRelPath).catch(() => null)
+              : null;
+            if (mountedRef.current && prevRelPathRef.current === file.relPath) {
+              companionNotesRef.current = refreshed;
+              setCompanionNotes(refreshed);
+            }
+          }
+        }}
+        onDelete={async (ann) => {
+          await props.onDeleteHighlight?.(ann);
+        }}
+        onClose={() => setEditingAnn(null)}
+      />
     </View>
   );
 }

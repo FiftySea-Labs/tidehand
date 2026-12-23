@@ -59,6 +59,9 @@ import {
   isProjectImageExt,
   type MobileProjectHtmlRenderResult,
   type MobileProjectOcrPdfPagesResult,
+  type MobileProjectPdfAnnotation,
+  type MobileProjectPdfHighlightColor,
+  type MobileProjectPdfHighlightRect,
   type MobileProjectPdfInfoResult,
   type MobileProjectRichPreviewResult,
 } from './projectMediaClient';
@@ -142,12 +145,24 @@ export function MobileProjectFileViewer(props: {
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   onDownloadProjectMedia?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
+  pdfAnnotations?: readonly MobileProjectPdfAnnotation[];
+  onCreatePdfHighlight?: (params: {
+    page: number;
+    quote: string;
+    rects: MobileProjectPdfHighlightRect[];
+    color: MobileProjectPdfHighlightColor;
+  }) => Promise<void>;
+  onUpdatePdfHighlight?: (
+    ann: MobileProjectPdfAnnotation,
+    patch: { color?: MobileProjectPdfHighlightColor; note?: string; syncToCompanionNotes?: boolean },
+  ) => Promise<void>;
+  onDeletePdfHighlight?: (ann: MobileProjectPdfAnnotation) => Promise<void>;
   onOcrPdfPages?: (relPath: string, pages: number[]) => Promise<MobileProjectOcrPdfPagesResult>;
   onExtractPdfTableWithAi?: (relPath: string, page: number) => void;
   onAskPdfPrompt?: (prompt: string) => void;
   onAnalyzeImage?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
   onTranscribeAudio?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
-  onLoadRichPreview?: (relPath: string, sheet?: string) => Promise<MobileProjectRichPreviewResult>;
+  onLoadRichPreview?: (relPath: string, sheet?: string, chapter?: number) => Promise<MobileProjectRichPreviewResult>;
   onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
   onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
   onRunAiInlineEdit?: (params: {
@@ -617,6 +632,10 @@ export function MobileProjectFileViewer(props: {
             targetPageSeq={props.targetPageSeq}
             onDownloadProjectPdf={props.onDownloadProjectPdf}
             onLoadPdfInfo={props.onLoadPdfInfo}
+            annotations={props.pdfAnnotations}
+            onCreateHighlight={props.onCreatePdfHighlight}
+            onUpdateHighlight={props.onUpdatePdfHighlight}
+            onDeleteHighlight={props.onDeletePdfHighlight}
             onOcrPdfPages={props.onOcrPdfPages}
             onExtractTableWithAi={props.onExtractPdfTableWithAi}
             onAskPdfPrompt={props.onAskPdfPrompt}

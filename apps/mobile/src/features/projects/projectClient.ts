@@ -35,6 +35,17 @@ export interface MobileProjectQuickAction {
   promptForFiles?: boolean;
 }
 
+export interface MobileProjectDocumentTemplate {
+  id: string;
+  label: string;
+  icon?: string;
+  defaultDir?: string;
+  fileNameTemplate: string;
+  onExists?: 'error' | 'open_or_append';
+  frontmatter?: Record<string, MobileProjectFrontmatterValue>;
+  bodyTemplate: string;
+}
+
 export interface MobileProjectSummary {
   id: string;
   version: number;
@@ -48,6 +59,7 @@ export interface MobileProjectSummary {
   groupChatIds: string[];
   flowIds: string[];
   privacyIsolated?: boolean;
+  secondaryLock?: boolean;
   archived: boolean;
   lastActivityAt: number;
   pendingConsentCount?: number;
@@ -65,9 +77,11 @@ export interface MobileProjectDetail {
     immutableDirs?: string[];
     pinnedFiles?: string[];
     dailyNote?: { pathTemplate: string; titleTemplate?: string };
+    documentTemplates?: MobileProjectDocumentTemplate[];
     actions?: MobileProjectQuickAction[];
     autoRolloverEnabled?: boolean;
     privacyIsolated?: boolean;
+    secondaryLock?: boolean;
     propertySchemas?: Record<
       string,
       {
@@ -531,6 +545,8 @@ export async function createRemoteProjectEntry(
     name: string;
     kind: 'md' | 'thesis' | 'csv' | 'folder';
     initialContent?: string;
+    templateId?: string;
+    templateVars?: Record<string, string>;
     onExists?: 'error' | 'open_or_append';
   },
 ): Promise<{ relPath: string; kind: 'file' | 'dir'; sha256?: string; existed?: boolean }> {

@@ -97,6 +97,7 @@ export const WORKSPACE_READ_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   'docs_read_sheet',
   'docs_read_docx',
   'docs_read_pptx',
+  'docs_read_epub',
   'read_tool_result',
   'attach_file',
   'read_skill',

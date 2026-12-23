@@ -205,6 +205,7 @@ export function MobileProjectStudioOverlays(props: {
           );
         }}
         entryDialog={props.entryDialog}
+        documentTemplates={detail?.manifest?.documentTemplates}
         onChangeEntryDialog={props.onChangeEntryDialog}
         onSubmitEntryDialog={props.onSubmitEntryDialog}
         onAddFiles={props.onAddFiles}

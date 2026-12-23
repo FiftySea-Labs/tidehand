@@ -112,9 +112,46 @@ export interface LibraryPreviewPptxData {
   totalSlides?: number;
 }
 
+export type LibraryPreviewEpubBlock =
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
+  | { kind: 'paragraph'; text: string }
+  | { kind: 'blockquote'; text: string }
+  | { kind: 'list_item'; text: string; depth?: number }
+  | { kind: 'table'; rows: string[][]; hasHeaderRow?: boolean }
+  | { kind: 'code'; text: string };
+
+export interface LibraryPreviewEpubTocItem {
+  title: string;
+  chapterIndex: number;
+  depth: number;
+}
+
+export interface LibraryPreviewEpubData {
+  title: string;
+  author?: string;
+  language?: string;
+  totalChapters: number;
+  activeChapter: number;
+  chapterTitle: string;
+  toc: LibraryPreviewEpubTocItem[];
+  blocks: LibraryPreviewEpubBlock[];
+  truncated: boolean;
+}
+
 export type LibraryPreviewPayload = {
   item: LibraryItem;
-  previewKind: 'image' | 'video' | 'pdf' | 'markdown' | 'text' | 'html' | 'sheet' | 'docx' | 'pptx' | 'unsupported';
+  previewKind:
+    | 'image'
+    | 'video'
+    | 'pdf'
+    | 'epub'
+    | 'markdown'
+    | 'text'
+    | 'html'
+    | 'sheet'
+    | 'docx'
+    | 'pptx'
+    | 'unsupported';
   dataUrl?: string;
   previewUrl?: string;
   text?: string;
@@ -123,6 +160,7 @@ export type LibraryPreviewPayload = {
   sheet?: LibraryPreviewSheetData;
   docx?: LibraryPreviewDocxData;
   pptx?: LibraryPreviewPptxData;
+  epub?: LibraryPreviewEpubData;
   reason?: string;
 };
 
@@ -132,7 +170,7 @@ export interface LibraryStageToTargetResult {
   attachment: AttachmentMeta;
 }
 
-const DOCUMENT_EXTS = new Set(['.md', '.markdown', '.docx', '.doc', '.txt', '.rtf', '.pages']);
+const DOCUMENT_EXTS = new Set(['.md', '.markdown', '.docx', '.doc', '.epub', '.txt', '.rtf', '.pages']);
 const SPREADSHEET_EXTS = new Set(['.xlsx', '.xls', '.csv', '.tsv', '.numbers']);
 const PRESENTATION_EXTS = new Set(['.pptx', '.ppt', '.key']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg']);
@@ -143,6 +181,7 @@ const WORKSPACE_LIBRARY_WHITELIST_EXTS = new Set([
   '.markdown',
   '.txt',
   '.pdf',
+  '.epub',
   '.docx',
   '.xlsx',
   '.pptx',
@@ -196,6 +235,7 @@ export function classifyLibraryCategory(name: string, mimeType?: string): Librar
     DOCUMENT_EXTS.has(ext) ||
     mime === 'text/markdown' ||
     mime === 'text/plain' ||
+    mime === 'application/epub+zip' ||
     mime.includes('wordprocessingml') ||
     mime === 'application/msword' ||
     mime === 'application/rtf'

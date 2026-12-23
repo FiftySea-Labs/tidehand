@@ -1,5 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
+import * as LocalAuthentication from 'expo-local-authentication';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -35,6 +36,7 @@ import {
   resolveMobileProjectIcon,
   resolveMobileProjectTone,
 } from './MobileProjectPrimitives';
+import { lockMobileProjectNow, markMobileProjectUnlocked } from './useProjectSecondaryLock';
 
 type SettingsTab = 'general' | 'members' | 'memory' | 'sharing' | 'advanced';
 
@@ -61,6 +63,7 @@ export function MobileProjectSettingsSheet(props: {
     autoRolloverEnabled?: boolean;
     privacyIsolated?: boolean;
     revokeExistingShares?: boolean;
+    secondaryLock?: boolean;
   }) => Promise<void>;
   onLinkEntity: (kind: 'bot' | 'group' | 'flow', entityId: string) => Promise<void>;
   onUnlinkEntity: (kind: 'bot' | 'group' | 'flow', entityId: string) => Promise<void>;
@@ -91,10 +94,27 @@ export function MobileProjectSettingsSheet(props: {
   const [immutableDirs, setImmutableDirs] = useState<string[]>([]);
   const [autoRollover, setAutoRollover] = useState(true);
   const [privacyIsolated, setPrivacyIsolated] = useState(false);
+  const [secondaryLock, setSecondaryLock] = useState(false);
+  const [deviceAuthEnrolled, setDeviceAuthEnrolled] = useState<boolean | null>(null);
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [dirPickerMode, setDirPickerMode] = useState<'inbox' | 'immutable' | null>(null);
   const [removeMetadata, setRemoveMetadata] = useState(false);
+
+  useEffect(() => {
+    if (!props.visible) return;
+    let cancelled = false;
+    void LocalAuthentication.getEnrolledLevelAsync()
+      .then((level) => {
+        if (!cancelled) setDeviceAuthEnrolled(level !== LocalAuthentication.SecurityLevel.NONE);
+      })
+      .catch(() => {
+        if (!cancelled) setDeviceAuthEnrolled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.visible]);
 
   useEffect(() => {
     if (!props.visible || !project) return;
@@ -107,12 +127,14 @@ export function MobileProjectSettingsSheet(props: {
     setImmutableDirs([...(detail?.manifest?.immutableDirs ?? [])]);
     setAutoRollover(detail?.manifest?.autoRolloverEnabled !== false);
     setPrivacyIsolated(project.privacyIsolated === true || detail?.manifest?.privacyIsolated === true);
+    setSecondaryLock(project.secondaryLock === true || detail?.manifest?.secondaryLock === true);
     setRemoveMetadata(false);
   }, [
     detail?.manifest?.autoRolloverEnabled,
     detail?.manifest?.immutableDirs,
     detail?.manifest?.inboxDir,
     detail?.manifest?.privacyIsolated,
+    detail?.manifest?.secondaryLock,
     project,
     props.visible,
   ]);
@@ -147,10 +169,15 @@ export function MobileProjectSettingsSheet(props: {
           ? {
               immutableDirs,
               privacyIsolated,
+              secondaryLock,
               ...(revokeExistingShares ? { revokeExistingShares: true } : {}),
             }
           : {}),
       });
+      if (canEditOwnerFields) {
+        if (secondaryLock) markMobileProjectUnlocked(project.id);
+        else lockMobileProjectNow(project.id);
+      }
       mobileToast.success(tMobile(language, 'mobile.projects.saved'));
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -471,17 +498,39 @@ export function MobileProjectSettingsSheet(props: {
                     </View>
 
                     {canEditOwnerFields ? (
-                      <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.rowTitle, { color: c.text }]}>
-                            {tMobile(language, 'mobile.projects.privacyIsolatedLabel')}
-                          </Text>
-                          <Text style={[styles.meta, { color: c.muted }]}>
-                            {tMobile(language, 'mobile.projects.privacyIsolatedDesc')}
-                          </Text>
+                      <>
+                        <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.rowTitle, { color: c.text }]}>
+                              {tMobile(language, 'mobile.projects.privacyIsolatedLabel')}
+                            </Text>
+                            <Text style={[styles.meta, { color: c.muted }]}>
+                              {tMobile(language, 'mobile.projects.privacyIsolatedDesc')}
+                            </Text>
+                          </View>
+                          <Switch value={privacyIsolated} onValueChange={setPrivacyIsolated} />
                         </View>
-                        <Switch value={privacyIsolated} onValueChange={setPrivacyIsolated} />
-                      </View>
+                        <View style={[styles.settingRow, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.rowTitle, { color: c.text }]}>
+                              {tMobile(language, 'mobile.projects.secondaryLockLabel')}
+                            </Text>
+                            <Text style={[styles.meta, { color: c.muted }]}>
+                              {deviceAuthEnrolled === false && !secondaryLock
+                                ? tMobile(language, 'mobile.projects.secondaryLockNeedsDeviceAuth')
+                                : tMobile(language, 'mobile.projects.secondaryLockDesc')}
+                            </Text>
+                          </View>
+                          <Switch
+                            value={secondaryLock}
+                            disabled={!secondaryLock && deviceAuthEnrolled === false}
+                            onValueChange={(next) => {
+                              if (next && deviceAuthEnrolled === false) return;
+                              setSecondaryLock(next);
+                            }}
+                          />
+                        </View>
+                      </>
                     ) : null}
 
                     <Pressable

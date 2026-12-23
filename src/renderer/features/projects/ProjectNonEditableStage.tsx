@@ -24,6 +24,8 @@ export function ProjectNonEditableStage(props: {
   richPreview?: ProjectRichPreviewPayload;
   selectedSheet?: string;
   onSelectSheet: (sheet: string) => void;
+  selectedChapter?: number;
+  onSelectChapter?: (chapter: number) => void;
   analyzingImage: boolean;
   onAnalyzeImage: () => void;
   companionNotes: ProjectCompanionNotesController;
@@ -121,6 +123,8 @@ export function ProjectNonEditableStage(props: {
           richPreview={props.richPreview}
           selectedSheet={props.selectedSheet}
           onSelectSheet={props.onSelectSheet}
+          selectedChapter={props.selectedChapter}
+          onSelectChapter={props.onSelectChapter}
           companionNotesRelPath={props.companionNotes.relPath()}
           companionNotesContent={props.companionNotes.content()}
           notesEditing={props.companionNotes.editing()}

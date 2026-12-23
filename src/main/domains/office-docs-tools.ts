@@ -33,6 +33,7 @@ import {
   type DocxStructuredBlock,
   type PptxSlideStructured,
 } from './office-docs-ooxml-reader';
+import { DOCS_READ_EPUB_SPEC, docsReadEpubSchema, runDocsReadEpub } from './epub-tools';
 import {
   DOCS_READ_DOCX_SPEC,
   DOCS_READ_PPTX_SPEC,
@@ -42,7 +43,15 @@ import {
   runDocsReadPptx,
 } from './office-docs-ooxml-tools';
 
-export { docsInspectPdfSchema, DOCS_READ_DOCX_SPEC, DOCS_READ_PPTX_SPEC, docsReadDocxSchema, docsReadPptxSchema };
+export {
+  docsInspectPdfSchema,
+  DOCS_READ_DOCX_SPEC,
+  DOCS_READ_EPUB_SPEC,
+  DOCS_READ_PPTX_SPEC,
+  docsReadDocxSchema,
+  docsReadEpubSchema,
+  docsReadPptxSchema,
+};
 import {
   defineBuiltinTool,
   MAX_LIFECYCLE_INPUT_CHARS,
@@ -702,6 +711,7 @@ export const OFFICE_DOCS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   DOCS_READ_SHEET_SPEC,
   DOCS_READ_DOCX_SPEC,
   DOCS_READ_PPTX_SPEC,
+  DOCS_READ_EPUB_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_MAKE_DOCX_SPEC,
   DOCS_MAKE_PPTX_SPEC,
@@ -846,6 +856,10 @@ export async function executeOfficeDocsTool(deps: {
 
   if (name === DOCS_READ_PPTX_SPEC.name) {
     return runDocsReadPptx({ store, execution, activeGrants, input, intent, principalPolicy, dataRoot });
+  }
+
+  if (name === DOCS_READ_EPUB_SPEC.name) {
+    return runDocsReadEpub({ store, execution, activeGrants, input, intent, principalPolicy, dataRoot });
   }
 
   if (name === DOCS_READ_SHEET_SPEC.name) {

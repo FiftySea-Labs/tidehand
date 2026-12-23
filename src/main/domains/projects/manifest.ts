@@ -442,6 +442,7 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
     ...(typeof raw.allowCloudEmbeddingsOnIsolated === 'boolean'
       ? { allowCloudEmbeddingsOnIsolated: raw.allowCloudEmbeddingsOnIsolated }
       : {}),
+    ...(typeof raw.secondaryLock === 'boolean' ? { secondaryLock: raw.secondaryLock } : {}),
     ...(safeActions ? { actions: safeActions } : {}),
   };
 }
@@ -713,6 +714,8 @@ export function patchProjectManifestForUpdate(params: {
   nextPrivacyIsolated?: boolean;
   hasAllowCloudEmbeddingsPatch?: boolean;
   nextAllowCloudEmbeddingsOnIsolated?: boolean;
+  hasSecondaryLockPatch?: boolean;
+  nextSecondaryLock?: boolean;
   hasInboxDirPatch: boolean;
   validatedInboxDir?: string;
 }): void {
@@ -729,6 +732,7 @@ export function patchProjectManifestForUpdate(params: {
     typeof patch.autoRolloverEnabled !== 'boolean' &&
     !params.hasPrivacyPatch &&
     !params.hasAllowCloudEmbeddingsPatch &&
+    !params.hasSecondaryLockPatch &&
     !params.hasInboxDirPatch
   ) {
     return;
@@ -755,6 +759,7 @@ export function patchProjectManifestForUpdate(params: {
     ...(params.hasAllowCloudEmbeddingsPatch
       ? { allowCloudEmbeddingsOnIsolated: params.nextAllowCloudEmbeddingsOnIsolated }
       : {}),
+    ...(params.hasSecondaryLockPatch ? { secondaryLock: params.nextSecondaryLock } : {}),
     ...(Array.isArray(patch.actions) ? { actions: patch.actions as ProjectManifestV1['actions'] } : {}),
     ...(params.hasInboxDirPatch ? { inboxDir: params.validatedInboxDir } : {}),
   };

@@ -31,7 +31,12 @@ import {
   isSensitiveWorkspacePath,
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
-import { buildUnifiedFilePreview, MAX_OFFICE_PREVIEW_BYTES, type UnifiedFilePreviewBody } from '../file-preview';
+import {
+  buildUnifiedFilePreview,
+  MAX_EPUB_PREVIEW_BYTES,
+  MAX_OFFICE_PREVIEW_BYTES,
+  type UnifiedFilePreviewBody,
+} from '../file-preview';
 import { captureProjectFileSnapshot } from './file-history';
 import { resolveSafeProjectPath } from './files';
 import { applyFrontmatterPatch, parseMarkdownFrontmatterYaml } from './frontmatter';
@@ -417,7 +422,12 @@ export function importLocalProjectFiles(
 export function previewProjectFile(
   project: ProjectRecord,
   rawRelPath: string,
-  options: { requestedSheet?: string; isRemote?: boolean; excludedSubdirs?: readonly string[] } = {},
+  options: {
+    requestedSheet?: string;
+    requestedChapter?: number;
+    isRemote?: boolean;
+    excludedSubdirs?: readonly string[];
+  } = {},
 ): UnifiedFilePreviewBody & {
   relPath: string;
   name: string;
@@ -445,11 +455,13 @@ export function previewProjectFile(
   const ext = extname(name).toLowerCase();
   const classified = classifyAttachment(name);
   const maxPreviewRead =
-    ext === '.xlsx' || ext === '.xls' || ext === '.docx' || ext === '.pptx'
-      ? MAX_OFFICE_PREVIEW_BYTES
-      : options.isRemote
-        ? 4 * 1024 * 1024
-        : 20 * 1024 * 1024;
+    ext === '.epub'
+      ? MAX_EPUB_PREVIEW_BYTES
+      : ext === '.xlsx' || ext === '.xls' || ext === '.docx' || ext === '.pptx'
+        ? MAX_OFFICE_PREVIEW_BYTES
+        : options.isRemote
+          ? 4 * 1024 * 1024
+          : 20 * 1024 * 1024;
 
   // For large local videos/PDFs, avoid reading the whole file into RAM when renderer will stream via tidehand-preview://.
   if (!options.isRemote && (classified.mimeType === 'application/pdf' || classified.mimeType.startsWith('video/'))) {
@@ -480,6 +492,7 @@ export function previewProjectFile(
   const bytes = readFileSync(absPath);
   const body = buildUnifiedFilePreview({ name, mimeType: classified.mimeType }, bytes, {
     requestedSheet: options.requestedSheet,
+    requestedChapter: options.requestedChapter,
     isRemote: options.isRemote,
   });
 

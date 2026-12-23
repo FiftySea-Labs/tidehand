@@ -50,6 +50,8 @@ export interface ProjectRecord extends Item {
   privacyIsolated?: boolean;
   /** Optional explicit override allowing cloud embeddings on an isolated project (default false). */
   allowCloudEmbeddingsOnIsolated?: boolean;
+  /** When true, requires local device authentication (Touch ID / passcode) before viewing this project. */
+  secondaryLock?: boolean;
   archived: boolean;
   lastActivityAt: number;
   createdAt: number;
@@ -164,6 +166,8 @@ export interface ProjectManifestV1 {
   privacyIsolated?: boolean;
   /** Optional explicit override allowing cloud embeddings on an isolated project (default false). */
   allowCloudEmbeddingsOnIsolated?: boolean;
+  /** When true, gates opening this project on local biometric/passcode authentication. */
+  secondaryLock?: boolean;
   actions?: ProjectQuickAction[];
 }
 
@@ -289,6 +293,33 @@ export interface ProjectPdfParsedSidecar {
   sha256?: string;
   pageCount?: number;
   pages?: Array<{ page: number; charCount?: number; text: string }>;
+}
+
+export const PROJECT_PDF_HIGHLIGHT_COLORS = ['amber', 'coral', 'sage', 'sky', 'lavender'] as const;
+export type ProjectPdfHighlightColor = (typeof PROJECT_PDF_HIGHLIGHT_COLORS)[number];
+
+export interface ProjectPdfHighlightRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ProjectPdfAnnotation {
+  id: string;
+  page: number;
+  color: ProjectPdfHighlightColor;
+  rects: ProjectPdfHighlightRect[];
+  quote: string;
+  note?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectPdfAnnotationsListResult {
+  relPath: string;
+  sha256: string;
+  annotations: ProjectPdfAnnotation[];
 }
 
 export type FrontmatterScalar = string | number | boolean | null;
@@ -462,7 +493,7 @@ export interface ProjectWordCountSummary {
   bySubdir: ProjectWordCountSubdirItem[];
 }
 
-export type ProjectCompileExportFormat = 'md' | 'html' | 'pdf' | 'docx';
+export type ProjectCompileExportFormat = 'md' | 'html' | 'pdf' | 'docx' | 'epub';
 
 export interface ProjectCompileExportResult {
   format: ProjectCompileExportFormat;

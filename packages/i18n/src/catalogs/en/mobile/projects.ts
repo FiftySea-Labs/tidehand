@@ -370,6 +370,7 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.compileFormatMd': 'Markdown (.md)',
   'mobile.projects.compileFormatHtml': 'Standalone HTML (.html)',
   'mobile.projects.compileFormatDocx': 'Word (.docx)',
+  'mobile.projects.compileFormatEpub': 'EPUB Ebook (.epub)',
   'mobile.projects.compileWorking': 'Compiling chapters…',
   'mobile.projects.compileFailed': 'Compile export failed',
   'mobile.projects.calendarToday': 'Today',
@@ -396,4 +397,19 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.privacyIsolatedRevokeSharesDesc':
     'This project is shared with other members. Enabling privacy isolation will revoke their access.',
   'mobile.projects.privacyIsolatedRevokeSharesAction': 'Revoke & enable',
+  'mobile.projects.epubPrevChapter': 'Previous',
+  'mobile.projects.epubNextChapter': 'Next',
+  'mobile.projects.epubTruncated': 'Chapter preview was truncated for display.',
+  'mobile.projects.pdfHighlightSaved': 'Highlight saved',
+  'mobile.projects.pdfHighlightSheetTitle': 'Highlight',
+  'mobile.projects.pdfAnnotationNotePlaceholder': 'Add a note for this highlight…',
+  'mobile.projects.pdfAnnotationSyncNotes': 'Sync to notes',
+  'mobile.projects.pdfAnnotationSyncedToast': 'Synced highlight to companion notes',
+  'mobile.projects.secondaryLockLabel': 'Project lock',
+  'mobile.projects.secondaryLockDesc': 'Require Face ID, Touch ID, or device passcode before opening this project.',
+  'mobile.projects.secondaryLockPrompt': 'Unlock project "{name}"',
+  'mobile.projects.secondaryLockGateDesc': 'This project is protected by a local device lock.',
+  'mobile.projects.secondaryLockUnlockBtn': 'Unlock',
+  'mobile.projects.secondaryLockNeedsDeviceAuth':
+    'Set up Face ID, Touch ID, or a device passcode in system settings first.',
 });

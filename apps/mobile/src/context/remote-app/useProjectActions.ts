@@ -34,14 +34,19 @@ import {
   analyzeRemoteProjectImage,
   analyzeRemoteProjectImagesBatch,
   cancelRemoteProjectAiInlineEdit,
+  deleteRemoteProjectPdfAnnotation,
   getRemoteProjectPdfInfo,
   getRemoteProjectThumb,
+  listRemoteProjectPdfAnnotations,
   ocrRemoteProjectPdfPages,
   previewRemoteProjectFile,
   renderRemoteProjectHtml,
   revertRemoteProjectChangeHunk,
   runRemoteProjectAiInlineEdit,
   transcribeRemoteProjectAudio,
+  upsertRemoteProjectPdfAnnotation,
+  type MobileProjectPdfHighlightColor,
+  type MobileProjectPdfHighlightRect,
 } from '../../features/projects/projectMediaClient';
 import {
   appendRemoteProjectFile,
@@ -126,6 +131,9 @@ export function useProjectActions(deps: ProjectActionDeps) {
       inboxDir?: string;
       immutableDirs?: string[];
       autoRolloverEnabled?: boolean;
+      privacyIsolated?: boolean;
+      revokeExistingShares?: boolean;
+      secondaryLock?: boolean;
     }) => {
       const res = await updateRemoteProjectSettings(getActiveRpc(), caps(), params);
       if (setProjects) {
@@ -341,6 +349,8 @@ export function useProjectActions(deps: ProjectActionDeps) {
       name: string;
       kind: 'md' | 'thesis' | 'csv' | 'folder';
       initialContent?: string;
+      templateId?: string;
+      templateVars?: Record<string, string>;
       onExists?: 'error' | 'open_or_append';
     }) => {
       return createRemoteProjectEntry(getActiveRpc(), caps(), params);
@@ -562,9 +572,38 @@ export function useProjectActions(deps: ProjectActionDeps) {
   );
 
   const previewProjectFile = useCallback(
-    async (params: { projectId: string; relPath: string; sheet?: string }) => {
+    async (params: { projectId: string; relPath: string; sheet?: string; chapter?: number }) => {
       return previewRemoteProjectFile(getActiveRpc(), caps(), params);
     },
+    [getActiveRpc],
+  );
+
+  const listProjectPdfAnnotations = useCallback(
+    async (projectId: string, relPath: string) =>
+      listRemoteProjectPdfAnnotations(getActiveRpc(), caps(), projectId, relPath),
+    [getActiveRpc],
+  );
+
+  const upsertProjectPdfAnnotation = useCallback(
+    async (params: {
+      projectId: string;
+      relPath: string;
+      annotation: {
+        id?: string;
+        page: number;
+        color: MobileProjectPdfHighlightColor;
+        rects: MobileProjectPdfHighlightRect[];
+        quote: string;
+        note?: string;
+      };
+      syncToCompanionNotes?: boolean;
+    }) => upsertRemoteProjectPdfAnnotation(getActiveRpc(), caps(), params),
+    [getActiveRpc],
+  );
+
+  const deleteProjectPdfAnnotation = useCallback(
+    async (params: { projectId: string; relPath: string; annotationId: string }) =>
+      deleteRemoteProjectPdfAnnotation(getActiveRpc(), caps(), params),
     [getActiveRpc],
   );
 
@@ -756,6 +795,9 @@ export function useProjectActions(deps: ProjectActionDeps) {
       analyzeProjectImagesBatch,
       transcribeProjectAudio,
       previewProjectFile,
+      listProjectPdfAnnotations,
+      upsertProjectPdfAnnotation,
+      deleteProjectPdfAnnotation,
       renderProjectHtml,
       getProjectPdfInfo,
       runProjectAiInlineEdit,
@@ -822,6 +864,9 @@ export function useProjectActions(deps: ProjectActionDeps) {
       analyzeProjectImagesBatch,
       transcribeProjectAudio,
       previewProjectFile,
+      listProjectPdfAnnotations,
+      upsertProjectPdfAnnotation,
+      deleteProjectPdfAnnotation,
       renderProjectHtml,
       getProjectPdfInfo,
       runProjectAiInlineEdit,

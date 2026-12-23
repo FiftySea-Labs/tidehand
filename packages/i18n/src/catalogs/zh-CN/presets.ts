@@ -239,4 +239,16 @@ export const zhCNPresets = defineTranslation(enPresets, {
   'presets.scenarioPack.flow.batchChapterContinuity.name': '长篇分章连续性与伏笔核查',
   'presets.scenarioPack.flow.batchChapterContinuity.description':
     '对 04-Chapters/ 多章内容分批对照世界观、人物设定与伏笔台账核查，汇总输出全局防吃书修订清单。',
+  'presets.scenarioPack.flow.literatureComparisonMatrix.name': '文献对比矩阵',
+  'presets.scenarioPack.flow.literatureComparisonMatrix.description':
+    '将 01-Papers 与 02-Notes 中的近期论文提炼为结构化横向对比表。',
+  'presets.scenarioPack.flow.examReviewMistakeQuiz.name': '考前复盘与错题自测',
+  'presets.scenarioPack.flow.examReviewMistakeQuiz.description':
+    '梳理课程核心概念与薄弱错题，生成苏格拉底式考前自测题。',
+  'presets.scenarioPack.flow.novelChapterEditorialLoop.name': '提纲 → 起草 → 人工审阅 → 连续性核查 → 润色',
+  'presets.scenarioPack.flow.novelChapterEditorialLoop.description':
+    '带显式人工审阅门禁的章节写作与防吃书连续性润色闭环。',
+  'presets.scenarioPack.flow.monthlyReflectionThemeDigest.name': '月度日记主题复盘',
+  'presets.scenarioPack.flow.monthlyReflectionThemeDigest.description':
+    '汇总整月日记，提炼高频主题、精力波动与基于日期出处的亮点复盘。',
 });
