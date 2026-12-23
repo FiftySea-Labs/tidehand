@@ -1311,4 +1311,104 @@ test('delegated read-only approvals never trigger Live Activity attention alerts
   assert.equal(preHydrateSnap.status, 'running');
   assert.equal(preHydrateSnap.attentionCount, 0);
   assert.equal(preHydrateSnap.detail, 'Waiting for admin approval');
+
+  // 4. Bystander watching another member's shared session (`activeRuns` present + `canCancelRequest: false`)
+  //    MUST NOT start a Live Activity at all (`null`).
+  const bystanderSharedRunSnap = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      activeHostId: 'host-1',
+      bots: [{ id: 'bot-1', name: '家庭助手' }],
+      activeRuns: {
+        'run-owner-shared': {
+          runId: 'run-owner-shared',
+          status: 'waiting_approval',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs - 1_000,
+          steps: [],
+          lastSeq: 2,
+        },
+      },
+      runTargets: { 'run-owner-shared': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-shared' } },
+      attentions: [
+        {
+          id: 'att-bystander',
+          runId: 'run-owner-shared',
+          kind: 'approval',
+          status: 'pending',
+          createdAt: nowMs - 500,
+          version: 1,
+          delegatedToOwner: true,
+          approvalViewMode: 'readonly_waiting',
+          canCancelRequest: false,
+          details: { botName: '家庭助手' },
+        },
+      ],
+    }),
+  );
+  assert.equal(bystanderSharedRunSnap, null);
+
+  // 5. `low_risk_only` collaborator before `attention.list` hydrates MUST NOT prematurely escalate
+  //    `waiting_approval` into an `attention` alert.
+  const lowRiskPreHydrate = computeLiveActivitySnapshot(
+    makeBaseInput({
+      language: 'zh-CN',
+      nowMs,
+      activeHostId: 'host-1',
+      effectiveAcl: {
+        principalId: 'member:collab',
+        displayName: 'Collaborator',
+        preset: 'collaborator',
+        aclVersion: 1,
+        isOwner: false,
+        allowRemotePrivilegeElevation: false,
+        botModes: { 'bot-1': 'chat_shared' },
+        groupModes: {},
+        flowModes: {},
+        projectModes: {},
+        capabilities: {
+          canApproveTools: 'low_risk_only',
+          workspaceBrowseAndDiff: true,
+          workspaceApplyUndo: true,
+          artifactDownload: true,
+          attachmentUpload: true,
+          canSelectBotModel: true,
+          canToggleSchedules: true,
+          canCreateDedicatedBot: true,
+          canManageBots: false,
+          canManageFlows: false,
+          canManageGroups: false,
+          canManageProjects: false,
+          canManageSchedules: false,
+          memoryAccess: 'member_isolated',
+          skillAccess: 'bound_safe',
+          shellAccess: 'none',
+          allowTrustedMode: false,
+          allowOverlayDirect: false,
+          allowHostUpdates: false,
+          allowHostMcpAndCua: false,
+        },
+      },
+      bots: [{ id: 'bot-1', name: '家庭助手' }],
+      activeRuns: {
+        'run-high-pre': {
+          runId: 'run-high-pre',
+          status: 'waiting_approval',
+          text: '',
+          reasoningText: '',
+          startedAt: nowMs - 1_000,
+          steps: [],
+          lastSeq: 1,
+        },
+      },
+      runTargets: { 'run-high-pre': { kind: 'bot', botId: 'bot-1', sessionId: 'sess-1' } },
+      attentions: [],
+    }),
+  );
+  assert.ok(lowRiskPreHydrate);
+  assert.equal(lowRiskPreHydrate.status, 'running');
+  assert.equal(lowRiskPreHydrate.attentionCount, 0);
+  assert.equal(lowRiskPreHydrate.detail, '等待管理员审批');
 });

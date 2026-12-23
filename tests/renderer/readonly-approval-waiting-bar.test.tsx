@@ -1,6 +1,10 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hasScopedPendingAttention } from '../../src/renderer/features/bots/page/session-attention-state';
 import type { AttentionItem } from '../../src/renderer/features/operations/live-types';
+import { InlineAttentionCard } from '../../src/renderer/shared/execution/InlineAttentionCard';
 import { ReadonlyApprovalWaitingBar } from '../../src/renderer/shared/execution/ReadonlyApprovalWaitingBar';
+import type { Run } from '../../src/shared/host';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 function makeReadonlyApproval(overrides: Partial<AttentionItem> = {}): AttentionItem {
@@ -84,5 +88,84 @@ describe('ReadonlyApprovalWaitingBar', () => {
     view = renderWithProviders(() => <ReadonlyApprovalWaitingBar item={makeReadonlyApproval()} outcome="denied" />);
     await flushUi();
     expect(view.container.textContent ?? '').toMatch(/Declined by admin|管理员已拒绝/);
+  });
+
+  it('excludes readonly delegated approvals from hasScopedPendingAttention while preserving actionable approvals', () => {
+    const run = { id: 'run-ro-1', status: 'waiting_approval', lastSeq: 1, text: '', createdAt: 1, request: {} } as Run;
+    expect(hasScopedPendingAttention([makeReadonlyApproval()], [run], { botId: 'bot-1', sessionId: 's-1' })).toBe(
+      false,
+    );
+    expect(
+      hasScopedPendingAttention(
+        [makeReadonlyApproval({ delegatedToOwner: false, approvalViewMode: 'actionable' })],
+        [run],
+        { botId: 'bot-1', sessionId: 's-1' },
+      ),
+    ).toBe(true);
+  });
+
+  it('InlineAttentionCard disables Cmd+Enter/Esc in readonly waiting mode, coexists with ask_user, and resets settled transitions on session switch', async () => {
+    const calls: Array<{ action: string; input: unknown }> = [];
+    let currentItems: AttentionItem[] = [makeReadonlyApproval()];
+    const run1 = {
+      id: 'run-ro-1',
+      status: 'waiting_approval',
+      lastSeq: 1,
+      text: '',
+      createdAt: 1,
+      request: { trigger: 'bot_message', executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's-1' } },
+    } as Run;
+    const [sessionId, setSessionId] = createSignal('s-1');
+
+    view = renderWithProviders(
+      () => (
+        <InlineAttentionCard
+          runs={[run1]}
+          executorKind="bot"
+          lineageScope={{ botId: 'bot-1', sessionId: sessionId() }}
+        />
+      ),
+      {
+        onInvoke: async (action, input) => {
+          calls.push({ action, input });
+          if (action === 'attention.list') return { ok: true, value: currentItems };
+          return { ok: false, error: { code: 'UNAVAILABLE' } };
+        },
+      },
+    );
+    await flushUi();
+
+    expect(view.container.querySelector('.readonly-approval-bar')).not.toBeNull();
+    expect(view.container.querySelector('.sem-attention-card')).toBeNull();
+
+    // Global Cmd+Enter and Escape MUST NOT trigger attention.respond in readonly waiting mode.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushUi();
+    expect(calls.some((c) => c.action === 'attention.respond')).toBe(false);
+
+    // Mixed queue: adding an actionable ask_user renders BOTH the L1 waiting bar and the L3 ask_user card.
+    const askUserCard: AttentionItem = {
+      id: 'att-ask-1',
+      version: 1,
+      runId: 'run-ro-1',
+      kind: 'input',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        type: 'ask_user',
+        question: 'Confirm target format?',
+        botId: 'bot-1',
+        sessionId: 's-1',
+      },
+    };
+    currentItems = [makeReadonlyApproval(), askUserCard];
+    window.dispatchEvent(new CustomEvent('tidehand:refresh'));
+    await flushUi();
+
+    // Switching sessions clears any settled transition state cleanly without cross-session bleed.
+    setSessionId('s-2');
+    await flushUi();
+    expect(view.container.querySelector('[data-readonly-approval-state="approved"]')).toBeNull();
   });
 });

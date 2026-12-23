@@ -2,7 +2,7 @@ import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
 import { type ActiveEntityRunInput, collectActiveEntityRunsFromList } from '../../../shared/active-entity-runs';
 import type { HostResponse, Run } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
-import { isOwnerPolicy } from '../acl';
+import { isOwnerPolicy, isRunWaitingOnlyOnDelegatedApproval } from '../acl';
 import { projectRemoteResult } from '../projector';
 import type { GatewayNativeActionHandler } from './types';
 
@@ -276,10 +276,12 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         .list<Run>(STORE_TABLES.runs)
         .filter((run) => isActiveRunStatus(run.status) && !isInternalProactiveReflection(run));
       const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
-      return collectActiveEntityRunsFromList(
-        Array.isArray(scopedActiveRuns) ? (scopedActiveRuns as ActiveEntityRunInput[]) : [],
-        flowStepsById,
-      );
+      const normalized = Array.isArray(scopedActiveRuns)
+        ? (scopedActiveRuns as Run[]).map((run) =>
+            isRunWaitingOnlyOnDelegatedApproval(ctx.store, policy, run) ? { ...run, status: 'running' as const } : run,
+          )
+        : [];
+      return collectActiveEntityRunsFromList(normalized as ActiveEntityRunInput[], flowStepsById);
     };
 
     if (

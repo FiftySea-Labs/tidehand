@@ -870,16 +870,17 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         hostId ??
         activeHostRef.current?.hostId ??
         (attentionCtrlsByHostRef.current.has(DEMO_HOST_ID) ? DEMO_HOST_ID : undefined);
-      if (!resolvedHostId) return;
+      if (!resolvedHostId) return undefined;
       const attCtrl = attentionCtrlsByHostRef.current.get(resolvedHostId);
-      if (!attCtrl) return;
-      await attCtrl.cancelRequest(attentionId);
+      if (!attCtrl) return undefined;
+      const result = await attCtrl.cancelRequest(attentionId);
       if (
         activeHostRef.current?.hostId === resolvedHostId ||
         (!activeHostRef.current && resolvedHostId === DEMO_HOST_ID)
       ) {
         setAttentions(attCtrl.listAll());
       }
+      return result;
     },
     [activeHostRef, attentionCtrlsByHostRef, setAttentions],
   );

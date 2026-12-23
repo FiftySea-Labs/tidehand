@@ -8,8 +8,17 @@ import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isOccurrenceVisibleToPrincipal } from '../../schedules/occurrence-history';
 import { projectRemoteControlActionRow } from '../control-action-projection';
-import { evaluateAttentionAccess, scopeSessionRuntimeSummaryForPolicy } from './attention-policy';
-import { hasPendingDelegatedApprovalForRun, redactWaitingDelegatedStepRecord } from './attention-redaction';
+import {
+  evaluateAttentionAccess,
+  scopeFlowListStatusForPolicy,
+  scopeSessionRuntimeSummaryForPolicy,
+} from './attention-policy';
+import {
+  collectDelegatedApprovalStepScope,
+  matchesDelegatedApprovalStep,
+  redactDelegatedApprovalStepRecord,
+  redactDelegatedApprovalStepsOnRun,
+} from './attention-redaction';
 import {
   canAccessBotMemory,
   canAccessGroupSession,
@@ -525,7 +534,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
   },
 
   'flows.list': {
-    filter: (_ctx, policy, _input, value) => {
+    filter: (ctx, policy, _input, value) => {
       if (!Array.isArray(value)) return value;
       return value
         .filter((item): item is Record<string, unknown> => {
@@ -533,10 +542,12 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           const id = (item as { id?: unknown }).id;
           return typeof id === 'string' && getFlowGrantMode(policy, id) !== 'none';
         })
-        .map((item) => ({
-          ...item,
-          remoteGrantMode: getFlowGrantMode(policy, String(item.id)),
-        }));
+        .map((item) =>
+          scopeFlowListStatusForPolicy(ctx.store, policy, String(item.id), {
+            ...item,
+            remoteGrantMode: getFlowGrantMode(policy, String(item.id)),
+          }),
+        );
     },
   },
 
@@ -671,15 +682,16 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     filter: (ctx, policy, _input, value) => {
       if (!Array.isArray(value)) return value;
       return value
-        .filter((item) => {
-          if (!item || typeof item !== 'object') return false;
-          return resolveRunAccess(ctx.store, policy, item as Run).readable;
-        })
+        .filter((item) => item && typeof item === 'object' && resolveRunAccess(ctx.store, policy, item as Run).readable)
         .map((item) => {
-          const run = item as Run;
-          return canPolicyAccessRunMemory(policy, run) ? item : redactMemoryStepsOnRun(item);
+          const memFiltered = canPolicyAccessRunMemory(policy, item as Run) ? item : redactMemoryStepsOnRun(item);
+          return redactDelegatedApprovalStepsOnRun(ctx.store, policy, memFiltered);
         });
     },
+  },
+
+  'flows.history': {
+    filter: (ctx, policy, input, value) => RPC_RESULT_FILTERS['runs.list']!.filter(ctx, policy, input, value),
   },
 
   'runs.get': {
@@ -695,8 +707,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
               : '';
       const storedRun = runId ? ctx.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
       const runForPolicy = storedRun ?? (value as Run);
-      if (canPolicyAccessRunMemory(policy, runForPolicy)) return value;
-      return redactMemoryStepsOnRun(value);
+      const memFiltered = canPolicyAccessRunMemory(policy, runForPolicy) ? value : redactMemoryStepsOnRun(value);
+      return redactDelegatedApprovalStepsOnRun(ctx.store, policy, memFiltered);
     },
   },
 
@@ -715,8 +727,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           : inputRunId;
       const storedRun = firstRunId ? ctx.store.get<Run>(STORE_TABLES.runs, firstRunId) : undefined;
       const redactMemory = !canPolicyAccessRunMemory(policy, storedRun);
-      const redactWaitingApproval = hasPendingDelegatedApprovalForRun(ctx.store, policy, storedRun);
-      if (!redactMemory && !redactWaitingApproval) return value;
+      const delegatedScope = collectDelegatedApprovalStepScope(ctx.store, policy, storedRun);
+      if (!redactMemory && !delegatedScope.hasDelegated) return value;
       return value.map((ev) => {
         if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
         const record = ev as { type?: unknown; payload?: unknown; [key: string]: unknown };
@@ -725,12 +737,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           if (redactMemory && isMemoryStepLike(payload)) {
             payload = redactMemoryStepRecord(payload);
           }
-          if (redactWaitingApproval) {
-            payload = redactWaitingDelegatedStepRecord(
-              record.type === 'tool_start' && payload && typeof payload === 'object' && !Array.isArray(payload)
-                ? { ...(payload as Record<string, unknown>), rawType: 'tool_start' }
-                : payload,
-            );
+          if (delegatedScope.hasDelegated && matchesDelegatedApprovalStep(delegatedScope, payload)) {
+            payload = redactDelegatedApprovalStepRecord(payload);
           }
           if (payload !== record.payload) {
             return { ...record, payload };
@@ -752,15 +760,17 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             : '';
       const storedRun = runId ? ctx.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
       const redactMemory = !canPolicyAccessRunMemory(policy, storedRun);
-      const redactWaitingApproval = hasPendingDelegatedApprovalForRun(ctx.store, policy, storedRun);
-      if (!redactMemory && !redactWaitingApproval) return value;
+      const delegatedScope = collectDelegatedApprovalStepScope(ctx.store, policy, storedRun);
+      if (!redactMemory && !delegatedScope.hasDelegated) return value;
       const record = value as { steps?: unknown[]; [key: string]: unknown };
       if (!Array.isArray(record.steps)) return value;
       return {
         ...record,
         steps: record.steps.map((step) => {
           let next = redactMemory ? redactMemoryStepRecord(step) : step;
-          if (redactWaitingApproval) next = redactWaitingDelegatedStepRecord(next);
+          if (delegatedScope.hasDelegated && matchesDelegatedApprovalStep(delegatedScope, next)) {
+            next = redactDelegatedApprovalStepRecord(next);
+          }
           return next;
         }),
       };

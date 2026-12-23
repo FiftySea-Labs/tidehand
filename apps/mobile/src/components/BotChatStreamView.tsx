@@ -83,7 +83,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
     truncated: boolean;
     capped?: boolean;
   } | null>;
-  onCancelAttentionRequest?: (attentionId: string) => Promise<void>;
+  onCancelAttentionRequest?: (
+    attentionId: string,
+  ) => Promise<{ cancelled: boolean; status: 'cancelled' | 'already_settled'; errorCode?: string } | undefined>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;

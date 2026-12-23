@@ -563,26 +563,40 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   const rawPendingList = pendingFromAll.length > 0 ? pendingFromAll : pendingFromActive;
   const pendingList = rawPendingList.filter((a) => !isReadonlyDelegatedApproval(a));
   const delegatedWaitingRunIds = new Set<string>();
+  const bystanderDelegatedRunIds = new Set<string>();
   for (const att of rawPendingList) {
     if (!isReadonlyDelegatedApproval(att)) continue;
-    if (att.runId) delegatedWaitingRunIds.add(att.runId);
+    const isBystander = att.canCancelRequest !== true;
+    if (att.runId) {
+      delegatedWaitingRunIds.add(att.runId);
+      if (isBystander) bystanderDelegatedRunIds.add(att.runId);
+    }
     const rootRunId = typeof att.details?.rootRunId === 'string' ? att.details.rootRunId.trim() : '';
-    if (rootRunId) delegatedWaitingRunIds.add(rootRunId);
+    if (rootRunId) {
+      delegatedWaitingRunIds.add(rootRunId);
+      if (isBystander) bystanderDelegatedRunIds.add(rootRunId);
+    }
   }
+  const actionablePendingRunIds = new Set<string>();
+  for (const att of pendingList) {
+    if (att.runId) actionablePendingRunIds.add(att.runId);
+    const rootRunId = typeof att.details?.rootRunId === 'string' ? att.details.rootRunId.trim() : '';
+    if (rootRunId) actionablePendingRunIds.add(rootRunId);
+  }
+  const visibleActiveRunEntries = activeRunEntries.filter((entry) => !bystanderDelegatedRunIds.has(entry.runId));
   const canApproveTools = input.effectiveAcl?.capabilities?.canApproveTools;
-  const principalCannotApprove =
-    input.effectiveAcl?.isOwner === false && (canApproveTools === 'none' || canApproveTools === 'delegate_to_owner');
+  const isNonOwnerRestrictedApprover = input.effectiveAcl?.isOwner === false && canApproveTools !== 'full';
   const isActionableWaitingRun = (entry: { runId: string; stream: MobileActiveRunStream }): boolean => {
     if (entry.stream.status === 'waiting_input') return true;
     if (entry.stream.status !== 'waiting_approval') return false;
     if (delegatedWaitingRunIds.has(entry.runId)) return false;
-    if (principalCannotApprove) return false;
+    if (isNonOwnerRestrictedApprover && !actionablePendingRunIds.has(entry.runId)) return false;
     return true;
   };
   const inboxActionable = input.unifiedInbox?.counts?.actionable ?? 0;
-  const waitingRunCount = activeRunEntries.filter(isActionableWaitingRun).length;
+  const waitingRunCount = visibleActiveRunEntries.filter(isActionableWaitingRun).length;
   const attentionCount = Math.max(pendingList.length, inboxActionable, waitingRunCount);
-  const runningCount = activeRunEntries.length;
+  const runningCount = visibleActiveRunEntries.length;
 
   if (runningCount === 0 && attentionCount === 0) {
     return null;
@@ -593,7 +607,7 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   // Attention items take visual priority so pending user decisions surface immediately.
   if (attentionCount > 0) {
     const primaryAtt = pendingList[0];
-    const waitingRun = activeRunEntries.find(isActionableWaitingRun);
+    const waitingRun = visibleActiveRunEntries.find(isActionableWaitingRun);
     const primaryTarget = (primaryAtt?.runId ? input.runTargets[primaryAtt.runId] : undefined) ?? waitingRun?.target;
     const details = primaryAtt?.details;
     const fallbackName =
@@ -652,10 +666,10 @@ export function computeLiveActivitySnapshot(input: LiveActivityInputSnapshot): L
   }
 
   // Active running state.
-  const primary = activeRunEntries[0]!;
+  const primary = visibleActiveRunEntries[0]!;
   const primaryWaitingAdmin =
     delegatedWaitingRunIds.has(primary.runId) ||
-    (primary.stream.status === 'waiting_approval' && principalCannotApprove);
+    (primary.stream.status === 'waiting_approval' && isNonOwnerRestrictedApprover);
   const visual = resolveEntityVisual(
     primary.target,
     input.bots,

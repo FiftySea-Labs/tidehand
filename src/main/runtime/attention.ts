@@ -953,13 +953,22 @@ export function createAttention(
           ? record.details.rootRunId.trim()
           : '';
       const rootRun = rawRootRunId && rawRootRunId !== run.id && !isDetached ? getRun(rawRootRunId) : undefined;
-      const targetRun = rootRun && resolveRunPrincipalId(rootRun) === resolveRunPrincipalId(run) ? rootRun : run;
+      const targetRun =
+        rootRun && (callerPrincipalId === 'owner' || resolveRunPrincipalId(rootRun) === callerPrincipalId)
+          ? rootRun
+          : run;
 
       if (callerPrincipalId !== 'owner' && resolveRunPrincipalId(targetRun) !== callerPrincipalId) {
         throw new HostError('ACL_FORBIDDEN', { reason: 'REQUESTER_ONLY' });
       }
 
       cancelRun(targetRun.id);
+      if (targetRun.id !== record.runId) {
+        const childAfter = getRun(record.runId);
+        if (childAfter && !isTerminalRunStatus(childAfter.status)) {
+          cancelRun(record.runId);
+        }
+      }
       let settled = store.get<AttentionRecord>(STORE_TABLES.attention_requests, attentionId);
       if (settled && settled.status === 'pending') {
         const { updated } = close(settled, 'cancelled');

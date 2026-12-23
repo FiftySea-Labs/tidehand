@@ -56,6 +56,25 @@ export function InlineAttentionCard(props: {
   const seenReadonlyById = new Map<string, AttentionItem>();
   const settledTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  const scopeResetKey = createMemo(() => {
+    const scope = props.lineageScope;
+    if (!scope) return '';
+    return [
+      scope.botId ?? '',
+      scope.sessionId ?? '',
+      scope.groupChatId ?? '',
+      scope.groupSessionId ?? '',
+      scope.flowId ?? '',
+    ].join('|');
+  });
+
+  createEffect(scopeResetKey, () => {
+    seenReadonlyById.clear();
+    for (const timer of settledTimers.values()) clearTimeout(timer);
+    settledTimers.clear();
+    setSettledReadonly([]);
+  });
+
   onCleanup(() => {
     for (const timer of settledTimers.values()) clearTimeout(timer);
     settledTimers.clear();
@@ -80,22 +99,25 @@ export function InlineAttentionCard(props: {
         newlySettled.push({ item: latest ?? prevItem, outcome });
       }
 
-      if (newlySettled.length === 0) return;
-      setSettledReadonly((prev) => {
-        const map = new Map(prev.map((entry) => [entry.item.id, entry]));
-        for (const entry of newlySettled) {
-          map.set(entry.item.id, entry);
-          const existingTimer = settledTimers.get(entry.item.id);
-          if (existingTimer) clearTimeout(existingTimer);
-          const holdMs = entry.outcome === 'approved' ? 1_800 : entry.outcome === 'cancelled' ? 2_500 : 4_000;
-          const timer = setTimeout(() => {
-            settledTimers.delete(entry.item.id);
-            setSettledReadonly((curr) => curr.filter((row) => row.item.id !== entry.item.id));
-          }, holdMs);
-          settledTimers.set(entry.item.id, timer);
+      if (newlySettled.length === 0) {
+        if (readonlyPending.length > 0 && settledTimers.size > 0) {
+          for (const timer of settledTimers.values()) clearTimeout(timer);
+          settledTimers.clear();
+          setSettledReadonly([]);
         }
-        return [...map.values()];
-      });
+        return;
+      }
+      // Keep only the most recent settled L1 status bar so rapid consecutive settlements never stack vertically.
+      const latestEntry = newlySettled[newlySettled.length - 1]!;
+      for (const timer of settledTimers.values()) clearTimeout(timer);
+      settledTimers.clear();
+      const holdMs = latestEntry.outcome === 'approved' ? 1_800 : latestEntry.outcome === 'cancelled' ? 2_500 : 4_000;
+      const timer = setTimeout(() => {
+        settledTimers.delete(latestEntry.item.id);
+        setSettledReadonly((curr) => curr.filter((row) => row.item.id !== latestEntry.item.id));
+      }, holdMs);
+      settledTimers.set(latestEntry.item.id, timer);
+      setSettledReadonly([latestEntry]);
     },
   );
 
@@ -144,22 +166,25 @@ export function InlineAttentionCard(props: {
   function cancelOwnRequest(item: AttentionItem) {
     if (cancellingId() === item.id || action.pending()) return;
     setCancellingId(item.id);
-    void action
-      .execute(
-        () =>
-          invoke('attention.cancelRequest', {
-            attentionId: item.id,
-            expectedVersion: item.version,
-            requestId: requestId(),
-          }),
-        () => {
-          toast.info((t as (k: string) => string)('attention.ui.cancelOwnRequestDone'));
-          refreshHostViews();
-        },
-      )
+    void invoke('attention.cancelRequest', {
+      attentionId: item.id,
+      expectedVersion: item.version,
+      requestId: requestId(),
+    })
+      .then(() => {
+        toast.info((t as (k: string) => string)('attention.ui.cancelOwnRequestDone'));
+        refreshHostViews();
+      })
+      .catch((err) => {
+        const code = (err as { code?: string } | null)?.code;
+        if (code !== 'ATTENTION_INACTIVE' && code !== 'VERSION_CONFLICT') {
+          const fallbackMsg = err instanceof Error && err.message ? err.message : t('desktop.base.failed');
+          toast.error(fallbackMsg);
+        }
+        refreshHostViews();
+      })
       .finally(() => {
         setCancellingId((curr) => (curr === item.id ? null : curr));
-        refreshHostViews();
       });
   }
 

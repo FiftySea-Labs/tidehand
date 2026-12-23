@@ -291,9 +291,10 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           if (isOwnerPolicy(policy)) {
             return true;
           }
-          // Non-owner self-approving devices receive pushes only for their own approvable requests
-          // when approval notifications are enabled on their policy.
-          return policy.id === requesterPrincipalId && policy.notifications.receiveApprovals;
+          // Non-owner approvers (self-approving requesters or `owner_full` delegated admins)
+          // receive pushes when approval notifications are enabled on their policy.
+          // Self-scoped `isRequester` constraints are already enforced by `evaluateAttentionAccess`.
+          return policy.notifications.receiveApprovals;
         },
         {
           kind: record.kind === 'approval' ? 'attention.approval' : 'attention.input',

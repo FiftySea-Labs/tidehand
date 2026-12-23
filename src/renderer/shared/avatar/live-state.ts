@@ -4,15 +4,39 @@ import {
   type AvatarRunSnapshot,
   resolveEntityAvatarState,
 } from '@tidehand/avatar-kit';
-import type { EntityAttentionEntry } from '@tidehand/remote-protocol';
+import { isReadonlyDelegatedApproval, type EntityAttentionEntry } from '@tidehand/remote-protocol';
 import type { Run } from '../../../shared/host';
+
+/**
+ * Returns the set of `runId`s whose pending attention items are exclusively
+ * read-only delegated approvals (no actionable pending item for the viewer).
+ */
+export function collectReadonlyDelegatedRunIds<
+  T extends {
+    runId?: string;
+    status?: string;
+    kind?: string;
+    approvalViewMode?: unknown;
+    delegatedToOwner?: unknown;
+  },
+>(attentions: readonly T[], isPendingAttention: (item: T) => boolean): ReadonlySet<string> {
+  const readonlyIds = new Set<string>();
+  const actionableIds = new Set<string>();
+  for (const item of attentions) {
+    if (!item || typeof item.runId !== 'string' || !item.runId || !isPendingAttention(item)) continue;
+    if (isReadonlyDelegatedApproval(item as never)) readonlyIds.add(item.runId);
+    else actionableIds.add(item.runId);
+  }
+  for (const id of actionableIds) readonlyIds.delete(id);
+  return readonlyIds;
+}
 
 const RECENT_TERMINAL_WINDOW_MS = 10 * 60 * 1000;
 const INTERNAL_NON_UNREAD_TRIGGERS = new Set(['object_call', 'follow_up', 'memory_review']);
 
 export function runToAvatarSnapshot(
   run: Run,
-  options: { selected?: boolean; now?: number; seenAt?: number } = {},
+  options: { selected?: boolean; now?: number; seenAt?: number; readonlyDelegatedRunIds?: ReadonlySet<string> } = {},
 ): AvatarRunSnapshot {
   const now = options.now ?? Date.now();
   const hasActiveToolStep = (run.steps ?? []).some((step) => step.status === 'running');
@@ -24,8 +48,10 @@ export function runToAvatarSnapshot(
   // "unread done" green dot once finished (active running/waiting states are still preserved).
   const isUserFacingCompletion = !INTERNAL_NON_UNREAD_TRIGGERS.has(run.request.trigger);
   const unviewed = !options.selected && isRecent && endedAt > seenAt && isUserFacingCompletion;
+  const effectiveStatus =
+    run.status === 'waiting_approval' && options.readonlyDelegatedRunIds?.has(run.id) ? 'running' : run.status;
   return {
-    status: run.status,
+    status: effectiveStatus,
     hasActiveToolStep,
     unreadError: unviewed && (run.status === 'failed' || run.status === 'interrupted'),
     unreadDone: unviewed && run.status === 'succeeded',
@@ -40,6 +66,7 @@ export function computeEntityAvatarStates(input: {
   runs: readonly Run[];
   waitingKeys: ReadonlySet<string>;
   attentionMap?: ReadonlyMap<string, EntityAttentionEntry>;
+  readonlyDelegatedRunIds?: ReadonlySet<string>;
   bots: readonly { id: string; archived?: boolean; unreadCount?: number }[];
   flows: readonly { id: string; archived?: boolean; paused?: boolean; activeRunStatus?: string }[];
   groupChats?: readonly { id: string; archived?: boolean; unreadCount?: number; memberBotIds: readonly string[] }[];
@@ -57,6 +84,7 @@ export function computeEntityAvatarStates(input: {
         selected: input.selectedKey === key,
         seenAt: input.seenAtByKey?.get(key),
         now,
+        readonlyDelegatedRunIds: input.readonlyDelegatedRunIds,
       }),
     );
     runsByKey.set(key, list);

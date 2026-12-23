@@ -461,3 +461,29 @@ test('CR regressions: legacy host search filter, automation cadence formatting, 
   ctrl.notifyDismissed();
   assert.equal(fired, 1);
 });
+
+test('enrichProjectConversationsFromLocalStores preserves host-zeroed running state on delegated waiting_approval runs', () => {
+  const conv = makeConv({
+    sessionId: 'sess-del-1',
+    entityId: 'bot-shared',
+    runtimeSummary: {
+      state: 'running',
+      queuedCount: 0,
+      pendingAttentionCount: 0,
+      unreadDone: false,
+      hasUnreadMessage: false,
+    },
+  });
+  const merged = enrichProjectConversationsFromLocalStores([conv], {
+    activeRunsBySession: { 'sess-del-1': { status: 'waiting_approval' } },
+  });
+  assert.equal(merged[0]?.runtimeSummary?.state, 'running');
+  assert.equal(merged[0]?.runtimeSummary?.pendingAttentionCount, 0);
+
+  // Genuine `waiting_input` still promotes to `awaiting`.
+  const mergedInput = enrichProjectConversationsFromLocalStores([conv], {
+    activeRunsBySession: { 'sess-del-1': { status: 'waiting_input' } },
+  });
+  assert.equal(mergedInput[0]?.runtimeSummary?.state, 'awaiting');
+  assert.equal(mergedInput[0]?.runtimeSummary?.pendingAttentionCount, 1);
+});

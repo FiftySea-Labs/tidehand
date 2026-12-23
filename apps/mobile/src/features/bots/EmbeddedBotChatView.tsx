@@ -968,7 +968,7 @@ export function EmbeddedBotChatView(props: EmbeddedBotChatViewProps) {
               conversations={conversations}
               connectionState={connectionState}
               isStreaming={isStreaming}
-              isWaiting={activeStreamState.isWaiting}
+              isWaiting={activeStreamState.hasActionableWaiting}
               canCreateSession={canCreateSession && !bot?.archived}
               onBackOrToggleSidebar={() => (shell.geometry.showRail ? shell.toggleSidebar() : router.back())}
               onOpenSessions={handleOpenSessions}

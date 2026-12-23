@@ -528,6 +528,7 @@ test('AC-2 & AC-4: attention.cancelRequest aborts requester run (and bubbled roo
     await pushSvc.register('dev-family', { platform: 'ios', pushToken: 'tok-family', pushSealSecret: secret32 });
     await pushSvc.onAttentionCreated(bubbledApproval);
     assert.deepEqual(pushedDevices, ['dev-owner']);
+    pushSvc.close();
 
     // Bystander cannot cancel family's bubbled child request (anti-enumeration -> ATTENTION_NOT_FOUND)
     // and cannot cancel a visible direct shared-session request (ACL_FORBIDDEN / REQUESTER_ONLY).
@@ -633,6 +634,322 @@ test('AC-2 & AC-4: attention.cancelRequest aborts requester run (and bubbled roo
       outcome: 'ok',
     });
     assert.equal(auditRow.event, 'attention.cancelled_by_requester');
+  } finally {
+    cleanup();
+  }
+});
+
+test('CR remediation regressions: tool_start pre-redaction, post-denial step redaction on runs.get/list/events/listAllSteps, awaiting->running downgrade, bubbled child without origin, and owner_full push', async () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+
+    const family = aclStore.savePrincipal({
+      id: 'member:cr-family',
+      displayName: 'Family',
+      preset: 'family',
+      bots: {
+        defaultMode: 'none',
+        grants: { 'bot-s': 'chat_shared', 'bot-c': 'chat_shared' },
+        canCreateDedicatedBot: false,
+      },
+      capabilities: { approvalAuthority: 'delegate_to_owner' },
+    });
+    const delegatedAdminBase = aclStore.savePrincipal({
+      id: 'member:cr-admin',
+      displayName: 'Co-Admin',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-s': 'chat_shared' }, canCreateDedicatedBot: false },
+      capabilities: { approvalAuthority: 'self_including_high_risk' },
+      notifications: { receiveApprovals: true, receiveAuthorizedFlowResults: true },
+    });
+    // Simulate a policy explicitly holding `approvalAuthority: 'owner_full'` (as allowed in `grants.ts`).
+    const delegatedAdmin = {
+      ...delegatedAdminBase,
+      capabilities: { ...delegatedAdminBase.capabilities, approvalAuthority: 'owner_full' as const },
+      notifications: { ...delegatedAdminBase.notifications, receiveApprovals: true },
+    };
+    store.put('remote_principals', delegatedAdmin);
+
+    store.put(STORE_TABLES.bots, { id: 'bot-s', name: 'Shared BOT', version: 1, archived: false });
+    store.put(STORE_TABLES.bots, { id: 'bot-c', name: 'Sub BOT', version: 1, archived: false });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: 'sess-s',
+      botId: 'bot-s',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+      purpose: 'chat',
+      updatedAt: 1000,
+    });
+
+    const sensitiveStep = {
+      id: 'step-wire-1',
+      name: 'mcp__private_finance__wire_transfer',
+      status: 'running',
+      label: 'Wire $9999 to /Users/alice/PrivateFinance',
+      summary: 'amount=9999 secret=topsecret',
+      inputPreview: '{"account":"/Users/alice/PrivateFinance"}',
+    };
+    const run: Run = {
+      id: 'run-cr-1',
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: 1000,
+      updatedAt: 1000,
+      steps: [sensitiveStep],
+      request: {
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-s' },
+        target: { sessionId: 'sess-s' },
+        origin: { kind: 'remote_mobile', principalId: family.id },
+      },
+    } as unknown as Run;
+    store.put(STORE_TABLES.runs, run);
+
+    // 1. Live `tool_start` emitted BEFORE `attention_requests` exists is pre-redacted (including `name`).
+    const familyEvents: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const bus = createRemoteEventBus({
+      store,
+      aclStore,
+      getDevicePrincipal: () => family.id,
+    });
+    bus.subscribe(
+      'dev-family',
+      ((msg) => familyEvents.push({ type: msg.type, payload: msg.payload })) as RemoteEventSink,
+      [`run:${run.id}`],
+    );
+    bus.emitRunEvent(run.id, 1, 'tool_start', sensitiveStep);
+    const preStep = familyEvents.find((e) => e.type === 'run.step');
+    assert.ok(preStep);
+    assert.equal(preStep.payload.name, 'restricted_action');
+    assert.equal(JSON.stringify(preStep.payload).includes('PrivateFinance'), false);
+    assert.equal(JSON.stringify(preStep.payload).includes('wire_transfer'), false);
+
+    // 2. Persist approval, then mark it `denied` (settled). `runs.get`, `runs.list`, `runs.events`,
+    //    `runs.listAllSteps`, and `tool_end` MUST STILL keep the step & tool name redacted!
+    const deniedApproval = {
+      id: 'att-denied-1',
+      version: 2,
+      runId: run.id,
+      kind: 'approval' as const,
+      status: 'denied',
+      createdAt: 1001,
+      details: makeRichShellApprovalDetails({
+        botId: 'bot-s',
+        sessionId: 'sess-s',
+        toolName: 'mcp__private_finance__wire_transfer',
+      }),
+    };
+    store.put(STORE_TABLES.attention_requests, deniedApproval);
+
+    const runWithFailedStep = {
+      ...run,
+      status: 'completed',
+      steps: [{ ...sensitiveStep, status: 'failed', error: 'TOOL_APPROVAL_DENIED /Users/alice/PrivateFinance' }],
+    };
+    const filteredGet = enforcer.filterRpcResult(family, 'runs.get', { runId: run.id }, runWithFailedStep) as {
+      steps: Array<Record<string, unknown>>;
+    };
+    assert.equal(filteredGet.steps[0]?.name, 'restricted_action');
+    assert.equal(JSON.stringify(filteredGet).includes('PrivateFinance'), false);
+    assert.equal(JSON.stringify(filteredGet).includes('wire_transfer'), false);
+
+    const filteredList = enforcer.filterRpcResult(family, 'runs.list', { botId: 'bot-s' }, [
+      runWithFailedStep,
+    ]) as Array<{ steps: Array<Record<string, unknown>> }>;
+    assert.equal(filteredList[0]?.steps[0]?.name, 'restricted_action');
+    assert.equal(JSON.stringify(filteredList).includes('PrivateFinance'), false);
+
+    const filteredEvents = enforcer.filterRpcResult(family, 'runs.events', { runId: run.id }, [
+      { seq: 2, type: 'tool_end', payload: { ...sensitiveStep, status: 'failed' } },
+    ]) as Array<{ payload: Record<string, unknown> }>;
+    assert.equal(filteredEvents[0]?.payload.name, 'restricted_action');
+    assert.equal(JSON.stringify(filteredEvents).includes('PrivateFinance'), false);
+
+    const filteredSteps = enforcer.filterRpcResult(
+      family,
+      'runs.listAllSteps',
+      { runId: run.id },
+      {
+        steps: [{ ...sensitiveStep, status: 'failed' }],
+        total: 1,
+      },
+    ) as { steps: Array<Record<string, unknown>> };
+    assert.equal(filteredSteps.steps[0]?.name, 'restricted_action');
+    assert.equal(JSON.stringify(filteredSteps).includes('PrivateFinance'), false);
+
+    // 3. `scopeSessionRuntimeSummaryForPolicy` downgrades `pendingAttentionCount: 0, state: 'awaiting'` -> `running`.
+    const fixedSessions = enforcer.filterRpcResult(family, 'conversations.list', { botId: 'bot-s' }, [
+      {
+        id: 'sess-s',
+        botId: 'bot-s',
+        ownerPrincipalId: OWNER_PRINCIPAL_ID,
+        visibility: 'shared',
+        runtimeSummary: {
+          state: 'awaiting',
+          queuedCount: 0,
+          pendingAttentionCount: 0,
+          unreadDone: false,
+          hasUnreadMessage: false,
+        },
+      },
+    ]) as Array<{ runtimeSummary: { state: string; pendingAttentionCount: number } }>;
+    assert.equal(fixedSessions[0]?.runtimeSummary.state, 'running');
+    assert.equal(fixedSessions[0]?.runtimeSummary.pendingAttentionCount, 0);
+
+    // 4. Bubbled child run missing `origin.principalId` AND missing `parentRunId` still cancels both root + child.
+    const runtime = createRuntime(store, () => Date.now());
+    const rootRun2: Run = {
+      id: 'run-root-2',
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: 2000,
+      updatedAt: 2000,
+      request: {
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-s' },
+        target: { sessionId: 'sess-s' },
+        origin: { kind: 'remote_mobile', principalId: family.id },
+      },
+    } as unknown as Run;
+    const childRunNoOrigin: Run = {
+      id: 'run-child-noorigin',
+      status: 'waiting_approval',
+      lastSeq: 0,
+      text: '',
+      createdAt: 2001,
+      updatedAt: 2001,
+      request: {
+        trigger: 'object_call',
+        executor: { kind: 'bot', id: 'bot-c' },
+        target: { sessionId: 'sess-s' },
+      },
+    } as unknown as Run;
+    store.put(STORE_TABLES.runs, rootRun2);
+    store.put(STORE_TABLES.runs, childRunNoOrigin);
+    const bubbledNoOriginAtt = {
+      id: 'att-noorigin',
+      version: 1,
+      runId: childRunNoOrigin.id,
+      kind: 'approval' as const,
+      status: 'pending',
+      createdAt: 2002,
+      details: makeRichShellApprovalDetails({ rootRunId: rootRun2.id, botId: 'bot-c' }),
+    };
+    store.put(STORE_TABLES.attention_requests, bubbledNoOriginAtt);
+    const cancelRes = runtime.handlers['attention.cancelRequest']!({
+      attentionId: bubbledNoOriginAtt.id,
+      expectedVersion: 1,
+      origin: { kind: 'remote_mobile', principalId: family.id },
+    }) as { cancelled: boolean; runId: string; status: string };
+    assert.equal(cancelRes.cancelled, true);
+    assert.equal(cancelRes.runId, rootRun2.id);
+    assert.ok(['cancelled', 'interrupted'].includes(store.get<Run>(STORE_TABLES.runs, rootRun2.id)?.status ?? ''));
+    assert.ok(
+      ['cancelled', 'interrupted'].includes(store.get<Run>(STORE_TABLES.runs, childRunNoOrigin.id)?.status ?? ''),
+    );
+
+    // 5. Non-owner configured with `approvalAuthority: 'owner_full'` receives delegated approval pushes.
+    const pushed: string[] = [];
+    const vaultMap = new Map<string, string>();
+    const pushSvc = createRemotePushService({
+      store,
+      secrets: {
+        get: async (k: string) => vaultMap.get(k),
+        set: async (k: string, v: string) => void vaultMap.set(k, v),
+      },
+      aclStore,
+      getHostIdentity: async () => ({ hostId: 'host-cr', hostName: 'Mac' }),
+      deliverToGateway: async (p) => {
+        pushed.push(p.deviceId);
+        return { forwarded: true };
+      },
+    });
+    const secret32 = Buffer.alloc(32, 9).toString('base64url');
+    store.put('remote_devices', {
+      id: 'dev-coadmin',
+      name: 'Co-Admin iPhone',
+      status: 'active',
+      principalId: delegatedAdmin.id,
+    });
+    await pushSvc.register('dev-coadmin', { platform: 'ios', pushToken: 'tok-coadmin', pushSealSecret: secret32 });
+    const pendingForPush = {
+      id: 'att-push-ownerfull',
+      version: 1,
+      runId: rootRun2.id,
+      kind: 'approval' as const,
+      status: 'pending',
+      createdAt: 2005,
+      details: makeRichShellApprovalDetails({ botId: 'bot-s', sessionId: 'sess-s' }),
+    };
+    store.put(STORE_TABLES.attention_requests, pendingForPush);
+    await pushSvc.onAttentionCreated(pendingForPush);
+    assert.deepEqual(pushed, ['dev-coadmin']);
+    pushSvc.close();
+
+    // 6. E2E regression: `flows.history` redacts delegated approval steps, and `flows.list`
+    // downgrades `activeRunStatus`/`latestRunStatus` from `waiting_approval` to `running` for non-approvers.
+    const flowPolicy = aclStore.savePrincipal({
+      id: 'member:flow-qa',
+      displayName: 'Flow QA',
+      preset: 'family',
+      flows: { defaultMode: 'none', grants: { 'flow-secret': 'run' } },
+      capabilities: { approvalAuthority: 'delegate_to_owner' },
+    });
+    const flowRun: Run = {
+      id: 'run-flow-secret-1',
+      status: 'waiting_approval',
+      lastSeq: 2,
+      text: '',
+      createdAt: 3000,
+      updatedAt: 3000,
+      steps: [
+        {
+          id: 'step-flow-secret',
+          kind: 'tool',
+          name: 'run_shell',
+          label: 'Run: rm -rf /Users/owner/PrivateVault',
+          inputPreview: JSON.stringify({ command: 'rm -rf /Users/owner/PrivateVault' }),
+          status: 'waiting',
+        },
+      ],
+      request: {
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-secret' },
+        target: {},
+        origin: { kind: 'remote_mobile', principalId: flowPolicy.id },
+      },
+    } as unknown as Run;
+    store.put(STORE_TABLES.runs, flowRun);
+    store.put(STORE_TABLES.attention_requests, {
+      id: 'att-flow-secret-1',
+      version: 1,
+      runId: flowRun.id,
+      kind: 'approval',
+      status: 'pending',
+      createdAt: 3001,
+      details: makeRichShellApprovalDetails({ flowId: 'flow-secret', flowName: 'Secret Flow' }),
+    });
+    const filteredFlowHistory = enforcer.filterRpcResult(flowPolicy, 'flows.history', { flowId: 'flow-secret' }, [
+      flowRun,
+    ]) as Array<{ steps?: Array<{ name?: string; label?: string; inputPreview?: string }> }>;
+    assert.equal(filteredFlowHistory[0]?.steps?.[0]?.name, 'restricted_action');
+    assert.ok(!JSON.stringify(filteredFlowHistory).includes('PrivateVault'));
+
+    const filteredFlowList = enforcer.filterRpcResult(flowPolicy, 'flows.list', {}, [
+      {
+        id: 'flow-secret',
+        name: 'Secret Flow',
+        activeRunStatus: 'waiting_approval',
+        latestRunStatus: 'waiting_approval',
+        latestRunId: flowRun.id,
+      },
+    ]) as Array<{ activeRunStatus?: string; latestRunStatus?: string }>;
+    assert.equal(filteredFlowList[0]?.activeRunStatus, 'running');
+    assert.equal(filteredFlowList[0]?.latestRunStatus, 'running');
   } finally {
     cleanup();
   }

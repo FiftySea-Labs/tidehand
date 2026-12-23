@@ -50,7 +50,7 @@ When `access.delegatedToOwner === true`, `redactAttentionForReadonlyViewer(recor
 - ACL (`src/main/remote/acl/rpc-policies.ts`):
   - Allowed strictly for Owner or the initiating principal with `canCancelRequest === true` (`isRequester && access.writable && record.kind === 'approval'`).
   - Rejects bystanders and read-only principals with `ACL_FORBIDDEN`.
-- Runtime behavior (`src/main/runtime/attention.ts` & `src/main/core/host.ts`):
+- Runtime behavior (`src/main/runtime/attention.ts` & `src/main/runtime/runs.ts`):
   - Validates record is still `pending` (returns `ATTENTION_INACTIVE` if already approved/denied so concurrent admin approvals are never clobbered).
   - Closes the attention record with `status: 'cancelled'`, cancels `cancelTargetRunId` (root run when bubbled from child run owned by the same requester, otherwise `record.runId`), emits `attention.settled`, cancels pending push timers, and records `attention.cancelled_by_requester` in the remote audit log.
 

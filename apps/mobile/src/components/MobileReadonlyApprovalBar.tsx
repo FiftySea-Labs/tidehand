@@ -1,15 +1,19 @@
 import {
   extractAttentionPresentation,
+  isReadonlyDelegatedApproval,
   normalizeReadonlyApprovalOutcome,
   resolveLocalizedText,
   type LocalizedText,
   type ReadonlyApprovalOutcome,
 } from '@tidehand/remote-protocol';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { MobileAttentionItem } from '../features/attention/attentionStore';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { AttentionCard } from './AttentionCard';
+import { mobileToast } from './toast';
 
 export interface MobileReadonlyApprovalTransition {
   item: MobileAttentionItem;
@@ -61,23 +65,26 @@ export function useMobileReadonlyApprovalTransitions(
       newlySettled.push({ item: latest ?? prevItem, outcome });
     }
 
-    if (newlySettled.length === 0) return;
-
-    setSettled((prev) => {
-      const map = new Map(prev.map((entry) => [entry.item.id, entry]));
-      for (const entry of newlySettled) {
-        map.set(entry.item.id, entry);
-        const existingTimer = timersRef.current.get(entry.item.id);
-        if (existingTimer) clearTimeout(existingTimer);
-        const holdMs = entry.outcome === 'approved' ? 1_800 : entry.outcome === 'cancelled' ? 2_500 : 4_000;
-        const timer = setTimeout(() => {
-          timersRef.current.delete(entry.item.id);
-          setSettled((curr) => curr.filter((row) => row.item.id !== entry.item.id));
-        }, holdMs);
-        timersRef.current.set(entry.item.id, timer);
+    if (newlySettled.length === 0) {
+      if (scopedReadonlyPending.length > 0 && timersRef.current.size > 0) {
+        for (const timer of timersRef.current.values()) clearTimeout(timer);
+        timersRef.current.clear();
+        setSettled([]);
       }
-      return [...map.values()];
-    });
+      return;
+    }
+
+    // Keep only the latest settled transition bar so consecutive settlements do not stack vertically.
+    const latestEntry = newlySettled[newlySettled.length - 1]!;
+    for (const timer of timersRef.current.values()) clearTimeout(timer);
+    timersRef.current.clear();
+    const holdMs = latestEntry.outcome === 'approved' ? 1_800 : latestEntry.outcome === 'cancelled' ? 2_500 : 4_000;
+    const timer = setTimeout(() => {
+      timersRef.current.delete(latestEntry.item.id);
+      setSettled((curr) => curr.filter((row) => row.item.id !== latestEntry.item.id));
+    }, holdMs);
+    timersRef.current.set(latestEntry.item.id, timer);
+    setSettled([latestEntry]);
   }, [allAttentions, scopedReadonlyPending]);
 
   return settled;
@@ -87,7 +94,9 @@ export interface MobileReadonlyApprovalBarProps {
   item: MobileAttentionItem;
   language: MobileLanguage;
   outcome?: ReadonlyApprovalOutcome | null;
-  onCancelRequest?: (attentionId: string) => Promise<void>;
+  onCancelRequest?: (
+    attentionId: string,
+  ) => Promise<{ cancelled: boolean; status: 'cancelled' | 'already_settled'; errorCode?: string } | undefined>;
 }
 
 /**
@@ -148,7 +157,12 @@ export const MobileReadonlyApprovalBar = React.memo(function MobileReadonlyAppro
     if (!canCancel || cancelling) return;
     setCancelling(true);
     try {
-      await props.onCancelRequest!(props.item.id);
+      const res = await props.onCancelRequest!(props.item.id);
+      if (!res || res.cancelled) {
+        mobileToast.info(translateAny('attention.ui.cancelOwnRequestDone'));
+      }
+    } catch (err) {
+      mobileToast.error(formatRemoteErrorMessage(err, props.language));
     } finally {
       setCancelling(false);
     }
@@ -195,13 +209,92 @@ export const MobileReadonlyApprovalBar = React.memo(function MobileReadonlyAppro
   );
 });
 
+export interface MobileInlineAttentionListProps {
+  allAttentions: readonly MobileAttentionItem[];
+  pendingItems: readonly MobileAttentionItem[];
+  resetKey?: string;
+  language: MobileLanguage;
+  compact?: boolean;
+  onRespond: (
+    attentionId: string,
+    decision: 'allow' | 'deny',
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForRun?: boolean; rememberForSession?: boolean },
+  ) => Promise<void>;
+  onLoadFullPayload?: (attentionId: string) => Promise<{
+    attentionId: string;
+    rawArguments: string;
+    fullByteLength: number;
+    truncated: boolean;
+    capped?: boolean;
+  } | null>;
+  onCancelRequest?: MobileReadonlyApprovalBarProps['onCancelRequest'];
+  onRespondSwitchOffer?: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
+  getUpgradeTrustedHandler?: (item: MobileAttentionItem) => (() => Promise<void>) | undefined;
+}
+
+/**
+ * Shared inline attention renderer for Mobile Flow and Run Detail screens:
+ * routes delegated read-only approvals to the calm L1 `MobileReadonlyApprovalBar`
+ * with real-time settled transitions, while keeping actionable approvals/inputs on `AttentionCard`.
+ */
+export const MobileInlineAttentionList = React.memo(function MobileInlineAttentionList(
+  props: MobileInlineAttentionListProps,
+) {
+  const readonlyPending = useMemo(
+    () => props.pendingItems.filter((item) => isReadonlyDelegatedApproval(item)),
+    [props.pendingItems],
+  );
+  const actionablePending = useMemo(
+    () => props.pendingItems.filter((item) => !isReadonlyDelegatedApproval(item)),
+    [props.pendingItems],
+  );
+  const settledTransitions = useMobileReadonlyApprovalTransitions(props.allAttentions, readonlyPending, props.resetKey);
+
+  if (readonlyPending.length === 0 && settledTransitions.length === 0 && actionablePending.length === 0) {
+    return null;
+  }
+
+  return (
+    <>
+      {readonlyPending.map((item) => (
+        <MobileReadonlyApprovalBar
+          key={item.id}
+          item={item}
+          language={props.language}
+          onCancelRequest={item.canCancelRequest ? props.onCancelRequest : undefined}
+        />
+      ))}
+      {settledTransitions.map((entry) => (
+        <MobileReadonlyApprovalBar
+          key={`settled-${entry.item.id}`}
+          item={entry.item}
+          language={props.language}
+          outcome={entry.outcome}
+        />
+      ))}
+      {actionablePending.map((item) => (
+        <AttentionCard
+          key={item.id}
+          item={item}
+          language={props.language}
+          compact={props.compact}
+          onRespond={props.onRespond}
+          onLoadFullPayload={props.onLoadFullPayload}
+          onRespondSwitchOffer={props.onRespondSwitchOffer}
+          onUpgradeTrusted={props.getUpgradeTrustedHandler?.(item)}
+        />
+      ))}
+    </>
+  );
+});
+
 const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingVertical: 6,
-    paddingLeft: 12,
+    paddingLeft: 10,
     paddingRight: 2,
     borderLeftWidth: 1.5,
   },
@@ -209,6 +302,7 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
+    flexShrink: 0,
   },
   copyCol: {
     flex: 1,
@@ -218,7 +312,7 @@ const styles = StyleSheet.create({
   primaryText: {
     fontSize: 13,
     fontWeight: '500',
-    lineHeight: 18,
+    lineHeight: 17,
   },
   metaText: {
     fontSize: 12,
@@ -229,6 +323,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 5,
+    flexShrink: 0,
   },
   cancelText: {
     fontSize: 12,

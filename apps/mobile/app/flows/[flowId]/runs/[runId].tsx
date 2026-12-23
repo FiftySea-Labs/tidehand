@@ -13,7 +13,8 @@ import {
   ArtifactPreviewModal,
   type MobileArtifactPreviewPayload,
 } from '../../../../src/components/ArtifactPreviewModal';
-import { AttentionCard, InteractiveUiBlockCard } from '../../../../src/components/AttentionCard';
+import { InteractiveUiBlockCard } from '../../../../src/components/AttentionCard';
+import { MobileInlineAttentionList } from '../../../../src/components/MobileReadonlyApprovalBar';
 import { ModelPickerModal } from '../../../../src/components/BotModals';
 import { FlowUnattendedBlockedBanner } from '../../../../src/components/flow-detail/FlowUnattendedBlockedBanner';
 import type { MobileModelCatalog } from '../../../../src/features/bots/botChatStore';
@@ -108,6 +109,7 @@ export default function FlowRunDetailScreen() {
     handoffFlowToBot,
     respondAttention,
     getAttentionFullPayload,
+    cancelAttentionRequest,
     respondSwitchOffer,
     submitA2uiAction,
     listRunArtifacts,
@@ -662,32 +664,32 @@ export default function FlowRunDetailScreen() {
           />
         ) : null}
 
-        {pendingAttentions.map((item) => (
-          <AttentionCard
-            key={item.id}
-            item={item}
-            language={language}
-            compact
-            onRespond={respondAttention}
-            onLoadFullPayload={getAttentionFullPayload}
-            onRespondSwitchOffer={respondSwitchOffer}
-            onUpgradeTrusted={
-              canTrustFlow && flow && matchesAttentionUpgradeTarget(item.details, { kind: 'flow', id: flow.id })
-                ? async () => {
-                    const upgraded = await upgradeFlowToTrusted();
-                    if (!upgraded) return;
-                    try {
-                      await respondAttention(item.id, 'allow', { confirmedHighRisk: true });
-                    } catch (err) {
-                      if (!(err instanceof RemoteProtocolError && err.code === 'ATTENTION_INACTIVE')) {
-                        throw err;
-                      }
+        <MobileInlineAttentionList
+          allAttentions={attentions}
+          pendingItems={pendingAttentions}
+          resetKey={`${flowId}:${runId}`}
+          language={language}
+          compact
+          onRespond={respondAttention}
+          onLoadFullPayload={getAttentionFullPayload}
+          onCancelRequest={cancelAttentionRequest}
+          onRespondSwitchOffer={respondSwitchOffer}
+          getUpgradeTrustedHandler={(item) =>
+            canTrustFlow && flow && matchesAttentionUpgradeTarget(item.details, { kind: 'flow', id: flow.id })
+              ? async () => {
+                  const upgraded = await upgradeFlowToTrusted();
+                  if (!upgraded) return;
+                  try {
+                    await respondAttention(item.id, 'allow', { confirmedHighRisk: true });
+                  } catch (err) {
+                    if (!(err instanceof RemoteProtocolError && err.code === 'ATTENTION_INACTIVE')) {
+                      throw err;
                     }
                   }
-                : undefined
-            }
-          />
-        ))}
+                }
+              : undefined
+          }
+        />
 
         {/* Live or historical reasoning & tool activity */}
         {activityReasoning || activitySteps.length > 0 ? (

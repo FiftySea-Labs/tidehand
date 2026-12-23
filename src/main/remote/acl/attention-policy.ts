@@ -221,6 +221,58 @@ export function canPrincipalCancelAttentionRequest(
 }
 
 /**
+ * Returns true when a run currently in `waiting_approval` has pending approval(s)
+ * on the store and none of them are actionable for `policy`. Used so roster status
+ * indicators stay calm (`running`) instead of amber `waiting` for non-approvers.
+ */
+export function isRunWaitingOnlyOnDelegatedApproval(store: Store, policy: PrincipalAclPolicy, run: Run): boolean {
+  if (isOwnerPolicy(policy) || run.status !== 'waiting_approval') return false;
+  const pendingRecords = queryPendingAttentionRecords<
+    Item & { runId?: string; kind?: string; status: string; createdAt: number; details?: Data }
+  >(store);
+  let foundPendingOnRun = false;
+  for (const att of pendingRecords) {
+    if (att.status !== 'pending' || att.runId !== run.id) continue;
+    foundPendingOnRun = true;
+    const access = evaluateAttentionAccess(store, policy, att, run);
+    if (access.visible && access.countsAsActionable) return false;
+  }
+  return foundPendingOnRun;
+}
+
+/**
+ * Normalizes a Flow list row's `activeRunStatus` / `latestRunStatus` for a scoped
+ * principal so a Flow paused solely on delegated approval does not render an amber
+ * approval-needed indicator in the roster.
+ */
+export function scopeFlowListStatusForPolicy<T extends Record<string, unknown>>(
+  store: Store,
+  policy: PrincipalAclPolicy,
+  flowId: string,
+  row: T,
+): T {
+  if (isOwnerPolicy(policy)) return row;
+  if (row.activeRunStatus !== 'waiting_approval' && row.latestRunStatus !== 'waiting_approval') return row;
+  const latestRunId = typeof row.latestRunId === 'string' ? row.latestRunId : '';
+  const latestRun = latestRunId ? store.get<Run>(STORE_TABLES.runs, latestRunId) : undefined;
+  const waitingFlowRun =
+    latestRun && latestRun.status === 'waiting_approval'
+      ? latestRun
+      : store
+          .list<Run>(STORE_TABLES.runs)
+          .find(
+            (r) =>
+              r.request.executor.kind === 'flow' && r.request.executor.id === flowId && r.status === 'waiting_approval',
+          );
+  if (!waitingFlowRun || !isRunWaitingOnlyOnDelegatedApproval(store, policy, waitingFlowRun)) return row;
+  return {
+    ...row,
+    ...(row.activeRunStatus === 'waiting_approval' ? { activeRunStatus: 'running' } : {}),
+    ...(row.latestRunStatus === 'waiting_approval' ? { latestRunStatus: 'running' } : {}),
+  };
+}
+
+/**
  * Adjusts a session row's `runtimeSummary` for a non-owner principal so pending
  * approvals that the principal cannot approve NEVER inflate `pendingAttentionCount`
  * or force the session into an amber `awaiting` state.
@@ -274,7 +326,10 @@ export function scopeSessionRuntimeSummaryForPolicy<T extends Record<string, unk
     }
   }
 
-  if (actionableCount === rawSummary.pendingAttentionCount) {
+  if (
+    actionableCount === rawSummary.pendingAttentionCount &&
+    !(actionableCount === 0 && rawSummary.state === 'awaiting')
+  ) {
     return row;
   }
 

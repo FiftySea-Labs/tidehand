@@ -6,9 +6,10 @@ import {
   type LocalizedText,
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
-import { queryPendingAttentionRecords } from '../../storage/indexed-queries';
+import { STORE_TABLES } from '../../../shared/store-tables';
+import { queryAttentionRecords } from '../../storage/indexed-queries';
 import { evaluateAttentionAccess, type AttentionAccessResolution } from './attention-policy';
-import { isOwnerPolicy } from './grants';
+import { isOwnerPolicy, resolveRunPrincipalId } from './grants';
 import type { PrincipalAclPolicy } from './types';
 
 const SAFE_DELEGATION_NODE_KEYS = new Set(['runId', 'kind', 'id', 'name']);
@@ -294,54 +295,150 @@ export function redactAttentionForReadonlyViewer(
   return out;
 }
 
+const SAFE_READ_ONLY_PRE_REDACT_TOOLS = new Set([
+  'read_file',
+  'list_files',
+  'search_files',
+  'grep_files',
+  'web_search',
+  'web_fetch',
+  'read_skill',
+  'read_skill_file',
+  'project_search',
+  'project_list_files',
+  'project_read_file',
+  'docs_inspect_pdf',
+  'docs_read_sheet',
+  'docs_read_docx',
+  'docs_read_pptx',
+  'docs_read_epub',
+  'get_bot',
+  'get_bot_task',
+  'app_capabilities',
+  'ask_user',
+  'render_interactive_card',
+]);
+
+export interface DelegatedApprovalStepScope {
+  hasDelegated: boolean;
+  toolNames: ReadonlySet<string>;
+  redactAllSteps: boolean;
+}
+
+const EMPTY_DELEGATED_STEP_SCOPE: DelegatedApprovalStepScope = {
+  hasDelegated: false,
+  toolNames: new Set(),
+  redactAllSteps: false,
+};
+
+function normalizeToolName(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
 /**
- * Checks whether a run currently has a pending delegated approval for the given
- * non-owner principal so active/waiting tool step payloads do not leak restricted
- * commands or arguments before approval resolves.
+ * Collects all approval records (across ALL statuses: pending, approved, denied,
+ * cancelled, revoked, expired) belonging to `run` that are delegated/redacted
+ * for `policy`. Used to ensure restricted commands, paths, and tool names never
+ * leak through `runs.list`, `runs.get`, `runs.events`, `runs.listAllSteps`, or
+ * live `run.step` streams — either while pending or after settlement/denial.
  */
-export function hasPendingDelegatedApprovalForRun(
+export function collectDelegatedApprovalStepScope(
   store: Store,
   policy: PrincipalAclPolicy,
   run: Run | undefined,
-): boolean {
-  if (!run || isOwnerPolicy(policy)) return false;
-  const pending = queryPendingAttentionRecords<
+): DelegatedApprovalStepScope {
+  if (!run || isOwnerPolicy(policy)) return EMPTY_DELEGATED_STEP_SCOPE;
+  const records = queryAttentionRecords<
     Item & { runId?: string; kind?: string; status: string; createdAt: number; details?: Data }
   >(store);
-  for (const att of pending) {
-    if (att.kind !== 'approval' || att.status !== 'pending') continue;
+  const toolNames = new Set<string>();
+  let hasDelegated = false;
+  let redactAllSteps = false;
+
+  for (const att of records) {
+    if (att.kind !== 'approval') continue;
     const matchesRun =
       att.runId === run.id || (typeof att.details?.rootRunId === 'string' && att.details.rootRunId === run.id);
     if (!matchesRun) continue;
     const access = evaluateAttentionAccess(store, policy, att, att.runId === run.id ? run : undefined);
-    if (access.visible && access.delegatedToOwner) {
-      return true;
+    if (!access.visible || !access.delegatedToOwner) continue;
+    hasDelegated = true;
+    const tName = normalizeToolName(att.details?.toolName) || normalizeToolName(att.details?.tool);
+    if (tName) {
+      toolNames.add(tName);
+    } else {
+      redactAllSteps = true;
     }
   }
-  return false;
+
+  return hasDelegated ? { hasDelegated, toolNames, redactAllSteps } : EMPTY_DELEGATED_STEP_SCOPE;
 }
 
 /**
- * Redacts input/argument preview fields from a waiting/running tool step payload
- * while the run is paused on a delegated approval for a non-approving principal.
+ * Determines whether a live `tool_start` step MUST be pre-redacted for `policy`
+ * before `attention_requests` is persisted (closing the race window between
+ * `recordStep('running')` and `execution.ask('approval')`).
  */
-export function redactWaitingDelegatedStepRecord<T>(step: T): T {
+export function shouldPreRedactToolStartForPolicy(
+  policy: PrincipalAclPolicy,
+  run: Run | undefined,
+  step: unknown,
+): boolean {
+  if (isOwnerPolicy(policy)) return false;
+  if (policy.capabilities.approvalAuthority === 'owner_full') return false;
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
+  const rec = step as Record<string, unknown>;
+  const name = normalizeToolName(rec.name) || normalizeToolName(rec.toolName);
+  if (name && SAFE_READ_ONLY_PRE_REDACT_TOOLS.has(name)) {
+    return false;
+  }
+  if (policy.capabilities.approvalAuthority === 'self_including_high_risk') {
+    // Only pre-redact other principals' runs when the member can self-approve their own high-risk tools.
+    if (run && resolveRunPrincipalId(run) === policy.id) return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true when a step record corresponds to a delegated approval on `scope`.
+ */
+export function matchesDelegatedApprovalStep(scope: DelegatedApprovalStepScope, step: unknown): boolean {
+  if (!scope.hasDelegated || !step || typeof step !== 'object' || Array.isArray(step)) return false;
+  if (scope.redactAllSteps) return true;
+  const rec = step as Record<string, unknown>;
+  const name = normalizeToolName(rec.name) || normalizeToolName(rec.toolName);
+  if (name && scope.toolNames.has(name)) return true;
+  const status = typeof rec.status === 'string' ? rec.status.toLowerCase() : '';
+  return status === 'waiting';
+}
+
+/**
+ * Redacts all sensitive fields (including `name`/`toolName`, commands, paths,
+ * inputs, outputs, errors, and summaries) from a delegated approval step across
+ * all step statuses (`waiting`, `running`, `failed`, `denied`, `cancelled`, `confirmed`).
+ */
+export function redactDelegatedApprovalStepRecord<T>(step: T): T {
   if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
   const rec = step as Record<string, unknown>;
-  const status = typeof rec.status === 'string' ? rec.status.toLowerCase() : '';
-  const rawType = typeof rec.rawType === 'string' ? rec.rawType.toLowerCase() : '';
-  const isWaitingOrStarting =
-    status === 'waiting' || status === 'running' || status === 'pending' || rawType === 'tool_start';
-  if (!isWaitingOrStarting) return step;
-
   const next: Record<string, unknown> = { ...rec };
   delete next.inputPreview;
+  delete next.outputPreview;
   delete next.summary;
+  delete next.error;
+  delete next.errorDetail;
   delete next.input;
+  delete next.output;
   delete next.args;
+  delete next.result;
   delete next.command;
   delete next.argumentSummary;
   delete next.detail;
+  if (typeof next.name === 'string') {
+    next.name = 'restricted_action';
+  }
+  if (typeof next.toolName === 'string') {
+    next.toolName = 'restricted_action';
+  }
   if (typeof next.label === 'string') {
     next.label = 'Restricted action';
   }
@@ -349,4 +446,27 @@ export function redactWaitingDelegatedStepRecord<T>(step: T): T {
     next.title = 'Restricted action';
   }
   return next as T;
+}
+
+/**
+ * Redacts matching delegated-approval steps inside a run object's `steps` array
+ * (for `runs.list`, `runs.get`, and `conversations.openBot`).
+ */
+export function redactDelegatedApprovalStepsOnRun<T>(store: Store, policy: PrincipalAclPolicy, runObj: T): T {
+  if (!runObj || typeof runObj !== 'object' || Array.isArray(runObj) || isOwnerPolicy(policy)) return runObj;
+  const rec = runObj as Record<string, unknown>;
+  if (!Array.isArray(rec.steps) || rec.steps.length === 0) return runObj;
+  const runId = typeof rec.id === 'string' ? rec.id : '';
+  const run = runId
+    ? (store.get<Run>(STORE_TABLES.runs, runId) ?? (runObj as unknown as Run))
+    : (runObj as unknown as Run);
+  const scope = collectDelegatedApprovalStepScope(store, policy, run);
+  if (!scope.hasDelegated) return runObj;
+  let changed = false;
+  const nextSteps = rec.steps.map((step) => {
+    if (!matchesDelegatedApprovalStep(scope, step)) return step;
+    changed = true;
+    return redactDelegatedApprovalStepRecord(step);
+  });
+  return changed ? ({ ...rec, steps: nextSteps } as T) : runObj;
 }

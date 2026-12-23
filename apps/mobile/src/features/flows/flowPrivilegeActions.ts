@@ -1,8 +1,45 @@
 import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import { confirmMobileFlowRollbackElevation, confirmMobileTrustedMode } from '../../components/PermissionPolicyPicker';
 import type { MobileLanguage } from '../../i18n';
+import type { MobileAttentionItem } from '../attention/attentionStore';
+import { matchesAttentionUpgradeTarget } from '../attention/trustUpgradeEligibility';
 import { buildFlowPrivilegeSaveInput } from './flowPrivilegeHelpers';
 import type { MobileFlowSummary } from './flowStore';
+
+export function resolveFlowDetailUpgradeTrustedHandler(params: {
+  item: MobileAttentionItem;
+  allowManageFlow: boolean;
+  allowElevatePrivilege: boolean;
+  flow: MobileFlowSummary | null;
+  language: MobileLanguage;
+  saveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
+  respondAttention: (
+    attentionId: string,
+    decision: 'allow' | 'deny',
+    options?: { confirmedHighRisk?: boolean },
+  ) => Promise<void>;
+  onUpdatedFlow: (flow: MobileFlowSummary) => void;
+}): (() => Promise<void>) | undefined {
+  if (
+    !params.allowManageFlow ||
+    !params.allowElevatePrivilege ||
+    !params.flow ||
+    (params.flow.permissionPolicy ?? 'workspace_auto') === 'trusted' ||
+    !matchesAttentionUpgradeTarget(params.item.details, { kind: 'flow', id: params.flow.id })
+  ) {
+    return undefined;
+  }
+  const targetFlow = params.flow;
+  return () =>
+    runFlowUpgradeTrustedAndAllow({
+      flow: targetFlow,
+      attentionId: params.item.id,
+      language: params.language,
+      saveFlow: params.saveFlow,
+      respondAttention: params.respondAttention,
+      onUpdatedFlow: params.onUpdatedFlow,
+    }).then(() => {});
+}
 
 export async function runFlowUpgradeTrustedAndAllow(params: {
   flow: MobileFlowSummary;

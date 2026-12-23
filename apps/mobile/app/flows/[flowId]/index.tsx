@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, ScrollView, Share, Text, View } from 'react-native';
 import {
   attentionMatchesScopedRuns,
+  isReadonlyDelegatedApproval,
   type FlowGraphOp,
   type FlowStepKindShared,
   type InboundWebhookSummary,
@@ -12,7 +13,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSplitDetailRoot, useTabletAutoCollapse, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
-import { AttentionCard } from '../../../src/components/AttentionCard';
+import { MobileInlineAttentionList } from '../../../src/components/MobileReadonlyApprovalBar';
 import { FlowAddStepSheet } from '../../../src/components/flow-detail/FlowAddStepSheet';
 import { FlowArchivedBanner } from '../../../src/components/flow-detail/FlowArchivedBanner';
 import { FlowDetailHeader } from '../../../src/components/flow-detail/FlowDetailHeader';
@@ -45,7 +46,6 @@ import type {
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
 import { flowWithOverviewAvatar } from '../../../src/features/avatar/preview';
-import { matchesAttentionUpgradeTarget } from '../../../src/features/attention/trustUpgradeEligibility';
 import {
   buildAddStepGraphOps,
   buildFlowDetailMenuItems,
@@ -56,8 +56,8 @@ import {
   type RunFilter,
 } from '../../../src/features/flows/flow-detail-helpers';
 import {
+  resolveFlowDetailUpgradeTrustedHandler,
   runFlowRollbackWithConfirmation,
-  runFlowUpgradeTrustedAndAllow,
 } from '../../../src/features/flows/flowPrivilegeActions';
 import {
   parseMobileFlowOptimizationFromRecord,
@@ -134,6 +134,7 @@ export default function FlowDetailScreen() {
     reconcileTerminalRun,
     respondAttention,
     getAttentionFullPayload,
+    cancelAttentionRequest,
     respondSwitchOffer,
     uploadAttachment,
     listTurnChanges,
@@ -734,7 +735,7 @@ export default function FlowDetailScreen() {
             const showLiveDot =
               tab === 'runs' &&
               (isLiveActive ||
-                pendingFlowAttentions.length > 0 ||
+                pendingFlowAttentions.some((item) => !isReadonlyDelegatedApproval(item)) ||
                 retroRunning ||
                 Boolean(pendingSuggestion) ||
                 Boolean(lastRetroFailure));
@@ -816,34 +817,29 @@ export default function FlowDetailScreen() {
             contentContainerStyle={[styles.scrollBody, wideContainerStyle]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadDetail()} />}
           >
-            {pendingFlowAttentions.map((item) => (
-              <AttentionCard
-                key={item.id}
-                item={item}
-                language={language}
-                compact
-                onRespond={respondAttention}
-                onLoadFullPayload={getAttentionFullPayload}
-                onRespondSwitchOffer={respondSwitchOffer}
-                onUpgradeTrusted={
-                  allowManageFlow &&
-                  allowElevatePrivilege &&
-                  flow &&
-                  (flow.permissionPolicy ?? 'workspace_auto') !== 'trusted' &&
-                  matchesAttentionUpgradeTarget(item.details, { kind: 'flow', id: flow.id })
-                    ? () =>
-                        runFlowUpgradeTrustedAndAllow({
-                          flow,
-                          attentionId: item.id,
-                          language,
-                          saveFlow,
-                          respondAttention,
-                          onUpdatedFlow: setFlow,
-                        }).then(() => {})
-                    : undefined
-                }
-              />
-            ))}
+            <MobileInlineAttentionList
+              allAttentions={attentions}
+              pendingItems={pendingFlowAttentions}
+              resetKey={flowId}
+              language={language}
+              compact
+              onRespond={respondAttention}
+              onLoadFullPayload={getAttentionFullPayload}
+              onCancelRequest={cancelAttentionRequest}
+              onRespondSwitchOffer={respondSwitchOffer}
+              getUpgradeTrustedHandler={(item) =>
+                resolveFlowDetailUpgradeTrustedHandler({
+                  item,
+                  allowManageFlow,
+                  allowElevatePrivilege,
+                  flow,
+                  language,
+                  saveFlow,
+                  respondAttention,
+                  onUpdatedFlow: setFlow,
+                })
+              }
+            />
 
             {isLiveActive && liveRun ? (
               <Pressable
