@@ -235,15 +235,18 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
   assert.match(mobileRelease, /profile=production-apk is Android-only/);
   assert.match(mobileRelease, /inputs\.profile == 'preview' \|\| inputs\.profile == 'production-apk'/);
   assert.match(mobileRelease, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG \|\| 'tidehand'\s*\}\}/);
+  assert.doesNotMatch(mobileRelease, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG\s*\}\}/);
 
   // Mobile OTA workflow passes platform & canonical EAS_SLUG fallback, resolves Android production APK + AAB
-  // variants, and supports optional `extra_runtime_versions` transition targeting.
+  // variants, and supports validated optional `extra_runtime_versions` transition targeting.
   const mobileOta = readWf('mobile-ota.yml');
   assert.match(mobileOta, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG \|\| 'tidehand'\s*\}\}/);
+  assert.doesNotMatch(mobileOta, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG\s*\}\}/);
   assert.match(mobileOta, /TIDEHAND_MOBILE_PLATFORM="\$\{PLATFORM\}"/);
   assert.match(mobileOta, /TIDEHAND_ENABLE_SELF_UPDATE_APK="\$\{self_update_apk\}"/);
   assert.match(mobileOta, /android_variant:/);
   assert.match(mobileOta, /extra_runtime_versions:/);
+  assert.match(mobileOta, /\^\[A-Za-z0-9\]\[A-Za-z0-9\._\+-\]\{0,127\}\$/);
   assert.match(mobileOta, /production-apk/);
   assert.match(mobileOta, /production-aab/);
 });

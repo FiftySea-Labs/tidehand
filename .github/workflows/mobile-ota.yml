@@ -224,8 +224,26 @@ jobs:
             echo "Resolved runtime fingerprint (${label}): ${hash}"
           }
 
-          if [[ -n "${INPUT_RUNTIME_VERSION}" ]]; then
-            add_target "explicit" "${INPUT_RUNTIME_VERSION}"
+          trim_ws() {
+            local val="$1"
+            val="${val#"${val%%[![:space:]]*}"}"
+            val="${val%"${val##*[![:space:]]}"}"
+            printf '%s' "$val"
+          }
+
+          validate_runtime_version() {
+            local field_name="$1"
+            local value="$2"
+            if [[ ! "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$ ]]; then
+              echo "Invalid ${field_name} entry: ${value}" >&2
+              exit 1
+            fi
+          }
+
+          explicit_rt="$(trim_ws "${INPUT_RUNTIME_VERSION:-}")"
+          if [[ -n "${explicit_rt}" ]]; then
+            validate_runtime_version "runtime_version" "${explicit_rt}"
+            add_target "explicit" "${explicit_rt}"
           elif [[ "${PLATFORM}" == "ios" ]]; then
             add_target "ios" "$(compute_fp "")"
           elif [[ "${CHANNEL}" == "preview" ]]; then
@@ -244,14 +262,11 @@ jobs:
             IFS=',' read -r -a extra_list <<< "${EXTRA_RUNTIME_VERSIONS}"
             extra_idx=0
             for raw_extra in "${extra_list[@]}"; do
-              extra_rt="$(printf '%s' "${raw_extra}" | xargs)"
+              extra_rt="$(trim_ws "${raw_extra}")"
               if [[ -z "${extra_rt}" ]]; then
                 continue
               fi
-              if [[ ! "${extra_rt}" =~ ^[A-Za-z0-9._-]+$ ]]; then
-                echo "Invalid extra_runtime_versions entry: ${extra_rt}" >&2
-                exit 1
-              fi
+              validate_runtime_version "extra_runtime_versions" "${extra_rt}"
               extra_idx=$((extra_idx + 1))
               add_target "legacy-${extra_idx}" "${extra_rt}"
             done
@@ -309,6 +324,9 @@ jobs:
           for entry in "${target_list[@]}"; do
             label="${entry%%:*}"
             rt="${entry#*:}"
+            # `legacy-*` entries from `extra_runtime_versions` are transition-only pure-JS targets.
+            # On Android, in-app APK self-update support is probed from the native Kotlin module
+            # (`TideHandAndroidInstaller.isInstallerSupported()`), not `expoConfig.android.permissions`.
             self_update_apk=""
             if [[ "${label}" == *-apk || ( "${PLATFORM}" == "android" && "${CHANNEL}" == "preview" ) ]]; then
               self_update_apk="1"

@@ -46,7 +46,7 @@ During the `v0.1.17` / `iOS v0.1.2 (94)` hotfix release, real installed binaries
 - Always pass `TIDEHAND_MOBILE_PLATFORM="${PLATFORM}"` when running `expo-updates fingerprint:generate`, `expo export`, and `expo config`.
 - Add optional `android_variant` workflow input (`all` | `production-apk` | `production-aab`, defaulting to `all`, ignored when `platform=ios` or explicit `runtime_version` is given):
   - `channel=preview` + `platform=android`: sets `TIDEHAND_ENABLE_SELF_UPDATE_APK="1"` to match `eas.json` `preview`.
-  - `channel=production` + `platform=android` + `runtime_version=""` + `android_variant=all`: resolves and publishes/operates on both the `production-apk` (`TIDEHAND_ENABLE_SELF_UPDATE_APK="1"`) and `production` AAB (`TIDEHAND_ENABLE_SELF_UPDATE_APK="0"`) fingerprints (deduplicated if equal), archiving both in the GitHub Release.
+  - `channel=production` + `platform=android` + `runtime_version=""` + `android_variant=all`: resolves and publishes/operates on both the `production-apk` (`TIDEHAND_ENABLE_SELF_UPDATE_APK="1"`) and `production` AAB (`TIDEHAND_ENABLE_SELF_UPDATE_APK=""` / unset) fingerprints (deduplicated if equal), archiving both in the GitHub Release.
 - Add optional `extra_runtime_versions` input (comma-separated runtime fingerprints) to `mobile-ota.yml` so maintainers can co-publish/rollout/rollback/inspect legacy shipped binaries alongside auto-computed target(s) in a single dispatch during a native fingerprint transition window.
 - Explicit `runtime_version` overrides remain available for targeted rollbacks or status inspection.
 

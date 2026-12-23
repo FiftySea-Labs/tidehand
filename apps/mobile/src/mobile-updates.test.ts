@@ -79,7 +79,7 @@ test('AC-UPD-4: fingerprint.config.cjs tracks native modules/tidehand-glass sour
   equal(parsed.ios?.appleTeamId, undefined);
   equal(parsed.ios?.bundleIdentifier, 'com.fiftysea.tidehand.mobile');
 
-  // Verify `app.config.ts` defaults `expo.slug` to `tidehand` when `EAS_SLUG` is unset.
+  // Verify `app.config.ts` defaults `expo.slug` to `tidehand` when `EAS_SLUG` is unset or whitespace-only.
   const appConfigPath = require.resolve('../app.config.ts');
   const prevEasSlug = process.env.EAS_SLUG;
   try {
@@ -88,6 +88,11 @@ test('AC-UPD-4: fingerprint.config.cjs tracks native modules/tidehand-glass sour
     const defaultCfg = (require('../app.config.ts') as { default: { expo: { slug: string; scheme: string } } }).default;
     equal(defaultCfg.expo.slug, 'tidehand');
     equal(defaultCfg.expo.scheme, 'tidehand');
+
+    process.env.EAS_SLUG = '   ';
+    delete require.cache[appConfigPath];
+    const whitespaceCfg = (require('../app.config.ts') as { default: { expo: { slug: string } } }).default;
+    equal(whitespaceCfg.expo.slug, 'tidehand');
 
     process.env.EAS_SLUG = 'custom-fork-slug';
     delete require.cache[appConfigPath];
