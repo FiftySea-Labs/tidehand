@@ -1,6 +1,11 @@
 import { encodeBase64Url, type KeyValueStorage, type RemoteCryptoProvider } from '@tidehand/remote-protocol';
+import { TransientEncryptionUnavailableError } from './encryptedStorage';
 import { mobileCryptoProvider } from './mobileCrypto';
 import type { SecretStorageAdapter } from './secureStore';
+
+interface LegacyFallbackStorage extends KeyValueStorage {
+  getItemStrict?: (key: string) => Promise<string | null> | string | null;
+}
 
 /**
  * Minimal subset of `react-native-mmkv` v3 `MMKV` used by TideHand mobile.
@@ -34,6 +39,8 @@ export interface MobileKeyValueStorage extends KeyValueStorage {
 }
 
 const MMKV_ENCRYPTION_KEY_SECRET_ID = 'tidehand.mobile.mmkvKey.v1';
+/** Persistent sentinel written to MMKV once all owned legacy FileKV keys have been migrated or verified absent. */
+export const MMKV_LEGACY_MIGRATED_SENTINEL_KEY = '__th_legacy_migrated_v1';
 /** MMKV C++ AES-CFB accepts encryption keys up to 16 bytes; 12 random bytes in base64url = exact 16 ASCII bytes. */
 const MMKV_KEY_RAW_BYTES = 12;
 const MMKV_MAX_KEY_LEN = 16;
@@ -105,25 +112,229 @@ interface MigratingMmkvAdapterConfig {
   id: string;
   resolveSync: () => MmkvInstanceLike | null;
   resolveAsync: () => Promise<MmkvInstanceLike | null>;
-  legacyFallback?: KeyValueStorage;
+  legacyFallback?: LegacyFallbackStorage;
   /** Keep an in-memory mirror for plaintext preferences when native MMKV is unavailable. */
   useMemoryMirror?: boolean;
   /** Legacy key prefixes owned by other storage instances sharing the same `legacyFallback`. */
   preservedLegacyPrefixes?: readonly string[];
+  /** Explicit legacy key prefixes owned exclusively by this storage instance. */
+  ownedLegacyPrefixes?: readonly string[];
   onError?: MmkvErrorReporter;
 }
 
 /**
  * Shared migrating MMKV storage core uniting plaintext and encrypted adapters
- * with bounded diagnostic reporting and caller-supplied legacy prefix isolation.
+ * with bounded diagnostic reporting, caller-supplied legacy prefix isolation,
+ * fallback dirty-key recovery, and one-time migration tracking to avoid
+ * repeated filesystem syscalls.
  */
 function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileKeyValueStorage {
   const report = config.onError ?? createDefaultErrorReporter(config.id);
   const memoryMirror = config.useMemoryMirror ? new Map<string, string>() : null;
   const preservedPrefixes = config.preservedLegacyPrefixes ?? [];
+  const ownedPrefixes = config.ownedLegacyPrefixes;
+  const settledLegacyKeys = new Set<string>();
+  const fallbackDirtyKeys = new Set<string>();
+  const inFlightLegacyRemovals = new Set<string>();
+  let sentinelConfirmed = false;
+  let remainingLegacyKeys: Set<string> | null = null;
+  let legacyProbeStarted = false;
+  let globalMutationGen = 0;
+  const keyMutationGen = new Map<string, number>();
 
-  function shouldDeleteLegacyKey(key: string): boolean {
+  function bumpKeyMutation(key: string): void {
+    keyMutationGen.set(key, (keyMutationGen.get(key) ?? 0) + 1);
+  }
+
+  function isOwnedLegacyKey(key: string): boolean {
+    if (ownedPrefixes && ownedPrefixes.length > 0) {
+      return ownedPrefixes.some((prefix) => key.startsWith(prefix));
+    }
     return !preservedPrefixes.some((prefix) => key.startsWith(prefix));
+  }
+
+  function isLegacySentinelSet(mmkv: MmkvInstanceLike): boolean {
+    if (fallbackDirtyKeys.size > 0) return false;
+    if (sentinelConfirmed) return true;
+    try {
+      if (mmkv.getString(MMKV_LEGACY_MIGRATED_SENTINEL_KEY) === '1') {
+        sentinelConfirmed = true;
+        return true;
+      }
+    } catch (err) {
+      report('sentinel.read', err);
+    }
+    return false;
+  }
+
+  function persistLegacySentinel(mmkv: MmkvInstanceLike): void {
+    if (fallbackDirtyKeys.size > 0) return;
+    sentinelConfirmed = true;
+    remainingLegacyKeys = null;
+    try {
+      mmkv.set(MMKV_LEGACY_MIGRATED_SENTINEL_KEY, '1');
+    } catch (err) {
+      sentinelConfirmed = false;
+      report('sentinel.write', err);
+    }
+  }
+
+  function markLegacyKeySettled(key: string, mmkv?: MmkvInstanceLike | null): void {
+    settledLegacyKeys.add(key);
+    if (remainingLegacyKeys) {
+      remainingLegacyKeys.delete(key);
+      if (remainingLegacyKeys.size === 0 && mmkv) {
+        persistLegacySentinel(mmkv);
+      }
+    }
+  }
+
+  function invalidateMmkvForLegacyFallback(mmkv: MmkvInstanceLike, key: string): void {
+    fallbackDirtyKeys.add(key);
+    settledLegacyKeys.delete(key);
+    sentinelConfirmed = false;
+    legacyProbeStarted = false;
+    remainingLegacyKeys = null;
+    try {
+      mmkv.delete(key);
+    } catch (delErr) {
+      report('setItem.fallbackDeleteMmkv', delErr);
+    }
+    try {
+      mmkv.delete(MMKV_LEGACY_MIGRATED_SENTINEL_KEY);
+    } catch (sentinelErr) {
+      report('setItem.fallbackDeleteSentinel', sentinelErr);
+    }
+  }
+
+  function maybeProbeLegacyDirectory(mmkv: MmkvInstanceLike): void {
+    const listLegacy = config.legacyFallback?.listKeys;
+    if (!listLegacy || legacyProbeStarted || fallbackDirtyKeys.size > 0 || isLegacySentinelSet(mmkv)) return;
+    legacyProbeStarted = true;
+    const probeGlobalGen = globalMutationGen;
+    void Promise.resolve(listLegacy())
+      .then((keys) => {
+        if (sentinelConfirmed || fallbackDirtyKeys.size > 0 || globalMutationGen !== probeGlobalGen) {
+          legacyProbeStarted = false;
+          return;
+        }
+        const remaining = keys.filter((k) => isOwnedLegacyKey(k) && !settledLegacyKeys.has(k));
+        if (remaining.length === 0) {
+          persistLegacySentinel(mmkv);
+        } else {
+          remainingLegacyKeys = new Set(remaining);
+        }
+      })
+      .catch((err) => {
+        legacyProbeStarted = false;
+        report('sentinel.probeLegacy', err);
+      });
+  }
+
+  function cleanupLegacyKeyOnWrite(mmkv: MmkvInstanceLike, key: string, wasFallbackDirty: boolean): void {
+    if (!config.legacyFallback) return;
+    if (!wasFallbackDirty && (isLegacySentinelSet(mmkv) || settledLegacyKeys.has(key))) return;
+    if (inFlightLegacyRemovals.has(key)) return;
+    inFlightLegacyRemovals.add(key);
+    void Promise.resolve(config.legacyFallback.removeItem(key))
+      .then(() => {
+        inFlightLegacyRemovals.delete(key);
+        if (fallbackDirtyKeys.has(key)) return;
+        markLegacyKeySettled(key, mmkv);
+        maybeProbeLegacyDirectory(mmkv);
+      })
+      .catch((err) => {
+        inFlightLegacyRemovals.delete(key);
+        report('setItem.removeLegacy', err);
+      });
+  }
+
+  function readLegacyValue(key: string): Promise<string | null> | string | null {
+    const legacy = config.legacyFallback!;
+    return typeof legacy.getItemStrict === 'function' ? legacy.getItemStrict(key) : legacy.getItem(key);
+  }
+
+  function readAndMigrateLegacy(mmkv: MmkvInstanceLike, key: string): Promise<string | null> | null {
+    if (!config.legacyFallback) return null;
+    const isFallbackDirty = fallbackDirtyKeys.has(key);
+    if (!isFallbackDirty && (isLegacySentinelSet(mmkv) || settledLegacyKeys.has(key))) return null;
+    const startGlobalGen = globalMutationGen;
+    const startKeyGen = keyMutationGen.get(key) ?? 0;
+    return Promise.resolve()
+      .then(() => readLegacyValue(key))
+      .then((legacy) => {
+        const mutatedConcurrently =
+          globalMutationGen !== startGlobalGen || (keyMutationGen.get(key) ?? 0) !== startKeyGen;
+        if (mutatedConcurrently) {
+          // A concurrent setItem/removeItem/removeByPrefix/clearAll ran while this legacy
+          // read was in flight; never overwrite MMKV with stale legacy data.
+          if (!fallbackDirtyKeys.has(key)) {
+            try {
+              const current = mmkv.getString(key);
+              return typeof current === 'string' ? current : null;
+            } catch {
+              return null;
+            }
+          }
+          return null;
+        }
+
+        if (!isFallbackDirty) {
+          if (settledLegacyKeys.has(key)) {
+            try {
+              const current = mmkv.getString(key);
+              return typeof current === 'string' ? current : null;
+            } catch {
+              return null;
+            }
+          }
+          try {
+            const existingInMmkv = mmkv.getString(key);
+            if (typeof existingInMmkv === 'string') return existingInMmkv;
+          } catch {
+            // Proceed with migration if MMKV probe failed.
+          }
+        }
+
+        if (typeof legacy === 'string') {
+          try {
+            mmkv.set(key, legacy);
+            fallbackDirtyKeys.delete(key);
+          } catch (err) {
+            report('migrate.setMmkv', err);
+            return legacy;
+          }
+          if (!inFlightLegacyRemovals.has(key)) {
+            inFlightLegacyRemovals.add(key);
+            void Promise.resolve(config.legacyFallback?.removeItem(key))
+              .then(() => {
+                inFlightLegacyRemovals.delete(key);
+                if (fallbackDirtyKeys.has(key)) return;
+                markLegacyKeySettled(key, mmkv);
+                maybeProbeLegacyDirectory(mmkv);
+              })
+              .catch((err) => {
+                inFlightLegacyRemovals.delete(key);
+                report('migrate.removeLegacy', err);
+              });
+          }
+          return legacy;
+        }
+        fallbackDirtyKeys.delete(key);
+        markLegacyKeySettled(key, mmkv);
+        maybeProbeLegacyDirectory(mmkv);
+        return null;
+      })
+      .catch((err) => {
+        if (err instanceof TransientEncryptionUnavailableError) {
+          // Keychain is transiently locked while ciphertext exists on disk: fail closed
+          // without settling this key or writing the migration sentinel.
+          report('getItem.legacyTransientLock', err);
+          return null;
+        }
+        report('getItem.legacy', err);
+        return null;
+      });
   }
 
   return {
@@ -132,6 +343,9 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
     },
 
     getItemSync(key: string): string | null {
+      if (fallbackDirtyKeys.has(key)) {
+        return memoryMirror?.get(key) ?? null;
+      }
       const mmkv = config.resolveSync();
       if (mmkv) {
         try {
@@ -147,60 +361,29 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
     getItem(key: string): Promise<string | null> | string | null {
       const fast = config.resolveSync();
       if (fast) {
-        try {
-          const val = fast.getString(key);
-          if (typeof val === 'string') return val;
-        } catch (err) {
-          report('getItem.sync', err);
+        if (!fallbackDirtyKeys.has(key)) {
+          try {
+            const val = fast.getString(key);
+            if (typeof val === 'string') return val;
+          } catch (err) {
+            report('getItem.sync', err);
+          }
         }
-        if (!config.legacyFallback) return null;
-        return Promise.resolve(config.legacyFallback.getItem(key))
-          .then((legacy) => {
-            if (typeof legacy === 'string') {
-              try {
-                fast.set(key, legacy);
-                void Promise.resolve(config.legacyFallback?.removeItem(key)).catch((err) =>
-                  report('migrate.removeLegacy', err),
-                );
-              } catch (err) {
-                report('migrate.setMmkv', err);
-              }
-              return legacy;
-            }
-            return null;
-          })
-          .catch((err) => {
-            report('getItem.legacy', err);
-            return null;
-          });
+        return readAndMigrateLegacy(fast, key);
       }
 
       return (async () => {
         const mmkv = await config.resolveAsync();
         if (mmkv) {
-          try {
-            const val = mmkv.getString(key);
-            if (typeof val === 'string') return val;
-          } catch (err) {
-            report('getItem.async', err);
-          }
-          if (!config.legacyFallback) return null;
-          const legacy = await Promise.resolve(config.legacyFallback.getItem(key)).catch((err) => {
-            report('getItem.legacy', err);
-            return null;
-          });
-          if (typeof legacy === 'string') {
+          if (!fallbackDirtyKeys.has(key)) {
             try {
-              mmkv.set(key, legacy);
-              void Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) =>
-                report('migrate.removeLegacy', err),
-              );
+              const val = mmkv.getString(key);
+              if (typeof val === 'string') return val;
             } catch (err) {
-              report('migrate.setMmkv', err);
+              report('getItem.async', err);
             }
-            return legacy;
           }
-          return null;
+          return await readAndMigrateLegacy(mmkv, key);
         }
         if (config.legacyFallback) {
           return Promise.resolve(config.legacyFallback.getItem(key))
@@ -218,20 +401,19 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
     },
 
     setItem(key: string, value: string): Promise<void> | void {
+      bumpKeyMutation(key);
       memoryMirror?.set(key, value);
       const fast = config.resolveSync();
       if (fast) {
         try {
           fast.set(key, value);
-          if (config.legacyFallback) {
-            void Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) =>
-              report('setItem.removeLegacy', err),
-            );
-          }
+          const wasFallbackDirty = fallbackDirtyKeys.delete(key);
+          cleanupLegacyKeyOnWrite(fast, key, wasFallbackDirty);
           return;
         } catch (err) {
           report('setItem.sync', err);
           if (config.legacyFallback) {
+            invalidateMmkvForLegacyFallback(fast, key);
             return config.legacyFallback.setItem(key, value);
           }
           return;
@@ -242,14 +424,16 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
         if (mmkv) {
           try {
             mmkv.set(key, value);
-            if (config.legacyFallback) {
-              void Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) =>
-                report('setItem.removeLegacy', err),
-              );
-            }
+            const wasFallbackDirty = fallbackDirtyKeys.delete(key);
+            cleanupLegacyKeyOnWrite(mmkv, key, wasFallbackDirty);
             return;
           } catch (err) {
             report('setItem.async', err);
+            if (config.legacyFallback) {
+              invalidateMmkvForLegacyFallback(mmkv, key);
+              await Promise.resolve(config.legacyFallback.setItem(key, value));
+            }
+            return;
           }
         }
         if (config.legacyFallback) {
@@ -259,6 +443,7 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
     },
 
     async removeItem(key: string): Promise<void> {
+      bumpKeyMutation(key);
       memoryMirror?.delete(key);
       const mmkv = config.resolveSync() ?? (await config.resolveAsync());
       if (mmkv) {
@@ -268,32 +453,58 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
           report('removeItem.mmkv', err);
         }
       }
-      if (config.legacyFallback) {
-        await Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) => report('removeItem.legacy', err));
+      const wasFallbackDirty = fallbackDirtyKeys.has(key);
+      if (
+        config.legacyFallback &&
+        (!mmkv || wasFallbackDirty || (!isLegacySentinelSet(mmkv) && !settledLegacyKeys.has(key)))
+      ) {
+        let removedFromLegacy = false;
+        await Promise.resolve(config.legacyFallback.removeItem(key))
+          .then(() => {
+            removedFromLegacy = true;
+          })
+          .catch((err) => report('removeItem.legacy', err));
+        if (removedFromLegacy) {
+          fallbackDirtyKeys.delete(key);
+          if (mmkv) {
+            markLegacyKeySettled(key, mmkv);
+            maybeProbeLegacyDirectory(mmkv);
+          }
+        }
+      } else {
+        fallbackDirtyKeys.delete(key);
       }
     },
 
     async listKeys(): Promise<string[]> {
       const keys = new Set<string>(memoryMirror ? memoryMirror.keys() : []);
+      for (const dirtyKey of fallbackDirtyKeys) {
+        keys.add(dirtyKey);
+      }
       const mmkv = config.resolveSync() ?? (await config.resolveAsync());
       if (mmkv) {
         try {
-          for (const k of mmkv.getAllKeys()) keys.add(k);
+          for (const k of mmkv.getAllKeys()) {
+            if (k !== MMKV_LEGACY_MIGRATED_SENTINEL_KEY) keys.add(k);
+          }
         } catch (err) {
           report('listKeys.mmkv', err);
         }
       }
-      if (config.legacyFallback?.listKeys) {
+      if (config.legacyFallback?.listKeys && (!mmkv || !isLegacySentinelSet(mmkv))) {
         const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
           report('listKeys.legacy', err);
           return [];
         });
-        for (const k of legacy) keys.add(k);
+        for (const k of legacy) {
+          if (isOwnedLegacyKey(k)) keys.add(k);
+        }
       }
       return [...keys];
     },
 
     async removeByPrefix(prefix: string): Promise<void> {
+      globalMutationGen += 1;
       if (memoryMirror) {
         for (const k of [...memoryMirror.keys()]) {
           if (k.startsWith(prefix)) memoryMirror.delete(k);
@@ -303,32 +514,53 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
       if (mmkv) {
         try {
           for (const k of mmkv.getAllKeys()) {
-            if (k.startsWith(prefix)) mmkv.delete(k);
+            if (k !== MMKV_LEGACY_MIGRATED_SENTINEL_KEY && k.startsWith(prefix)) mmkv.delete(k);
           }
         } catch (err) {
           report('removeByPrefix.mmkv', err);
         }
       }
-      if (config.legacyFallback?.listKeys) {
-        const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
-          report('removeByPrefix.listLegacy', err);
-          return [];
-        });
-        await Promise.all(
-          legacy
-            .filter((k) => k.startsWith(prefix))
-            .map((k) =>
-              Promise.resolve(config.legacyFallback!.removeItem(k)).catch((err) =>
-                report('removeByPrefix.removeLegacy', err),
-              ),
+      if (config.legacyFallback) {
+        if (config.legacyFallback.listKeys && (!mmkv || !isLegacySentinelSet(mmkv))) {
+          const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
+            report('removeByPrefix.listLegacy', err);
+            return [];
+          });
+          const targets = new Set<string>(legacy.filter((k) => k.startsWith(prefix) && isOwnedLegacyKey(k)));
+          for (const dirtyKey of fallbackDirtyKeys) {
+            if (dirtyKey.startsWith(prefix) && isOwnedLegacyKey(dirtyKey)) targets.add(dirtyKey);
+          }
+          await Promise.all(
+            [...targets].map((k) =>
+              Promise.resolve(config.legacyFallback!.removeItem(k))
+                .then(() => {
+                  fallbackDirtyKeys.delete(k);
+                  if (mmkv) markLegacyKeySettled(k, mmkv);
+                })
+                .catch((err) => report('removeByPrefix.removeLegacy', err)),
             ),
-        );
+          );
+        } else if (fallbackDirtyKeys.size > 0) {
+          const dirtyTargets = [...fallbackDirtyKeys].filter((k) => k.startsWith(prefix) && isOwnedLegacyKey(k));
+          await Promise.all(
+            dirtyTargets.map((k) =>
+              Promise.resolve(config.legacyFallback!.removeItem(k))
+                .then(() => {
+                  fallbackDirtyKeys.delete(k);
+                  if (mmkv) markLegacyKeySettled(k, mmkv);
+                })
+                .catch((err) => report('removeByPrefix.removeLegacy', err)),
+            ),
+          );
+        }
       }
     },
 
     async clearAll(): Promise<void> {
+      globalMutationGen += 1;
       memoryMirror?.clear();
       const mmkv = config.resolveSync() ?? (await config.resolveAsync());
+      const wasSentinelSet = mmkv ? isLegacySentinelSet(mmkv) : false;
       if (mmkv) {
         try {
           mmkv.clearAll();
@@ -336,20 +568,57 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
           report('clearAll.mmkv', err);
         }
       }
-      if (config.legacyFallback?.listKeys) {
-        const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
-          report('clearAll.listLegacy', err);
-          return [];
-        });
-        await Promise.all(
-          legacy
-            .filter(shouldDeleteLegacyKey)
-            .map((k) =>
-              Promise.resolve(config.legacyFallback!.removeItem(k)).catch((err) =>
-                report('clearAll.removeLegacy', err),
-              ),
+      let legacyClearSucceeded = wasSentinelSet;
+      if (config.legacyFallback && !wasSentinelSet) {
+        if (config.legacyFallback.listKeys) {
+          let listOk = true;
+          const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
+            listOk = false;
+            report('clearAll.listLegacy', err);
+            return [];
+          });
+          const targets = new Set<string>(legacy.filter(isOwnedLegacyKey));
+          for (const dirtyKey of fallbackDirtyKeys) {
+            if (isOwnedLegacyKey(dirtyKey)) targets.add(dirtyKey);
+          }
+          let allRemoved = listOk;
+          await Promise.all(
+            [...targets].map((k) =>
+              Promise.resolve(config.legacyFallback!.removeItem(k))
+                .then(() => {
+                  fallbackDirtyKeys.delete(k);
+                })
+                .catch((err) => {
+                  allRemoved = false;
+                  report('clearAll.removeLegacy', err);
+                }),
             ),
-        );
+          );
+          legacyClearSucceeded = allRemoved;
+        } else if (fallbackDirtyKeys.size > 0) {
+          let allRemoved = true;
+          await Promise.all(
+            [...fallbackDirtyKeys].map((k) =>
+              Promise.resolve(config.legacyFallback!.removeItem(k))
+                .then(() => {
+                  fallbackDirtyKeys.delete(k);
+                })
+                .catch((err) => {
+                  allRemoved = false;
+                  report('clearAll.removeLegacy', err);
+                }),
+            ),
+          );
+          legacyClearSucceeded = allRemoved;
+        }
+      }
+      settledLegacyKeys.clear();
+      inFlightLegacyRemovals.clear();
+      remainingLegacyKeys = null;
+      sentinelConfirmed = false;
+      legacyProbeStarted = false;
+      if (mmkv && config.legacyFallback && legacyClearSucceeded && fallbackDirtyKeys.size === 0) {
+        persistLegacySentinel(mmkv);
       }
     },
   };
@@ -363,9 +632,10 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
  */
 export function createPlainMmkvStorage(options: {
   id: string;
-  legacyFallback?: KeyValueStorage;
+  legacyFallback?: LegacyFallbackStorage;
   factory?: MmkvFactory;
   preservedLegacyPrefixes?: readonly string[];
+  ownedLegacyPrefixes?: readonly string[];
   onError?: MmkvErrorReporter;
 }): MobileKeyValueStorage {
   const createInstance = options.factory ?? defaultNativeMmkvFactory;
@@ -385,6 +655,7 @@ export function createPlainMmkvStorage(options: {
     legacyFallback: options.legacyFallback,
     useMemoryMirror: true,
     preservedLegacyPrefixes: options.preservedLegacyPrefixes,
+    ownedLegacyPrefixes: options.ownedLegacyPrefixes,
     onError: options.onError,
   });
 }
@@ -400,9 +671,11 @@ export function createPlainMmkvStorage(options: {
 export function createEncryptedMmkvStorage(options: {
   id: string;
   secrets: SecretStorageAdapter;
-  legacyFallback: KeyValueStorage;
+  legacyFallback: LegacyFallbackStorage;
   factory?: MmkvFactory;
   crypto?: RemoteCryptoProvider;
+  preservedLegacyPrefixes?: readonly string[];
+  ownedLegacyPrefixes?: readonly string[];
   onError?: MmkvErrorReporter;
 }): MobileKeyValueStorage {
   const createInstance = options.factory ?? defaultNativeMmkvFactory;
@@ -457,6 +730,8 @@ export function createEncryptedMmkvStorage(options: {
     resolveAsync: resolveInstance,
     legacyFallback: options.legacyFallback,
     useMemoryMirror: false,
+    preservedLegacyPrefixes: options.preservedLegacyPrefixes,
+    ownedLegacyPrefixes: options.ownedLegacyPrefixes,
     onError: report,
   });
 }

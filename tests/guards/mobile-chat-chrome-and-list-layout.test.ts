@@ -18,6 +18,10 @@ test('Mobile BOT and Group chat chrome bind floatingHeader, composerDock, scrim,
     resolve(root, 'apps/mobile/src/features/groups/EmbeddedGroupChatView.tsx'),
     'utf8',
   );
+  const groupListSrc = readFileSync(
+    resolve(root, 'apps/mobile/src/components/group-chat/GroupChatMessageList.tsx'),
+    'utf8',
+  );
   const groupHeaderSrc = readFileSync(
     resolve(root, 'apps/mobile/src/components/group-chat/GroupChatFloatingHeader.tsx'),
     'utf8',
@@ -36,7 +40,10 @@ test('Mobile BOT and Group chat chrome bind floatingHeader, composerDock, scrim,
   assert.match(navPillSrc, /zIndex:\s*MOBILE_CHAT_CHROME_Z\.navPill/);
   assert.match(botScreenSrc, /<MobileChatTopScrim\s+height=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/);
   assert.match(groupHeaderSrc, /<MobileChatTopScrim\s+height=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/);
-  assert.match(groupScreenSrc, /progressViewOffset=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/);
+  assert.match(
+    `${groupScreenSrc}\n${groupListSrc}`,
+    /progressViewOffset=\{resolveMobileChatTopScrimHeight\(topChromeHeight\)\}/,
+  );
   assert.match(glassSwiftSrc, /gradientLayer\.locations = \[0\.0, 0\.58, 0\.84, 1\.0\]/);
   assert.match(glassSwiftSrc, /withAlphaComponent\(0\.98\)/);
   assert.match(glassSwiftSrc, /withAlphaComponent\(0\.86\)/);

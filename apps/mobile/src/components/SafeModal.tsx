@@ -140,3 +140,17 @@ export function useRetainedModalValue<T>(value: T | null | undefined): readonly 
   }, []);
   return [value ?? retained, clearRetained] as const;
 }
+
+/**
+ * Fabric-safe lazy mount latch for heavy modal/sheet wrappers.
+ * Stays `false` until the modal is opened at least once so unopened modals mount
+ * zero hooks or views on screen entry, then stays `true` so `<SafeModal>` always
+ * observes the full `visible: true -> false` dismissal transition without recycling flashes.
+ */
+export function useModalEverOpened(open: boolean): boolean {
+  const [everOpened, setEverOpened] = useState(open);
+  if (open && !everOpened) {
+    setEverOpened(true);
+  }
+  return everOpened;
+}

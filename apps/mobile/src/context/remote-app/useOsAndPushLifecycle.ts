@@ -32,7 +32,10 @@ import { clearFormatCaches, type MobileLanguage } from '../../i18n';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
 import { createLanDiscoveryCoordinator, type LanDiscoveryCoordinator } from '../../transport/lanDiscovery';
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
-import type { createMobileSecretStorage } from '../../transport/persistentStorage';
+import {
+  clearPersistentFileStorageMemoryCache,
+  type createMobileSecretStorage,
+} from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { subscribeEffectiveAppState, subscribeMemoryWarning } from './appForegroundState';
 import { mapAppState, mapNetworkState } from './helpers';
@@ -189,6 +192,7 @@ export function useOsAndPushLifecycle(params: {
           return next;
         });
         resetRichContentCacheStats();
+        clearPersistentFileStorageMemoryCache();
         clearPdfRuntimeCaches();
         clearMermaidRuntimeCache();
         clearKatexRuntimeCache();

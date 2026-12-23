@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
 import {
@@ -142,13 +142,16 @@ export function useMobileInitialBottomScroll(
     tracker.onUserDrag();
   }, [scheduler, tracker]);
 
-  return {
-    initialScrollRef: initialScrollRef as React.RefObject<InitialBottomScrollTracker>,
-    listInstanceKey,
-    onScroll,
-    onContentSizeChange,
-    onUserDrag,
-    onLoadOlder,
-    onBeforeNavigate,
-  };
+  return useMemo(
+    () => ({
+      initialScrollRef: initialScrollRef as React.RefObject<InitialBottomScrollTracker>,
+      listInstanceKey,
+      onScroll,
+      onContentSizeChange,
+      onUserDrag,
+      onLoadOlder,
+      onBeforeNavigate,
+    }),
+    [listInstanceKey, onBeforeNavigate, onContentSizeChange, onLoadOlder, onScroll, onUserDrag],
+  );
 }

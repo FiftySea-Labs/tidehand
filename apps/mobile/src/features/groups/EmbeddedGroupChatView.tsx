@@ -1,14 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Platform,
-  RefreshControl,
-  type TextInput,
-  View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-} from 'react-native';
-import { LegendList, type LegendListRef } from '@legendapp/list';
+import { Platform, type TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import type { LegendListRef } from '@legendapp/list';
 import { useIsFocused } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
@@ -31,14 +24,12 @@ import { MobileTextSelectionSheet } from '../../components/selection/MobileTextS
 import { useGroupChatKeyCommands } from './useGroupChatKeyCommands';
 import { useGroupTextSelection } from './useGroupTextSelection';
 import { GroupChatFloatingHeader } from '../../components/group-chat/GroupChatFloatingHeader';
-import { GroupChatMessageRow } from '../../components/group-chat/GroupChatMessageRow';
-import { GroupLiveStreamFooter } from '../../components/group-chat/GroupLiveStreamFooter';
+import { GroupChatMessageList } from '../../components/group-chat/GroupChatMessageList';
 import { groupChatScreenStyles as styles } from '../../components/group-chat/groupChatScreenStyles';
 import { useKeyboardHeight } from '../../components/KeyboardAwareBottomSheet';
 import { MobileChatNavPill } from '../../components/MobileChatNavPill';
 import { MobileScrollToBottomButton } from '../../components/MobileScrollToBottomButton';
 import { useMobileScrollToBottom } from '../../features/chat/useMobileScrollToBottom';
-import { resolveMobileChatTopScrimHeight } from '../../features/bots/mobileChatChromeLayers';
 import { mobileToast, useMobileToastKeyboardAnchor } from '../../components/toast';
 import { useAdaptiveLayout } from '../../components/ResponsiveLayout';
 import { useRemoteActions } from '../../context/RemoteAppContext';
@@ -74,7 +65,6 @@ import {
 } from '../../features/security/aclPermissions';
 import { sendGroupMessageWithRollback } from '../../features/groups/groupSendHelper';
 import { useAutoMarkSessionRead } from '../../features/inbox/useAutoMarkSessionRead';
-import { estimateMobileMessageHeight } from '../../features/bots/initialScrollBottom';
 import { useMobileInitialBottomScroll } from '../../features/chat/useMobileInitialBottomScroll';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../features/bots/sessionSwitchGuard';
 import { useGuardedGroupSessionCreate } from './useGuardedGroupSessionCreate';
@@ -89,10 +79,6 @@ import {
   useRunStreamStore,
 } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
-
-const groupMessageKeyExtractor = (item: MobileGroupMessage) => item.id;
-const groupMessageItemType = (item: MobileGroupMessage) => item.sender.kind;
-const estimateGroupMessageItemSize = (_index: number, item: MobileGroupMessage) => estimateMobileMessageHeight(item);
 
 /** Multi-BOT Group Chat view (virtualized LegendList, live per-member streaming, A2UI, share, and inspector). */
 export interface EmbeddedGroupChatViewProps {
@@ -136,7 +122,6 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
-  const windowHeight = adaptive.height;
   const { language, connectionState, effectiveAcl, hostCapabilities, activeHostId } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
@@ -394,7 +379,7 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     setDraft(`/${cmd.id} `);
   }
 
-  async function handleRefresh() {
+  const handleRefresh = useCallback(async () => {
     if (!decodedId) return;
     setRefreshing(true);
     try {
@@ -402,7 +387,10 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     } finally {
       setRefreshing(false);
     }
-  }
+  }, [activeSessionId, decodedId, loadGroupConversation]);
+  const handleRefreshCb = useCallback(() => {
+    void handleRefresh();
+  }, [handleRefresh]);
 
   async function handleVoiceToggle() {
     const ctrl = voiceCtrlRef.current;
@@ -816,15 +804,6 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     [flashNotice, language, retryGroupMemberRun],
   );
 
-  const centeredColumnStyle = useMemo(
-    () => ({
-      width: '100%' as const,
-      maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
-      alignSelf: 'center' as const,
-    }),
-    [adaptive.isWide, adaptive.readingMaxWidth],
-  );
-
   const handleOpenGroupAttachmentRow = useCallback(
     (att: MobileChatAttachment, uri?: string, siblingImages?: readonly MobileChatAttachment[]) => {
       void handleOpenGroupAttachment(att, uri, siblingImages);
@@ -835,117 +814,9 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
     flashNotice(tMobile(language, 'mobile.bots.readAloudUnavailable'));
   }, [flashNotice, language]);
 
-  const renderMessage = useCallback(
-    ({ item: msg }: { item: MobileGroupMessage }) => {
-      const trackOutline =
-        !msg.streaming && msg.sender.kind === 'bot' && chatNav.getOutlineForMessage(msg.id).length >= 2;
-      return (
-        <View
-          style={centeredColumnStyle}
-          onLayout={!msg.streaming ? (e) => chatNav.onRowLayout(msg.id, e.nativeEvent.layout.height) : undefined}
-        >
-          <GroupChatMessageRow
-            msg={msg}
-            groupChatId={decodedId}
-            groupSessionId={activeSessionId}
-            language={language}
-            writable={writable}
-            allowDownloadAttach={allowDownloadAttach}
-            onCopied={handleCopiedMessage}
-            onShareMessage={handleShareGroupMessage}
-            onShareError={handleShareErrorMessage}
-            shareSelection={groupShare.shareSelection}
-            onQuoteReply={handleQuoteReplyMessage}
-            onQuoteSelection={handleQuoteSelectionMessage}
-            onSelectText={groupSelection.handleOpenSelectTextMessage}
-            onRetryBotReply={handleRetryBotReply}
-            onCancelMemberRun={cancelGroupMemberRun}
-            onDownloadAttachment={downloadAttachment}
-            onResolveImageUri={handleResolveGroupImageUri}
-            onOpenAttachment={handleOpenGroupAttachmentRow}
-            onReadAloudUnavailable={handleReadAloudUnavailable}
-            onSubmitA2ui={submitA2uiAction}
-            trackOutline={trackOutline}
-            onContentTopLayout={chatNav.onContentTopLayout}
-            onHeadingLayout={chatNav.onHeadingLayout}
-            onFoldChange={chatNav.onMessageFoldChange}
-            onOpenPdfCitation={props.onOpenPdfCitation}
-            sessionA2uiBlocks={sessionA2uiBlocks}
-          />
-        </View>
-      );
-    },
-    [
-      activeSessionId,
-      allowDownloadAttach,
-      cancelGroupMemberRun,
-      centeredColumnStyle,
-      chatNav,
-      decodedId,
-      downloadAttachment,
-      groupShare.shareSelection,
-      handleCopiedMessage,
-      props.onOpenPdfCitation,
-      handleOpenGroupAttachmentRow,
-      groupSelection.handleOpenSelectTextMessage,
-      handleReadAloudUnavailable,
-      handleQuoteReplyMessage,
-      handleQuoteSelectionMessage,
-      handleResolveGroupImageUri,
-      handleRetryBotReply,
-      handleShareErrorMessage,
-      handleShareGroupMessage,
-      language,
-      sessionA2uiBlocks,
-      submitA2uiAction,
-      writable,
-    ],
-  );
-
-  const isShowingEmptySlot = Boolean(
-    emptyStateSlot && displayMessages.length === 0 && !liveGroupRunSignature && !activeRoundId,
-  );
+  const hasLiveRun = Boolean(liveGroupRunSignature || activeRoundId);
+  const isShowingEmptySlot = Boolean(emptyStateSlot && displayMessages.length === 0 && !hasLiveRun);
   const showQuickActionsInComposer = Boolean(quickActionsSlot && !isShowingEmptySlot);
-  const listContentContainerStyle = useMemo(
-    () => ({
-      paddingTop: topChromeHeight + 12,
-      paddingBottom: bottomComposerClearance,
-      paddingHorizontal: adaptive.horizontalPadding,
-      ...(isShowingEmptySlot ? { flexGrow: 1, justifyContent: 'center' as const } : {}),
-    }),
-    [adaptive.horizontalPadding, bottomComposerClearance, isShowingEmptySlot, topChromeHeight],
-  );
-
-  const listFooter = useMemo(
-    () => (
-      <View style={centeredColumnStyle}>
-        <GroupLiveStreamFooter
-          groupChatId={decodedId}
-          sessionId={activeSessionId}
-          messages={messages}
-          language={language}
-          readOnly={!writable}
-          onRespondAttention={respondAttention}
-          onLoadFullPayload={getAttentionFullPayload}
-          onCancelAttentionRequest={cancelAttentionRequest}
-          onRespondSwitchOffer={respondSwitchOffer}
-        />
-      </View>
-    ),
-    [
-      activeSessionId,
-      centeredColumnStyle,
-      decodedId,
-      getAttentionFullPayload,
-      cancelAttentionRequest,
-      language,
-      messages,
-      respondAttention,
-      respondSwitchOffer,
-    ],
-  );
-
-  const drawDistance = Math.max(480, Math.round(windowHeight * 1.2));
 
   useGroupChatKeyCommands({
     isFocused,
@@ -965,51 +836,46 @@ export function EmbeddedGroupChatView(props: EmbeddedGroupChatViewProps) {
       <View style={{ flex: 1 }}>
         {rolloverNoticeSlot ? <View style={{ paddingHorizontal: 14, paddingTop: 8 }}>{rolloverNoticeSlot}</View> : null}
         <View style={{ flex: 1, marginBottom: chatKeyboardHeight }}>
-          <LegendList
-            key={initialBottom.listInstanceKey}
-            ref={listRef}
-            data={displayMessages as MobileGroupMessage[]}
-            extraData={groupShare.shareSelection}
-            keyExtractor={groupMessageKeyExtractor}
-            getItemType={groupMessageItemType}
-            renderItem={renderMessage}
-            recycleItems={false}
-            estimatedItemSize={96}
-            getEstimatedItemSize={estimateGroupMessageItemSize}
-            initialScrollIndex={displayMessages.length > 0 ? displayMessages.length - 1 : undefined}
-            drawDistance={drawDistance}
-            maintainScrollAtEnd
-            maintainScrollAtEndThreshold={0.2}
-            maintainVisibleContentPosition
+          <GroupChatMessageList
+            listRef={listRef}
+            listInstanceKey={initialBottom.listInstanceKey}
+            groupChatId={decodedId}
+            groupSessionId={activeSessionId}
+            displayMessages={displayMessages}
+            messages={messages}
+            sessionA2uiBlocks={sessionA2uiBlocks}
+            language={language}
+            writable={writable}
+            allowDownloadAttach={allowDownloadAttach}
+            topChromeHeight={topChromeHeight}
+            bottomComposerClearance={bottomComposerClearance}
+            hasLiveRun={hasLiveRun}
+            refreshing={refreshing}
+            onRefresh={handleRefreshCb}
+            shareSelection={groupShare.shareSelection}
+            chatNav={chatNav}
+            emptyStateSlot={emptyStateSlot}
             onScroll={handleListScroll}
             onScrollBeginDrag={handleListScrollBeginDrag}
             onContentSizeChange={handleListContentSizeChange}
-            scrollEventThrottle={32}
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-            refreshControl={
-              <RefreshControl
-                refreshing={refreshing}
-                onRefresh={() => void handleRefresh()}
-                progressViewOffset={resolveMobileChatTopScrimHeight(topChromeHeight)}
-              />
-            }
-            style={{ flex: 1 }}
-            contentContainerStyle={listContentContainerStyle}
-            ListEmptyComponent={
-              emptyStateSlot && !liveGroupRunSignature && !activeRoundId ? (
-                <View
-                  style={
-                    adaptive.isWide
-                      ? { width: '100%', maxWidth: adaptive.readingMaxWidth, alignSelf: 'center' }
-                      : undefined
-                  }
-                >
-                  {emptyStateSlot}
-                </View>
-              ) : undefined
-            }
-            ListFooterComponent={listFooter}
+            onCopied={handleCopiedMessage}
+            onShareMessage={handleShareGroupMessage}
+            onShareError={handleShareErrorMessage}
+            onQuoteReply={handleQuoteReplyMessage}
+            onQuoteSelection={handleQuoteSelectionMessage}
+            onSelectText={groupSelection.handleOpenSelectTextMessage}
+            onRetryBotReply={handleRetryBotReply}
+            onCancelMemberRun={cancelGroupMemberRun}
+            onDownloadAttachment={downloadAttachment}
+            onResolveImageUri={handleResolveGroupImageUri}
+            onOpenAttachment={handleOpenGroupAttachmentRow}
+            onReadAloudUnavailable={handleReadAloudUnavailable}
+            onSubmitA2ui={submitA2uiAction}
+            onOpenPdfCitation={props.onOpenPdfCitation}
+            onRespondAttention={respondAttention}
+            onLoadFullPayload={getAttentionFullPayload}
+            onCancelAttentionRequest={cancelAttentionRequest}
+            onRespondSwitchOffer={respondSwitchOffer}
           />
         </View>
 

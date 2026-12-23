@@ -660,6 +660,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.sessionId,
       props.shareSelection,
       props.streamingMode,
+      sessionA2uiBlocks,
     ],
   );
 
@@ -795,7 +796,6 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onUpgradeTrusted,
       props.retryingFailedRunId,
       props.sessionId,
-      sessionA2uiBlocks,
     ],
   );
 
