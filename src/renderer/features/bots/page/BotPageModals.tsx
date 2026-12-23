@@ -1,4 +1,4 @@
-import { Show } from 'solid-js';
+import { lazy, Loading as SolidLoading, Show } from 'solid-js';
 import type { ImageAnnotationItem } from '../../../../shared/image-annotation';
 import { go } from '../../../app/navigation';
 import { refreshHostViews } from '../../../app/host';
@@ -8,14 +8,16 @@ import {
   ConversationSharePreviewModal,
   type DesktopConversationShareController,
 } from '../../../shared/execution/ConversationShareOverlay';
-import { TurnDiffModal } from '../../../shared/execution/TurnDiffModal';
 import { Action, Modal } from '../../../ui/components';
 import { CommandButton, ErrorNotice } from '../../../ui/live';
-import { GroupCreateForm } from '../../groups/GroupCreateModal';
 import type { BotGroup } from '../../groups/live-types';
-import { BotEditor, DeleteBotModal } from '../BotEditor';
-import { RewindPreviewModal } from '../RewindPreviewModal';
 import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } from '../live-types';
+
+const TurnDiffModal = lazy(() => import('../../../shared/execution/TurnDiffModal'), { export: 'TurnDiffModal' });
+const GroupCreateForm = lazy(() => import('../../groups/GroupCreateModal'), { export: 'GroupCreateForm' });
+const BotEditor = lazy(() => import('../BotEditor'), { export: 'BotEditor' });
+const DeleteBotModal = lazy(() => import('../BotEditor'), { export: 'DeleteBotModal' });
+const RewindPreviewModal = lazy(() => import('../RewindPreviewModal'), { export: 'RewindPreviewModal' });
 
 export interface BotPageModalsProps {
   bot: Bot;
@@ -55,7 +57,7 @@ export function BotPageModals(props: BotPageModalsProps) {
   const { t } = usePreferences();
 
   return (
-    <>
+    <SolidLoading>
       <Show when={props.previewTarget} keyed>
         {(target) => {
           const isDraft = props.stagedAttachments.some((item) => item.id === target.attachment.id);
@@ -174,6 +176,6 @@ export function BotPageModals(props: BotPageModalsProps) {
       </Show>
 
       <Show when={props.share}>{(controller) => <ConversationSharePreviewModal controller={controller()} />}</Show>
-    </>
+    </SolidLoading>
   );
 }

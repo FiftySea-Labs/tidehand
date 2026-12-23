@@ -8,7 +8,7 @@ import {
   type ModelProtocol,
 } from '../../../shared/provider-presets';
 import { isWizardRuntimeKind, WIZARD_RUNTIME_KINDS, type WizardRuntimeKind } from '../../../shared/runtime-descriptors';
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, lazy, Loading as SolidLoading, Show } from 'solid-js';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
@@ -20,13 +20,14 @@ import { CheckField, ErrorNotice, LiveForm, Loading, SelectField } from '../../u
 import { refreshCatalogBounded } from './catalog-refresh';
 import { ModelPicker, modelLabel } from './ModelPicker';
 import { ModelSettingsHeader } from './ModelSectionTabs';
-import { ProviderDetail } from './ProviderDetail';
-import { ProviderImport } from './ProviderImport';
-import { ProviderWizard } from './ProviderWizard';
 import { RuntimeProgress, createRuntimePreparation } from './RuntimePreparation';
 import { SemanticSearchSettingsSection } from './SemanticSearchSettingsSection';
 import type { ModelConnection, ModelDirectory } from './model-types';
 import { clearActiveSettingsTarget, useActiveSettingsTarget } from './search/anchor';
+
+const ProviderDetail = lazy(() => import('./ProviderDetail'), { export: 'ProviderDetail' });
+const ProviderImport = lazy(() => import('./ProviderImport'), { export: 'ProviderImport' });
+const ProviderWizard = lazy(() => import('./ProviderWizard'), { export: 'ProviderWizard' });
 
 /**
  * Master-detail view for managing model provider connections, accounts, and catalogues.
@@ -369,15 +370,17 @@ export function ModelConnections(_props: { page?: string }) {
               return (
                 <Show when={connection()}>
                   {(conn) => (
-                    <ProviderDetail
-                      connection={conn()}
-                      catalog={catalog.data()!}
-                      onEdit={() => {
-                        setEditorFocusCredential(false);
-                        setEditor(conn());
-                      }}
-                      onAddModel={() => setManual(conn())}
-                    />
+                    <SolidLoading fallback={<Loading active />}>
+                      <ProviderDetail
+                        connection={conn()}
+                        catalog={catalog.data()!}
+                        onEdit={() => {
+                          setEditorFocusCredential(false);
+                          setEditor(conn());
+                        }}
+                        onAddModel={() => setManual(conn())}
+                      />
+                    </SolidLoading>
                   )}
                 </Show>
               );
@@ -387,14 +390,16 @@ export function ModelConnections(_props: { page?: string }) {
       </Show>
       <Show when={importMode()}>
         {(mode) => (
-          <ProviderImport
-            initialMode={mode()}
-            onImported={() => {
-              refreshHostViews();
-              void catalog.refresh();
-            }}
-            onClose={() => setImportMode(null)}
-          />
+          <SolidLoading>
+            <ProviderImport
+              initialMode={mode()}
+              onImported={() => {
+                refreshHostViews();
+                void catalog.refresh();
+              }}
+              onClose={() => setImportMode(null)}
+            />
+          </SolidLoading>
         )}
       </Show>
       <Show when={localServersOpen()}>
@@ -404,17 +409,19 @@ export function ModelConnections(_props: { page?: string }) {
         <SemanticSearchSettingsSection connections={catalog.data()?.connections ?? []} />
       </Show>
       <Show when={adding()}>
-        <ProviderWizard
-          initialKind={addingKind()}
-          onConnected={(connectionId) => {
-            setActive(connectionId);
-            void catalog.refresh();
-          }}
-          onClose={() => {
-            setAdding(false);
-            setAddingKind(undefined);
-          }}
-        />
+        <SolidLoading>
+          <ProviderWizard
+            initialKind={addingKind()}
+            onConnected={(connectionId) => {
+              setActive(connectionId);
+              void catalog.refresh();
+            }}
+            onClose={() => {
+              setAdding(false);
+              setAddingKind(undefined);
+            }}
+          />
+        </SolidLoading>
       </Show>
       <Show when={editor()} keyed>
         {(item) => (

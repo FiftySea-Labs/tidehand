@@ -11,6 +11,7 @@
     ".": "./src/index.ts",
     "./shared": "./src/shared.ts",
     "./desktop": "./src/desktop.ts",
+    "./desktop-lazy": "./src/desktop-lazy.ts",
     "./main": "./src/main.ts",
     "./mobile": "./src/mobile.ts",
     "./errors": "./src/error-mapper.ts",

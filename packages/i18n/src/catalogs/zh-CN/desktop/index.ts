@@ -1,5 +1,5 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopCore } from '../../en/desktop/index';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopCore } from '../../en/desktop/index';
 import { zhCNDesktopBase } from './base';
 import { zhCNDesktopBots } from './bots';
 import { zhCNDesktopExecution } from './execution';
@@ -16,7 +16,7 @@ import { zhCNDesktopSettingsOverview } from './settingsOverview';
 import { zhCNDesktopSettingsRemote } from './settingsRemote';
 import { zhCNDesktopUsage } from './usage';
 
-export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
+export const zhCNDesktopCore: ExactTranslation<typeof enDesktopCore> = {
   'desktop.nav.navigation': '工作区导航',
   'desktop.bots.rewindSummary': {
     other: '将回退此后的 {count} 条消息（共 {turns} 轮对话），并把该条提问回填到输入框以便修改重发。',
@@ -147,7 +147,7 @@ export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
   'desktop.overlay.collapse': '收起',
   'desktop.overlay.highRiskBadge': '高风险',
   'desktop.overlay.noActiveTasks': '当前无活跃任务',
-});
+};
 
 export const zhCNDesktop = {
   ...zhCNDesktopCore,

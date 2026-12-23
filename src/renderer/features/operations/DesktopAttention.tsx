@@ -1,9 +1,5 @@
 import { InboxPage } from './inbox/InboxPage';
-import type { AttentionItem } from './live-types';
-
-export function isPending(item: AttentionItem) {
-  return ['pending', 'waiting'].includes(item.status);
-}
+export { isPending } from './live-types';
 
 /**
  * Desktop Operations Inbox (`/inbox`) entry point.

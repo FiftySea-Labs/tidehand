@@ -60,7 +60,10 @@ test('modularized desktop CSS entrypoints resolve cleanly without dead legacy co
   // Renderer entrypoint must import base.css before App so component stylesheets win cascade order.
   const rendererEntry = readFileSync(resolve(ROOT, 'src/renderer/index.tsx'), 'utf8');
   const baseCssIdx = rendererEntry.indexOf("import './ui/base.css';");
-  const appImportIdx = rendererEntry.indexOf("import { App } from './app/App';");
+  const appImportIdx = Math.max(
+    rendererEntry.indexOf("import('./app/App')"),
+    rendererEntry.indexOf("import { App } from './app/App';"),
+  );
   assert.ok(baseCssIdx !== -1, 'src/renderer/index.tsx must import ./ui/base.css');
   assert.ok(appImportIdx !== -1, 'src/renderer/index.tsx must import App');
   assert.ok(baseCssIdx < appImportIdx, './ui/base.css must be imported before App in src/renderer/index.tsx');

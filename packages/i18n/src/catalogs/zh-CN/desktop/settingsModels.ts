@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopSettingsModels } from '../../en/desktop/settingsModels';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopSettingsModels } from '../../en/desktop/settingsModels';
 
-export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsModels, {
+export const zhCNDesktopSettingsModels: ExactTranslation<typeof enDesktopSettingsModels> = {
   'desktop.settingsModels.acceptNewTasks': '允许接新任务',
   'desktop.settingsModels.acceptsImages': '支持图片输入',
   'desktop.settingsModels.accountAllocation': '账号分配',
@@ -594,4 +594,4 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
     '隐私隔离项目默认不向云端发送嵌入请求，仅在使用本机向量服务时启用语义索引。',
   'desktop.settingsModels.semanticSearchNoProvidersFound': '未检测到运行中的本机嵌入服务。',
   'desktop.settingsModels.semanticSearchPickDetected': '探测到的本机服务',
-});
+};

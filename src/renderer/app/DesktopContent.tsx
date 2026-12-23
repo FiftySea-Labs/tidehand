@@ -1,24 +1,28 @@
-import { FirstVisit } from '../features/onboarding/FirstVisit';
-import { Match, Show, Switch } from 'solid-js';
+import { lazy, Loading as SolidLoading, Match, Show, Switch } from 'solid-js';
 import type { ObjectRef } from '../../shared/host';
 import { BotPage } from '../features/bots/BotPage';
-import { DesktopBotCatalog } from '../features/bots/BotEditor';
 import type { Bot } from '../features/bots/live-types';
-import { GroupChatPage } from '../features/groups/GroupChatPage';
-import type { BotGroup, GroupChat } from '../features/groups/live-types';
-import { DesktopAttention } from '../features/operations/DesktopAttention';
-import { DesktopRuns } from '../features/operations/DesktopRuns';
-import { DesktopSchedules } from '../features/operations/DesktopSchedules';
-import { DesktopLibrary } from '../features/library/DesktopLibrary';
-import { WorkspaceLaunchpad } from '../features/onboarding/WorkspaceLaunchpad';
-import { Settings } from '../features/settings/Settings';
-import { DesktopFlowCatalog, FlowPage } from '../features/flows/FlowPage';
 import type { Flow } from '../features/flows/live-types';
+import type { BotGroup, GroupChat } from '../features/groups/live-types';
 import type { ProjectListItem } from '../features/projects/live-types';
-import { ProjectPage } from '../features/projects/ProjectPage';
 import { ErrorNotice, Loading } from '../ui/live';
 import type { SettingsPage } from './navigation';
 import type { WorkspacePanel } from './workspace/WorkspaceLayout';
+
+const FirstVisit = lazy(() => import('../features/onboarding/FirstVisit'), { export: 'FirstVisit' });
+const DesktopBotCatalog = lazy(() => import('../features/bots/BotEditor'), { export: 'DesktopBotCatalog' });
+const GroupChatPage = lazy(() => import('../features/groups/GroupChatPage'), { export: 'GroupChatPage' });
+const DesktopAttention = lazy(() => import('../features/operations/DesktopAttention'), { export: 'DesktopAttention' });
+const DesktopRuns = lazy(() => import('../features/operations/DesktopRuns'), { export: 'DesktopRuns' });
+const DesktopSchedules = lazy(() => import('../features/operations/DesktopSchedules'), { export: 'DesktopSchedules' });
+const DesktopLibrary = lazy(() => import('../features/library/DesktopLibrary'), { export: 'DesktopLibrary' });
+const WorkspaceLaunchpad = lazy(() => import('../features/onboarding/WorkspaceLaunchpad'), {
+  export: 'WorkspaceLaunchpad',
+});
+const Settings = lazy(() => import('../features/settings/Settings'), { export: 'Settings' });
+const FlowPage = lazy(() => import('../features/flows/FlowPage'), { export: 'FlowPage' });
+const DesktopFlowCatalog = lazy(() => import('../features/flows/FlowPage'), { export: 'DesktopFlowCatalog' });
+const ProjectPage = lazy(() => import('../features/projects/ProjectPage'), { export: 'ProjectPage' });
 
 export function DesktopContent(props: {
   firstVisit?: boolean;
@@ -69,101 +73,117 @@ export function DesktopContent(props: {
     <Switch
       fallback={
         <main id="main-content" class="page-scroll" tabindex={-1}>
-          <Switch>
-            <Match when={props.page === 'bots'}>
+          <SolidLoading
+            fallback={
               <div class="page-query">
-                <Loading active={props.loadingBots} />
-                <ErrorNotice error={props.botsError} onRetry={props.refreshBots} />
-              </div>
-              <Show when={!props.loadingBots}>
-                <DesktopBotCatalog
-                  bots={props.bots}
-                  groupChats={props.groupChats}
-                  canManage={props.canManage}
-                  onNew={() => props.onNew('newBot')}
-                  initial={props.parts[1] === 'archived' ? 'archived' : 'active'}
-                />
-              </Show>
-            </Match>
-            <Match when={props.page === 'flows'}>
-              <div class="page-query">
-                <Loading active={props.loadingFlows} />
-                <ErrorNotice error={props.flowsError} onRetry={props.refreshFlows} />
-              </div>
-              <Show when={!props.loadingFlows}>
-                <DesktopFlowCatalog
-                  flows={props.flows}
-                  onNew={() => props.onNew('newFlow')}
-                  initial={props.parts[1] === 'archived' ? 'archived' : 'active'}
-                />
-              </Show>
-            </Match>
-            <Match when={props.page === 'schedules'}>
-              <DesktopSchedules
-                id={props.parts[1]}
-                newOwner={owner()}
-                weekly={props.parts[4] === 'weekly'}
-                bots={props.bots}
-                flows={props.flows}
-                onNew={() => props.onNew('newSchedule')}
-              />
-            </Match>
-            <Match when={props.page === 'inbox'}>
-              <DesktopAttention remoteActive={props.remoteActive} onClose={props.onCloseInbox} />
-            </Match>
-            <Match when={props.page === 'settings'}>
-              <Settings
-                page={props.setting}
-                subTab={props.parts[2]}
-                botId={props.parts[2] === 'routes' && props.parts[3] !== 'route' ? props.parts[3] : undefined}
-                routeId={props.parts[3] === 'route' ? props.parts[4] : undefined}
-                desktop
-              />
-            </Match>
-            <Match when={props.firstVisit}>
-              <FirstVisit
-                onNew={props.onNew}
-                onConnectHost={props.onConnectRemoteHost}
-                onFinish={props.onFinishIntro}
-              />
-            </Match>
-            <Match when={props.firstVisitPending}>
-              <section class="empty-home">
                 <Loading active />
-              </section>
-            </Match>
-            <Match when={true}>
-              <section class="empty-home">
-                <Loading active={props.loadingBots} />
-                <ErrorNotice error={props.botsError} onRetry={props.refreshBots} />
+              </div>
+            }
+          >
+            <Switch>
+              <Match when={props.page === 'bots'}>
+                <div class="page-query">
+                  <Loading active={props.loadingBots} />
+                  <ErrorNotice error={props.botsError} onRetry={props.refreshBots} />
+                </div>
                 <Show when={!props.loadingBots}>
-                  <WorkspaceLaunchpad
-                    desktop
-                    remoteActive={props.remoteActive}
-                    onNewManualBot={() => props.onNew('newBot')}
-                    onNewManualFlow={() => props.onNew('newFlow')}
-                    onConnectRemoteHost={props.onConnectRemoteHost}
+                  <DesktopBotCatalog
+                    bots={props.bots}
+                    groupChats={props.groupChats}
+                    canManage={props.canManage}
+                    onNew={() => props.onNew('newBot')}
+                    initial={props.parts[1] === 'archived' ? 'archived' : 'active'}
                   />
                 </Show>
-              </section>
-            </Match>
-          </Switch>
+              </Match>
+              <Match when={props.page === 'flows'}>
+                <div class="page-query">
+                  <Loading active={props.loadingFlows} />
+                  <ErrorNotice error={props.flowsError} onRetry={props.refreshFlows} />
+                </div>
+                <Show when={!props.loadingFlows}>
+                  <DesktopFlowCatalog
+                    flows={props.flows}
+                    onNew={() => props.onNew('newFlow')}
+                    initial={props.parts[1] === 'archived' ? 'archived' : 'active'}
+                  />
+                </Show>
+              </Match>
+              <Match when={props.page === 'schedules'}>
+                <DesktopSchedules
+                  id={props.parts[1]}
+                  newOwner={owner()}
+                  weekly={props.parts[4] === 'weekly'}
+                  bots={props.bots}
+                  flows={props.flows}
+                  onNew={() => props.onNew('newSchedule')}
+                />
+              </Match>
+              <Match when={props.page === 'inbox'}>
+                <DesktopAttention remoteActive={props.remoteActive} onClose={props.onCloseInbox} />
+              </Match>
+              <Match when={props.page === 'settings'}>
+                <Settings
+                  page={props.setting}
+                  subTab={props.parts[2]}
+                  botId={props.parts[2] === 'routes' && props.parts[3] !== 'route' ? props.parts[3] : undefined}
+                  routeId={props.parts[3] === 'route' ? props.parts[4] : undefined}
+                  desktop
+                />
+              </Match>
+              <Match when={props.firstVisit}>
+                <FirstVisit
+                  onNew={props.onNew}
+                  onConnectHost={props.onConnectRemoteHost}
+                  onFinish={props.onFinishIntro}
+                />
+              </Match>
+              <Match when={props.firstVisitPending}>
+                <section class="empty-home">
+                  <Loading active />
+                </section>
+              </Match>
+              <Match when={true}>
+                <section class="empty-home">
+                  <Loading active={props.loadingBots} />
+                  <ErrorNotice error={props.botsError} onRetry={props.refreshBots} />
+                  <Show when={!props.loadingBots}>
+                    <WorkspaceLaunchpad
+                      desktop
+                      remoteActive={props.remoteActive}
+                      onNewManualBot={() => props.onNew('newBot')}
+                      onNewManualFlow={() => props.onNew('newFlow')}
+                      onConnectRemoteHost={props.onConnectRemoteHost}
+                    />
+                  </Show>
+                </section>
+              </Match>
+            </Switch>
+          </SolidLoading>
         </main>
       }
     >
       <Match when={project()?.id} keyed>
         {(id) => (
-          <ProjectPage
-            project={props.projects.find((value) => value.id === id)!}
-            projects={props.projects}
-            bots={props.bots}
-            groupChats={props.groupChats}
-            flows={props.flows}
-            canManage={props.canManage !== false}
-            isGlobalSidebarCollapsed={props.isGlobalSidebarCollapsed}
-            setGlobalSidebarCollapsed={props.setGlobalSidebarCollapsed}
-            onCollapseGlobalSidebar={props.onCollapseGlobalSidebar}
-          />
+          <SolidLoading
+            fallback={
+              <section class="empty-home">
+                <Loading active />
+              </section>
+            }
+          >
+            <ProjectPage
+              project={props.projects.find((value) => value.id === id)!}
+              projects={props.projects}
+              bots={props.bots}
+              groupChats={props.groupChats}
+              flows={props.flows}
+              canManage={props.canManage !== false}
+              isGlobalSidebarCollapsed={props.isGlobalSidebarCollapsed}
+              setGlobalSidebarCollapsed={props.setGlobalSidebarCollapsed}
+              onCollapseGlobalSidebar={props.onCollapseGlobalSidebar}
+            />
+          </SolidLoading>
         )}
       </Match>
       <Match when={bot()?.id} keyed>
@@ -178,36 +198,68 @@ export function DesktopContent(props: {
       </Match>
       <Match when={groupChat()?.id} keyed>
         {(id) => (
-          <GroupChatPage
-            groupChat={props.groupChats.find((value) => value.id === id)!}
-            sessionId={props.parts[2]}
-            allBots={props.bots}
-            botGroups={props.botGroups}
-            projects={props.projects}
-            canManage={props.canManage !== false}
-            panel={props.panel}
-          />
+          <SolidLoading
+            fallback={
+              <section class="empty-home">
+                <Loading active />
+              </section>
+            }
+          >
+            <GroupChatPage
+              groupChat={props.groupChats.find((value) => value.id === id)!}
+              sessionId={props.parts[2]}
+              allBots={props.bots}
+              botGroups={props.botGroups}
+              projects={props.projects}
+              canManage={props.canManage !== false}
+              panel={props.panel}
+            />
+          </SolidLoading>
         )}
       </Match>
       <Match when={props.page === 'runs'}>
         <main id="main-content" class="runs-shell-main" tabindex={-1}>
-          <DesktopRuns runId={props.parts[1]} bots={props.bots} flows={props.flows} />
+          <SolidLoading
+            fallback={
+              <div class="page-query">
+                <Loading active />
+              </div>
+            }
+          >
+            <DesktopRuns runId={props.parts[1]} bots={props.bots} flows={props.flows} />
+          </SolidLoading>
         </main>
       </Match>
       <Match when={flow()?.id} keyed>
         {(id) => (
-          <FlowPage
-            flow={props.flows.find((value) => value.id === id)!}
-            panel={props.panel}
-            remoteActive={props.remoteActive}
-            runId={props.parts[2] === 'runs' ? props.parts[3] : undefined}
-            reuseRunId={props.parts[2] === 'reuse' ? props.parts[3] : undefined}
-          />
+          <SolidLoading
+            fallback={
+              <section class="empty-home">
+                <Loading active />
+              </section>
+            }
+          >
+            <FlowPage
+              flow={props.flows.find((value) => value.id === id)!}
+              panel={props.panel}
+              remoteActive={props.remoteActive}
+              runId={props.parts[2] === 'runs' ? props.parts[3] : undefined}
+              reuseRunId={props.parts[2] === 'reuse' ? props.parts[3] : undefined}
+            />
+          </SolidLoading>
         )}
       </Match>
       <Match when={props.page === 'library'}>
         <main id="main-content" class="library-page-host" tabindex={-1}>
-          <DesktopLibrary itemId={props.parts[1]} bots={props.bots} />
+          <SolidLoading
+            fallback={
+              <div class="page-query">
+                <Loading active />
+              </div>
+            }
+          >
+            <DesktopLibrary itemId={props.parts[1]} bots={props.bots} />
+          </SolidLoading>
         </main>
       </Match>
     </Switch>

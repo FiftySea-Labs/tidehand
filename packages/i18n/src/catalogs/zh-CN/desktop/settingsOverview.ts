@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopSettingsOverview } from '../../en/desktop/settingsOverview';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopSettingsOverview } from '../../en/desktop/settingsOverview';
 
-export const zhCNDesktopSettingsOverview = defineTranslation(enDesktopSettingsOverview, {
+export const zhCNDesktopSettingsOverview: ExactTranslation<typeof enDesktopSettingsOverview> = {
   'desktop.settingsOverview.title': '概览',
   'desktop.settingsOverview.refreshHealth': '刷新状态',
   'desktop.settingsOverview.allHealthy': '所有模型、渠道与运行环境状态正常',
@@ -183,4 +183,4 @@ export const zhCNDesktopSettingsOverview = defineTranslation(enDesktopSettingsOv
   'desktop.search.synonyms.updates': '更新,升级,版本,关于,发行版,测试版,稳定版,检查更新',
   'desktop.search.synonyms.voice': '语音,听写,麦克风,语音输入,转写,音频',
   'desktop.search.synonyms.notifications': '通知,提醒,提示音,静音,铃声,勿扰,摘要',
-});
+};

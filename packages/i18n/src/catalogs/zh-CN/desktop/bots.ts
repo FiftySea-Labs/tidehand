@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopBots } from '../../en/desktop/bots';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopBots } from '../../en/desktop/bots';
 
-export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
+export const zhCNDesktopBots: ExactTranslation<typeof enDesktopBots> = {
   'desktop.bots.activeRunSAreStill': '当前仍有 {activeRunCount} 项进行中的运行，请先停止后再删除。',
   'desktop.bots.addPrompt': '+ 添加开场白',
   'desktop.bots.alsoDeleteTidehandDefaultIsolated': '同时删除搭把手默认隔离工作区文件夹',
@@ -462,4 +462,4 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.memoryPrivateToast': '已设为仅自己可见',
   'desktop.bots.groupRoundCappedSteps': '按序接力已达 {maxHops} 步上限，自动停止。',
   'desktop.bots.groupRoundCappedQuota': '已达到使用配额上限，按序接力自动停止。',
-});
+};

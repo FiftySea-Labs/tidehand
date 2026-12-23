@@ -14,7 +14,7 @@ import { createHostAction, createHostQuery, invoke, refreshHostViews, requestId 
 import { useRemoteContext } from '../../app/remote-context';
 import type { Bot } from '../../features/bots/live-types';
 import type { Flow } from '../../features/flows/live-types';
-import { isPending } from '../../features/operations/DesktopAttention';
+import { isPending } from '../../features/operations/live-types';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';

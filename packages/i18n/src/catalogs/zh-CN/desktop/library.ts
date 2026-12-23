@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopLibrary } from '../../en/desktop/library';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopLibrary } from '../../en/desktop/library';
 
-export const zhCNDesktopLibrary = defineTranslation(enDesktopLibrary, {
+export const zhCNDesktopLibrary: ExactTranslation<typeof enDesktopLibrary> = {
   'desktop.library.title': '资料库',
   'desktop.library.countItems': { other: '{count} 项' },
   'desktop.library.searchPlaceholder': '搜索文件名、助手或流程…',
@@ -84,4 +84,4 @@ export const zhCNDesktopLibrary = defineTranslation(enDesktopLibrary, {
   'desktop.library.optionalPromptPlaceholder': '例如：基于这份数据总结核心异常指标…',
   'desktop.library.sendConfirm': '挂载并前往',
   'desktop.library.noActiveBots': '请先创建一个使用中的助手。',
-});
+};

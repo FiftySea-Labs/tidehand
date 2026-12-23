@@ -6,6 +6,11 @@ import solid from '@solidjs/vite-plugin';
 import { build } from 'vite';
 import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
 import { buildMacosPermissionsAddon } from './build-macos-permissions.mjs';
+import {
+  createRendererResolveOptions,
+  createRendererRolldownOptions,
+  stripLegacyKatexFontsPlugin,
+} from './vite-renderer-plugins.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
@@ -67,7 +72,7 @@ export async function buildMainAndPreload(mode = 'production') {
   };
   const commonBuild = {
     sourcemap: mode === 'development' ? true : hiddenSourcemaps ? 'hidden' : false,
-    minify: false,
+    minify: mode === 'production',
     emptyOutDir: false,
     target: 'node24',
     rollupOptions: {
@@ -222,12 +227,13 @@ export async function buildRenderer(mode = 'production') {
     configFile: false,
     logLevel: 'warn',
     define: createViteBuildDefines(buildInfo),
-    plugins: [solid()],
-    optimizeDeps: { exclude: ['solid-recharts'] },
+    plugins: [stripLegacyKatexFontsPlugin(), solid()],
+    resolve: createRendererResolveOptions(root),
     build: {
       outDir: 'out/renderer',
       emptyOutDir: true,
       sourcemap: mode === 'development' ? true : hiddenSourcemaps ? 'hidden' : false,
+      rolldownOptions: createRendererRolldownOptions(),
     },
   });
 

@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopOnboarding } from '../../en/desktop/onboarding';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopOnboarding } from '../../en/desktop/onboarding';
 
-export const zhCNDesktopOnboarding = defineTranslation(enDesktopOnboarding, {
+export const zhCNDesktopOnboarding: ExactTranslation<typeof enDesktopOnboarding> = {
   'desktop.onboarding.firstWeeklyName': '工作周报',
   'desktop.onboarding.firstWeeklyInstruction':
     '根据本对话里本周的工作记录整理一份周报，列出本周进展和下周计划。缺少记录时，请提醒我补充。',
@@ -179,4 +179,4 @@ export const zhCNDesktopOnboarding = defineTranslation(enDesktopOnboarding, {
   'desktop.onboarding.claudeSetupTokenCopyCmd': '复制命令',
   'desktop.onboarding.claudeSetupTokenPlaceholder': '粘贴 claude setup-token 生成的凭据',
   'desktop.onboarding.claudeSetupTokenConnectBtn': '使用长效凭据连接',
-});
+};

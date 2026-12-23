@@ -1,7 +1,7 @@
-import { defineTranslation } from '../../../message';
-import { enDesktopNav } from '../../en/desktop/nav';
+import type { ExactTranslation } from '../../../message';
+import type { enDesktopNav } from '../../en/desktop/nav';
 
-export const zhCNDesktopNav = defineTranslation(enDesktopNav, {
+export const zhCNDesktopNav: ExactTranslation<typeof enDesktopNav> = {
   'desktop.nav.activeRunSAreStill': '当前仍有 {activeRunCount} 项进行中的群回复，请先停止后再删除。',
   'desktop.nav.add': '加入',
   'desktop.nav.addABot': '添加助手成员…',
@@ -146,4 +146,4 @@ export const zhCNDesktopNav = defineTranslation(enDesktopNav, {
   'desktop.nav.handedOffFromStep': '接力自 @{name} · 第 {step}/{total} 步',
   'desktop.nav.handoffStep': '第 {step}/{total} 步',
   'desktop.nav.sequentialStop': '停止',
-});
+};

@@ -14,6 +14,7 @@ import {
   resolveLocale,
 } from './index';
 import { enDesktopCatalog, translateForDesktop, zhCNDesktopCatalog } from './desktop';
+import { getLoadedDesktopTranslator, hasLoadedDesktopLocale, loadDesktopLocale } from './desktop-lazy';
 import { enMainCatalog, translateForMain, zhCNMainCatalog } from './main';
 import { enMobileCatalog, translateForMobile, zhCNMobileCatalog } from './mobile';
 import { enSharedCatalog, translateForShared, zhCNSharedCatalog } from './shared';
@@ -190,4 +191,22 @@ test('surface catalogs maintain exact en/zh-CN key parity and isolation', () => 
   assert.equal(translateForMain('zh-CN')('main.menu.quit'), '退出搭把手');
   assert.equal(translateForDesktop('en')('desktop.nav.navigation'), 'Workspace navigation');
   assert.equal(translateForMobile('zh-CN')('mobile.tabs.inbox'), '待处理');
+});
+
+test('lazy desktop locale loader dynamically loads en and zh-CN with full parity', async () => {
+  const tEn = await loadDesktopLocale('en');
+  assert.equal(hasLoadedDesktopLocale('en'), true);
+  assert.equal(getLoadedDesktopTranslator('en'), tEn);
+  assert.equal(tEn('desktop.nav.navigation'), translateForDesktop('en')('desktop.nav.navigation'));
+  assert.equal(tEn('common.appName'), translateForDesktop('en')('common.appName'));
+
+  const tZh = await loadDesktopLocale('zh-CN');
+  assert.equal(hasLoadedDesktopLocale('zh-CN'), true);
+  assert.equal(getLoadedDesktopTranslator('zh-CN'), tZh);
+  assert.equal(tZh('desktop.nav.navigation'), translateForDesktop('zh-CN')('desktop.nav.navigation'));
+  assert.equal(tZh('common.appName'), translateForDesktop('zh-CN')('common.appName'));
+  assert.equal(
+    tZh('desktop.execution.stepsCount', { count: 3 }),
+    translateForDesktop('zh-CN')('desktop.execution.stepsCount', { count: 3 }),
+  );
 });

@@ -4,6 +4,7 @@ import solid from '@solidjs/vite-plugin';
 import { createServer } from 'vite';
 import { buildMainAndPreload } from './build-desktop.mjs';
 import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
+import { createRendererResolveOptions, stripLegacyKatexFontsPlugin } from './vite-renderer-plugins.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const buildInfo = resolveBuildInfo({ rootDir: root });
@@ -15,8 +16,8 @@ const server = await createServer({
   base: './',
   configFile: false,
   define: createViteBuildDefines(buildInfo),
-  plugins: [solid()],
-  optimizeDeps: { exclude: ['solid-recharts'] },
+  plugins: [stripLegacyKatexFontsPlugin(), solid()],
+  resolve: createRendererResolveOptions(root),
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
 });
 await server.listen();

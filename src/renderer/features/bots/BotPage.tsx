@@ -1,5 +1,5 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, lazy, Loading as SolidLoading, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import {
@@ -65,8 +65,8 @@ import { isWorkspaceMentionDrag, readWorkspaceMentionFromDrop } from './files/fi
 import { useBotInspectorDeepLinkEffect } from './page/bot-inspector-links';
 import { BotPageModals } from './page/BotPageModals';
 import { BotTranscriptBody, type BotTranscriptVirtualHandle } from './page/BotTranscriptBody';
+import { BotTerminalHost } from './page/BotTerminalHost';
 import { BotWorkspaceHeaderActions } from './page/BotWorkspaceHeaderActions';
-import { WorkspaceTerminalPane } from '../terminal/WorkspaceTerminalPane';
 import { createBotConversationShare, findStoppableSessionRun } from './page/createBotConversationShare';
 import {
   beginSplitPaneResize,
@@ -88,7 +88,6 @@ import {
 } from './page/older-pages-reclaim';
 import { BOT_SEND_REFRESH_SCOPES, createBotOptimisticSend } from './page/createBotOptimisticSend';
 import { createBotConversationQueries } from './page/remote-bot-open';
-import { SecondarySessionPane } from './SecondarySessionPane';
 import { BotHeaderSessionCluster } from './page/BotHeaderSessionCluster';
 import type { SideQuestionEntry } from './SideQuestionView';
 import { consumeBotDraft } from '../../shared/execution/run-detail/run-detail-utils';
@@ -105,6 +104,8 @@ import type {
 } from './live-types';
 import '../../shared/execution/execution.css';
 import './bots.css';
+
+const SecondarySessionPane = lazy(() => import('./SecondarySessionPane'), { export: 'SecondarySessionPane' });
 
 export function BotPage(props: BotPageProps) {
   const { t, language } = usePreferences();
@@ -1033,10 +1034,10 @@ export function BotPage(props: BotPageProps) {
         pending={action.pending() || burningAnnotations()}
         error={optimisticSend.sendError() ?? action.error() ?? compactAction.error()}
       />
-      <WorkspaceTerminalPane
+      <BotTerminalHost
         botId={props.bot.id}
         workspacePath={props.bot.workspacePath}
-        open={terminalOpen() && !remote.isRemote()}
+        open={terminalOpen()}
         remoteActive={remote.isRemote()}
         onClose={() => setTerminalOpen(false)}
       />
@@ -1368,30 +1369,32 @@ export function BotPage(props: BotPageProps) {
                 aria-label={t('desktop.bots.resizeSplitPanes')}
                 onPointerDown={startSplitResize}
               />
-              <SecondarySessionPane
-                bot={props.bot}
-                botsById={botsById()}
-                sessionId={secondarySessionId()!}
-                primarySessionId={selected()}
-                sessions={sessions.data() ?? []}
-                runs={mergedBotRuns()}
-                models={models.data()}
-                focused={focusedPane() === 'secondary'}
-                onFocus={() => setFocusedPane('secondary')}
-                onSelectSession={(nextId) => {
-                  if (nextId === selected()) return;
-                  setSecondarySessionId(nextId);
-                }}
-                onSwapWithPrimary={swapSplitPanes}
-                onClose={() => {
-                  setSecondarySessionId(undefined);
-                  setFocusedPane('primary');
-                }}
-                onPreviewAttachment={(att, annotate) => setPreviewTarget({ attachment: att, annotate })}
-                onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
-                onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
-                onNotice={showNotice}
-              />
+              <SolidLoading>
+                <SecondarySessionPane
+                  bot={props.bot}
+                  botsById={botsById()}
+                  sessionId={secondarySessionId()!}
+                  primarySessionId={selected()}
+                  sessions={sessions.data() ?? []}
+                  runs={mergedBotRuns()}
+                  models={models.data()}
+                  focused={focusedPane() === 'secondary'}
+                  onFocus={() => setFocusedPane('secondary')}
+                  onSelectSession={(nextId) => {
+                    if (nextId === selected()) return;
+                    setSecondarySessionId(nextId);
+                  }}
+                  onSwapWithPrimary={swapSplitPanes}
+                  onClose={() => {
+                    setSecondarySessionId(undefined);
+                    setFocusedPane('primary');
+                  }}
+                  onPreviewAttachment={(att, annotate) => setPreviewTarget({ attachment: att, annotate })}
+                  onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
+                  onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
+                  onNotice={showNotice}
+                />
+              </SolidLoading>
             </div>
           </Show>
         </WorkspaceLayout>

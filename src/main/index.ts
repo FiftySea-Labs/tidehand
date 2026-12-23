@@ -798,6 +798,7 @@ async function startDesktopApp() {
       host = createDesktopHost(
         root,
         {
+          deferWatchers: true,
           appearance,
           getNotificationIconPath: () => appIconController?.getCurrentIconPath(),
           isAppLocked: () => workbench.isAppLocked(),
@@ -1009,49 +1010,6 @@ async function startDesktopApp() {
       notifyRenderer({ hostContextChanged: true });
     },
   });
-  remoteClients.start();
-
-  const trayIconPaths =
-    process.platform === 'darwin'
-      ? [
-          join(process.resourcesPath, 'tray', 'trayTemplate.png'),
-          join(__dirname, '..', '..', 'build', 'icons', 'tray', 'trayTemplate.png'),
-          join(process.cwd(), 'build', 'icons', 'tray', 'trayTemplate.png'),
-          join(process.resourcesPath, 'tidehand.png'),
-          join(__dirname, '..', '..', 'public', 'tidehand.png'),
-        ]
-      : [
-          join(process.resourcesPath, 'tray', 'tray.png'),
-          join(__dirname, '..', '..', 'build', 'icons', 'tray', 'tray.png'),
-          join(process.cwd(), 'build', 'icons', 'tray', 'tray.png'),
-          join(process.resourcesPath, 'tidehand.png'),
-          join(__dirname, '..', '..', 'public', 'tidehand.png'),
-        ];
-
-  tray = createDesktopTray({
-    iconPaths: trayIconPaths,
-    onOpen: () => openPath('home'),
-    onToggleSchedules: () => {
-      if (workbench.isAppLocked()) {
-        ensureAndFocusMainWindow();
-        return;
-      }
-      if (!host) return;
-      if (host.isAwake()) host.pause();
-      else host.resume();
-      syncTrayState();
-    },
-    onCheckUpdates: () => {
-      if (workbench.isAppLocked()) {
-        ensureAndFocusMainWindow();
-        return;
-      }
-      openPath('settings/updates');
-      void host?.updates.checkForUpdates();
-    },
-    onQuit: () => app.quit(),
-  });
-  syncTrayState();
 
   wakeCoordinator = createDesktopWakeCoordinator({
     getHost: () => host,
@@ -1086,15 +1044,9 @@ async function startDesktopApp() {
 
   workbench.startAppLock();
   createWindow();
-  workbench.startOverlays();
   startAttempts.markFinished();
   const desktopReadyMs = Date.now() - startupStartedAt;
-  host.diagnostics.trace.record({
-    category: 'startup',
-    name: 'desktop.ready',
-    durationMs: desktopReadyMs,
-    ok: true,
-  });
+  host.diagnostics.trace.record({ category: 'startup', name: 'desktop.ready', durationMs: desktopReadyMs, ok: true });
   host.telemetry.recordEvent(
     buildStartupHealthEvent({
       startKind: 'cold',
@@ -1102,11 +1054,61 @@ async function startDesktopApp() {
       rosetta: host.diagnostics.getState().rosettaTranslated,
     }),
   );
-  host.updates.startBackgroundPolling();
-  idleUpdateTimer = setInterval(() => {
-    void host?.updates.maybeInstallOnIdle().catch(() => {});
-  }, 60_000);
-  idleUpdateTimer.unref?.();
+
+  // Defer non-window-blocking subsystems until after the main window has been created and begins loading.
+  setImmediate(() => {
+    if (quitting) return;
+    host?.startWatchers();
+    remoteClients?.start();
+    const trayIconPaths =
+      process.platform === 'darwin'
+        ? [
+            join(process.resourcesPath, 'tray', 'trayTemplate.png'),
+            join(__dirname, '..', '..', 'build', 'icons', 'tray', 'trayTemplate.png'),
+            join(process.cwd(), 'build', 'icons', 'tray', 'trayTemplate.png'),
+            join(process.resourcesPath, 'tidehand.png'),
+            join(__dirname, '..', '..', 'public', 'tidehand.png'),
+          ]
+        : [
+            join(process.resourcesPath, 'tray', 'tray.png'),
+            join(__dirname, '..', '..', 'build', 'icons', 'tray', 'tray.png'),
+            join(process.cwd(), 'build', 'icons', 'tray', 'tray.png'),
+            join(process.resourcesPath, 'tidehand.png'),
+            join(__dirname, '..', '..', 'public', 'tidehand.png'),
+          ];
+    tray = createDesktopTray({
+      iconPaths: trayIconPaths,
+      onOpen: () => openPath('home'),
+      onToggleSchedules: () => {
+        if (workbench.isAppLocked()) {
+          ensureAndFocusMainWindow();
+          return;
+        }
+        if (!host) return;
+        if (host.isAwake()) host.pause();
+        else host.resume();
+        syncTrayState();
+      },
+      onCheckUpdates: () => {
+        if (workbench.isAppLocked()) {
+          ensureAndFocusMainWindow();
+          return;
+        }
+        openPath('settings/updates');
+        void host?.updates.checkForUpdates();
+      },
+      onQuit: () => app.quit(),
+    });
+    syncTrayState();
+    workbench.startOverlays();
+    host?.updates.startBackgroundPolling();
+    idleUpdateTimer = setInterval(() => {
+      void host?.updates.maybeInstallOnIdle().catch(() => {
+        // Ignore idle update check failures; next interval retries.
+      });
+    }, 60_000);
+    idleUpdateTimer.unref?.();
+  });
 
   nativeTheme.on('updated', () => {
     syncNativeThemeAndWindow();

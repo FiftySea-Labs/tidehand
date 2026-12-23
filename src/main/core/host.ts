@@ -158,6 +158,7 @@ export type CoreHostAdapters = {
   onBehaviorChange?: (behavior: DesktopBehavior) => void;
   onShortcutsChange?: (shortcuts: ShortcutOverrides) => void;
   onStatusIslandChange?: (enabled: boolean) => void;
+  deferWatchers?: boolean;
   onBotDeleted?: (botId: string) => void;
   onLanguageChange?: (language: 'en' | 'zh-CN') => void;
   onLocalRunEvent?: (event: LocalRuntimeRunEvent) => void;
@@ -915,7 +916,7 @@ export function createCoreHost(
       sendBriefingPush: (p) => remotePush.onRunSettled({ ...p, quietHours: settings.getQuietHours() }),
     }),
   });
-  domains.startWatchers?.();
+  if (!adapters.deferWatchers) domains.startWatchers?.();
 
   const sysPerms = createHostSystemPermissionsBridge({
     platform,
@@ -1164,6 +1165,7 @@ export function createCoreHost(
       };
     },
     isAwake: () => awake,
+    startWatchers: () => domains.startWatchers?.(),
     getRelayProxyMode: () => remoteService.devices.getSettings().relayProxyMode ?? 'auto',
     prepareModels: () => models.prepareConfiguredRuntimes?.(),
     setBrowserDockHostWindow: (win: Electron.BrowserWindow | null) => domains.setBrowserDockHostWindow?.(win),

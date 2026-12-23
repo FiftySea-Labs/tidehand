@@ -1,4 +1,14 @@
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  Loading as SolidLoading,
+  Match,
+  Show,
+  Switch,
+} from 'solid-js';
 import { invoke, refreshHostViews } from '../../app/host';
 import { setQueryCacheHostScope } from '../../app/query-cache';
 import { href, settingsItems, type SettingsPage } from '../../app/navigation';
@@ -7,33 +17,36 @@ import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } fro
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, KeyValues, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { Loading } from '../../ui/live';
 import { SectionErrorBoundary } from '../../ui/SectionErrorBoundary';
-import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings';
 import { splitHighlightSegments } from '../search/engine';
-import { UsageSettings } from '../usage/UsageSettings';
-import { AppearanceSettings } from './AppearanceSettings';
-import { ChannelSettings } from './ChannelSettings';
-import { DataBackupSettings } from './DataBackupSettings';
-import { DesktopNotifications } from './DesktopPreferences';
-import { DictationSettings } from './DictationSettings';
-import { GeneralSettings } from './GeneralSettings';
-import { McpSettings } from './McpSettings';
-import { ModelConnections } from './ModelConnections';
-import { ModelRoutes } from './ModelRoutes';
-import { ModelRuntimes } from './ModelRuntimes';
-import { SettingsOverview } from './overview/SettingsOverview';
-import { PermissionSettings } from './PermissionSettings';
-import { RemoteSettings } from './RemoteSettings';
 import { createSettingsTargetAnchor, navigateToSetting, syncSettingsTargetFromHash } from './search/anchor';
 import { buildSettingSearchDocuments, type SettingSearchMatch, searchSettingDocuments } from './search/matcher';
 import { isPinyinMatcherReady, preloadPinyinMatcher } from './search/pinyin';
 import type { SettingsSearchRuntimeContext } from './search/types';
-import { SetupForm, type SetupKind } from './SetupForm';
-import { ShortcutsSettings } from './ShortcutsSettings';
-import { SkillSettings } from './SkillSettings';
-import { UpdatesAboutSettings } from './UpdatesAboutSettings';
+import type { SetupKind } from './SetupForm';
 import './settings.css';
 import './settings-overview.css';
+
+const DiagnosticsSettings = lazy(() => import('../diagnostics/DiagnosticsSettings'), { export: 'DiagnosticsSettings' });
+const UsageSettings = lazy(() => import('../usage/UsageSettings'), { export: 'UsageSettings' });
+const AppearanceSettings = lazy(() => import('./AppearanceSettings'), { export: 'AppearanceSettings' });
+const ChannelSettings = lazy(() => import('./ChannelSettings'), { export: 'ChannelSettings' });
+const DataBackupSettings = lazy(() => import('./DataBackupSettings'), { export: 'DataBackupSettings' });
+const DesktopNotifications = lazy(() => import('./DesktopPreferences'), { export: 'DesktopNotifications' });
+const DictationSettings = lazy(() => import('./DictationSettings'), { export: 'DictationSettings' });
+const GeneralSettings = lazy(() => import('./GeneralSettings'), { export: 'GeneralSettings' });
+const McpSettings = lazy(() => import('./McpSettings'), { export: 'McpSettings' });
+const ModelConnections = lazy(() => import('./ModelConnections'), { export: 'ModelConnections' });
+const ModelRoutes = lazy(() => import('./ModelRoutes'), { export: 'ModelRoutes' });
+const ModelRuntimes = lazy(() => import('./ModelRuntimes'), { export: 'ModelRuntimes' });
+const SettingsOverview = lazy(() => import('./overview/SettingsOverview'), { export: 'SettingsOverview' });
+const PermissionSettings = lazy(() => import('./PermissionSettings'), { export: 'PermissionSettings' });
+const RemoteSettings = lazy(() => import('./RemoteSettings'), { export: 'RemoteSettings' });
+const SetupForm = lazy(() => import('./SetupForm'), { export: 'SetupForm' });
+const ShortcutsSettings = lazy(() => import('./ShortcutsSettings'), { export: 'ShortcutsSettings' });
+const SkillSettings = lazy(() => import('./SkillSettings'), { export: 'SkillSettings' });
+const UpdatesAboutSettings = lazy(() => import('./UpdatesAboutSettings'), { export: 'UpdatesAboutSettings' });
 
 const setup = {
   models: { title: 'desktop.base.addConnection', empty: 'desktop.base.noConnections', icon: 'link' },
@@ -311,135 +324,137 @@ export function Settings(props: {
           <Show when={props.page} keyed>
             {(activePage) => (
               <SectionErrorBoundary scope={`settings:${activePage}`} showOverviewLink={activePage !== 'overview'}>
-                <Switch>
-                  <Match when={activePage === 'overview'}>
-                    <SettingsOverview desktop={props.desktop} />
-                  </Match>
-                  <Match when={activePage === 'general'}>
-                    <GeneralSettings desktop={props.desktop} />
-                  </Match>
-                  <Match when={activePage === 'appearance'}>
-                    <AppearanceSettings />
-                  </Match>
-                  <Match when={activePage === 'notifications'}>
-                    <Show when={props.desktop} fallback={<NotificationSettings />}>
-                      <DesktopNotifications />
-                    </Show>
-                  </Match>
-                  <Match when={activePage === 'shortcuts'}>
-                    <ShortcutsSettings desktop={props.desktop} />
-                  </Match>
-                  <Match when={activePage === 'data'}>
-                    <DataBackupSettings desktop={props.desktop} />
-                  </Match>
-                  <Match when={activePage === 'updates'}>
-                    <UpdatesAboutSettings desktop={props.desktop} />
-                  </Match>
-                  <Match when={activePage === 'diagnostics'}>
-                    <DiagnosticsSettings desktop={props.desktop} />
-                  </Match>
-                  <Match when={activePage === 'models' || activePage === 'routes' || activePage === 'runtimes'}>
-                    <Show
-                      when={props.desktop}
-                      fallback={
-                        <>
-                          <div class="model-settings-bar">
-                            <nav class="model-settings-tabs" aria-label={t('desktop.base.models')}>
-                              <a
-                                href={href('settings/models')}
-                                aria-current={activePage === 'models' ? 'page' : undefined}
-                              >
-                                {t('desktop.base.providers')}
-                              </a>
-                              <a
-                                href={href('settings/models/routes')}
-                                aria-current={activePage === 'routes' ? 'page' : undefined}
-                              >
-                                {t('desktop.base.routes')}
-                              </a>
-                              <a
-                                href={href('settings/models/runtimes')}
-                                aria-current={activePage === 'runtimes' ? 'page' : undefined}
-                              >
-                                {t('desktop.base.runtimes')}
-                              </a>
-                            </nav>
-                          </div>
-                          <Show
-                            when={activePage !== 'runtimes'}
-                            fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}
-                          >
-                            <SetupSettings kind={activePage as 'models' | 'routes'} />
-                          </Show>
-                        </>
+                <SolidLoading fallback={<Loading active />}>
+                  <Switch>
+                    <Match when={activePage === 'overview'}>
+                      <SettingsOverview desktop={props.desktop} />
+                    </Match>
+                    <Match when={activePage === 'general'}>
+                      <GeneralSettings desktop={props.desktop} />
+                    </Match>
+                    <Match when={activePage === 'appearance'}>
+                      <AppearanceSettings />
+                    </Match>
+                    <Match when={activePage === 'notifications'}>
+                      <Show when={props.desktop} fallback={<NotificationSettings />}>
+                        <DesktopNotifications />
+                      </Show>
+                    </Match>
+                    <Match when={activePage === 'shortcuts'}>
+                      <ShortcutsSettings desktop={props.desktop} />
+                    </Match>
+                    <Match when={activePage === 'data'}>
+                      <DataBackupSettings desktop={props.desktop} />
+                    </Match>
+                    <Match when={activePage === 'updates'}>
+                      <UpdatesAboutSettings desktop={props.desktop} />
+                    </Match>
+                    <Match when={activePage === 'diagnostics'}>
+                      <DiagnosticsSettings desktop={props.desktop} />
+                    </Match>
+                    <Match when={activePage === 'models' || activePage === 'routes' || activePage === 'runtimes'}>
+                      <Show
+                        when={props.desktop}
+                        fallback={
+                          <>
+                            <div class="model-settings-bar">
+                              <nav class="model-settings-tabs" aria-label={t('desktop.base.models')}>
+                                <a
+                                  href={href('settings/models')}
+                                  aria-current={activePage === 'models' ? 'page' : undefined}
+                                >
+                                  {t('desktop.base.providers')}
+                                </a>
+                                <a
+                                  href={href('settings/models/routes')}
+                                  aria-current={activePage === 'routes' ? 'page' : undefined}
+                                >
+                                  {t('desktop.base.routes')}
+                                </a>
+                                <a
+                                  href={href('settings/models/runtimes')}
+                                  aria-current={activePage === 'runtimes' ? 'page' : undefined}
+                                >
+                                  {t('desktop.base.runtimes')}
+                                </a>
+                              </nav>
+                            </div>
+                            <Show
+                              when={activePage !== 'runtimes'}
+                              fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}
+                            >
+                              <SetupSettings kind={activePage as 'models' | 'routes'} />
+                            </Show>
+                          </>
+                        }
+                      >
+                        <Switch fallback={<ModelConnections page={activePage === 'routes' ? 'routes' : 'models'} />}>
+                          <Match when={activePage === 'routes'}>
+                            <ModelRoutes botId={props.botId} routeId={props.routeId} />
+                          </Match>
+                          <Match when={activePage === 'runtimes'}>
+                            <ModelRuntimes />
+                          </Match>
+                        </Switch>
+                      </Show>
+                    </Match>
+                    <Match when={activePage === 'voice'}>
+                      <DictationSettings />
+                    </Match>
+                    <Match when={activePage === 'usage'}>
+                      <UsageSettings desktop={props.desktop} />
+                    </Match>
+                    <Match when={props.desktop && activePage === 'skills'}>
+                      <SkillSettings />
+                    </Match>
+                    <Match when={props.desktop && activePage === 'mcp'}>
+                      <McpSettings
+                        initialTab={
+                          props.subTab === 'extensions'
+                            ? 'extensions'
+                            : props.subTab === 'local'
+                              ? 'local'
+                              : props.subTab === 'connected'
+                                ? 'connected'
+                                : undefined
+                        }
+                      />
+                    </Match>
+                    <Match when={props.desktop && activePage === 'channels'}>
+                      <ChannelSettings />
+                    </Match>
+                    <Match when={activePage === 'remote'}>
+                      <RemoteSettings desktop={props.desktop} />
+                    </Match>
+                    <Match when={props.desktop && activePage === 'permissions'}>
+                      <PermissionSettings
+                        initialTab={
+                          props.subTab === 'system' ? 'system' : props.subTab === 'grants' ? 'grants' : undefined
+                        }
+                      />
+                    </Match>
+                    <Match
+                      when={
+                        activePage !== 'overview' &&
+                        activePage !== 'general' &&
+                        activePage !== 'appearance' &&
+                        activePage !== 'notifications' &&
+                        activePage !== 'shortcuts' &&
+                        activePage !== 'data' &&
+                        activePage !== 'updates' &&
+                        activePage !== 'diagnostics' &&
+                        activePage !== 'usage' &&
+                        activePage !== 'voice' &&
+                        activePage !== 'remote' &&
+                        activePage !== 'runtimes' &&
+                        activePage
                       }
+                      keyed
                     >
-                      <Switch fallback={<ModelConnections page={activePage === 'routes' ? 'routes' : 'models'} />}>
-                        <Match when={activePage === 'routes'}>
-                          <ModelRoutes botId={props.botId} routeId={props.routeId} />
-                        </Match>
-                        <Match when={activePage === 'runtimes'}>
-                          <ModelRuntimes />
-                        </Match>
-                      </Switch>
-                    </Show>
-                  </Match>
-                  <Match when={activePage === 'voice'}>
-                    <DictationSettings />
-                  </Match>
-                  <Match when={activePage === 'usage'}>
-                    <UsageSettings desktop={props.desktop} />
-                  </Match>
-                  <Match when={props.desktop && activePage === 'skills'}>
-                    <SkillSettings />
-                  </Match>
-                  <Match when={props.desktop && activePage === 'mcp'}>
-                    <McpSettings
-                      initialTab={
-                        props.subTab === 'extensions'
-                          ? 'extensions'
-                          : props.subTab === 'local'
-                            ? 'local'
-                            : props.subTab === 'connected'
-                              ? 'connected'
-                              : undefined
-                      }
-                    />
-                  </Match>
-                  <Match when={props.desktop && activePage === 'channels'}>
-                    <ChannelSettings />
-                  </Match>
-                  <Match when={activePage === 'remote'}>
-                    <RemoteSettings desktop={props.desktop} />
-                  </Match>
-                  <Match when={props.desktop && activePage === 'permissions'}>
-                    <PermissionSettings
-                      initialTab={
-                        props.subTab === 'system' ? 'system' : props.subTab === 'grants' ? 'grants' : undefined
-                      }
-                    />
-                  </Match>
-                  <Match
-                    when={
-                      activePage !== 'overview' &&
-                      activePage !== 'general' &&
-                      activePage !== 'appearance' &&
-                      activePage !== 'notifications' &&
-                      activePage !== 'shortcuts' &&
-                      activePage !== 'data' &&
-                      activePage !== 'updates' &&
-                      activePage !== 'diagnostics' &&
-                      activePage !== 'usage' &&
-                      activePage !== 'voice' &&
-                      activePage !== 'remote' &&
-                      activePage !== 'runtimes' &&
-                      activePage
-                    }
-                    keyed
-                  >
-                    {(page) => <SetupSettings kind={page} />}
-                  </Match>
-                </Switch>
+                      {(page) => <SetupSettings kind={page} />}
+                    </Match>
+                  </Switch>
+                </SolidLoading>
               </SectionErrorBoundary>
             )}
           </Show>
@@ -502,7 +517,9 @@ function SetupSettings(props: { kind: SetupKind }) {
       </Show>
       <Show when={opened()}>
         <Modal title={t(data().title)} onClose={() => setOpened(false)}>
-          <SetupForm kind={props.kind} />
+          <SolidLoading>
+            <SetupForm kind={props.kind} />
+          </SolidLoading>
         </Modal>
       </Show>
     </>
