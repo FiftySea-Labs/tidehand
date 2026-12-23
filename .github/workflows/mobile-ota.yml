@@ -63,6 +63,11 @@ on:
         required: false
         default: ""
         type: string
+      extra_runtime_versions:
+        description: Optional comma-separated legacy runtime fingerprints to co-target alongside auto-computed target(s)
+        required: false
+        default: ""
+        type: string
       rollout:
         description: Rollout percentage (1-100)
         required: false
@@ -177,13 +182,14 @@ jobs:
         shell: bash
         env:
           INPUT_RUNTIME_VERSION: ${{ inputs.runtime_version }}
+          EXTRA_RUNTIME_VERSIONS: ${{ inputs.extra_runtime_versions }}
           CHANNEL: ${{ inputs.channel }}
           PLATFORM: ${{ inputs.platform }}
           ANDROID_VARIANT: ${{ inputs.android_variant }}
           INPUT_TAG: ${{ inputs.release_tag }}
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
-          EAS_SLUG: ${{ vars.EAS_SLUG }}
+          EAS_SLUG: ${{ vars.EAS_SLUG || 'tidehand' }}
         run: |
           set -euo pipefail
           mobile_version=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("apps/mobile/package.json","utf8")).version)')
@@ -218,8 +224,26 @@ jobs:
             echo "Resolved runtime fingerprint (${label}): ${hash}"
           }
 
-          if [[ -n "${INPUT_RUNTIME_VERSION}" ]]; then
-            add_target "explicit" "${INPUT_RUNTIME_VERSION}"
+          trim_ws() {
+            local val="$1"
+            val="${val#"${val%%[![:space:]]*}"}"
+            val="${val%"${val##*[![:space:]]}"}"
+            printf '%s' "$val"
+          }
+
+          validate_runtime_version() {
+            local field_name="$1"
+            local value="$2"
+            if [[ ! "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$ ]]; then
+              echo "Invalid ${field_name} entry: ${value}" >&2
+              exit 1
+            fi
+          }
+
+          explicit_rt="$(trim_ws "${INPUT_RUNTIME_VERSION:-}")"
+          if [[ -n "${explicit_rt}" ]]; then
+            validate_runtime_version "runtime_version" "${explicit_rt}"
+            add_target "explicit" "${explicit_rt}"
           elif [[ "${PLATFORM}" == "ios" ]]; then
             add_target "ios" "$(compute_fp "")"
           elif [[ "${CHANNEL}" == "preview" ]]; then
@@ -232,6 +256,20 @@ jobs:
             if [[ "${ANDROID_VARIANT}" == "all" || "${ANDROID_VARIANT}" == "production-apk" ]]; then
               add_target "production-apk" "$(compute_fp "1")"
             fi
+          fi
+
+          if [[ -n "${EXTRA_RUNTIME_VERSIONS:-}" ]]; then
+            IFS=',' read -r -a extra_list <<< "${EXTRA_RUNTIME_VERSIONS}"
+            extra_idx=0
+            for raw_extra in "${extra_list[@]}"; do
+              extra_rt="$(trim_ws "${raw_extra}")"
+              if [[ -z "${extra_rt}" ]]; then
+                continue
+              fi
+              validate_runtime_version "extra_runtime_versions" "${extra_rt}"
+              extra_idx=$((extra_idx + 1))
+              add_target "legacy-${extra_idx}" "${extra_rt}"
+            done
           fi
 
           if (( ${#targets[@]} == 0 )); then
@@ -260,7 +298,7 @@ jobs:
           MOBILE_OTA_ASSETS_URL: ${{ vars.MOBILE_OTA_ASSETS_URL }}
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
-          EAS_SLUG: ${{ vars.EAS_SLUG }}
+          EAS_SLUG: ${{ vars.EAS_SLUG || 'tidehand' }}
           CHANNEL: ${{ inputs.channel }}
           PLATFORM: ${{ inputs.platform }}
           RUNTIME_TARGETS: ${{ steps.runtime.outputs.runtime_targets }}
@@ -286,8 +324,11 @@ jobs:
           for entry in "${target_list[@]}"; do
             label="${entry%%:*}"
             rt="${entry#*:}"
+            # `legacy-*` entries from `extra_runtime_versions` are transition-only pure-JS targets.
+            # On Android, in-app APK self-update support is probed from the native Kotlin module
+            # (`TideHandAndroidInstaller.isInstallerSupported()`), not `expoConfig.android.permissions`.
             self_update_apk=""
-            if [[ "${label}" == *-apk ]]; then
+            if [[ "${label}" == *-apk || ( "${PLATFORM}" == "android" && "${CHANNEL}" == "preview" ) ]]; then
               self_update_apk="1"
             fi
             cfg_file="apps/mobile/.ota-expo-client-${label}.json"

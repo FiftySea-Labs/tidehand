@@ -59,16 +59,50 @@ test('AC-UPD-4: fingerprint.config.cjs tracks native modules/tidehand-glass sour
   ok(fp.sourceSkips?.includes('ExpoConfigEASProject'));
   equal(typeof fp.fileHookTransform, 'function');
 
-  // Verify `fileHookTransform` strips signing-only `ios.appleTeamId` without mutating other fields.
+  // Verify `fileHookTransform` strips non-ABI `slug` and signing-only `ios.appleTeamId`
+  // while preserving native deep-link `scheme` and bundle/package identifiers.
   const rawExpoConfig = JSON.stringify({
     name: 'TideHand',
-    ios: { bundleIdentifier: 'com.fiftysea.tidehand.mobile', appleTeamId: 'TEAM123456', buildNumber: '94' },
-    android: { package: 'com.fiftysea.tidehand.mobile', versionCode: 60 },
+    slug: 'tidehand-mobile',
+    scheme: 'tidehand',
+    ios: { bundleIdentifier: 'com.fiftysea.tidehand.mobile', appleTeamId: 'TEAM123456', buildNumber: '95' },
+    android: { package: 'com.fiftysea.tidehand.mobile', versionCode: 61 },
   });
   const transformed = fp.fileHookTransform?.({ type: 'contents', id: 'expoConfig' }, rawExpoConfig, true, 'utf8');
-  const parsed = JSON.parse(String(transformed)) as { ios?: { appleTeamId?: string; bundleIdentifier?: string } };
+  const parsed = JSON.parse(String(transformed)) as {
+    slug?: string;
+    scheme?: string;
+    ios?: { appleTeamId?: string; bundleIdentifier?: string };
+  };
+  equal(parsed.slug, undefined);
+  equal(parsed.scheme, 'tidehand');
   equal(parsed.ios?.appleTeamId, undefined);
   equal(parsed.ios?.bundleIdentifier, 'com.fiftysea.tidehand.mobile');
+
+  // Verify `app.config.ts` defaults `expo.slug` to `tidehand` when `EAS_SLUG` is unset or whitespace-only.
+  const appConfigPath = require.resolve('../app.config.ts');
+  const prevEasSlug = process.env.EAS_SLUG;
+  try {
+    delete process.env.EAS_SLUG;
+    delete require.cache[appConfigPath];
+    const defaultCfg = (require('../app.config.ts') as { default: { expo: { slug: string; scheme: string } } }).default;
+    equal(defaultCfg.expo.slug, 'tidehand');
+    equal(defaultCfg.expo.scheme, 'tidehand');
+
+    process.env.EAS_SLUG = '   ';
+    delete require.cache[appConfigPath];
+    const whitespaceCfg = (require('../app.config.ts') as { default: { expo: { slug: string } } }).default;
+    equal(whitespaceCfg.expo.slug, 'tidehand');
+
+    process.env.EAS_SLUG = 'custom-fork-slug';
+    delete require.cache[appConfigPath];
+    const overrideCfg = (require('../app.config.ts') as { default: { expo: { slug: string } } }).default;
+    equal(overrideCfg.expo.slug, 'custom-fork-slug');
+  } finally {
+    if (prevEasSlug === undefined) delete process.env.EAS_SLUG;
+    else process.env.EAS_SLUG = prevEasSlug;
+    delete require.cache[appConfigPath];
+  }
 
   // Non-expoConfig sources must pass through unmodified.
   const passthrough = fp.fileHookTransform?.({ type: 'file', filePath: 'eas.json' }, '{"keep":true}', true, 'utf8');

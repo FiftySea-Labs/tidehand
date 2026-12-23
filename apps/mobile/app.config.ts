@@ -16,7 +16,7 @@ const otaCertPath =
   process.env.TIDEHAND_MOBILE_OTA_CERT_PATH?.trim() || (existsSync(defaultOtaCertFile) ? './certs/ota-cert.pem' : '');
 const easProjectId = process.env.EAS_PROJECT_ID?.trim() || '';
 const easOwner = process.env.EAS_OWNER?.trim() || '';
-const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand-mobile';
+const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand';
 const MOBILE_RELEASE_META = {
   version: '0.1.18',
   iosVersion: '0.1.2',
