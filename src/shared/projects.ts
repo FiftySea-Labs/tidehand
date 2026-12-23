@@ -46,8 +46,10 @@ export interface ProjectRecord extends Item {
   memberBotIds: string[];
   groupChatIds: string[];
   flowIds: string[];
-  /** When true, enforces the 7-point fail-closed anti-leakage fence (Owner-only). */
+  /** When true, enforces the 8-point fail-closed anti-leakage fence (Owner-only). */
   privacyIsolated?: boolean;
+  /** Optional explicit override allowing cloud embeddings on an isolated project (default false). */
+  allowCloudEmbeddingsOnIsolated?: boolean;
   archived: boolean;
   lastActivityAt: number;
   createdAt: number;
@@ -160,6 +162,8 @@ export interface ProjectManifestV1 {
   autoRolloverEnabled?: boolean;
   /** When true, isolates project content/sessions from global memory, profile, search, and sharing. */
   privacyIsolated?: boolean;
+  /** Optional explicit override allowing cloud embeddings on an isolated project (default false). */
+  allowCloudEmbeddingsOnIsolated?: boolean;
   actions?: ProjectQuickAction[];
 }
 
@@ -255,6 +259,8 @@ export interface ProjectFileFtsHit {
   title: string;
   snippet: string;
   lineNumber?: number;
+  startLine?: number;
+  endLine?: number;
   matches?: ProjectFileSearchMatch[];
   rank?: number;
 }
@@ -270,6 +276,8 @@ export interface ProjectSearchHit {
   snippet: string;
   score?: number;
   lineNumber?: number;
+  startLine?: number;
+  endLine?: number;
   matches?: ProjectFileSearchMatch[];
   page?: number;
   matchedCompanion?: boolean;
@@ -293,13 +301,15 @@ export interface ProjectSearchFileHit {
   title: string;
   snippet: string;
   lineNumber?: number;
+  startLine?: number;
+  endLine?: number;
   matches?: ProjectFileSearchMatch[];
   page?: number;
   matchedCompanion?: boolean;
   mtimeMs: number;
   size: number;
   frontmatter?: Record<string, ProjectFrontmatterValue>;
-  matchedBy: Array<'name' | 'title' | 'body' | 'frontmatter' | 'pinyin'>;
+  matchedBy: Array<'name' | 'title' | 'body' | 'frontmatter' | 'pinyin' | 'semantic'>;
 }
 
 export interface ProjectSearchResult {

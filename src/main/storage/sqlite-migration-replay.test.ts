@@ -37,6 +37,9 @@ const EXPECTED_PARTIAL_INDEXES = [
   'idx_records_schedule_occurrences_sched_ts',
   'idx_records_schedule_occurrences_status_ts',
   'idx_session_file_history_owner',
+  'idx_vec_scope',
+  'idx_vec_entity_cleanup',
+  'idx_vec_session_cleanup',
 ];
 
 function getIndexNames(db: DatabaseSync): Set<string> {
@@ -123,7 +126,7 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
   const store = openWorkspace(dir);
   try {
     assert.ok(store.db, 'WorkspaceStore must expose DatabaseSync instance');
-    assert.equal(getUserVersion(store.db), 21);
+    assert.equal(getUserVersion(store.db), 22);
     const ftsRow = store.db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'project_files_fts'")
       .get() as { name?: string } | undefined;
@@ -204,7 +207,7 @@ test('replays all 15 SQLite migrations losslessly from a legacy v1 database and 
   // 3. Reopen must be completely idempotent without creating duplicate backups.
   const reopened = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(reopened.db!), 21);
+    assert.equal(getUserVersion(reopened.db!), 22);
     assert.equal(readdirSync(join(dir, 'backups')).length, backupCountAfterUpgrade);
     assert.equal(reopened.get('flows', 'task-legacy-1')?.name, 'Nightly Ledger Audit');
     assert.equal(reopened.get('group_messages', 'gmsg-1')?.text, 'Canary green on cluster');
@@ -310,7 +313,7 @@ test('upgrades a legacy v3 usage_ledger without principal_id cleanly through mig
 
   const store = openWorkspace(dir);
   try {
-    assert.equal(getUserVersion(store.db!), 21);
+    assert.equal(getUserVersion(store.db!), 22);
     const row = store
       .db!.prepare('SELECT principal_id, executor_kind, trigger_kind, total_tokens FROM usage_ledger WHERE run_id = ?')
       .get('run-v3-1') as
@@ -364,7 +367,7 @@ test('migration 17 upgrades a v16 database, creates project_files_fts, and clear
   const upgraded = openWorkspace(dir);
   try {
     const db = upgraded.db!;
-    assert.equal(getUserVersion(db), 21);
+    assert.equal(getUserVersion(db), 22);
     const ftsTable = db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'project_files_fts'")
       .get() as { name?: string } | undefined;

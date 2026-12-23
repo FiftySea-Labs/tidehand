@@ -575,6 +575,31 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   );
   DELETE FROM project_files_fts;
   DELETE FROM records WHERE scope = 'project_file_index';`,
+  // Migration 22: Additive local Int8-quantized vector store (VACUUM INTO & multi-connection safe).
+  `CREATE TABLE IF NOT EXISTS vector_embeddings (
+    entity_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
+    session_id TEXT,
+    start_line INTEGER,
+    end_line INTEGER,
+    snippet_preview TEXT,
+    model_fingerprint TEXT NOT NULL,
+    dims INTEGER NOT NULL,
+    quantization TEXT NOT NULL DEFAULT 'int8',
+    norm_scale REAL NOT NULL,
+    vector_blob BLOB NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_kind, owner_id, entity_id, chunk_index, model_fingerprint)
+  );
+  CREATE INDEX IF NOT EXISTS idx_vec_scope
+    ON vector_embeddings (entity_kind, owner_id, model_fingerprint);
+  CREATE INDEX IF NOT EXISTS idx_vec_entity_cleanup
+    ON vector_embeddings (entity_kind, owner_id, entity_id);
+  CREATE INDEX IF NOT EXISTS idx_vec_session_cleanup
+    ON vector_embeddings (entity_kind, session_id);`,
 ];
 
 export function openWorkspace(

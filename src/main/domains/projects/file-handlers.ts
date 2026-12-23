@@ -103,6 +103,11 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
   const watchOwners = new Map<string, { projectId: string; principalId: string }>();
   const MAX_WATCHES_PER_PRINCIPAL = 6;
 
+  function indexAndEnqueueFile(project: ProjectRecord, relPath: string) {
+    indexSingleProjectFile(store, project, relPath, nowFn(), dataRoot);
+    projectIndexer.enqueueSemanticFile(project.id, relPath);
+  }
+
   function reindexAfterMoveOrRename(project: ProjectRecord, oldRelPath: string, newRelPath: string) {
     removeSingleProjectFileIndex(store, project.id, oldRelPath);
     invalidateProjectIndexCache(project.id);
@@ -110,12 +115,13 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       const resolved = resolveSafeProjectPath(project.rootPath, newRelPath, { mustExist: true });
       if (statSync(resolved.absPath).isDirectory()) {
         syncProjectIndex(store, project, { force: false, nowMs: nowFn(), dataRoot });
+        projectIndexer.enqueueSemanticProject(project.id);
         return;
       }
     } catch {
       // Fall through to single-file reindex.
     }
-    indexSingleProjectFile(store, project, newRelPath, nowFn(), dataRoot);
+    indexAndEnqueueFile(project, newRelPath);
   }
 
   return {
@@ -259,7 +265,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
         dataRoot,
       });
-      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+      indexAndEnqueueFile(project, res.relPath);
       notify();
       return res;
     },
@@ -289,7 +295,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       });
       projectWatcher.markInternalWrite(project.id, res.relPath);
       if (!res.deduplicated) {
-        indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+        indexAndEnqueueFile(project, res.relPath);
         notify();
       }
       return res;
@@ -326,7 +332,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       });
       projectWatcher.markInternalWrite(project.id, res.relPath);
       if (res.kind === 'file') {
-        indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+        indexAndEnqueueFile(project, res.relPath);
       }
       notify();
       return res;
@@ -363,7 +369,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
             });
       if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
         for (const touched of updatedLinks.touchedFiles) {
-          indexSingleProjectFile(store, project, touched, nowFn(), dataRoot);
+          indexAndEnqueueFile(project, touched);
         }
       }
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
@@ -402,7 +408,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
             });
       if (updatedLinks && updatedLinks.touchedFiles.length > 0) {
         for (const touched of updatedLinks.touchedFiles) {
-          indexSingleProjectFile(store, project, touched, nowFn(), dataRoot);
+          indexAndEnqueueFile(project, touched);
         }
       }
       reindexAfterMoveOrRename(project, res.oldRelPath, res.newRelPath);
@@ -469,7 +475,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         historySource: 'restore',
         forceNewSnapshot: true,
       });
-      indexSingleProjectFile(store, project, written.relPath, nowFn(), dataRoot);
+      indexAndEnqueueFile(project, written.relPath);
       notify();
       return { ...written, restoredFromSnapshotId: snap.entry.id };
     },
@@ -519,7 +525,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
       projectWatcher.markInternalWrite(project.id, res.relPath);
-      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+      indexAndEnqueueFile(project, res.relPath);
       notify();
       return res;
     },
@@ -542,7 +548,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
         dataRoot,
       });
-      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+      indexAndEnqueueFile(project, res.relPath);
       notify();
       return res;
     },
@@ -559,7 +565,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
       projectWatcher.markInternalWrite(project.id, res.relPath);
-      indexSingleProjectFile(store, project, res.relPath, nowFn(), dataRoot);
+      indexAndEnqueueFile(project, res.relPath);
       notify();
       return res;
     },
@@ -580,7 +586,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
       });
       for (const item of res.imported) {
         projectWatcher.markInternalWrite(project.id, item.relPath);
-        indexSingleProjectFile(store, project, item.relPath, nowFn(), dataRoot);
+        indexAndEnqueueFile(project, item.relPath);
       }
       notify();
       return res;
@@ -647,7 +653,7 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
                 .map(([k, v]) => [k, String(v).trim()]),
             )
           : undefined;
-      return projectIndexer.search({
+      const searchArgs = {
         project,
         query,
         dirPrefix,
@@ -658,13 +664,19 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         limit,
         properties,
         excludedSubdirs: access.excludedSubdirs,
-      });
+      };
+      if (query.trim() && projectIndexer.isSemanticSearchEnabled()) {
+        return projectIndexer.searchHybrid(searchArgs);
+      }
+      return projectIndexer.search(searchArgs);
     },
     'projects.index.rebuild': (input) => {
       const projectId = text(input.projectId, 'projectId', 200);
       assertProjectManagerDirectOrigin(input, projectId);
       const project = getProject(projectId);
-      return syncProjectIndex(store, project, { force: true, nowMs: nowFn(), dataRoot });
+      const res = syncProjectIndex(store, project, { force: true, nowMs: nowFn(), dataRoot });
+      projectIndexer.enqueueSemanticProject(project.id);
+      return res;
     },
     'projects.watchStart': (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));

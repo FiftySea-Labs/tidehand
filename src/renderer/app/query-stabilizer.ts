@@ -323,6 +323,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('terminals.')) {
     return ['terminals', 'terminals:changed'];
   }
+  if (action.startsWith('embeddings.')) {
+    return ['embedding_settings'];
+  }
   if (action.startsWith('webSearch.')) {
     return ['web_search_settings', 'model_connections'];
   }

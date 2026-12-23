@@ -7,6 +7,7 @@ import {
   canAccessBotMemory,
   canAccessGroupSession,
   canAccessSession,
+  canReadMemoryRecord,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
   getFlowGrantMode,
@@ -20,6 +21,13 @@ import {
   type RemoteAclStore,
 } from '../remote/acl';
 import { integer, optionalText, text } from './common';
+import {
+  effectiveStatus,
+  isMemoryEffectiveForPrompt,
+  localDateString,
+  normalizeMemoryRecord,
+  type Memory,
+} from './memory-model';
 
 export type GlobalSearchResultKind =
   | 'bot'
@@ -321,8 +329,33 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           });
         } else if (row.scope === 'memories') {
           const botId = typeof body.botId === 'string' ? body.botId : '';
-          if (!botId || !canSeeBot(botId) || body.status !== 'effective') continue;
-          if (nonOwner && policy && !canAccessBotMemory(policy, botId)) continue;
+          if (!botId || !canSeeBot(botId)) continue;
+          const mem = normalizeMemoryRecord(body as unknown as Memory);
+          if (effectiveStatus(mem) !== 'active' || !isMemoryEffectiveForPrompt(mem, localDateString(Date.now()))) {
+            continue;
+          }
+          if (nonOwner && policy && (!canAccessBotMemory(policy, botId) || !canReadMemoryRecord(policy, botId, mem))) {
+            continue;
+          }
+          // Enforce privacyIsolated fence: skip memories whose sourceRefs originate exclusively from an excluded isolated project session.
+          if (
+            !includePrivacyIsolated &&
+            hasPrivacyIsolatedProjects &&
+            Array.isArray(mem.sourceRefs) &&
+            mem.sourceRefs.length > 0
+          ) {
+            const hasIsolatedSource = mem.sourceRefs.some((ref) => {
+              const sess = store.get<Item & { projectId?: string }>(STORE_TABLES.bot_sessions, ref);
+              if (sess && isProjectContentExcluded(sess.projectId)) return true;
+              const msg = store.get<Item & { sessionId?: string }>(STORE_TABLES.messages, ref);
+              if (msg?.sessionId) {
+                const msgSess = store.get<Item & { projectId?: string }>(STORE_TABLES.bot_sessions, msg.sessionId);
+                if (msgSess && isProjectContentExcluded(msgSess.projectId)) return true;
+              }
+              return false;
+            });
+            if (hasIsolatedSource) continue;
+          }
           const bot = getBot(botId);
           const key = `memory:${row.id}`;
           if (seen.has(key)) continue;
@@ -331,11 +364,11 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             kind: 'memory',
             id: row.id,
             title: `${String(bot?.name ?? 'BOT')} · Memory`,
-            snippet: buildSnippet(String(body.text ?? ''), query),
+            snippet: buildSnippet(String(mem.text ?? ''), query),
             path: `bots/${botId}`,
             botId,
             ...(bot?.archived === true ? { archived: true } : {}),
-            updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
+            updatedAt: typeof mem.updatedAt === 'number' ? mem.updatedAt : undefined,
           });
         } else if (row.scope === 'group_chats') {
           if (excludedGroupChatIds.has(row.id)) continue;

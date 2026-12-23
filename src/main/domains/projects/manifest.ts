@@ -439,6 +439,9 @@ function sanitizeManifest(raw: Partial<ProjectManifestV1>): ProjectManifestV1 {
     ...(pinnedFiles ? { pinnedFiles } : {}),
     ...(typeof raw.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: raw.autoRolloverEnabled } : {}),
     ...(typeof raw.privacyIsolated === 'boolean' ? { privacyIsolated: raw.privacyIsolated } : {}),
+    ...(typeof raw.allowCloudEmbeddingsOnIsolated === 'boolean'
+      ? { allowCloudEmbeddingsOnIsolated: raw.allowCloudEmbeddingsOnIsolated }
+      : {}),
     ...(safeActions ? { actions: safeActions } : {}),
   };
 }
@@ -708,6 +711,8 @@ export function patchProjectManifestForUpdate(params: {
   nextColor?: string;
   hasPrivacyPatch: boolean;
   nextPrivacyIsolated?: boolean;
+  hasAllowCloudEmbeddingsPatch?: boolean;
+  nextAllowCloudEmbeddingsOnIsolated?: boolean;
   hasInboxDirPatch: boolean;
   validatedInboxDir?: string;
 }): void {
@@ -723,6 +728,7 @@ export function patchProjectManifestForUpdate(params: {
     patch.name === undefined &&
     typeof patch.autoRolloverEnabled !== 'boolean' &&
     !params.hasPrivacyPatch &&
+    !params.hasAllowCloudEmbeddingsPatch &&
     !params.hasInboxDirPatch
   ) {
     return;
@@ -746,6 +752,9 @@ export function patchProjectManifestForUpdate(params: {
       : {}),
     ...(typeof patch.autoRolloverEnabled === 'boolean' ? { autoRolloverEnabled: patch.autoRolloverEnabled } : {}),
     ...(params.hasPrivacyPatch ? { privacyIsolated: params.nextPrivacyIsolated } : {}),
+    ...(params.hasAllowCloudEmbeddingsPatch
+      ? { allowCloudEmbeddingsOnIsolated: params.nextAllowCloudEmbeddingsOnIsolated }
+      : {}),
     ...(Array.isArray(patch.actions) ? { actions: patch.actions as ProjectManifestV1['actions'] } : {}),
     ...(params.hasInboxDirPatch ? { inboxDir: params.validatedInboxDir } : {}),
   };

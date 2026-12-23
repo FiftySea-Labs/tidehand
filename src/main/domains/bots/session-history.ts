@@ -11,8 +11,11 @@ import {
 } from '../../remote/acl';
 import { listAllRunSteps } from '../../runtime/run-steps-history';
 import { findFirstTermIndex, matchesAllTerms, parseFtsQuery, parseTimeBoundMs } from '../../storage/fts-query';
+import { fuseReciprocalRank, type RrfRankedItem } from '../../storage/hybrid-rank';
 import type { WorkspaceStore } from '../../storage/sqlite';
+import { getVectorBackendForStore } from '../../storage/vector-store';
 import { lookupText } from '../common';
+import { isCloudEmbeddingBlockedForSession, type SemanticIndexer } from '../semantic-indexer';
 import { parseHistoryAfterBound, redactSecretTokens, type Message, type Session } from './types';
 
 const MAX_SEARCH_RESPONSE_BYTES = 8_192;
@@ -115,22 +118,33 @@ export function searchBotSessionHistory(
         })
         .flatMap((row) => deps.sessionMessages(botId, row.id));
 
-  const hits = rawCandidates
-    .filter((msg) => {
-      if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
-      if (!sessions.has(msg.sessionId)) return false;
-      if (options?.sessionId && msg.sessionId !== options.sessionId) return false;
-      if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) return false;
-      if (afterMs !== undefined && msg.createdAt < afterMs) return false;
-      if (beforeMs !== undefined && msg.createdAt > beforeMs) return false;
-      if (parsedTerms.length > 0 && msg.role === 'user' && msg.text.startsWith('[A2UI Action] ')) {
-        const clean = resolveUserMessagePlainDisplayText(msg);
-        if (!matchesAllTerms(clean, parsedTerms)) return false;
-      }
-      return true;
-    })
-    .sort((a, b) => b.createdAt - a.createdAt || b.seq - a.seq);
+  const hits = rawCandidates.filter((msg) => {
+    if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
+    if (!sessions.has(msg.sessionId)) return false;
+    if (options?.sessionId && msg.sessionId !== options.sessionId) return false;
+    if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) return false;
+    if (afterMs !== undefined && msg.createdAt < afterMs) return false;
+    if (beforeMs !== undefined && msg.createdAt > beforeMs) return false;
+    if (parsedTerms.length > 0 && msg.role === 'user' && msg.text.startsWith('[A2UI Action] ')) {
+      const clean = resolveUserMessagePlainDisplayText(msg);
+      if (!matchesAllTerms(clean, parsedTerms)) return false;
+    }
+    return true;
+  });
+  // Preserve FTS5 BM25 relevance order when searching with a query; sort chronologically only when listing recent turns.
+  if (!needle) {
+    hits.sort((a, b) => b.createdAt - a.createdAt || b.seq - a.seq);
+  }
 
+  return formatSessionHistorySearchMatches(hits, sessions, parsedTerms, cap);
+}
+
+function formatSessionHistorySearchMatches(
+  hits: readonly Message[],
+  sessions: ReadonlyMap<string, Session>,
+  parsedTerms: readonly string[],
+  cap: number,
+) {
   const results: Array<{
     sessionId: string;
     sessionTitle: string;
@@ -163,6 +177,157 @@ export function searchBotSessionHistory(
     results.push(item);
   }
   return { matches: results, hasMore };
+}
+
+/**
+ * Hybrid FTS5 + local Int8 vector search across a BOT's conversation history using RRF fusion.
+ * Enforces `isSessionVisibleForActiveProject`, `canAccessSession`, `after`/`before` bounds,
+ * and Fence 8 (`privacyIsolated`) strictly BEFORE Top-K vector cutoff.
+ */
+export async function searchBotSessionHistoryHybrid(
+  deps: BotSessionHistoryDeps,
+  botId: string,
+  query?: string,
+  options?: {
+    sessionId?: string;
+    excludeSessionId?: string;
+    after?: string;
+    before?: string;
+    limit?: number;
+    activeProjectId?: string;
+    principalPolicy?: PrincipalAclPolicy;
+    semanticIndexer?: SemanticIndexer;
+  },
+) {
+  deps.assertBotExists(botId);
+  const needle = (query ?? '').trim().slice(0, 200);
+  if (!needle || !options?.semanticIndexer?.isEnabledSync()) {
+    return searchBotSessionHistory(deps, botId, query, options);
+  }
+
+  const parsedTerms = parseFtsQuery(needle).allTerms;
+  const cap = Math.max(1, Math.min(10, Math.trunc(options?.limit ?? 6)));
+  const afterMs = parseTimeBoundMs(options?.after, 'start') ?? parseHistoryAfterBound(options?.after);
+  const beforeMs = parseTimeBoundMs(options?.before, 'end');
+  const principalPolicy = options?.principalPolicy;
+  const botMode = principalPolicy ? getBotGrantMode(principalPolicy, botId) : 'chat_shared';
+  const sessions = new Map(
+    deps.store
+      .list<Session>(STORE_TABLES.bot_sessions)
+      .filter((row) => row.botId === botId && !row.archived)
+      .filter((row) => isSessionVisibleForActiveProject(deps.store, row, options?.activeProjectId))
+      .filter(
+        (row) => !principalPolicy || canAccessSession(principalPolicy, botMode, row, { store: deps.store, botId }),
+      )
+      .map((row) => [row.id, row]),
+  );
+
+  const lexicalHits = lookupText<Message>(deps.store, STORE_TABLES.messages, botId, needle, 'text').filter((msg) => {
+    if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
+    if (!sessions.has(msg.sessionId)) return false;
+    if (options?.sessionId && msg.sessionId !== options.sessionId) return false;
+    if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) return false;
+    if (afterMs !== undefined && msg.createdAt < afterMs) return false;
+    if (beforeMs !== undefined && msg.createdAt > beforeMs) return false;
+    if (parsedTerms.length > 0 && msg.role === 'user' && msg.text.startsWith('[A2UI Action] ')) {
+      const clean = resolveUserMessagePlainDisplayText(msg);
+      if (!matchesAllTerms(clean, parsedTerms)) return false;
+    }
+    return true;
+  });
+
+  const backend = getVectorBackendForStore(deps.store);
+  const queryEmbed = backend
+    ? await options.semanticIndexer.embedQuery(needle, {
+        projectId: options?.activeProjectId,
+        sessionId: options?.sessionId,
+      })
+    : null;
+
+  if (!backend || !queryEmbed) {
+    return formatSessionHistorySearchMatches(lexicalHits, sessions, parsedTerms, cap);
+  }
+
+  const msgCache = new Map<string, Message | null>();
+  const loadEligibleMessage = (messageId: string, metaSessionId?: string): Message | null => {
+    if (msgCache.has(messageId)) return msgCache.get(messageId)!;
+    if (metaSessionId) {
+      if (!sessions.has(metaSessionId)) {
+        msgCache.set(messageId, null);
+        return null;
+      }
+      if (options?.sessionId && metaSessionId !== options.sessionId) {
+        msgCache.set(messageId, null);
+        return null;
+      }
+      if (options?.excludeSessionId && metaSessionId === options.excludeSessionId) {
+        msgCache.set(messageId, null);
+        return null;
+      }
+    }
+    const msg = deps.store.get<Message>(STORE_TABLES.messages, messageId);
+    if (!msg || msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') {
+      msgCache.set(messageId, null);
+      return null;
+    }
+    const session = sessions.get(msg.sessionId);
+    if (!session) {
+      msgCache.set(messageId, null);
+      return null;
+    }
+    if (options?.sessionId && msg.sessionId !== options.sessionId) {
+      msgCache.set(messageId, null);
+      return null;
+    }
+    if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) {
+      msgCache.set(messageId, null);
+      return null;
+    }
+    if (isCloudEmbeddingBlockedForSession(deps.store, session, queryEmbed)) {
+      msgCache.set(messageId, null);
+      return null;
+    }
+    if (afterMs !== undefined && msg.createdAt < afterMs) {
+      msgCache.set(messageId, null);
+      return null;
+    }
+    if (beforeMs !== undefined && msg.createdAt > beforeMs) {
+      msgCache.set(messageId, null);
+      return null;
+    }
+    msgCache.set(messageId, msg);
+    return msg;
+  };
+
+  const vecHits = backend.query({
+    entityKind: 'message',
+    ownerId: botId,
+    modelFingerprint: queryEmbed.modelFingerprint,
+    queryVector: queryEmbed.vector,
+    limit: Math.min(cap * 4, 40),
+    ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+    // Strictly enforce session visibility, principal ACL, and time bounds BEFORE Top-K cutoff.
+    predicate: (meta) => loadEligibleMessage(meta.entityId, meta.sessionId) !== null,
+  });
+
+  if (vecHits.length === 0) {
+    return formatSessionHistorySearchMatches(lexicalHits, sessions, parsedTerms, cap);
+  }
+
+  const ftsItems: RrfRankedItem<Message>[] = lexicalHits.map((msg) => ({ id: msg.id, item: msg }));
+  const vecItems: RrfRankedItem<Message>[] = [];
+  for (const hit of vecHits) {
+    const msg = loadEligibleMessage(hit.entityId, hit.sessionId);
+    if (msg) vecItems.push({ id: msg.id, item: msg });
+  }
+
+  const fused = fuseReciprocalRank(ftsItems, vecItems, {
+    tieBreak: (a, b) =>
+      (b.item as Message).createdAt - (a.item as Message).createdAt ||
+      (b.item as Message).seq - (a.item as Message).seq,
+  }).map((entry) => entry.item);
+
+  return formatSessionHistorySearchMatches(fused, sessions, parsedTerms, cap);
 }
 
 /**

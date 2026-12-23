@@ -19,6 +19,16 @@ const entries = defineSettingsSearch([
     sectionKey: 'desktop.base.models',
     synonymKeys: ['desktop.search.synonyms.models'],
   },
+  {
+    id: 'models.semanticSearch',
+    placeId: 'models',
+    anchorId: 'models.semanticSearch',
+    fallbackAnchorId: 'models.providers',
+    titleKey: 'desktop.settingsModels.semanticSearchTitle',
+    sectionKey: 'desktop.base.models',
+    synonymKeys: ['desktop.search.synonyms.models'],
+    isVisible: (ctx) => ctx.isDesktop && !ctx.isRemoteHost,
+  },
   // Model Routes
   {
     id: 'routes.overview',

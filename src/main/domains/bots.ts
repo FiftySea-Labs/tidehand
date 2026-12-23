@@ -38,7 +38,6 @@ import {
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
   resolveOriginPrincipalId,
-  type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
 import * as projectRollover from './projects/rollover';
@@ -113,7 +112,10 @@ import {
   readBotSessionHistory,
   searchBotConversations,
   searchBotSessionHistory,
+  searchBotSessionHistoryHybrid,
 } from './bots/session-history';
+import { deleteVectorEmbeddingsForSession } from '../storage/vector-store';
+import type { SemanticIndexer } from './semantic-indexer';
 import {
   normalizeAutoCompactThreshold,
   normalizeAvatarColor,
@@ -160,6 +162,7 @@ export function createBots(
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
     getProjectRecentExternalEditsSince?: (projectId: string, sinceMs: number) => string[];
     getSessionTitleService?: () => SessionTitleService | undefined;
+    semanticIndexer?: SemanticIndexer;
     now?: () => number;
   },
 ) {
@@ -309,7 +312,7 @@ export function createBots(
       completedSeq,
       updatedAt: ts,
     });
-    return store.put<Message>('messages', {
+    const saved = store.put<Message>('messages', {
       ...fields,
       id: fields.id ?? id(),
       botId: session.botId,
@@ -319,6 +322,9 @@ export function createBots(
       text: body,
       createdAt: ts,
     });
+    if (role !== 'system' && saved.kind !== 'compaction')
+      extras?.semanticIndexer?.enqueueMessage(session.botId, saved.id);
+    return saved;
   }
 
   const latestSessionReportedTokens = (botId: string, sessionId: string) =>
@@ -782,6 +788,7 @@ export function createBots(
       }
     },
     onSessionChanged: extras?.onSessionChanged,
+    semanticIndexer: extras?.semanticIndexer,
     now: nowMs,
   };
 
@@ -1067,6 +1074,7 @@ export function createBots(
         attachments?.removeSessionAttachments(botId, row.id);
         extras?.turnChanges?.removeForSession(botId, row.id);
         for (const message of sessionMessages(botId, row.id)) store.remove('messages', message.id);
+        deleteVectorEmbeddingsForSession(store, row.id);
         redactDeletedSessionRuns(store, relatedRuns);
         for (const item of store.list('schedule_open_items')) {
           if (item.sessionId === row.id || item.id.startsWith(row.id + ':'))
@@ -1187,19 +1195,18 @@ export function createBots(
 
   const historyDeps = { store, assertBotExists: get, sessionMessages };
 
-  function searchSessionHistory(
+  function searchSessionHistory(botId: string, query: string, options?: Parameters<typeof searchBotSessionHistory>[3]) {
+    return searchBotSessionHistory(historyDeps, botId, query, options);
+  }
+  function searchSessionHistoryHybrid(
     botId: string,
     query: string,
-    options?: {
-      sessionId?: string;
-      excludeSessionId?: string;
-      after?: string;
-      before?: string;
-      limit?: number;
-      principalPolicy?: PrincipalAclPolicy;
-    },
+    options?: Parameters<typeof searchBotSessionHistory>[3],
   ) {
-    return searchBotSessionHistory(historyDeps, botId, query, options);
+    return searchBotSessionHistoryHybrid(historyDeps, botId, query, {
+      ...options,
+      semanticIndexer: extras?.semanticIndexer,
+    });
   }
 
   function readSessionHistory(botId: string, sessionId: string, options?: Parameters<typeof readBotSessionHistory>[3]) {
@@ -1263,6 +1270,7 @@ export function createBots(
     settle,
     sessionMessages,
     searchSessionHistory,
+    searchSessionHistoryHybrid,
     readSessionHistory,
     appendSteeredMessage,
     appendDelegationResult,

@@ -11,6 +11,7 @@ import { isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from '../bot-works
 import { terminal, text, version } from '../common';
 import { deleteGroupTurnContextStatesByBot } from '../group-chat-history';
 import { deleteOwnerFileHistory, deleteSessionFileHistory } from '../session-file-history';
+import { deleteVectorEmbeddingsForOwner } from '../../storage/vector-store';
 import { SCHEDULE_DIGESTS_TABLE } from './schedule-digests';
 import type { Bot, Message, Session } from './types';
 
@@ -164,6 +165,8 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
     for (const msg of store.list<Message>('messages')) {
       if (msg.botId === botId) store.remove('messages', msg.id);
     }
+    deleteVectorEmbeddingsForOwner(store, 'message', botId);
+    deleteVectorEmbeddingsForOwner(store, 'memory', botId);
     for (const sess of store.list<Session>('bot_sessions')) {
       if (sess.botId === botId) {
         removedSessionIds.add(sess.id);
