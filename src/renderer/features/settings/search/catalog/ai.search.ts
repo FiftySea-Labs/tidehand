@@ -198,6 +198,17 @@ const entries = defineSettingsSearch([
     sectionKey: 'desktop.base.mcp',
     synonymKeys: ['desktop.search.synonyms.capabilities'],
   },
+  {
+    id: 'mcp.projectExtensions',
+    placeId: 'mcp',
+    subTab: 'extensions',
+    anchorId: 'mcp.projectExtensions',
+    fallbackAnchorId: 'mcp.root',
+    titleKey: 'desktop.settingsCapabilities.extensionsTab',
+    sectionKey: 'desktop.base.mcp',
+    synonymKeys: ['desktop.search.synonyms.capabilities'],
+    isVisible: (ctx) => ctx.isDesktop && !ctx.isRemoteHost,
+  },
   // Usage
   {
     id: 'usage.summary',

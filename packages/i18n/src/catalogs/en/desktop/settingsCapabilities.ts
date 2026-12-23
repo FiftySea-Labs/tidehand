@@ -315,4 +315,9 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.trustedWorkspacesHint':
     'Workspace repositories allowed to load .agents/skills and .claude/skills without per-read confirmation.',
   'desktop.settingsCapabilities.revokeWorkspaceTrust': 'Revoke',
+  'desktop.settingsCapabilities.extensionsTab': 'Extensions',
+  'desktop.settingsCapabilities.noPluginsAvailable': 'No viewer plugins available.',
+  'desktop.settingsCapabilities.noToolPacksAvailable': 'No tool packs available.',
+  'desktop.settingsCapabilities.scenarioPackLibraryTitle': 'Custom scenario packs',
+  'desktop.settingsCapabilities.noCustomScenarioPacks': 'No custom scenario packs imported yet.',
 });

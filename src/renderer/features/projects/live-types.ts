@@ -52,6 +52,7 @@ export interface ProjectDetailResponse {
   automations: ProjectAutomationStatusItem[];
   automationsError?: string;
   remoteGrantMode?: ProjectGrantMode;
+  conversationMode?: 'isolated' | 'shared';
 }
 
 export interface ProjectListDirResponse {

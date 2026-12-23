@@ -396,7 +396,13 @@ export function Settings(props: {
                   <Match when={props.desktop && activePage === 'mcp'}>
                     <McpSettings
                       initialTab={
-                        props.subTab === 'local' ? 'local' : props.subTab === 'connected' ? 'connected' : undefined
+                        props.subTab === 'extensions'
+                          ? 'extensions'
+                          : props.subTab === 'local'
+                            ? 'local'
+                            : props.subTab === 'connected'
+                              ? 'connected'
+                              : undefined
                       }
                     />
                   </Match>

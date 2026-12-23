@@ -2,7 +2,7 @@ import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearAllQueryCache } from '../../src/renderer/app/query-cache';
 import { ProjectCreateModal } from '../../src/renderer/features/projects/ProjectCreateModal';
-import { ProjectPluginsAndLanSection } from '../../src/renderer/features/projects/ProjectPluginsAndLanSection';
+import { TrustedLanEndpointsSection } from '../../src/renderer/features/settings/TrustedLanEndpointsSection';
 import { ProjectPluginViewerStage } from '../../src/renderer/features/projects/ProjectPluginViewerStage';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
@@ -171,11 +171,9 @@ describe('Scenario Packs, Sandboxed Plugin Viewer, and Trusted LAN renderer UI',
     expect(extCall?.input).toEqual({ projectId: 'prj-1', relPath: '03-CAD/enclosure.stl' });
   });
 
-  it('ProjectPluginsAndLanSection submits trustedLan.save with expected payload', async () => {
-    view = renderWithProviders(() => <ProjectPluginsAndLanSection canManage={true} />, {
+  it('TrustedLanEndpointsSection submits trustedLan.save with expected payload', async () => {
+    view = renderWithProviders(() => <TrustedLanEndpointsSection />, {
       handlers: {
-        'plugins.catalog.list': () => ({ plugins: [] }),
-        'toolPacks.catalog.list': () => ({ toolPacks: [] }),
         'trustedLan.list': () => ({ endpoints: [] }),
         'trustedLan.save': (input) => ({
           endpoint: { id: 'lan-1', ...input, createdAt: Date.now(), updatedAt: Date.now() },
@@ -184,7 +182,15 @@ describe('Scenario Packs, Sandboxed Plugin Viewer, and Trusted LAN renderer UI',
     });
     await flushUi();
 
-    const inputs = Array.from(view.container.querySelectorAll<HTMLInputElement>('input.project-inline-input'));
+    const addBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.toLowerCase().includes('add'),
+    );
+    expect(addBtn).toBeTruthy();
+    addBtn!.click();
+    await flushUi();
+
+    const modalRoot = document.body.querySelector('.modal-backdrop') ?? view.container;
+    const inputs = Array.from(modalRoot.querySelectorAll<HTMLInputElement>('input.field-input'));
     expect(inputs.length).toBeGreaterThanOrEqual(3);
     inputs[0]!.value = 'Voron Printer';
     inputs[0]!.dispatchEvent(new Event('input', { bubbles: true }));

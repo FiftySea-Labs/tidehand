@@ -720,11 +720,19 @@ export function patchProjectManifestForUpdate(params: {
   validatedInboxDir?: string;
 }): void {
   const { patch } = params;
+  const hasInstructionsFilePatch = Object.hasOwn(patch, 'instructionsFile');
+  const hasAssetsDirPatch = Object.hasOwn(patch, 'assetsDir');
+  const hasDailyNotePatch = Object.hasOwn(patch, 'dailyNote');
+  const hasDocumentTemplatesPatch = Object.hasOwn(patch, 'documentTemplates');
+
   if (
     patch.immutableDirs === undefined &&
     patch.pinnedFiles === undefined &&
     patch.actions === undefined &&
-    patch.assetsDir === undefined &&
+    !hasInstructionsFilePatch &&
+    !hasAssetsDirPatch &&
+    !hasDailyNotePatch &&
+    !hasDocumentTemplatesPatch &&
     patch.propertySchemas === undefined &&
     patch.icon === undefined &&
     patch.color === undefined &&
@@ -737,6 +745,72 @@ export function patchProjectManifestForUpdate(params: {
   ) {
     return;
   }
+
+  let validatedInstructionsFile: string | undefined;
+  if (hasInstructionsFilePatch) {
+    if (patch.instructionsFile === null || patch.instructionsFile === '') {
+      validatedInstructionsFile = undefined;
+    } else {
+      const sanitized = sanitizeInstructionsFileName(patch.instructionsFile);
+      if (!sanitized) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'instructionsFile',
+          reason: 'instructionsFile must be PROJECT.md, AGENTS.md, or CLAUDE.md.',
+        });
+      }
+      validatedInstructionsFile = sanitized;
+    }
+  }
+
+  let validatedAssetsDir: string | undefined;
+  if (hasAssetsDirPatch) {
+    if (patch.assetsDir === null || (typeof patch.assetsDir === 'string' && !patch.assetsDir.trim())) {
+      validatedAssetsDir = undefined;
+    } else {
+      const sanitized = sanitizeSafeRelDirOrTemplate(patch.assetsDir);
+      if (!sanitized) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'assetsDir',
+          reason: 'assetsDir must be a safe project-relative directory path.',
+        });
+      }
+      validatedAssetsDir = sanitized;
+    }
+  }
+
+  let validatedDailyNote: ProjectDailyNoteConfig | undefined;
+  if (hasDailyNotePatch) {
+    if (patch.dailyNote === null) {
+      validatedDailyNote = undefined;
+    } else {
+      const sanitized = sanitizeDailyNoteConfig(patch.dailyNote);
+      if (!sanitized) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'dailyNote',
+          reason: 'dailyNote.pathTemplate must be a safe project-relative path template.',
+        });
+      }
+      validatedDailyNote = sanitized;
+    }
+  }
+
+  let validatedDocumentTemplates: ProjectDocumentTemplate[] | undefined;
+  if (hasDocumentTemplatesPatch) {
+    if (
+      patch.documentTemplates === null ||
+      (Array.isArray(patch.documentTemplates) && patch.documentTemplates.length === 0)
+    ) {
+      validatedDocumentTemplates = undefined;
+    } else if (!Array.isArray(patch.documentTemplates)) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'documentTemplates',
+        reason: 'documentTemplates must be an array or null.',
+      });
+    } else {
+      validatedDocumentTemplates = sanitizeDocumentTemplates(patch.documentTemplates);
+    }
+  }
+
   const loaded = readProjectManifest(params.rootPath);
   if (loaded.corruptError || loaded.readOnlyHigherVersion) return;
   const nextManifest: Partial<ProjectManifestV1> = {
@@ -744,7 +818,10 @@ export function patchProjectManifestForUpdate(params: {
     name: params.nextName,
     ...(params.nextIcon !== undefined ? { icon: params.nextIcon } : {}),
     ...(params.nextColor !== undefined ? { color: params.nextColor } : {}),
-    ...(typeof patch.assetsDir === 'string' ? { assetsDir: normalizeProjectRelPath(patch.assetsDir) } : {}),
+    ...(hasInstructionsFilePatch ? { instructionsFile: validatedInstructionsFile } : {}),
+    ...(hasAssetsDirPatch ? { assetsDir: validatedAssetsDir } : {}),
+    ...(hasDailyNotePatch ? { dailyNote: validatedDailyNote } : {}),
+    ...(hasDocumentTemplatesPatch ? { documentTemplates: validatedDocumentTemplates } : {}),
     ...(patch.propertySchemas && typeof patch.propertySchemas === 'object'
       ? { propertySchemas: patch.propertySchemas as ProjectManifestV1['propertySchemas'] }
       : {}),

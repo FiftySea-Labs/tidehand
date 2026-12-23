@@ -151,7 +151,7 @@ test('resolvePadProjectGeometry and resolveMobileProjectPermissions handle iPad 
   assert.equal(perms.effectiveGrantMode, 'view_only');
   assert.equal(perms.canEdit, false);
   assert.equal(perms.canChat, false);
-  assert.equal(perms.showSettings, false);
+  assert.equal(perms.showSettings, true);
 
   const filtered = filterProjectQuickActionsByAcl(
     [
