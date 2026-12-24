@@ -115,7 +115,7 @@ export default function IncomingShareScreen() {
 
   const writableProjects = useMemo(() => {
     if (!projectsEnabled) return [] as MobileProjectSummary[];
-    return projects.filter((p) => !p.archived && canEditProjectRemotely(effectiveAcl, p.remoteGrantMode));
+    return projects.filter((p) => !p.archived && canEditProjectRemotely(effectiveAcl, p.remoteGrantMode, p.id));
   }, [effectiveAcl, projects, projectsEnabled]);
 
   const filteredProjects = useMemo(() => {

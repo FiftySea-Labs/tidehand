@@ -18,6 +18,7 @@ import {
   canUploadBotAttachment,
   formatRemoteErrorMessage,
   getAclRoleLabel,
+  isOwnerAcl,
 } from './features/security/aclPermissions';
 import { interceptIncomingDeepLink } from './transport/pairIntentStore';
 
@@ -206,6 +207,24 @@ test('P0-4: M18 ACL permission helpers enforce read_only vs chat_isolated vs own
   assert.equal(canRunFlow(memberAcl, 'flow-run'), true);
   assert.equal(canManageSchedules(memberAcl), false);
   assert.equal(canTriggerScheduleTrial(memberAcl), false);
+
+  // Strict fail-closed when remote effectiveAcl is unloaded (null/undefined).
+  assert.equal(isOwnerAcl(null), false);
+  assert.equal(canChatWithBot(null, 'bot-chat'), false);
+  assert.equal(canCreateBotSession(null, 'bot-chat'), false);
+  assert.equal(canSwitchBotModel(null, 'bot-chat'), false);
+  assert.equal(canRunFlow(null, 'flow-run'), false);
+  assert.equal(canManageSchedules(null), false);
+
+  // Session ownership enforcement for canSwitchBotModel on chat_shared sessions.
+  const modelMemberAcl: EffectiveAclView = {
+    ...memberAcl,
+    botModes: { ...memberAcl.botModes, 'bot-shared': 'chat_shared' },
+    capabilities: { ...memberAcl.capabilities, canSelectBotModel: true },
+  };
+  assert.equal(canSwitchBotModel(modelMemberAcl, 'bot-shared', { ownerPrincipalId: 'mem-1' }), true);
+  assert.equal(canSwitchBotModel(modelMemberAcl, 'bot-shared', { ownerPrincipalId: 'owner' }), false);
+  assert.equal(canSwitchBotModel(modelMemberAcl, 'bot-shared', {}), false);
 
   assert.ok(formatRemoteErrorMessage({ code: 'QUOTA_EXCEEDED' }, 'zh-CN').includes('配额'));
   assert.ok(formatRemoteErrorMessage({ code: 'ACL_FORBIDDEN' }, 'en').toLowerCase().includes('shared access'));

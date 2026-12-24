@@ -1,7 +1,43 @@
 import {
-  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+  canBrowseWorkspaceTreeAcl,
+  canChatInGroup as canChatInGroupShared,
+  canChatWithBotAcl,
+  canCreateBot,
+  canCreateBotSession as canCreateBotSessionShared,
+  canDownloadAttachmentsAcl,
+  canEditBotConfig,
+  canEditFlowConfig,
+  canEditScheduleRuleAcl,
+  canEditSchedulesAcl,
+  canElevateRemotePrivilege as canElevateRemotePrivilegeShared,
+  canEnableWorkspaceSkillTrust,
+  canInspectCapabilitiesAcl,
+  canManageCapabilitiesAcl,
+  canManageHostUpdates,
+  canManageSchedulesAcl,
+  canManageWorkspaceSkillTrust,
+  canPreviewOrDownloadLibraryItemAcl,
+  canReadBotWorkspace as canReadBotWorkspaceShared,
+  canRegenerateSessionTitle,
+  canRunFlow as canRunFlowShared,
+  canSelectFlowRunModel,
+  canStageLibraryToBotAcl,
+  canSwitchBotModel as canSwitchBotModelShared,
+  canToggleScheduleRuleAcl,
+  canUndoBotTurnChanges as canUndoBotTurnChangesShared,
+  canUploadBotAttachment as canUploadBotAttachmentShared,
+  canWriteBotMemory,
+  hasAclCapability,
+  isOwnerEffectiveAcl,
+  isOwnPersonalScheduleAcl,
+  LIBRARY_CAPABILITY,
   RemoteProtocolError,
-  WORKSPACE_SKILL_TRUST_CAPABILITY,
+  resolveBotAclMode,
+  resolveFlowAclMode,
+  resolveGroupAclMode,
+  SEARCH_CAPABILITY,
+  USAGE_CAPABILITY,
+  type AclEvalContext,
   type EffectiveAclView,
 } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -10,12 +46,26 @@ export type MobileBotAclMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_sh
 export type MobileGroupAclMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared';
 export type MobileFlowAclMode = 'none' | 'view_results' | 'run';
 
+function toMobileAclContext(
+  acl: EffectiveAclView | null | undefined,
+  hostCapabilities?: ReadonlySet<string>,
+): AclEvalContext {
+  return {
+    isLocal: false,
+    acl: acl ?? null,
+    capabilities: hostCapabilities,
+  };
+}
+
 export function isOwnerAcl(acl: EffectiveAclView | null | undefined): boolean {
-  return !acl || acl.isOwner;
+  return isOwnerEffectiveAcl(toMobileAclContext(acl));
 }
 
 export function getAclRoleLabel(acl: EffectiveAclView | null | undefined, lang: MobileLanguage): string {
-  if (!acl || acl.isOwner) {
+  if (!acl) {
+    return tMobile(lang, 'common.state.readOnly');
+  }
+  if (acl.isOwner) {
     return tMobile(lang, 'mobile.settings.hostOwner');
   }
   const name = acl.displayName?.trim();
@@ -34,90 +84,73 @@ export function getAclPresetLabel(preset: string | null | undefined, lang: Mobil
 }
 
 export function getBotAclMode(acl: EffectiveAclView | null | undefined, botId?: string): MobileBotAclMode {
-  if (!acl || acl.isOwner) return 'dedicated';
-  if (!botId) return 'none';
-  return acl.botModes?.[botId] ?? 'none';
+  return resolveBotAclMode(toMobileAclContext(acl), botId);
 }
 
 export function canChatWithBot(acl: EffectiveAclView | null | undefined, botId?: string): boolean {
-  const mode = getBotAclMode(acl, botId);
-  return mode === 'chat_isolated' || mode === 'chat_shared' || mode === 'dedicated';
+  return canChatWithBotAcl(toMobileAclContext(acl), botId);
 }
 
 export function canCreateBotSession(acl: EffectiveAclView | null | undefined, botId?: string): boolean {
-  return canChatWithBot(acl, botId);
+  return canCreateBotSessionShared(toMobileAclContext(acl), botId);
 }
 
 export function getGroupAclMode(acl: EffectiveAclView | null | undefined, groupChatId?: string): MobileGroupAclMode {
-  if (!acl || acl.isOwner) return 'chat_shared';
-  if (!groupChatId) return 'none';
-  return acl.groupModes?.[groupChatId] ?? 'none';
+  return resolveGroupAclMode(toMobileAclContext(acl), groupChatId);
 }
 
 export function canChatInGroup(acl: EffectiveAclView | null | undefined, groupChatId?: string): boolean {
-  const mode = getGroupAclMode(acl, groupChatId);
-  return mode === 'chat_isolated' || mode === 'chat_shared';
+  return canChatInGroupShared(toMobileAclContext(acl), groupChatId);
 }
 
 export function canUploadBotAttachment(acl: EffectiveAclView | null | undefined, botId?: string): boolean {
-  if (!acl || acl.isOwner) return true;
-  if (!canChatWithBot(acl, botId)) return false;
-  return Boolean(acl.capabilities?.attachmentUpload);
+  return canUploadBotAttachmentShared(toMobileAclContext(acl), botId);
 }
 
-export function canSwitchBotModel(acl: EffectiveAclView | null | undefined, botId?: string): boolean {
-  if (!acl || acl.isOwner) return true;
-  if (!canChatWithBot(acl, botId)) return false;
-  return Boolean(acl.capabilities?.canSelectBotModel);
+export function canSwitchBotModel(
+  acl: EffectiveAclView | null | undefined,
+  botId?: string,
+  session?: { ownerPrincipalId?: string; archived?: boolean },
+): boolean {
+  return canSwitchBotModelShared(toMobileAclContext(acl), botId ?? '', session);
 }
 
 export function canReadBotWorkspace(acl: EffectiveAclView | null | undefined, botId?: string): boolean {
-  if (!acl || acl.isOwner) return true;
-  if (getBotAclMode(acl, botId) === 'none') return false;
-  return Boolean(acl.capabilities?.workspaceBrowseAndDiff);
+  return canReadBotWorkspaceShared(toMobileAclContext(acl), botId);
 }
 
 export function canUndoBotTurnChanges(acl: EffectiveAclView | null | undefined, botId?: string): boolean {
-  if (!acl || acl.isOwner) return true;
-  if (!canChatWithBot(acl, botId)) return false;
-  return Boolean(acl.capabilities?.workspaceApplyUndo);
+  return canUndoBotTurnChangesShared(toMobileAclContext(acl), botId);
 }
 
 export function getFlowAclMode(acl: EffectiveAclView | null | undefined, flowId?: string): MobileFlowAclMode {
-  if (!acl || acl.isOwner) return 'run';
-  if (!flowId) return 'none';
-  return acl.flowModes?.[flowId] ?? 'none';
+  return resolveFlowAclMode(toMobileAclContext(acl), flowId);
 }
 
 export function canRunFlow(acl: EffectiveAclView | null | undefined, flowId?: string): boolean {
-  return getFlowAclMode(acl, flowId) === 'run';
+  return canRunFlowShared(toMobileAclContext(acl), flowId);
 }
 
 export function canSelectFlowModel(acl: EffectiveAclView | null | undefined, flowId?: string): boolean {
-  if (!acl || acl.isOwner) return true;
-  if (!canRunFlow(acl, flowId)) return false;
-  return Boolean(acl.capabilities?.canSelectBotModel);
+  return canSelectFlowRunModel(toMobileAclContext(acl), flowId ?? '');
 }
 
 export function canManageSchedules(acl: EffectiveAclView | null | undefined): boolean {
-  if (!acl || acl.isOwner) return true;
-  return Boolean(acl.capabilities?.canToggleSchedules || acl.capabilities?.canManageSchedules);
+  return canManageSchedulesAcl(toMobileAclContext(acl));
 }
 
 export function isOwnPersonalSchedule(
   acl: EffectiveAclView | null | undefined,
   rule: { ownerPrincipalId?: string } | null | undefined,
 ): boolean {
-  if (!acl || acl.isOwner) return false;
-  return Boolean(rule?.ownerPrincipalId && rule.ownerPrincipalId === acl.principalId);
+  return isOwnPersonalScheduleAcl(toMobileAclContext(acl), rule);
 }
 
 export function canToggleScheduleRule(
   acl: EffectiveAclView | null | undefined,
   rule: { ownerPrincipalId?: string } | null | undefined,
 ): boolean {
-  if (canManageSchedules(acl)) return true;
-  return Boolean(acl?.capabilities?.canManagePersonalSchedules && isOwnPersonalSchedule(acl, rule));
+  return canToggleScheduleRuleAcl(toMobileAclContext(acl), rule);
 }
 
 export function canTriggerScheduleTrial(acl: EffectiveAclView | null | undefined): boolean {
@@ -136,51 +169,30 @@ export function canEditScheduleRule(
   rule: { ownerPrincipalId?: string } | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!hostCapabilities.has('mobile-manage-v1')) return false;
-  if (!acl || acl.isOwner || acl.capabilities?.canManageSchedules === true) return true;
-  return Boolean(acl.capabilities?.canManagePersonalSchedules && isOwnPersonalSchedule(acl, rule));
+  return canEditScheduleRuleAcl(toMobileAclContext(acl, hostCapabilities), rule, { requireManageCapability: true });
 }
 
 export function canCreateBotOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!hostCapabilities.has('mobile-manage-v1')) return false;
-  if (!acl || acl.isOwner) return true;
-  if (!acl.capabilities?.canCreateDedicatedBot) return false;
-  if (typeof acl.capabilities.remainingDedicatedBotSlots === 'number') {
-    return acl.capabilities.remainingDedicatedBotSlots > 0;
-  }
-  return true;
+  return canCreateBot(toMobileAclContext(acl, hostCapabilities), { requireManageCapability: true });
 }
 
 export function canEditBotOnHost(
   acl: EffectiveAclView | null | undefined,
-  bot: { id: string; dedicatedPrincipalId?: string } | undefined,
+  bot: { id: string; archived?: boolean; dedicatedPrincipalId?: string } | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!bot || !hostCapabilities.has('mobile-manage-v1')) return false;
-  if (!acl || acl.isOwner) return true;
-  return Boolean(bot.dedicatedPrincipalId && bot.dedicatedPrincipalId === acl.principalId);
+  if (!bot) return false;
+  return canEditBotConfig(toMobileAclContext(acl, hostCapabilities), bot, { requireManageCapability: true });
 }
 
-/**
- * Whether the active user may trigger AI title regeneration for a BOT or Group session.
- * Mirrors server-side `SESSION_OWNER_REQUIRED` on `conversations.regenerateTitle` and
- * `groupChats.sessions.regenerateTitle`.
- */
 export function canRegenerateSessionTitleOnHost(
   acl: EffectiveAclView | null | undefined,
   session?: { ownerPrincipalId?: string; archived?: boolean },
 ): boolean {
-  if (session?.archived) return false;
-  if (!acl || acl.isOwner) return true;
-  if (!session) return false;
-  const sessionOwner =
-    typeof session.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()
-      ? session.ownerPrincipalId.trim()
-      : 'owner';
-  return sessionOwner === acl.principalId;
+  return canRegenerateSessionTitle(toMobileAclContext(acl), session);
 }
 
 export function canRegenerateMobileBotSessionTitle(
@@ -217,34 +229,25 @@ export function canManageFlowsOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return hostCapabilities.has('mobile-manage-v1') && (isOwnerAcl(acl) || acl?.capabilities?.canManageFlows === true);
+  return canEditFlowConfig(toMobileAclContext(acl, hostCapabilities), { requireManageCapability: true });
 }
 
 export function canElevateRemotePrivilege(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return (
-    Boolean(acl?.isOwner) &&
-    acl?.allowRemotePrivilegeElevation !== false &&
-    hostCapabilities.has(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY)
-  );
+  return canElevateRemotePrivilegeShared(toMobileAclContext(acl, hostCapabilities));
 }
 
 export function canEditSchedulesOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return (
-    hostCapabilities.has('mobile-manage-v1') &&
-    (isOwnerAcl(acl) ||
-      acl?.capabilities?.canManageSchedules === true ||
-      acl?.capabilities?.canManagePersonalSchedules === true)
-  );
+  return canEditSchedulesAcl(toMobileAclContext(acl, hostCapabilities), { requireManageCapability: true });
 }
 
 export function canManageHostUpdatesOnHost(acl: EffectiveAclView | null | undefined): boolean {
-  return isOwnerAcl(acl) || acl?.capabilities?.allowHostUpdates === true;
+  return canManageHostUpdates(toMobileAclContext(acl));
 }
 
 export function canWriteBotMemoryOnHost(
@@ -252,79 +255,70 @@ export function canWriteBotMemoryOnHost(
   botId: string | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!botId || !hostCapabilities.has('mobile-manage-v1')) return false;
-  if (!acl || acl.isOwner) return true;
-  const access = acl.capabilities?.memoryAccess;
-  if (access === 'full' || access === 'member_isolated') return canChatWithBot(acl, botId);
-  if (access === 'dedicated_only') return getBotAclMode(acl, botId) === 'dedicated';
-  return false;
+  return canWriteBotMemory(toMobileAclContext(acl, hostCapabilities), botId, { requireManageCapability: true });
 }
 
 export function canDownloadAttachmentsOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!hostCapabilities.has('attachment-download-v1')) return false;
-  if (!acl || acl.isOwner) return true;
-  return Boolean(acl.capabilities?.artifactDownload);
+  return canDownloadAttachmentsAcl(toMobileAclContext(acl, hostCapabilities), { requireDownloadCapability: true });
 }
 
 export function canGlobalSearchOnHost(hostCapabilities: ReadonlySet<string>): boolean {
-  return hostCapabilities.has('search-v1');
+  return hasAclCapability(hostCapabilities, SEARCH_CAPABILITY);
 }
 
 export function canViewUsageOnHost(hostCapabilities: ReadonlySet<string>): boolean {
-  return hostCapabilities.has('usage-v1');
+  return hasAclCapability(hostCapabilities, USAGE_CAPABILITY);
 }
 
 export function canInspectCapabilitiesOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return hostCapabilities.has('capabilities-manage-v1') && isOwnerAcl(acl);
+  return canInspectCapabilitiesAcl(toMobileAclContext(acl, hostCapabilities), { requireCapabilitiesManage: true });
 }
 
 export function canManageCapabilitiesOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return hostCapabilities.has('capabilities-manage-v1') && isOwnerAcl(acl);
+  return canManageCapabilitiesAcl(toMobileAclContext(acl, hostCapabilities), { requireCapabilitiesManage: true });
 }
 
 export function canTrustWorkspaceSkillsOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return hostCapabilities.has(WORKSPACE_SKILL_TRUST_CAPABILITY) && isOwnerAcl(acl);
+  return canManageWorkspaceSkillTrust(toMobileAclContext(acl, hostCapabilities));
 }
 
 export function canEnableWorkspaceSkillTrustOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return canTrustWorkspaceSkillsOnHost(acl, hostCapabilities) && acl?.allowRemotePrivilegeElevation !== false;
+  return canEnableWorkspaceSkillTrust(toMobileAclContext(acl, hostCapabilities));
 }
 
 export function canBrowseWorkspaceTreeOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!hostCapabilities.has('capabilities-manage-v1')) return false;
-  if (!acl || acl.isOwner) return true;
-  return Boolean(acl.capabilities?.workspaceBrowseAndDiff);
+  return canBrowseWorkspaceTreeAcl(toMobileAclContext(acl, hostCapabilities), { requireCapabilitiesManage: true });
 }
 
 export function canViewLibraryOnHost(hostCapabilities: ReadonlySet<string>): boolean {
-  return hostCapabilities.has('library-v1');
+  return hasAclCapability(hostCapabilities, LIBRARY_CAPABILITY);
 }
 
 export function canPreviewOrDownloadLibraryItem(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!hostCapabilities.has('library-v1')) return false;
-  if (!acl || acl.isOwner) return true;
-  return Boolean(acl.capabilities?.artifactDownload);
+  return canPreviewOrDownloadLibraryItemAcl(toMobileAclContext(acl, hostCapabilities), {
+    requireLibraryCapability: true,
+  });
 }
 
 export function canStageLibraryToBot(
@@ -332,9 +326,9 @@ export function canStageLibraryToBot(
   botId: string | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  if (!botId || !hostCapabilities.has('library-v1')) return false;
-  if (!canPreviewOrDownloadLibraryItem(acl, hostCapabilities)) return false;
-  return canUploadBotAttachment(acl, botId);
+  return canStageLibraryToBotAcl(toMobileAclContext(acl, hostCapabilities), botId, {
+    requireLibraryCapability: true,
+  });
 }
 
 export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): string {

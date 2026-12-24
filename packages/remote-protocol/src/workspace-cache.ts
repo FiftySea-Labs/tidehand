@@ -181,6 +181,7 @@ export interface CachedConversationMeta {
   id: string;
   botId: string;
   title: string;
+  ownerPrincipalId?: string;
   updatedAt?: number;
   pinned?: boolean;
   archived?: boolean;
@@ -531,14 +532,18 @@ function sanitizeConversationsByBot(
     const cleaned = list
       .filter((c) => Boolean(c && typeof c.id === 'string'))
       .slice(0, MAX_CACHED_CONVERSATIONS_PER_BOT)
-      .map((c) => ({
-        id: c.id,
-        botId,
-        title: (c.title || 'Session').slice(0, 120),
-        ...(typeof c.updatedAt === 'number' ? { updatedAt: c.updatedAt } : {}),
-        ...(typeof c.pinned === 'boolean' ? { pinned: c.pinned } : {}),
-        ...(typeof c.archived === 'boolean' ? { archived: c.archived } : {}),
-      }));
+      .map((c) => {
+        const ownerPrincipalId = trimString(c.ownerPrincipalId, 128);
+        return {
+          id: c.id,
+          botId,
+          title: (c.title || 'Session').slice(0, 120),
+          ...(ownerPrincipalId ? { ownerPrincipalId } : {}),
+          ...(typeof c.updatedAt === 'number' ? { updatedAt: c.updatedAt } : {}),
+          ...(typeof c.pinned === 'boolean' ? { pinned: c.pinned } : {}),
+          ...(typeof c.archived === 'boolean' ? { archived: c.archived } : {}),
+        };
+      });
     if (cleaned.length > 0) out[botId] = cleaned;
   }
   return out;

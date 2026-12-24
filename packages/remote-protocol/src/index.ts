@@ -1,4 +1,6 @@
 export * from './types';
+export * from './acl-eval';
+export * from './run-overlay-reducer';
 export * from './a2ui';
 export * from './a2ui-action-message';
 export * from './artifact-sandbox';

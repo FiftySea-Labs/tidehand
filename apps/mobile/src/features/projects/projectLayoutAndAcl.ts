@@ -38,10 +38,10 @@ export function resolveMobileProjectPermissions(params: {
   rosterGrantMode?: ProjectGrantMode;
 }): MobileProjectEffectivePermissions {
   const effectiveGrantMode =
-    (params.projectId ? params.effectiveAcl?.projectModes?.[params.projectId] : undefined) ??
-    params.detailGrantMode ??
-    params.rosterGrantMode;
-  const canEdit = params.isOnline && canEditProjectRemotely(params.effectiveAcl, effectiveGrantMode);
+    params.projectId && params.effectiveAcl?.projectModes !== undefined
+      ? (params.effectiveAcl.projectModes[params.projectId] ?? 'none')
+      : (params.detailGrantMode ?? params.rosterGrantMode);
+  const canEdit = params.isOnline && canEditProjectRemotely(params.effectiveAcl, effectiveGrantMode, params.projectId);
   const canChat =
     params.isOnline &&
     (Boolean(params.effectiveAcl?.isOwner) || effectiveGrantMode === 'collaborate' || effectiveGrantMode === 'manage');
