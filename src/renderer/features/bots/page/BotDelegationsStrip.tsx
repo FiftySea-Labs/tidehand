@@ -1,6 +1,7 @@
 import { For, Show } from 'solid-js';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
+import { openSubagentDrilldown } from '../../../shared/execution/subagent-drilldown-store';
 import { Icon } from '../../../ui/icons';
 import type { AsyncBotTaskItem } from '../live-types';
 import { formatInlinePreviewText } from '../queued-run-utils';
@@ -51,6 +52,15 @@ export function BotDelegationsStrip(props: BotDelegationsStripProps) {
                         class="mini-icon-btn"
                         href={href(`runs/${task.childRunId}`)}
                         title={t('desktop.bots.viewDetails')}
+                        onClick={(e) => {
+                          if (task.taskKind !== 'subagent') return;
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                          e.preventDefault();
+                          openSubagentDrilldown({
+                            childRunId: task.childRunId,
+                            role: title(),
+                          });
+                        }}
                       >
                         <Icon name="next" />
                       </a>

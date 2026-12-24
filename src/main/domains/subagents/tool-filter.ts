@@ -169,7 +169,7 @@ export function buildSubagentRuntimePolicy(params: {
 }
 
 export function readSubagentRuntimePolicy(origin: Data | undefined): SubagentRuntimePolicy | undefined {
-  if (!origin || origin.ephemeralSubagent !== true) return undefined;
+  if (origin?.ephemeralSubagent !== true) return undefined;
   const raw = origin.subagentPolicy;
   if (!raw || typeof raw !== 'object') return undefined;
   const rec = raw as Record<string, unknown>;

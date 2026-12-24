@@ -1,0 +1,134 @@
+.subagent-drilldown-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  justify-content: flex-end;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.subagent-drilldown-drawer {
+  width: min(460px, 92vw);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow-l3);
+  padding-top: 12px;
+  -webkit-app-region: no-drag;
+}
+
+.subagent-drilldown-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 16px 12px;
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+}
+
+.subagent-drilldown-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 8px;
+}
+
+.subagent-drilldown-back:hover,
+.subagent-drilldown-back:focus-visible {
+  color: var(--text);
+  background: var(--quiet);
+}
+
+.subagent-drilldown-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.subagent-drilldown-summary {
+  padding: 14px 18px 12px;
+  display: grid;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.subagent-drilldown-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.subagent-drilldown-title-row h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.subagent-drilldown-meta {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-drilldown-receipt {
+  margin-top: 6px;
+  padding-left: 10px;
+  border-left: 1.5px solid var(--line-strong, var(--line));
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.subagent-drilldown-receipt.is-warning {
+  border-left-color: var(--status-warning);
+  color: var(--text);
+}
+
+.subagent-drilldown-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 24px;
+  display: grid;
+  align-content: start;
+  gap: 18px;
+}
+
+.subagent-drilldown-section {
+  display: grid;
+  gap: 8px;
+}
+
+.subagent-drilldown-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.subagent-drilldown-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 12px;
+  border-left: 1.5px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+
+.subagent-drilldown-output {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

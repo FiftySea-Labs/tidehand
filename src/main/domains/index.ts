@@ -921,6 +921,7 @@ export function createDomains(
     async close() {
       bots.close();
       sessionTitle.dispose();
+      botTasks.coalescer.dispose();
       reviews.close();
       tools.close();
       flowBuilder.dispose();

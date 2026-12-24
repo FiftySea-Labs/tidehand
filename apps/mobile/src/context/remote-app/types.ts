@@ -28,6 +28,11 @@ import type {
   WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
+import type {
+  MobileSubagentDiffPayload,
+  MobileSubagentInspectResult,
+  MobileSubagentWorktreeMeta,
+} from '../../features/bots/subagentStepMeta';
 import type { ProjectRemoteAppActions } from './projectActionTypes';
 import type {
   MobileActiveRunStream,
@@ -947,6 +952,23 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   deleteConversationMessage: (botId: string, sessionId: string, messageId: string) => Promise<void>;
   listBotTasks: (botId: string, sessionId?: string, includeTerminal?: boolean) => Promise<MobileAsyncBotTask[]>;
   cancelBotTask: (taskId: string) => Promise<void>;
+  inspectSubagent: (childRunId: string) => Promise<MobileSubagentInspectResult>;
+  getSubagentDiff: (params: { childRunId: string; subagentId?: string }) => Promise<MobileSubagentDiffPayload>;
+  mergeSubagentWorktree: (params: {
+    childRunId: string;
+    subagentId?: string;
+    strategy?: 'squash' | 'merge';
+  }) => Promise<{
+    worktree: MobileSubagentWorktreeMeta;
+    siblings?: Array<{ subagentId: string; state: string; conflictFiles: string[] }>;
+  }>;
+  cleanupSubagentWorktree: (params: {
+    childRunId: string;
+    subagentId?: string;
+    mode: 'retain_branch' | 'discard';
+    force?: boolean;
+  }) => Promise<{ worktree: MobileSubagentWorktreeMeta }>;
+  sendSessionTypingSignal: (botId: string, sessionId: string, active: boolean) => Promise<void>;
   searchGlobal: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
   listLibrary: (params?: MobileLibraryListParams) => Promise<MobileLibraryListResponse>;
   getLibraryItem: (itemId: string) => Promise<MobileLibraryItem>;

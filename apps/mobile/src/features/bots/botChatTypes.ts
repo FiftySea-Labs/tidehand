@@ -214,7 +214,16 @@ export interface MobileFailedRunSummary {
   durationMs?: number;
   modelLabel?: string;
   reasoningText?: string;
-  steps?: Array<{ id: string; title: string; status: string; summary?: string }>;
+  steps?: Array<{
+    id: string;
+    name?: string;
+    title: string;
+    status: string;
+    summary?: string;
+    error?: string;
+    errorDetail?: string;
+    subagent?: MobileStepSubagentMeta;
+  }>;
   stepNotes?: MobileRunStepNote[];
   userMessageId?: string;
   /** Structured L1 trigger attribution for automated failed turns (schedules, watchers, wakeups). */

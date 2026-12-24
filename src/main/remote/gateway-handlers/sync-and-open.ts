@@ -14,6 +14,17 @@ function isInternalProactiveReflection(raw: unknown): boolean {
   );
 }
 
+/**
+ * Ephemeral subagent child runs belong inside their parent run's subagent step group
+ * (and `subagents.inspect`), never as standalone top-level conversation streams or
+ * cross-session fallback active runs for unrelated sessions of the same BOT.
+ */
+function isEphemeralSubagentChildRun(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const req = (raw as { request?: { origin?: { ephemeralSubagent?: unknown } } }).request;
+  return req?.origin?.ephemeralSubagent === true;
+}
+
 function enrichScheduleRulesWithLatestOccurrence(projected: { rules: unknown[]; occurrences?: unknown[] }): unknown[] {
   const rulesList = projected.rules;
   const occurrencesList = Array.isArray(projected.occurrences) ? projected.occurrences : [];
@@ -165,7 +176,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
 
     const scopedRuns = runsRes.ok ? ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', { botId }, runsRes.value) : [];
     const visibleScopedRuns = Array.isArray(scopedRuns)
-      ? scopedRuns.filter((r) => !isInternalProactiveReflection(r))
+      ? scopedRuns.filter((r) => !isInternalProactiveReflection(r) && !isEphemeralSubagentChildRun(r))
       : [];
     const activeRuns = visibleScopedRuns.filter((r) => {
       if (!r || typeof r !== 'object') return false;
@@ -274,7 +285,10 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const collectActiveEntityRuns = (flowStepsById: ReadonlyMap<string, number>) => {
       const rawActiveRuns = ctx.store
         .list<Run>(STORE_TABLES.runs)
-        .filter((run) => isActiveRunStatus(run.status) && !isInternalProactiveReflection(run));
+        .filter(
+          (run) =>
+            isActiveRunStatus(run.status) && !isInternalProactiveReflection(run) && !isEphemeralSubagentChildRun(run),
+        );
       const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
       const normalized = Array.isArray(scopedActiveRuns)
         ? (scopedActiveRuns as Run[]).map((run) =>

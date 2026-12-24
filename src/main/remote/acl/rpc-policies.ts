@@ -669,10 +669,41 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     OWNER_ONLY_ROLE,
   ),
   DELEGATED_MANAGEMENT_RPC_RULES,
+  ruleEntries(
+    [
+      'profile.get',
+      'profile.save',
+      'subagents.inspect',
+      'subagents.diff',
+      'subagents.mergeWorktree',
+      'subagents.cleanupWorktree',
+      'sessions.typingSignal',
+    ],
+    OWNER_ONLY_FLAG,
+  ),
+  ruleEntries(['bots.get', 'followUps.list', 'conversations.list', 'conversations.search'], { kind: 'bot_read' }),
+  ruleEntries(['runs.steerCapability', 'conversations.openBot', 'conversations.context', 'botTasks.list'], {
+    kind: 'bot_read',
+    optionalSession: true,
+  }),
+  ruleEntries(['workspace.listFiles', 'remote.workspaceReadFile', 'remote.workspaceReadImage', 'workspace.tree'], {
+    kind: 'workspace_bot_read',
+  }),
+  ruleEntries(['conversations.page', 'conversations.exportMarkdown'], {
+    kind: 'session',
+    requireWrite: false,
+    requireNonEmptyIds: true,
+  }),
+  ruleEntries(['conversations.rename', 'conversations.archive', 'conversations.restore', 'conversations.setPlanMode'], {
+    kind: 'custom',
+    evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
+  }),
+  ruleEntries(['conversations.regenerateTitle', 'conversations.compact'], {
+    kind: 'custom',
+    evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true, checkQuota: true }),
+  }),
   {
-    // Owner-only profile & control-plane undo
-    'profile.get': OWNER_ONLY_FLAG,
-    'profile.save': OWNER_ONLY_FLAG,
+    // Owner-only control-plane undo
     'controlActions.undo': { kind: 'owner_only', code: 'APPROVAL_OWNER_REQUIRED' },
 
     // Simple capability checks
@@ -680,58 +711,15 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'library.preview': { kind: 'capability', capabilities: ['artifactDownload'] },
     'library.stageToTarget': { kind: 'capability', capabilities: ['artifactDownload', 'attachmentUpload'] },
 
-    // BOT read / write & workspace read
-    'bots.get': { kind: 'bot_read' },
-    'followUps.list': { kind: 'bot_read' },
-    'runs.steerCapability': { kind: 'bot_read', optionalSession: true },
-    'conversations.list': { kind: 'bot_read' },
-    'conversations.search': { kind: 'bot_read' },
-    'conversations.openBot': { kind: 'bot_read', optionalSession: true },
-    'conversations.context': { kind: 'bot_read', optionalSession: true },
-    'botTasks.list': { kind: 'bot_read', optionalSession: true },
-    'conversations.create': { kind: 'custom', evaluate: evalConversationCreatePolicy },
-    'workspace.listFiles': { kind: 'workspace_bot_read' },
-    'remote.workspaceReadFile': { kind: 'workspace_bot_read' },
-    'remote.workspaceReadImage': { kind: 'workspace_bot_read' },
-    'workspace.tree': { kind: 'workspace_bot_read' },
-
     // BOT session read / write
-    'conversations.page': { kind: 'session', requireWrite: false, requireNonEmptyIds: true },
-    'conversations.exportMarkdown': { kind: 'session', requireWrite: false, requireNonEmptyIds: true },
+    'conversations.create': { kind: 'custom', evaluate: evalConversationCreatePolicy },
     'conversations.deletePreview': { kind: 'session', requireWrite: true, requireNonEmptyIds: true },
     'conversations.markRead': { kind: 'session', requireWrite: false },
     'conversations.markUnread': { kind: 'custom', evaluate: evalConversationMarkUnreadPolicy },
     'conversations.delete': { kind: 'custom', evaluate: evalConversationDeletePolicy },
     'conversations.deleteMessage': { kind: 'custom', evaluate: evalConversationDeleteMessagePolicy },
-    'conversations.setPinned': {
-      kind: 'custom',
-      evaluate: createSessionOwnerWriteEvaluator(),
-    },
-    'conversations.rename': {
-      kind: 'custom',
-      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
-    },
-    'conversations.regenerateTitle': {
-      kind: 'custom',
-      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true, checkQuota: true }),
-    },
-    'conversations.archive': {
-      kind: 'custom',
-      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
-    },
-    'conversations.restore': {
-      kind: 'custom',
-      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
-    },
+    'conversations.setPinned': { kind: 'custom', evaluate: createSessionOwnerWriteEvaluator() },
     'conversations.setFocused': { kind: 'custom', evaluate: evalConversationSetFocusedPolicy },
-    'conversations.compact': {
-      kind: 'custom',
-      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true, checkQuota: true }),
-    },
-    'conversations.setPlanMode': {
-      kind: 'custom',
-      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
-    },
     'conversations.setModelOverride': {
       kind: 'custom',
       evaluate: createSessionModelOverrideEvaluator(createSessionOwnerWriteEvaluator({ allowIdAlias: true })),

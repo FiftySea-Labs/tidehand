@@ -15,6 +15,7 @@ import { Collapse } from '../../ui/Collapse';
 import { Icon } from '../../ui/icons';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { SubagentStepsGroup } from './SubagentStepsGroup';
+import { SubagentWorktreeSummaryCard } from './SubagentWorktreeSummaryCard';
 import {
   nextStepsOverrideOnToggle,
   resolveStepsOpenState,
@@ -482,6 +483,7 @@ export function MessageSteps(props: {
             </div>
           </Collapse>
         </Show>
+        <SubagentWorktreeSummaryCard steps={steps()} />
       </div>
     </Show>
   );

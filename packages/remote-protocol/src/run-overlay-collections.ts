@@ -26,10 +26,23 @@ export interface OverlaySubagentMeta {
   toolProfile: OverlaySubagentToolProfile;
   mode: 'sync' | 'async';
   readOnly: boolean;
+  harnessKind?: string;
   modelId?: string;
   stepsCount?: number;
   maxSteps?: number;
   latestActivity?: string;
+  waitingAttentionId?: string;
+  deliveryCheckPassed?: boolean;
+  deliveryCheckSummary?: string;
+  reworkAttempted?: boolean;
+  worktreeBranch?: string;
+  worktreeState?: string;
+  worktreeFilesChanged?: number;
+  worktreeInsertions?: number;
+  worktreeDeletions?: number;
+  worktreeCanCleanMerge?: boolean;
+  worktreeConflictCount?: number;
+  worktreeConflictFiles?: string[];
   stepLimitReached?: boolean;
   timedOut?: boolean;
 }
@@ -168,11 +181,48 @@ export function parseSubagentStepMeta(raw: unknown): OverlaySubagentMeta | undef
     toolProfile,
     mode,
     readOnly: rec.readOnly === true,
+    ...(typeof rec.harnessKind === 'string' && rec.harnessKind.trim() ? { harnessKind: rec.harnessKind.trim() } : {}),
     ...(typeof rec.maxSteps === 'number' && Number.isFinite(rec.maxSteps) ? { maxSteps: rec.maxSteps } : {}),
     ...(typeof rec.stepsCount === 'number' && Number.isFinite(rec.stepsCount) ? { stepsCount: rec.stepsCount } : {}),
     ...(typeof rec.modelId === 'string' && rec.modelId.trim() ? { modelId: rec.modelId.trim() } : {}),
     ...(typeof rec.latestActivity === 'string' && rec.latestActivity.trim()
       ? { latestActivity: rec.latestActivity.trim() }
+      : {}),
+    ...(typeof rec.waitingAttentionId === 'string' && rec.waitingAttentionId.trim()
+      ? { waitingAttentionId: rec.waitingAttentionId.trim() }
+      : {}),
+    ...(typeof rec.deliveryCheckPassed === 'boolean' ? { deliveryCheckPassed: rec.deliveryCheckPassed } : {}),
+    ...(typeof rec.deliveryCheckSummary === 'string' && rec.deliveryCheckSummary.trim()
+      ? { deliveryCheckSummary: rec.deliveryCheckSummary.trim() }
+      : {}),
+    ...(rec.reworkAttempted === true ? { reworkAttempted: true } : {}),
+    ...(typeof rec.worktreeBranch === 'string' && rec.worktreeBranch.trim()
+      ? { worktreeBranch: rec.worktreeBranch.trim() }
+      : {}),
+    ...(typeof rec.worktreeState === 'string' && rec.worktreeState.trim()
+      ? { worktreeState: rec.worktreeState.trim() }
+      : {}),
+    ...(typeof rec.worktreeFilesChanged === 'number' && Number.isFinite(rec.worktreeFilesChanged)
+      ? { worktreeFilesChanged: rec.worktreeFilesChanged }
+      : {}),
+    ...(typeof rec.worktreeInsertions === 'number' && Number.isFinite(rec.worktreeInsertions)
+      ? { worktreeInsertions: rec.worktreeInsertions }
+      : {}),
+    ...(typeof rec.worktreeDeletions === 'number' && Number.isFinite(rec.worktreeDeletions)
+      ? { worktreeDeletions: rec.worktreeDeletions }
+      : {}),
+    ...(typeof rec.worktreeCanCleanMerge === 'boolean' ? { worktreeCanCleanMerge: rec.worktreeCanCleanMerge } : {}),
+    ...(typeof rec.worktreeConflictCount === 'number' && Number.isFinite(rec.worktreeConflictCount)
+      ? { worktreeConflictCount: rec.worktreeConflictCount }
+      : {}),
+    ...(Array.isArray(rec.worktreeConflictFiles)
+      ? (() => {
+          const files = rec.worktreeConflictFiles
+            .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+            .map((f) => f.trim().slice(0, 160))
+            .slice(0, 8);
+          return files.length > 0 ? { worktreeConflictFiles: files } : {};
+        })()
       : {}),
     ...(rec.stepLimitReached === true ? { stepLimitReached: true } : {}),
     ...(rec.timedOut === true ? { timedOut: true } : {}),

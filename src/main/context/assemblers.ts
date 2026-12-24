@@ -44,6 +44,7 @@ export interface AssembleBotSystemContextInput {
   frozenMemoryBlock?: string;
   memoryAllowed: boolean;
   searchableMemoryCount: number;
+  availableSubagentTargetsText?: string;
 }
 
 export interface AssembledSystemContext {
@@ -294,6 +295,9 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
     formatCompactRuntimeStateLines(snapshot).forEach((line, index) => {
       volatile.push(promptBlock(`bot:runtime_state:${index}`, 'runtime_state', line));
     });
+  }
+  if (input.availableSubagentTargetsText) {
+    volatile.push(promptBlock('bot:subagent_targets', 'runtime_state', input.availableSubagentTargetsText));
   }
   if (input.recentDelegationLines?.length) {
     volatile.push(

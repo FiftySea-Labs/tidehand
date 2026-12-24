@@ -15,6 +15,7 @@ import {
 } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
+import { useSessionTypingSignal } from './useTypingSignal';
 import {
   collectA2uiBlocksFromMessages,
   ensureCardActionMeta,
@@ -159,6 +160,12 @@ export function EmbeddedBotChatPane(props: EmbeddedBotChatPaneProps) {
   const resolvedSessionId = createMemo(() =>
     props.projectId ? props.sessionId : (props.sessionId ?? defaultChatSessionId()),
   );
+  useSessionTypingSignal({
+    botId: () => props.bot.id,
+    sessionId: resolvedSessionId,
+    draft,
+    onMergeAssist: (prompt) => setDraft(prompt),
+  });
   const session = createMemo(() => resolvedSessions().find((s) => s.id === resolvedSessionId()));
 
   const messages = createHostQuery<ConversationPage>(

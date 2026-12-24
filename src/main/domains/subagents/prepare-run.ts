@@ -10,6 +10,7 @@ import { formatRuntimeEnvironmentContext, type Bot } from '../bots/types';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import { readWorkspaceInstructions } from '../context';
 import { assembleSubagentSystemContext } from './context';
+import { buildSubagentHardConstraints } from './dispatch-envelope';
 import { syncSubagentExecutionOnSettle } from './store';
 import { readSubagentRuntimePolicy } from './tool-filter';
 
@@ -104,6 +105,17 @@ export function prepareEphemeralSubagentRun(input: PrepareEphemeralSubagentInput
     typeof run.request.input?.parentSummary === 'string' && run.request.input.parentSummary.trim()
       ? run.request.input.parentSummary.trim()
       : undefined;
+  const verbatimUserPrompt =
+    typeof origin.subagentVerbatimUserPrompt === 'string' && origin.subagentVerbatimUserPrompt.trim()
+      ? origin.subagentVerbatimUserPrompt.trim()
+      : undefined;
+  const hardConstraints = buildSubagentHardConstraints({
+    readOnlyOnly: policy.readOnlyOnly,
+    immutableDirs: effectiveWs?.immutableDirs,
+    excludedSubdirs: effectiveWs?.excludedSubdirs,
+    expectedDeliverables: config.expectedDeliverables,
+    hasParallelWriteSiblings: origin.subagentHasParallelWriteSiblings === true,
+  });
 
   const assembled = assembleSubagentSystemContext({
     config,
@@ -113,6 +125,8 @@ export function prepareEphemeralSubagentRun(input: PrepareEphemeralSubagentInput
     workspaceDoc: workspaceDoc ? { fileName: workspaceDoc.fileName, content: workspaceDoc.content } : undefined,
     runtimeEnvLines,
     parentSummary,
+    verbatimUserPrompt,
+    hardConstraints,
     handoffFileNames,
   });
 

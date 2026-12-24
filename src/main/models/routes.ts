@@ -126,6 +126,8 @@ export type ResolveOptions = {
   reservations?: boolean;
   reservedDestination?: string;
   draft?: Route;
+  /** When true, enforces configured account-pool / enabled-route Reserve Floor even on direct selections. */
+  enforceReserveFloor?: boolean;
 };
 const NATIVE_TOOL_HARNESSES = new Set<Connection['kind']>(['codex', 'claude', 'opencode', 'antigravity']);
 
@@ -136,7 +138,7 @@ const NATIVE_TOOL_HARNESSES = new Set<Connection['kind']>(['codex', 'claude', 'o
  * pre-upgrade catalog records where `model.tools` defaulted to false.
  */
 export function modelSupportsTools(connection: Connection | undefined, model: Model | undefined): boolean {
-  if (!connection || !model || !model.available) return false;
+  if (!connection || !model?.available) return false;
   if (model.tools) return true;
   if (connection.presetId === 'magpie' && model.source === 'catalog' && model.opaqueRoute) return false;
   if (NATIVE_TOOL_HARNESSES.has(connection.kind)) return true;
@@ -233,7 +235,7 @@ function resolveLegacySuffixedAntigravityModel(
 }
 
 export function resolve(store: Store, selection: ModelSelection, options: ResolveOptions = {}): RouteResult {
-  const routes = selection.kind === 'direct' ? [] : modelRoutes(store);
+  const routes = selection.kind === 'direct' && !options.enforceReserveFloor ? [] : modelRoutes(store);
   if (options.draft && selection.kind !== 'direct') {
     const existing = routes.findIndex((route) => route.id === options.draft?.id);
     if (existing < 0) routes.push(options.draft);
@@ -346,7 +348,7 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
     else if (options.matchConnection && connection.id !== options.matchConnection)
       candidate.reason = 'MODEL_SOURCE_INCOMPATIBLE';
     else if (model?.disabled) candidate.reason = 'MODEL_DISABLED';
-    else if (!model || !model.available || model.identityEpoch !== connection.identityEpoch)
+    else if (!model?.available || model.identityEpoch !== connection.identityEpoch)
       candidate.reason = 'MODEL_NOT_FOUND';
     else if (connection.authStatus === 'failed') candidate.reason = connection.error ?? 'MODEL_AUTH_FAILED';
     else if (!model.verified && !model.configured) candidate.reason = 'MODEL_UNVERIFIED';
@@ -363,8 +365,20 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
     else if (options.images && modelExplicitlyRejectsImages(model, connection, options.dataRoot))
       candidate.reason = 'MODEL_IMAGES_UNSUPPORTED';
     else {
+      let directReserve = 0;
+      if (selection.kind === 'direct' && options.enforceReserveFloor) {
+        directReserve = accountPool?.reservePercent ?? 0;
+        for (const r of routes) {
+          if (r.removed || (!r.enabled && !r.automatic) || !r.reservePercent) continue;
+          if (r.candidates.some((c) => c.connectionId === config.connectionId && c.enabled)) {
+            directReserve = Math.max(directReserve, r.reservePercent);
+          }
+        }
+      }
       const effectiveReserve =
-        selection.kind === 'direct' ? 0 : Math.max(effective?.reservePercent ?? 0, accountPool?.reservePercent ?? 0);
+        selection.kind === 'direct'
+          ? directReserve
+          : Math.max(effective?.reservePercent ?? 0, accountPool?.reservePercent ?? 0);
       const metrics = quotaMetrics(quota, now, candidate.modelId, effectiveReserve);
       if (metrics.blocked) {
         candidate.reason = 'MODEL_QUOTA_EXHAUSTED';

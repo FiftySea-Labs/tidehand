@@ -2,6 +2,7 @@ import type { Data, Item, ObjectRef, Run, Runs, Store } from '../../../shared/ho
 import { STORE_TABLES } from '../../../shared/store-tables';
 import type { SubagentExecutionRecord } from '../../../shared/subagents';
 import { redactOutboundText } from '../../diagnostics/redact';
+import { queryPendingAttentionRecords } from '../../storage/indexed-queries';
 import type { AsyncBotTaskRecord } from '../bot-collab-tools';
 import { listSubagentExecutionsForParentRun } from './store';
 
@@ -40,11 +41,17 @@ function summarizeRunOutcome(childRun: Run | undefined, fallbackExcerpt?: string
 export function listUnifiedChildRuns(store: Store, runs: Runs, runId: string, objectCallsTable: string): Data[] {
   const seenChildRunIds = new Set<string>();
   const rows: Array<Data & { createdAt: number }> = [];
+  const pendingAttentionByRunId = new Map<string, string>();
+  for (const attn of queryPendingAttentionRecords(store)) {
+    const rid = (attn as { runId?: string }).runId;
+    if (rid && !pendingAttentionByRunId.has(rid)) pendingAttentionByRunId.set(rid, attn.id);
+  }
 
   // 1. Ephemeral dynamic subagents (richest role/profile metadata takes precedence on dedup).
   for (const sub of listSubagentExecutionsForParentRun(store, runId)) {
     seenChildRunIds.add(sub.childRunId);
     const childRun = runs.get(sub.childRunId);
+    const liveWaitingAttentionId = pendingAttentionByRunId.get(sub.childRunId) ?? sub.waitingAttentionId;
     const { durationMs, resultExcerpt, error } = summarizeRunOutcome(childRun, sub.resultExcerpt, sub.error);
     rows.push({
       id: sub.id,
@@ -61,7 +68,12 @@ export function listUnifiedChildRuns(store: Store, runs: Runs, runId: string, ob
       toolProfile: sub.toolProfile,
       readOnly: sub.readOnly,
       ...(sub.preset ? { preset: sub.preset } : {}),
+      ...(sub.harnessKind ? { harnessKind: sub.harnessKind } : {}),
       ...(sub.modelId ? { modelId: sub.modelId } : {}),
+      ...(liveWaitingAttentionId ? { waitingAttentionId: liveWaitingAttentionId } : {}),
+      ...(sub.deliveryCheck ? { deliveryCheck: sub.deliveryCheck } : {}),
+      ...(sub.reworkAttempted ? { reworkAttempted: true } : {}),
+      ...(sub.worktree ? { worktree: sub.worktree } : {}),
       ...(typeof sub.stepsCount === 'number' ? { stepsCount: sub.stepsCount } : {}),
       maxSteps: sub.maxSteps,
       createdAt: sub.createdAt,

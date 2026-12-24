@@ -184,10 +184,32 @@ export function projectSubagentMeta(raw: unknown, truncateText: (value: unknown,
     ...(typeof rec.toolProfile === 'string' ? { toolProfile: rec.toolProfile } : {}),
     ...(typeof rec.mode === 'string' ? { mode: rec.mode } : {}),
     ...(typeof rec.readOnly === 'boolean' ? { readOnly: rec.readOnly } : {}),
+    ...(typeof rec.harnessKind === 'string' ? { harnessKind: truncateText(rec.harnessKind, 40) } : {}),
     ...(typeof rec.maxSteps === 'number' ? { maxSteps: rec.maxSteps } : {}),
     ...(typeof rec.stepsCount === 'number' ? { stepsCount: rec.stepsCount } : {}),
     ...(typeof rec.modelId === 'string' ? { modelId: truncateText(rec.modelId, 120) } : {}),
     ...(typeof rec.latestActivity === 'string' ? { latestActivity: truncateText(rec.latestActivity, 240) } : {}),
+    ...(typeof rec.waitingAttentionId === 'string' ? { waitingAttentionId: rec.waitingAttentionId } : {}),
+    ...(typeof rec.deliveryCheckPassed === 'boolean' ? { deliveryCheckPassed: rec.deliveryCheckPassed } : {}),
+    ...(typeof rec.deliveryCheckSummary === 'string'
+      ? { deliveryCheckSummary: truncateText(rec.deliveryCheckSummary, 240) }
+      : {}),
+    ...(rec.reworkAttempted === true ? { reworkAttempted: true } : {}),
+    ...(typeof rec.worktreeBranch === 'string' ? { worktreeBranch: truncateText(rec.worktreeBranch, 120) } : {}),
+    ...(typeof rec.worktreeState === 'string' ? { worktreeState: truncateText(rec.worktreeState, 40) } : {}),
+    ...(typeof rec.worktreeFilesChanged === 'number' ? { worktreeFilesChanged: rec.worktreeFilesChanged } : {}),
+    ...(typeof rec.worktreeInsertions === 'number' ? { worktreeInsertions: rec.worktreeInsertions } : {}),
+    ...(typeof rec.worktreeDeletions === 'number' ? { worktreeDeletions: rec.worktreeDeletions } : {}),
+    ...(typeof rec.worktreeCanCleanMerge === 'boolean' ? { worktreeCanCleanMerge: rec.worktreeCanCleanMerge } : {}),
+    ...(typeof rec.worktreeConflictCount === 'number' ? { worktreeConflictCount: rec.worktreeConflictCount } : {}),
+    ...(Array.isArray(rec.worktreeConflictFiles)
+      ? {
+          worktreeConflictFiles: rec.worktreeConflictFiles
+            .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+            .slice(0, 8)
+            .map((f) => truncateText(f, 160)),
+        }
+      : {}),
     ...(rec.stepLimitReached === true ? { stepLimitReached: true } : {}),
     ...(rec.timedOut === true ? { timedOut: true } : {}),
   };

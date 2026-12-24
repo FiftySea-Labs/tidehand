@@ -296,6 +296,9 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
     if (run.request.origin?.kind === 'channel') {
       // Forward parent-BOT replies triggered by async delegation wakeups back to the originating IM chat.
       if (run.request.origin.delegationWakeup !== true) return;
+      // Respect L0/L1/L2 attention gating: L0_silent and L1_ambient stay inside Desktop/local history without IM push.
+      const notificationTier = run.request.origin.notificationTier;
+      if (notificationTier === 'L0_silent' || notificationTier === 'L1_ambient') return;
       const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : '';
       const originStartedAt =
         typeof run.request.origin.parentTaskCreatedAt === 'number'
