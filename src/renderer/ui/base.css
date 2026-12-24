@@ -1,5 +1,6 @@
 @import "../theme/tokens.css";
 @import "./motion/motion.css";
+@import "./motion/phase2-motion.css";
 
 :root {
   font-family: var(--font-sans);

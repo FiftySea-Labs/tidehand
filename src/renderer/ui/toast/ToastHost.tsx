@@ -2,6 +2,7 @@ import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, Show, type Accessor } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../icons';
+import { captureVerticalPositions, playVerticalFlip } from '../motion/flip';
 import {
   pauseAllToastTimers,
   resolveToastViewportPosition,
@@ -162,6 +163,22 @@ export function ToastHost(props: { inline?: boolean } = {}) {
   const topLayerSeq = useToastTopLayerSeq();
   const position = createMemo(() => resolveToastViewportPosition());
   const [regionEl, setRegionEl] = createSignal<HTMLDivElement>();
+  let prevToastTops = new Map<string, number>();
+
+  createEffect(
+    () => ({
+      ids: items()
+        .map((item) => item.id)
+        .join('|'),
+      host: regionEl(),
+    }),
+    ({ host }) => {
+      if (host && prevToastTops.size > 0) {
+        playVerticalFlip(host, '.th-toast-pill', 'data-toast-id', prevToastTops, 200);
+      }
+      prevToastTops = captureVerticalPositions(host, '.th-toast-pill', 'data-toast-id');
+    },
+  );
 
   createEffect(
     () => true,

@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { invoke, refreshHostViews, requestId } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon } from '../../../ui/icons';
+import { createPresence } from '../../../ui/motion/createPresence';
 import { createKeyedEffect } from '../../../ui/reactivity';
 import { toast } from '../../../ui/toast';
 import type { Flow } from '../live-types';
@@ -330,11 +331,13 @@ export function FlowBuilderDrawer(props: FlowBuilderDrawerProps) {
     }
   }
 
+  const drawerPresence = createPresence(open, { exitMs: 140 });
+
   return (
     <Show when={!props.readOnly}>
       <div class="flow-builder-dock" data-flow-builder-dock="true">
         <Show
-          when={open()}
+          when={drawerPresence.mounted()}
           fallback={
             <button
               type="button"
@@ -353,7 +356,9 @@ export function FlowBuilderDrawer(props: FlowBuilderDrawerProps) {
           <section
             class="flow-builder-drawer"
             data-flow-builder-drawer="true"
+            data-state={drawerPresence.state()}
             aria-label={resolveBuilderText(t, 'desktop.flows.builder.title')}
+            onAnimationEnd={drawerPresence.onAnimationEnd}
           >
             <header class="flow-builder-header">
               <div class="flow-builder-title-group">

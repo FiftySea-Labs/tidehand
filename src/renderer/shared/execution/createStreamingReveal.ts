@@ -5,6 +5,7 @@ import {
   type StreamingRevealChunk,
 } from '@tidehand/composer-kit';
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from 'solid-js';
+import { ensureTypingActivityListener, isComposerTypingRecently } from '../../ui/motion/typing-activity';
 
 export interface DesktopStreamingRevealResult {
   text: Accessor<string>;
@@ -16,6 +17,7 @@ export interface DesktopStreamingRevealResult {
 const FADE_DURATION_MS = 220;
 const FRAME_SLACK_MS = 2;
 const MIN_PUBLISH_MS = 16;
+const TYPING_PUBLISH_MS = 48;
 const MAX_PUBLISH_MS = 120;
 const COST_SMOOTHING = 0.3;
 const FRAME_BUDGET_MS = 20;
@@ -100,6 +102,7 @@ export function createStreamingReveal(params: {
 }): DesktopStreamingRevealResult {
   const fadeMs = params.fadeMs ?? FADE_DURATION_MS;
   const trackTrail = params.trackTrail === true;
+  ensureTypingActivityListener();
   const initialText = untrack(() => params.text());
   const initialStreaming = untrack(() => params.streaming());
 
@@ -247,7 +250,8 @@ export function createStreamingReveal(params: {
 
     const isDrainingNow = drainUntil !== null;
     const busyDelay = Math.max(0, frameDelayMs - FRAME_BUDGET_MS) * 3;
-    const minInterval = isDrainingNow ? 0 : Math.min(MAX_PUBLISH_MS, Math.max(MIN_PUBLISH_MS, busyDelay));
+    const typingFloor = isComposerTypingRecently() ? TYPING_PUBLISH_MS : MIN_PUBLISH_MS;
+    const minInterval = isDrainingNow ? 0 : Math.min(MAX_PUBLISH_MS, Math.max(typingFloor, busyDelay));
     if (lastPublishAt > 0 && now - lastPublishAt + FRAME_SLACK_MS < minInterval) {
       scheduleFrame();
       return;

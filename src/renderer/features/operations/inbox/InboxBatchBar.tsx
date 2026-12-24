@@ -2,6 +2,7 @@ import type { InboxBatchActionType, UnifiedInboxItem } from '@tidehand/remote-pr
 import { Show } from 'solid-js';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
+import { createPresence } from '../../../ui/motion/createPresence';
 import { useToastBottomAnchor } from '../../../ui/toast';
 
 export interface UndoToastState {
@@ -41,10 +42,16 @@ export function InboxBatchBar(props: {
     ).length;
 
   const batchAnchorRef = useToastBottomAnchor('inbox-batch-bar', () => selectedCount() > 0);
+  const batchPresence = createPresence(() => selectedCount() > 0, { exitMs: 140 });
 
   return (
-    <Show when={selectedCount() > 0}>
-      <div class="uinbox-dock-wrap" aria-live="polite">
+    <Show when={batchPresence.mounted()}>
+      <div
+        class="uinbox-dock-wrap"
+        data-state={batchPresence.state()}
+        aria-live="polite"
+        onAnimationEnd={batchPresence.onAnimationEnd}
+      >
         <div
           ref={batchAnchorRef}
           class="uinbox-batch-bar"
