@@ -23,7 +23,7 @@ import { HostError, type Data, type Handlers, type Item, type Run, type Store } 
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
-import { queryInboxTriageRecords } from '../storage/indexed-queries';
+import { queryInboxTriageRecords, queryRecentRunsBySession } from '../storage/indexed-queries';
 import { dispatchInboxMemoryBatchItem, restoreRejectedMemoryInboxUndo } from './inbox-memory-actions';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
 import {
@@ -259,9 +259,11 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
 
     if (staleReceiptIds.length > 0) {
       try {
-        for (const staleId of staleReceiptIds) {
-          store.remove(INBOX_TRIAGE_TABLE, staleId);
-        }
+        store.transaction(() => {
+          for (const staleId of staleReceiptIds) {
+            store.remove(INBOX_TRIAGE_TABLE, staleId);
+          }
+        });
       } catch {
         // Ignore best-effort cleanup failure during read.
       }
@@ -430,7 +432,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
         const targetSessionId = itemId.slice('failed_bot_turn:'.length).trim();
         if (targetSessionId) {
           let latestSessionRun: Run | undefined;
-          for (const run of store.list<Run>(STORE_TABLES.runs)) {
+          for (const run of queryRecentRunsBySession(store, targetSessionId, 8)) {
             if (run.request.executor.kind !== 'bot' || run.request.target.sessionId !== targetSessionId) continue;
             if (
               !latestSessionRun ||

@@ -42,6 +42,7 @@ import {
   renderPptxSlidesToIndexText,
 } from '../office-docs-ooxml-reader';
 import { deleteVectorEmbeddingsForEntity, deleteVectorEmbeddingsForEntityPrefix } from '../../storage/vector-store';
+import { queryProjectFileIndexByProject } from '../../storage/indexed-queries';
 import {
   extractFrontmatterSlices,
   extractMarkdownLinks,
@@ -111,14 +112,33 @@ const MEDIA_EXTS = new Set([
 
 const SHEET_EXTS = new Set(['.csv', '.tsv', '.xlsx', '.xls']);
 
-const lastSyncedAtByProject = new Map<string, number>();
+const syncCacheByStore = new WeakMap<Store, Map<string, { syncedAt: number; indexedCount: number; epoch: number }>>();
+const invalidationEpochByProject = new Map<string, number>();
 
-export function invalidateProjectIndexCache(projectId: string): void {
-  lastSyncedAtByProject.delete(projectId);
+export function getProjectIndexInvalidationEpoch(_store: Store, projectId: string): number {
+  return invalidationEpochByProject.get(projectId) ?? 0;
 }
 
-export function markProjectIndexSynced(projectId: string, nowMs: number): void {
-  lastSyncedAtByProject.set(projectId, nowMs);
+export function invalidateProjectIndexCache(projectId: string): void {
+  invalidationEpochByProject.set(projectId, (invalidationEpochByProject.get(projectId) ?? 0) + 1);
+}
+
+export function markProjectIndexSynced(
+  projectId: string,
+  nowMs: number,
+  store?: Store,
+  indexedCount?: number,
+  expectedEpoch?: number,
+): void {
+  if (!store || typeof indexedCount !== 'number') return;
+  const epoch = invalidationEpochByProject.get(projectId) ?? 0;
+  if (expectedEpoch !== undefined && epoch !== expectedEpoch) return;
+  let perProject = syncCacheByStore.get(store);
+  if (!perProject) {
+    perProject = new Map();
+    syncCacheByStore.set(store, perProject);
+  }
+  perProject.set(projectId, { syncedAt: nowMs, indexedCount, epoch });
 }
 
 export function indexRecordId(projectId: string, relPath: string): string {
@@ -875,17 +895,23 @@ export function syncProjectIndex(
   options: { force?: boolean; nowMs?: number; dataRoot?: string } = {},
 ): { indexedCount: number; updatedCount: number; removedCount: number } {
   const nowMs = options.nowMs ?? Date.now();
-  const prevSync = lastSyncedAtByProject.get(project.id);
-  const existingMap = new Map<string, ProjectFileIndexRecord>();
-  for (const rec of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
-    if (rec.projectId === project.id) {
-      existingMap.set(rec.relPath, rec);
-    }
+  const currentEpoch = invalidationEpochByProject.get(project.id) ?? 0;
+  const cachedSync = syncCacheByStore.get(store)?.get(project.id);
+  if (
+    !options.force &&
+    cachedSync &&
+    cachedSync.epoch === currentEpoch &&
+    nowMs - cachedSync.syncedAt < INDEX_FRESHNESS_MS &&
+    cachedSync.indexedCount > 0
+  ) {
+    return { indexedCount: cachedSync.indexedCount, updatedCount: 0, removedCount: 0 };
   }
 
-  if (!options.force && prevSync && nowMs - prevSync < INDEX_FRESHNESS_MS && existingMap.size > 0) {
-    return { indexedCount: existingMap.size, updatedCount: 0, removedCount: 0 };
+  const existingMap = new Map<string, ProjectFileIndexRecord>();
+  for (const rec of queryProjectFileIndexByProject<ProjectFileIndexRecord>(store, project.id)) {
+    existingMap.set(rec.relPath, rec);
   }
+
   if (!existsSync(project.rootPath)) {
     return { indexedCount: existingMap.size, updatedCount: 0, removedCount: 0 };
   }
@@ -936,7 +962,7 @@ export function syncProjectIndex(
     });
   }
 
-  lastSyncedAtByProject.set(project.id, nowMs);
+  markProjectIndexSynced(project.id, nowMs, store, diskRelPaths.length);
   return {
     indexedCount: diskRelPaths.length,
     updatedCount: toUpsert.length,
@@ -977,6 +1003,7 @@ export function indexSingleProjectFile(
         }
       }
     });
+    invalidateProjectIndexCache(project.id);
   } catch {
     // Non-fatal index sync error.
   }
@@ -990,11 +1017,12 @@ export function removeSingleProjectFileIndex(store: Store, projectId: string, ra
     store.remove(STORE_TABLES.project_file_index, indexRecordId(projectId, relPath));
     store.deleteProjectFileFts?.(projectId, relPath);
     deleteVectorEmbeddingsForEntityPrefix(store, 'project_chunk', projectId, relPath);
-    for (const rec of store.list<ProjectFileIndexRecord>(STORE_TABLES.project_file_index)) {
-      if (rec.projectId === projectId && rec.relPath.startsWith(prefix)) {
+    for (const rec of queryProjectFileIndexByProject<ProjectFileIndexRecord>(store, projectId)) {
+      if (rec.relPath.startsWith(prefix)) {
         store.remove(STORE_TABLES.project_file_index, rec.id);
         store.deleteProjectFileFts?.(projectId, rec.relPath);
       }
     }
   });
+  invalidateProjectIndexCache(projectId);
 }

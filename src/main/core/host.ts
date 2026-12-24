@@ -208,13 +208,13 @@ export function createCoreHost(
   let recoveryPending = false;
   let unifiedInbox: UnifiedInboxDomain | undefined;
 
-  let pendingNotification = false;
+  let pendingNotificationCount = 0;
   let pendingScopes = new Set<string>();
   let pendingUnscoped = false;
   let settings: ReturnType<typeof createCoreSettings>;
 
   const store = openWorkspace(root, (notify, scopes) => {
-    pendingNotification ||= notify;
+    if (notify) pendingNotificationCount += 1;
     if (scopes && scopes.length > 0) {
       for (const scope of scopes) pendingScopes.add(scope);
     } else {
@@ -231,8 +231,8 @@ export function createCoreHost(
           : undefined;
       pendingScopes = new Set<string>();
       pendingUnscoped = false;
-      if (awake && pendingNotification) {
-        pendingNotification = false;
+      if (awake && pendingNotificationCount > 0) {
+        pendingNotificationCount = 0;
         settings.deliver();
       }
       if (
@@ -706,8 +706,14 @@ export function createCoreHost(
   });
   const updates = updatesBridge.updates;
 
+  const consumePendingNotification = (deliver?: () => void) => {
+    if (!awake) return;
+    if (settings) deliver?.();
+    if (pendingNotificationCount > 0) pendingNotificationCount -= 1;
+  };
   runtime.onAttention({
     onCreated: (record) => {
+      consumePendingNotification(() => settings.deliverAttention(record));
       channels.onAttentionCreated(record);
       remoteEventBus.emitAttention('attention.created', record as unknown as Data);
       if (record.kind === 'approval' || record.kind === 'input') {
@@ -724,6 +730,7 @@ export function createCoreHost(
       }
     },
     onSettled: (record) => {
+      consumePendingNotification();
       channels.onAttentionSettled(record);
       remoteEventBus.emitAttention('attention.settled', record as unknown as Data);
       remotePush.onAttentionSettled(record.id);
@@ -769,6 +776,7 @@ export function createCoreHost(
 
   let settledRunsCountForTelemetry = 0;
   runtime.onSettled((run) => {
+    consumePendingNotification(() => settings.deliverRun(run));
     settledRunsCountForTelemetry += 1;
     usage.onRunSettled(run);
     for (const ev of buildRunHealthEvents(run)) {
@@ -1107,14 +1115,14 @@ export function createCoreHost(
     scheduler.reconcile(true);
     if (epoch !== awakeEpoch || closed) return;
     awake = true;
-    if (!updatesBridge.isSchedulerPausedForUpdate()) {
-      scheduler.resume();
-    }
+    // Prime notification baseline before resuming runs/schedules so immediate settlements are delivered.
+    settings.deliver();
+    pendingNotificationCount = 0;
+    if (!updatesBridge.isSchedulerPausedForUpdate()) scheduler.resume();
     runtime.resume();
     reconcileRunPowerBlocker();
     if (alsoResumeNetwork && !networkResumed) resumeNetwork();
     void domains.startComputerUseIfEnabled?.();
-    settings.deliver();
     onChange();
   }
 

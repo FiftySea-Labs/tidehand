@@ -18,7 +18,7 @@ import {
   type AttemptPhase,
 } from '../../shared/host';
 import type { WorkspaceStore } from '../storage/sqlite';
-import { queryQueuedRuns } from '../storage/indexed-queries';
+import { queryQueuedRuns, queryRunAttemptsByRunId } from '../storage/indexed-queries';
 import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref';
 import { createLogger, withLogContext } from '../diagnostics/logger';
 import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
@@ -164,7 +164,7 @@ export function createRuntime(
   >();
   const exemptScheduleRuns = new Map<string, string>();
   const promotingRuns = new Map<string, { token: string; activeRunId: string }>();
-  const attempts = (id: string) => store.list<Attempt>('run_attempts').filter((attempt) => attempt.runId === id);
+  const attempts = (id: string) => queryRunAttemptsByRunId<Attempt>(store, id);
   const thisRunInDoubt = (id: string) =>
     attempts(id).some((a) => a.unknown || (a.sent && !a.rejected && !a.stopped && a.phase !== 'terminal'));
 

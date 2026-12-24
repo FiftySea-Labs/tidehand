@@ -29,7 +29,14 @@ import {
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
 } from '../remote/acl';
-import { queryActiveRuns, queryLatestRunForExecutor } from '../storage/indexed-queries';
+import {
+  queryActiveChatBotSessions,
+  queryActiveGroupSessions,
+  queryActiveRuns,
+  queryLatestPreviewMessagesForBotSessions,
+  queryLatestPreviewMessagesForGroupSessions,
+  queryLatestRunForExecutor,
+} from '../storage/indexed-queries';
 
 export interface EnrichedBotFields {
   unreadCount: number;
@@ -290,8 +297,7 @@ export function countUnreadForBotPrincipal(
   const policy = resolveNonOwnerPolicy(store, principalId);
   const botMode = policy ? getBotGrantMode(policy, botId) : null;
   let unread = 0;
-  for (const sess of store.list<SessionLike>(STORE_TABLES.bot_sessions)) {
-    if (sess.archived || sess.purpose !== 'chat' || sess.botId !== botId) continue;
+  for (const sess of queryActiveChatBotSessions<SessionLike>(store, new Set([botId]))) {
     if (policy && botMode && !canAccessSession(policy, botMode, sess, { store, botId })) continue;
     const readCursor = resolveSessionReadCursor(sess, principalId);
     if (sess.lastAssistantMessageAt && sess.lastAssistantMessageAt > readCursor) {
@@ -316,13 +322,12 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
   const botIdSet = new Set(bots.map((b) => b.id));
   const unreadByBot = new Map<string, number>();
   const latestActivityByBot = new Map<string, number>();
-  const visibleSessionToBot = new Map<string, string>();
+  const visibleSessions: Array<{ botId: string; sessionId: string }> = [];
 
-  for (const sess of store.list<SessionLike>(STORE_TABLES.bot_sessions)) {
-    if (sess.archived || sess.purpose !== 'chat' || !botIdSet.has(sess.botId)) continue;
+  for (const sess of queryActiveChatBotSessions<SessionLike>(store, botIdSet)) {
     if (policy && !canAccessSession(policy, getBotGrantMode(policy, sess.botId), sess, { store, botId: sess.botId }))
       continue;
-    visibleSessionToBot.set(sess.id, sess.botId);
+    visibleSessions.push({ botId: sess.botId, sessionId: sess.id });
 
     const readCursor = resolveSessionReadCursor(sess, principalId);
     if (sess.lastAssistantMessageAt && sess.lastAssistantMessageAt > readCursor) {
@@ -335,20 +340,28 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
   }
 
   const latestMsgByBot = new Map<string, { createdAt: number; text: string }>();
-  if (visibleSessionToBot.size > 0) {
-    for (const msg of store.list<MessageLike>(STORE_TABLES.messages)) {
-      if (!msg.sessionId) continue;
-      const botId = visibleSessionToBot.get(msg.sessionId);
-      if (!botId) continue;
-      if (msg.role !== 'assistant' && msg.role !== 'user') continue;
-      if (typeof msg.text !== 'string' || !msg.text.trim()) continue;
-      const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
-      const prev = latestMsgByBot.get(botId);
-      if (prev && createdAt < prev.createdAt) continue;
+  if (visibleSessions.length > 0) {
+    const previewByMessageId = new Map<string, string>();
+    const formatBotPreview = (msg: MessageLike): string => {
+      const cached = previewByMessageId.get(msg.id);
+      if (cached !== undefined) return cached;
       const cardMeta = normalizeMessageCardActionMeta(msg.cardAction);
       const preview = cardMeta
         ? stripMarkdownPreview(formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true }), 120)
-        : stripMarkdownPreview(msg.text, 120);
+        : stripMarkdownPreview(msg.text ?? '', 120);
+      previewByMessageId.set(msg.id, preview);
+      return preview;
+    };
+    const latestBySession = queryLatestPreviewMessagesForBotSessions<MessageLike>(store, visibleSessions, (msg) =>
+      Boolean(formatBotPreview(msg)),
+    );
+    for (const { botId, sessionId } of visibleSessions) {
+      const msg = latestBySession.get(sessionId);
+      if (!msg) continue;
+      const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
+      const prev = latestMsgByBot.get(botId);
+      if (prev && createdAt < prev.createdAt) continue;
+      const preview = formatBotPreview(msg);
       if (!preview) continue;
       latestMsgByBot.set(botId, { createdAt, text: preview });
     }
@@ -396,10 +409,9 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
   const groupIdSet = new Set(groupChats.map((g) => g.id));
   const unreadByGroup = new Map<string, number>();
   const latestActivityByGroup = new Map<string, number>();
-  const visibleSessionToGroup = new Map<string, string>();
+  const visibleSessions: Array<{ groupChatId: string; groupSessionId: string }> = [];
 
-  for (const sess of store.list<GroupSessionLike>(STORE_TABLES.group_sessions)) {
-    if (sess.archived || !groupIdSet.has(sess.groupChatId)) continue;
+  for (const sess of queryActiveGroupSessions<GroupSessionLike>(store, groupIdSet)) {
     if (
       policy &&
       !canAccessGroupSession(policy, getGroupGrantMode(policy, sess.groupChatId), sess, {
@@ -408,7 +420,7 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
       })
     )
       continue;
-    visibleSessionToGroup.set(sess.id, sess.groupChatId);
+    visibleSessions.push({ groupChatId: sess.groupChatId, groupSessionId: sess.id });
 
     const readCursor = resolveSessionReadCursor(sess, principalId);
     if (sess.lastBotMessageAt && sess.lastBotMessageAt > readCursor) {
@@ -421,28 +433,45 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
   }
 
   const latestMsgByGroup = new Map<string, { createdAt: number; text: string }>();
-  if (visibleSessionToGroup.size > 0) {
-    for (const msg of store.list<GroupMessageLike>(STORE_TABLES.group_messages)) {
-      if (!msg.groupSessionId || msg.hiddenNoReply === true) continue;
-      const groupId = visibleSessionToGroup.get(msg.groupSessionId);
-      if (!groupId) continue;
-      if (msg.sender?.kind !== 'bot' && msg.sender?.kind !== 'user') continue;
-      if (policy && msg.sender?.kind === 'bot' && msg.sender.botId) {
-        if (!isBotReadable(getBotGrantMode(policy, msg.sender.botId))) continue;
-      }
-      if (typeof msg.text !== 'string' || !msg.text.trim()) continue;
-      const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
-      const prev = latestMsgByGroup.get(groupId);
-      if (prev && createdAt < prev.createdAt) continue;
+  if (visibleSessions.length > 0) {
+    const previewByMessageId = new Map<string, string>();
+    const formatGroupPreview = (msg: GroupMessageLike): string => {
+      const cached = previewByMessageId.get(msg.id);
+      if (cached !== undefined) return cached;
       const cardMeta = normalizeMessageCardActionMeta(msg.cardAction);
       const body = cardMeta
         ? stripMarkdownPreview(formatCardActionSingleLineSummary(cardMeta, { includeCardTitle: true }), 100)
-        : stripMarkdownPreview(msg.text, 100);
-      if (!body) continue;
+        : stripMarkdownPreview(msg.text ?? '', 100);
+      if (!body) {
+        previewByMessageId.set(msg.id, '');
+        return '';
+      }
       const prefix =
         msg.sender?.kind === 'bot' && msg.sender.displayName?.trim() ? `${msg.sender.displayName.trim()}: ` : '';
       const preview = `${prefix}${body}`.slice(0, 120);
-      latestMsgByGroup.set(groupId, { createdAt, text: preview });
+      previewByMessageId.set(msg.id, preview);
+      return preview;
+    };
+    const latestBySession = queryLatestPreviewMessagesForGroupSessions<GroupMessageLike>(
+      store,
+      visibleSessions,
+      (msg) => {
+        if (policy && msg.sender?.kind === 'bot' && msg.sender.botId) {
+          if (!isBotReadable(getBotGrantMode(policy, msg.sender.botId))) return false;
+        }
+        return Boolean(formatGroupPreview(msg));
+      },
+      Boolean(policy),
+    );
+    for (const { groupChatId, groupSessionId } of visibleSessions) {
+      const msg = latestBySession.get(groupSessionId);
+      if (!msg) continue;
+      const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
+      const prev = latestMsgByGroup.get(groupChatId);
+      if (prev && createdAt < prev.createdAt) continue;
+      const preview = formatGroupPreview(msg);
+      if (!preview) continue;
+      latestMsgByGroup.set(groupChatId, { createdAt, text: preview });
     }
   }
 
@@ -517,14 +546,12 @@ export function collectActiveEntityRuns(store: Store): ActiveEntityRunSummary[] 
   for (const flow of store.list<Item & { steps?: readonly unknown[] }>(STORE_TABLES.flows)) {
     if (Array.isArray(flow.steps)) flowStepCounts.set(flow.id, flow.steps.length);
   }
-  const visibleRuns = store
-    .list<Run>(STORE_TABLES.runs)
-    .filter(
-      (run) =>
-        !(
-          run.request.trigger === 'proactive' &&
-          (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture')
-        ),
-    );
+  const visibleRuns = queryActiveRuns(store).filter(
+    (run) =>
+      !(
+        run.request.trigger === 'proactive' &&
+        (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture')
+      ),
+  );
   return collectActiveEntityRunsFromList(visibleRuns, flowStepCounts);
 }

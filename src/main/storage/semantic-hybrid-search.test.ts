@@ -164,7 +164,7 @@ describe('P2-1: Local Hybrid Semantic Retrieval', () => {
       let storeClosed = false;
       const store = openWorkspace(dir);
       try {
-        assert.equal((store.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 22);
+        assert.equal((store.db!.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 23);
         assert.equal(existsSync(join(dir, 'backups')), false, 'Migration 22 must satisfy skipBackup: true');
 
         const backend = getVectorBackendForStore(store)!;

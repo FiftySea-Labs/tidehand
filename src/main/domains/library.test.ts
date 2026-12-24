@@ -514,3 +514,97 @@ test('Library remote preview respects 700 KiB relay ceiling, projector preserves
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('library.list and library.get match for group attachments carrying runId + sessionId without groupChatId', () => {
+  const root = makeTempDir('tidehand-library-group-run-');
+  const store = openWorkspace(root);
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const attachments = createAttachments(store, root);
+    const library = createLibrary({ store, attachments, dataRoot: root, aclStore });
+    const now = Date.now();
+
+    store.put('bots', { id: 'bot-g', name: 'GroupBot', version: 1 });
+    store.put('group_chats', { id: 'gc-9', name: 'Launch Room', version: 1, memberBotIds: ['bot-g'] });
+    store.put('group_sessions', {
+      id: 'gs-9',
+      groupChatId: 'gc-9',
+      title: 'Release Checklist',
+      visibility: 'shared',
+      ownerPrincipalId: 'owner',
+      updatedAt: now,
+    });
+    store.put('runs', {
+      id: 'run-gc-9',
+      status: 'succeeded',
+      lastSeq: 1,
+      createdAt: now - 1000,
+      endedAt: now - 500,
+      text: 'Delivered checklist',
+      request: {
+        requestId: 'req-gc-9',
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-g' },
+        target: { groupChatId: 'gc-9', groupSessionId: 'gs-9' },
+        input: { text: 'Prepare checklist' },
+      },
+    });
+
+    // Stage an attachment with `runId` + `sessionId` (the group session ID) and NO `groupChatId` field.
+    const att = attachments.stageBytes(
+      { kind: 'bot', id: 'bot-g' },
+      'launch-plan.md',
+      Buffer.from('# Plan'),
+      'text/markdown',
+      {
+        runId: 'run-gc-9',
+        sessionId: 'gs-9',
+        origin: 'deliverable',
+      },
+    );
+
+    // Grant non-owner member read access to the group chat and shared session.
+    aclStore.savePrincipal({
+      id: 'member-group',
+      displayName: 'Group Member',
+      preset: 'family',
+      bots: { defaultMode: 'none', grants: { 'bot-g': 'chat_shared' }, canCreateDedicatedBot: false },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      groups: { defaultMode: 'none', grants: { 'gc-9': 'chat_shared' } },
+      capabilities: {
+        workspaceBrowseAndDiff: false,
+        artifactDownload: true,
+        attachmentUpload: true,
+      },
+    });
+
+    const ownerListed = (
+      library.handlers['library.list']({}) as { items: Array<{ id: string; provenance: Record<string, unknown> }> }
+    ).items.find((i) => i.id === `att:${att.id}`);
+    const ownerGot = library.handlers['library.get']({ itemId: `att:${att.id}` }) as {
+      id: string;
+      provenance: Record<string, unknown>;
+    };
+    assert.ok(ownerListed, 'Owner library.list must include the group deliverable');
+    assert.deepEqual(ownerListed, ownerGot, 'Owner library.list and library.get must return identical provenance');
+    assert.equal(ownerListed.provenance.sourceKind, 'group');
+    assert.equal(ownerListed.provenance.sourceId, 'gc-9');
+    assert.equal(ownerListed.provenance.sessionTitle, 'Release Checklist');
+
+    const memberListed = (
+      library.handlers['library.list']({ principalId: 'member-group' }) as {
+        items: Array<{ id: string; provenance: Record<string, unknown> }>;
+      }
+    ).items.find((i) => i.id === `att:${att.id}`);
+    const memberGot = library.handlers['library.get']({
+      itemId: `att:${att.id}`,
+      principalId: 'member-group',
+    }) as { id: string; provenance: Record<string, unknown> };
+    assert.ok(memberListed, 'Non-owner with group access must see attachment in library.list');
+    assert.deepEqual(memberListed, memberGot, 'Non-owner library.list and library.get must match identically');
+    assert.equal(memberListed.provenance.sessionTitle, 'Release Checklist');
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,23 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ControlActionRecord, Item, Run, Store, TurnChangeSetSummary } from '../../shared/host';
 import { STORE_TABLES, type StoreTableName } from '../../shared/store-tables';
+import { prepareCached } from './statement-cache';
+
+export {
+  queryActiveChatBotSessions,
+  queryActiveGroupSessions,
+  queryLatestAssistantMessagesForBotSessions,
+  queryLatestBotMessagesForGroupSessions,
+  queryLatestPreviewMessagesForBotSessions,
+  queryLatestPreviewMessagesForGroupSessions,
+  queryLatestRunsForMcpAuthServers,
+  queryMessagesWithAttachments,
+  queryMessagesWithUiBlocksSince,
+  queryProjectFileIndexByProject,
+  queryRecentUndeliveredTerminalRuns,
+  queryRecordsByIds,
+  queryRunAttemptsByRunId,
+} from './hotpath-queries';
 
 type StoreWithDb = Store & { readonly db?: DatabaseSync };
 
@@ -146,9 +163,9 @@ function executeIndexedQuery<T extends Item>(store: Store, spec: IndexedQuerySpe
         : '';
     const limitSql = typeof spec.limit === 'number' ? ' LIMIT ?' : '';
     const queryParams = typeof spec.limit === 'number' ? [...params, spec.limit] : params;
-    const rows = db
-      .prepare(`SELECT body FROM records WHERE ${whereSql}${orderSql}${limitSql}`)
-      .all(...queryParams) as Array<{ body: string }>;
+    const rows = prepareCached(db, `SELECT body FROM records WHERE ${whereSql}${orderSql}${limitSql}`).all(
+      ...queryParams,
+    ) as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as T);
   }
   const predicates = spec.where ?? [];
@@ -164,7 +181,7 @@ function countIndexedRecords(store: Store, spec: Pick<IndexedQuerySpec, 'scope' 
   const db = getDb(store);
   if (db) {
     const { sql: whereSql, params } = compileWhere(spec);
-    const row = db.prepare(`SELECT COUNT(*) AS cnt FROM records WHERE ${whereSql}`).get(...params) as
+    const row = prepareCached(db, `SELECT COUNT(*) AS cnt FROM records WHERE ${whereSql}`).get(...params) as
       | { cnt?: number }
       | undefined;
     return Number(row?.cnt ?? 0);
@@ -587,9 +604,9 @@ export function queryRecentToolReceiptsByRunIds<
 export function queryInboxRunProjections(store: Store): Run[] {
   const db = (store as { db?: DatabaseSync }).db;
   if (!db) return store.list<Run>(STORE_TABLES.runs);
-  const rows = db
-    .prepare(
-      `SELECT
+  const rows = prepareCached(
+    db,
+    `SELECT
         id,
         json_extract(
           body,
@@ -611,8 +628,7 @@ export function queryInboxRunProjections(store: Store): Run[] {
       FROM records
       WHERE scope = 'runs'
       ORDER BY id`,
-    )
-    .all() as Array<{ id: unknown; fields: unknown }>;
+  ).all() as Array<{ id: unknown; fields: unknown }>;
 
   const projected: Run[] = [];
   for (const row of rows) {
@@ -718,13 +734,12 @@ export function listScheduleTrialRuns(store: Store, scheduleId?: string): Run[] 
 export function querySwitchOfferRuns(store: Store): Run[] {
   const db = getDb(store);
   if (db) {
-    const rows = db
-      .prepare(
-        `SELECT body FROM records
+    const rows = prepareCached(
+      db,
+      `SELECT body FROM records
          WHERE scope = 'runs' AND json_type(body, '$.switchOffer') = 'object'
          ORDER BY json_extract(body, '$.createdAt') DESC`,
-      )
-      .all() as Array<{ body: string }>;
+    ).all() as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as Run);
   }
   return store
@@ -784,20 +799,19 @@ export function queryLatestRunForScope(store: Store, run: Run): Run | undefined 
     if (db) {
       const rows = (
         groupSessionId
-          ? db
-              .prepare(
-                `SELECT body FROM records
+          ? prepareCached(
+              db,
+              `SELECT body FROM records
                  WHERE scope = 'runs'
                    AND json_extract(body, '$.request.trigger') = 'group_message'
                    AND json_extract(body, '$.request.target.groupChatId') = ?
                    AND json_extract(body, '$.request.target.groupSessionId') = ?
                  ORDER BY json_extract(body, '$.createdAt') DESC
                  LIMIT 5`,
-              )
-              .all(groupChatId, groupSessionId)
-          : db
-              .prepare(
-                `SELECT body FROM records
+            ).all(groupChatId, groupSessionId)
+          : prepareCached(
+              db,
+              `SELECT body FROM records
                  WHERE scope = 'runs'
                    AND json_extract(body, '$.request.trigger') = 'group_message'
                    AND json_extract(body, '$.request.target.groupChatId') = ?
@@ -805,8 +819,7 @@ export function queryLatestRunForScope(store: Store, run: Run): Run | undefined 
                         OR json_extract(body, '$.request.target.groupSessionId') = '')
                  ORDER BY json_extract(body, '$.createdAt') DESC
                  LIMIT 5`,
-              )
-              .all(groupChatId)
+            ).all(groupChatId)
       ) as Array<{ body: string }>;
       return pickLatestRun(rows.map((row) => JSON.parse(row.body) as Run));
     }
@@ -855,9 +868,9 @@ export function queryLatestRunForScope(store: Store, run: Run): Run | undefined 
     // Sessionless BOT runs (`bot:<botId>:`) must only compare against other non-group sessionless runs of that BOT,
     // never letting a newer chat-session or group-chat run suppress an active sessionless switchOffer.
     if (db) {
-      const rows = db
-        .prepare(
-          `SELECT body FROM records
+      const rows = prepareCached(
+        db,
+        `SELECT body FROM records
            WHERE scope = 'runs'
              AND json_extract(body, '$.request.executor.kind') = 'bot'
              AND json_extract(body, '$.request.executor.id') = ?
@@ -869,8 +882,7 @@ export function queryLatestRunForScope(store: Store, run: Run): Run | undefined 
              )
            ORDER BY json_extract(body, '$.createdAt') DESC
            LIMIT 5`,
-        )
-        .all(botId) as Array<{ body: string }>;
+      ).all(botId) as Array<{ body: string }>;
       return pickLatestRun(rows.map((row) => JSON.parse(row.body) as Run));
     }
     return pickLatestRun(
@@ -911,15 +923,14 @@ export function queryRecentScheduleOccurrencesByStatus<T extends Item & { status
   const db = getDb(store);
   if (db) {
     const placeholders = statuses.map(() => '?').join(',');
-    const rows = db
-      .prepare(
-        `SELECT body FROM records
+    const rows = prepareCached(
+      db,
+      `SELECT body FROM records
          WHERE scope = 'schedule_occurrences'
            AND json_extract(body, '$.status') IN (${placeholders})
            AND json_extract(body, '$.scheduledForUtc') >= ?
          ORDER BY json_extract(body, '$.scheduledForUtc') DESC`,
-      )
-      .all(...statuses, sinceUtc) as Array<{ body: string }>;
+    ).all(...statuses, sinceUtc) as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as T);
   }
   return store
@@ -945,16 +956,15 @@ export function hasActiveScheduleRun(store: Store, scheduleId: string): boolean 
   const db = getDb(store);
   if (db) {
     const statusList = ACTIVE_RUN_STATUS_LIST.map((s) => `'${s}'`).join(', ');
-    const row = db
-      .prepare(
-        `SELECT 1 FROM records
+    const row = prepareCached(
+      db,
+      `SELECT 1 FROM records
          WHERE scope = 'runs'
            AND json_extract(body, '$.status') IN (${statusList})
            AND json_extract(body, '$.request.trigger') = 'schedule'
            AND json_extract(body, '$.request.origin.scheduleId') = ?
          LIMIT 1`,
-      )
-      .get(scheduleId);
+    ).get(scheduleId);
     return Boolean(row);
   }
   const activeSet = new Set<string>(ACTIVE_RUN_STATUS_LIST);
@@ -976,15 +986,14 @@ export function countActiveOutboundMcpRuns(store: Store, grantId: string): numbe
   const db = getDb(store);
   if (db) {
     const statusList = ACTIVE_RUN_STATUS_LIST.map((s) => `'${s}'`).join(', ');
-    const row = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM records
+    const row = prepareCached(
+      db,
+      `SELECT COUNT(*) AS cnt FROM records
          WHERE scope = 'runs'
            AND json_extract(body, '$.status') IN (${statusList})
            AND json_extract(body, '$.request.origin.kind') = 'outbound_mcp'
            AND json_extract(body, '$.request.origin.grantId') = ?`,
-      )
-      .get(grantId) as { cnt?: number } | undefined;
+    ).get(grantId) as { cnt?: number } | undefined;
     return Number(row?.cnt ?? 0);
   }
   const activeSet = new Set<string>(ACTIVE_RUN_STATUS_LIST);
@@ -1003,15 +1012,14 @@ export function countActiveOutboundMcpRuns(store: Store, grantId: string): numbe
 export function queryMaxSessionMessageSeq(store: Store, botId: string, sessionId: string): number {
   const db = getDb(store);
   if (db) {
-    const row = db
-      .prepare(
-        `SELECT COALESCE(MAX(json_extract(body, '$.seq')), 0) AS max_seq
+    const row = prepareCached(
+      db,
+      `SELECT COALESCE(MAX(json_extract(body, '$.seq')), 0) AS max_seq
          FROM records
          WHERE scope = 'messages'
            AND json_extract(body, '$.botId') = ?
            AND json_extract(body, '$.sessionId') = ?`,
-      )
-      .get(botId, sessionId) as { max_seq?: number } | undefined;
+    ).get(botId, sessionId) as { max_seq?: number } | undefined;
     return Number(row?.max_seq ?? 0);
   }
   return store
@@ -1032,9 +1040,9 @@ export function queryScheduleOccurrencesByStatusSince<
   const db = getDb(store);
   if (db) {
     const placeholders = statuses.map(() => '?').join(',');
-    const rows = db
-      .prepare(
-        `SELECT body FROM records
+    const rows = prepareCached(
+      db,
+      `SELECT body FROM records
          WHERE scope = 'schedule_occurrences'
            AND json_extract(body, '$.status') IN (${placeholders})
            AND (
@@ -1042,8 +1050,7 @@ export function queryScheduleOccurrencesByStatusSince<
              OR json_extract(body, '$.actualStartedAt') >= ?
            )
          ORDER BY COALESCE(json_extract(body, '$.actualStartedAt'), json_extract(body, '$.scheduledForUtc'), 0) DESC`,
-      )
-      .all(...statuses, sinceUtc, sinceUtc) as Array<{ body: string }>;
+    ).all(...statuses, sinceUtc, sinceUtc) as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as T);
   }
   return store.list<T>(STORE_TABLES.schedule_occurrences).filter((occ) => {
@@ -1060,14 +1067,13 @@ export function queryScheduleOccurrencesByStatusSince<
 export function queryLatestScheduleOccurrenceTs(store: Store, scheduleId: string): number {
   const db = getDb(store);
   if (db) {
-    const row = db
-      .prepare(
-        `SELECT COALESCE(MAX(COALESCE(json_extract(body, '$.actualStartedAt'), json_extract(body, '$.scheduledForUtc'), 0)), 0) AS max_ts
+    const row = prepareCached(
+      db,
+      `SELECT COALESCE(MAX(COALESCE(json_extract(body, '$.actualStartedAt'), json_extract(body, '$.scheduledForUtc'), 0)), 0) AS max_ts
          FROM records
          WHERE scope = 'schedule_occurrences'
            AND json_extract(body, '$.scheduleId') = ?`,
-      )
-      .get(scheduleId) as { max_ts?: number } | undefined;
+    ).get(scheduleId) as { max_ts?: number } | undefined;
     return Number(row?.max_ts ?? 0);
   }
   return store
