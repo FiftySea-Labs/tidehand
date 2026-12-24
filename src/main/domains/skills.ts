@@ -1,5 +1,6 @@
+import { existsSync, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, isAbsolute } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { HostError, type Data, type Handlers, type ObjectRef, type Store } from '../../shared/host';
 import type { CapabilitySnapshot } from '../capabilities/registry';
 import { readBoundedFile, within } from '../platform/safe-fs';
@@ -562,20 +563,68 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         watchSkill(saved);
         return saved;
       }),
-    'skills.remove': (input) =>
-      store.transaction(() => {
+    'skills.remove': (input) => {
+      let managedDirToClean: string | undefined;
+      const removed = store.transaction(() => {
         const row = changeMutable(input);
         unwatchSkill(row.id);
         cleanupRemovedSkillBindings(row.id);
         markSkillLearningSuggestionsStaleForSkill(store, row.id);
-        return store.put<Skill>(SKILLS_TABLE, {
+        const saved = store.put<Skill>(SKILLS_TABLE, {
           ...row,
           enabled: false,
           status: 'removed',
           version: row.version + 1,
           updatedAt: Date.now(),
         });
-      }),
+
+        // Only remove on-disk directories for TideHand-managed skills inside `<dataRoot>/skills/`
+        // when no other active skill shares that root; external linked/shared_home skills are never touched.
+        if (options?.dataRoot && resolveOrigin(row) === 'managed') {
+          try {
+            const skillsBase = join(options.dataRoot, 'skills');
+            if (existsSync(skillsBase) && existsSync(row.root)) {
+              const realBase = realpathSync(skillsBase);
+              const targetStat = lstatSync(row.root);
+              if (!targetStat.isSymbolicLink() && targetStat.isDirectory()) {
+                const realRoot = realpathSync(row.root);
+                const stillReferenced = store
+                  .list<Skill>(SKILLS_TABLE)
+                  .some((other) => other.id !== row.id && other.status !== 'removed' && other.root === realRoot);
+                if (!stillReferenced && within(realBase, realRoot) && realRoot !== realBase) {
+                  managedDirToClean = realRoot;
+                }
+              }
+            }
+          } catch {
+            // Best-effort managed directory verification; never block removal.
+          }
+        }
+        return saved;
+      });
+
+      if (!managedDirToClean) return removed;
+      const dirToClean = managedDirToClean;
+      if (options?.trashItem) {
+        return options
+          .trashItem(dirToClean)
+          .catch(() => {
+            // Fallback to direct removal when OS Trash is unavailable.
+            try {
+              rmSync(dirToClean, { recursive: true, force: true });
+            } catch {
+              // Best-effort cleanup.
+            }
+          })
+          .then(() => removed);
+      }
+      try {
+        rmSync(dirToClean, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+      return removed;
+    },
     'skills.bind': (input) => bind(input, true),
     'skills.unbind': (input) => bind(input, false),
   };

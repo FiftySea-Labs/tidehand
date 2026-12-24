@@ -5,39 +5,13 @@ import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { LocalPathField } from '../../ui/LocalPathField';
-import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
+import { Action, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, LiveForm, Loading, SwitchControl } from '../../ui/live';
 import { createExecutorDirectory } from './CapabilityTarget';
 import { InstallZipSkillModal, SkillDetailModal } from './SkillModals';
+import { InstallGitHubSkillModal, SkillRegistryModal } from './SkillRegistryModal';
 import type { DiscoveredSkill, Skill, SkillSyncSettings } from './capability-types';
-
-type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
-type SkillSearchSourceFilter = 'all' | 'skills.sh' | 'clawhub';
-
-interface RegistrySkillItem {
-  id: string;
-  name: string;
-  description: string;
-  sourceKind: SkillRegistrySource;
-  source: string;
-  skillId?: string;
-  slug?: string;
-  installCount?: number;
-  category?: string;
-  url?: string;
-  verified?: boolean;
-}
-
-interface RemoteSkillPreviewData {
-  name: string;
-  description: string;
-  content: string;
-  resolvedUrl: string;
-  slug: string;
-  sourceKind: SkillRegistrySource;
-  source: string;
-}
 
 export function SkillSettings() {
   const { t } = usePreferences();
@@ -598,6 +572,9 @@ export function SkillSettings() {
           <Modal title={t('common.action.remove')} onClose={() => setRemoveTarget(undefined)}>
             <div class="live-stack">
               <p>{t('desktop.settingsCapabilities.removeThisSkillFromThe')}</p>
+              <Show when={skill.origin === 'managed'}>
+                <p class="muted">{t('desktop.settingsCapabilities.skillRemoveManagedHint')}</p>
+              </Show>
               <div class="dialog-footer-actions">
                 <Action onClick={() => setRemoveTarget(undefined)}>{t('desktop.base.cancel')}</Action>
                 <CommandButton
@@ -681,224 +658,6 @@ export function SkillSettings() {
         />
       </Show>
     </>
-  );
-}
-
-function formatInstalls(count?: number): string | undefined {
-  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return undefined;
-  if (count >= 1000) return `${(count / 1000).toFixed(count >= 10_000 ? 0 : 1)}k`;
-  return String(count);
-}
-
-function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => void }) {
-  const { t } = usePreferences();
-  const [search, setSearch] = createSignal('');
-  const [sourceFilter, setSourceFilter] = createSignal<SkillSearchSourceFilter>('all');
-  const [busyId, setBusyId] = createSignal('');
-  const [previewBusyId, setPreviewBusyId] = createSignal('');
-  const [previewItem, setPreviewItem] = createSignal<{ entry: RegistrySkillItem; data: RemoteSkillPreviewData }>();
-  const [error, setError] = createSignal<unknown>();
-  const [installedNotice, setInstalledNotice] = createSignal('');
-
-  const results = createHostQuery<{ source: 'online' | 'fallback'; entries: RegistrySkillItem[] }>(
-    'registry.searchSkills',
-    () => ({ query: search().trim(), source: sourceFilter(), limit: 20 }),
-    false,
-  );
-
-  async function openPreview(entry: RegistrySkillItem) {
-    setError(undefined);
-    setPreviewBusyId(entry.id);
-    try {
-      const data = await invoke<RemoteSkillPreviewData>('registry.previewSkill', {
-        sourceKind: entry.sourceKind,
-        source: entry.source,
-        skillId: entry.skillId,
-        slug: entry.slug,
-      });
-      setPreviewItem({ entry, data });
-    } catch (err) {
-      setError(err);
-    } finally {
-      setPreviewBusyId('');
-    }
-  }
-
-  async function installEntry(entry: RegistrySkillItem) {
-    setBusyId(entry.id);
-    setError(undefined);
-    setInstalledNotice('');
-    try {
-      await invoke('skills.installFromRegistry', {
-        sourceKind: entry.sourceKind,
-        source: entry.source,
-        skillId: entry.skillId,
-        slug: entry.slug,
-      });
-      setPreviewItem(undefined);
-      setInstalledNotice(t('desktop.settingsCapabilities.installedBindItToA', { name: entry.name }));
-      props.onInstalled();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusyId('');
-    }
-  }
-
-  return (
-    <Modal title={t('desktop.settingsCapabilities.skillOnlineRegistry')} class="modal-wide" onClose={props.onClose}>
-      <div class="live-stack">
-        <div class="registry-search-bar">
-          <label class="search-field compact-search">
-            <Icon name="search" />
-            <input
-              type="search"
-              placeholder={t('desktop.settingsCapabilities.searchSkillsByKeywordE')}
-              value={search()}
-              onInput={(e) => setSearch(e.currentTarget.value)}
-            />
-          </label>
-          <ChoiceGroup
-            label={t('desktop.settingsCapabilities.registrySource')}
-            value={sourceFilter()}
-            items={[
-              { value: 'all' as SkillSearchSourceFilter, label: t('desktop.settingsRemote.all') },
-              { value: 'skills.sh' as SkillSearchSourceFilter, label: 'Skills.sh' },
-              { value: 'clawhub' as SkillSearchSourceFilter, label: 'ClawHub' },
-            ]}
-            onChange={setSourceFilter}
-          />
-        </div>
-        <Show when={results.data()?.source === 'fallback'}>
-          <span class="status-chip">{t('desktop.settingsCapabilities.curatedOfflineCatalog')}</span>
-        </Show>
-        <Show when={installedNotice()}>
-          {(msg) => (
-            <p class="muted" role="status">
-              {msg()}
-            </p>
-          )}
-        </Show>
-        <Loading active={results.loading()} />
-        <ErrorNotice error={results.error() ?? error()} onRetry={results.refresh} />
-
-        <Show when={previewItem()} keyed>
-          {(current) => (
-            <div class="guidance-note" data-testid="skill-preview-panel">
-              <div class="live-step-head">
-                <strong>
-                  {t('desktop.settingsCapabilities.skillMdPreview')} · {current.data.name}
-                </strong>
-                <div class="live-actions">
-                  <Action onClick={() => setPreviewItem(undefined)}>
-                    {t('desktop.settingsCapabilities.closePreview')}
-                  </Action>
-                  <Action
-                    primary
-                    disabled={busyId() === current.entry.id}
-                    onClick={() => void installEntry(current.entry)}
-                  >
-                    {busyId() === current.entry.id
-                      ? t('desktop.settingsCapabilities.installing')
-                      : t('desktop.settingsCapabilities.confirmInstall')}
-                  </Action>
-                </div>
-              </div>
-              <small class="muted">{current.data.resolvedUrl}</small>
-              <pre class="md-code-pre" style={{ 'max-height': '220px', overflow: 'auto', 'white-space': 'pre-wrap' }}>
-                {current.data.content}
-              </pre>
-            </div>
-          )}
-        </Show>
-
-        <Show
-          when={(results.data()?.entries ?? []).length > 0}
-          fallback={
-            <Show when={!results.loading()}>
-              <Empty icon="sparkles" compact label={t('desktop.settingsCapabilities.noMatchingSkillsFound')} />
-            </Show>
-          }
-        >
-          <ul class="live-rows">
-            <For each={results.data()?.entries ?? []}>
-              {(entry) => {
-                const countLabel = formatInstalls(entry.installCount);
-                return (
-                  <li class="live-row registry-row">
-                    <div class="registry-copy">
-                      <div class="apps-catalog-title">
-                        <strong>{entry.name}</strong>
-                        <span class="status-chip">
-                          {entry.sourceKind === 'skills.sh'
-                            ? 'Skills.sh'
-                            : entry.sourceKind === 'clawhub'
-                              ? 'ClawHub'
-                              : t('desktop.settingsCapabilities.curated')}
-                        </span>
-                        <Show when={countLabel}>
-                          <span class="status-chip">{countLabel}</span>
-                        </Show>
-                        <Show when={entry.verified}>
-                          <span class="status-chip passed">{t('desktop.settingsCapabilities.featured')}</span>
-                        </Show>
-                      </div>
-                      <small class="muted">{entry.source}</small>
-                      <p class="muted">{entry.description}</p>
-                    </div>
-                    <div class="live-actions local-server-action">
-                      <Action disabled={previewBusyId() === entry.id} onClick={() => void openPreview(entry)}>
-                        {previewBusyId() === entry.id
-                          ? t('desktop.settingsCapabilities.loading')
-                          : t('common.action.preview')}
-                      </Action>
-                      <Action primary disabled={busyId() === entry.id} onClick={() => void installEntry(entry)}>
-                        {busyId() === entry.id
-                          ? t('desktop.settingsCapabilities.installing')
-                          : t('desktop.settingsCapabilities.install')}
-                      </Action>
-                    </div>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-        </Show>
-      </div>
-    </Modal>
-  );
-}
-
-function InstallGitHubSkillModal(props: { onClose: () => void }) {
-  const { t } = usePreferences();
-  const [source, setSource] = createSignal('');
-  const [name, setName] = createSignal('');
-  return (
-    <Modal title={t('desktop.settingsCapabilities.installSkillFromGithub')} onClose={props.onClose}>
-      <LiveForm
-        label={t('desktop.settingsCapabilities.install')}
-        disabled={!source().trim()}
-        onSubmit={() =>
-          invoke('skills.installFromGitHub', {
-            source: source().trim(),
-            name: name().trim() || undefined,
-          })
-        }
-        onSuccess={() => {
-          refreshHostViews();
-          props.onClose();
-        }}
-      >
-        <Field
-          label={t('desktop.settingsCapabilities.githubRepositoryOrUrl')}
-          required
-          placeholder="owner/repo/skills/my-skill"
-          value={source()}
-          onInput={setSource}
-        />
-        <Field label={t('desktop.settingsCapabilities.displayNameOptional')} value={name()} onInput={setName} />
-      </LiveForm>
-    </Modal>
   );
 }
 

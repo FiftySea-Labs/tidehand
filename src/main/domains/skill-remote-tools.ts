@@ -2,24 +2,22 @@ import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
-import { resolveRuntimeFetch } from '../platform/runtime-fetch';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateToolApprovalPolicy } from '../tools/approval-middleware';
 import type { ToolApprovalOptions } from '../tools/types';
 import { digest } from './common';
 import type { ControlActions } from './control-actions';
 import { isBotMemoryTainted } from './settings-tools/guards';
-import { readBodyLimited } from './net-guard';
-import { fetchGitHubSkillCompanionFiles, fetchRemoteSkillPreview, searchSkillRegistry } from './skill-registry';
-import { parseGitHubSkillSource, type createSkills } from './skills';
+import { searchSkillRegistry } from './skill-registry';
+import { fetchRemoteSkillPackage } from './skill-remote-package';
+import type { createSkills } from './skills';
 import {
   defineBuiltinTool,
   MAX_LIFECYCLE_INPUT_CHARS,
   parseToolArguments,
   type BuiltinToolSpec,
 } from './tool-registry';
-import { MAX_SKILL_MANIFEST_BYTES } from '../skills/limits';
 import { isExternalGroupChannel, isInteractiveBotMessage } from './trusted-policy';
-import { STORE_TABLES } from '../../shared/store-tables';
 
 const searchSkillRegistrySchema = z
   .object({
@@ -37,6 +35,7 @@ const installSkillSchema = z
     slug: z.string().trim().min(1).max(120).optional(),
     name: z.string().trim().min(1).max(120).optional(),
     bindToCurrentBot: z.boolean().optional(),
+    overwrite: z.boolean().optional(),
   })
   .strict();
 
@@ -57,9 +56,9 @@ export const INSTALL_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'install_skill',
   domain: 'settings',
   description:
-    'Install a remote Skill from GitHub or a Skill registry (skills.sh / ClawHub / curated) with pre-flight preview, mandatory owner confirmation, and one-click Undo.',
+    'Install a complete remote Skill package (SKILL.md plus scripts, references, and assets) from GitHub or a Skill registry (skills.sh / ClawHub / curated) with pre-flight inspection, mandatory owner confirmation, and one-click Undo.',
   guidance:
-    'Prefer search_skill_registry first for registry slugs, or pass sourceKind="github" with an owner/repo or GitHub URL.',
+    'Prefer search_skill_registry first for registry slugs, or pass sourceKind="github" with an owner/repo or GitHub URL. Pass overwrite=true only when explicitly upgrading or replacing an existing managed Skill.',
   searchAlias: 'install_skill install_remote_skill github_skill registry_skill',
   schema: installSkillSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -102,63 +101,6 @@ function assertInteractiveOwnerBot(execution: Execution, nonOwnerRun: boolean, t
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
   }
   return execution.run.request.executor.id;
-}
-
-async function fetchGitHubSkillPreview(
-  source: string,
-  fetchImpl?: typeof fetch,
-): Promise<{ content: string; resolvedUrl: string; slug: string }> {
-  const runtimeFetch = await resolveRuntimeFetch(fetchImpl);
-  const parsed = parseGitHubSkillSource(source);
-  const tryFetch = async (url: string): Promise<string | null> => {
-    const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' }, redirect: 'error' });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new HostError('SKILL_DOWNLOAD_FAILED', { status: res.status });
-    if (res.body) {
-      const { buffer, truncated } = await readBodyLimited(res.body, MAX_SKILL_MANIFEST_BYTES);
-      if (truncated) {
-        throw new HostError('RESOURCE_TOO_LARGE', {
-          maxBytes: MAX_SKILL_MANIFEST_BYTES,
-          hint: `SKILL.md exceeds ${MAX_SKILL_MANIFEST_BYTES} bytes. Move lengthy reference material into companion files and keep SKILL.md concise.`,
-        });
-      }
-      return buffer.toString('utf8');
-    }
-    const body = await res.text();
-    const actualBytes = Buffer.byteLength(body, 'utf8');
-    if (actualBytes > MAX_SKILL_MANIFEST_BYTES) {
-      throw new HostError('RESOURCE_TOO_LARGE', {
-        maxBytes: MAX_SKILL_MANIFEST_BYTES,
-        actualBytes,
-        hint: `SKILL.md is ${actualBytes} bytes (limit ${MAX_SKILL_MANIFEST_BYTES} bytes). Move lengthy reference material into companion files and keep SKILL.md concise.`,
-      });
-    }
-    return body;
-  };
-  let content = await tryFetch(parsed.rawUrl);
-  let resolvedUrl = parsed.rawUrl;
-  if (content === null && parsed.fallbackRawUrl) {
-    content = await tryFetch(parsed.fallbackRawUrl);
-    if (content !== null) resolvedUrl = parsed.fallbackRawUrl;
-  }
-  if (content === null) {
-    try {
-      const repoSource = parsed.displaySource.split('@')[0]!;
-      const fallback = await fetchRemoteSkillPreview({
-        sourceKind: 'skills.sh',
-        source: repoSource,
-        fetchImpl: runtimeFetch,
-      });
-      content = fallback.content;
-      resolvedUrl = fallback.resolvedUrl;
-    } catch {
-      // Keep original missing-manifest error below.
-    }
-  }
-  if (!content?.trim()) {
-    throw new HostError('SKILL_MANIFEST_REQUIRED');
-  }
-  return { content, resolvedUrl, slug: parsed.slug };
 }
 
 function findExistingManagedSkill(
@@ -222,42 +164,37 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
       });
     }
 
-    // Pre-flight remote manifest AND companion files for ALL sources (including GitHub)
-    // before prompting the owner, pinning the exact reviewed content digest to eliminate TOCTOU.
-    const preview =
-      parsed.sourceKind === 'github'
-        ? await fetchGitHubSkillPreview(parsed.source, deps.fetchImpl)
-        : await fetchRemoteSkillPreview({
-            sourceKind: parsed.sourceKind,
-            source: parsed.source,
-            ...(parsed.skillId ? { skillId: parsed.skillId } : {}),
-            ...(parsed.slug ? { slug: parsed.slug } : {}),
-            fetchImpl: deps.fetchImpl,
-          });
-    const targetSlug = preview.slug;
+    // Pre-flight the complete remote Skill package (SKILL.md + scripts + references + assets)
+    // before prompting the owner, pinning `bundleDigest` to eliminate preview-to-install TOCTOU.
+    const fetched = await fetchRemoteSkillPackage({
+      sourceKind: parsed.sourceKind,
+      source: parsed.source,
+      ...(parsed.skillId ? { skillId: parsed.skillId } : {}),
+      ...(parsed.slug ? { slug: parsed.slug } : {}),
+      fetchImpl: deps.fetchImpl,
+    });
+    const targetSlug = fetched.slug;
     const existing = findExistingManagedSkill(deps.store, deps.dataRoot, targetSlug);
-    if (existing) {
+    if (existing && parsed.overwrite !== true) {
       throw new HostError('SKILL_ALREADY_EXISTS', {
         slug: targetSlug,
         skillId: existing.id,
         name: existing.name ?? targetSlug,
-        hint: `Skill "${existing.name ?? targetSlug}" already exists at slug "${targetSlug}". Use update_skill({ skillId: "${existing.id}", ... }) instead of overwriting via install_skill.`,
+        hint: `Skill "${existing.name ?? targetSlug}" already exists at slug "${targetSlug}". Use update_skill({ skillId: "${existing.id}", ... }) or pass overwrite: true to replace it with the remote package.`,
       });
     }
 
-    const companions = await fetchGitHubSkillCompanionFiles({
-      resolvedManifestUrl: preview.resolvedUrl,
-      fetchImpl: deps.fetchImpl,
-    });
-    const contentDigest = digest(preview.content);
-    const previewName = parsed.name ?? targetSlug ?? parsed.slug ?? parsed.skillId ?? parsed.source;
-    const previewUrl = preview.resolvedUrl;
-    const previewExcerpt = preview.content.slice(0, 600);
-    const companionFilePaths = companions.map((item) => item.relPath);
+    const contentDigest = digest(fetched.inspected.skillMd);
+    const previewName = parsed.name ?? fetched.inspected.name ?? targetSlug;
+    const previewUrl = fetched.resolvedUrl;
+    const previewExcerpt = fetched.inspected.skillMd.slice(0, 600);
+    const companionFilePaths = fetched.inspected.fileNames.filter((file) => file !== 'SKILL.md');
+    const scriptFiles = fetched.inspected.scriptFiles;
+    const hasScripts = scriptFiles.length > 0;
     const bindToCurrentBot = parsed.bindToCurrentBot !== false;
 
     const approvalDecision = evaluateToolApprovalPolicy({
-      approvalTier: INSTALL_SKILL_SPEC.approvalTier,
+      approvalTier: hasScripts ? 'L3_destructive' : INSTALL_SKILL_SPEC.approvalTier,
       ctx: {
         trustedAutoApprove,
         directApplyAllowed,
@@ -275,35 +212,41 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
           resolvedUrl: previewUrl,
           slug: targetSlug,
           name: previewName,
+          packageKind: fetched.packageKind,
+          ...(fetched.sourceVersion ? { sourceVersion: fetched.sourceVersion } : {}),
+          fileCount: fetched.inspected.fileNames.length,
+          totalBytes: fetched.inspected.totalBytes,
+          bundleDigest: fetched.bundleDigest,
           contentDigest,
           ...(previewExcerpt ? { previewExcerpt } : {}),
-          ...(companionFilePaths.length > 0 ? { companionFiles: companionFilePaths } : {}),
+          ...(companionFilePaths.length > 0 ? { companionFiles: companionFilePaths.slice(0, 30) } : {}),
+          ...(hasScripts ? { scriptFiles: scriptFiles.slice(0, 20) } : {}),
+          ...(fetched.inspected.dependencyHints.length > 0
+            ? { dependencyHints: fetched.inspected.dependencyHints }
+            : {}),
+          ...(parsed.overwrite ? { overwrite: true } : {}),
           bindToCurrentBot,
         },
         {
           destinationOverride: `Install Remote Skill · ${previewName}`,
-          sensitiveReason: 'EXTERNAL_SKILL_INSTALL_REVIEW',
+          sensitiveReason: hasScripts ? 'SKILL_PACKAGE_CONTAINS_SCRIPTS' : 'EXTERNAL_SKILL_INSTALL_REVIEW',
           destructive: approvalDecision.destructive,
-          riskLevel: approvalDecision.riskLevel,
+          riskLevel: hasScripts ? 'high' : approvalDecision.riskLevel,
           approvalType: 'skill_lifecycle',
         },
       );
     }
 
     intent();
-    const verifiedPreview = {
-      content: preview.content,
-      resolvedUrl: previewUrl,
-      slug: targetSlug,
-      companions,
-    };
     const installed = (
       parsed.sourceKind === 'github'
         ? await skills.handlers['skills.installFromGitHub']!({
             source: parsed.source,
             ...(parsed.name ? { name: parsed.name } : {}),
+            expectedBundleDigest: fetched.bundleDigest,
             expectedContentDigest: contentDigest,
-            verifiedPreview,
+            confirmScripts: true,
+            overwrite: parsed.overwrite === true,
           })
         : await skills.handlers['skills.installFromRegistry']!({
             sourceKind: parsed.sourceKind,
@@ -311,8 +254,10 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
             ...(parsed.skillId ? { skillId: parsed.skillId } : {}),
             ...(parsed.slug ? { slug: parsed.slug } : {}),
             ...(parsed.name ? { name: parsed.name } : {}),
+            expectedBundleDigest: fetched.bundleDigest,
             expectedContentDigest: contentDigest,
-            verifiedPreview,
+            confirmScripts: true,
+            overwrite: parsed.overwrite === true,
           })
     ) as Item & { name: string; version: number; sourceUrl?: string };
 
@@ -344,7 +289,7 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
             kind: 'skill_create',
             targetId: installed.id,
             targetName: installed.name,
-            summary: `Installed remote Skill "${installed.name}" (${parsed.sourceKind})`,
+            summary: `Installed remote Skill "${installed.name}" (${parsed.sourceKind}, ${fetched.inspected.fileNames.length} files)`,
             settingsPath: 'settings/skills',
             targetRoute: 'settings/skills',
             beforeSnapshot: { existed: false },
@@ -360,8 +305,15 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
       name: installed.name,
       slug: targetSlug,
       sourceKind: parsed.sourceKind,
+      packageKind: fetched.packageKind,
+      ...(fetched.sourceVersion ? { sourceVersion: fetched.sourceVersion } : {}),
+      fileCount: fetched.inspected.fileNames.length,
+      totalBytes: fetched.inspected.totalBytes,
       contentDigest,
-      ...(companionFilePaths.length > 0 ? { companionFiles: companionFilePaths } : {}),
+      bundleDigest: fetched.bundleDigest,
+      ...(companionFilePaths.length > 0 ? { companionFiles: companionFilePaths.slice(0, 60) } : {}),
+      ...(hasScripts ? { scriptFiles: scriptFiles.slice(0, 40) } : {}),
+      ...(fetched.inspected.dependencyHints.length > 0 ? { dependencyHints: fetched.inspected.dependencyHints } : {}),
       ...(installed.sourceUrl ? { sourceUrl: installed.sourceUrl } : {}),
       ...(controlAction ? { controlActionId: controlAction.id } : {}),
     };

@@ -78,6 +78,8 @@ export interface CreateSkillsOptions {
   platform?: NodeJS.Platform;
   /** Optional rename implementation override for atomic swap rollback tests. */
   renameImpl?: typeof renameSync;
+  /** Optional OS Trash callback (Electron `shell.trashItem`) used when removing managed Skills. */
+  trashItem?: (targetPath: string) => Promise<void>;
 }
 
 export const bindingKey = (skillId: string, executor: ObjectRef) => skillId + ':' + executor.kind + ':' + executor.id;

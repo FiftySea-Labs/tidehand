@@ -174,6 +174,10 @@ export function InstallZipSkillModal(props: { onInstalled: () => void; onClose: 
                   <span>·</span>
                 </Show>
                 <span>{formatBytes(info().totalBytes)}</span>
+                <Show when={(info().dependencyHints?.length ?? 0) > 0}>
+                  <span>·</span>
+                  <span>{info().dependencyHints!.join(', ')}</span>
+                </Show>
               </div>
               <div class="skill-companion-list">
                 <For each={info().fileNames.slice(0, 24)}>

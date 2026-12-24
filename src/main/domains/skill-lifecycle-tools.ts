@@ -17,7 +17,6 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { z } from 'zod';
 import {
   HostError,
   type ControlActionKind,
@@ -76,6 +75,7 @@ import {
   type SkillPackageContent,
 } from './skill-package';
 import { readBoundedFile, within } from '../platform/safe-fs';
+import { paginateSkillManifest } from '../skills/limits';
 import { verifyManagedTargetDir } from '../skills/atomic-swap';
 import {
   commitManagedSkillAtomically,
@@ -91,6 +91,16 @@ import {
   parseToolArguments,
   type BuiltinToolSpec,
 } from './tool-registry';
+import {
+  bindSkillSchema,
+  createSkillSchema,
+  MAX_COMPANION_FILE_BYTES,
+  readSkillFileSchema,
+  readSkillSchema,
+  SAFE_SLUG_PATTERN,
+} from './skill-lifecycle-schemas';
+
+export { bindSkillSchema, createSkillSchema, readSkillFileSchema, readSkillSchema };
 import { isExternalGroupChannel } from './trusted-policy';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import {
@@ -101,101 +111,6 @@ import {
   resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './workspace-tools';
-
-const MAX_COMPANION_FILE_BYTES = 32_768;
-const MAX_COMPANION_FILES = 8;
-
-const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
-const executorTargetSchema = z.strictObject({
-  kind: z.enum(['bot', 'flow']),
-  id: z.string().trim().min(1).max(200),
-  required: z.boolean().optional(),
-});
-
-const companionFileSchema = z.strictObject({
-  path: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .describe('Relative path within the skill folder (e.g. "references/rules.md").'),
-  content: z.string().max(MAX_COMPANION_FILE_BYTES).describe('UTF-8 text content of the companion reference file.'),
-});
-
-export const createSkillSchema = z.strictObject({
-  slug: z
-    .string()
-    .trim()
-    .min(1)
-    .max(64)
-    .optional()
-    .describe(
-      'Lowercase ASCII slug (a-z, 0-9, hyphens) for the managed skill folder under <dataRoot>/skills/<slug>. Required for inline content; optional when installing from sourcePath.',
-    ),
-  name: z
-    .string()
-    .trim()
-    .min(1)
-    .max(120)
-    .optional()
-    .describe('Optional friendly display name (defaults to SKILL.md frontmatter/heading or slug).'),
-  sourcePath: z
-    .string()
-    .trim()
-    .min(1)
-    .max(4096)
-    .optional()
-    .describe(
-      'Optional path to an authorized .zip skill archive (including a session attachment) or extracted workspace skill folder containing SKILL.md. Mutually exclusive with inline content/files.',
-    ),
-  content: z
-    .string()
-    .min(1)
-    .max(MAX_SKILL_MD_BYTES)
-    .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
-    .optional()
-    .describe('Complete SKILL.md Markdown instructions (<= 24 KB UTF-8). Required when sourcePath is omitted.'),
-  files: z
-    .array(companionFileSchema)
-    .max(MAX_COMPANION_FILES)
-    .optional()
-    .describe('Optional non-executable text reference files stored alongside inline SKILL.md.'),
-  bindTo: z
-    .array(executorTargetSchema)
-    .max(10)
-    .optional()
-    .describe('Optional BOTs or Flows to bind this new skill to immediately.'),
-});
-
-export const readSkillSchema = z.strictObject({
-  skillId: z.string().trim().min(1).max(200),
-});
-
-export const readSkillFileSchema = z.strictObject({
-  skillId: z.string().trim().min(1).max(200).describe('Skill ID returned in the skill catalog or read_skill.'),
-  path: z
-    .string()
-    .trim()
-    .min(1)
-    .max(300)
-    .describe('Relative path to a companion file inside the skill directory (e.g. "references/api.md").'),
-  startLine: z.number().int().min(1).optional().describe('Optional 1-based start line for reading a slice.'),
-  endLine: z.number().int().min(1).optional().describe('Optional 1-based inclusive end line for reading a slice.'),
-});
-
-export const bindSkillSchema = z.strictObject({
-  skillId: z.string().trim().min(1).max(200).describe('Existing Skill ID.'),
-  target: z
-    .strictObject({
-      kind: z.enum(['bot', 'flow']),
-      id: z.string().trim().min(1).max(200),
-    })
-    .optional()
-    .describe('Target BOT or Flow to bind or unbind (omit to target the current BOT).'),
-  bound: z.boolean().describe('true to bind the skill to the target; false to unbind.'),
-  required: z.boolean().optional().describe('Optional required flag when binding (default false).'),
-});
 
 export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'create_skill',
@@ -216,7 +131,8 @@ export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const READ_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'read_skill',
   domain: 'settings',
-  description: 'Read full SKILL.md and file list of an active Skill.',
+  description:
+    'Read SKILL.md instructions and companion file list of an active Skill (supports optional startLine/endLine pagination for large manifests).',
   searchAlias: 'read_skill get_skill inspect_skill 查看技能 读取技能',
   schema: readSkillSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -411,7 +327,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           approve,
         });
       }
-      const content = isWorkspace
+      const rawContent = isWorkspace
         ? frameUntrustedWorkspaceSkill({
             id: resolved.id,
             name: resolved.name,
@@ -419,6 +335,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             sourceLabel: resolved.sourceLabel,
           })
         : resolved.content;
+      const paged = paginateSkillManifest(rawContent, {
+        startLine: parsed.startLine,
+        endLine: parsed.endLine,
+        skillId: resolved.id,
+      });
       intent();
       return {
         skill: {
@@ -436,7 +357,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           ...(resolved.files.length > 0
             ? { companionHint: 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.' }
             : {}),
-          content,
+          totalLines: paged.totalLines,
+          startLine: paged.startLine,
+          endLine: paged.endLine,
+          truncated: paged.truncated,
+          ...(paged.paginationHint ? { paginationHint: paged.paginationHint } : {}),
+          content: paged.content,
         },
       };
     }
@@ -450,7 +376,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         throw new HostError('SKILL_UNAVAILABLE', { skillId: skill.id, reason: 'SKILL_OPTED_OUT' });
       }
     }
-    const content = readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES);
+    const rawContent = readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES);
+    const paged = paginateSkillManifest(rawContent, {
+      startLine: parsed.startLine,
+      endLine: parsed.endLine,
+      skillId: skill.id,
+    });
     const companionFiles = listSkillCompanionFiles(skill.root);
     const managed = isManagedSkillPath(skill.path, dataRoot);
     const origin = (skill as StoredSkill & { origin?: string }).origin ?? (managed ? 'managed' : 'linked');
@@ -483,7 +414,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         ...(companionFiles.length > 0
           ? { companionHint: 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.' }
           : {}),
-        content,
+        totalLines: paged.totalLines,
+        startLine: paged.startLine,
+        endLine: paged.endLine,
+        truncated: paged.truncated,
+        ...(paged.paginationHint ? { paginationHint: paged.paginationHint } : {}),
+        content: paged.content,
       },
     };
   }
@@ -767,8 +703,10 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         }
         if (sourceInfo.size > MAX_SKILL_ARCHIVE_BYTES) {
           throw new HostError('RESOURCE_TOO_LARGE', {
+            limitKind: 'skill_archive',
             maxBytes: MAX_SKILL_ARCHIVE_BYTES,
-            reason: 'Skill archive exceeds maximum allowed size (10 MB).',
+            actualBytes: sourceInfo.size,
+            reason: `Skill archive exceeds maximum allowed size (${Math.round(MAX_SKILL_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
           });
         }
         const rawBytes = new Uint8Array(

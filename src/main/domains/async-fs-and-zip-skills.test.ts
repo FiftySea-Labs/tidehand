@@ -27,6 +27,7 @@ import {
   collectSkillDirectory,
   inspectSkillPackage,
   isUnsafeSkillArchivePath,
+  MAX_SKILL_ARCHIVE_BYTES,
   readSkillArchive,
 } from './skill-package';
 import { createSkills } from './skills';
@@ -686,10 +687,10 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
 
-    // Oversized archive (> 10 MB) must be rejected before readFile.
+    // Oversized archive (> MAX_SKILL_ARCHIVE_BYTES) must be rejected before readFile.
     const hugeZipPath = join(botWorkspace, 'huge.zip');
     writeFileSync(hugeZipPath, 'PK\x03\x04');
-    truncateSync(hugeZipPath, 10 * 1024 * 1024 + 1024);
+    truncateSync(hugeZipPath, MAX_SKILL_ARCHIVE_BYTES + 1024);
     await assert.rejects(
       executeSkillLifecycleTool({
         store,

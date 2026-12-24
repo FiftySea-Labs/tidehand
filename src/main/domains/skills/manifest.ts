@@ -79,8 +79,10 @@ export function readZipPackageFromPath(rawPath: string) {
   if (info.size === 0) throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'Archive file is empty.' });
   if (info.size > MAX_SKILL_ARCHIVE_BYTES) {
     throw new HostError('RESOURCE_TOO_LARGE', {
+      limitKind: 'skill_archive',
       maxBytes: MAX_SKILL_ARCHIVE_BYTES,
-      reason: 'Skill archive exceeds maximum allowed size (10 MB).',
+      actualBytes: info.size,
+      reason: `Skill archive exceeds maximum allowed size (${Math.round(MAX_SKILL_ARCHIVE_BYTES / (1024 * 1024))} MB).`,
     });
   }
   const rawBytes = new Uint8Array(readFileSync(realZip));

@@ -19,6 +19,13 @@ export interface HostErrorDetails {
   readonly reservePercent?: unknown;
   readonly timeoutKind?: unknown;
   readonly timeoutMs?: unknown;
+  readonly limitKind?: unknown;
+  readonly maxBytes?: unknown;
+  readonly actualBytes?: unknown;
+  readonly maxFiles?: unknown;
+  readonly actualFiles?: unknown;
+  readonly path?: unknown;
+  readonly name?: unknown;
   readonly outputLimit?: {
     readonly outputTokens?: unknown;
     readonly reasoningTokens?: unknown;
@@ -210,6 +217,18 @@ function formatNoCandidateMessage(
   return (t as (key: ErrorCatalogKey, params: { prefix: string }) => string)(reasonKey, { prefix });
 }
 
+function formatReadableBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    const kb = bytes / 1024;
+    return `${Number.isInteger(kb) ? kb : kb.toFixed(1)} KB`;
+  }
+  return `${bytes} B`;
+}
+
 function formatRetryAfterWindow(ms: number, locale: SupportedLocale): string {
   const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
   const hours = Math.floor(totalMinutes / 60);
@@ -329,6 +348,104 @@ export function formatHostError(
   }
   if (code === 'MCP_CONNECTION_FAILED' && httpStatus !== undefined) {
     return { code, message: t('errors.host.MCP_CONNECTION_FAILED_HTTP', { status: httpStatus }), technicalCode: code };
+  }
+  if (code === 'SKILL_DOWNLOAD_FAILED' && httpStatus !== undefined) {
+    return { code, message: t('errors.host.SKILL_DOWNLOAD_FAILED_HTTP', { status: httpStatus }), technicalCode: code };
+  }
+  if (code === 'SKILL_FILE_FORBIDDEN') {
+    const path = typeof details?.path === 'string' && details.path.trim() ? details.path.trim() : undefined;
+    if (path) {
+      return { code, message: t('errors.host.SKILL_FILE_FORBIDDEN_PATH', { path }), technicalCode: code };
+    }
+  }
+  if (code === 'SKILL_ALREADY_EXISTS') {
+    const name = typeof details?.name === 'string' && details.name.trim() ? details.name.trim() : undefined;
+    if (name) {
+      return { code, message: t('errors.host.SKILL_ALREADY_EXISTS_NAMED', { name }), technicalCode: code };
+    }
+  }
+  if (code === 'RESOURCE_TOO_LARGE') {
+    const limitKind = typeof details?.limitKind === 'string' ? details.limitKind : undefined;
+    const maxBytes =
+      typeof details?.maxBytes === 'number' && Number.isFinite(details.maxBytes) && details.maxBytes > 0
+        ? details.maxBytes
+        : undefined;
+    const actualBytes =
+      typeof details?.actualBytes === 'number' && Number.isFinite(details.actualBytes) && details.actualBytes > 0
+        ? details.actualBytes
+        : undefined;
+    const maxFiles =
+      typeof details?.maxFiles === 'number' && Number.isFinite(details.maxFiles) && details.maxFiles > 0
+        ? Math.round(details.maxFiles)
+        : undefined;
+    const actualFiles =
+      typeof details?.actualFiles === 'number' && Number.isFinite(details.actualFiles) && details.actualFiles > 0
+        ? Math.round(details.actualFiles)
+        : undefined;
+    const path = typeof details?.path === 'string' && details.path.trim() ? details.path.trim() : undefined;
+
+    if (limitKind === 'skill_manifest' && maxBytes !== undefined) {
+      return {
+        code,
+        message:
+          actualBytes !== undefined
+            ? t('errors.host.RESOURCE_TOO_LARGE_SKILL_MANIFEST', {
+                actual: formatReadableBytes(actualBytes),
+                limit: formatReadableBytes(maxBytes),
+              })
+            : t('errors.host.RESOURCE_TOO_LARGE_SKILL_MANIFEST_LIMIT', {
+                limit: formatReadableBytes(maxBytes),
+              }),
+        technicalCode: code,
+      };
+    }
+    if (limitKind === 'skill_archive' && maxBytes !== undefined) {
+      return {
+        code,
+        message:
+          actualBytes !== undefined
+            ? t('errors.host.RESOURCE_TOO_LARGE_SKILL_ARCHIVE', {
+                actual: formatReadableBytes(actualBytes),
+                limit: formatReadableBytes(maxBytes),
+              })
+            : t('errors.host.RESOURCE_TOO_LARGE_SKILL_ARCHIVE_LIMIT', {
+                limit: formatReadableBytes(maxBytes),
+              }),
+        technicalCode: code,
+      };
+    }
+    if (limitKind === 'skill_files' && maxFiles !== undefined) {
+      return {
+        code,
+        message:
+          actualFiles !== undefined
+            ? t('errors.host.RESOURCE_TOO_LARGE_SKILL_FILES', {
+                actual: String(actualFiles),
+                limit: String(maxFiles),
+              })
+            : t('errors.host.RESOURCE_TOO_LARGE_SKILL_FILES_LIMIT', {
+                limit: String(maxFiles),
+              }),
+        technicalCode: code,
+      };
+    }
+    if (limitKind === 'skill_single_file' && maxBytes !== undefined && path) {
+      return {
+        code,
+        message: t('errors.host.RESOURCE_TOO_LARGE_SKILL_SINGLE_FILE', {
+          path,
+          limit: formatReadableBytes(maxBytes),
+        }),
+        technicalCode: code,
+      };
+    }
+    if (maxBytes !== undefined) {
+      return {
+        code,
+        message: t('errors.host.RESOURCE_TOO_LARGE_LIMIT', { limit: formatReadableBytes(maxBytes) }),
+        technicalCode: code,
+      };
+    }
   }
   const retryAfterMs =
     typeof details?.retryAfterMs === 'number' && Number.isFinite(details.retryAfterMs) && details.retryAfterMs > 0

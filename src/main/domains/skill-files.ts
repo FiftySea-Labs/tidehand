@@ -75,6 +75,7 @@ export function validateCompanionEntries(companions: readonly unknown[]): SkillC
   }
   if (companions.length > MAX_SKILL_COMPANION_WRITE_FILES) {
     throw new HostError('RESOURCE_TOO_LARGE', {
+      limitKind: 'skill_files',
       maxFiles: MAX_SKILL_COMPANION_WRITE_FILES,
       actualFiles: companions.length,
       reason: `At most ${MAX_SKILL_COMPANION_WRITE_FILES} companion files are permitted.`,
@@ -153,6 +154,7 @@ export function validateCompanionEntries(companions: readonly unknown[]): SkillC
     const bytes = Buffer.byteLength(content, 'utf8');
     if (bytes > MAX_SKILL_COMPANION_WRITE_FILE_BYTES) {
       throw new HostError('RESOURCE_TOO_LARGE', {
+        limitKind: 'skill_single_file',
         path: normalized,
         maxBytes: MAX_SKILL_COMPANION_WRITE_FILE_BYTES,
         actualBytes: bytes,
@@ -161,6 +163,7 @@ export function validateCompanionEntries(companions: readonly unknown[]): SkillC
     totalBytes += bytes;
     if (totalBytes > MAX_SKILL_COMPANION_WRITE_TOTAL_BYTES) {
       throw new HostError('RESOURCE_TOO_LARGE', {
+        limitKind: 'skill_archive',
         maxBytes: MAX_SKILL_COMPANION_WRITE_TOTAL_BYTES,
         actualBytes: totalBytes,
       });
@@ -833,7 +836,11 @@ export function commitManagedSkillAtomically(
         throw new HostError('SKILL_MANIFEST_REQUIRED');
       }
       if (bytes > MAX_SKILL_MANIFEST_BYTES) {
-        throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_MANIFEST_BYTES });
+        throw new HostError('RESOURCE_TOO_LARGE', {
+          limitKind: 'skill_manifest',
+          maxBytes: MAX_SKILL_MANIFEST_BYTES,
+          actualBytes: bytes,
+        });
       }
       manifestEntry = { relPath: 'SKILL.md', content: entry.content };
     } else {
