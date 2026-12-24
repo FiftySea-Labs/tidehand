@@ -111,7 +111,7 @@ export default function ProjectDetailScreen() {
     startFlow,
   } = useRemoteActions();
 
-  const { language, effectiveAcl, hostCapabilities, activeHost, connectionState, hostOnlineEpoch } =
+  const { language, effectiveAcl, hostCapabilities, activeHost, connectionState, hostOnlineEpoch, demoMode } =
     useHostSessionStore(
       useShallow((s) => ({
         language: s.language,
@@ -120,6 +120,7 @@ export default function ProjectDetailScreen() {
         activeHost: s.activeHost,
         connectionState: s.connectionState,
         hostOnlineEpoch: s.hostOnlineEpoch,
+        demoMode: s.demoMode,
       })),
     );
   const activeHostId = activeHost?.hostId ?? 'default';
@@ -350,10 +351,11 @@ export default function ProjectDetailScreen() {
         effectiveAcl,
         detailGrantMode: detail?.remoteGrantMode,
         rosterGrantMode: rosterSummary?.remoteGrantMode,
+        demoMode,
       }),
-    [detail?.remoteGrantMode, effectiveAcl, isOnline, projectId, rosterSummary?.remoteGrantMode],
+    [demoMode, detail?.remoteGrantMode, effectiveAcl, isOnline, projectId, rosterSummary?.remoteGrantMode],
   );
-  const { canEdit, canChat: canChatInProject, showSettings } = perms;
+  const { canEdit, canChat: canChatInProject, showSettings, isOwner } = perms;
 
   const convActions = useProjectConversationActions({
     projectId,
@@ -843,7 +845,7 @@ export default function ProjectDetailScreen() {
       dailyNotePathTemplate={detail?.manifest?.dailyNote?.pathTemplate}
       canEdit={canEdit}
       canAddFiles={canEdit}
-      isOwner={Boolean(effectiveAcl?.isOwner)}
+      isOwner={isOwner}
       uploadingProgress={uploadingProgress}
       onFilterChange={setFileFilter}
       onSortToggle={() => setFileSort((s) => (s === 'name' ? 'recent' : 'name'))}
@@ -886,7 +888,7 @@ export default function ProjectDetailScreen() {
         supportsV9={supportsV9}
         isOnline={isOnline}
         uploadingImage={fileEditing.uploadingEditorImage}
-        isOwner={Boolean(effectiveAcl?.isOwner)}
+        isOwner={isOwner}
         isFocused={isFocused}
         wide={wide}
         saving={savingFile}
@@ -923,7 +925,7 @@ export default function ProjectDetailScreen() {
       language={language}
       flows={projectFlows}
       canRun={isOnline && canChatInProject}
-      isOwner={Boolean(effectiveAcl?.isOwner) && isOnline}
+      isOwner={isOwner && isOnline}
       onOpenFlow={(fid) => router.push(`/flows/${encodeURIComponent(fid)}` as Href)}
       onManageFlows={openSettingsSheet}
       onRunFlow={handleRunProjectFlow}
@@ -938,7 +940,7 @@ export default function ProjectDetailScreen() {
       schedules={schedules}
       changes={changes}
       globalSchedules={globalSchedules}
-      isOwner={Boolean(effectiveAcl?.isOwner)}
+      isOwner={isOwner}
       isFocused={isFocused}
       canEdit={canEdit}
       canRun={isOnline && canChatInProject}
@@ -1121,7 +1123,7 @@ export default function ProjectDetailScreen() {
           relDir={relDir}
           projectId={projectId}
           detail={detail}
-          isOwner={Boolean(effectiveAcl?.isOwner)}
+          isOwner={isOwner}
           isOnline={isOnline}
           supportsV2={supportsV2}
           supportsV3={supportsV3}

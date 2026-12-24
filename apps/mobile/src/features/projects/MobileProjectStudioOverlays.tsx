@@ -2,10 +2,12 @@ import type { Href } from 'expo-router';
 import { Alert } from 'react-native';
 import { FlowRunInputSheet } from '../../components/FlowRunInputSheet';
 import { ScheduleEditorModal } from '../../components/ScheduleEditorModal';
+import { mobileToast } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileFlowSummary } from '../flows/flowStore';
 import type { MobileGroupChat } from '../groups/groupChatStore';
+import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import { MobileConflictSheet } from './editor/MobileConflictSheet';
@@ -181,8 +183,13 @@ export function MobileProjectStudioOverlays(props: {
         entryMenuTarget={props.entryMenuTarget}
         onCloseEntryMenu={props.onCloseEntryMenu}
         onPinToggle={(target) => {
-          if (projectId)
-            void togglePinProjectFile({ projectId, relPath: target.relPath }).then(() => props.onRefreshDir());
+          if (projectId) {
+            void togglePinProjectFile({ projectId, relPath: target.relPath })
+              .then(() => props.onRefreshDir())
+              .catch((err) => {
+                mobileToast.error(formatRemoteErrorMessage(err, language));
+              });
+          }
         }}
         onStartRename={props.onStartRename}
         onStartMove={props.onStartMove}
@@ -198,10 +205,14 @@ export function MobileProjectStudioOverlays(props: {
                 text: tMobile(language, 'mobile.projects.delete'),
                 style: 'destructive',
                 onPress: () => {
-                  void trashProjectEntry({ projectId, relPath: target.relPath }).then(() => {
-                    if (props.openedFile?.relPath === target.relPath) props.onClearOpenedFile();
-                    return props.onRefreshDir();
-                  });
+                  void trashProjectEntry({ projectId, relPath: target.relPath })
+                    .then(() => {
+                      if (props.openedFile?.relPath === target.relPath) props.onClearOpenedFile();
+                      return props.onRefreshDir();
+                    })
+                    .catch((err) => {
+                      mobileToast.error(formatRemoteErrorMessage(err, language));
+                    });
                 },
               },
             ],

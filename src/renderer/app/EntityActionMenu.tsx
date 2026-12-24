@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../ui/reactivity';
 import { Portal } from '@solidjs/web';
 import { usePreferences } from '../i18n/preferences';
@@ -9,10 +9,12 @@ import { useRemoteContext } from './remote-context';
 import { canCreateBotSessionForHost, canCreateGroupSessionForHost } from './remote-privilege-gates';
 import { toast } from '../ui/toast';
 import { useEntityActions, type EntityActionTarget } from './EntityActionsContext';
-import { isPointInSafetyTriangle, type Point2D } from './submenu-safety-triangle';
+import { createSubmenuSafetyController, type RectBounds } from '../ui/menu-safety-triangle';
 
+const SUBMENU_TRIGGER_ID = 'move-to-group';
+const SUBMENU_SIBLING_ID = 'sibling';
 const SUBMENU_OPEN_DELAY_MS = 120;
-const SUBMENU_CLOSE_DELAY_MS = 180;
+const SUBMENU_CLOSE_DELAY_MS = 260;
 const MENU_EST_WIDTH = 228;
 const SUBMENU_EST_WIDTH = 216;
 const MENU_EDGE_MARGIN = 10;
@@ -48,9 +50,6 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
   let menuRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
   let submenuRef: HTMLDivElement | undefined;
-  let openTimer: ReturnType<typeof setTimeout> | undefined;
-  let closeTimer: ReturnType<typeof setTimeout> | undefined;
-  let departurePoint: Point2D | undefined;
 
   const clampedPos = () => {
     const maxX = Math.max(MENU_EDGE_MARGIN, window.innerWidth - MENU_EST_WIDTH - MENU_EDGE_MARGIN);
@@ -61,15 +60,10 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
     };
   };
 
-  function clearTimers() {
-    if (openTimer) {
-      clearTimeout(openTimer);
-      openTimer = undefined;
-    }
-    if (closeTimer) {
-      clearTimeout(closeTimer);
-      closeTimer = undefined;
-    }
+  function getSubmenuRect(): RectBounds | null {
+    if (!submenuOpen() || !submenuRef) return null;
+    const rect = submenuRef.getBoundingClientRect();
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
   }
 
   function computeSubmenuPosition() {
@@ -84,94 +78,65 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
     setSubmenuPos({ left, top, side });
   }
 
-  function scheduleSubmenuOpen() {
-    if (closeTimer) {
-      clearTimeout(closeTimer);
-      closeTimer = undefined;
-    }
-    if (submenuOpen()) return;
-    if (openTimer) clearTimeout(openTimer);
-    openTimer = setTimeout(() => {
-      openTimer = undefined;
-      computeSubmenuPosition();
-      setSubmenuOpen(true);
-    }, SUBMENU_OPEN_DELAY_MS);
-  }
+  const submenuController = createSubmenuSafetyController({
+    openDelayMs: SUBMENU_OPEN_DELAY_MS,
+    closeDelayMs: SUBMENU_CLOSE_DELAY_MS,
+    onActivate(itemId) {
+      if (itemId === SUBMENU_TRIGGER_ID) {
+        computeSubmenuPosition();
+        setSubmenuOpen(true);
+      } else {
+        setSubmenuOpen(false);
+        if (itemId !== null) {
+          // Non-submenu siblings do not keep a submenu open; reset controller activeId to null.
+          submenuController.activateNow(null);
+        }
+      }
+    },
+  });
+  onCleanup(() => submenuController.dispose());
 
   function openSubmenuNow() {
-    clearTimers();
-    computeSubmenuPosition();
-    setSubmenuOpen(true);
+    submenuController.activateNow(SUBMENU_TRIGGER_ID);
   }
 
-  function scheduleSubmenuClose() {
-    if (openTimer) {
-      clearTimeout(openTimer);
-      openTimer = undefined;
-    }
-    if (!submenuOpen()) return;
-    if (closeTimer) clearTimeout(closeTimer);
-    closeTimer = setTimeout(() => {
-      closeTimer = undefined;
-      departurePoint = undefined;
-      setSubmenuOpen(false);
-    }, SUBMENU_CLOSE_DELAY_MS);
+  function closeSubmenuNow() {
+    submenuController.activateNow(null);
   }
 
-  function handleParentPointerMove(event: PointerEvent) {
-    if (!submenuOpen() || !departurePoint || !submenuRef) return;
-    const subRect = submenuRef.getBoundingClientRect();
-    const edgeX = submenuPos().side === 'right' ? subRect.left : subRect.right;
-    const insideTriangle = isPointInSafetyTriangle(
+  function handleTriggerPointerEnter(event: PointerEvent) {
+    submenuController.onPointerEnterParent(
+      SUBMENU_TRIGGER_ID,
       { x: event.clientX, y: event.clientY },
-      departurePoint,
-      { x: edgeX, y: subRect.top },
-      { x: edgeX, y: subRect.bottom },
+      getSubmenuRect(),
     );
-    if (insideTriangle) {
-      if (closeTimer) {
-        clearTimeout(closeTimer);
-        closeTimer = undefined;
-      }
-    } else {
-      scheduleSubmenuClose();
-    }
   }
 
   function handleTriggerPointerLeave(event: PointerEvent) {
-    if (openTimer) {
-      clearTimeout(openTimer);
-      openTimer = undefined;
-    }
+    submenuController.onPointerLeaveParent({ x: event.clientX, y: event.clientY }, getSubmenuRect());
+  }
+
+  function handleParentPointerMove(event: PointerEvent) {
     if (!submenuOpen()) return;
-    departurePoint = { x: event.clientX, y: event.clientY };
-    scheduleSubmenuClose();
+    submenuController.onPointerMove({ x: event.clientX, y: event.clientY }, getSubmenuRect());
   }
 
   function handleSiblingPointerEnter(event: PointerEvent) {
-    if (!submenuOpen()) return;
-    if (departurePoint && submenuRef) {
-      const subRect = submenuRef.getBoundingClientRect();
-      const edgeX = submenuPos().side === 'right' ? subRect.left : subRect.right;
-      if (
-        isPointInSafetyTriangle(
-          { x: event.clientX, y: event.clientY },
-          departurePoint,
-          { x: edgeX, y: subRect.top },
-          { x: edgeX, y: subRect.bottom },
-        )
-      ) {
-        return;
-      }
+    if (!submenuOpen()) {
+      submenuController.activateNow(null);
+      return;
     }
-    scheduleSubmenuClose();
+    submenuController.onPointerEnterParent(
+      SUBMENU_SIBLING_ID,
+      { x: event.clientX, y: event.clientY },
+      getSubmenuRect(),
+    );
   }
 
   createKeyedEffect(
     () => props.target.id,
     () => {
-      clearTimers();
-      setSubmenuOpen(false);
+      closeSubmenuNow();
       const onPointerDown = (e: PointerEvent) => {
         const target = e.target as Node | null;
         if (target && (menuRef?.contains(target) || submenuRef?.contains(target))) return;
@@ -192,7 +157,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
         if (e.key === 'Escape') {
           if (submenuOpen()) {
             e.preventDefault();
-            setSubmenuOpen(false);
+            closeSubmenuNow();
             triggerRef?.focus();
           } else {
             e.preventDefault();
@@ -200,7 +165,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
           }
         } else if (e.key === 'ArrowLeft' && submenuOpen()) {
           e.preventDefault();
-          setSubmenuOpen(false);
+          closeSubmenuNow();
           triggerRef?.focus();
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
@@ -213,7 +178,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
       document.addEventListener('keydown', onKeyDown, true);
       window.addEventListener('resize', onScrollOrResize);
       return () => {
-        clearTimers();
+        submenuController.dispose();
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('keydown', onKeyDown, true);
         window.removeEventListener('resize', onScrollOrResize);
@@ -357,7 +322,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
             aria-haspopup="menu"
             aria-expanded={submenuOpen() ? 'true' : 'false'}
             class={['nav-link entity-submenu-trigger', { 'is-open': submenuOpen() }]}
-            onPointerEnter={scheduleSubmenuOpen}
+            onPointerEnter={handleTriggerPointerEnter}
             onPointerLeave={handleTriggerPointerLeave}
             onClick={openSubmenuNow}
             onKeyDown={(e) => {
@@ -564,13 +529,8 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
           class="sidebar-context-popover entity-action-submenu"
           style={{ left: `${submenuPos().left}px`, top: `${submenuPos().top}px` }}
           onClick={(e) => e.stopPropagation()}
-          onPointerEnter={() => {
-            if (closeTimer) {
-              clearTimeout(closeTimer);
-              closeTimer = undefined;
-            }
-          }}
-          onPointerLeave={scheduleSubmenuClose}
+          onPointerEnter={() => submenuController.onPointerEnterSubmenu()}
+          onPointerLeave={() => submenuController.onPointerLeaveMenu()}
         >
           <For each={availableGroups()}>
             {(grp) => {

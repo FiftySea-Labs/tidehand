@@ -86,7 +86,7 @@ test('resolveProjectsTabViewState avoids unsupportedHost flash during cold start
     'unsupported',
   );
 
-  // Demo mode -> unsupported empty state.
+  // Demo mode without projects-v1 -> unsupported empty state; with projects-v1 -> ready showcase.
   assert.equal(
     resolveProjectsTabViewState({
       supported: false,
@@ -99,6 +99,19 @@ test('resolveProjectsTabViewState avoids unsupportedHost flash during cold start
       connectionKind: 'unpaired',
     }),
     'unsupported',
+  );
+  assert.equal(
+    resolveProjectsTabViewState({
+      supported: true,
+      capabilitiesCount: 9,
+      loading: false,
+      itemCount: 2,
+      isOnline: true,
+      demoMode: true,
+      hydrationState: 'live',
+      connectionKind: 'online',
+    }),
+    'ready',
   );
 
   // Supported & loading without cached items -> loading; with cached items -> ready.

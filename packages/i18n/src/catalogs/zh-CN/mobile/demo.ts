@@ -105,6 +105,23 @@ export const zhCNMobileDemo = defineTranslation(enMobileDemo, {
   'mobile.demo.skillReviewName': '发布前代码检查清单',
   'mobile.demo.skillReviewDesc': '核对测试、边界情况与变更摘要（演示数据）',
 
+  'mobile.demo.projectLaunchName': 'Q2 发布作战室',
+  'mobile.demo.projectLaunchRoadmapTitle': 'Q2 发布路线图',
+  'mobile.demo.projectLaunchRoadmapBody':
+    '# Q2 发布路线图\n\n> 当前为演示模式只读预览。连接你的 Mac 后，可直接编辑本地项目文档并与助手协作。\n\n| 里程碑 | 状态 | 负责人 |\n| --- | --- | --- |\n| 手机端配对引导 | 已完成 | 周报整理助手 |\n| 离线演示模式 | 已就绪 | 代码审查助手 |\n| 项目远程浏览 | 已验证 | 发布验收讨论组 |\n\n## 近期检查点\n- [x] 验证局域网直连与零知识加密中继切换\n- [x] 完成 iPhone 与 iPad 自适应导航布局\n- [ ] 完成 TestFlight 最终真机验收',
+  'mobile.demo.projectLaunchNotesTitle': '每周发布同步纪要',
+  'mobile.demo.projectLaunchNotesBody':
+    '# 每周发布同步纪要\n\n## 关键结论\n- 所有项目文件与模型凭据始终保留在个人 Mac 本机。\n- 高敏工具审批在对话流与待处理中心双向同步。\n\n## 下一步行动\n1. 向团队同步 Q2 第 14 周进展对比表。\n2. 确认工作日 09:00 定时早报正常投递。',
+  'mobile.demo.projectLaunchMemory': '聚焦 Q2 发布里程碑、移动端引导体验以及简明清晰的团队周报同步。',
+  'mobile.demo.projectNotesName': '架构与调研笔记',
+  'mobile.demo.projectNotesMainTitle': '本地优先架构笔记',
+  'mobile.demo.projectNotesMainBody':
+    '# 本地优先架构笔记\n\n## 核心原则\n- **零云端托管**：模型密钥、工作区文件与长期记忆均保留在你的 Mac。\n- **局域网直连优先**：手机优先走本地网络，外出时自动切换端到端加密中继。\n\n## 待调研事项\n- 验证小屏手机上的宽表格与多步骤摘要排版。\n- 梳理共享成员只读访问项目文档的权限边界。',
+  'mobile.demo.projectNotesRoadmapTitle': '技术调研清单',
+  'mobile.demo.projectNotesRoadmapBody':
+    '# 技术调研清单\n\n1. 评估轻量本地向量检索在离线项目笔记中的响应速度。\n2. 整理多助手协作项目中的交接摘要模板。',
+  'mobile.demo.projectNotesMemory': '沉淀架构决策、协议权衡与技术调研结论，保持 Markdown 结构简洁清晰。',
+
   'mobile.demo.newChatTitle': '新建演示对话',
   'mobile.demo.simThinking': '正在整理示例上下文并准备回复…',
   'mobile.demo.simToolName': 'read_demo_notes',

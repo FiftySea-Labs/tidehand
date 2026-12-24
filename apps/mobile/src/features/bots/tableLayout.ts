@@ -19,6 +19,7 @@ export interface MarkdownTableLayout {
 }
 
 const CELL_HORIZONTAL_PADDING = 24; // 12px left + 12px right
+const CELL_WIDTH_HEADROOM = 6; // Subpixel/kerning/semibold safety headroom to prevent single-letter wraps
 const MIN_NARROW_COL_WIDTH = 44;
 const MIN_TEXT_COL_WIDTH = 76;
 const MAX_COL_WIDTH = 260;
@@ -33,7 +34,10 @@ function stripInlineMarkdown(text: string): string {
     .trim();
 }
 
-/** Estimates rendered visual width in pixels at ~12.5px font size. */
+/**
+ * Estimates rendered visual width in pixels at 13px proportional font size
+ * (accounting for wider Latin glyphs such as m/w/M/W and uppercase letters).
+ */
 function estimateTextVisualWidth(raw: string): number {
   const clean = stripInlineMarkdown(raw);
   if (!clean) return 0;
@@ -46,11 +50,15 @@ function estimateTextVisualWidth(raw: string): number {
       (code >= 0xac00 && code <= 0xd7af) ||
       (code >= 0xff00 && code <= 0xffef)
     ) {
-      units += 13;
+      units += 13.5;
+    } else if (ch === 'M' || ch === 'W') {
+      units += 11.5;
+    } else if (ch === 'm' || ch === 'w') {
+      units += 10.5;
     } else if (code >= 0x41 && code <= 0x5a) {
-      units += 8.2;
+      units += 9.0;
     } else {
-      units += 7.2;
+      units += 7.8;
     }
   }
   return Math.ceil(units);
@@ -95,10 +103,9 @@ export function computeMarkdownTableLayout(
     }
     const compact = maxCleanLen <= 3 && maxTextPx <= 32;
     isCompactIndexCol.push(compact);
-    const minW = compact
-      ? MIN_NARROW_COL_WIDTH
-      : Math.max(MIN_TEXT_COL_WIDTH, Math.min(180, maxTokenPx + CELL_HORIZONTAL_PADDING));
-    naturalWidths.push(Math.max(minW, Math.min(MAX_COL_WIDTH, maxTextPx + CELL_HORIZONTAL_PADDING)));
+    const cellExtra = CELL_HORIZONTAL_PADDING + CELL_WIDTH_HEADROOM;
+    const minW = compact ? MIN_NARROW_COL_WIDTH : Math.max(MIN_TEXT_COL_WIDTH, Math.min(180, maxTokenPx + cellExtra));
+    naturalWidths.push(Math.max(minW, Math.min(MAX_COL_WIDTH, maxTextPx + cellExtra)));
   }
 
   const naturalTotal = naturalWidths.reduce((sum, w) => sum + w, 0);

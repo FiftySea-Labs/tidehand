@@ -12,6 +12,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileChatMessage } from '../bots/botChatStore';
 import type { MobileFlowRunRecord } from '../flows/flowStore';
 import { buildDemoFixtures, buildDemoInboxSnapshot, DEMO_HOST_ID, type DemoFixtureSet } from './demoFixtures';
+import { resolveDemoProjectRpc } from './demoProjectFixtures';
 
 export interface DemoRpcHandle {
   /** In-memory duck-typed `RemoteRpcClient` plugged into `RemoteAppContext` during Demo Mode. */
@@ -322,6 +323,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
           flowGroups: fixtures.flowGroups,
           sidebarPrefs: fixtures.sidebarPrefs,
           groupChats: fixtures.groupChats,
+          projects: fixtures.projects,
           flows: fixtures.flows,
           schedules: fixtures.schedules,
           attentions: fixtures.attentions,
@@ -833,8 +835,13 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
       case 'proactive.listBriefings':
         return [] as T;
 
-      default:
+      default: {
+        const projectResult = resolveDemoProjectRpc(fixtures.projectsBundle, action, rawInput);
+        if (projectResult.handled) {
+          return projectResult.value as T;
+        }
         throw new RemoteProtocolError('DEMO_REQUIRES_MAC', { action });
+      }
     }
   }
 
@@ -845,6 +852,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
     'settings-overview-v1',
     'flows',
     'schedules',
+    'projects-v1',
   ]);
 
   const rpc = {

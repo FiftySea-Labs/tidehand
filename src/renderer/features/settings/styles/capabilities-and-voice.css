@@ -527,8 +527,15 @@
 
 .host-toolpack-env-grid {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
+}
+
+.host-toolpack-env-grid .field-input {
+  min-height: 36px;
+  padding: 7px 11px;
+  font-size: 13px;
 }
 
 .lan-endpoint-form-row {

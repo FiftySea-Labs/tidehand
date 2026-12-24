@@ -30,6 +30,8 @@ import type {
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../groups/groupChatStore';
+import type { MobileProjectSummary } from '../projects/projectClient';
+import { buildDemoProjectsBundle, type DemoProjectsFixtureBundle } from './demoProjectFixtures';
 
 export const DEMO_HOST_ID = 'demo-local-host';
 
@@ -59,6 +61,8 @@ export interface DemoFixtureSet {
   usageQuotas: MobileUsageQuotasResult;
   mcpServers: MobileMcpServerSummary[];
   skills: MobileSkillSummary[];
+  projects: MobileProjectSummary[];
+  projectsBundle: DemoProjectsFixtureBundle;
   effectiveAcl: EffectiveAclView;
 }
 
@@ -745,6 +749,10 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       'demo-flow-digest': 'run',
       'demo-flow-audit': 'run',
     },
+    projectModes: {
+      'demo-proj-launch': 'view_only',
+      'demo-proj-notes': 'view_only',
+    },
     capabilities: {
       canApproveTools: 'full',
       workspaceBrowseAndDiff: false,
@@ -760,6 +768,8 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       memoryAccess: 'none',
     },
   };
+
+  const projectsBundle = buildDemoProjectsBundle(language, baseNow);
 
   const hostSummary: HostSummarySnapshot = {
     botCount: bots.length,
@@ -795,6 +805,8 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
     usageQuotas,
     mcpServers,
     skills,
+    projects: projectsBundle.projects,
+    projectsBundle,
     effectiveAcl,
   };
 }

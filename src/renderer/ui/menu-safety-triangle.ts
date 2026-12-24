@@ -72,6 +72,7 @@ export interface SubmenuSafetyControllerOptions {
 
 export interface SubmenuSafetyController {
   getActiveId(): string | null;
+  activateNow(itemId: string | null): void;
   onPointerEnterParent(itemId: string, pointer: Point2D, activeSubmenuRect?: RectBounds | null): void;
   onPointerMove(pointer: Point2D, activeSubmenuRect?: RectBounds | null): void;
   onPointerLeaveParent(pointer: Point2D, activeSubmenuRect?: RectBounds | null): void;
@@ -88,6 +89,7 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
 
   let activeId: string | null = null;
   let pendingId: string | null = null;
+  let pendingDeferred = false;
   let departure: Point2D | null = null;
   let openTimer: ReturnType<typeof setTimeout> | undefined;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -106,6 +108,7 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
   function activate(nextId: string | null) {
     clearAllTimers();
     pendingId = null;
+    pendingDeferred = false;
     if (activeId === nextId) return;
     activeId = nextId;
     options.onActivate(nextId);
@@ -117,9 +120,10 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
     return pointInSafetyTriangle(pointer, departure, edgeTop, edgeBottom);
   }
 
-  function scheduleSwitch(targetId: string, delayMs: number) {
+  function scheduleSwitch(targetId: string, delayMs: number, deferred = false) {
     clearAllTimers();
     pendingId = targetId;
+    pendingDeferred = deferred;
     openTimer = setTimer(() => {
       openTimer = undefined;
       activate(targetId);
@@ -131,57 +135,81 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
       return activeId;
     },
 
+    activateNow(itemId) {
+      departure = null;
+      activate(itemId);
+    },
+
     onPointerEnterParent(itemId, pointer, activeSubmenuRect) {
       if (itemId === activeId) {
         clearAllTimers();
         pendingId = null;
+        pendingDeferred = false;
         departure = pointer;
         return;
       }
       if (isProtectedByTriangle(pointer, activeSubmenuRect)) {
         // Defer sibling switch while pointer travels inside the safety triangle toward the submenu.
-        scheduleSwitch(itemId, closeDelayMs);
+        scheduleSwitch(itemId, closeDelayMs, true);
         return;
       }
-      departure = pointer;
-      scheduleSwitch(itemId, openDelayMs);
+      if (!activeId) {
+        departure = pointer;
+      }
+      scheduleSwitch(itemId, openDelayMs, false);
     },
 
     onPointerMove(pointer, activeSubmenuRect) {
       if (!activeId) return;
       if (isProtectedByTriangle(pointer, activeSubmenuRect)) {
         if (pendingId !== null) {
-          scheduleSwitch(pendingId, closeDelayMs);
+          scheduleSwitch(pendingId, closeDelayMs, true);
+        } else if (closeTimer !== undefined) {
+          clearAllTimers();
+          closeTimer = setTimer(() => {
+            closeTimer = undefined;
+            activate(null);
+          }, closeDelayMs);
         }
         return;
       }
-      // Pointer moved outside the triangle; if a sibling switch was deferred, promote it promptly.
-      if (pendingId !== null && pendingId !== activeId) {
+      // Pointer moved outside the triangle; promote only a previously deferred sibling switch once
+      // so continuous 60Hz pointermove events outside the triangle never repeatedly reset openTimer.
+      if (pendingDeferred && pendingId !== null && pendingId !== activeId) {
         const next = pendingId;
-        departure = pointer;
-        scheduleSwitch(next, openDelayMs);
+        pendingDeferred = false;
+        scheduleSwitch(next, openDelayMs, false);
       }
     },
 
     onPointerLeaveParent(pointer, activeSubmenuRect) {
       departure = pointer;
-      if (!activeId) return;
-      if (activeSubmenuRect) {
+      if (!activeId || !activeSubmenuRect) {
         clearAllTimers();
-        closeTimer = setTimer(() => {
-          closeTimer = undefined;
-          activate(null);
-        }, closeDelayMs);
+        pendingId = null;
+        pendingDeferred = false;
+        return;
       }
+      clearAllTimers();
+      pendingId = null;
+      pendingDeferred = false;
+      closeTimer = setTimer(() => {
+        closeTimer = undefined;
+        activate(null);
+      }, closeDelayMs);
     },
 
     onPointerEnterSubmenu() {
       clearAllTimers();
       pendingId = null;
+      pendingDeferred = false;
+      departure = null;
     },
 
     onPointerLeaveMenu() {
       clearAllTimers();
+      pendingId = null;
+      pendingDeferred = false;
       closeTimer = setTimer(() => {
         closeTimer = undefined;
         departure = null;
@@ -192,6 +220,7 @@ export function createSubmenuSafetyController(options: SubmenuSafetyControllerOp
     dispose() {
       clearAllTimers();
       pendingId = null;
+      pendingDeferred = false;
       departure = null;
     },
   };

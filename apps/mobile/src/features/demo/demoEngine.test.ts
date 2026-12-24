@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isTerminalRunStatus, RemoteProtocolError, type UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
+import {
+  isTerminalRunStatus,
+  RemoteProtocolError,
+  type EffectiveAclView,
+  type UnifiedInboxSnapshot,
+} from '@tidehand/remote-protocol';
 import { createBotChatController } from '../bots/botChatStore';
+import { resolveMobileProjectPermissions } from '../projects/projectLayoutAndAcl';
+import { resolveMobileProjectSettingsAccess } from '../projects/settings/mobile-project-settings-access';
 import { createDemoRpcHandle } from './demoEngine';
 import { DEMO_HOST_ID } from './demoFixtures';
 
@@ -36,6 +43,7 @@ describe('Mobile Demo Mode offline RPC simulator', () => {
       assert.equal(handle.rpc.hasNegotiatedCapability('usage-v1'), true);
       assert.equal(handle.rpc.hasNegotiatedCapability('capabilities-manage-v1'), true);
       assert.equal(handle.rpc.hasNegotiatedCapability('settings-overview-v1'), true);
+      assert.equal(handle.rpc.hasNegotiatedCapability('projects-v1'), true);
       assert.equal(DEMO_HOST_ID, 'demo-local-host');
 
       // Switch language dynamically to English
@@ -199,6 +207,111 @@ describe('Mobile Demo Mode offline RPC simulator', () => {
         () => handle.rpc.invoke('bots.create', { name: 'Real Bot' }),
         (err: unknown) => err instanceof RemoteProtocolError && err.code === 'DEMO_REQUIRES_MAC',
       );
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('serves read-only bilingual projects-v1 sample showcase with roadmap.md and notes.md', async () => {
+    const handle = createDemoRpcHandle('en');
+    try {
+      assert.equal(handle.rpc.hasNegotiatedCapability('projects-v1'), true);
+
+      const listRes = await handle.rpc.invoke<{ projects: Array<{ id: string; name: string }> }>('projects.list', {});
+      assert.ok(listRes.projects.length >= 2);
+      const firstId = listRes.projects[0]!.id;
+      const enProjectName = listRes.projects[0]!.name;
+
+      const detail = await handle.rpc.invoke<{ project: { id: string }; remoteGrantMode?: string }>('projects.get', {
+        projectId: firstId,
+      });
+      assert.equal(detail.project.id, firstId);
+      assert.equal(detail.remoteGrantMode, 'view_only');
+
+      const dir = await handle.rpc.invoke<{
+        entries: Array<{ relPath: string; editable: boolean }>;
+        aiReadOnlyDir: boolean;
+      }>('projects.files.listDir', { projectId: firstId, relDir: '' });
+      assert.equal(dir.aiReadOnlyDir, true);
+      assert.ok(dir.entries.some((e) => e.relPath === 'roadmap.md' && e.editable === false));
+      assert.ok(dir.entries.some((e) => e.relPath === 'notes.md' && e.editable === false));
+
+      const roadmap = await handle.rpc.invoke<{
+        relPath: string;
+        content?: string;
+        capability: { editable: boolean; tier: string };
+      }>('projects.files.read', { projectId: firstId, relPath: 'roadmap.md' });
+      assert.equal(roadmap.relPath, 'roadmap.md');
+      assert.ok(roadmap.content && roadmap.content.includes('Roadmap'));
+      assert.equal(roadmap.capability.editable, false);
+      assert.equal(roadmap.capability.tier, 'view_only');
+
+      const notes = await handle.rpc.invoke<{ relPath: string; content?: string }>('projects.files.read', {
+        projectId: firstId,
+        relPath: 'notes.md',
+      });
+      assert.equal(notes.relPath, 'notes.md');
+      assert.ok(notes.content && notes.content.length > 20);
+
+      // Mutating project writes remain blocked with DEMO_REQUIRES_MAC.
+      await assert.rejects(
+        () => handle.rpc.invoke('projects.files.write', { projectId: firstId, relPath: 'notes.md', content: 'edit' }),
+        (err: unknown) => err instanceof RemoteProtocolError && err.code === 'DEMO_REQUIRES_MAC',
+      );
+
+      // Switching language updates sample project titles and doc contents cleanly.
+      handle.setLanguage('zh-CN');
+      const zhList = await handle.rpc.invoke<{ projects: Array<{ id: string; name: string }> }>('projects.list', {});
+      assert.notEqual(zhList.projects[0]?.name, enProjectName);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('enforces read-only project permissions and settings access in Demo Mode even while effectiveAcl.isOwner is true', async () => {
+    const handle = createDemoRpcHandle('en');
+    try {
+      const firstId = handle.getFixtures().projects[0]!.id;
+      const detail = await handle.rpc.invoke<{ project: { id: string }; remoteGrantMode?: 'view_only' }>(
+        'projects.get',
+        { projectId: firstId },
+      );
+      const demoOwnerAcl = {
+        isOwner: true,
+        principalId: 'demo-owner',
+        aclVersion: 1,
+      } as unknown as EffectiveAclView;
+
+      const perms = resolveMobileProjectPermissions({
+        projectId: firstId,
+        isOnline: true,
+        effectiveAcl: demoOwnerAcl,
+        detailGrantMode: detail.remoteGrantMode,
+        rosterGrantMode: 'view_only',
+        demoMode: true,
+      });
+      assert.equal(perms.canEdit, false);
+      assert.equal(perms.isOwner, false);
+      assert.equal(perms.effectiveGrantMode, 'view_only');
+
+      const settingsAccess = resolveMobileProjectSettingsAccess({
+        isOnline: true,
+        isOwner: perms.isOwner,
+        grantMode: detail.remoteGrantMode,
+      });
+      assert.equal(settingsAccess.role, 'member_readonly');
+      assert.equal(settingsAccess.isOwner, false);
+      assert.equal(settingsAccess.canEditGeneral, false);
+      assert.equal(settingsAccess.canEditMembers, false);
+      assert.equal(settingsAccess.canEditMemory, false);
+      assert.equal(settingsAccess.canEditWorkflow, false);
+      assert.equal(settingsAccess.canApplyScenarioPack, false);
+      assert.equal(settingsAccess.canEditOwnerSecurity, false);
+      assert.equal(settingsAccess.canManageSharing, false);
+      assert.equal(settingsAccess.canRebuildIndex, false);
+      assert.equal(settingsAccess.canExportImport, false);
+      assert.equal(settingsAccess.canArchive, false);
+      assert.equal(settingsAccess.canDelete, false);
     } finally {
       handle.close();
     }

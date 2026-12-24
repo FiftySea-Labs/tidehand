@@ -24,6 +24,7 @@ import type {
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
+import type { MobileProjectSummary } from '../../features/projects/projectClient';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import {
   type createStreamBatcher,
@@ -57,6 +58,7 @@ export interface DemoModeControllerDeps {
   setFlowGroups: React.Dispatch<React.SetStateAction<MobileFlowGroup[]>>;
   setSidebarPrefs: React.Dispatch<React.SetStateAction<MobileSidebarPrefs | null>>;
   setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
+  setProjects?: React.Dispatch<React.SetStateAction<MobileProjectSummary[]>>;
   setGroupSessionsByChat: React.Dispatch<React.SetStateAction<Record<string, MobileGroupSession[]>>>;
   setGroupMessagesBySession: React.Dispatch<React.SetStateAction<Record<string, MobileGroupMessage[]>>>;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
@@ -83,6 +85,7 @@ const DEMO_HOST_CAPABILITIES: ReadonlySet<string> = new Set([
   'schedules',
   'schedule-end-time-v1',
   'approval-run-scope-v1',
+  'projects-v1',
 ]);
 
 /**
@@ -111,6 +114,7 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
     setFlowGroups,
     setSidebarPrefs,
     setGroupChats,
+    setProjects,
     setGroupSessionsByChat,
     setGroupMessagesBySession,
     setConversationsByBot,
@@ -149,6 +153,7 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
       setFlowGroups(fixtures.flowGroups);
       setSidebarPrefs(fixtures.sidebarPrefs);
       setGroupChats(fixtures.groupChats);
+      setProjects?.(fixtures.projects);
       setGroupSessionsByChat(fixtures.groupSessionsByChat);
       setGroupMessagesBySession(fixtures.groupMessagesBySession);
       setConversationsByBot(fixtures.conversationsByBot);
@@ -191,6 +196,7 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
       setHostSummary,
       setHydrationState,
       setMessagesBySession,
+      setProjects,
       setQueuedBySession,
       setSchedules,
       setSidebarPrefs,
