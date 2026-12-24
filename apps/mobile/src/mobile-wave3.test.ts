@@ -10,7 +10,7 @@ import {
   type MobileConcreteAccentId,
   type MobileThemePresetId,
 } from './theme/tokens';
-import { en, translateMobile, zhCN, type MobileMessageKey } from './i18n';
+import { enMobileCatalog, translateMobile, zhCNMobileCatalog, type MobileMessageKey } from './i18n';
 import {
   clearPendingPairPayload,
   consumePendingPairPayload,
@@ -105,8 +105,14 @@ test('AC-M07-2: all 5 dual-mode presets and 6 accents pass WCAG contrast and pre
 });
 
 test('AC-M07-2: bilingual EN (TideHand) and ZH-CN (搭把手) dictionaries have 100% key parity', () => {
-  const enKeys = Object.keys(en).sort();
-  const zhKeys = Object.keys(zhCN).sort();
+  const prefix = 'mobile.base.';
+  const extractBaseKeys = (catalog: Record<string, unknown>) =>
+    Object.keys(catalog)
+      .filter((k) => k.startsWith(prefix))
+      .map((k) => k.slice(prefix.length))
+      .sort();
+  const enKeys = extractBaseKeys(enMobileCatalog);
+  const zhKeys = extractBaseKeys(zhCNMobileCatalog);
   assert.deepEqual(zhKeys, enKeys);
 
   for (const key of enKeys as MobileMessageKey[]) {

@@ -99,18 +99,4 @@ export function currentMobileI18n() {
   };
 }
 
-function extractBaseDictionary(catalog: Record<string, unknown>): Record<MobileMessageKey, string> {
-  const out: Record<string, string> = {};
-  const prefix = 'mobile.base.';
-  for (const [k, v] of Object.entries(catalog)) {
-    if (k.startsWith(prefix) && typeof v === 'string') {
-      out[k.slice(prefix.length)] = v;
-    }
-  }
-  return out as Record<MobileMessageKey, string>;
-}
-
-export const en: Record<MobileMessageKey, string> = extractBaseDictionary(enMobileCatalog);
-export const zhCN: Record<MobileMessageKey, string> = extractBaseDictionary(zhCNMobileCatalog);
-
 export { clearFormatCaches, enMobileCatalog, translateForMobile, zhCNMobileCatalog, type MobileMessages };

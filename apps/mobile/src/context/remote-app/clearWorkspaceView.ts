@@ -1,38 +1,25 @@
 import type React from 'react';
-import type { EffectiveAclView } from '@tidehand/remote-protocol';
-import type { MobileAttentionItem } from '../../features/attention/attentionStore';
-import type {
-  createBotChatController,
-  MobileActiveRunStream,
-  MobileBotSummary,
-  MobileChatMessage,
-  MobileConversationItem,
-} from '../../features/bots/botChatStore';
-import type {
-  createFlowController,
-  MobileFlowGroup,
-  MobileFlowSummary,
-  MobileScheduleSummary,
-} from '../../features/flows/flowStore';
-import type {
-  MobileBotGroup,
-  MobileGroupChat,
-  MobileGroupMessage,
-  MobileGroupSession,
-  MobileSidebarPrefs,
-} from '../../features/groups/groupChatStore';
-import type { MobileProjectSummary } from '../../features/projects/projectClient';
+import type { ConnectionState } from '@tidehand/remote-protocol';
+import type { createBotChatController, MobileActiveRunStream } from '../../features/bots/botChatStore';
+import type { createFlowController } from '../../features/flows/flowStore';
 import {
   type createStreamBatcher,
+  type HostSessionStoreState,
   useAttentionStore,
+  useChatStore,
+  useFlowStore,
+  useHostSessionStore,
+  useRosterStore,
   useRunStreamStore,
   type WorkspaceHydrationState,
 } from '../../stores/remoteStores';
-import type { HostSummarySnapshot, QueuedSessionRun, RunTarget } from './types';
+import type { PairedHostCredential } from '../../transport/secureStore';
+import type { RunTarget } from './types';
 
 export interface ClearWorkspaceViewRefs {
   streamBatcherRef: React.MutableRefObject<ReturnType<typeof createStreamBatcher<MobileActiveRunStream>> | null>;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
+  chatCtrlHostIdRef?: React.MutableRefObject<string | null>;
   flowCtrlRef: React.MutableRefObject<ReturnType<typeof createFlowController> | null>;
   runTargetRef: React.MutableRefObject<Map<string, RunTarget>>;
   activeBotSessionRef: React.MutableRefObject<Map<string, string>>;
@@ -40,64 +27,94 @@ export interface ClearWorkspaceViewRefs {
   nextBeforeSeqRef: React.MutableRefObject<Record<string, number | undefined>>;
   pageEtagBySessionRef: React.MutableRefObject<Map<string, string>>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
-  setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
-  setBotGroups: React.Dispatch<React.SetStateAction<MobileBotGroup[]>>;
-  setFlowGroups: React.Dispatch<React.SetStateAction<MobileFlowGroup[]>>;
-  setSidebarPrefs: React.Dispatch<React.SetStateAction<MobileSidebarPrefs | null>>;
-  setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
-  setProjects?: React.Dispatch<React.SetStateAction<MobileProjectSummary[]>>;
-  setGroupSessionsByChat: React.Dispatch<React.SetStateAction<Record<string, MobileGroupSession[]>>>;
-  setGroupMessagesBySession: React.Dispatch<React.SetStateAction<Record<string, MobileGroupMessage[]>>>;
-  setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
-  setMessagesBySession: React.Dispatch<React.SetStateAction<Record<string, MobileChatMessage[]>>>;
-  setHasMoreBySession: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
-  setQueuedBySession: React.Dispatch<React.SetStateAction<Record<string, QueuedSessionRun[]>>>;
-  setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
-  setSchedules: React.Dispatch<React.SetStateAction<MobileScheduleSummary[]>>;
-  setAttentions: React.Dispatch<React.SetStateAction<MobileAttentionItem[]>>;
-  setHostSummary: React.Dispatch<React.SetStateAction<HostSummarySnapshot | null>>;
-  setEffectiveAcl: React.Dispatch<React.SetStateAction<EffectiveAclView | null>>;
-  setHostCapabilities: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
-  setHydrationState: React.Dispatch<React.SetStateAction<WorkspaceHydrationState>>;
-  setQuietStartUntil: React.Dispatch<React.SetStateAction<number>>;
+}
+
+export interface ClearWorkspaceViewOptions {
+  /**
+   * When present, commits `activeHost` inside the same synchronous
+   * `useHostSessionStore.patch(...)` call that clears `effectiveAcl`, `hostSummary`,
+   * `hostCapabilities`, `hydrationState`, and (optionally) `connectionState`.
+   * Prevents synchronous Zustand subscribers from observing a torn intermediate
+   * `(nextHost, prevEffectiveAcl, prevConnectionState)` snapshot.
+   */
+  nextActiveHost?: PairedHostCredential | null;
+  nextConnectionState?: ConnectionState;
 }
 
 /**
- * Resets all active workspace view state and controller references when switching
- * hosts, disconnecting, or leaving Demo Mode.
+ * Atomically resets active workspace view state and controller references when
+ * switching hosts, disconnecting, revoking, or leaving Demo Mode.
+ *
+ * Ordering invariants:
+ * 1. Dispose and null outgoing `chatCtrlRef` / `flowCtrlRef` FIRST so no synchronous
+ *    store subscriber can dispatch requests against the previous host's controller.
+ * 2. Commit a single atomic `useHostSessionStore.patch(...)` updating `activeHost`,
+ *    `effectiveAcl: null`, `hostSummary: null`, `hostCapabilities`, `hydrationState: 'empty'`,
+ *    `quietStartUntil: 0`, and `connectionState` before clearing non-host stores so
+ *    live-meta persistence sees `hydrationState === 'empty'` and never prunes/persists
+ *    cleared roster slices against the outgoing host.
+ * 3. Reset run-stream, roster, chat, flow, and attention stores.
  */
-export function resetActiveWorkspaceView(refs: ClearWorkspaceViewRefs): void {
+export function resetActiveWorkspaceView(refs: ClearWorkspaceViewRefs, options?: ClearWorkspaceViewOptions): void {
   refs.streamBatcherRef.current?.clear();
   refs.chatCtrlRef.current?.dispose();
   refs.chatCtrlRef.current = null;
+  if (refs.chatCtrlHostIdRef) {
+    refs.chatCtrlHostIdRef.current = null;
+  }
   refs.flowCtrlRef.current = null;
   refs.runTargetRef.current.clear();
   refs.activeBotSessionRef.current.clear();
   refs.activeGroupSessionRef.current.clear();
   refs.nextBeforeSeqRef.current = {};
   refs.pageEtagBySessionRef.current.clear();
-  useRunStreamStore.getState().clearActiveRuns();
-  refs.setBots([]);
-  refs.setBotGroups([]);
-  refs.setFlowGroups([]);
-  refs.setSidebarPrefs(null);
-  refs.setGroupChats([]);
-  refs.setProjects?.([]);
-  refs.setGroupSessionsByChat({});
-  refs.setGroupMessagesBySession({});
-  refs.setConversationsByBot({});
-  refs.setMessagesBySession({});
-  refs.setHasMoreBySession({});
-  refs.setQueuedBySession({});
-  useRunStreamStore.getState().clearAllFailedRuns();
-  refs.setFlows([]);
-  refs.setSchedules([]);
-  refs.setAttentions([]);
-  useAttentionStore.getState().setActiveHostUnifiedInbox(null);
-  refs.setHostSummary(null);
-  refs.setEffectiveAcl(null);
-  refs.setHostCapabilities(new Set());
-  refs.setHydrationState('empty');
-  refs.hydrationStateRef.current = 'empty';
-  refs.setQuietStartUntil(0);
+
+  const hostPatch: Partial<Omit<HostSessionStoreState, 'patch'>> = {
+    hostSummary: null,
+    effectiveAcl: null,
+    hostCapabilities: new Set(),
+    hydrationState: 'empty',
+    quietStartUntil: 0,
+  };
+  if (options && 'nextActiveHost' in options) {
+    hostPatch.activeHost = options.nextActiveHost ?? null;
+  }
+  if (options?.nextConnectionState !== undefined) {
+    hostPatch.connectionState = options.nextConnectionState;
+  }
+  useHostSessionStore.getState().patch(hostPatch);
+  if (refs.hydrationStateRef.current !== 'empty') {
+    refs.hydrationStateRef.current = 'empty';
+  }
+
+  const runStreamStore = useRunStreamStore.getState();
+  runStreamStore.clearActiveRuns();
+  runStreamStore.clearAllFailedRuns();
+
+  useRosterStore.getState().patch({
+    bots: [],
+    botGroups: [],
+    sidebarPrefs: null,
+    groupChats: [],
+    projects: [],
+  });
+  useChatStore.getState().patch({
+    groupSessionsByChat: {},
+    groupMessagesBySession: {},
+    conversationsByBot: {},
+    messagesBySession: {},
+    hasMoreBySession: {},
+    queuedBySession: {},
+  });
+  useFlowStore.getState().patch({
+    flows: [],
+    flowGroups: [],
+    schedules: [],
+  });
+
+  const attentionStore = useAttentionStore.getState();
+  attentionStore.syncAttentions([], attentionStore.allPendingAttentions);
+  const nextUnifiedInboxHostId =
+    options && 'nextActiveHost' in options ? (options.nextActiveHost?.hostId ?? null) : null;
+  attentionStore.setActiveHostUnifiedInbox(nextUnifiedInboxHostId);
 }

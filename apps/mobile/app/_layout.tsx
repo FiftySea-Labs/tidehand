@@ -1,5 +1,6 @@
 import '../src/transport/polyfills';
-import { useEffect, useMemo } from 'react';
+import type React from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { Stack, usePathname } from 'expo-router';
@@ -27,7 +28,6 @@ import { RemoteAppProvider } from '../src/context/RemoteAppContext';
 import { notifyForegroundInteraction } from '../src/context/remote-app/appForegroundState';
 import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mobileActionExecutor';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
-import { KATEX_FONT_ASSETS, markKatexFontsLoaded } from '../src/features/media/katexFonts';
 import { pruneStalePastedTempFiles } from '../src/features/media/composerPasteHelpers';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
 import { hydrateUploadFullQualityPreference } from '../src/features/media/uploadImagePreferences';
@@ -62,20 +62,49 @@ const APP_FONTS = {
   'Geist-Medium': require('../assets/fonts/Geist-Medium.ttf'),
   'Geist-SemiBold': require('../assets/fonts/Geist-SemiBold.ttf'),
   'Geist-Bold': require('../assets/fonts/Geist-Bold.ttf'),
-  ...KATEX_FONT_ASSETS,
 };
 
-function RootNavigator() {
-  const { theme, mode, presetId } = useMobileTheme();
-  const language = useMobileLanguage();
-  const demoMode = useHostSessionStore((s) => s.demoMode);
+/**
+ * Leaf pathname observer mounted ONLY while `demoMode === true`, so non-demo users
+ * hold zero `usePathname()` subscriptions at the root layout.
+ */
+const DemoPathnameObserver = memo(function DemoPathnameObserver(props: {
+  onPairRouteChange: (onPairRoute: boolean) => void;
+}) {
+  const { onPairRouteChange } = props;
   const pathname = usePathname();
+  const isPairRoute = pathname.startsWith('/pair');
+  useLayoutEffect(() => {
+    onPairRouteChange(isPairRoute);
+  }, [isPairRoute, onPairRouteChange]);
+  return null;
+});
+
+/**
+ * Isolates `demoMode` safe-area top-inset suppression so route transitions never
+ * re-render `RootNavigator` or the `<Stack>` shell, and keeps `<Stack>` mounted
+ * across `demoMode` toggles.
+ */
+function DemoSafeAreaInsetsProvider(props: { children: React.ReactNode }) {
+  const demoMode = useHostSessionStore((s) => s.demoMode);
+  const [onPairRoute, setOnPairRoute] = useState(false);
   const safeInsets = useSafeAreaInsets();
-  const demoBannerVisible = demoMode && !pathname.startsWith('/pair');
+  const demoBannerVisible = demoMode && !onPairRoute;
   const childSafeInsets = useMemo(
     () => (demoBannerVisible ? { ...safeInsets, top: 0 } : safeInsets),
     [demoBannerVisible, safeInsets],
   );
+  return (
+    <>
+      {demoMode ? <DemoPathnameObserver onPairRouteChange={setOnPairRoute} /> : null}
+      <SafeAreaInsetsContext.Provider value={childSafeInsets}>{props.children}</SafeAreaInsetsContext.Provider>
+    </>
+  );
+}
+
+function RootNavigator() {
+  const { theme, mode, presetId } = useMobileTheme();
+  const language = useMobileLanguage();
   useEffect(() => {
     syncMobileTelemetryAppearance({ mode, preset: presetId });
   }, [mode, presetId]);
@@ -106,13 +135,13 @@ function RootNavigator() {
               <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
               <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
                 <DemoModeBanner />
-                <SafeAreaInsetsContext.Provider value={childSafeInsets}>
+                <DemoSafeAreaInsetsProvider>
                   <AdaptiveTabletShell>
                     <Stack screenOptions={stackScreenOptions} />
                     <MobileTelemetryNoticePill language={language} />
                     <MobileSpeechTtsBar language={language} />
                   </AdaptiveTabletShell>
-                </SafeAreaInsetsContext.Provider>
+                </DemoSafeAreaInsetsProvider>
               </View>
             </KeyCommandHost>
           </AppLockProvider>
@@ -127,13 +156,9 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
-  // Load bundled Geist and core KaTeX font weights asynchronously without blocking cold launch.
-  const [fontsLoaded] = useFonts(APP_FONTS);
-  useEffect(() => {
-    if (fontsLoaded) {
-      markKatexFontsLoaded(true);
-    }
-  }, [fontsLoaded]);
+  // Load bundled Geist font weights asynchronously without blocking cold launch;
+  // KaTeX fonts load lazily on first math render via `ensureKatexFontsLoaded()`.
+  useFonts(APP_FONTS);
   useEffect(() => {
     registerConnectTelemetryReporter((outcome) => {
       recordMobileRemoteConnect(outcome);
