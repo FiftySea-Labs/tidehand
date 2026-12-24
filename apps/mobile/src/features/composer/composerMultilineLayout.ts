@@ -47,6 +47,7 @@ export interface ComposerMeasuredText {
 export interface ComposerHorizontalInsetsInput {
   hasLeadingButton: boolean;
   hasVoiceButton?: boolean;
+  extraTrailingWidth?: number;
   stacked: boolean;
 }
 
@@ -65,9 +66,18 @@ export function resolveComposerHorizontalInsets(input: ComposerHorizontalInsetsI
     };
   }
   const hasVoice = input.hasVoiceButton !== false;
+  const extraTrailing =
+    typeof input.extraTrailingWidth === 'number' &&
+    Number.isFinite(input.extraTrailingWidth) &&
+    input.extraTrailingWidth > 0
+      ? input.extraTrailingWidth
+      : 0;
   const marginLeft = input.hasLeadingButton ? COMPOSER_CONTROL_HEIGHT + COMPOSER_CONTROL_GAP : 4;
   const marginRight =
-    (hasVoice ? COMPOSER_CONTROL_HEIGHT + COMPOSER_CONTROL_GAP : 0) + COMPOSER_CONTROL_HEIGHT + COMPOSER_CONTROL_GAP;
+    (hasVoice ? COMPOSER_CONTROL_HEIGHT + COMPOSER_CONTROL_GAP : 0) +
+    extraTrailing +
+    COMPOSER_CONTROL_HEIGHT +
+    COMPOSER_CONTROL_GAP;
   return {
     marginLeft,
     marginRight,
@@ -79,12 +89,14 @@ export function resolveSingleRowInputWidth(input: {
   cardWidth: number;
   hasLeadingButton: boolean;
   hasVoiceButton?: boolean;
+  extraTrailingWidth?: number;
 }): number {
   const safeCardWidth = Number.isFinite(input.cardWidth) && input.cardWidth > 0 ? input.cardWidth : 328;
   const innerWidth = Math.max(0, safeCardWidth - COMPOSER_INNER_PADDING_X * 2);
   const insets = resolveComposerHorizontalInsets({
     hasLeadingButton: input.hasLeadingButton,
     hasVoiceButton: input.hasVoiceButton,
+    extraTrailingWidth: input.extraTrailingWidth,
     stacked: false,
   });
   return Math.max(80, innerWidth - insets.marginLeft - insets.marginRight);

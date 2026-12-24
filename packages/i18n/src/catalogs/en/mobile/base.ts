@@ -31,6 +31,8 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.chatNewSession': 'New conversation',
   'mobile.base.chatPlaceholder': 'Write a message…',
   'mobile.base.chatPreparing': 'Preparing…',
+  'mobile.base.chatQueue': 'Queue message',
+  'mobile.base.chatQueuePlaceholder': 'Queue a follow-up…',
   'mobile.base.chatQueuedHint': 'Queued for next turn',
   'mobile.base.chatQueuedMessages': 'Queued',
   'mobile.base.chatRetry': 'Retry',

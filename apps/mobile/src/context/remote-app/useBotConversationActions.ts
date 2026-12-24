@@ -745,7 +745,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       location?: MobileLocationSnapshot,
       contextRefs?: StructuredContextRef[],
       cardAction?: MessageCardActionMeta,
-      options?: { voiceDictation?: true },
+      options?: { voiceDictation?: true; directAskUserReply?: boolean },
     ) => {
       const ctrl = chatCtrlRef.current;
       const activeRpc = getActiveRpc();
@@ -768,7 +768,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         if (!hostId) return;
         await durableOutbox.enqueue({ hostId, ...outboxBase });
         syncSessionOutboxMessages(hostId, botId, sessionId);
-        return;
+        return { sessionId, queuedOffline: true };
       }
       // Preserve strict FIFO ordering: if earlier outbox entries for this session are still pending/sending,
       // append to the durable outbox behind them and trigger a flush through the scheduler rather than jumping the queue.
@@ -778,14 +778,15 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         void (flushHostOutboxRef?.current ? flushHostOutboxRef.current(hostId) : flushHostOutbox(hostId)).catch(() => {
           // Best-effort FIFO outbox flush; transient failures remain queued for backoff retry.
         });
-        return;
+        return { sessionId, queuedOffline: true };
       }
       useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
       const clientRequestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       const existingActive = useRunStreamStore.getState().activeRunsBySession[sessionId];
-      const optimisticQueueId = shouldQueueBotSendOptimistically(existingActive)
-        ? `optimistic:${clientRequestId}`
-        : undefined;
+      const optimisticQueueId =
+        options?.directAskUserReply !== true && shouldQueueBotSendOptimistically(existingActive)
+          ? `optimistic:${clientRequestId}`
+          : undefined;
       const queueLabel = resolveQueuedSendLabel(trimmed, attachmentPreviews, location);
       const optimistic: MobileChatMessage = {
         id: `local-${Date.now()}`,
@@ -837,7 +838,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
               durableOutbox.listSession(hostId, botId, sessionId),
             ),
           }));
-          return;
+          return { sessionId, queuedOffline: true };
         }
         // Remove the optimistic pending bubble on deterministic failure so the composer rollback can let the user retry cleanly.
         if (!optimisticQueueId) {

@@ -80,6 +80,9 @@ export interface BotSendResolutionMeta {
   sessionId: string;
   rolledOverFromSessionId?: string;
   rolloverReason?: 'daily_idle' | 'context_threshold';
+  queued?: boolean;
+  queuedOffline?: boolean;
+  resolvedAttentionId?: string;
 }
 
 /**
@@ -105,6 +108,8 @@ export function buildBotSendResolutionMeta(
     sessionId?: string;
     rolledOverFromSessionId?: string;
     rolloverReason?: 'daily_idle' | 'context_threshold';
+    queued?: boolean;
+    resolvedAttentionId?: string;
   },
 ): BotSendResolutionMeta {
   const sessionId = res.sessionId || fallbackSessionId;
@@ -112,5 +117,7 @@ export function buildBotSendResolutionMeta(
     sessionId,
     ...(res.rolledOverFromSessionId ? { rolledOverFromSessionId: res.rolledOverFromSessionId } : {}),
     ...(res.rolloverReason ? { rolloverReason: res.rolloverReason } : {}),
+    ...(res.queued === true && !res.resolvedAttentionId ? { queued: true } : {}),
+    ...(res.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
   };
 }

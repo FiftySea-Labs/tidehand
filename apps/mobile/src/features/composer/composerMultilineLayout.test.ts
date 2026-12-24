@@ -378,3 +378,42 @@ test('resolveBottomComposerClearance tracks multiline card expansion without jum
   });
   assert.equal(paletteOpenSameCard, keyboardSingle);
 });
+
+test('extraTrailingWidth reserves single-line space for explicit Steer pill without affecting stacked insets', () => {
+  const baseInsets = resolveComposerHorizontalInsets({
+    hasLeadingButton: true,
+    hasVoiceButton: true,
+    stacked: false,
+  });
+  const steerInsets = resolveComposerHorizontalInsets({
+    hasLeadingButton: true,
+    hasVoiceButton: true,
+    extraTrailingWidth: 66,
+    stacked: false,
+  });
+  assert.equal(steerInsets.marginLeft, baseInsets.marginLeft);
+  assert.equal(steerInsets.marginRight, baseInsets.marginRight + 66);
+
+  const baseWidth = resolveSingleRowInputWidth({ cardWidth: 343, hasLeadingButton: true, hasVoiceButton: true });
+  const steerWidth = resolveSingleRowInputWidth({
+    cardWidth: 343,
+    hasLeadingButton: true,
+    hasVoiceButton: true,
+    extraTrailingWidth: 66,
+  });
+  assert.equal(steerWidth, baseWidth - 66);
+
+  // Stacked mode keeps full-width text area regardless of extraTrailingWidth.
+  const stackedWithSteer = resolveComposerHorizontalInsets({
+    hasLeadingButton: true,
+    hasVoiceButton: true,
+    extraTrailingWidth: 66,
+    stacked: true,
+  });
+  const stackedBase = resolveComposerHorizontalInsets({
+    hasLeadingButton: true,
+    hasVoiceButton: true,
+    stacked: true,
+  });
+  assert.deepEqual(stackedWithSteer, stackedBase);
+});
